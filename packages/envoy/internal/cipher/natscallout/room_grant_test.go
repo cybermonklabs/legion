@@ -24,7 +24,7 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 	sharedSeed, sharedKey := testnats.User(t)
 	hostSeed, hostKey := testnats.User(t)
 	shared, host := natsgrant.SessionPattern(), natsgrant.Host("example-host-a")
-	url := testnats.StartWithCallout(t, keys,
+	url := startPatientCallout(t, keys,
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: hostKey, Publish: host.Publish, Subscribe: host.Subscribe},
 	)
@@ -173,7 +173,7 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 	for _, kind := range kinds {
 		t.Run(string(kind), func(t *testing.T) {
 			allowed := kind == config.NATSDispatch
-			grants := admittedServiceGrants(kind, operatorPhases)
+			grants := admittedServiceGrants(t, kind, operatorPhases)
 			require.NotEmpty(t, grants, "%s has no admitted grant", kind)
 			for _, grant := range grants {
 				check(t, grant, allowed)
@@ -181,8 +181,6 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 		})
 	}
 	t.Run("session", func(t *testing.T) {
-		grant, err := natsgrant.Session("ses_a")
-		require.NoError(t, err)
-		check(t, grant, false)
+		check(t, sessionAnswer(t, newSession(t, "ses_a", time.Hour)), false)
 	})
 }

@@ -30,6 +30,7 @@ import {
   suggestCommand,
   unfollowCommand,
 } from "./conversation";
+import { checkCommand, requirementCommand } from "./conversation-nodes";
 import { deliveryRankCommand } from "./delivery-rank";
 import { deployCommand, deploysCommand } from "./deploy";
 import { artifactDeleteCommand, artifactRestoreCommand } from "./document-delete";
@@ -39,6 +40,7 @@ import {
   artifactRenameCommand,
   docEditCommand,
   docReadCommand,
+  parentApproveCommand,
   planApproveCommand,
   requestApprovalCommand,
 } from "./documents";
@@ -173,6 +175,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_spec_form: acting(specFormCommand),
   dispatch_request_approval: acting(requestApprovalCommand),
   dispatch_plan_approve: acting(planApproveCommand),
+  dispatch_parent_approve: acting(parentApproveCommand),
   dispatch_review: acting(reviewCommand),
   dispatch_result: acting(resultCommand),
   dispatch_results: reading(resultsCommand),
@@ -204,6 +207,8 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_finding: acting(findingCommand),
   dispatch_risk: acting(riskCommand),
   dispatch_constraint: acting(constraintCommand),
+  dispatch_requirement: acting(requirementCommand),
+  dispatch_check: acting(checkCommand),
   dispatch_constraints: acting(constraintsCommand),
   dispatch_pointer: acting(pointerCommand),
   dispatch_lenses: onSession(lensesCommand),

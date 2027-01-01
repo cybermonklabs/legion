@@ -4,6 +4,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { DOCUMENT_PLACE, holdKeysOfALostText } from "../shell/typing-hold";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 import { RewriteInstructionsBox } from "./RewriteInstructionsBox";
 
@@ -55,6 +57,44 @@ test("the box opens with the focus in its field, and Enter sends what it holds, 
   }
 });
 
+test("a box that opens by itself while keys are held takes no focus", () => {
+  const stop = holdKeysOfALostText();
+  const place = document.body.appendChild(document.createElement("section"));
+  place.setAttribute(DOCUMENT_PLACE, "artifact-1");
+  const text = place.appendChild(document.createElement("div"));
+  text.className = "ProseMirror";
+  text.contentEditable = "true";
+  text.tabIndex = 0;
+  text.focus();
+  text.remove();
+  const view = render(<Host onSend={() => {}} />);
+  try {
+    expect(field()).not.toHaveFocus();
+    const key = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "j" });
+    document.body.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(true);
+  } finally {
+    view.unmount();
+    place.remove();
+    stop();
+  }
+});
+
+test("the field takes the issue page's colours where a page draws no tooltips, and the app's elsewhere", () => {
+  const view = render(<Host onSend={() => {}} />);
+  try {
+    expect(field()).not.toHaveAttribute("data-palette");
+    view.rerender(
+      <NoTooltips>
+        <Host onSend={() => {}} />
+      </NoTooltips>
+    );
+    expect(field()).toHaveAttribute("data-palette", "page");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Shift+Enter adds a line and sends nothing", async () => {
   const user = userEvent.setup();
   const onSend = mock((_instructions: string) => {});
@@ -79,10 +119,12 @@ test("Enter on an empty field or white space sends nothing and says to type or p
     expect(onSend).not.toHaveBeenCalled();
     expect(screen.getByRole("status").textContent).toBe(REWRITE_INSTRUCTIONS_WORDS.empty);
     expect(field()).toHaveAccessibleDescription(REWRITE_INSTRUCTIONS_WORDS.empty);
+    expect(field()).toBeInvalid();
     await user.keyboard("   {Enter}");
     expect(onSend).not.toHaveBeenCalled();
     await user.keyboard("x");
     expect(screen.queryByRole("status")).toBeNull();
+    expect(field()).toBeValid();
   } finally {
     view.unmount();
   }

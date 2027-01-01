@@ -9,22 +9,33 @@ import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root
 
 import { type HarnessListener, targetedListeners } from "./harness-listeners";
 import { harnessPorts, harnessVariables } from "./harness-ports";
-import { type DispatchProcess, dispatchProcesses } from "./harness-processes";
 import {
+  type DispatchProcess,
+  dispatchProcesses,
+  harnessProcessCount,
+  serversHaveTestHooks,
+} from "./harness-processes";
+import { directoryKey, reaperStarted, reapIfAbandoned, stopReaping } from "./harness-reaper";
+import {
+  announceWait,
+  Interrupted,
+  interruptedBefore,
   type PipedRunning,
   Supervisor,
   startCheck,
+  startFailure,
   startRefusal,
   type WatchedOutput,
   watchOutput,
 } from "./local-instance-support";
 import { processLogFile, type StartProcessOptions } from "./process-control";
 
+const named = "e2e/harness-start.ts";
+
 const dispatchPackage = fileURLToPath(new URL("..", import.meta.url));
 const heldPortScript = fileURLToPath(
   new URL("../../../scripts/e2e/lib/held-port.py", import.meta.url)
 );
-const keeperBootMs = 30_000;
 const keeperPrefix = "dispatch-e2e-held-";
 
 function keeperDirectory(ids: readonly string[]): string {
@@ -60,6 +71,7 @@ export interface Harness {
 export interface HarnessOptions {
   readonly env?: Readonly<Record<string, string>>;
   readonly listeners?: readonly HarnessListener[];
+  readonly label?: string;
   readonly logDir?: string;
   readonly processLogDir?: string;
   readonly signal?: AbortSignal;
@@ -99,8 +111,7 @@ function watch(
     running,
     log,
     (line) => {
-      const match = port === undefined ? listener.report.exec(line) : null;
-      if (match !== null) port = Number(match[1]);
+      port ??= listener.report(line);
     },
     copy
   );
@@ -116,28 +127,47 @@ function refusal(watched: Watched, given: number, what: string): Error {
   return startRefusal(watched, head);
 }
 
-async function serving(watched: Watched, given: number, supervisor: Supervisor): Promise<number> {
-  const { listener } = watched;
-  const check = startCheck(watched, supervisor, listener.bootMs, (reason) =>
+function pidOf(child: ChildProcess): string {
+  return child.pid === undefined ? "" : ` (pid ${child.pid})`;
+}
+
+async function serving(
+  watched: Watched,
+  given: number,
+  supervisor: Supervisor,
+  who: string
+): Promise<number> {
+  const { child, listener } = watched;
+  const check = startCheck(watched, supervisor, listener.name, (reason) =>
     refusal(watched, given, reason)
   );
   let port = watched.reported();
-  while (port === undefined) {
-    await check("before it reported its port", "report its port");
-    port = watched.reported();
+  if (port === undefined) {
+    const waited = announceWait(who, `${listener.name}${pidOf(child)} reports its port`);
+    try {
+      while (port === undefined) {
+        await check("reported its port");
+        port = watched.reported();
+      }
+    } finally {
+      waited();
+    }
   }
   if (listener.health === undefined) return port;
   const url = `http://127.0.0.1:${port}${listener.health}`;
-  for (;;) {
-    try {
-      const response = await supervisor.untilInterrupted(
-        fetch(url, { signal: AbortSignal.timeout(5000) })
-      );
-      if (response.ok) return port;
-    } catch (error) {
-      if (supervisor.signal.aborted) throw error;
+  const waited = announceWait(who, `${listener.name} answers 200 at ${url}`);
+  try {
+    for (;;) {
+      try {
+        const response = await supervisor.untilInterrupted(
+          fetch(url, { signal: AbortSignal.timeout(5000) })
+        );
+        if (response.ok) return port;
+      } catch {}
+      await check(`answered 200 at ${url}`);
     }
-    await check(`before it answered 200 at ${url}`, `answer 200 at ${url}`);
+  } finally {
+    waited();
   }
 }
 
@@ -150,34 +180,47 @@ async function keepPort(
   listener: HarnessListener,
   dir: string,
   supervisor: Supervisor,
-  environment: NodeJS.ProcessEnv
+  environment: NodeJS.ProcessEnv,
+  who: string
 ): Promise<Kept> {
   const name = `the port keeper for ${listener.name}`;
   const portFile = join(dir, `${listener.id}.port`);
   const socket = join(dir, `${listener.id}.sock`);
-  const { child } = supervisor.startPiped(
+  const running = supervisor.startPiped(
     name,
     ["python3", "-S", heldPortScript, "keep", "--port-file", portFile, "--socket", socket],
     dispatchPackage,
     environment
   );
+  const { child } = running;
+  const failedToStart = startFailure(running);
   const stderr = text(child.stderr).catch(() => "");
   text(child.stdout).catch(() => "");
-  const deadline = Date.now() + keeperBootMs;
-  while (!existsSync(portFile)) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(
-        `The Dispatch e2e harness cannot start: ${name} exited ` +
-          `${child.exitCode ?? child.signalCode}: ${(await stderr).trim()}`
-      );
+  const since = Date.now();
+  const waited = announceWait(who, `${name}${pidOf(child)} holds a port`);
+  try {
+    while (!existsSync(portFile)) {
+      const failed = failedToStart();
+      if (failed !== undefined) {
+        throw new Error(
+          `The Dispatch e2e harness cannot start: ${name} could not be started: ${failed.message}`
+        );
+      }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(
+          `The Dispatch e2e harness cannot start: ${name} exited ` +
+            `${child.exitCode ?? child.signalCode}: ${(await stderr).trim()}`
+        );
+      }
+      try {
+        await supervisor.untilInterrupted(sleep(100));
+      } catch (error) {
+        if (error instanceof Interrupted) throw interruptedBefore(`${name} held a port`, since);
+        throw error;
+      }
     }
-    if (Date.now() > deadline) {
-      throw new Error(
-        `The Dispatch e2e harness cannot start: ${name} did not hold a port within ` +
-          `${keeperBootMs / 1000} s`
-      );
-    }
-    await supervisor.untilInterrupted(sleep(100));
+  } finally {
+    waited();
   }
   return { port: Number(readFileSync(portFile, "utf8").trim()), socket };
 }
@@ -188,6 +231,8 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   const listeners = options.listeners ?? targetedListeners();
   if (options.logDir !== undefined) mkdirSync(options.logDir, { recursive: true });
   if (options.processLogDir !== undefined) mkdirSync(options.processLogDir, { recursive: true });
+  const who = options.label === undefined ? named : `${named}: ${options.label}`;
+  await reaperStarted();
   const supervisor = new Supervisor();
   const interrupt = () => supervisor.interrupt();
   options.signal?.addEventListener("abort", interrupt, { once: true });
@@ -195,50 +240,81 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   let keeperDir: string | undefined;
   const stop = async () => {
     await supervisor.stop();
-    if (keeperDir !== undefined) rmSync(keeperDir, { force: true, recursive: true });
+    if (keeperDir !== undefined) {
+      rmSync(keeperDir, { force: true, recursive: true });
+      stopReaping(directoryKey(keeperDir));
+    }
   };
   const env: Record<string, string> = {};
   const kept = new Map<HarnessListener, Kept>();
   const processes: Watched[] = [];
   const managedByTarget: Partial<Record<DispatchProcess, ManagedProcess>> = {};
+  const controlsOneServer = harnessProcessCount === 1 && !serversHaveTestHooks;
+  const controlledAs = (key: HarnessListener["key"]): DispatchProcess | undefined => {
+    if (key === "dispatchA" || (controlsOneServer && key === "dispatch")) return "a";
+    return key === "dispatchB" ? "b" : undefined;
+  };
   try {
     for (const listener of listeners) {
       if (listener.heldAhead === undefined || given[listener.key].port !== 0) continue;
-      keeperDir ??= keeperDirectory(
-        listeners.filter((each) => each.heldAhead !== undefined).map((each) => each.id)
-      );
-      const held = await keepPort(listener, keeperDir, supervisor, environment);
+      if (keeperDir === undefined) {
+        keeperDir = keeperDirectory(
+          listeners.filter((each) => each.heldAhead !== undefined).map((each) => each.id)
+        );
+        reapIfAbandoned(directoryKey(keeperDir), { commands: [["rm", "-rf", "--", keeperDir]] });
+      }
+      const held = await keepPort(listener, keeperDir, supervisor, environment, who);
       kept.set(listener, held);
       env[harnessVariables[listener.key]] = String(held.port);
     }
+    const groups: HarnessListener[][] = [];
     for (const listener of listeners) {
-      const held = kept.get(listener);
-      const heldInputs =
-        listener.heldAhead === undefined
-          ? {}
-          : held === undefined
-            ? { [listener.heldAhead.portEnv]: String(given[listener.key].port) }
-            : { [listener.heldAhead.keeperEnv]: held.socket };
-      const baseEnv: NodeJS.ProcessEnv = {
-        ...environment,
-        ...env,
-        ...listener.env,
-        ...heldInputs,
-      };
-      const running = supervisor.startPiped(listener.name, listener.argv, dispatchPackage, baseEnv);
-      const watched = watch(running, listener, options.logDir, options.processLogDir);
-      processes.push(watched);
-      env[harnessVariables[listener.key]] = String(
-        await serving(watched, given[listener.key].port, supervisor)
-      );
-      if (listener.key === "dispatchA" || listener.key === "dispatchB") {
-        managedByTarget[listener.key === "dispatchA" ? "a" : "b"] = {
-          baseEnv,
-          current: watched,
-          givenPort: given[listener.key].port,
-          listener,
-          overrides: {},
+      const last = groups.at(-1);
+      if (listener.startsWithPrevious && last !== undefined) last.push(listener);
+      else groups.push([listener]);
+    }
+    for (const group of groups) {
+      const started = group.map((listener) => {
+        const held = kept.get(listener);
+        const heldInputs =
+          listener.heldAhead === undefined
+            ? {}
+            : held === undefined
+              ? { [listener.heldAhead.portEnv]: String(given[listener.key].port) }
+              : { [listener.heldAhead.keeperEnv]: held.socket, [listener.heldAhead.portEnv]: "" };
+        const baseEnv: NodeJS.ProcessEnv = {
+          ...environment,
+          ...env,
+          ...listener.env,
+          ...heldInputs,
         };
+        const running = supervisor.startPiped(
+          listener.name,
+          listener.argv,
+          dispatchPackage,
+          baseEnv
+        );
+        const watched = watch(running, listener, options.logDir, options.processLogDir);
+        processes.push(watched);
+        return { baseEnv, listener, watched };
+      });
+      const ports = await Promise.all(
+        started.map(({ listener, watched }) =>
+          serving(watched, given[listener.key].port, supervisor, who)
+        )
+      );
+      for (const [index, { baseEnv, listener, watched }] of started.entries()) {
+        env[harnessVariables[listener.key]] = String(ports[index]);
+        const target = controlledAs(listener.key);
+        if (target !== undefined) {
+          managedByTarget[target] = {
+            baseEnv,
+            current: watched,
+            givenPort: given[listener.key].port,
+            listener,
+            overrides: {},
+          };
+        }
       }
     }
   } catch (error) {
@@ -250,14 +326,17 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
 
   const proxyPort = env[harnessVariables.dispatch];
   const processControl: HarnessProcessControl | undefined =
-    proxyPort !== undefined && managedByTarget.a !== undefined && managedByTarget.b !== undefined
+    proxyPort !== undefined &&
+    managedByTarget.a !== undefined &&
+    (controlsOneServer || managedByTarget.b !== undefined)
       ? createProcessControl(
-          { a: managedByTarget.a, b: managedByTarget.b },
-          `http://127.0.0.1:${proxyPort}`,
+          managedByTarget,
+          controlsOneServer ? undefined : `http://127.0.0.1:${proxyPort}`,
           supervisor,
           processes,
           options.logDir,
-          options.processLogDir
+          options.processLogDir,
+          who
         )
       : undefined;
 
@@ -271,12 +350,13 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
 }
 
 function createProcessControl(
-  managed: Record<DispatchProcess, ManagedProcess>,
-  proxyOrigin: string,
+  managed: Partial<Record<DispatchProcess, ManagedProcess>>,
+  proxyOrigin: string | undefined,
   supervisor: Supervisor,
   processes: Watched[],
   logDir: string | undefined,
-  processLogDir: string | undefined
+  processLogDir: string | undefined,
+  who: string
 ): HarnessProcessControl {
   let queue: Promise<void> = Promise.resolve();
   const serialized = <T>(work: () => Promise<T>): Promise<T> => {
@@ -288,7 +368,16 @@ function createProcessControl(
     return next;
   };
 
+  const managedAs = (target: DispatchProcess): ManagedProcess => {
+    const state = managed[target];
+    if (state === undefined) {
+      throw new Error(`This stack runs no Dispatch ${target.toUpperCase()}.`);
+    }
+    return state;
+  };
+
   const notifyProxy = async (action: "stopped" | "started", target: DispatchProcess) => {
+    if (proxyOrigin === undefined) return;
     const response = await fetch(`${proxyOrigin}/_proxy/${action}/${target}`, { method: "POST" });
     if (!response.ok) {
       throw new Error(
@@ -299,15 +388,15 @@ function createProcessControl(
   };
 
   const isAlive = (target: DispatchProcess): boolean => {
-    const { current } = managed[target];
+    const { current } = managedAs(target);
     return (
       current !== undefined && current.child.exitCode === null && current.child.signalCode === null
     );
   };
 
   const stopUnlocked = async (target: DispatchProcess, kill = false): Promise<void> => {
+    const state = managedAs(target);
     await notifyProxy("stopped", target);
-    const state = managed[target];
     if (state.current !== undefined) {
       const running = state.current;
       state.current = undefined;
@@ -320,7 +409,7 @@ function createProcessControl(
     target: DispatchProcess,
     startOptions?: StartProcessOptions
   ): Promise<void> => {
-    const state = managed[target];
+    const state = managedAs(target);
     const overrides = startOptions ?? {};
     const { webDist, binary, settleDelayMs } = overrides;
     if (isAlive(target)) {
@@ -344,7 +433,7 @@ function createProcessControl(
     );
     const watched = watch(running, state.listener, logDir, processLogDir);
     try {
-      await serving(watched, state.givenPort, supervisor);
+      await serving(watched, state.givenPort, supervisor, who);
     } catch (error) {
       await supervisor.stopOne(running.child);
       throw error;
@@ -360,8 +449,8 @@ function createProcessControl(
     kill: (target) => serialized(() => stopUnlocked(target, true)),
     restore: () =>
       serialized(async () => {
-        for (const target of dispatchProcesses) {
-          const state = managed[target];
+        for (const target of dispatchProcesses.slice(0, harnessProcessCount)) {
+          const state = managedAs(target);
           if (!isAlive(target) || !sameOverrides(state.overrides, {})) {
             await startUnlocked(target, undefined);
           }

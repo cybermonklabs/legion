@@ -30,7 +30,7 @@ func workingClaimOf(t *testing.T, c Claim, set ...func(*Deps)) *harness {
 	for _, change := range set {
 		change(&h.deps)
 	}
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -81,6 +81,62 @@ func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testin
 	}
 	if state := h.state(); state != StateWorking {
 		t.Fatalf("the claim is %s after eight provider errors, want it still working its task", state)
+	}
+}
+
+func TestATaskThatNamesItsLaunchWaitsAfterAProviderErrorInEitherOrder(t *testing.T) {
+	t.Parallel()
+	const delivery = "binding-1"
+	launch := claim.TaskLaunch{Issue: "LEGION-1", Task: "build", Attempt: "attempt-1", Launch: 1}
+	for _, resultFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the turn ends, then its result", true: "the result comes first"}[resultFirst], func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateReady)
+			h.must(RequestDeliver{Claim: testToken, ID: delivery, Task: providerErrorTaskText, TaskLaunch: &launch})
+			h.must(StreamTurnStart{Claim: testToken, DeliveryID: delivery})
+			for attempt, wait := range []time.Duration{promptRetryFirst, 2 * promptRetryFirst} {
+				ends := []Event{
+					StreamTurnEnd{Claim: testToken},
+					StreamPromptResult{Claim: testToken, DeliveryID: delivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529},
+				}
+				if resultFirst {
+					slices.Reverse(ends)
+				}
+				for _, end := range ends {
+					h.mustQuiet(end)
+				}
+				h.must(ProjectReleaseCleared{Claim: testToken})
+				if message := h.climbs(attempt+1, wait); !strings.HasSuffix(message, providerErrorTaskText) {
+					t.Fatalf("attempt %d sent %q, want the task again", attempt+1, message)
+				}
+			}
+		})
+	}
+}
+
+// TestATaskIsHandedOutOnlyAfterTheWaitForItsProviderError: a turn on a task that names its launch ended
+// in a provider's error, and no shim is connected that the daemon could send the task to. An agent that
+// asks for the task gets nothing during the wait after the error, and the task once it is over.
+func TestATaskIsHandedOutOnlyAfterTheWaitForItsProviderError(t *testing.T) {
+	t.Parallel()
+	const delivery = "binding-1"
+	launch := claim.TaskLaunch{Issue: "LEGION-1", Task: "build", Attempt: "attempt-1", Launch: 1}
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, ID: delivery, Task: providerErrorTaskText, TaskLaunch: &launch})
+	h.must(StreamTurnStart{Claim: testToken, DeliveryID: delivery})
+	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.conns.Remove(testToken)
+	ask := func() AskedTask {
+		return h.m.AskExactTask(h.claim(), delivery, launch, func() bool { return false })
+	}
+	if asked := ask(); asked != (AskedTask{}) {
+		t.Fatalf("an agent that asks during the wait got %+v, want nothing", asked)
+	}
+	h.advance(promptRetryFirst)
+	if asked := ask(); asked != (AskedTask{Task: providerErrorTaskText, DeliveryID: delivery}) {
+		t.Fatalf("an agent that asks after the wait got %+v, want the task %s", asked, delivery)
 	}
 }
 
@@ -191,6 +247,43 @@ func TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
 			t.Fatalf("the claim's failure is %q, want it to name HTTP 400", failure)
 		}
 	})
+}
+
+func TestANumberedPromptResultKeepsItsPlaceBeforeItsHTTPReport(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		refused    bool
+		status     string
+		httpStatus int
+		wantRun    int
+	}{
+		{"a late queued failure after a prompted success", false, shimwire.PromptStatusCompleted, 0, 0},
+		{"a late queued success before a prompted failure", true, "error", 429, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := workingClaim(t)
+			result := StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: true,
+				Status: tc.status, HTTPStatus: tc.httpStatus, TurnSequence: 2, Generation: h.generation()}
+			if tc.refused {
+				result.Error = "provider error (HTTP 429)"
+			}
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(result)
+
+			status := 0
+			if !tc.refused {
+				status = 429
+			}
+			h.pluginTurn(1, !tc.refused, status)
+			if count := h.claim().ProviderErrorRun; count != tc.wantRun {
+				t.Fatalf("provider run after older queued report but before prompt's HTTP report = %d, want %d", count, tc.wantRun)
+			}
+			h.report(2, tc.refused, result.Error)
+			if count := h.store.load(h.token).ProviderErrorRun; count != tc.wantRun {
+				t.Fatalf("persisted provider run after prompted HTTP report = %d, want %d", count, tc.wantRun)
+			}
+		})
+	}
 }
 
 func TestThePromptRetryLadderStopsGrowingAtTenMinutes(t *testing.T) {
@@ -426,7 +519,7 @@ func TestAQuestionTheLadderKeptForAnOlderDaemonIsDroppedRatherThanSentAgain(t *t
 	t.Parallel()
 	h := newBareHarness(t)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -461,7 +554,7 @@ func TestAQuestionWhoseTurnEndedInAProviderErrorIsDroppedWhenTheLaddersWaitPasse
 	t.Parallel()
 	h := newBareHarness(t)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -503,9 +596,9 @@ func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
 
-	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
-	h.wantState(StateRetired)
-	h.must(RequestAskedRetry{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+	h.wantState(StateQueued)
+	h.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator})
 
 	err := h.handle(RequestDeliver{Claim: testToken, Task: "Continue the issue whose provider is overloaded.",
 		Phase: phase.Implementing, Generation: 8, Entry: 2})
@@ -519,6 +612,27 @@ func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
 	}
 	if p.ProviderErrorRetries != owed.ProviderErrorRetries {
 		t.Errorf("the owed task counts %d sends, want the %d its ladder had", p.ProviderErrorRetries, owed.ProviderErrorRetries)
+	}
+}
+
+func TestAStoppedClaimKeepsTheTaskTheLadderKeptAcrossARestart(t *testing.T) {
+	t.Parallel()
+	h := workingClaim(t)
+	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	owed := h.pending()
+
+	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+	h.restart()
+	h.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator})
+
+	err := h.handle(RequestDeliver{Claim: testToken, Task: "Continue the issue whose provider is overloaded.",
+		Phase: phase.Implementing, Generation: 8, Entry: 2})
+
+	if !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("the phase restart's task after a restart was answered %v, want it to wait behind the task the ladder kept", err)
+	}
+	if p := h.pending(); p.ID != owed.ID || p.Task != owed.Task {
+		t.Fatalf("pending %+v after a restart, want the task the ladder kept, %s: the retried session is sent that task", p, owed.ID)
 	}
 }
 
@@ -613,9 +727,9 @@ func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 		t.Fatalf("the run of provider errors is %d, want the %d at which it is handed on", got, providerErrorRunTold)
 	}
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
-	h.must(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for", By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: testToken, Reason: "a fresh session was asked for"})
 
-	h.must(RequestForgetSession{Claim: testToken, Session: session, By: SuspendedByOperator})
+	h.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
 
 	if got := h.claim().ProviderErrorRun; got != 0 {
 		t.Errorf("the run of provider errors is %d after the session was forgotten, want 0", got)
@@ -672,9 +786,9 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
 
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	p := h.pending()
 	if p.ID != owed.ID || p.Task != owed.Task {
 		t.Fatalf("the stopped architect holds %+v, want the task %s it owes: no retry of its outbox row gives it again", p, owed.ID)
@@ -687,7 +801,7 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 	}
 	h.wantPrompts(1)
 
-	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 	h.relaunched()
 
 	again := h.wantPrompts(2)[1]
@@ -696,11 +810,11 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 	}
 }
 
-func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
+func TestAStopLeavesTheRoundsQuestionTheLadderKeptToTheRoundsEnd(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -711,26 +825,33 @@ func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
 		t.Fatalf("pending %+v, want the round's question unconfirmed and waiting on the ladder", p)
 	}
 
-	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+	before := len(h.store.history())
+	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 
-	h.wantState(StateRetired)
-	if p := h.claim().Pending; p != nil {
-		t.Errorf("the stopped claim holds %+v, want nothing: the question %s went with the round", *p, owed.ID)
-	}
-	if d, ok := h.store.delivery(testToken); ok {
-		t.Errorf("the store holds %+v for the stopped claim, want no delivery", d)
+	h.wantState(StateQueued)
+	if p := h.claim().Pending; p == nil || p.ID != owed.ID {
+		t.Errorf("the stopped claim holds %+v, want the question %s, which goes with the round", p, owed.ID)
 	}
 	var stopped []Claim
-	for _, written := range h.store.history() {
-		if written.State == StateRetired {
+	for _, written := range h.store.history()[before:] {
+		if written.State == StateQueued {
 			stopped = append(stopped, written)
 		}
 	}
 	if len(stopped) != 1 {
-		t.Fatalf("the store saw %d writes of the retired claim, want one", len(stopped))
+		t.Fatalf("the stop made %d writes of the stopped claim, want one", len(stopped))
 	}
-	if round := stopped[0].UpdateRound; round != "" {
-		t.Errorf("the one write of the retired claim records round %q, want none", round)
+	if round := stopped[0].UpdateRound; round != testRound {
+		t.Errorf("the one write of the stopped claim records round %q, want %q: only the round's end forgets it", round, testRound)
+	}
+
+	h.must(PodUpdateEnded{Claim: testToken, Round: testRound})
+
+	if p := h.claim().Pending; p != nil {
+		t.Errorf("the claim after the round's end holds %+v, want nothing: the question %s went with the round", *p, owed.ID)
+	}
+	if d, ok := h.store.delivery(testToken); ok {
+		t.Errorf("the store holds %+v after the round's end, want no delivery", d)
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -49,14 +48,46 @@ func TestComposedApplyReplaysItsResultUnderItsTreeFence(t *testing.T) {
 	if n := r.count(`select count(*) from core_live_obligations where issue = $1`, issueKey); n != 1 {
 		t.Fatalf("the committed apply wrote %d live obligations for %s, want one", n, issueKey)
 	}
-	if n := r.count(`select count(*) from outbox where kind = 'core_point' and issue = $1`, issueKey); n != 3 {
-		t.Fatalf("the committed apply queued %d points on %s, want three", n, issueKey)
+	if n := r.count(`select count(*) from outbox where kind = 'core_point' and issue = $1`, issueKey); n != 0 {
+		t.Fatalf("the committed apply queued %d points on %s, want none", n, issueKey)
+	}
+}
+
+func TestComposedApplyRejectsTheWrongTreeBeforeItsProjectRow(t *testing.T) {
+	t.Parallel()
+	r, report := planned(t)
+	seedOtherTree(t, r)
+	r.apply(report.Key, workflow.NewReport(0, report))
+	ctx := t.Context()
+	holder, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	var one int
+	if err := holder.QueryRow(ctx, `select 1 from core_obligation_tables
+		where core = 'workflow' and project = 'LEGION' for update`).Scan(&one); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := errors.New("return the first scoped attempt")
+	var applyErr error
+	err = store.TransactScoped(ctx, r.facts, "probe a composed apply from a different tree", treelock.ForTrees(otherTreeIssue),
+		func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "set local lock_timeout = '250ms'"); err != nil {
+				return err
+			}
+			_, applyErr = r.runner().ApplyIn(ctx, tx, issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report)))
+			return stop
+		})
+	if !errors.Is(err, stop) || !errors.Is(applyErr, treelock.ErrNeedsExclusive) {
+		t.Fatalf("composed apply under another tree returned %v (%v); want a scope refusal before waiting for the project row", applyErr, err)
 	}
 }
 
 func TestCoreEffectOfAnotherTreeIsRefusedBeforeRetry(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	seedOtherTree(t, r)
 
 	stop := errors.New("do not retry this test's write")
@@ -99,8 +130,9 @@ func TestComposedProjectBootstrapRetriesUnderTheExclusiveBarrier(t *testing.T) {
 	if insertedBeforeRefusal {
 		t.Fatal("the first attempt inserted the project table before its read was refused")
 	}
-	if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'core_point' and (payload->>'id')::bigint > 40`, issueKey); n != 3 {
-		t.Fatalf("the new obligation queued %d points above the other subject's spent point 40, want three", n)
+	if n := r.count(`select (state->'Table'->>'LastEffect')::bigint from core_obligation_tables where core = $1 and project = 'LEGION'`,
+		workflowcore.Name); n != 40 {
+		t.Fatalf("the new project table counts its effects from %d, want the other subject's spent point 40", n)
 	}
 }
 
@@ -109,10 +141,8 @@ func TestAPointCannotApplyOnAnotherIssueOfItsProject(t *testing.T) {
 	r, report := planned(t)
 	seedOtherTree(t, r)
 	id, _ := opened(r, report)
-	work := r.holding(id).point(t, composed.PointWork)
-	r.clock.Advance(time.UnixMilli(int64(work.Due)).Sub(r.clock.Now()))
-	point := corerun.Point{Project: "LEGION", Issue: otherTreeIssue, ID: work.ID, Due: work.Due,
-		Kind: id.Kind, Subject: id.Subject, Episode: id.Episode, Point: work.Point}
+	point := corerun.Point{Project: "LEGION", Issue: otherTreeIssue, ID: 41, Due: ms(r.clock.Now()),
+		Kind: id.Kind, Subject: id.Subject, Episode: id.Episode, Point: string(composed.PointUntil)}
 	applied, err := r.runner().DeliverPoint(t.Context(), point)
 	if applied || err == nil || !strings.Contains(err.Error(), "does not own the live obligation") {
 		t.Fatalf("deliver point on the other issue: applied %t, %v; want point ownership refusal", applied, err)

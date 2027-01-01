@@ -14,9 +14,23 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
   sendRoute:
     "dispatch api's write of the route its caller names, sent through one #send as written, so the caller decides whether to send it again",
 };
+const ASK_STATE_PUTS: readonly string[] = ["answerAsk", "resolveAsk"] satisfies ClientMethod[];
+const KEYED_PUTS_AND_DELETES: readonly string[] = [
+  "acceptCommentDelivery",
+  "answerAsk",
+  "deleteArtifact",
+  "deleteMessage",
+  "followAsk",
+  "reportUnsubscribeRequest",
+  "reportWorkflowRun",
+  "resolveAsk",
+  "retractResult",
+  "unfollowAsk",
+  "writePersonWait",
+] satisfies ClientMethod[];
 
 // If this test fails because it is brittle, delete it.
-test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH keyed and answered", async () => {
+test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH and ask state answered", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];
@@ -24,13 +38,16 @@ test("every DispatchClient method reaches Dispatch through its one request funct
   try {
     for (const [name, call] of Object.entries(CALLS)) {
       const requests: { readonly method: string; readonly key: string | null }[] = [];
+      const isAnswered = (method: string) =>
+        method === "POST" ||
+        method === "PATCH" ||
+        (method === "PUT" && ASK_STATE_PUTS.includes(name));
       const recording = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
         const method = init?.method ?? "GET";
         requests.push({ method, key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) });
-        const written =
-          method === "POST" || method === "PATCH"
-            ? leastAnswerFor(method, new URL(String(url)).pathname)
-            : undefined;
+        const written = isAnswered(method)
+          ? leastAnswerFor(method, new URL(String(url)).pathname)
+          : undefined;
         return written === undefined
           ? Response.json({})
           : Response.json(written.body, { status: written.status });
@@ -46,19 +63,22 @@ test("every DispatchClient method reaches Dispatch through its one request funct
         () => undefined,
         (thrown: unknown) => (thrown instanceof Error ? thrown.message : String(thrown))
       );
-      const wrote = requests.some(({ method }) => method === "POST" || method === "PATCH");
+      const wrote = requests.some(({ method }) => isAnswered(method));
       if (wrote && error !== undefined) unanswered.push({ name, error });
 
       expect({ name, requested: requests.length > 0 }).toEqual({ name, requested: true });
       for (const { method, key } of requests) {
         if (
-          (method === "POST" || method === "PATCH") &&
-          UNKEYED[name as ClientMethod] === undefined
+          ((method === "PUT" || method === "DELETE") && KEYED_PUTS_AND_DELETES.includes(name)) ||
+          ((method === "POST" || method === "PATCH") && UNKEYED[name as ClientMethod] === undefined)
         ) {
           expect({ name, method, key }).toEqual({
             name,
             method,
-            key: expect.stringMatching(IDEMPOTENCY_KEY_PATTERN),
+            key:
+              name === "reportWorkflowRun"
+                ? "bound-report-attempt"
+                : expect.stringMatching(IDEMPOTENCY_KEY_PATTERN),
           });
           keys.push(key as string);
         } else {

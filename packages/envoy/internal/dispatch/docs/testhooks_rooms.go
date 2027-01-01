@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -8,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -29,6 +32,7 @@ type LiveWritePausePoint string
 const (
 	PauseAfterFirstAppend LiveWritePausePoint = "after-first-append"
 	PauseAfterCommit      LiveWritePausePoint = "after-commit"
+	PauseBeforeLock       LiveWritePausePoint = "before-lock"
 )
 
 const (
@@ -48,7 +52,6 @@ type RoomCounters struct {
 	RelayedAwareness       map[uint64]RelayedAwarenessChanges `json:"relayed_awareness"`
 	SettlementResumptions  []time.Time                        `json:"settlement_resumptions"`
 	AwarenessClients       int                                `json:"awareness_clients"`
-	FlushReleasedHolds     int64                              `json:"flush_released_holds"`
 }
 
 type RelayedAwarenessChanges struct {
@@ -57,24 +60,27 @@ type RelayedAwarenessChanges struct {
 	Expired  int64 `json:"expired"`
 }
 
-type awarenessChange int
-
-const (
-	relayedState awarenessChange = iota
-	relayedRemoval
-	ownRemoval
-)
-
 type testHooks struct {
-	mu            sync.Mutex
-	counters      map[string]*RoomCounters
-	listenStands  int64
-	catchUpCauses map[string]catchUpCause
-	forLoads      map[string]keptForLoad
-	holds         map[string]time.Time
-	flushHolds    map[string]chan struct{}
-	pauses        map[livePauseKey]*livePause
-	taskProgress  *taskProgressWorker
+	roomLimitHeld int64
+
+	mu               sync.Mutex
+	counters         map[string]*RoomCounters
+	listenStands     int64
+	catchUpCauses    map[string]catchUpCause
+	forLoads         map[string]keptForLoad
+	holds            map[string]persistenceHold
+	pauses           map[livePauseKey]*livePause
+	socketPauses     map[socketPauseKey]*livePause
+	writePauses      map[writePauseKey]*livePause
+	compactionPauses map[compactionPauseKey]*livePause
+	taskProgress     *taskProgressWorker
+	answers          map[string]*answerLog
+	outageRenewalOff bool
+}
+
+type persistenceHold struct {
+	until    time.Time
+	released chan struct{}
 }
 
 type keptForLoad struct {
@@ -93,15 +99,74 @@ type livePause struct {
 	released chan struct{}
 }
 
+func armPause[K comparable](h *testHooks, pauses map[K]*livePause, key K, armed error) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if pauses[key] != nil {
+		return armed
+	}
+	pauses[key] = &livePause{parked: make(chan struct{}), released: make(chan struct{})}
+	return nil
+}
+
+func awaitPause[K comparable](ctx context.Context, h *testHooks, pauses map[K]*livePause, key K, notArmed error) error {
+	h.mu.Lock()
+	pause := pauses[key]
+	h.mu.Unlock()
+	if pause == nil {
+		return notArmed
+	}
+	select {
+	case <-pause.parked:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func releasePause[K comparable](h *testHooks, pauses map[K]*livePause, key K, notArmed error) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	pause := pauses[key]
+	if pause == nil {
+		return false, notArmed
+	}
+	delete(pauses, key)
+	close(pause.released)
+	return pause.taken, nil
+}
+
+func takePause[K comparable](h *testHooks, pauses map[K]*livePause, key K) *livePause {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	pause := pauses[key]
+	if pause == nil || pause.taken {
+		return nil
+	}
+	pause.taken = true
+	return pause
+}
+
+func (p *livePause) hold(ctx context.Context) {
+	close(p.parked)
+	select {
+	case <-p.released:
+	case <-ctx.Done():
+	}
+}
+
 func newTestHooks() *testHooks {
 	return &testHooks{
-		counters:      make(map[string]*RoomCounters),
-		catchUpCauses: make(map[string]catchUpCause),
-		forLoads:      make(map[string]keptForLoad),
-		holds:         make(map[string]time.Time),
-		flushHolds:    make(map[string]chan struct{}),
-		pauses:        make(map[livePauseKey]*livePause),
-		taskProgress:  newTaskProgressWorker(),
+		counters:         make(map[string]*RoomCounters),
+		catchUpCauses:    make(map[string]catchUpCause),
+		forLoads:         make(map[string]keptForLoad),
+		holds:            make(map[string]persistenceHold),
+		pauses:           make(map[livePauseKey]*livePause),
+		socketPauses:     make(map[socketPauseKey]*livePause),
+		writePauses:      make(map[writePauseKey]*livePause),
+		compactionPauses: make(map[compactionPauseKey]*livePause),
+		taskProgress:     newTaskProgressWorker(),
+		answers:          make(map[string]*answerLog),
 	}
 }
 
@@ -111,11 +176,28 @@ func (s *Service) ResidentRooms() []string {
 	return rooms
 }
 
+// HoldRoomLimit takes the whole limit on this process's open documents while full is set, as
+// documents in use would, and gives it back when it is not.
+func (s *Service) HoldRoomLimit(full bool) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	var held int64
+	if full {
+		held = s.roomSlots.limit
+	}
+	s.roomSlots.chargeLocked(&s.hooks.roomLimitHeld, held)
+	s.closeOverLimitLocked()
+	return nil
+}
+
 func (s *Service) ConnectedActors(artifactID string) []model.Actor {
 	return s.connectedActors(artifactID)
 }
 
-func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error) {
+func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (map[string]pmdoc.BlockValues, error) {
 	if s.hooks == nil {
 		return nil, ErrTestHooksOff
 	}
@@ -123,7 +205,7 @@ func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (ma
 	if err != nil {
 		return nil, err
 	}
-	blocks := map[string]map[string]any{}
+	blocks := map[string]pmdoc.BlockValues{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		id := node.ID()
 		if _, repeated := blocks[id]; !pmdoc.TypeWaitsOnPerson(node.Type) || repeated {
@@ -182,39 +264,35 @@ func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.holds[artifactID] = time.Now().Add(duration)
-	delete(h.flushHolds, artifactID)
+	hold := h.holds[artifactID]
+	if hold.released == nil {
+		hold.released = make(chan struct{})
+	}
+	hold.until = time.Now().Add(duration)
+	h.holds[artifactID] = hold
 	return nil
 }
 
-func (s *Service) HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error {
-	h := s.hooks
-	if h == nil {
+func (s *Service) ReleaseRoomPersistenceHold(artifactID string) error {
+	if s.hooks == nil {
 		return ErrTestHooksOff
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.holds[artifactID] = time.Now().Add(duration)
-	h.flushHolds[artifactID] = make(chan struct{})
+	s.hooks.releasePersistenceHold(artifactID)
 	return nil
 }
 
-func (h *testHooks) releaseFlushHold(artifactID string) {
+func (h *testHooks) releasePersistenceHold(artifactID string) {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	flushed := h.flushHolds[artifactID]
-	if flushed == nil {
+	hold, held := h.holds[artifactID]
+	if !held {
 		return
 	}
-	if time.Now().Before(h.holds[artifactID]) {
-		h.countersLocked(artifactID).FlushReleasedHolds++
-	}
-	delete(h.flushHolds, artifactID)
 	delete(h.holds, artifactID)
-	close(flushed)
+	close(hold.released)
 }
 
 func (s *Service) ArmLiveWritePause(artifactID string, point LiveWritePausePoint) error {
@@ -222,17 +300,10 @@ func (s *Service) ArmLiveWritePause(artifactID string, point LiveWritePausePoint
 	if h == nil {
 		return ErrTestHooksOff
 	}
-	if point != PauseAfterFirstAppend && point != PauseAfterCommit {
+	if point != PauseAfterFirstAppend && point != PauseAfterCommit && point != PauseBeforeLock {
 		return ErrLiveWritePausePoint
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	key := livePauseKey{artifactID: artifactID, point: point}
-	if h.pauses[key] != nil {
-		return ErrLiveWritePauseArmed
-	}
-	h.pauses[key] = &livePause{parked: make(chan struct{}), released: make(chan struct{})}
-	return nil
+	return armPause(h, h.pauses, livePauseKey{artifactID: artifactID, point: point}, ErrLiveWritePauseArmed)
 }
 
 func (s *Service) AwaitLiveWriteParked(ctx context.Context, artifactID string, point LiveWritePausePoint) error {
@@ -240,18 +311,7 @@ func (s *Service) AwaitLiveWriteParked(ctx context.Context, artifactID string, p
 	if h == nil {
 		return ErrTestHooksOff
 	}
-	h.mu.Lock()
-	pause := h.pauses[livePauseKey{artifactID: artifactID, point: point}]
-	h.mu.Unlock()
-	if pause == nil {
-		return ErrLiveWritePauseNotArmed
-	}
-	select {
-	case <-pause.parked:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return awaitPause(ctx, h, h.pauses, livePauseKey{artifactID: artifactID, point: point}, ErrLiveWritePauseNotArmed)
 }
 
 func (s *Service) ReleaseLiveWritePause(artifactID string, point LiveWritePausePoint) (bool, error) {
@@ -259,16 +319,7 @@ func (s *Service) ReleaseLiveWritePause(artifactID string, point LiveWritePauseP
 	if h == nil {
 		return false, ErrTestHooksOff
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	key := livePauseKey{artifactID: artifactID, point: point}
-	pause := h.pauses[key]
-	if pause == nil {
-		return false, ErrLiveWritePauseNotArmed
-	}
-	delete(h.pauses, key)
-	close(pause.released)
-	return pause.taken, nil
+	return releasePause(h, h.pauses, livePauseKey{artifactID: artifactID, point: point}, ErrLiveWritePauseNotArmed)
 }
 
 func (h *testHooks) countRoomFailure(artifactID string) {
@@ -452,10 +503,9 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 		return
 	}
 	h.mu.Lock()
-	until := h.holds[artifactID]
-	flushed := h.flushHolds[artifactID]
+	hold := h.holds[artifactID]
 	h.mu.Unlock()
-	wait := time.Until(until)
+	wait := time.Until(hold.until)
 	if wait <= 0 {
 		return
 	}
@@ -463,25 +513,61 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-	case <-flushed:
+	case <-hold.released:
 	case <-ctx.Done():
 	}
+}
+
+func (h *testHooks) parkBeforeLock(logger *slog.Logger, artifactID string) {
+	h.parkLiveWrite(logger, artifactID, PauseBeforeLock)
+}
+
+func (h *testHooks) parkAfterFirstAppend(logger *slog.Logger, artifactID string) {
+	h.parkLiveWrite(logger, artifactID, PauseAfterFirstAppend)
+}
+
+func (h *testHooks) parkAfterCommit(logger *slog.Logger, artifactID string) {
+	h.parkLiveWrite(logger, artifactID, PauseAfterCommit)
 }
 
 func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point LiveWritePausePoint) {
 	if h == nil {
 		return
 	}
-	h.mu.Lock()
-	pause := h.pauses[livePauseKey{artifactID: artifactID, point: point}]
-	if pause == nil || pause.taken {
-		h.mu.Unlock()
+	pause := takePause(h, h.pauses, livePauseKey{artifactID: artifactID, point: point})
+	if pause == nil {
 		return
 	}
-	pause.taken = true
-	h.mu.Unlock()
 	logTo(logger).Info("dispatch: test hook parked a live document write", "room", artifactID, "point", string(point))
-	close(pause.parked)
-	<-pause.released
+	pause.hold(context.Background())
 	logTo(logger).Info("dispatch: test hook released a live document write", "room", artifactID, "point", string(point))
+}
+
+type resolutionWaits struct{ waiting atomic.Int64 }
+
+func (w *resolutionWaits) begin() { w.waiting.Add(1) }
+
+func (w *resolutionWaits) end() { w.waiting.Add(-1) }
+
+func (cursor *roomCursor) resolutionWaiters() int {
+	if cursor == nil {
+		return 0
+	}
+	return int(cursor.resolutionWaits.waiting.Load())
+}
+
+type frameCount struct {
+	frames          int
+	framesBeforeEnd int
+}
+
+func (c *frameCount) admit() { c.frames++ }
+
+func (c *frameCount) keepAtEnd() { c.framesBeforeEnd = c.frames }
+
+func (e *socketEnd) framesWrittenBeforeEnd() (int, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.noteEnd()
+	return e.framesBeforeEnd, e.ended
 }

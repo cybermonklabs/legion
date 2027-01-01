@@ -3,23 +3,24 @@ package refs
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A transaction the worker opens runs under keptCountBegin's two bounds from its first statement.
+// A transaction the worker opens runs under keptCountSettings' two bounds from its first statement.
 // Control: a begin that sets neither leaves the session's own values.
 func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
 	t.Parallel()
@@ -41,72 +42,15 @@ func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
 	}
 }
 
-// A unit that a bound ends switches the worker to one-ask units, and a one-ask recount that a
-// bound ends leaves its ask marked and goes on with the marked asks after it, so one ask that
-// cannot be counted within the bounds holds back no other. Each row holds the slower of two marked
-// asks past one bound: its count's statement past the statement_timeout (57014), or the unit's
-// client stalled before its commit past the transaction_timeout (25P04). Controls: with every unit
-// counting a whole batch, the worker fails on the slow ask's batch on each pass and never counts
-// the quick one; with keptCountTimedOut blind to a row's code, that row does the same.
-func TestKeptCountsDoesNotLetOneTimedOutAskHoldBackTheOthers(t *testing.T) {
+func TestACancelByRequestIsNoEndAtAUnitsBound(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name string
-		code string
-		hold func(w *keptWorld, worker *KeptCounts, slow string)
-	}{
-		{"a statement past its statement_timeout", "57014", func(w *keptWorld, _ *KeptCounts, slow string) {
-			w.asWorker(`
-				create table slow_kept_ask (id text);
-				insert into slow_kept_ask values ($1);
-				create function delay_kept_ask() returns trigger language plpgsql as $$
-				begin
-					if exists (select from slow_kept_ask where id = new.target_id) then
-						perform pg_sleep(30);
-					end if;
-					return new;
-				end $$;
-				create trigger delay_kept_ask before insert on backlink_counts
-					for each row execute function delay_kept_ask();
-			`, slow)
-		}},
-		{"a client stall past its transaction_timeout", "25P04", func(w *keptWorld, worker *KeptCounts, slow string) {
-			worker.BeforeCommit = func(asks []string) {
-				if !slices.Contains(asks, slow) {
-					return
-				}
-				// The unit holds the slow ask's advisory lock, so this returns once its transaction ends.
-				ctx, cancel := context.WithTimeout(w.ctx, keptUnitGuard)
-				defer cancel()
-				if _, err := w.pools[1].Exec(ctx, `select pg_advisory_xact_lock(hashtext('backlink_counts'), hashtext($1))`, slow); err != nil {
-					w.t.Errorf("the unit's transaction held the slow ask's advisory lock through its client's stall: %v", err)
-				}
-			}
-		}},
+	for message, want := range map[string]bool{
+		"canceling statement due to statement timeout": true,
+		"canceling statement due to user request":      false,
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			w := newKeptWorld(t)
-			slow, quick := min(w.ids.ask, w.ids.other), max(w.ids.ask, w.ids.other)
-			w.asWorker(`insert into backlink_marks (target_kind, target_id) values ('ask', $1), ('ask', $2)`, slow, quick)
-			worker := w.workers[0]
-			row.hold(w, worker, slow)
-			for _, unit := range []string{"the unit of both asks", "the one-ask unit of the slow ask"} {
-				if _, err := worker.Pass(w.ctx); !store.ReadSQLState(err).Is(row.code) {
-					t.Fatalf("%s answered %v, want its bound's %s", unit, err, row.code)
-				}
-			}
-			if worked, err := worker.Pass(w.ctx); err != nil || !worked {
-				t.Fatalf("the worker did not go on to the quick ask: worked=%t, error=%v", worked, err)
-			}
-			w.requireStored(quick, "after the slow ask's units ended at a bound")
-			var owed bool
-			if err := w.pools[0].QueryRow(w.ctx, `select exists (
-				select from backlink_marks where target_kind = 'ask' and target_id = $1
-			)`, slow).Scan(&owed); err != nil || !owed {
-				t.Fatalf("the slow ask's mark was lost: owed=%t, error=%v", owed, err)
-			}
-		})
+		if got := keptCountTimedOut(&pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: message}); got != want {
+			t.Errorf("keptCountTimedOut(%s %q) = %v, want %v", pgerrcode.QueryCanceled, message, got, want)
+		}
 	}
 }
 
@@ -168,78 +112,46 @@ func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 	<-waited
 }
 
+func TestAMarkedAskIsCountedOnItsNotification(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	w.settle()
+	stored := func() (count int) {
+		t.Helper()
+		if err := w.pools[0].QueryRow(w.ctx, `select count from backlink_counts where target_id = $1`, w.ids.bare).Scan(&count); err != nil {
+			t.Fatalf("read the stored count: %v", err)
+		}
+		return count
+	}
+	before := stored()
+	clk := clocktest.New(time.Now())
+	idleUntil := clk.Now().Add(time.Hour)
+	worker := &KeptCounts{Pool: w.pools[0], Clock: clk, fillAfter: idleUntil}
+	wake := hubtest.Wakes(t, w.database, KeptCountsChannel)[0]
+	testwait.Receive(t, "the wake that follows the hub's LISTEN", wake)
+	running, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		worker.Run(running, wake)
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the worker to return", stopped)
+	})
+	clk.AwaitArmedAt(t, "the idle worker's wait", idleUntil)
+
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'ask', $2, 'mentions')`, w.ids.comment, w.ids.bare)
+	testwait.Until(t, "the worker to count the ask's new link", func() (int, bool) {
+		count := stored()
+		return count, count == before+1
+	})
+}
+
 // keptUnitGuard is the deadline the test gives a unit it holds, and a wait of its own on what the
 // unit holds: far enough past keptCountTransactionBound that a unit under its bounds ends first on
 // a loaded machine, so only a unit with no bound reaches it.
 const keptUnitGuard = 10 * time.Second
-
-// Each of the worker's transactions begins with keptCountBegin, so a unit something holds ends at a
-// bound, leaves the ask's mark, and the worker's next unit counts the ask once nothing holds it.
-// In the first row a transaction of the test locks the ask's stored count, and the unit that counts
-// the ask again waits on that lock in its write of the count until its statement_timeout ends the
-// statement (57014). In the second the unit's client stalls in BeforeCommit, between two of its
-// statements, where no statement's timer runs, until a session of the test is granted the advisory
-// lock the unit took on the ask: only the end of the unit's transaction frees it, which its
-// transaction_timeout brings while the client stalls (25P04). Control: with no bound the first
-// row's unit waits on the lock and the second row's lock stays held, each until keptUnitGuard, and
-// each row fails on its own line.
-func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) {
-	t.Parallel()
-	t.Run("a statement past its statement_timeout", func(t *testing.T) {
-		t.Parallel()
-		w := newKeptWorld(t)
-		w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'a-held-writer', 'ask', $1, 'mentions')`, w.ids.ask)
-		holder, err := w.pools[1].Begin(w.ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = holder.Rollback(context.Background()) }()
-		if _, err := holder.Exec(w.ctx, `select from backlink_counts where target_kind = 'ask' and target_id = $1 for update`, w.ids.ask); err != nil {
-			t.Fatalf("lock the ask's stored count: %v", err)
-		}
-		worker := &KeptCounts{Pool: w.pools[0]}
-		took, err := passUntilHeld(t, w, worker, func() bool { return false })
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(pgErr.Message, "statement timeout") {
-			t.Fatalf("the unit that waited on the count's lock ended after %s with %v, want its statement_timeout (57014) at %s", took, err, keptCountStatementBound)
-		}
-		t.Logf("the unit that waited on the count's lock ended after %s at its statement_timeout", took)
-		w.requireMarked("after the unit its statement_timeout ended")
-		if err := holder.Rollback(w.ctx); err != nil {
-			t.Fatal(err)
-		}
-		w.countOnward(worker, "once the count's lock was free")
-	})
-	t.Run("a client stall past its transaction_timeout", func(t *testing.T) {
-		t.Parallel()
-		w := newKeptWorld(t)
-		w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'a-stalled-writer', 'ask', $1, 'mentions')`, w.ids.ask)
-		worker := &KeptCounts{Pool: w.pools[0]}
-		var stalled bool
-		var stall time.Duration
-		var waited error
-		worker.BeforeCommit = func(asks []string) {
-			stalled = true
-			ctx, cancel := context.WithTimeout(w.ctx, keptUnitGuard)
-			defer cancel()
-			began := time.Now()
-			_, waited = w.pools[1].Exec(ctx, `select pg_advisory_xact_lock(hashtext('backlink_counts'), hashtext($1))`, asks[0])
-			stall = time.Since(began)
-		}
-		took, err := passUntilHeld(t, w, worker, func() bool { return stalled })
-		if waited != nil {
-			t.Fatalf("the unit's transaction held the ask's advisory lock through %s of its client's stall: the test's wait for it ended with %v", stall, waited)
-		}
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "25P04" {
-			t.Fatalf("the unit whose transaction ended %s into its client's stall answered %v, want its transaction_timeout (25P04)", stall, err)
-		}
-		t.Logf("the unit's transaction ended %s into its client's stall, and the unit answered after %s: %v", stall, took, err)
-		w.requireMarked("after the unit its transaction_timeout ended")
-		worker.BeforeCommit = nil
-		w.countOnward(worker, "once its client no longer stalled")
-	})
-}
 
 // keptIndexBuildLockTimeout is the lock_timeout of the test's concurrent index build: past
 // keptCountTransactionBound, so a unit under its bounds ends before the build gives up, and short
@@ -263,7 +175,7 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	holderPID := int32(holder.Conn().PgConn().PID())
+	holderPID := int32(store.BackendPID(holder))
 	if _, err := holder.Exec(w.ctx, `lock table refs in access exclusive mode`); err != nil {
 		t.Fatalf("hold refs: %v", err)
 	}
@@ -310,9 +222,8 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 	}
 	t.Logf("the concurrent index build completed after %s while the worker counted the held ask", took)
 	err = testwait.Receive(t, "the worker's unit to end", unit)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
-		t.Fatalf("the unit that waited on refs ended with %v, want its statement_timeout (57014)", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("the unit that waited on refs ended with %v, want its statement_timeout (%s)", err, pgerrcode.QueryCanceled)
 	}
 	w.requireMarked("after the unit its statement_timeout ended")
 	if err := holder.Rollback(w.ctx); err != nil {
@@ -351,14 +262,19 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	for _, statement := range []string{
 		`alter table graph_tuples set (autovacuum_enabled = false)`,
 		`alter table graph_nodes set (autovacuum_enabled = false)`,
-		`analyze graph_tuples, graph_nodes`,
-		`select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'graph_tuples', 'attname', 'from_kind', 'inherited', false,
-			'null_frac', 0::real, 'avg_width', 8::integer, 'n_distinct', 1::real,
-			'most_common_vals', '{comment}'::text, 'most_common_freqs', '{1}'::real[])`,
 	} {
 		if _, err := w.pools[1].Exec(w.ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
+	}
+	if err := testdb.ExecSetupMaintenance(w.ctx, w.pools[1], `analyze graph_tuples, graph_nodes`); err != nil {
+		t.Fatalf("analyze graph_tuples, graph_nodes: %v", err)
+	}
+	statistics := `select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'graph_tuples', 'attname', 'from_kind', 'inherited', false,
+		'null_frac', 0::real, 'avg_width', 8::integer, 'n_distinct', 1::real,
+		'most_common_vals', '{comment}'::text, 'most_common_freqs', '{1}'::real[])`
+	if _, err := w.pools[1].Exec(w.ctx, statistics); err != nil {
+		t.Fatalf("%s: %v", statistics, err)
 	}
 	w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'block', 'KEPT/doc#u' || g, 'mentions', 'issue', 'KEPT-' || g, now(), '{}', 0, true
@@ -399,27 +315,6 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 				mode, read, linked, keptKeysUnrelatedTuples+keptKeysCommentTuples+linked, plans[mode])
 		}
 	}
-}
-
-// passUntilHeld runs worker's units, each under keptUnitGuard, until one answers an error or held
-// says the unit the test holds ran, and answers how long that unit took and its error. A worker
-// that runs out of work first fails t.
-func passUntilHeld(t *testing.T, w *keptWorld, worker *KeptCounts, held func() bool) (time.Duration, error) {
-	t.Helper()
-	for range 10 {
-		ctx, cancel := context.WithTimeout(w.ctx, keptUnitGuard)
-		began := time.Now()
-		worked, err := worker.Pass(ctx)
-		cancel()
-		if err != nil || held() {
-			return time.Since(began), err
-		}
-		if !worked {
-			t.Fatal("the worker ran out of work before the unit the test holds")
-		}
-	}
-	t.Fatal("the worker ran 10 units, and none was the unit the test holds")
-	return 0, nil
 }
 
 // requireMarked holds the world's ask to a standing mark: a unit that a bound ended left it.

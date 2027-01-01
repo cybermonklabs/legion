@@ -7,10 +7,8 @@ The scratch Legion deployment a stage proof on tmux runs its daemon in, which [`
 drop_role_environment
 ```
 
-It defines functions alone, so a proof sources it before anything else and calls `drop_role_environment` at once.
 Its other functions call [`lib/rig.sh`](./rig.md#librigsh), `lib/dispatch-identity.sh`, [`lib/dispatch-broker.sh`](./dispatch-broker.md#libdispatch-brokersh), [`lib/workflow.sh`](./workflow.md#libworkflowsh) and `lib/nats-server.sh`, which the proof sources before it calls them.
-The file's header lists the variables the proof sets and those the functions set.
-A proof keeps its own `legion.yaml` (`write_legion_config`) and its own `agent_descendant`, the pane's agent the watcher reads, where its agents differ: the Claude Code proof puts its implementer on Claude Code, while the proofs whose every agent is an Oh My Pi pane, [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) and [`workflow-production.sh`](../workflow-production.md#workflow-productionsh), share those of [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh).
+A proof keeps its own `legion.yaml` (`write_legion_config`) and its own `agent_descendant`, the pane's agent the watcher reads, where its agents differ: the Claude Code proof puts its implementer on Claude Code, while [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh), whose every agent is an Oh My Pi pane, uses those of [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh).
 
 Each item below names a function, then what it does.
 
@@ -20,10 +18,12 @@ Each item below names a function, then what it does.
   An operator's own Envoy and Dispatch variables stay, since on the proxy route the daemon's token command trades in that session at the secrets broker;
   `role_environment_dropped` holds the names it dropped, never their values
 
-- `start_postgres`, `start_nats`, `stop_rig_services`
+- `require_postgres`, `start_postgres`, `start_nats`, `stop_rig_services`
 
-  the rig's Postgres and NATS, docker containers where `docker` is on `PATH`, and otherwise a private cluster of the host's `legion-testpg`, for the user named after `deployment_tag`, and the nats-server `packages/envoy/go.mod` pins, built for the run;
-  [`lib/workflow.sh`](./workflow.md#libworkflowsh)'s `db_value` reads the daemon's database on whichever started
+  the rig's Postgres and NATS: a private cluster of the checkout's `packages/daemon/docker/legion-testpg`, for the user named after `deployment_tag`, on a socket under `work` alone, and the nats-server `packages/envoy/go.mod` pins, built for the run and started with `-p -1`, so the kernel chooses its port, which the run reads from the server's log;
+  neither server is a container: a test must not publish a host port that Docker chooses;
+  `require_postgres` refuses, by name, a `work` that is no absolute path of letters, digits, `/`, `.`, `_` and `-` alone, since the socket's directory is part of each PostgreSQL URL, and a machine where `legion-testpg check` finds no server, no `en_US.UTF-8` locale, no pgvector or no pg_textsearch;
+  [`lib/workflow.sh`](./workflow.md#libworkflowsh)'s `db_value` reads the daemon's database there with `psql`
 
 - `resolve_omp`
 
@@ -37,6 +37,12 @@ Each item below names a function, then what it does.
 - `read_role_apps`, `write_role_apps`, `note_github_route`
 
   choose the GitHub route, the key route where `LEGION_E2E_REVIEW_APP_KEY_COMMAND` is given and the proxy route otherwise, read and write that route's `github_apps` block ([`lib/github-apps.sh`](./github-apps.md#libgithub-appssh)), and note each role's App and the proof human's credential in one line
+
+- `make_state_dir`
+
+  makes the daemon's state directory `$state`, mode 0700, whose `secrets` is a link to a private directory of the run in `/dev/shm`:
+  the daemon writes there each pane's GitHub credential, a clone's token and, on the proxy route, the address of the broker's proxy with its password, and a failed run keeps `$state` but never `/dev/shm`;
+  the daemon of an older release tree, which `multi-task-release.sh` can run, keeps a clone's token directly in `$state` while it clones
 
 - `start_listener`, `start_dispatch [VAR=VALUE…]`
 
@@ -57,4 +63,5 @@ Each item below names a function, then what it does.
 - `read_environ`, `pane_shim`, `claim_incarnation`, `endpoint_mismatch`, `pane_agent_read`, `assert_claim_endpoints`, `pane_watcher`, `unchecked_launches`, `no_unchecked_launches`, `report_unchecked_launches`
 
   the production guards: the watcher reads every pane the daemon launches as soon as its agent process exists, through the proof's `agent_descendant`, and kills the run's tmux server where the agent's environment names a Dispatch, a listener or a NATS outside the rig, or carries a model credential;
+  the guard reads the pane's Dispatch credential in the order Dispatch's client chooses it: with `DISPATCH_TOKEN_BROKER=1`, an Oh My Pi pane under `dispatch_token_broker` trades a session of its own, so `AGENT_SECRETS_URL` must name the run's own secrets broker ([`lib/dispatch-broker.sh`](../../lib/dispatch-broker.sh)) and `AGENT_SECRETS_MACHINE_IDENTITY` must be `pane`; with `DISPATCH_TOKEN_BROKER` unset, the pane reads the daemon's copy of the shared bearer, `DISPATCH_TOKEN_FILE` under the run's `state/secrets`, and its machine identity is not `token-file`; any other `DISPATCH_TOKEN_BROKER`, a `DISPATCH_TOKEN_FILE` elsewhere, or a `DISPATCH_TOKEN`, `DISPATCH_TOKEN_BROKER_READ`, `DISPATCH_BROKER_TOKEN_FILE` or `DISPATCH_BROKER_DPOP_KEY_FILE`, each of which the client would use in place of the rig's credential, is a mismatch;
   `assert_claim_endpoints` makes the same check of one role's pane before a proof instructs it, and `no_unchecked_launches` holds every launch the daemon logged to the watcher's record

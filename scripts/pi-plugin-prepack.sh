@@ -13,21 +13,31 @@ plugin() {
   case "$1" in
   @sjawhar/pi-envoy)
     entry=envoy
-    skills=(
-      agent-secrets asd-ste100 asking-well dispatch-first dispatch-writing-specs
-      envoy plain-words spec-statement-review thermonuclear-code-quality
-      thermonuclear-deep-review using-dispatch
-    )
+    skills=()
+    ;;
+  @sjawhar/pi-dispatch)
+    entry=extension
+    skills=()
     ;;
   @sjawhar/pi-legion)
     entry=legion
     mapfile -t skills < <(jq -r '[.[] | objects | .legion] | add | unique | .[]' "$root/packages/pi-shared/src/role-skills.json")
     [ "${#skills[@]}" -gt 0 ] || refuse "no Legion skill is named in $root/packages/pi-shared/src/role-skills.json"
     ;;
+  @sjawhar/pi-cipher)
+    entry=
+    skills=()
+    ;;
   *)
-    refuse "unknown plugin package '$1'; the plugins this script packs are @sjawhar/pi-envoy and @sjawhar/pi-legion"
+    refuse "unknown plugin package '$1'; the plugins this script packs are @sjawhar/pi-envoy, @sjawhar/pi-dispatch, @sjawhar/pi-legion and @sjawhar/pi-cipher"
     ;;
   esac
+  local listed
+  listed=$(bun "$root/scripts/plugin-skills.ts" "${1#@sjawhar/}") ||
+    refuse "could not read which skills name ${1#@sjawhar/} in their front matter (scripts/plugin-skills.ts)"
+  [ -z "$listed" ] || mapfile -t -O "${#skills[@]}" skills <<<"$listed"
+  [ "${#skills[@]}" -eq 0 ] || mapfile -t skills < <(printf '%s\n' "${skills[@]}" | LC_ALL=C sort -u)
+  [ "${#skills[@]}" -gt 0 ] || refuse "$1 ends with 0 skills; every plugin must ship at least one skill (check front matter in skills/*/SKILL.md)"
 }
 
 stage_skills() {
@@ -56,25 +66,38 @@ fi
 
 name=$(jq -r '.name' package.json)
 plugin "$name"
-required="[\"dist/$entry.js\"]"
-if ! jq -e --arg bundle "dist/$entry.js" '.omp.extensions == [$bundle]' package.json >/dev/null; then
-  refuse "refusing to pack $name with omp.extensions=$(jq -c '.omp.extensions' package.json); rewrite it to $required first (the release and the worker image do in a tree they discard, the e2e pack step in a staged copy)"
-fi
+bundled=()
+if [ -n "$entry" ]; then
+  required="[\"dist/$entry.js\"]"
+  if ! jq -e --arg bundle "dist/$entry.js" '.omp.extensions == [$bundle]' package.json >/dev/null; then
+    refuse "refusing to pack $name with omp.extensions=$(jq -c '.omp.extensions' package.json); rewrite it to $required first (the release and the worker image do in a tree they discard, the e2e pack step in a staged copy)"
+  fi
 
-metafiles=$(mktemp -d)
-trap 'rm -rf "$metafiles"' EXIT
-bun "$root/scripts/bundled-dependencies.ts" "$PWD" >"$metafiles/bundled" ||
-  refuse "could not list the packages $name's tarball bundles (scripts/bundled-dependencies.ts)"
-mapfile -d '' -t bundled <"$metafiles/bundled"
-notice_inputs=()
-for dir in "${bundled[@]}"; do notice_inputs+=(--input "$dir/package.json"); done
-if [ "$name" = "@sjawhar/pi-envoy" ]; then
-  bun build extensions/envoy.ts --outdir dist --target bun --format esm --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils --metafile="$metafiles/envoy.json"
-  "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
-  bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/envoy.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
-else
-  bun run build --metafile="$metafiles/extension.json"
-  bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/extension.json" dist/THIRD_PARTY_NOTICES
+  metafiles=$(mktemp -d)
+  trap 'rm -rf "$metafiles"' EXIT
+  bun "$root/scripts/bundled-dependencies.ts" "$PWD" >"$metafiles/bundled" ||
+    refuse "could not list the packages $name's tarball bundles (scripts/bundled-dependencies.ts)"
+  mapfile -d '' -t bundled <"$metafiles/bundled"
+  notice_inputs=()
+  for dir in "${bundled[@]}"; do notice_inputs+=(--input "$dir/package.json"); done
+  case "$name" in
+  @sjawhar/pi-envoy)
+    for bundle in extensions/envoy.ts src/ask-form-question.ts; do
+      bun build "$bundle" --outdir dist --target bun --format esm --minify-whitespace --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils --metafile="$metafiles/$(basename "$bundle" .ts).json"
+    done
+    "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
+    bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/envoy.json" "$metafiles/ask-form-question.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
+    ;;
+  @sjawhar/pi-dispatch)
+    bun build src/extension.ts --outfile dist/extension.js --target bun --format esm --metafile="$metafiles/extension.json"
+    "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
+    bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/extension.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
+    ;;
+  *)
+    bun run build --metafile="$metafiles/extension.json"
+    bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/extension.json" dist/THIRD_PARTY_NOTICES
+    ;;
+  esac
 fi
 rm -rf dist/skills
 stage_skills dist/skills

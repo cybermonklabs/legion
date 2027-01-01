@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -25,8 +26,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -646,9 +647,6 @@ func testLostPackPutBackAtASwitch(t *testing.T) {
 }
 
 func TestCacheRetiresOnlyUnlistedPacks(t *testing.T) {
-	if retireAfter != 30*time.Minute {
-		t.Fatalf("retireAfter is %s, not 30 minutes, twice an address's 15", retireAfter)
-	}
 	for _, row := range []struct {
 		name string
 		run  func(t *testing.T)
@@ -927,7 +925,7 @@ func testFailedListDropsHeldRecords(t *testing.T, switches bool) {
 		t.Fatal(err)
 	}
 	inSet, inClone, neither := listed.objects[0].name, testPrefix+lone, strayName(t)
-	recorded := absence{since: packsStart.Add(-time.Hour), generation: 1}
+	recorded := absence{since: packsStart.Add(-time.Hour), version: objectVersion{Generation: 1}}
 	for _, name := range []string{inSet, inClone, neither} {
 		r.c.absent[name] = recorded
 	}
@@ -1246,7 +1244,8 @@ func testPacksSwitchWhileSigning(t *testing.T) {
 	switched := make(chan landed, 1)
 	ctx := testwait.Context(t)
 	var once sync.Once
-	r.c.store.signer = hookSigner{inner: r.c.store.signer, hook: func() {
+	google := r.c.store.(*bucket)
+	google.signer = hookSigner{inner: google.signer, hook: func() {
 		once.Do(func() {
 			inFlight := r.c.inFlight.Load()
 			switched <- landed{r.c.refresh(ctx), inFlight}
@@ -1277,7 +1276,8 @@ func testPacksUnchangedWhileSigning(t *testing.T) {
 	refreshed := make(chan error, 1)
 	ctx := testwait.Context(t)
 	var once sync.Once
-	r.c.store.signer = hookSigner{inner: r.c.store.signer, hook: func() {
+	google := r.c.store.(*bucket)
+	google.signer = hookSigner{inner: google.signer, hook: func() {
 		once.Do(func() { refreshed <- r.c.refresh(ctx) })
 	}}
 	status, manifest := r.packs(t)
@@ -1536,7 +1536,8 @@ func TestAPacksAnswerWhoseCacheWentUnreadyWhileItSignedIsRefused(t *testing.T) {
 	r.refresh(t)
 	listed := r.c.listed.Load()
 	var once sync.Once
-	r.c.store.signer = hookSigner{inner: r.c.store.signer, hook: func() { once.Do(r.c.markUnready) }}
+	google := r.c.store.(*bucket)
+	google.signer = hookSigner{inner: google.signer, hook: func() { once.Do(r.c.markUnready) }}
 	status, _, body := r.get(t, "/packs", testCacheToken)
 	if r.c.narrowedAndReady() || r.c.listed.Load() != listed {
 		t.Fatalf("after the signing, the cache answers ready %t with its set listed %t, want unready with it listed: the row holds nothing", r.c.narrowedAndReady(), r.c.listed.Load() == listed)
@@ -1686,4 +1687,191 @@ func (r *packsRig) requireNoPacks(t *testing.T, what string) {
 		t.Errorf("%s /packs answered %d, not 503", what, status)
 	}
 	requireNoManifest(t, body, what)
+}
+
+func TestS3RetiresOnlyTheListedObjectAfterTheGracePeriod(t *testing.T) {
+	const stale = "acme/widgets/objects/pack/pack-1234567890123456789012345678901234567890.pack"
+	const foreign = "acme/gadgets/objects/pack/pack-1234567890123456789012345678901234567890.pack"
+	const unversioned = "acme/widgets/objects/pack/pack-f234567890123456789012345678901234567890.pack"
+	const etag = `"aaaabbbbccccddddeeee000011112222"`
+	const changedETag = `"11112222333344445555666677778888"`
+	const oldVersion, newVersion = "old-s3-version", "identical-reupload"
+	type writtenPack struct {
+		length, checksum, digest string
+	}
+	objects := map[string]writtenPack{}
+	var deletes []string
+	var mu sync.Mutex
+	originalTime := packsStart.Add(-time.Hour)
+	modified := originalTime
+	headETag := etag
+	var headTimeOffset time.Duration
+	version := oldVersion
+	unversionedPresent := true
+	var legacyVersion string
+	var denyLegacyHead bool
+	endpoint := serveHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		key, ok := strings.CutPrefix(r.URL.Path, "/example-legion-packs/")
+		if r.Method == http.MethodGet && strings.TrimSuffix(r.URL.Path, "/") == "/example-legion-packs" &&
+			r.URL.Query().Get("list-type") == "2" && r.URL.Query().Get("prefix") == "acme/widgets/objects/pack/" {
+			w.Header().Set("Content-Type", "application/xml")
+			switch r.URL.Query().Get("continuation-token") {
+			case "":
+				fmt.Fprintf(w, `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>true</IsTruncated><NextContinuationToken>second</NextContinuationToken><Contents><Key>%s</Key><ETag>%s</ETag><Size>1</Size></Contents></ListBucketResult>`, foreign, etag)
+			case "second":
+				_, _ = io.WriteString(w, `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>`)
+				if version != "" {
+					fmt.Fprintf(w, `<Contents><Key>%s</Key><ETag>%s</ETag><LastModified>%s</LastModified><Size>1</Size></Contents>`, stale, etag, modified.Format(time.RFC3339))
+				}
+				if unversionedPresent {
+					fmt.Fprintf(w, `<Contents><Key>%s</Key><ETag>%s</ETag><LastModified>%s</LastModified><Size>1</Size></Contents>`, unversioned, etag, originalTime.Format(time.RFC3339))
+				}
+				for key, pack := range objects {
+					fmt.Fprintf(w, `<Contents><Key>%s</Key><ETag>"11111111111111111111111111111111"</ETag><Size>%s</Size></Contents>`, key, pack.length)
+				}
+				_, _ = io.WriteString(w, "</ListBucketResult>")
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+			}
+			return
+		}
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		switch r.Method {
+		case http.MethodHead:
+			switch {
+			case key == stale && version != "":
+				w.Header().Set("ETag", headETag)
+				w.Header().Set("Last-Modified", modified.Add(headTimeOffset).Format(http.TimeFormat))
+				w.Header().Set("X-Amz-Version-Id", version)
+				return
+			case key == unversioned && unversionedPresent:
+				if denyLegacyHead {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				w.Header().Set("ETag", etag)
+				w.Header().Set("Last-Modified", originalTime.Format(http.TimeFormat))
+				if legacyVersion != "" {
+					w.Header().Set("X-Amz-Version-Id", legacyVersion)
+				}
+				return
+			}
+			pack, present := objects[key]
+			if !present {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Length", pack.length)
+			if r.Header.Get("X-Amz-Checksum-Mode") == "ENABLED" {
+				w.Header().Set("X-Amz-Checksum-Crc32c", pack.checksum)
+			}
+			w.Header().Set("X-Amz-Meta-Sha256", pack.digest)
+		case http.MethodPut:
+			size, err := io.Copy(io.Discard, r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			pack := writtenPack{strconv.FormatInt(size, 10), r.Header.Get("X-Amz-Checksum-Crc32c"), r.Header.Get("X-Amz-Meta-Sha256")}
+			objects[key] = pack
+			w.Header().Set("X-Amz-Checksum-Crc32c", pack.checksum)
+			w.Header().Set("ETag", `"11111111111111111111111111111111"`)
+		case http.MethodDelete:
+			requested := r.URL.Query().Get("versionId")
+			deletes = append(deletes, key+" "+requested)
+			if requested != "" && r.Header.Get("If-Match") != "" {
+				w.WriteHeader(http.StatusNotImplemented)
+				return
+			}
+			switch key {
+			case stale:
+				if version == oldVersion {
+					// Another writer uploads identical bytes just before S3 handles the delete.
+					version = newVersion
+					modified = packsStart.Add(30 * time.Minute)
+				}
+				if requested == version || requested == "" {
+					version = ""
+				}
+			case unversioned:
+				unversionedPresent = false
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Setenv("AWS_ENDPOINT_URL_S3", endpoint)
+	t.Setenv("AWS_REGION", "us-west-2")
+	t.Setenv("AWS_ACCESS_KEY_ID", "cache-writer")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "stand-in-key")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	run := newTestRunner(t, newRemote(t))
+	opts := testOptions(t, run)
+	opts.Bucket = "s3://example-legion-packs"
+	log := &syncLog{}
+	opts.Log = log.log
+	c := cacheOn(t, opts)
+	t.Cleanup(c.closeStore)
+	clock := clocktest.New(packsStart)
+	c.clock = clock
+	ctx := testwait.Context(t)
+	if err := c.refresh(ctx); err != nil || c.listed.Load() == nil {
+		t.Fatalf("first refresh did not publish the cached packs to S3: %v; log %q", err, log.all())
+	}
+
+	for _, tc := range []struct {
+		elapsed        time.Duration
+		headETag       string
+		headTimeOffset time.Duration
+		legacyVersion  string
+		denyLegacyHead bool
+		want           []string
+		current        string
+	}{
+		{elapsed: 29 * time.Minute, current: oldVersion},
+		{elapsed: 30 * time.Minute, headETag: changedETag, denyLegacyHead: true, current: oldVersion},
+		{elapsed: 30 * time.Minute, headTimeOffset: time.Second, legacyVersion: "null", current: oldVersion},
+		{elapsed: 30 * time.Minute, want: []string{stale + " " + oldVersion}, current: newVersion},
+		{elapsed: 31 * time.Minute, want: []string{stale + " " + oldVersion}, current: newVersion},
+		{elapsed: 60 * time.Minute, want: []string{stale + " " + oldVersion}, current: newVersion},
+		{elapsed: 61 * time.Minute, want: []string{stale + " " + oldVersion, stale + " " + newVersion}},
+	} {
+		mu.Lock()
+		headETag, headTimeOffset = etag, tc.headTimeOffset
+		if tc.headETag != "" {
+			headETag = tc.headETag
+		}
+		legacyVersion, denyLegacyHead = tc.legacyVersion, tc.denyLegacyHead
+		mu.Unlock()
+		clock.Set(packsStart.Add(tc.elapsed))
+		before := len(log.all())
+		c.syncPacks(ctx)
+		mu.Lock()
+		got := slices.Clone(deletes)
+		active, legacyPresent := version, unversionedPresent
+		mu.Unlock()
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("after %s with HEAD ETag %q and time offset %s, S3 delete requests are %q, want %q", tc.elapsed, headETag, tc.headTimeOffset, got, tc.want)
+		}
+		if active != tc.current || !legacyPresent {
+			t.Fatalf("after %s, current version = %q, want %q, unversioned object present = %t", tc.elapsed, active, tc.current, legacyPresent)
+		}
+		lines := log.all()[before:]
+		retry := "retire " + unversioned + " from bucket " + opts.Bucket + " failed; tried again at the next sync:"
+		if got := logged(lines, retry); got != tc.denyLegacyHead {
+			t.Errorf("after %s, retirement retry logged = %t, want %t for the unversioned pack: %q", tc.elapsed, got, tc.denyLegacyHead, lines)
+		}
+		if logged(lines, "deleted "+unversioned+" from bucket ") {
+			t.Errorf("after %s, the cache reported deleting the unversioned pack: %q", tc.elapsed, lines)
+		}
+	}
 }

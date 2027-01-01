@@ -1,6 +1,7 @@
 package record
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -17,6 +18,7 @@ type PullRequest struct {
 	Base               string
 	BaseMoved          string
 	HeadSHA            string
+	HeadConfirmed      bool
 	HeadUpdatedAt      time.Time
 	Draft              bool
 	DraftAt            time.Time
@@ -52,8 +54,6 @@ type PullRequest struct {
 	MergeReadFence     time.Time
 	ConflictingHead    string
 	ConflictRead       *ConflictRead
-	MergeForward       *MergeForward
-	ForwardRead        *ForwardRead
 	ConflictNotice     *ConflictNoticeState
 	MergeSHA           string
 	MergedAt           time.Time
@@ -76,7 +76,7 @@ func CompareMergeTimes(a, b *PullRequest) int {
 }
 
 func (p PullRequest) MergeSnapshot() Merge {
-	return Merge{Number: p.Number, Head: p.HeadSHA, SHA: p.MergeSHA, Base: p.Base, Repo: p.Repo, MergedAt: p.MergedAt}
+	return Merge{Number: p.Number, Head: p.HeadSHA, HeadConfirmed: p.HeadConfirmed, SHA: p.MergeSHA, Base: p.Base, Repo: p.Repo, MergedAt: p.MergedAt}
 }
 
 type PullRequestState string
@@ -122,7 +122,7 @@ const (
 )
 
 func (m MergeState) Mergeable() bool {
-	return m == MergeStateClean || m == MergeStateUnstable || m == MergeStateHasHooks
+	return m == MergeStateClean || m == MergeStateUnstable || m == MergeStateHasHooks || m == MergeStateBehind
 }
 
 type HeadChecks string
@@ -163,4 +163,9 @@ func (r LinkRefusal) OutOfSet() bool {
 
 func (r LinkRefusal) HoldsClose() bool {
 	return r == LinkRefusedUnserved || r == LinkRefusedUnreadable
+}
+
+func ConflictNotice(pr *PullRequest) string {
+	return fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with %s. The merger handles the conflict during merging.",
+		pr.Repo, pr.Number, pr.HeadSHA, pr.Base)
 }

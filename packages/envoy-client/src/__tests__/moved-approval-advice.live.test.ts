@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -41,8 +42,9 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
-      await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
+      await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();

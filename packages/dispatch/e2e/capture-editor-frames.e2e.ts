@@ -40,7 +40,7 @@ function commentFormats(frames: readonly DocumentFrame[]): Y.Item[] {
   );
 }
 
-// SLOW(>=2s): nine fresh documents through the real editor, each sequence waiting for the
+// SLOW(>=2s): eleven fresh documents through the real editor, each sequence waiting for the
 test("the mounted editor's update frames for each typed kind and plain blocks", async ({
   page,
 }, testInfo) => {

@@ -1,4 +1,5 @@
 import { includeAnswersTiming } from "./lib/answers-cursor-timing";
+import { dispatchRequestLine } from "./lib/dispatch-request-line";
 import {
   devSignIn,
   dispatchCall,
@@ -7,6 +8,13 @@ import {
   note,
   psql,
 } from "./lib/dispatch-results-rig";
+
+const factsOfHandWrittenRows = await Bun.file(
+  new URL(
+    "../../packages/envoy/internal/dispatch/store/storetest/facts/hand_written_rows.sql",
+    import.meta.url
+  )
+).text();
 
 const [dispatchUrl, serverLog] = process.argv.slice(2);
 const agentToken = process.env.ANSWERS_CURSOR_E2E_AGENT_TOKEN ?? "";
@@ -246,21 +254,21 @@ function requireOnlyChanged(changes: Changes, listed: SessionAnswer): void {
 }
 
 async function retractSecondAnswer(ask: string): Promise<string> {
+  await psql(databaseUrl, factsOfHandWrittenRows);
   const printed = await psql(
     databaseUrl,
     `select pg_advisory_xact_lock(${ownerLockNamespace}, hashtext('issue:${issue}'));
      select project_key, pg_current_xact_id() from issues where key = '${issue}' for no key update;
+     select by_hand.settle(id, 'resolved', null, jsonb_build_object(
+         'kind', 'retracted',
+         'reason', 'removed from the document in version ' || (
+           select coalesce(max(v.number), 0) + 1 from artifact_versions v
+           join artifacts a on a.id = v.artifact_id where a.issue_key = '${issue}' and a.is_primary),
+         'actor', '${JSON.stringify(settlementActor)}'::jsonb,
+         'at', now()))
+       from asks where id = '${ask}' and state = 'answered';
      with retracted as (
-       update asks set node_kind = null, node_address = null, state = 'resolved', answer = null,
-         resolution = jsonb_build_object(
-           'kind', 'retracted',
-           'reason', 'removed from the document in version ' || (
-             select coalesce(max(v.number), 0) + 1 from artifact_versions v
-             join artifacts a on a.id = v.artifact_id where a.issue_key = '${issue}' and a.is_primary),
-           'actor', '${JSON.stringify(settlementActor)}'::jsonb,
-           'at', now())
-       where id = '${ask}' and state = 'answered'
-       returning resolution
+       select resolution from asks where id = '${ask}' and resolution ->> 'kind' = 'retracted'
      ), answered as (
        select e.payload from events e
        where e.type = 'ask.answered' and e.payload ->> 'id' = '${ask}' order by e.id desc limit 1
@@ -289,32 +297,21 @@ async function retractSecondAnswer(ask: string): Promise<string> {
   return appended;
 }
 
-function logFields(line: string): Map<string, string> {
-  const fields = new Map<string, string>();
-  for (const match of line.matchAll(/([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g)) {
-    const [, key, raw] = match as unknown as [string, string, string];
-    let value = raw;
-    if (raw.startsWith('"')) {
-      try {
-        value = JSON.parse(raw) as string;
-      } catch {
-        value = raw.slice(1, -1);
-      }
-    }
-    fields.set(key, value);
-  }
-  return fields;
-}
-
-async function accessLines(agents: readonly string[]): Promise<Map<string, Map<string, string>>> {
+async function accessLines(
+  agents: readonly string[]
+): Promise<Map<string, Record<string, unknown>>> {
   const started = Date.now();
   for (;;) {
-    const lines = new Map<string, Map<string, string>>();
+    const lines = new Map<string, Record<string, unknown>>();
     for (const line of (await Bun.file(serverLog as string).text()).split("\n")) {
-      if (!line.includes('msg="dispatch: request"') || !line.includes(agentPrefix)) continue;
-      const fields = logFields(line);
-      const agent = fields.get("user_agent") ?? "";
-      if (fields.get("route")?.endsWith(answersRoute) && agent.startsWith(agentPrefix)) {
+      const fields = dispatchRequestLine(line);
+      const agent = fields?.user_agent;
+      if (
+        typeof agent === "string" &&
+        typeof fields?.route === "string" &&
+        fields.route.endsWith(answersRoute) &&
+        agent.startsWith(agentPrefix)
+      ) {
         lines.set(agent, fields);
       }
     }
@@ -351,7 +348,7 @@ function createdID(created: unknown, what: string): string {
 }
 
 console.log("== setup");
-await asPerson("POST", "/api/v1/projects", { key: project, name: "Answers cursor" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: project, name: "Answers cursor" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
 {
@@ -600,14 +597,14 @@ await step("after-with-max-chars", async () => {
 await step("db-ms", async () => {
   const lines = await accessLines(reads.map((read) => read.agent));
   const timing = (agent: string): string => {
-    const fields = lines.get(agent) as Map<string, string>;
-    return `status ${fields.get("status")}, db_ms ${fields.get("db_ms")}, db_calls ${fields.get("db_calls")}, elapsed_ms ${fields.get("elapsed_ms")}`;
+    const fields = lines.get(agent);
+    return `status ${fields?.status}, db_ms ${fields?.db_ms}, db_calls ${fields?.db_calls}, elapsed_ms ${fields?.elapsed_ms}`;
   };
   for (const read of reads) note(`${read.agent}: ${timing(read.agent)}`);
   const least = (group: string): { count: number; ms: number } => {
     const values = reads
       .filter((read) => includeAnswersTiming(read, group))
-      .map((read) => Number(lines.get(read.agent)?.get("db_ms")));
+      .map((read) => Number(lines.get(read.agent)?.db_ms));
     if (values.length === 0 || values.some((ms) => !Number.isFinite(ms))) {
       throw new Error(
         `the reads of ${group} answered no 200 that rendered its change whose line carries db_ms`

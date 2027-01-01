@@ -7,13 +7,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -86,13 +87,18 @@ func (e *endedFlights) record(key string, flight *syncFlight) {
 	}
 }
 
+func refusedAtCommit(err error) bool {
+	var refused *store.BeforeCommitError
+	return errors.As(err, &refused)
+}
+
 func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFlight, error) {
 	flight := &syncFlight{startedAt: time.Now()}
 	if !i.running.Begin(1) {
 		return flight, i.owner.Err()
 	}
 	defer i.running.Done()
-	detached := context.WithoutCancel(ctx)
+	detached := store.WithoutBeforeWrite(context.WithoutCancel(ctx))
 	marked, err := poolguard.ForConcurrentRead(detached)
 	if err != nil {
 		return flight, err
@@ -127,7 +133,10 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	owner, name, token, importErr := i.resolve(ctx, &source)
+	owner, name, token, importErr, err := i.resolve(ctx, &source)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, nil)
@@ -159,7 +168,8 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, retirement)
 	}
-	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit {
+	current := source.LastError == nil && !source.edgesWithoutKind
+	if current && source.LastCommit != nil && *source.LastCommit == commit {
 		switch {
 		case !authority:
 			return i.touch(ctx, source, commit, retirement)
@@ -216,8 +226,12 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if mapWrite != nil {
 		mapWrite.readSeq = readSeq
 	}
-	if source.LastError == nil && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
+	if current && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
 		return i.touch(ctx, source, commit, mapWrite)
+	}
+	if source.LastError != nil && source.failedTree != nil && *source.failedTree == archTreeSHA {
+		recorded := &contentFailure{kind: source.failedKind, tree: archTreeSHA, err: errors.New(*source.LastError)}
+		return i.failed(ctx, parent, source, recorded, flight, mapWrite)
 	}
 	files := map[string][]byte{}
 	if archEntry != nil {
@@ -228,7 +242,12 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		}
 		files, importErr = i.github.DirFiles(ctx, token, owner, name, listing)
 		if importErr != nil {
-			if !errors.Is(importErr, notes.ErrFileTooLarge) && !errors.Is(importErr, notes.ErrSetTooLarge) {
+			switch {
+			case errors.Is(importErr, notes.ErrFileTooLarge):
+				importErr = &contentFailure{kind: failedFileSize, tree: archTreeSHA, err: importErr}
+			case errors.Is(importErr, notes.ErrSetTooLarge):
+				importErr = &contentFailure{kind: failedSetSize, tree: archTreeSHA, err: importErr}
+			default:
 				githubreads.NoteFailure(ctx, importErr)
 			}
 			return i.failed(ctx, parent, source, importErr, flight, mapWrite)
@@ -236,14 +255,19 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	}
 	parsed, importErr := notes.Parse(files)
 	if importErr != nil {
-		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
+		return i.failed(ctx, parent, source, &contentFailure{kind: failedParse, tree: archTreeSHA, err: importErr}, flight, mapWrite)
 	}
 	updated, importErr := i.project(ctx, source, commit, archTreeSHA, files, parsed, flight, mapWrite)
-	if importErr != nil && !errors.Is(importErr, errSourceMoved) && !errors.Is(importErr, ErrNoSource) &&
-		!errors.Is(importErr, errSuperseded) {
+	if refusesNotes(importErr) {
 		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
 	}
 	return updated, importErr
+}
+
+func refusesNotes(err error) bool {
+	_, held := errors.AsType[heldComponentsError](err)
+	state := store.ReadSQLState(err)
+	return held || state.DataException() || state.IntegrityConstraintViolation()
 }
 
 func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error, flight *syncFlight, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
@@ -257,3 +281,19 @@ func (i *Importer) failed(ctx, parent context.Context, source loadedSource, impo
 	}
 	return updated, importErr
 }
+
+const (
+	failedParse    = "parse"
+	failedFileSize = "file_too_large"
+	failedSetSize  = "set_too_large"
+)
+
+type contentFailure struct {
+	kind string
+	tree string
+	err  error
+}
+
+func (f *contentFailure) Error() string { return f.err.Error() }
+
+func (f *contentFailure) Unwrap() error { return f.err }

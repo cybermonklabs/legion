@@ -2,6 +2,8 @@ package store
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 )
 
 func githubAuthorityExec(t *testing.T, database *Store, sql string, args ...any) {
@@ -107,6 +110,54 @@ func TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection(t *testing.T) {
 	}
 	if snapshot("bob") != bob {
 		t.Fatal("disconnect changed another principal's row or proof")
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the line of a failed revocation.
+func TestARevocationThatFailsLogsItsFieldsAndNotGitHubsAnswer(t *testing.T) {
+	const told = "told-by-github-not-a-secret"
+	raw := func(answer string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			connection, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Errorf("take the connection: %v", err)
+				return
+			}
+			defer func() { _ = connection.Close() }()
+			if _, err := connection.Write([]byte(answer)); err != nil {
+				t.Errorf("write the answer: %v", err)
+			}
+		}
+	}
+	database := openTestStore(t)
+	for _, answer := range []struct {
+		name, fields string
+		serve        http.HandlerFunc
+	}{
+		{"a refusal", "upstream_status=418", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, told, http.StatusTeapot) }},
+		{"an unreadable Location", "error_types=", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "http://["+told)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		}},
+		{"a broken status line", "error_types=", raw(told + "\r\n\r\n")},
+		{"a header line with no colon", "error_types=", raw("HTTP/1.1 204 No Content\r\nSet-Token " + told + "\r\n\r\n")},
+	} {
+		githubAuthorityExec(t, database, `delete from github_connections`)
+		connections, reader := githubAuthorityConnection(t, database)
+		github := httptest.NewServer(answer.serve)
+		t.Cleanup(github.Close)
+		logs := captureLogs(t)
+		principal := auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject}
+		if ended, err := connections.Unlink(t.Context(), principal, githuboauth.New("client", "client-secret", "", github.URL)); err != nil || ended.State != "unlinked" {
+			t.Errorf("%s: unlink = %+v, %v; want the connection ended", answer.name, ended, err)
+		}
+		out := logs.String()
+		if strings.Count(out, "GitHub did not revoke an unlinked GitHub account's token") != 1 || !strings.Contains(out, "github_user_id=10") || !strings.Contains(out, answer.fields) {
+			t.Errorf("%s: logged, want one line with github_user_id=10 and %s:\n%s", answer.name, answer.fields, out)
+		}
+		if strings.Contains(out, told) || strings.Contains(out, "throwaway_access") {
+			t.Errorf("%s: the log holds GitHub's words or the token:\n%s", answer.name, out)
+		}
 	}
 }
 

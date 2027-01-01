@@ -9,9 +9,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
+	"sync/atomic"
+	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/encoding"
+	"github.com/reearth/ygo/provider/websocket"
 )
 
 const (
@@ -22,8 +27,50 @@ const (
 	finalFrame                   = 0x80
 	maskedFrame                  = 0x80
 	maxFrameHeader               = 14
+	hocuspocusSync               = 0
 	hocuspocusAwareness          = 1
+	syncStep1                    = 0
 )
+
+type pageAwareness struct {
+	relay  *awarenessRelay
+	room   string
+	shares bool
+	client uint64
+	known  bool
+	came   bool
+	left   bool
+	aw     *awareness.Awareness
+}
+
+func (p *pageAwareness) admits(config websocket.ConnectionConfig) {
+	if p != nil {
+		p.shares = !config.ReadOnly || config.AwarenessWhileReadOnly
+	}
+}
+
+func (p *pageAwareness) ownOf(entries []awarenessEntry, greeted bool) []awarenessEntry {
+	if p == nil {
+		return entries
+	}
+	if greeted && !p.known && len(entries) == 1 && !entries[0].removed {
+		p.client, p.known = entries[0].client, true
+	}
+	if !p.known {
+		return entries
+	}
+	return slices.DeleteFunc(entries, func(entry awarenessEntry) bool { return entry.client != p.client })
+}
+
+func (p *pageAwareness) announce(entry awarenessEntry) {
+	if p.shares {
+		p.relay.announce(p, entry)
+	}
+}
+
+func (p *pageAwareness) leave() {
+	p.relay.leave(p)
+}
 
 func beginsMessage(opcode byte) bool {
 	return opcode == gws.TextMessage || opcode == gws.BinaryMessage
@@ -48,15 +95,23 @@ const (
 
 type awarenessLimitWriter struct {
 	http.ResponseWriter
-	room   string
-	logger *slog.Logger
-	end    *socketEnd
+	room     string
+	logger   *slog.Logger
+	end      *socketEnd
+	sockets  *atomic.Int64
+	received *time.Time
+	page     *pageAwareness
+	hijacked bool
 }
 
 func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, buffers, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err != nil {
 		return nil, nil, err
+	}
+	w.hijacked = true
+	if w.sockets != nil {
+		w.sockets.Add(1)
 	}
 	conn = &socketEndConn{Conn: conn, end: w.end}
 	var pending []byte
@@ -65,6 +120,7 @@ func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		pending = bytes.Clone(head)
 	}
 	filtered := newAwarenessLimitConn(conn, w.room, pending, w.logger, w.end)
+	filtered.received, filtered.page = w.received, w.page
 	buffers.Reader.Reset(filtered)
 	return filtered, buffers, nil
 }
@@ -86,6 +142,10 @@ type awarenessLimitConn struct {
 	key        [4]byte
 	completing bool
 	abandoned  bool
+	received   *time.Time
+	page       *pageAwareness
+	greeted    bool
+	own        *awarenessEntry
 }
 
 func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *slog.Logger, end *socketEnd) *awarenessLimitConn {
@@ -95,6 +155,9 @@ func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *s
 	}
 	return &awarenessLimitConn{Conn: conn, room: room, end: end, logger: logger, live: make(map[uint64]struct{}), src: bufio.NewReader(source)}
 }
+
+// CloseWrite shuts the connection's write side alone (closeWrite).
+func (c *awarenessLimitConn) CloseWrite() error { return closeWrite(c.Conn) }
 
 func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	if c.abandoned {
@@ -108,8 +171,13 @@ func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	if c.completing {
 		if left := int64(c.out.Len()) + c.through; left > 1 {
 			p = p[:min(int64(len(p)), left-1)]
-		} else if err := c.completeMessage(); err != nil {
-			return 0, err
+		} else {
+			if err := c.completeMessage(); err != nil {
+				return 0, err
+			}
+			read, err := c.out.Read(p)
+			c.receive()
+			return read, err
 		}
 	}
 	if c.out.Len() > 0 {
@@ -121,6 +189,12 @@ func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	read, err := c.src.Read(p)
 	c.through -= int64(read)
 	return read, err
+}
+
+func (c *awarenessLimitConn) receive() {
+	if c.received != nil {
+		*c.received = time.Now()
+	}
 }
 
 func (c *awarenessLimitConn) completeMessage() error {
@@ -137,6 +211,10 @@ func (c *awarenessLimitConn) completeMessage() error {
 		c.out.Reset()
 		c.abandoned = true
 		return c.discard()
+	}
+	if own := c.own; own != nil {
+		c.own = nil
+		c.page.announce(*own)
 	}
 	c.completing = false
 	return nil
@@ -223,6 +301,7 @@ func (c *awarenessLimitConn) decide(payload int64, final bool) error {
 		c.mode = limitAwareness
 		return c.collect(rest, final)
 	default:
+		c.greeted = kind == hocuspocusSync && bytes.HasPrefix(c.message[read:], []byte{syncStep1})
 		c.pass(rest, final)
 		return nil
 	}
@@ -246,7 +325,10 @@ func (c *awarenessLimitConn) collect(n int64, final bool) error {
 		return nil
 	}
 	c.mode = limitIdle
-	c.writeAwareness(c.allowed(c.message))
+	if update, passes := c.allowed(c.message); passes {
+		c.writeAwareness(update)
+	}
+	c.greeted = false
 	c.message = c.message[:0]
 	return nil
 }
@@ -256,6 +338,7 @@ func (c *awarenessLimitConn) skip(n int64, final bool) error {
 		return err
 	}
 	if final {
+		c.greeted = false
 		c.writeAwareness(nil)
 	}
 	return nil
@@ -295,16 +378,21 @@ func (c *awarenessLimitConn) unmask(start int) {
 	}
 }
 
-func (c *awarenessLimitConn) allowed(message []byte) []byte {
+func (c *awarenessLimitConn) allowed(message []byte) (update []byte, passes bool) {
 	update, err := encoding.NewDecoder(message).ReadVarBytes()
 	if err != nil {
 		logTo(c.logger).Debug("dispatch: drop a document socket's awareness message the filter cannot read", "room", c.room, "error", err)
-		return nil
+		return nil, true
 	}
 	entries, err := decodeAwarenessEntries(update)
 	if err != nil {
 		logTo(c.logger).Debug("dispatch: drop a document socket's awareness update the filter cannot read", "room", c.room, "error", err)
-		return nil
+		return nil, true
+	}
+	if entries = browserEntries(entries); len(entries) > 0 {
+		if entries = c.page.ownOf(entries, c.greeted); len(entries) == 0 {
+			return nil, false
+		}
 	}
 	kept := make([][]byte, 0, len(entries))
 	for _, entry := range entries {
@@ -322,12 +410,15 @@ func (c *awarenessLimitConn) allowed(message []byte) []byte {
 			continue
 		}
 		kept = append(kept, entry.raw)
+		if c.page != nil && c.page.known {
+			c.own = &awarenessEntry{client: entry.client, clock: entry.clock, raw: bytes.Clone(entry.raw), removed: entry.removed}
+		}
 	}
 	if dropped := len(entries) - len(kept); dropped > 0 {
 		logTo(c.logger).Debug("dispatch: drop the awareness clients a document socket may not hold",
 			"room", c.room, "dropped", dropped, "held", len(c.live), "limit", maxAwarenessClientsPerSocket)
 	}
-	return encodeAwarenessEntries(kept)
+	return encodeAwarenessEntries(kept), true
 }
 
 func (c *awarenessLimitConn) writeAwareness(update []byte) {

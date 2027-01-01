@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	command "github.com/sjawhar/envoy/infra/topology"
@@ -26,11 +28,12 @@ type listing struct {
 		MaxAge    string   `json:"maxAge"`
 		Replicas  int      `json:"replicas"`
 		Consumers []string `json:"consumers"`
+		Subjects  []string `json:"subjects"`
 	} `json:"stores"`
 }
 
 // `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
-// with its Raft room, and every row in order with its kind, owner, limits, copies and durables;
+// with its Raft room, and every row in order with its kind, owner, limits, copies, durables and subjects;
 // the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
 // durable.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
@@ -49,6 +52,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	for i, store := range declared {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)
 		require.Equal(t, store.Config().MaxBytes, listed.Stores[i].MaxBytes, store.Name())
+		require.Equal(t, store.Config().Subjects, listed.Stores[i].Subjects, store.Name())
 		switch listed.Stores[i].Name {
 		case "ENVOY_CI_REVISIONS", "ENVOY_NOTIFICATIONS":
 			t.Errorf("topology list includes an unmanaged stream: %s", listed.Stores[i].Name)
@@ -61,7 +65,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, 3, privateProjects.Replicas)
 	require.NotEmpty(t, privateProjects.Owner)
 	require.Empty(t, privateProjects.Consumers)
-	ci := listed.Stores[4]
+	ci := listed.Stores[5]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, "stream", ci.Kind)
 	require.Equal(t, "72h0m0s", ci.MaxAge)
@@ -69,6 +73,37 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Positive(t, ci.MaxBytes)
 	require.NotEmpty(t, ci.Owner)
 	require.Equal(t, []string{"clickhouse-ci"}, ci.Consumers)
+	type row struct {
+		Name, Kind, Owner, MaxAge string
+		MaxBytes                  int64
+		Replicas                  int
+		Consumers                 []string
+	}
+	var after []row
+	for _, store := range listed.Stores {
+		if slices.Contains([]string{"KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_presence", "KV_envoy_waiting_items"}, store.Name) {
+			after = append(after, row{store.Name, store.Kind, store.Owner, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
+		}
+	}
+	require.Equal(t, []row{
+		{"KV_envoy_merge_state", "bucket", "dispatch://INFRA-8494", "0s", -1, 3, []string{}},
+		{"KV_envoy_webhook_redelivery", "bucket", "dispatch://INFRA-7173", "72h0m0s", -1, 3, []string{}},
+		{"KV_envoy_presence", "stream", "dispatch://INFRA-7053", "1h0m0s", -1, 3, []string{}},
+		{"KV_envoy_waiting_items", "stream", "dispatch://INFRA-10021", "0s", 4 << 30, 3, []string{}},
+	}, after)
+	copies := listed.Stores[len(listed.Stores)-2]
+	require.Equal(t, "ENVOY_CI_COPIES", copies.Name)
+	require.Equal(t, "stream", copies.Kind)
+	require.Equal(t, "12h0m0s", copies.MaxAge)
+	require.Equal(t, 3, copies.Replicas)
+	require.Equal(t, int64(1_002_000_000_000), copies.MaxBytes)
+	require.Equal(t, []string{"dispatch-ci"}, copies.Consumers)
+	receipts := listed.Stores[len(listed.Stores)-1]
+	require.Equal(t, "ENVOY_CI_RECEIPTS", receipts.Name)
+	require.Equal(t, "72h0m0s", receipts.MaxAge)
+	require.Equal(t, 3, receipts.Replicas)
+	require.Equal(t, int64(303_000_000_000), receipts.MaxBytes)
+	require.Equal(t, []string{"dispatch-ci-receipts"}, receipts.Consumers)
 	require.Equal(t, "bucket", listed.Stores[0].Kind)
 }
 
@@ -96,6 +131,35 @@ func TestTopologyListIncludesIntake(t *testing.T) {
 	require.Equal(t, 3, bodies.Replicas)
 }
 
+func TestTopologyListGivesEachRowItsSubjects(t *testing.T) {
+	t.Parallel()
+	data, err := command.ListingJSON([]topology.Store{
+		{Stream: &nats.StreamConfig{Name: "TWO", Subjects: []string{"a.>", "b.*"}}},
+		{Stream: &nats.StreamConfig{Name: "NONE"}},
+		{Bucket: &nats.KeyValueConfig{Bucket: "kept"}},
+		{Object: &nats.ObjectStoreConfig{Bucket: "bodies"}},
+	})
+	require.NoError(t, err)
+	var listed struct {
+		Stores []struct {
+			Name     string    `json:"name"`
+			Subjects *[]string `json:"subjects"`
+		} `json:"stores"`
+	}
+	require.NoError(t, json.Unmarshal(data, &listed), string(data))
+	got := map[string][]string{}
+	for _, store := range listed.Stores {
+		require.NotNil(t, store.Subjects, "%s lists no subjects", store.Name)
+		got[store.Name] = *store.Subjects
+	}
+	require.Equal(t, map[string][]string{
+		"TWO":        {"a.>", "b.*"},
+		"NONE":       {},
+		"KV_kept":    {"$KV.kept.>"},
+		"OBJ_bodies": {"$O.bodies.C.>", "$O.bodies.M.>"},
+	}, got)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTopologyApplyRecognizesGoogleAudience(t *testing.T) {
 	var stdout, stderr bytes.Buffer
@@ -119,7 +183,7 @@ func TestTopologyListPrintsTheCIEventsRowAtBothKindsLimit(t *testing.T) {
 	require.Equal(t, 0, command.Command(t.Context(), []string{"list", "--json"}, &stdout, &stderr), stderr.String())
 	var listed listing
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &listed), stdout.String())
-	ci := listed.Stores[4]
+	ci := listed.Stores[5]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, int64(134_836_387_840), ci.MaxBytes)
 	jobsAlone := topology.Declared()

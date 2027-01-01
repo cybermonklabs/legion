@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -27,7 +27,7 @@ const windowBucketAge = 2 * session.GoneHorizon
 func newWindowRig(t *testing.T) *windowRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), answeredPublishes(t))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestARoleHolderInsideTheLiveWindowReadsLiveOnEveryRoleRoute(t *testing.T) {
 		publisher := testnats.Connect(t, rig.url)
 		t.Cleanup(publisher.Close)
 		item := publishRoleMessage(t, publisher, role, "on the role lane")
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the core publish on %s: %v", item.Topic, err)
 		}
 		forwarded := rig.awaitHeldForSession(t, holder, item.EventID, "the role lane's forward")

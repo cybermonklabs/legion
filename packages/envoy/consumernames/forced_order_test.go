@@ -237,8 +237,6 @@ func requireEvery(t *testing.T, got, want []uint64, what string) {
 	}
 }
 
-// Replace through the protocol under the predecessor's held write: the replacement, a name never
-// made before, delivers every message after the predecessor's floor.
 func TestForcedOrderAReplacementThroughTheProtocolUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
 	for _, topo := range forcedorder.Topologies {
 		t.Run(topo.Name, func(t *testing.T) {
@@ -253,7 +251,7 @@ func TestForcedOrderAReplacementThroughTheProtocolUnderAHeldWriteDeliversEveryMe
 				t.Fatal(err)
 			}
 			held := r.heldConsumer(t, sel.Record.Current, seqs)
-			sel, err = names.Select(ctx, "ses-replace", nil)
+			sel, err = names.Select(ctx, "ses-replace")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -270,8 +268,6 @@ func TestForcedOrderAReplacementThroughTheProtocolUnderAHeldWriteDeliversEveryMe
 	}
 }
 
-// Delete through the protocol, then Ensure, under the deleted consumer's held write: the consumer
-// created again at the start the delete saved delivers every message after the floor.
 func TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
 	for _, topo := range forcedorder.Topologies {
 		t.Run(topo.Name, func(t *testing.T) {
@@ -303,10 +299,6 @@ func TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEv
 	}
 }
 
-// The meta-apply holds outlast Ensure's create, so Ensure answers a candidate with no leader.
-// Release only when awaitLed has read that candidate unled: a fetch that skips awaitLed cannot
-// release the holds and closes without the messages it must deliver. A server whose info answers
-// an unapplied candidate "not found" runs anEnsureWhoseHeldCandidateReadsAbsent instead.
 func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *testing.T) {
 	r := newProtocolRig(t, forcedorder.Topologies[2])
 	ctx := testwait.Context(t)
@@ -357,10 +349,10 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 	names := r.live.names("p1")
 	held, fresh := "", ""
 	var votes []*testnats.Hold
-	names.cfg.Reserved = func(ctx context.Context, _ string, op Op) error {
+	names.cfg.Store = reservedStore{r.live.store, func(ctx context.Context, op Op) {
 		if held == "" {
 			held = op.Candidate
-			return nil
+			return
 		}
 		fresh = op.Candidate
 		group := ""
@@ -399,8 +391,7 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 			t.Fatalf("control: the held candidate %s answered led by %s while its group's votes are held, want no leader", held, info.Cluster.Leader)
 		}
 		t.Logf("control: the held candidate %s answered with no leader while its group's votes are held", held)
-		return nil
-	}
+	}}
 	r.AwaitEveryCopyStored(t, r.live.conn, testStream)
 	create := r.live.family.create(logical)
 	sel, _, err := names.Ensure(ctx, logical, CreateRequest{Create: func(ctx context.Context, name string, start Start) (*jetstream.ConsumerInfo, error) {
@@ -437,7 +428,7 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 	if record, _, err := r.live.store.Read(ctx, logical); err != nil || record.Current != fresh || !slices.Contains(record.Retired, held) {
 		t.Fatalf("the record while the server holds %s = %+v, %v; want current %s and %s retired", held, record, err, fresh, held)
 	}
-	if deleted, err := names.Cleanup(ctx, logical); err != nil || deleted != 1 {
+	if deleted, _, err := names.Cleanup(ctx, logical); err != nil || deleted != 1 {
 		t.Fatalf("Cleanup = %d, %v; want the held candidate %s deleted", deleted, err, held)
 	}
 	if record, _, err := r.live.store.Read(ctx, logical); err != nil || record.Current != fresh || slices.Contains(record.Retired, held) {

@@ -21,13 +21,7 @@ var (
 )
 
 func baselineText(covers []Covered, body string) string {
-	var text strings.Builder
-	text.WriteString(baselineMarker + "\n" + directivePrefix + "from " + craftedFrom + "\n" + directivePrefix + "release " + craftedRelease + "\n")
-	for _, c := range covers {
-		text.WriteString(c.Line() + "\n")
-	}
-	text.WriteString(body)
-	return text.String()
+	return Baseline{From: craftedFrom, Release: craftedRelease, Covers: covers}.Header() + body
 }
 
 func coveredRecords(migrations []Migration, versions ...int) []Covered {
@@ -99,12 +93,25 @@ func TestABaselineLoadsWithItsPinnedRecords(t *testing.T) {
 	}
 }
 
+func TestABaselineHeaderReadsBackAsItself(t *testing.T) {
+	t.Parallel()
+	ordinary := loadSet(t, craftedOrdinary())
+	written := Baseline{From: strings.Repeat("c", 40), Release: strings.Repeat("d", 40), Covers: coveredRecords(ordinary, 1, 2)}
+	got, err := Load(mapFS(withFile(craftedOrdinary(), "0004_baseline.up.sql", written.Header()+"select 1;\n")), "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baseline := got[len(got)-1]; baseline.Version != 4 || !reflect.DeepEqual(baseline.Baseline, &written) {
+		t.Errorf("the baseline = version %d, %+v; want version 4, %+v", baseline.Version, baseline.Baseline, written)
+	}
+}
+
 func TestTheLoaderRefusesABaselineItsFilesRefuse(t *testing.T) {
 	t.Parallel()
 	ordinary := loadSet(t, craftedOrdinary())
 	covers := coveredRecords(ordinary, 1, 2, 3)
 	good := baselineText(covers, "select 1;\n")
-	header := baselineMarker + "\n" + directivePrefix + "from " + craftedFrom + "\n" + directivePrefix + "release " + craftedRelease + "\n"
+	header := Baseline{From: craftedFrom, Release: craftedRelease}.Header()
 	replace := func(text, old, new string) string {
 		if !strings.Contains(text, old) {
 			t.Fatalf("%q holds no %q", text, old)
@@ -166,6 +173,8 @@ func TestTheLoaderRefusesABaselineItsFilesRefuse(t *testing.T) {
 			want: []string{"migration 0003_c.up.sql line 2: -- pgmigrate:release is read only in a baseline's header"}},
 		"a baseline with no covers line": {files: withFile(craftedOrdinary(), "0004_baseline.up.sql", header+"select 1;\n"),
 			want: []string{"baseline 0004_baseline.up.sql line 4: want a covers line"}},
+		"a statement timeout declaration, which ExecBaseline does not apply": {files: withFile(craftedOrdinary(), "0004_baseline.up.sql", baselineText(covers, "-- pgmigrate:statement-timeout 20m\nselect 1;\n")),
+			want: []string{"baseline 0004_baseline.up.sql line 7 declares a statement timeout, which ExecBaseline does not apply"}},
 		"a newer baseline that does not cover what an older one covers": {files: withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", good), "0005_baseline.up.sql", baselineText(covers[1:], "select 1;\n")),
 			want: []string{"baseline 0005_baseline.up.sql does not cover " + covers[0].Line() + " as the older baseline 0004_baseline.up.sql does"}},
 		"a newer baseline that pins another record of a file an older one covers": {files: withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", good), "0005_baseline.up.sql",
@@ -217,7 +226,7 @@ func TestABaselineManifestSurvivesAPermittedEditOfACoveredFile(t *testing.T) {
 	covers := coveredRecords(ordinary, 1, 2, 3)
 	baseline := baselineText(covers, "select 1;\n")
 	edited := craftedC + "\n-- a comment\n-- replaces: 0003_c.up.sql sha256:" + sha256Hex(craftedC) + "\n"
-	checkEdits(t, StatementRule, withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), "0003_c.up.sql", edited), 3, 1)
+	checkEdits(t, withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), "0003_c.up.sql", edited), 3, 1)
 	set := loadSet(t, withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), "0003_c.up.sql", edited))
 	if got := set[len(set)-1].Baseline.Covers[2]; got != covers[2] {
 		t.Errorf("the baseline's record of 0003_c = %+v, want the pinned %+v", got, covers[2])
@@ -407,8 +416,16 @@ func TestRecordBaselineWritesThePinnedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	newest := set[len(set)-1]
-	if err := RecordBaseline(ctx, conn, table, set, newest); err != nil {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := RecordBaseline(ctx, tx, table, set, newest)
+	if err != nil {
 		t.Fatalf("RecordBaseline: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 	rows, err := ReadRecorded(ctx, conn, table)
 	if err != nil {
@@ -424,6 +441,13 @@ func TestRecordBaselineWritesThePinnedRecords(t *testing.T) {
 	if !reflect.DeepEqual(rows, want) {
 		t.Errorf("rows = %+v\nwant %+v", rows, want)
 	}
+	wantVersions := make([]int, len(want))
+	for i, row := range want {
+		wantVersions[i] = row.Version
+	}
+	if !reflect.DeepEqual(recorded, wantVersions) {
+		t.Errorf("RecordBaseline answered %v, want the versions it recorded, %v", recorded, wantVersions)
+	}
 	if missing, err := UnrecordedCovers(ctx, conn, table, newest); err != nil || len(missing) != 0 {
 		t.Errorf("UnrecordedCovers = %v, %v; want none", missing, err)
 	}
@@ -432,5 +456,55 @@ func TestRecordBaselineWritesThePinnedRecords(t *testing.T) {
 	}
 	if missing, err := UnrecordedCovers(ctx, conn, table, newest); err != nil || !slices.Equal(missing, []int{2}) {
 		t.Errorf("UnrecordedCovers after the delete = %v, %v; want [2]", missing, err)
+	}
+}
+
+// A ledger insert that a trigger turns into no row is refused, so no runner reports a version it
+// did not record.
+func TestALedgerInsertThatRecordsNoRowIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ordinary := loadSet(t, craftedOrdinary())
+	covers := coveredRecords(ordinary, 1, 2, 3)
+	set := loadSet(t, withFile(craftedOrdinary(), "0004_baseline.up.sql", baselineText(covers, "select 1;\n")))
+	conn := connect(t, ctx, testpg.URL(t))
+	const table = "schema_migrations"
+	for _, statement := range []string{
+		"create table " + table + " (version bigint primary key, applied_at timestamptz not null default now(), " + IdentityColumns + ")",
+		`create function suppress_version_two() returns trigger language plpgsql as $$
+		begin
+			if new.version = 2 then
+				return null;
+			end if;
+			return new;
+		end $$`,
+		"create trigger suppress_version_two before insert on " + table + " for each row execute function suppress_version_two()",
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Record(ctx, conn, table, ordinary[0]); err != nil {
+		t.Fatalf("Record of version 1, which the trigger lets through: %v", err)
+	}
+	if err := Record(ctx, conn, table, ordinary[1]); err == nil {
+		t.Error("Record of version 2, which the trigger turns into no row, answered no error")
+	}
+	if _, err := conn.Exec(ctx, "delete from "+table); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorded, err := RecordBaseline(ctx, tx, table, set, set[len(set)-1]); err == nil {
+		t.Errorf("RecordBaseline, whose covered version 2 the trigger turns into no row, answered %v and no error", recorded)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := conn.QueryRow(ctx, "select count(*) from "+table).Scan(&left); err != nil || left != 0 {
+		t.Errorf("after the caller rolled back, %s holds %d rows (%v), want none of the baseline's", table, left, err)
 	}
 }

@@ -1,13 +1,19 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func decisionsFormsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
@@ -120,7 +126,9 @@ func TestOneTickOfTheFormsDutyDrainsBothQueues(t *testing.T) {
 		t.Fatalf("settle the decisions comment's forms row as the release before does: %v", err)
 	}
 
-	wait := service.refsFormsTick(context.Background(), []*formsDrain{newFormsDrain(refs.RefsFormsOwed), newFormsDrain(refs.RefsDecisionsFormsOwed)})
+	duty := newFormsDuty()
+	duty.drains = []*formsDrain{newFormsDrain(refs.RefsFormsOwed), newFormsDrain(refs.RefsDecisionsFormsOwed)}
+	wait := service.refsFormsTick(context.Background(), duty)
 
 	if wait != BlockIndexReconcileInterval {
 		t.Fatalf("the tick asks to wait %v, want the interval %v: neither queue was full", wait, BlockIndexReconcileInterval)
@@ -149,7 +157,9 @@ func TestAFullFormsQueueDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 		t.Fatalf("settle the comment's forms row as the release before does: %v", err)
 	}
 
-	wait := service.refsFormsTick(ctx, []*formsDrain{newFormsDrain(refs.RefsFormsOwed), newFormsDrain(refs.RefsDecisionsFormsOwed)})
+	duty := newFormsDuty()
+	duty.drains = []*formsDrain{newFormsDrain(refs.RefsFormsOwed), newFormsDrain(refs.RefsDecisionsFormsOwed)}
+	wait := service.refsFormsTick(ctx, duty)
 
 	if wait != blockIndexStep {
 		t.Fatalf("the tick asks to wait %v, want %v: the forms queue's pass was full", wait, blockIndexStep)
@@ -175,7 +185,9 @@ func TestAFailedFormsPassDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 	forms := newFormsDrain(refs.RefsFormsOwed)
 	forms.cursor = refs.Owed{Queue: refs.RefsFormsOwed, Kind: "comment", ID: "not-a-uuid", EnqueuedAt: time.Now()}
 
-	wait := service.refsFormsTick(context.Background(), []*formsDrain{forms, newFormsDrain(refs.RefsDecisionsFormsOwed)})
+	duty := newFormsDuty()
+	duty.drains = []*formsDrain{forms, newFormsDrain(refs.RefsDecisionsFormsOwed)}
+	wait := service.refsFormsTick(context.Background(), duty)
 
 	if wait != BlockIndexReconcileInterval {
 		t.Fatalf("the tick asks to wait %v, want the interval %v: no queue reported a full batch", wait, BlockIndexReconcileInterval)
@@ -230,6 +242,8 @@ func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowT
 		"refs_forms_owed":                formsOwedRows(t, database),
 		"refs_store_forms_owed":          storeFormsOwedRows(t, database),
 		"refs_result_forms_owed":         resultFormsOwedRows(t, database),
+		"refs_one_source_owed":           oneSourceOwedRows(t, database),
+		"refs_one_source_seed_owed":      oneSourceSeedOwedRows(t, database),
 		"refs_decisions_forms_owed":      decisionsFormsOwedRows(t, database),
 		"refs_decisions_forms_seed_owed": decisionsFormsSeedOwedRows(t, database),
 	} {
@@ -242,50 +256,162 @@ func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowT
 // If this test fails because it is brittle, delete it.
 func TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
-	ctx := context.Background()
+	requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty(t, refs.RefsDecisionsFormsSeedOwed)
+}
+
+func (d *formsDuty) queues() []*formsDrain {
+	return append(append([]*formsDrain{}, d.drains...), d.one.live, d.one.bootstrap)
+}
+
+func bootstrapDrainOf(t *testing.T, drains []*formsDrain, queue refs.OwedQueue) *formsDrain {
+	t.Helper()
+	var found *formsDrain
+	for _, drain := range drains {
+		if drain.queue == queue {
+			if found != nil {
+				t.Fatalf("the duty drains %s twice", queue.Table())
+			}
+			found = drain
+		}
+	}
+	if found == nil || !found.oneShot {
+		t.Fatalf("the duty's drain of %s is %#v, want a one-shot drain of that bootstrap queue", queue.Table(), found)
+	}
+	return found
+}
+
+func requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty(t *testing.T, queue refs.OwedQueue) {
+	t.Helper()
+	database := storetest.Open(t)
+	logs := &logtest.Recorder{}
+	service := newTestServiceOnTo(t, database, slog.New(logs))
+	ctx := testwait.ReadingContext(t)
+	type progress struct {
+		Wait         time.Duration
+		Owed         int
+		Done         bool
+		Visited      bool
+		ReadError    error
+		ContextError error
+	}
+	readTick := func(duty *formsDuty, drain *formsDrain) progress {
+		wait := service.refsFormsTick(ctx, duty)
+		owed, err := queue.Count(ctx, database.Pool)
+		return progress{Wait: wait, Owed: owed, Done: drain.done, ReadError: err, ContextError: ctx.Err()}
+	}
 	oweGoneDocuments := func(count int) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `
-			insert into refs_decisions_forms_seed_owed (kind, id) select 'artifact', gen_random_uuid() from generate_series(1, $1::int)
+			insert into `+queue.Table()+` (kind, id) select 'artifact', gen_random_uuid() from generate_series(1, $1::int)
 		`, count); err != nil {
-			t.Fatalf("owe the bootstrap queue %d gone documents: %v", count, err)
+			t.Fatalf("owe %s %d gone documents: %v", queue.Table(), count, err)
 		}
 	}
+	completeBootstrap := func(duty *formsDuty, drain *formsDrain) {
+		t.Helper()
+		if drain.done {
+			t.Fatalf("%s is already done before the duty runs", queue.Table())
+		}
+		testwait.Until(t, queue.Table()+" to become empty and done, then the duty to become idle", func() (progress, bool) {
+			wasDone := drain.done
+			state := readTick(duty, drain)
+			if state.ReadError != nil || state.ContextError != nil {
+				return state, false
+			}
+			if state.Done && state.Owed != 0 {
+				t.Fatalf("%s is done with %d rows still owed", queue.Table(), state.Owed)
+			}
+			if queue == refs.RefsOneSourceSeedOwed && !wasDone && state.Done && state.Wait != BlockIndexReconcileInterval {
+				t.Fatalf("the final bootstrap drain of %s completed, but the same tick asks to wait %v, want %v", queue.Table(), state.Wait, BlockIndexReconcileInterval)
+			}
+			switch state.Wait {
+			case blockIndexStep:
+			case BlockIndexReconcileInterval:
+				if state.Owed != 0 || !state.Done {
+					t.Fatalf("the duty is idle with %s owing %d rows and done %t", queue.Table(), state.Owed, state.Done)
+				}
+			default:
+				t.Fatalf("the duty asks to wait %v, want %v while busy or %v when idle", state.Wait, blockIndexStep, BlockIndexReconcileInterval)
+			}
+			return state, state.Wait == BlockIndexReconcileInterval
+		})
+	}
 	oweGoneDocuments(blockIndexDocumentBatch + 1)
-	drains := newFormsDrains()
-	seed := drains[len(drains)-1]
-	if seed.queue != refs.RefsDecisionsFormsSeedOwed || !seed.oneShot {
-		t.Fatalf("the duty's last drain is %#v, want the one-shot drain of the bootstrap queue", seed)
+	duty := newFormsDuty()
+	seed := bootstrapDrainOf(t, duty.queues(), queue)
+	if owed, err := queue.Count(ctx, database.Pool); err != nil || owed != blockIndexDocumentBatch+1 || seed.done {
+		t.Fatalf("%s owes %d rows and is done %t before the first tick, want %d rows and not done: %v",
+			queue.Table(), owed, seed.done, blockIndexDocumentBatch+1, err)
 	}
-
-	if wait := service.refsFormsTick(ctx, drains); wait != blockIndexStep || seed.done {
-		t.Fatalf("after a pass that left a document owed the tick asks to wait %v and the drain is done %v, want %v and not done", wait, seed.done, blockIndexStep)
+	first := readTick(duty, seed)
+	if first.ReadError != nil || first.ContextError != nil {
+		t.Fatalf("read the first duty tick of %s: %+v", queue.Table(), first)
 	}
-	if wait := service.refsFormsTick(ctx, drains); wait != BlockIndexReconcileInterval || !seed.done {
-		t.Fatalf("after the pass that emptied the queue the tick asks to wait %v and the drain is done %v, want %v and done", wait, seed.done, BlockIndexReconcileInterval)
+	if first.Wait != blockIndexStep || first.Done || first.Owed == 0 {
+		t.Fatalf("after the first tick of %s: %+v, want %v, not done and rows still owed", queue.Table(), first, blockIndexStep)
 	}
+	completeBootstrap(duty, seed)
 
 	oweGoneDocuments(1)
-	if wait := service.refsFormsTick(ctx, drains); wait != BlockIndexReconcileInterval {
-		t.Fatalf("the tick asks to wait %v after the drain was done, want %v", wait, BlockIndexReconcileInterval)
-	}
-	if owed := decisionsFormsSeedOwedRows(t, database); len(owed) != 1 {
-		t.Fatalf("the bootstrap queue holds %v after a tick that should not read it, want the row written after the drain was done", owed)
-	}
+	testwait.Until(t, "the duty to become idle without reading the completed "+queue.Table(), func() (progress, bool) {
+		state := readTick(duty, seed)
+		if state.ReadError != nil || state.ContextError != nil {
+			return state, false
+		}
+		if state.Owed != 1 || !state.Done {
+			t.Fatalf("%s owes %d rows and is done %t after completion, want the inserted row untouched and done", queue.Table(), state.Owed, state.Done)
+		}
+		switch state.Wait {
+		case blockIndexStep, BlockIndexReconcileInterval:
+		default:
+			t.Fatalf("the completed duty asks to wait %v, want %v while busy or %v when idle", state.Wait, blockIndexStep, BlockIndexReconcileInterval)
+		}
+		return state, state.Wait == BlockIndexReconcileInterval
+	})
 
-	failing := newFormsDrains()
-	failing[len(failing)-1].cursor = refs.Owed{Queue: refs.RefsDecisionsFormsSeedOwed, Kind: "artifact", ID: "not-a-uuid", EnqueuedAt: time.Now()}
-	if _, err := database.Pool.Exec(ctx, `delete from refs_decisions_forms_seed_owed`); err != nil {
-		t.Fatalf("empty the bootstrap queue: %v", err)
+	failing := newFormsDuty()
+	failed := bootstrapDrainOf(t, failing.queues(), queue)
+	failed.cursor = refs.Owed{Queue: queue, Kind: "artifact", ID: "not-a-uuid", EnqueuedAt: time.Now()}
+	if _, err := database.Pool.Exec(ctx, `delete from `+queue.Table()); err != nil {
+		t.Fatalf("empty %s: %v", queue.Table(), err)
 	}
-	service.refsFormsTick(ctx, failing)
-	if failing[len(failing)-1].done {
-		t.Fatal("a pass of the bootstrap queue that failed ended its drain, want it read again")
-	}
-	failing[len(failing)-1].cursor = refs.Owed{}
-	service.refsFormsTick(ctx, failing)
-	if !failing[len(failing)-1].done {
-		t.Fatal("a pass of the bootstrap queue that ran and found it empty did not end its drain")
-	}
+	testwait.Until(t, "the duty to report "+queue.Table()+"'s invalid cursor and idle cadence without ending its drain", func() (progress, bool) {
+		before := len(logs.Records())
+		state := readTick(failing, failed)
+		if state.ReadError != nil || state.ContextError != nil {
+			return state, false
+		}
+		if state.Done {
+			t.Fatalf("a pass of %s that failed ended its drain, want it read again", queue.Table())
+		}
+		state.Visited = slices.ContainsFunc(logs.Records()[before:], func(record slog.Record) bool {
+			if record.Level != slog.LevelError || record.Message != "dispatch: refs forms reconciliation" {
+				return false
+			}
+			var loggedQueue string
+			var loggedError error
+			record.Attrs(func(attribute slog.Attr) bool {
+				switch attribute.Key {
+				case "queue":
+					loggedQueue = attribute.Value.Resolve().String()
+				case "error":
+					loggedError, _ = attribute.Value.Resolve().Any().(error)
+				}
+				return true
+			})
+			return loggedQueue == queue.Table() && loggedError != nil
+		})
+		switch state.Wait {
+		case blockIndexStep:
+		case BlockIndexReconcileInterval:
+			if !state.Visited {
+				t.Fatalf("the duty is idle without a new invalid-cursor error for %s", queue.Table())
+			}
+		default:
+			t.Fatalf("the failing duty asks to wait %v, want %v while busy or %v when idle", state.Wait, blockIndexStep, BlockIndexReconcileInterval)
+		}
+		return state, state.Visited && state.Wait == BlockIndexReconcileInterval
+	})
+	failed.cursor = refs.Owed{}
+	completeBootstrap(failing, failed)
 }

@@ -1,6 +1,6 @@
 # Edits allowed in a copied file
 
-A file under `src/` is a copy when the `sjawhar/proof-sdk` fork's commit 24a5fc94915cda5704897c497af6312c140db40d holds it at the same path; `src/directive-factories.ts` and `src/html-flow.ts` are copies from micromark (below), and the rest are legion's own.
+A file under `src/` is a copy when the `sjawhar/proof-sdk` fork's commit 24a5fc94915cda5704897c497af6312c140db40d holds it at the same path; `src/directive-factories.ts` and `src/html-flow.ts` are copies from micromark, `src/editor/schema/headless-schemas.ts` copies Milkdown's presets, and `src/editor/schema/proof-marks.ts`, `src/editor/schema/frontmatter.ts` and `src/editor/schema/code-block-ext.ts` copy the pinned tarball (all below); the rest are legion's own.
 That commit stays the audit source when the upstream pin (`docs/upstream.md`) moves.
 The copies keep their MIT license (`LICENSE`), as do the declarations the upstream tarball packs beside the fork's sources; legion's own files, `scripts/` and `tests/` are Apache-2.0.
 
@@ -13,14 +13,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 3. `src/tests/headless-no-dom.test.ts` imports `../lib-headless.js` in place of the fork's built `dist/headless.js`; its banner, the comment beside that import and the case's name follow.
 
-4. `src/editor/schema/block-ids.ts` extends the upstream code-block and frontmatter schemas itself (`codeBlockSchemaExt`, `frontmatterSchema`) and reads `withDomAttributes` from `./dom-attributes`.
+4. `src/editor/schema/block-ids.ts` names the nodes that carry a block id (`BLOCK_ID_NODES`), which `./block-ids-plugin.ts` extends for the live editor and `src/proof-schema.ts` for the headless engine, in place of extending the code-block, frontmatter and preset schemas itself, and reads `withDomAttributes` from `./dom-attributes`.
 
 5. `src/editor/schema/block-ids.ts`'s default id generator is `uuidV4` from `./uuid`, in place of `crypto.randomUUID`.
 
 6. The copy-attributes fix in `src/block-schema.ts` and `src/tests/block-schema.test.ts`: `typedBlockSpec` moved out of `blockSchemaPlugins`'s `$nodeSchema` callback and exported, `attributeText` lifted out of `markdownAttrs`, the new `domAttributeName`, `domAttrs` and `parsedDomAttrs`, the parse rule's `getAttrs` and `contentElement`, the `withDomAttributes` wrapper on `toDOM`, and the suite's cases for all of it.
 
 7. `src/lib.ts` installs its peer cursors through `collabCursorPlugin` from `./collab-cursor-plugin` instead of calling `yCursorPlugin` itself.
-    It builds the editor a batch of top-level blocks at a time through `./progressive-build`: `constructProofEditor` builds it hidden and empty, its construction's `bind` fills it, `createProofEditor` runs the two back to back, and the options and handle members that build needs (`beforeBuild`, `betweenBatches`, `onBatch`, `reveal`) are new; the peer cursors go in a task of their own once the binding has adopted the build.
+    It builds the editor a batch of top-level blocks at a time through `./progressive-build`: `constructProofEditor` builds it hidden and empty, its construction's `bind` fills it, `createProofEditor` runs the two back to back, and the options and handle members that build needs (`beforeBuild`, `betweenBatches`, `onBatch`, `reveal`) are new; `beforeBuild` runs once the handle exists, and one that throws ends the editor through `handle.destroy`, as a build that fails does; the peer cursors go in a task of their own once the binding has adopted the build.
     Right after the view exists it puts the editable in the box of `./view-container` (`keepTheEditableInItsBox`), so a change of the plugin set leaves the editable, and the reader's focus, where they are.
 
 8. `src/lib.ts` installs `trailingNewlineInputPlugin` from `./trailing-newline-input`, with a comment naming the typing it takes from the browser.
@@ -35,22 +35,29 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 13. `src/lib.ts` installs `referenceDecorationsPlugin`, routes the handle's new `setReferences` through `./reference-decorations`, and re-exports its `EditorReferences`, `ReferenceCandidate` and `ReferenceTarget`; `src/lib.css` holds the rules that draw a reference's title on one line, cut with an ellipsis, and hide the stored text under it.
 
-14. `src/dispatch-marks.ts`'s `dispatchAsk` schema declares `excludes: ''`, so two readers' asks may cover the same text; `removeAskMark` removes that mark's instance by id, not every `dispatchAsk` over its range, and the parse runner closes its own span of nested asks, not every open ask.
+14. `src/dispatch-marks.ts`'s `dispatchAsk` schema declares `excludes: ''`, so two readers' asks may cover the same text, and the parse runner closes its own span of nested asks, not every open ask.
 
 15. `src/dispatch-mark-events.ts` reads the mark a click or a hover names from `./record-mark-target` instead of taking the innermost mark span.
 
 16. `src/dispatch-action-bar.ts`'s Comment, Suggest and Ask buttons and its exported `commentOnSelection` take one path, `ActionBarController.act`, which marks nothing for an empty or stale range or a read-only view, and `src/lib.ts` exposes `commentOnSelection` on the handle.
+    `act`, `positionBar` and `lastRange` take a list of ranges (`TextRanges` from `./selected-text`, legion's own), which `selectedText` reads: one for each selected table cell that holds a word, or the selection's own.
+    `runAction` writes each mark with `createRecordMark` and takes a refused one off with `removeRecordMark`, both from `./record-mark-retype`, since upstream's `deleteMark` does not see a comment with an empty body; `src/dispatch-marks.ts`'s `markText`, which `createAskMark` calls too, puts one mark on every range in one transaction, since the server reads a mark from the first update that holds it.
+    The bar hides Suggest, and `act` refuses it, for two or more selected cells.
+    `src/dispatch-marks.ts`'s `MarkAction` and the handle's `remarkMark` and `focusComment` in `src/lib.ts` take `"apart"` as a placement, for a quote of more than one table cell, and `focusComment` goes to the first of a mark's ranges.
+    `src/lib.css` draws the background of a selected table cell (`.selectedCell`), and none for the browser's own selection in it, so that every selected cell looks the same.
+    `src/tests/dispatch-action-bar-position.test.ts` passes `positionBar` a list, and has a case for the box over several ranges.
 
 17. Comments on a read-only document.
     `src/lib.ts`'s `readOnly` option and `setReadOnly` give way to the `access` option and `setAccess` (`'edit' | 'comment' | 'read'`), which make the view editable for `'edit'` alone and hand the mode to the bar's own `setAccess`.
     The bar hides itself on a read-only view unless its access is `'comment'` and the selection holds text, and then offers Comment alone, which writes no mark and reports a `quote-comment` action with the selection's range.
+    Where text that is not selected stands between the selected cells, it reports nothing and says why in the bar, through `createCellsApartNotice` from `./cells-apart-notice`, legion's own, until the selection changes; `src/lib.css` sets the width of that sentence.
     The bar's touch focus loss (`editorLostFocus`) hides it on an editable view alone.
     `src/dispatch-marks.ts`'s `MarkAction` carries the `quote-comment` kind.
     `src/tests/dispatch-action-bar-position.test.ts`'s view double declares `editable: true`, its element double declares `hidden`, and it has a case for a touch view that turns read-only with comment access after losing focus.
 
 18. `src/block-schema.ts` exports `typedBlockRefusal`, the refusal `visit` throws, and `src/lib-headless.ts`'s `readOnly` option reads typed blocks through `remarkReadOnlyDirectives` from `./read-only-directives` in place of `remarkTypedBlocks`, as the `'readOnly'` mode of the parse list's typed-block step (59).
 
-19. `src/lib-headless.ts` takes `renderBlock` and passes it through `createProofSchema` to `blockSchemaPlugins`, as `src/lib.ts` passes it directly, and re-exports `HostBlockRenderer`, with the case in `src/tests/block-schema.test.ts` that a host drawing keeps the block's copy attributes.
+19. `src/lib-headless.ts` takes `renderBlock` and passes it through `createProofSchema` to `typedBlockSpecs`, as `src/lib.ts` passes it to `blockSchemaPlugins`, and re-exports `HostBlockRenderer`, with the case in `src/tests/block-schema.test.ts` that a host drawing keeps the block's copy attributes.
 
 20. `src/block-schema.ts`'s `remarkTypedBlocks` reads its source through `markdownSource` from `./typed-block-drawing`, and `src/lib-headless.ts`'s default mode runs `remarkUnfitTypedBlocks` after `remarkTypedBlocks`, as the `'strict'` mode of the parse list's typed-block step (59).
 
@@ -88,7 +95,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     A read-only editor's `setMarkdown`, the collab sync and the headless engine still read all of them.
 
 28. Editors that write no marks of Proof's own.
-    `src/lib.ts`'s `proofMarks` option (true by default): set to `false`, the editor installs neither `authoredTrackerPlugin`, nor `markPopoverPlugin` and `arrowCommentPlugin`, nor `dispatchActionBarPlugin`, and registers no popover hook.
+    `src/lib.ts`'s `proofMarks` option (true by default): set to `false`, the editor installs neither `authoredTrackerPlugin` nor `dispatchActionBarPlugin`.
     So it offers no Comment, Suggest or Ask on a selection and writes no mark from one, records no authorship on what a person types, and its `commentOnSelection` answers false; `CreateProofEditorOptions` and `commentOnSelection`'s comment say so.
     Dispatch sets it for a priority's description, which it saves as markdown; `tests/proof-marks.test.ts` holds both settings.
 
@@ -96,7 +103,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 30. Annotations, casts and assertions that make a file type-check, each of which erases before runtime.
 
-31. `src/lib.ts` imports `linkSchema` from `@milkdown/preset-commonmark` and uses it right before `commonmark`, with a comment saying why, and `src/lib-headless.ts` gets the same `linkSchema`-first order and `new Set(plugins)` deduplication loop through `createProofSchema` (`./proof-schema.ts`), so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
+31. `src/lib.ts` imports `linkSchema` from `@milkdown/preset-commonmark` and uses it right before `commonmark`, with a comment saying why, and `src/lib-headless.ts` gets the same `link`-first mark order through `createProofSchema` (`./proof-schema.ts`), so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
@@ -156,7 +163,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 52. `src/lib.css` holds the rule that ends a peer's caret label at the caret (`.proof-collab-cursor__label--inward`), which `./collab-cursor-plugin` puts on a label that would pass the end of its box.
 
 53. Readings, and the ask node that holds an ask's answer.
-    In `src/block-schema.ts`: the `ask` attribute kind, read through `assertScalarReference` from `./block-pointers` (item 78); a type's `parents`, which `validateBlockSchema` checks, and which put the type in no node group but after the content of each parent it names (`admittedAfterContent`, `typedBlockContent`, `TypedBlockSpecContext`); an attribute whose `markdown` is false, which markdown neither carries nor sets; a server attribute, which holds no default (`writtenDefault`); and a paste of a typed block naming something of another issue than the document's, which is not read as that block (`otherIssueRefusal`, and `blockSchemaPlugins`' `documentRef`).
+    In `src/block-schema.ts`: the `ask` attribute kind, read through `assertScalarReference` from `./block-pointers` (item 78); a type's `parents`, which `validateBlockSchema` checks, and which put the type in no node group but after the content of each parent it names (`admittedAfterContent`, `typedBlockContent`, `TypedBlockSpecContext`); an attribute whose `markdown` is false, which markdown neither carries nor sets; a server attribute, which holds no default (`writtenDefault`); and a paste of a typed block naming something of another issue than the document's, which is not read as that block (`otherIssueRefusal`, and `typedBlockSpecs`' `documentRef`).
     In `src/typed-block-commands.ts`: `validateValue`'s `ask` case, `dispatchUnlessRefused`'s `otherIssueRefusal`, and a block menu that offers no type naming parents.
     In `src/lib.ts`: the comment on `documentRef` naming `otherIssueRefusal`, and the pass of `documentRef` to `blockSchemaPlugins`.
     In the suites: `src/tests/block-schema.test.ts`'s cases for the ask attribute, the attribute markdown never carries, the reading, the ask or decision holding readings, and the refusal of another issue; and `src/tests/typed-block-commands.test.ts`'s insert case, whose ask holds no `state`.
@@ -182,7 +189,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 60. A load repairs no table.
     `src/lib.ts` puts `proofTableEditingPlugin` from `./table-editing`, legion's own, in `gfm`'s place of `tableEditingPlugin`, and its `setMarkdown` and `setDocumentJSON` load their document through `./document-load` (90), which sets that module's `DOCUMENT_LOAD_META` on the transaction that loads it: prosemirror-tables' `fixTables` waits for a table's first edit.
 
-61. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
+61. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` and then `tabStaysPlugin` from `./tab-stays` after the reference picker.
 
 62. The collab-free display entry (`@legion/proof-editor/display`).
     `src/editor/schema/block-ids.ts` keeps the schema half and `withBlockIds`, and drops the ProseMirror plugin half and its `y-prosemirror` import, which move to `./block-ids-plugin.ts`; `src/tests/block-ids.test.ts` and `src/tests/typed-block-commands.test.ts` import `createBlockIdsPlugin` from `../editor/schema/block-ids-plugin.js`.
@@ -201,7 +208,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     The direct `handleKeyDown` asks `menuKeyDown` before the ask guard; an Undo or Redo key goes before both, through the wrapper that 66 names.
     The handle adds `setInsertHost`, `resolvePendingPicture` (using the editor's `parserCtx`), `removePendingPicture` and `insertPendingPicture`.
     `src/lib.ts` re-exports `EditorInsertHost`, `FileInsertion`, `PendingPicture` and `RetryPlace`.
-    `src/lib.css` positions and styles the editor menu, its gutter buttons and the link address box (`.proof-link-box`).
+    `src/lib.css` positions the editor menu, its gutter buttons and the link address box (`.proof-link-box`), draws the link address box's frame, and keeps the touch spacing of the menu rows and of the link address box; the controls take their look from `@legion/design/dom` (97).
     `src/block-schema.ts` exports `elementVersions`, which `./link-box` reads to find whether the editor may create the link mark.
 
 66. Shared Undo in `src/lib.ts`, through `./shared-undo`.
@@ -222,7 +229,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/lib.css` imports `./outliner.css`.
     `src/dispatch-action-bar.ts`'s `getAnchorBox` measures each end of the selection through `coordsOutsideFolds` from `./outliner-folds` in place of `view.coordsAtPos`, so an end a fold hides is measured at its fold and the read lays out none of what the fold hides, and `src/tests/dispatch-action-bar-position.test.ts`'s view doubles declare the `domAtPos` that function reads.
 
-68. `src/lib.ts` installs `sublistOnMarkerLineSchema` from `./empty-list-paragraph` right after the block-id plugins, and `src/lib-headless.ts` gets it right after the block-id schemas through `createProofSchema` (`./proof-schema.ts`).
+68. `src/lib.ts` installs `sublistOnMarkerLineSchema` from `./milkdown-plugins`, which applies `./empty-list-paragraph`'s `sublistOnMarkerLine` to the gfm preset's list item, right after the block-id plugins, and `src/lib-headless.ts` gets the same spec right after the block-id specs through `createProofSchema` (`./proof-schema.ts`).
     `sublistOnMarkerLineSchema` keeps block ids and writes a list item that opens with an empty paragraph and holds a heading or a sublist next without that paragraph, so the heading or the sublist's first line goes on the item's marker line, as the Go renderer writes it.
     It does so for a heading of any level, and for a sublist only where that line can interrupt a paragraph: the sublist is a bullet list or an ordered list starting at 1, and the first line of its first item holds more than list markers.
     It writes a task whose first child is an empty paragraph and whose second child is a bullet list, an ordered list or a heading as a plain item, which that rule then takes as any other item: a task's box cannot stand before a line break, no Markdown reads an empty task back as a task, and the Go renderer writes an empty task as a plain empty item and refuses one that holds more.
@@ -247,6 +254,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 71. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
 
 72. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`, and right after it `caretOnFocusPlugin` from `./caret-on-focus`.
+    Behind them it installs `breakBeforeTheLastKeymap` from `./break-before-the-last`.
 
 73. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes, while on a view only read its `mousedown` listener on the editable takes a press inside that selection as a press on words (`pressOnDefinedWords` from `./define-press`); `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, reads the page's selection first (`selectionToDefine` from `./define-press`) and takes the same path, with `tests/define-selection.test.ts` holding both.
 
@@ -345,9 +353,74 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
 
+94. `src/lib.ts` imports `saveInputBeforeTeardown` from `./flush-input`, legion's own, and the construction's new member of that name, declared on `ProofEditorConstruction` with its doc comment, calls it with the construction's view, so a host has the editor take the input its page holds that the editor has not read before it tears the editor down.
+
+95. The headless engine without Milkdown's editor.
+    `src/block-schema.ts`'s `blockSchemaPlugins` gives way to `typedBlockSpecs`, which validates the schema and answers each type's name and `typedBlockSpec`; legion's own `./milkdown-plugins` wraps each of those specs in a `$nodeSchema` for the live editor.
+    `src/dispatch-marks.ts`'s `dispatchAskAttr`, `dispatchAskSchema` and `dispatchMarkPlugins` give way to the plain spec `dispatchAskSpec`, whose `toDOM` spreads no attribute context, which nothing set; `./milkdown-plugins` wraps it in a `$markSchema`.
+    `src/editor/schema/block-ids.ts` drops `blockIdSchemas`, its imports of the presets and of the fork's code-block and frontmatter schemas, and the `Ctx` and `$NodeSchema` types they needed; `./block-ids-plugin.ts` builds the live editor's block-id plugins (4).
+    `src/lib.ts` takes `frontmatterSchema`, `codeBlockSchemaExt`, `proofMarkPlugins`, `dispatchMarkPlugins`, `blockSchemaPlugins`, `sublistOnMarkerLineSchema`, `configureDispatchLinks` and `milkdownRemarkPlugins` from `./milkdown-plugins` in place of the fork's schema modules, `./dispatch-links`, `./dispatch-marks`, `./block-schema`, `./empty-list-paragraph` and `./remark-plugins`, and installs them without casts.
+    `src/lib-headless.ts` builds its schema with `createProofSchema` without awaiting it, and keeps no document for a view context (`currentDoc`, `viewDoc`), which only the commonmark preset's paragraph writer read.
+    `tests/headless-schemas.test.ts` and `tests/markdown-round-trip-corpus.test.ts`, legion's own, hold the headless and live paths to one another.
+
+96. `src/lib.ts` installs `dispatchLinkOpenPlugin` when the host supplies an opener, in place of the fork's hover action card.
+    The editor interprets the gesture and the host chooses the destination.
+    `src/lib.css` omits the fork's hover action card styles.
+
+97. `src/dispatch-action-bar.ts` builds the selection bar's buttons with `createButton` from `@legion/design/dom` in the `selection-bar` look, and `src/lib.css` drops the rules that drew them (`.dispatch-action-bar button`, its `:hover` and its `[data-touch="true"]` form).
+    `src/lib.css` keeps the position and layer of the editor menu and the position of its gutter buttons, takes the link address box's colours from the design roles `--color-surface`, `--color-text` and `--color-border`, and drops the rules that drew the menu, its items, the buttons, and the link address box's label, input and buttons.
+    For a coarse pointer it keeps the menu rows at least 44 px tall at every width, and from 48rem it puts 16 px between the link address box's field and its buttons, so their touch areas stay apart.
+
+98. The editor without the fork's mark popover.
+    `src/lib.ts` installs neither `markPopoverPlugin` nor `arrowCommentPlugin`, which the fork installs for an editor with no `onMarkClick` and no `onMarkHover`, and registers no `window.proof` hook.
+    The fork's `src/dispatch-popover-hook.ts` is not copied, `src/lib.css` omits the rules of the popover and of its strip on a phone, and `MarkAction` in `src/dispatch-marks.ts` omits the popover's acts.
+    The selection bar is the only thing that the editor offers on selected words.
+
+99. Linked images.
+    `src/lib.ts` installs `linkedImageSchemas(opts.nativeLinkPath)` from `./milkdown-plugins` right after `commonmarkPreset`, and `linkedImagePastePlugin` from the same module right after `clipboard`; both wrap the plain specs and the paste transform of `./editor/schema/linked-image`, legion's own (`linkedImageNodeSpec`, `linkedImageLinkSpec`, `withoutImageLinkMarks`), and `src/lib-headless.ts` gets the same two specs in place of the image and link copies (95) through `createProofSchema` (`./proof-schema.ts`).
+    That module's `remarkLinkedImages` runs right after `remarkInlineLinks` as a plugin of the parse list (59), and the headless serializer registers its writer as one of the list's extensions of how Markdown is written.
+    So a link around one whole image is read as an image that keeps the link in its `link` and `linkTitle` attributes, and is drawn, pasted and written back with it, by the headless engine and by the live editor's paste and `setMarkdown`, each line feed and carriage return of its link title written as `&#10;` or `&#13;`.
+    A copy out of Chromium holds the browser's own drawing of a picture that did not load right after that picture; the drawing does not count as content of the link, so the picture keeps the link, and a parse rule of the image leaves out the drawing's words.
+    Table-cell HTML paste in `src/clipboard-paste.ts` also applies `withoutImageLinkMarks` after parsing each cell, since that path reparses HTML after the clipboard plugin's slice transform.
+
+100. The editor's styles on the scale and the roles of `@legion/design`.
+    `src/lib.css` and `src/outliner.css` take their text sizes, spaces, corners, colours and layers from that package's scale and roles, so a host of the editor loads its theme (`@legion/design/theme.css`).
+    The menus, the link address box, the selection bar, the outline handle and the line that shows where a dragged block goes stand on the layer of the package's popups (`--layer-popup`); the gutter buttons have no layer of their own.
+    `src/lib.css` omits the fork's rules that no element of this editor has (`.attestation-*`, `.mark-selection-bar*`, the variables of the provenance colours and gutter, and `--content-max-width`).
+    It omits what the host draws: the default colours and font (the host gives `--bg-color`, `--text-color`, `--font-family` and the colours of code and quotes), the sizes of `h1` to `h3`, the size of code in a line, the colour of links, and the looks of inserted, deleted and replaced words (`span[data-proof="suggestion"]`, `.mark-replace-insert`) and of the words a comment is being written on (`.mark-compose-anchor`).
+    It holds the rules of `h1` to `h3`, equal without their sizes, as one, sizes the code in a block, writes the line that opens a diagram's source in ordinary letters, and draws no line over that source.
+    It keeps the fork's text of 16 px on a line of 1.6 with bold headings: a document's text is content, and content keeps its sizes when the controls around it move to the scale.
+    It also keeps the indent of a list (`1.5em`), since the numbers in it grow with the text, and the full round of the selection bar, since the theme has no variable for it.
+    In a slot (`.not-prose`), where the host draws parts of its own in smaller text, it keeps the fork's space under paragraphs, lists, their items, headings and code blocks, its space around a rule and its size of code, all measured from that text; the head and the foot of a decision's card are slots too, but there Dispatch's `styles.css` takes the editor's rules back.
+
+101. A copy of a record's marked words, beside 9.
+     `src/lib.ts` installs `recordMarkCopiesPlugin` from `./record-mark-copies` and `compositionPastePlugin` from `./composition-paste` right after `recordMarkHistoryPlugin`, with a comment naming both modules.
+     It imports `editorViewOptionsCtx` from `@milkdown/core` and, in its last `config`, sets the view's own `clipboardTextSerializer` to that module's `copiedText`, over the schema, the editor's serializer and the names of `opts.blockSchema`'s typed blocks, with a comment saying why: the copy's plain text writes each typed block's id and no comment, suggestion or ask span.
+     A paste or a drop keeps a record's mark only where no other text of the document carries it, and only where it moves or replaces text under that mark or brings it from this editor's own last copy or cut.
+     A paste of plain text whose Markdown writes the mark itself keeps it too, where no other text carries it.
+     The first paste of this editor's own last cut keeps it also directly beside text that carries it, since the two are then one place, but only while the text under the mark is exactly what the cut left and no block that is not drawn yet holds the mark: where the cut words are back, the paste is a second copy.
+     A pasted cell keeps it also where the record marked the same words in the cell that it replaces; otherwise one repetition of the pasted cells keeps it.
+
+102. `src/editor/schema/block-ids.ts`'s doc comment on `BLOCK_ID_ATTR` states the one rule for a duplicated id, a cut's move with it, which the block-id plugin and the document service's `EnsureBlockIDs` both follow.
+     The doc comment on `createBlockIdsPlugin` (`./block-ids-plugin.ts`) says how the editor reads an edit for that rule, and `src/block-id-transfers.ts`, legion's own, holds the rules of a paste, a drop and a cut.
+
+103. `src/lib.ts` installs `transfersPlugin` from `./transfers`, legion's own, which decides once how each paste, drop and cut came, right before `blockIdPlugins`, with a comment saying why: its paste and drop handlers run before every later plugin's.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.
 Each function of `src/directive-factories.ts` differs from its source in micromark-extension-directive 4.0.0 by the join, the type annotations and casts, the order of its imports (33) and the marks around `valueUnquoted` (64) alone.
 `src/html-flow.ts` differs from micromark-core-commonmark 2.0.3's `dev/lib/html-flow.js` by the construct's name, the one line its notice quotes and the comment above that line, the import of `blankLine` from the package rather than a copy of it, the type annotations, and the order of its imports (33) alone.
 Both sources are the files the packages published, before the repository's patches: `patches/micromark-core-commonmark@2.0.3.patch` changes neither.
+
+## The Milkdown preset copies
+
+`src/editor/schema/headless-schemas.ts` copies the node and mark schemas of `@milkdown/preset-commonmark` and `@milkdown/preset-gfm` 7.22.1, the table cell alignment of `patches/@milkdown%2Fpreset-gfm@7.22.1.patch`, and the table specs that prosemirror-tables 1.8.5's `tableNodes` builds for them, under their MIT notices, so the headless engine loads none of Milkdown's editor packages.
+Each spec differs from its source by these edits alone: it is a plain spec in place of a `$nodeSchema` or `$markSchema` plugin; each attribute context the presets read is replaced by what it holds in Dispatch's editor, which is nothing, except the hard break's attributes, the heading id's default generator, and the link's, which `dispatchHrefAttribute` gives as `configureDispatchLinks` sets it; the emphasis and strong markers default to `*`, as the headless engine's remark options, which set neither, gave them; the paragraph writer leaves out the branch for `remark-preserve-empty-line`, which neither the editor nor the headless engine installs; each `parseDOM` rule's guard that refuses an element that is not an `HTMLElement` is one helper, `html`; `sanitizeLinkHref` is exported, for the anchor of a linked image (96); and the type annotations, the formatting and the names (`…Spec`).
+`tests/headless-schemas.test.ts` builds the presets at the pinned version and fails when a copy differs from its preset in its attributes, content, groups, `parseDOM` rules (read on HTML elements and on SVG elements of the same names), `toDOM`, or Markdown runners, so a Milkdown upgrade that drifts fails it.
+
+## The three schema copies of the pinned tarball
+
+`src/editor/schema/proof-marks.ts`, `src/editor/schema/frontmatter.ts` and `src/editor/schema/code-block-ext.ts` copy the files at those paths of the pinned tarball (`proof-sdk-dc6a852b2ab45463dc9d3d17762235450c8ff0d6.tgz`, `docs/upstream.md`), not of the audit commit, which predates the nestable comment and suggestion spans and still wraps the two nodes in `withBlockIdSpec`.
+Each differs from its source by these edits alone: each schema is a plain spec (`proofSuggestionSpec`, `proofCommentSpec`, `proofFlaggedSpec`, `proofApprovedSpec`, `proofAuthoredSpec`, listed in `proofMarkSpecs`; `frontmatterSpec`; `codeBlockSpecExt`) in place of a `$markSchema` or `$nodeSchema` plugin; the `$markAttr` and `$nodeAttr` contexts, which nothing set, are gone, with their spread in each `toDOM`; `frontmatter.ts` exports its spec alone; `code-block-ext.ts` drops `stripProofFromMeta`, which nothing called, the unused `childOffset` parameter of `extractProofMarks`' loop, the unused `Mark` import, and the `meta` its writer computed and never used, reads `btoa`, `atob` and `Buffer` through typed casts, and writes a fence's `meta` only when the block holds marks; the source's comments are gone, as `tools/uncomment` strips them; and the type annotations (30) and Biome's formatting.
+The live editor wraps the same objects in `./milkdown-plugins` (95).

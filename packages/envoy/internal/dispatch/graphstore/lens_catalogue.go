@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -45,8 +46,8 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 	if err := checkLensKind(kind); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`, kind.ID); err != nil {
-		return "", fmt.Errorf("take the lock of lens kind %s: %w", kind.ID, err)
+	if err := lockLensKind(ctx, tx, kind.ID); err != nil {
+		return "", err
 	}
 	if _, held, err := ReadNode[LensKindAttributes](ctx, tx, KindLensKind, kind.ID); err != nil {
 		return "", fmt.Errorf("read whether the catalogue holds lens kind %s: %w", kind.ID, err)
@@ -82,6 +83,13 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 		return "", err
 	}
 	return source, nil
+}
+
+func lockLensKind(ctx context.Context, tx pgx.Tx, id string) error {
+	if _, err := advisorystore.LockLensKind(id).Exec(ctx, tx); err != nil {
+		return fmt.Errorf("take the lock of lens kind %s: %w", id, err)
+	}
+	return nil
 }
 
 func checkLensKind(kind LensKind) error {

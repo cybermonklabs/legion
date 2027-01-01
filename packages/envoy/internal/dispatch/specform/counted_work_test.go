@@ -62,11 +62,11 @@ type countedJudgment struct {
 
 // countedBinary builds this package's test binary with coverage counters in countedPackages into
 // t's temporary directory and returns its path: `go test -c` with -covermode=atomic, the one mode
-// a GOFLAGS of -race, which reaches this build, allows. The build reads the environment and none
-// of the flags this build was given (-race, -tags), and it reads the packages it counts from their
-// files on disk, through no -overlay (pmdoc's heavy_bodies_test.go found that a coverage build
-// applies none to the packages it puts counters in), so a change of the code under test, such as a
-// planted walk, is made in the tree.
+// a GOFLAGS of -race, which reaches this build, allows. The build reads the environment and, of the
+// flags this build was given, only -tags (testcheckout.Tags), and it reads the packages it counts
+// from their files on disk, through no -overlay (pmdoc's heavy_bodies_test.go found that a coverage
+// build applies none to the packages it puts counters in), so a change of the code under test, such
+// as a planted walk, is made in the tree.
 func countedBinary(t *testing.T) string {
 	t.Helper()
 	if root := os.Getenv("TEST_SRCDIR"); root != "" {
@@ -77,7 +77,7 @@ func countedBinary(t *testing.T) string {
 		return filepath.Join(root, filepath.FromSlash(rel))
 	}
 	binary := filepath.Join(t.TempDir(), "specform.test")
-	countedGo(t, "the build of the counted test binary", "test", "-c", "-o", binary,
+	countedGo(t, "the build of the counted test binary", "test", "-c", "-tags", testcheckout.Tags, "-o", binary,
 		"-covermode=atomic", "-coverpkg="+strings.Join(countedPackages(t), ","), ".")
 	return binary
 }
@@ -88,7 +88,7 @@ func countedBinary(t *testing.T) string {
 // (text), golang.org/x/text and the rest.
 func countedPackages(t *testing.T) []string {
 	t.Helper()
-	listed := countedGo(t, "go list of the packages this one imports", "list", "-deps",
+	listed := countedGo(t, "go list of the packages this one imports", "list", "-tags", testcheckout.Tags, "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".")
 	var packages []string
 	for _, line := range strings.Split(listed, "\n") {
@@ -110,12 +110,8 @@ func countedGo(t *testing.T, what string, args ...string) string {
 	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = testcheckout.Dir(t)
-	out, err := testgo.Output(cmd)
-	if ctx.Err() != nil {
-		// go can exit 0 as the deadline passes.
-		if err == nil {
-			err = fmt.Errorf("%s exited 0; its standard output:\n%s", cmd, out)
-		}
+	out, ended, err := testgo.OutputWithin(ctx, cmd)
+	if ended {
 		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline: %v",
 			t.Name(), what, err)
 	}

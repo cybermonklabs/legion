@@ -15,20 +15,21 @@ func Class(err error) error {
 	if err == nil {
 		return nil
 	}
-	text := class(err, "the server")
+	classed := &classified{text: class(err, "the server"), err: err}
 	var worded *classified
 	var re *oauth2.RetrieveError
-	if !errors.As(err, &worded) && errors.As(err, &re) && re.Response != nil && answerCodes[re.ErrorCode] {
-		text += " " + re.ErrorCode
+	if !errors.As(err, &worded) && errors.As(err, &re) && re.Response != nil && RegisteredCode(re.ErrorCode) && !Cut(re.Body) {
+		classed.text += " " + re.ErrorCode
+		classed.code = re.ErrorCode
 	}
-	return &classified{text, err}
+	return classed
 }
 
 func Masked(err error, text string) error {
 	if err == nil {
 		return nil
 	}
-	return &classified{text, err}
+	return &classified{text: text, err: err}
 }
 
 func BrokerAnswer(err error) (*oauth2.RetrieveError, bool) {
@@ -49,12 +50,35 @@ func BrokerAnswer(err error) (*oauth2.RetrieveError, bool) {
 	return nil, false
 }
 
+// Refusal returns the code and the description that Class, Cause or CauseAt printed of the token
+// endpoint's refusal err wraps, the description as Description prints it. Both are "" where they
+// withheld the answer, and the description where they printed its code alone.
+func Refusal(err error) (code, description string) {
+	switch e := err.(type) {
+	case *classified:
+		return e.code, e.description
+	case *oauth2.RetrieveError:
+		if _, coded := codedAnswer(e); coded {
+			return e.ErrorCode, Description(e.ErrorDescription)
+		}
+	case interface{ Unwrap() error }:
+		return Refusal(e.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, branch := range e.Unwrap() {
+			if code, description := Refusal(branch); code != "" {
+				return code, description
+			}
+		}
+	}
+	return "", ""
+}
+
 func Answered(status int, body []byte) string {
 	text := fmt.Sprintf("the server answered HTTP %d", status)
 	var answer struct {
 		Error json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal(body, &answer) != nil || len(answer.Error) == 0 {
+	if Cut(body) || json.Unmarshal(body, &answer) != nil || len(answer.Error) == 0 {
 		return text
 	}
 	var code string
@@ -67,11 +91,17 @@ func Answered(status int, body []byte) string {
 		}
 		code = google.Status
 	}
-	if answerCodes[code] {
+	if RegisteredCode(code) {
 		text += " " + code
 	}
 	return text
 }
+
+// RegisteredCode reports whether code is one of the error codes a refusal may print
+// (answerCodes). Such a code is a constant of the specification that registers it, the same
+// whichever server answers it, so a caller that prints it prints no text the server chose; any
+// other code is the server's own text.
+func RegisteredCode(code string) bool { return answerCodes[code] }
 
 var answerCodes = map[string]bool{
 	"invalid_request": true, "invalid_client": true, "invalid_grant": true, "unauthorized_client": true,
@@ -94,13 +124,13 @@ func File(err error) error {
 	var call *os.SyscallError
 	switch {
 	case errors.As(err, &path):
-		return &classified{operation(path.Op, path.Err), err}
+		return &classified{text: operation(path.Op, path.Err), err: err}
 	case errors.As(err, &link):
-		return &classified{operation(link.Op, link.Err), err}
+		return &classified{text: operation(link.Op, link.Err), err: err}
 	case errors.As(err, &call):
-		return &classified{operation(call.Syscall, call.Err), err}
+		return &classified{text: operation(call.Syscall, call.Err), err: err}
 	default:
-		return &classified{"the call failed", err}
+		return &classified{text: "the call failed", err: err}
 	}
 }
 

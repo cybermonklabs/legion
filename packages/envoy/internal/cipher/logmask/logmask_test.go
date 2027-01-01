@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -29,6 +30,7 @@ var (
 	digitsFirst  = placeholder.Prefix + "0123AbCd4567EfGh89IjKlMnOpQrStUv"
 	digitsInside = placeholder.Prefix + "AbCd0123EfGh4567IjKl89MnOpQrStUv"
 	mintedHeld   = placeholder.MintedPrefix("approve") + "RrEeSsUuLlTtGgRrAaNnTt0123456789"
+	privateKey   = strings.Join([]string{"-----BEGIN RSA", "PRIVATE KEY-----\nNotASecret\nNotASecretEither\n-----END RSA PRIVATE KEY-----"}, " ")
 	realValue    = strings.Join([]string{"sk", "live", "REAL", "VALUE", "7f3c9a1e5b2d"}, "-")
 	at           = time.Date(2026, 11, 18, 21, 0, 0, 0, time.UTC)
 )
@@ -153,7 +155,7 @@ func brokerLines(t *testing.T, with func(slog.Handler) slog.Handler, message str
 	t.Helper()
 	var alone, through logtest.Buffer
 	lineOf(t, logging.NewCloudHandler(&alone), with, message, attrs...)
-	lineOf(t, logging.NewCloudHandler(Writer(&through)), with, message, attrs...)
+	lineOf(t, logging.NewCloudHandlerThrough(&through, Writer), with, message, attrs...)
 	return alone.String(), through.String()
 }
 
@@ -366,7 +368,7 @@ func TestTheMaskMasksEveryPlaceAPlaceholderReachesALine(t *testing.T) {
 		alone, through := 0, 0
 		var plain, masked logtest.Buffer
 		lineOf(t, logging.NewCloudHandler(&plain), nil, "a line", "value", valuerOnce{&alone})
-		lineOf(t, logging.NewCloudHandler(Writer(&masked)), nil, "a line", "value", valuerOnce{&through})
+		lineOf(t, logging.NewCloudHandlerThrough(&masked, Writer), nil, "a line", "value", valuerOnce{&through})
 		if alone != 1 || through != 1 {
 			t.Errorf("the value was read %d times alone and %d times through the mask; want once each", alone, through)
 		}
@@ -619,6 +621,8 @@ func TestHidePeerBytesHidesFromTheFirstQuotationMark(t *testing.T) {
 			"Unsolicited response received on idle HTTP channel starting with " + PeerBytesShown},
 		{"an escaped quotation mark in a run", `malformed MIME header line: "{\"authorization\":\"` + realValue + `\"}"`, "malformed MIME header line: " + PeerBytesShown},
 		{"a stray quotation mark before a run", stray, "a" + PeerBytesShown},
+		{"a private key", "a key: " + privateKey + " was read", "a key: " + credentialform.Mark + " was read"},
+		{"a private key behind a quotation mark", `broken: "` + privateKey + `"`, "broken: " + PeerBytesShown},
 		{"each line on its own", "first \"" + realValue + "\"\nsecond line\nthird \"" + realValue, "first " + PeerBytesShown + "\nsecond line\nthird " + PeerBytesShown},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -635,7 +639,7 @@ func TestHidePeerBytesHidesFromTheFirstQuotationMark(t *testing.T) {
 
 func TestStandardLogCutsSplitsAndMasksALibrarysLine(t *testing.T) {
 	var out logtest.Buffer
-	library := log.New(StandardLog(slog.New(logging.NewCloudHandler(Writer(&out)))), "", 0)
+	library := log.New(StandardLog(slog.New(logging.NewCloudHandlerThrough(&out, Writer))), "", 0)
 	long := held + " " + strings.Repeat("x", 300)
 	library.Print(long)
 	library.Print(long + "\nsecond line " + held + "\nthird line")
@@ -660,10 +664,30 @@ func TestStandardLogCutsSplitsAndMasksALibrarysLine(t *testing.T) {
 	}
 }
 
-// BenchmarkWriter is the mask's cost for one line of the shape the broker writes most, a call
-// line of the airlock's proxy port with twelve fields: with no placeholder, with one in its path,
-// with a quotation mark in its path, which the JSON handler writes as \", as it writes every
-// quoted error, and with a control byte, which it writes as a \u escape.
+func TestStandardLogMasksTheCredentialsThatALibraryWrites(t *testing.T) {
+	noEnd, _, _ := strings.Cut(privateKey, "\n-----END")
+	token := strings.Join([]string{"ghp", strings.Repeat("A", 36)}, "_")
+	for _, c := range []struct{ name, text, message, stack string }{
+		{"a private key", "a key: " + privateKey + " was read\na frame", "a key: " + credentialform.Mark + " was read", "a frame"},
+		{"a private key with no END line", "a key: " + noEnd, "a key: " + credentialform.Mark, ""},
+		{"a private key on the second line", "a key:\n" + privateKey + "\na frame", "a key:", credentialform.Mark + "\na frame"},
+		{"a private key behind a quotation mark", `a key: "` + privateKey + `"` + "\na frame", "a key: " + PeerBytesShown, "a frame"},
+		{"a token directly before a placeholder", token + held, credentialform.Mark + Mark, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var out logtest.Buffer
+			log.New(StandardLog(slog.New(logging.NewCloudHandlerThrough(&out, Writer))), "", 0).Print(c.text)
+			lines := logtest.JSONLines(t, out.String())
+			if len(lines) != 1 {
+				t.Fatalf("one write is %d lines: %q", len(lines), out.String())
+			}
+			if stack, _ := lines[0]["stack"].(string); lines[0]["message"] != c.message || stack != c.stack {
+				t.Errorf("written as %q; want the message %q and the stack %q", out.String(), c.message, c.stack)
+			}
+		})
+	}
+}
+
 func BenchmarkWriter(b *testing.B) {
 	for _, c := range []struct{ name, path string }{
 		{"a clean call line", "/v1/things"},

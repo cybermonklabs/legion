@@ -1,24 +1,4 @@
-/**
- * The reading list's walk (`e2e/reading-rows.ts`) over the agents' world: the
- * two surfaces of the Agents page that show a stored message, the text and reasoning in a live
- * turn, the heading and body of a live event, the header's line quoting the session's answer to
- * a switch, and the viewer's own message the live view holds while Dispatch has not made it.
- * Each row puts `readingText` where its surface shows it and holds that surface to R6.
- *
- * The event heading and body show the characters as written and link nothing. The other hosts
- * allow links (`ReferenceHost` "record"): none sits inside a link or button. A live turn and
- * a message Dispatch has not made yet are not records of the reference graph. They cannot
- * resolve `#id`, but the other forms draw as they do in a stored body. The session's answer to
- * a switch is a message on no issue and belongs to no document, so its `#id` names nothing either.
- *
- * An Agents row shows a message sent to its session on an issue and one sent to it alone, on no
- * issue, which is each row's `direct-message` arm: such a message, and a reply to it, is a
- * record of no document, so its `#id` names nothing, and its driver holds the other five forms.
- *
- * The text names the session whose row and live view show it as its party, which is the one
- * session the reading world lists.
- *
- * @stack real the Agents rows write a message and a session's reply and read back what the server
+/** @stack real the Agents rows write a message and a session's reply and read back what the server
  * stored and threaded, for a session the fake registry lists, and the live rows open on a view the
  * relay builds from the session's replay; every key and address reads the title the server holds
  * for its issue
@@ -32,6 +12,7 @@ import {
   publishAgentStreamFrame,
   replyToMessageDelivery,
 } from "./api";
+import { pickFromList } from "./filters";
 import { frontLiveView } from "./live-views";
 import {
   expectReadsReferences,
@@ -94,12 +75,13 @@ test("agents-row-reply: a row's reply turn draws every form of a stored referenc
   const asked = await messageTheSession(world.host.key, "What should I read next?");
   const reply = (await replyToMessageDelivery(
     asked.id,
-    { attempt: 1, body: readingText(world) },
+    { attempt: 1, body: `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.` },
     { id: READING_SESSION_ID, kind: "session" }
   )) as Message;
   const row = await openReadingRow(page);
   const body = row.locator(`li[data-reply][data-turn="message:${reply.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
+  await expect(body.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });
 
 // SLOW(>=2s): the reading world's listener and API writes and a message, then the Agents page's
@@ -107,10 +89,15 @@ test("agents-row-message: a row's targeted message card draws every form of a st
   page,
 }) => {
   const world = await seedReadingWorld();
-  const sent = await messageTheSession(world.host.key, readingText(world));
+  const sent = await messageTheSession(
+    world.host.key,
+    `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.`
+  );
   const row = await openReadingRow(page);
   const body = row.locator(`li[data-turn="message:${sent.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
+  await expect(body).toContainText("The window opens at 2026-03-08T06:30:00Z.");
+  await expect(body.locator('time[datetime="2026-03-08T06:30:00Z"]')).toHaveCount(0);
 });
 
 function messageTheSessionAlone(body: string) {
@@ -262,20 +249,24 @@ test("session-switch-answer: the header's line after a model switch draws every 
   await replaySettings();
   await page.goto(`/agents/${READING_SESSION_ID}/live`);
   const model = page.getByRole("combobox", { name: "Model" });
-  await expect(model).toHaveValue(MODEL);
+  await expect(model).toHaveText(MODEL);
 
-  await model.selectOption(SWITCHED_MODEL);
+  await pickFromList(model, SWITCHED_MODEL);
   const status = page.getByRole("status").and(page.getByTestId("agent-switch-status"));
   await expect(status).toHaveText(`Switching model to ${SWITCHED_MODEL}…`);
   const delivery = await sentDelivery(`/model ${SWITCHED_MODEL}`);
   await replyToMessageDelivery(
     delivery.id,
-    { attempt: delivery.attempt, body: readingText(world) },
+    {
+      attempt: delivery.attempt,
+      body: `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.`,
+    },
     { id: READING_SESSION_ID, kind: "session" }
   );
   await expect(status).toContainText("The session answered:");
 
   await expectReadsReferences(status.locator(".dispatch-markdown"), world, "link");
+  await expect(status.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });
 
 // SLOW(>=2s): the reading world's listener and API writes and the session's replay, then the

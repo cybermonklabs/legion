@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,12 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -30,13 +32,13 @@ func TestATakeOverThatLosesAReplyWithItsConnectionReplacesADeadHolderWithinTheSt
 	publisher := intakeTestClient(t)
 
 	holder, holderClock := startFakeClockHolder(t, pool, natsURL, publisher)
-	held, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	held, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable the holder bound: %v", err)
 	}
-	relay := testnats.StartUnansweredRelayOn(t, natsURL, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable)
+	relay := testnats.StartUnansweredRelayOn(t, natsURL, "$JS.API.CONSUMER.INFO."+testnatsstream.NotificationsStream+"."+consumernames.DispatchDeliveryDurable)
 	tries := newHoldTries()
-	standby := startIntakeProcessWith(t, pool, relay.URL(), nil, tries.on, bustest.Answered(t)...)
+	standby := startIntakeProcessWith(t, pool, relay.URL(), nil, tries.on, envoybustest.Answered(t)...)
 	tries.standBy(t, "the standby, while the holder held the durable", 0)
 	relay.PassThenDrop(1, 1)
 	killFakeClockHolder(t, pool, holder, holderClock)
@@ -55,9 +57,9 @@ func TestATakeOverThatLosesAReplyWithItsConnectionReplacesADeadHolderWithinTheSt
 	delivering := tries.ended(t, "the standby's try whose take-over's read of the durable the relay dropped")
 	if !delivering {
 		failed := lookupFailures(logs())
-		if len(failed) == 0 || !strings.Contains(failed[len(failed)-1], bus.ErrRequestLostWithConnection.Error()) {
+		if len(failed) == 0 || !strings.Contains(failed[len(failed)-1], envoybustest.ErrRequestLostWithConnection.Error()) {
 			t.Fatalf("the standby's take-over whose read of the durable the relay dropped and the row cut did not fail as lost with its connection (%v); its failed reads: %q",
-				bus.ErrRequestLostWithConnection, failed)
+				envoybustest.ErrRequestLostWithConnection, failed)
 		}
 		delivering = tries.next(t, "the standby's poll after the take-over that lost its read")
 	}
@@ -66,7 +68,7 @@ func TestATakeOverThatLosesAReplyWithItsConnectionReplacesADeadHolderWithinTheSt
 	}
 	took := tries.clock.Now().Sub(from)
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject != held.Config.DeliverSubject
 	}, func() string {
 		return "the standby delivers, and the durable is not push-bound to a subject of its own: " + consumerState(publisher)
@@ -89,7 +91,7 @@ func lookupFailures(records []map[string]any) []string {
 	return failed
 }
 
-func startFakeClockHolder(t *testing.T, pool *store.Pool, natsURL string, publisher *bus.Client) (*intakeProcess, *clocktest.Fake) {
+func startFakeClockHolder(t *testing.T, pool *store.Pool, natsURL string, publisher *envoybustest.Client) (*intakeProcess, *clocktest.Fake) {
 	t.Helper()
 	holdClock := fakeIntakeClock()
 	var tried <-chan struct{}
@@ -123,7 +125,7 @@ func TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase(t *testing.T) 
 	publisher := intakeTestClient(t)
 
 	holder, holderClock := startFakeClockHolder(t, pool, natsURL, publisher)
-	held, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	held, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable the holder bound: %v", err)
 	}
@@ -140,7 +142,7 @@ func TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase(t *testing.T) 
 	standby.takeOverAtLapse(t, ctx, pool, lapse, func() string { return consumerState(publisher) })
 	took := standby.tries.clock.Now().Sub(died)
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject != held.Config.DeliverSubject
 	}, func() string {
 		return "the standby delivers, and the durable is not push-bound to a subject of its own: " + consumerState(publisher)
@@ -230,6 +232,9 @@ type leaseExec struct {
 }
 
 func (r *holdReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.HasPrefix(sql, holdTake) {
+		return notedTake{row: r.DurableLeases.QueryRow(ctx, sql, args...), reads: r}
+	}
 	sent := time.Now()
 	r.mu.Lock()
 	index := len(r.reads)
@@ -247,10 +252,32 @@ func (r *holdReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 
 func (r *holdReads) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	tag, err := r.DurableLeases.Exec(ctx, sql, arguments...)
-	r.mu.Lock()
-	r.execs = append(r.execs, leaseExec{rows: tag.RowsAffected(), err: err})
-	r.mu.Unlock()
+	r.noteWrite(leaseExec{rows: tag.RowsAffected(), err: err})
 	return tag, err
+}
+
+func (r *holdReads) noteWrite(write leaseExec) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.execs = append(r.execs, write)
+}
+
+type notedTake struct {
+	row   pgx.Row
+	reads *holdReads
+}
+
+func (n notedTake) Scan(dest ...any) error {
+	err := n.row.Scan(dest...)
+	switch {
+	case err == nil:
+		n.reads.noteWrite(leaseExec{rows: 1})
+	case errors.Is(err, pgx.ErrNoRows):
+		n.reads.noteWrite(leaseExec{})
+	default:
+		n.reads.noteWrite(leaseExec{err: err})
+	}
+	return err
 }
 
 func (r *holdReads) failWhile(fail func(sent time.Time) bool) {

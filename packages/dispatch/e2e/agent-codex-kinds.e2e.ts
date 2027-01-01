@@ -1,18 +1,12 @@
-/** A Codex session's conversation in the live view, kind by kind. The frames are the ones the
- *  Codex host publishes for a rollout that holds one entry of each kind it reads
- *  (`packages/claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json`, which
- *  `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` holds the host to), and every
- *  row the page must draw is read off those frames rather than written out here.
- *  `CODEX_BROWSER_HOST_FRAMES` names instead the evidence a run of that test wrote of what its
- *  host published (`CODEX_KIND_FRAME_EVIDENCE`), such as a merge base's host, and the row then
- *  hands the page those frames, still holding it to the committed file's rows (`hostFrames`).
- *  @stack real the row streams a session's frames to an open live view one at a time over the
- *  relay, then answers the view's replay with the same frames after a reload */
+/** @stack real the row streams a session's frames to an open live view one at a time over the
+ *  relay, then answers the view's replay with the same frames after a reload; a second row drops
+ *  the live socket, and the reconnected view reads a page of earlier turns through the relay */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
+  AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   type AgentStreamFrame,
   type AgentStreamMessage,
   type AgentStreamPart,
@@ -22,8 +16,8 @@ import {
 import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 
 import { type FakeSession, setLiveSessions } from "./agents";
-import { publishAgentStreamFrame } from "./api";
-import { isLiveSocket } from "./live-socket-watch";
+import { disconnectLiveSockets, publishAgentStreamFrame, publishAgentStreamHistory } from "./api";
+import { connect, isLiveSocket, isLiveSocketUrl } from "./live-socket-watch";
 import { frontLiveView } from "./live-views";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
@@ -38,9 +32,41 @@ const FRAMES: readonly AgentStreamFrame[] = JSON.parse(FRAMES_BYTES.toString("ut
 
 const EVENT_ID_PREFIX = "e:";
 
-const TOOL_DONE = "done";
-const TOOL_RUNNING = "running…";
-const TOOL_FAILED = "failed";
+interface ToolHeaders {
+  readonly ended: string;
+  readonly running: string;
+}
+
+const TOOL_HEADERS: Readonly<Record<string, ToolHeaders>> = {
+  call_20: {
+    ended: "echo step done",
+    running: "echo step running",
+  },
+  "context-remaining-call": {
+    ended: "get_context_remaining done",
+    running: "get_context_remaining running",
+  },
+  "custom-call": {
+    ended: "apply_patch done",
+    running: "apply_patch running",
+  },
+  "image-generation": {
+    ended: "image_generation done",
+    running: "image_generation running",
+  },
+  "search-call": {
+    ended: "find the project tool done",
+    running: "find the project tool running",
+  },
+  "shell-call": {
+    ended: "printf shell done",
+    running: "printf shell running",
+  },
+  "web-search": {
+    ended: "Codex rollout format done",
+    running: "Codex rollout format running",
+  },
+};
 const NO_ARGUMENTS = "(no arguments)";
 
 interface ToolCard {
@@ -85,11 +111,13 @@ function toolCard(
   call: Extract<AgentStreamPart, { type: "tool-call" }>,
   result: AgentStreamToolResult | undefined
 ): ToolCard {
-  const failed = result?.isError === true ? [TOOL_FAILED] : [];
-  const outcome = result === undefined ? TOOL_RUNNING : TOOL_DONE;
+  const headers = TOOL_HEADERS[call.toolCallId];
+  if (headers === undefined) {
+    throw new Error(`no header is written for tool call ${call.toolCallId}`);
+  }
   return {
     args: call.argsText === "" ? NO_ARGUMENTS : call.argsText,
-    header: [call.toolName, ...failed, outcome].join(" "),
+    header: result === undefined ? headers.running : headers.ended,
     output: result === undefined || result.output === "" ? null : result.output,
   };
 }
@@ -131,7 +159,10 @@ function expectedOf(
         body: body === "" ? null : body,
         id: message.id,
         kind: "agent-message-event",
-        source: heading.text,
+        source:
+          message.eventKind === "compaction"
+            ? heading.text.slice(0, -AGENT_STREAM_SOURCE_HEADING_SUFFIX.length)
+            : heading.text,
       },
     };
   }
@@ -206,7 +237,10 @@ function readRows(rows: Locator): Promise<ShownRow[]> {
           tools: parts("agent-tool-call").map((card) => ({
             args: card.querySelector("pre:not([data-testid])")?.textContent ?? null,
             header: collapse(card.querySelector("button")?.innerText ?? ""),
-            output: card.querySelector('[data-testid="agent-tool-result"]')?.textContent ?? null,
+            output:
+              card.querySelector(
+                '[data-testid="agent-tool-result"], [data-testid="agent-terminal-output"]'
+              )?.textContent ?? null,
           })),
           words: collapse(words.map((child) => (child as HTMLElement).innerText).join("\n")),
         };
@@ -222,10 +256,16 @@ function rowIds(rows: Locator): Promise<string[]> {
   );
 }
 
-async function openFolds(rows: Locator, what: string): Promise<void> {
+async function openFolds(rows: Locator, what?: string): Promise<void> {
   const closed = rows.locator('button[aria-expanded="false"]');
-  const folds = await settledValue(`${what}: its closed folds`, () => closed.count());
-  for (let left = folds; left > 0; left -= 1) await closed.first().click();
+  let folds =
+    what === undefined
+      ? await closed.count()
+      : await settledValue(`${what}: its closed folds`, () => closed.count());
+  for (let presses = 0; folds > 0 && presses < 100; presses += 1) {
+    await closed.first().click();
+    folds = await closed.count();
+  }
 }
 
 const softly = expect.configure({ soft: true });
@@ -234,7 +274,6 @@ async function expectRow(view: Locator, expected: Expected, when: string): Promi
   const label = `${when}: ${expected.label}`;
   const row = view.locator(`[data-message-id="${expected.row.id}"]`);
   await expect(row, `${label} is drawn`).toHaveCount(1);
-  await openFolds(row, label);
   const own = view.locator(
     `[data-message-id="${expected.row.id}"][data-testid="${expected.row.kind}"]`
   );
@@ -242,6 +281,8 @@ async function expectRow(view: Locator, expected: Expected, when: string): Promi
     ["its own kind", own],
     ["another kind", row],
   ]);
+  await openFolds(row, drawn === "its own kind" ? undefined : label);
+  await expect(row, label).toBeVisible();
   if (drawn === "its own kind") {
     await softly.poll(() => readRows(row), { message: label }).toEqual([expected.row]);
   } else {
@@ -522,6 +563,310 @@ test("a Codex session's live view shows each kind of its conversation under its 
     );
     for (const expected of all) await expectRow(view, expected, "after a reload");
     expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the view reconnects within the live socket's spread of up to 2 s, then reads a page.
+test("a Codex call that failed while the live socket was down says failed once the view reads the page that fills the gap", async ({
+  browser,
+}) => {
+  const id = crypto.randomUUID();
+  await setLiveSessions([
+    {
+      capabilities: [...DELIVERY_CAPABILITIES],
+      dir: "/workspaces/codex",
+      last_seen: Date.now() - 5_000,
+      machine_id: "codex-host",
+      roles: [],
+      session_id: id,
+      title: "Codex",
+    },
+  ]);
+  const callId = "call_late";
+  const call = {
+    kind: "message",
+    message: {
+      at: 1_000,
+      id: "turn-call",
+      parts: [
+        {
+          argsText: '{"cmd":"make test"}',
+          toolCallId: callId,
+          toolName: "exec_command",
+          type: "tool-call",
+        },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  } satisfies AgentStreamFrame;
+  const result = (isError: boolean, seq: number) =>
+    ({
+      kind: "tool-result",
+      result: {
+        at: 1_100,
+        isError,
+        output: "Process exited with code 1",
+        toolCallId: callId,
+        toolName: "exec_command",
+      },
+      seq,
+      v: 1,
+    }) satisfies AgentStreamFrame;
+  const said = (index: number, text: string, seq: number) =>
+    ({
+      kind: "message",
+      message: {
+        at: 1_000 + index * 100,
+        id: `turn-${index}`,
+        parts: [{ text, type: "text" }],
+        role: "assistant",
+        streaming: false,
+      },
+      seq,
+      v: 1,
+    }) satisfies AgentStreamFrame;
+  const keptText = "The last turn before the socket dropped.";
+  const missedText = "A turn written while the socket was down.";
+  const laterText = "The first turn of the replay after the reconnect.";
+  const kept = said(2, keptText, 3);
+  const missed = said(3, missedText, 5);
+  const later = said(5, laterText, 6);
+  const gapCursor = "before turn 5";
+  await publishAgentStreamFrame(
+    id,
+    { earlier: null, frames: [call, result(false, 2), kept], session_id: id, v: 1 },
+    "replay"
+  );
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    let holding = false;
+    const held = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
+      if (holding) {
+        held.resolve();
+        await released.promise;
+      }
+      connect(route);
+    });
+    await page.goto(`/agents/${id}/live`);
+    const view = frontLiveView(page);
+    const thread = view.getByTestId("agent-thread");
+    const tool = thread.getByTestId("agent-tool-call");
+    await expect(thread.getByText(keptText)).toBeVisible();
+    await expect(tool.getByText("done", { exact: true })).toBeVisible();
+
+    holding = true;
+    await disconnectLiveSockets();
+    await held.promise;
+    await publishAgentStreamFrame(id, result(true, 4));
+    await publishAgentStreamFrame(id, missed);
+    await publishAgentStreamFrame(id, later);
+    await publishAgentStreamFrame(
+      id,
+      { earlier: gapCursor, frames: [later], session_id: id, v: 1 },
+      "replay"
+    );
+    await publishAgentStreamHistory(
+      id,
+      gapCursor,
+      [call, result(true, 4), kept, missed].map((frame) => ({ ...frame, seq: 1 }))
+    );
+    const read = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === `/api/v1/agents/${id}/stream/history` &&
+        url.searchParams.get("before") === gapCursor
+      );
+    });
+    holding = false;
+    released.resolve();
+    expect((await read).status()).toBe(200);
+    await expect(thread.getByText(laterText)).toBeVisible();
+    await expect(thread.getByText(missedText)).toBeVisible();
+    await expect(thread.getByTestId("agent-history-gap")).toHaveCount(0);
+    await expect(tool).toHaveCount(1);
+    await expect(tool.getByText("failed", { exact: true })).toBeVisible();
+    await expect(tool.getByText("done", { exact: true })).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a notice is one quiet line that opens to its words, a compaction is a divider whose summary is one press away, and an event with no kind stays a card", async ({
+  browser,
+}) => {
+  const id = crypto.randomUUID();
+  await setLiveSessions([
+    {
+      capabilities: [...DELIVERY_CAPABILITIES],
+      dir: "/workspaces/codex",
+      last_seen: Date.now() - 5_000,
+      machine_id: "codex-host",
+      roles: [],
+      session_id: id,
+      title: "Codex",
+    },
+  ]);
+  const event = (
+    seq: number,
+    eventId: string,
+    eventKind: AgentStreamMessage["eventKind"],
+    ...words: string[]
+  ) =>
+    ({
+      kind: "message",
+      message: {
+        at: 1_000 + seq * 100,
+        id: eventId,
+        parts: words.map((text) => ({ text, type: "text" as const })),
+        role: "user",
+        streaming: false,
+        ...(eventKind === undefined ? {} : { eventKind }),
+      },
+      seq,
+      v: 1,
+    }) satisfies AgentStreamFrame;
+  const noticeWords = "The hook ran.\nIts second line.";
+  const summary = "What came before.\nThe next step.";
+  await publishAgentStreamFrame(
+    id,
+    {
+      earlier: null,
+      frames: [
+        event(1, "e:notice", "notice", "Codex hook prompt:", noticeWords),
+        event(2, "e:cut", "compaction", "Codex compaction:", summary),
+        event(3, "e:bare", "compaction", "Codex compaction:"),
+        event(4, "e:card", undefined, "Codex agent message from explorer:", "Words of an agent."),
+      ],
+      session_id: id,
+      v: 1,
+    },
+    "replay"
+  );
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/agents/${id}/live`);
+    const view = frontLiveView(page);
+    const row = (eventId: string) =>
+      view.locator(`[data-testid="agent-message-event"][data-message-id="${eventId}"]`);
+
+    const notice = row("e:notice");
+    const line = notice.getByRole("button", { name: "Codex hook prompt: The hook ran." });
+    await expect(line).toHaveAttribute("aria-expanded", "false");
+    await expect(notice.getByTestId("agent-event-body")).toBeHidden();
+    await expect(notice.locator('[hidden="until-found"]')).toContainText("Its second line.");
+    const height = await notice.evaluate((element) => element.getBoundingClientRect().height);
+    expect(height, "a notice is one line").toBeLessThan(48);
+    await line.click();
+    await expect(line).toHaveAttribute("aria-expanded", "true");
+    await expect(notice.getByTestId("agent-event-body")).toContainText("Its second line.");
+
+    const cut = row("e:cut");
+    const divider = cut.getByRole("button", { name: "Codex compaction" });
+    await expect(divider).toHaveAttribute("aria-expanded", "false");
+    await expect(cut.getByTestId("agent-event-body")).toBeHidden();
+    await expect(cut.locator('[hidden="until-found"]')).toContainText("What came before.");
+    await divider.click();
+    await expect(cut.getByTestId("agent-event-body")).toContainText("What came before.");
+
+    const bare = row("e:bare");
+    await expect(bare.getByRole("separator", { name: "Codex compaction" })).toBeVisible();
+    await expect(bare.getByRole("button")).toHaveCount(0);
+    await expect(bare.getByTestId("agent-event-body")).toHaveCount(0);
+
+    const card = row("e:card");
+    await expect(card.getByTestId("agent-event-body")).toHaveText("Words of an agent.");
+    await expect(card.getByRole("button")).toHaveCount(0);
+    expect(await card.getAttribute("data-event-kind")).toBeNull();
+  } finally {
+    await context.close();
+  }
+});
+
+test("a failed reply shows the notice line with its runtime's words after its own words, a press opens them whole, and a later reply stands after it", async ({
+  browser,
+}) => {
+  const id = crypto.randomUUID();
+  await setLiveSessions([
+    {
+      capabilities: [...DELIVERY_CAPABILITIES],
+      dir: "/workspaces/omp",
+      last_seen: Date.now() - 5_000,
+      machine_id: "omp-host",
+      roles: [],
+      session_id: id,
+      title: "Oh My Pi",
+    },
+  ]);
+  const reply = (seq: number, text: string, failure?: AgentStreamMessage["failure"]) =>
+    ({
+      kind: "message",
+      message: {
+        at: 1_000 + seq * 100,
+        id: `a${seq}`,
+        parts: [{ text, type: "text" as const }],
+        role: "assistant",
+        streaming: false,
+        ...(failure === undefined ? {} : { failure }),
+      },
+      seq,
+      v: 1,
+    }) satisfies AgentStreamFrame;
+  const words = "429 Too Many Requests\nRetry after 30 seconds.";
+  await publishAgentStreamFrame(
+    id,
+    {
+      earlier: null,
+      frames: [
+        reply(1, "Reading the relay.", { title: "Oh My Pi reply failed", words }),
+        reply(2, "Read it."),
+      ],
+      session_id: id,
+      v: 1,
+    },
+    "replay"
+  );
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/agents/${id}/live`);
+    const view = frontLiveView(page);
+    const row = (messageId: string) =>
+      view.locator(`[data-testid="agent-message-assistant"][data-message-id="${messageId}"]`);
+
+    const failed = row("a1");
+    const notice = failed.getByTestId("agent-reply-failure");
+    const line = notice.getByRole("button", {
+      name: "Oh My Pi reply failed: 429 Too Many Requests",
+    });
+    await expect(line).toHaveAttribute("aria-expanded", "false");
+    await expect(notice.getByTestId("agent-event-body")).toBeHidden();
+    const said = await failed.getByText("Reading the relay.").boundingBox();
+    const shown = await notice.boundingBox();
+    if (said === null || shown === null) throw new Error("the failed reply is not laid out");
+    expect(shown.y, "the notice follows the reply's words").toBeGreaterThan(said.y);
+    expect(shown.height, "a notice is one line").toBeLessThan(48);
+    await line.click();
+    await expect(line).toHaveAttribute("aria-expanded", "true");
+    await expect(notice.getByTestId("agent-event-body")).toContainText("Retry after 30 seconds.");
+
+    const later = row("a2");
+    await expect(later.getByTestId("agent-reply-failure")).toHaveCount(0);
+    const after = await later.boundingBox();
+    const opened = await notice.boundingBox();
+    if (after === null || opened === null) throw new Error("the later reply is not laid out");
+    expect(after.y, "the later reply stands after the notice").toBeGreaterThan(opened.y);
   } finally {
     await context.close();
   }

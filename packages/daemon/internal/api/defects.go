@@ -1,17 +1,21 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type DefectReportRequest struct {
@@ -64,14 +68,14 @@ func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 			"defect is required: say what is wrong in the change, with its evidence; nothing was recorded")
 		return
 	}
-	if over := dispatchbody.Check(record.LongestPost(req.Defect)); over != nil {
+	if over := record.CheckNewNotice(req.Defect, dispatch.DaemonSession(s.dispatchProject)); over != nil {
 		if dispatchbody.IsDecisionBlock(over) {
 			s.writeFailure(w, r, http.StatusBadRequest, "DEFECT_TEXT_DECISION_BLOCK", fmt.Sprintf(
 				"the defect holds a decision block, which close-wait.md and the notices would carry where nobody can answer it: %s; nothing was recorded, so report it again stating what is wrong rather than asking", over))
 			return
 		}
 		s.writeFailure(w, r, http.StatusBadRequest, "DEFECT_TEXT_TOO_LONG", fmt.Sprintf(
-			"the defect makes a message Dispatch refuses: %s; nothing was recorded, so report it again shorter", over))
+			"the defect makes a comment Dispatch refuses: %s; nothing was recorded, so report it again shorter", over))
 		return
 	}
 	if !commitid.Valid(req.Head) {
@@ -117,14 +121,14 @@ func (s *server) withdrawDefect(w http.ResponseWriter, r *http.Request) {
 			"reason is required: close-wait.md names the withdrawn defect with it; nothing was withdrawn")
 		return
 	}
-	if over := dispatchbody.Check(record.LongestPost(req.Reason)); over != nil {
+	if over := record.CheckNewNotice(req.Reason, dispatch.DaemonSession(s.dispatchProject)); over != nil {
 		if dispatchbody.IsDecisionBlock(over) {
 			s.writeFailure(w, r, http.StatusBadRequest, "DEFECT_REASON_DECISION_BLOCK", fmt.Sprintf(
 				"the reason holds a decision block, which close-wait.md would carry where nobody can answer it: %s; nothing was withdrawn, so withdraw it again stating why rather than asking", over))
 			return
 		}
 		s.writeFailure(w, r, http.StatusBadRequest, "DEFECT_REASON_TOO_LONG", fmt.Sprintf(
-			"the reason makes a message Dispatch refuses: %s; nothing was withdrawn, so withdraw it again with a shorter reason", over))
+			"the reason makes a comment Dispatch refuses: %s; nothing was withdrawn, so withdraw it again with a shorter reason", over))
 		return
 	}
 	grant, ok := s.redeem(w, r, req.GrantID)
@@ -137,15 +141,67 @@ func (s *server) withdrawDefect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, err := strconv.ParseInt(strings.TrimSpace(req.Defect), 10, 64)
-	if err != nil || id <= 0 {
-		s.writeRefusal(w, r, intake.DefectNotFound(req.Issue, req.Defect))
+	if err != nil || id < 0 {
+		id = 0
+	}
+	fact := intake.DefectWithdrawal{Issue: req.Issue, Defect: id, Named: req.Defect, Reason: req.Reason, By: grant.Claim}
+	if !s.readUnmergedHeadWork(w, r, &fact) {
 		return
 	}
-	answer, ok := s.applyDefectFact(w, r, "defects/withdraw", intake.DefectWithdrawal{Issue: req.Issue, Defect: id, Reason: req.Reason, By: grant.Claim})
+	answer, ok := s.applyDefectFact(w, r, "defects/withdraw", fact)
 	if !ok {
 		return
 	}
 	s.writeAnswer(w, r, AnswerDefectWithdraw, http.StatusOK, DefectWithdrawResponse{Defect: strconv.FormatInt(answer.Defect, 10), State: string(answer.State)})
+}
+
+func (s *server) readUnmergedHeadWork(w http.ResponseWriter, r *http.Request, fact *intake.DefectWithdrawal) bool {
+	if s.pool == nil || s.records == nil {
+		return true
+	}
+	unmerged, err := store.ReadOnly(r.Context(), s.pool, "read whether the defect to withdraw is an unmerged_head reason of an issue the caller owns",
+		func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			issue, err := s.records.Issue(ctx, tx, fact.Issue)
+			if err != nil || issue == nil {
+				return false, err
+			}
+			owns, err := record.OwnsBySignOff(ctx, s.records, tx, fact.By, *issue)
+			if err != nil || !owns {
+				return false, err
+			}
+			defect, err := s.records.Defect(ctx, tx, fact.Issue, fact.Defect)
+			return err == nil && defect != nil && defect.Kind == record.DefectKindUnmergedHead, err
+		})
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the defect to withdraw", "issue", fact.Issue, "defect", fact.Defect)
+		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not read the defect to withdraw; nothing was withdrawn")
+		return false
+	}
+	if !unmerged {
+		return true
+	}
+	reader, ok := s.dispatch.(interface {
+		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
+		IssuePullRequests(context.Context, string) ([]dispatch.IssuePullRequest, error)
+	})
+	if !ok {
+		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
+		return false
+	}
+	snapshot, err := reader.WorkflowSnapshot(r.Context(), fact.Issue)
+	var credited []dispatch.IssuePullRequest
+	if err == nil {
+		credited, err = reader.IssuePullRequests(r.Context(), fact.Issue)
+	}
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read Dispatch's pull requests of an issue to withdraw an unmerged_head reason", "issue", fact.Issue)
+		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_READ_FAILED", fmt.Sprintf(
+			"the withdrawal of an unmerged_head reason reads Dispatch's record of the pull requests of %s, and that read failed: %v; nothing was withdrawn, so withdraw it again",
+			fact.Issue, err))
+		return false
+	}
+	fact.Work, fact.Credited = &snapshot, credited
+	return true
 }
 
 func (s *server) applyDefectFact(w http.ResponseWriter, r *http.Request, route string, fact intake.Fact) (intake.DefectAnswer, bool) {

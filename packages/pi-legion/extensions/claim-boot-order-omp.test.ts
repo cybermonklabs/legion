@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { LISTENER_CALL_ATTEMPTS, ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { hasErrnoCode } from "@legion/envoy-client/errors";
 import {
   type Block,
@@ -12,6 +12,7 @@ import {
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
+  natsConnection,
   ompRoot,
   type Request,
   sendRelayFrame,
@@ -24,7 +25,8 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
+import { headers } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 
 const omp = process.env.LEGION_TEST_OMP;
@@ -55,10 +57,27 @@ const TASK = "Legion task: implement INFRA-1573 and report.";
 
 const COLD_PANE_GUARD_MS = 300_000;
 
+const OUTAGE_PHASE_ATTEMPTS = 2 * LISTENER_CALL_ATTEMPTS;
+const UNANSWERED_MS = 500;
+
 const cleanup: Cleanup = [];
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+  useRowGuard(COLD_PANE_GUARD_MS);
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
+}, 300_000);
 
 interface Turn {
   readonly request: Request;
@@ -107,12 +126,14 @@ interface Worker {
 async function startWorker(options: {
   readonly boundMs: number;
   readonly retryFirstDelayMs?: number;
+  readonly registerRetryBudgetMs?: number;
   readonly resetFirst?: boolean;
   readonly takeover?: boolean;
   readonly predecessor?: string;
   readonly resetBeforeWrite?: boolean;
   readonly conditional503?: boolean;
   readonly firstRegistrationRefusedAt?: string;
+  readonly envoyOutageAt?: string;
   readonly daemonURL?: string;
   readonly onDeregister?: (session: string) => void;
   readonly onFirstReady?: () => Promise<void>;
@@ -135,10 +156,10 @@ async function startWorker(options: {
   );
 
   const kept = `KEPT-${randomUUID().slice(0, 8)}`;
-  const connection = await connect({ servers: nats });
+  const connection = await natsConnection(connect, nats, "the relay frames");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   let receipt: Promise<unknown> | undefined;
   let relayedSeq = 0;
   const handOver = (sid: string): void => {
@@ -151,7 +172,7 @@ async function startWorker(options: {
       sessionID: sid,
       subject: `notifications.agent.${sid}`,
       seq: relayedSeq,
-      payload: codec.encode(
+      payload: encoder.encode(
         JSON.stringify({
           event_id: `evt-${key}`,
           source: "envoy",
@@ -180,6 +201,7 @@ async function startWorker(options: {
   };
   let roleHolder = options.predecessor ?? "";
   let grants = 0;
+  let sessionRegistrations = 0;
   let claimCount = 0;
   const claimPaths: string[] = [];
   const answer = async (url: URL, body: Record<string, unknown>, request: globalThis.Request) => {
@@ -235,6 +257,18 @@ async function startWorker(options: {
       return new Response(null, { status: 204 });
     }
     const sid = typeof body.session_id === "string" ? body.session_id : "";
+    if (url.pathname === "/v1/interests/subscribe" && options.envoyOutageAt !== undefined) {
+      if (options.takeover) roleHolder = "ses_other";
+      sessionRegistrations += 1;
+      if (sessionRegistrations <= OUTAGE_PHASE_ATTEMPTS) {
+        const gaveUp = Promise.withResolvers<void>();
+        request.signal.addEventListener("abort", () => gaveUp.resolve(), { once: true });
+        await gaveUp.promise;
+      }
+      if (sessionRegistrations <= 2 * OUTAGE_PHASE_ATTEMPTS) {
+        return Response.json({ error: "service starting" }, { status: 503 });
+      }
+    }
     if (url.pathname === "/v1/roles/set" || url.pathname === "/v1/roles/set-if-holder") {
       claimCount++;
       claimPaths.push(url.pathname);
@@ -318,6 +352,26 @@ globalThis.fetch = async (input, init) => {
     );
   }
 
+  if (options.envoyOutageAt !== undefined) {
+    preload = bunOptionsPath(path.join(root, "envoy-outage.js"));
+    await writeFile(
+      preload,
+      `const fetchOnWire = globalThis.fetch;
+let attempts = 0;
+globalThis.fetch = (input, init) => {
+  if (String(input) !== ${JSON.stringify(`${base}/v1/interests/subscribe`)})
+    return fetchOnWire(input, init);
+  attempts += 1;
+  if (attempts <= ${OUTAGE_PHASE_ATTEMPTS})
+    return fetchOnWire(${JSON.stringify(options.envoyOutageAt)}, init);
+  if (attempts > ${2 * OUTAGE_PHASE_ATTEMPTS}) return fetchOnWire(input, init);
+  const signals = [AbortSignal.timeout(${UNANSWERED_MS}), init?.signal].filter(Boolean);
+  return fetchOnWire(input, { ...init, signal: AbortSignal.any(signals) });
+};
+`
+    );
+  }
+
   const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
   const closed: { error?: unknown } = {};
   let runsEnded = 0;
@@ -342,6 +396,9 @@ globalThis.fetch = async (input, init) => {
         ...(options.retryFirstDelayMs === undefined
           ? {}
           : { LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(options.retryFirstDelayMs) }),
+        ...(options.registerRetryBudgetMs === undefined
+          ? {}
+          : { LEGION_REGISTER_RETRY_BUDGET_MS: String(options.registerRetryBudgetMs) }),
         LEGION_CLAIM_RECORD_FILE: claimRecord,
         ENVOY_URL: base,
         ENVOY_NATS_URL: nats,
@@ -496,8 +553,10 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const deregistered: string[] = [];
+    const registerRetryBudgetMs = 2_000;
     const worker = await startWorker({
       boundMs: 120_000,
+      registerRetryBudgetMs,
       daemonURL: refusingOrigin(),
       onDeregister: (session) => deregistered.push(session),
     });
@@ -505,7 +564,9 @@ test.skipIf(skip)(
     expect(await worker.exited).not.toBe(0);
     expect(deregistered).toHaveLength(1);
     expect(worker.turns).toEqual([]);
-    expect(await worker.stderrAtExit()).toContain("claims/register did not answer within");
+    expect(await worker.stderrAtExit()).toContain(
+      `claims/register did not answer within ${registerRetryBudgetMs} ms`
+    );
   },
   COLD_PANE_GUARD_MS
 );
@@ -563,7 +624,7 @@ test.skipIf(skip)(
     expect(worker.armedBeforeReady()).toBe(false);
     read.reply("Read the task and the message.");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // If this test fails because it is brittle, delete it.
@@ -571,7 +632,7 @@ test.skipIf(skip)(
   "a role brought back with no task takes its name at the bound, and the message kept for it starts its turn",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const boundMs = 5_000;
+    const boundMs = 1_000;
     const worker = await startWorker({ boundMs });
 
     const woken = await worker.nextTurn("the turn the kept message started");
@@ -590,7 +651,7 @@ test.skipIf(skip)(
     expect(worker.turns).toHaveLength(1);
     woken.reply("Read the message.");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // If this test fails because it is brittle, delete it.
@@ -611,7 +672,7 @@ test.skipIf(skip)(
     expect(contested.claimCount()).toBe(2);
     expect(contested.holder()).toBe("ses_other");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -624,7 +685,7 @@ test.skipIf(skip)(
     expect(worker.holder()).not.toBe("ses_predecessor");
     process.kill(worker.pid, 0);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // If this test fails because it is brittle, delete it.
@@ -655,7 +716,7 @@ test.skipIf(skip)(
     expect(contested.claimPaths()).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
     expect(contested.holder()).toBe("ses_other");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 const RETRY_FIRST_DELAY_MS = 50;
@@ -684,5 +745,37 @@ test.skipIf(skip)(
       `claim of Envoy role ${CLAIM_TOKEN} was answered 503 at attempt 1; claiming it again in ${RETRY_FIRST_DELAY_MS} ms`
     );
   },
-  COLD_PANE_GUARD_MS
+  300_000
+);
+
+test.skipIf(skip)(
+  "a worker that starts while Envoy refuses, then does not answer, then answers 503 stays alive and claims its role once, unless another session took it meanwhile",
+  async () => {
+    useRowGuard(60_000);
+    const outage = {
+      boundMs: 0,
+      retryFirstDelayMs: RETRY_FIRST_DELAY_MS,
+      envoyOutageAt: refusingOrigin(),
+    };
+    const [worker, contested] = await Promise.all([
+      startWorker(outage),
+      startWorker({ ...outage, takeover: true }),
+    ]);
+    await worker.roleClaimedAt();
+    expect(worker.claimCount()).toBe(1);
+    expect(worker.holder()).not.toBe("");
+    process.kill(worker.pid, 0);
+
+    expect(await contested.exited).toBe(1);
+    expect(contested.claimPaths()).toEqual(["/v1/roles/set-if-holder"]);
+    expect(contested.holder()).toBe("ses_other");
+
+    const failedTries = (await worker.stderrAtExit())
+      .split("\n")
+      .filter((line) => line.includes(`claim of Envoy role ${CLAIM_TOKEN}`));
+    for (const reason of ["ECONNREFUSED", "TimeoutError", "service starting"]) {
+      expect(failedTries).toContainEqual(expect.stringContaining(reason));
+    }
+  },
+  60_000
 );

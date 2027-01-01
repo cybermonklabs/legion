@@ -26,15 +26,13 @@ type stepData struct {
 }
 
 func runTables(args []string) error {
-	fs := flag.NewFlagSet("tables", flag.ExitOnError)
+	fs := newCommandFlagSet("tables", flag.ExitOnError)
 	out := fs.String("out", "", "TABLES.md path (default: <dir>/TABLES.md for one step directory, ./TABLES.md for several)")
 	bin := fs.String("bin", filepath.Join(loadtestRoot(), "bin", "envoy-dispatch"), "Dispatch binary the profiles came from (omitted when absent)")
 	tops := fs.Bool("tops", true, "write each step directory's pprof tops and goroutines.summary.txt")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen tables [-out TABLES.md] [-bin envoy-dispatch] [-tops=false] <step dir>...")
-		fs.PrintDefaults()
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	_ = fs.Parse(args)
 	dirs := fs.Args()
 	if len(dirs) == 0 {
 		fs.Usage()
@@ -126,6 +124,13 @@ func num(x float64, d int) string {
 	return b.String()
 }
 
+func plural(n int, thing string) string {
+	if n == 1 {
+		return "1 " + thing
+	}
+	return num(float64(n), 0) + " " + thing + "s"
+}
+
 func numPtr(p *float64, d int) string {
 	if p == nil {
 		return "-"
@@ -140,7 +145,15 @@ func pair(s stat, a, b func(stat) float64, d int) string {
 	return num(a(s), d) + " / " + num(b(s), d)
 }
 
+func triplet(s stat, a, b, c func(stat) float64, d int) string {
+	if s.N == 0 {
+		return "-"
+	}
+	return num(a(s), d) + " / " + num(b(s), d) + " / " + num(c(s), d)
+}
+
 func p50(s stat) float64  { return s.P50 }
+func p95(s stat) float64  { return s.measuredP95() }
 func p99(s stat) float64  { return s.P99 }
 func smax(s stat) float64 { return s.Max }
 
@@ -238,6 +251,8 @@ func renderTables(steps []stepData) string {
 	mentionsTable(&md, steps)
 	editorsTable(&md, steps)
 	roomsTable(&md, steps)
+	holdPartsTable(&md, steps)
+	holdCheckTable(&md, steps)
 	routesTable(&md, steps)
 	recoveryTable(&md, steps)
 	recoveryWindowsTable(&md, steps)
@@ -603,7 +618,7 @@ func failedReadsNote(md *markdown, marked bool, what, keys string) {
 
 func commitOrderLockTable(md *markdown, steps []stepData) {
 	md.line("\n## Commit-order lock\n")
-	md.line("Sampled every 20 ms from 20 s into the window to its end.\n")
+	md.line("Sampled once a second from 20 s into the window to its end.\n")
 	columns := []string{"step", "time held", "waiters p50 / max", "hold ms p50 / p90 / p99", "holds seen", "what the holder was doing (share of held samples)"}
 	md.header(columns...)
 	marked := false
@@ -779,9 +794,9 @@ func xidHoldsTable(md *markdown, steps []stepData) {
 
 func editorsTable(md *markdown, steps []stepData) {
 	md.line("\n## Editors\n")
-	md.line("Browser editors on document websockets. Updates, latencies and markers count the updates scheduled in the window; connects, connect failures and closes count the whole step. Relay: one editor's send to another editor's receipt of that update on the same document. Durable: send to the marker's row in doc_updates, ±10 ms.\n")
+	md.line("Browser editors on document websockets. Updates, latencies and markers count the updates scheduled in the window; connects, connect failures and closes count the whole step. Relay: one editor's send to another editor's receipt of that update on the same document. Durable: send to the commit of the marker's row in doc_updates.\n")
 	columns := []string{"step", "editors on documents (with one editor)", "updates/s target / sent", "updates sent / acknowledged / refused",
-		"updates not sent", "relay ms p50 / p99", "durable ms p50 / p99 (found / markers)", "connects / connect failures", "closes by code"}
+		"updates not sent", "relay ms p50 / p95 / p99", "durable ms p50 / p99 / max (found / markers)", "connects / connect failures", "closes by code"}
 	md.header(columns...)
 	var single, notes []string
 	counted := func(m map[string]int) string {
@@ -807,7 +822,11 @@ func editorsTable(md *markdown, steps []stepData) {
 		}
 		durable := "-"
 		if e.DurableNote == "" {
-			durable = fmt.Sprintf("%s (%s / %s)", pair(e.DurableMs, p50, p99, 0), num(float64(e.MarkersFound), 0), num(float64(e.Markers), 0))
+			max := "-"
+			if e.DurableMs.N > 0 {
+				max = num(e.DurableMs.Max, 0)
+			}
+			durable = fmt.Sprintf("%s / %s (%s / %s)", pair(e.DurableMs, p50, p99, 0), max, num(float64(e.MarkersFound), 0), num(float64(e.Markers), 0))
 		} else {
 			notes = append(notes, fmt.Sprintf("%s: durable latency %s", s.label(), e.DurableNote))
 		}
@@ -822,7 +841,7 @@ func editorsTable(md *markdown, steps []stepData) {
 		md.row(s.label(), fmt.Sprintf("%s on %s (%s)", num(float64(e.Editors), 0), num(float64(e.Docs), 0), num(float64(len(e.SingleEditorDocs)), 0)),
 			num(e.TargetPerS, 1)+" / "+num(e.SentPerS, 1),
 			fmt.Sprintf("%s / %s / %s", num(float64(e.Sent), 0), num(float64(e.Acknowledged), 0), num(float64(e.Refused), 0)),
-			counted(e.NotSent), pair(e.RelayMs, p50, p99, 0), durable,
+			counted(e.NotSent), triplet(e.RelayMs, p50, p95, p99, 0), durable,
 			num(float64(e.Connects), 0)+" / "+counted(e.ConnectFailures), closeText)
 	}
 	if len(single) > 0 {
@@ -902,7 +921,7 @@ func roomsTable(md *markdown, steps []stepData) {
 
 func routesTable(md *markdown, steps []stepData) {
 	md.line("\n## Requests by route\n")
-	md.line("p50 / p99 ms (failures, non-2xx or transport, / count; then the refusals among the failures, by code, when there were any).\n")
+	md.line("p50 / p99 ms (failures / count; then the refusals among the failures, by code, when there were any; then, for a row that reads later pages of a list, how many the step had to draw from, and at 0 the row read first pages). A failure is a status outside 2xx, a transport error or an issue-list form's body that ended early; a tolerated answer, such as a 304 to a conditional read, is none.\n")
 	cells := []string{"route"}
 	routes := map[string]bool{}
 	for _, s := range steps {
@@ -929,6 +948,9 @@ func routesTable(md *markdown, steps []stepData) {
 			counts := num(float64(r.Failures), 0) + "/" + num(float64(r.Count), 0)
 			if len(refused) > 0 {
 				counts += "; " + strings.Join(refused, ", ")
+			}
+			if r.LaterPages != nil {
+				counts += "; later pages " + num(float64(*r.LaterPages), 0)
 			}
 			cells = append(cells, fmt.Sprintf("%s (%s)", pair(r.LatencyMs, p50, p99, 0), counts))
 		}
@@ -1097,7 +1119,7 @@ func scaled(st stat, d float64) stat {
 
 func reconnectsTable(md *markdown, steps []stepData) {
 	md.line("\n## Live reconnects\n")
-	md.line("The reconnects of the resuming dashboard live sockets (-live-resume) whose dial started in the window, by the resume they subscribed with: all, last_id (the last event id received), stale (max(id) - %d, at the restart), no_id (none). Replayed: the frames at or below the event log's max(id) read just before the dial. A reconnect whose events_start says `replay_complete: false` refetches the dashboard's routes once.\n", staleBacklog)
+	md.line("The reconnects of the resuming dashboard live sockets (-live-resume) whose dial started in the window, by the resume they subscribed with: all, last_id (the last event id received), stale (the event %d rows below the newest, at the restart), no_id (none). Replayed: the frames at or below the event log's max(id) read just before the dial. A reconnect whose events_start says `replay_complete: false` refetches eligible unconditional dashboard routes once when the mix has them.\n", staleBacklog)
 	cells := []string{"step", "kind", "reconnects (complete)", "after restart", "failed attempts", "gap s p50 / max",
 		"events_start ms p50 / max", "replayed frames per reconnect p50 / max", "replayed KiB per reconnect p50 / max",
 		"replayed KiB total", "replay ms p50 / max", "refetches", "refetch requests (failures)", "refetch KiB", "refetch ms p50 / p99"}
@@ -1197,7 +1219,7 @@ func replayTable(md *markdown, steps []stepData) {
 		return
 	}
 	md.line("\n## Replay\n")
-	md.line("F is the rate factor, rho the read actions per write, U the share of diff versions re-sent as uploads. Cores at full rate are Dispatch's CPU-seconds over the window divided by the window and by F; idle-corrected takes Dispatch's cores over the 30 s before the window off first. Substitutes are anchored quotes / version contents the client could not take from the log.\n")
+	md.line("F is the configured probability of selecting each whole issue; a replay key file further restricts the selection. Rho is the read actions per write. U is the configured probability of sending each named version event with a diff as a whole-document upload. F and U are configured probabilities, not observed shares. Cores at full rate are Dispatch's CPU-seconds over the window divided by the window and by F; with a key filter this extrapolates only the restricted workload. Idle-corrected takes Dispatch's cores over the 30 s before the window off first. Substitutes are anchored quotes / version contents the client could not take from the log.\n")
 	md.header("step", "F", "rho", "U", "window s", "Dispatch CPU s", "cores at full rate", "idle-corrected", "saturated",
 		"writes sent / planned", "failures", "substitutes quote / edit")
 	opt := func(p *float64, d int) string {
@@ -1293,7 +1315,7 @@ func goroutineSummary(step, dump string) string {
 			acq[head(mine, 0, 4)]++
 		case strings.Contains(joined, "events.(*Broker).Append"):
 			lock["["+state+"] "+head(mine, 1, 4)]++
-		case strings.Contains(joined, "api.") || strings.Contains(joined, "docs."):
+		case strings.Contains(joined, "api.") || strings.Contains(joined, "api/") || strings.Contains(joined, "docs."):
 			first := ""
 			if len(frames) > 0 {
 				first = frames[0]
@@ -1329,7 +1351,7 @@ func goroutineSummary(step, dump string) string {
 		}
 	}
 	section("waiting for a shared-pool connection (puddle Acquire)", acq, 15)
-	section("in events.(*Broker).Append (waiting for or holding the commit-order lock)", lock, 8)
+	section("in events.(*Broker).Append", lock, 8)
 	b.WriteString("\n## other request/document goroutines (top)\n")
 	section("", other, 15)
 	return b.String()

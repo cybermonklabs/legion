@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -9,8 +11,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -178,7 +180,7 @@ func runTermWeight(t *testing.T, path string) {
 			t.Fatal(err)
 		}
 		hold := &edgeTopicHold{
-			sessionID: id, projects: []string{"WGT"}, logger: logging.NewWithWriter("test", io.Discard),
+			sessionID: id, tokenProjects: []string{"WGT"}, logger: logging.NewWithWriter("test", io.Discard),
 			checkCounters: r.counters,
 		}
 		relays := &sessionRelays{
@@ -200,7 +202,7 @@ func runTermWeight(t *testing.T, path string) {
 		r.stamp.Advance(time.Minute)
 		switch path {
 		case "edge renewal":
-			hold.renewThroughOutage(ctx, r.harness.sessions, "test-machine")
+			hold.renewThroughOutage(ctx, r.harness.sessions, nil, session.SessionEntry{MachineID: "test-machine"}, nil)
 		case "edge gap mark set":
 			var err error
 			mark, err = relays.noteRepositoryGap(ctx, id)

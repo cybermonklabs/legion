@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -8,7 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -237,14 +239,6 @@ func cutUntilReconnecting(t *testing.T, conn *nats.Conn) {
 	testwait.Until(t, "control: nats.go to read the connection as reconnecting once the link is cut", func() (nats.Status, bool) {
 		status := conn.Status()
 		return status, status == nats.RECONNECTING
-	})
-}
-
-func waitForReconnect(t *testing.T, conn *nats.Conn, before uint64) {
-	t.Helper()
-	testwait.Until(t, "control: nats.go to reconnect after the cut, with the reconnect counted", func() (string, bool) {
-		status, reconnects := conn.Status(), conn.Stats().Reconnects
-		return fmt.Sprintf("status %v, %d reconnect(s)", status, reconnects-before), status == nats.CONNECTED && reconnects != before
 	})
 }
 

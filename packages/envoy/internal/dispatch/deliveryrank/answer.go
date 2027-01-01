@@ -1,31 +1,23 @@
 package deliveryrank
 
-import "slices"
+import (
+	"context"
+	"slices"
 
-type BandEntries struct {
-	Band     Band     `json:"band" enum:"all"`
-	Returned []string `json:"returned" nullable:"false"`
-	Starting []string `json:"starting" nullable:"false"`
-}
+	"github.com/jackc/pgx/v5"
 
-type Holder struct {
-	Issue      string `json:"issue"`
-	BelowFirst bool   `json:"below_first"`
-}
-
-type ReadSet struct {
-	Issues   map[string]int64 `json:"issues" nullable:"false"`
-	Projects map[string]int64 `json:"projects" nullable:"false"`
-}
+	"github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 type Answer struct {
 	Project   string
-	Bands     []BandEntries
+	Bands     []issues.RankBand
 	First     string
-	Holders   []Holder
-	ReadSet   ReadSet
-	Revisions *ReadSet
-	Unread    *Unread
+	Holders   []issues.RankHolder
+	ReadSet   issues.RankReadSet
+	Revisions *issues.RankReadSet
+	Unread    *issues.RankUnread
 }
 
 func BuildAnswer(project string, returned, starting, holding, waiting []string, loaded Loaded) Answer {
@@ -33,8 +25,8 @@ func BuildAnswer(project string, returned, starting, holding, waiting []string, 
 		return Answer{Project: project, Unread: loaded.Unread}
 	}
 	answer := Answer{
-		Project: project, Bands: []BandEntries{},
-		Holders: make([]Holder, 0, len(holding)),
+		Project: project, Bands: []issues.RankBand{},
+		Holders: make([]issues.RankHolder, 0, len(holding)),
 		ReadSet: loaded.readSet,
 	}
 	if loaded.revisions.Issues != nil {
@@ -44,17 +36,17 @@ func BuildAnswer(project string, returned, starting, holding, waiting []string, 
 		if returned == nil {
 			returned = []string{}
 		}
-		answer.Bands = append(answer.Bands, BandEntries{Band: All, Returned: returned, Starting: loaded.inRankOrder(starting)})
+		answer.Bands = append(answer.Bands, issues.RankBand{Band: All, Returned: returned, Starting: loaded.inRankOrder(starting)})
 	}
 	answer.First = firstWaiting(answer.Bands, waiting)
 	for _, key := range holding {
 		below := answer.First != "" && CompareRanked(loaded.ranked[answer.First], loaded.ranked[key]) == Higher
-		answer.Holders = append(answer.Holders, Holder{Issue: key, BelowFirst: below})
+		answer.Holders = append(answer.Holders, issues.RankHolder{Issue: key, BelowFirst: below})
 	}
 	return answer
 }
 
-func firstWaiting(bands []BandEntries, waiting []string) string {
+func firstWaiting(bands []issues.RankBand, waiting []string) string {
 	if len(waiting) == 0 {
 		return ""
 	}
@@ -79,8 +71,50 @@ func (data Loaded) inRankOrder(keys []string) []string {
 	if ordered == nil {
 		ordered = []string{}
 	}
-	slices.SortFunc(ordered, func(a, b string) int { return int(CompareRanked(data.ranked[a], data.ranked[b])) })
+	slices.SortFunc(ordered, func(a, b string) int {
+		return int(CompareAdmission(data.admission(a), data.admission(b)))
+	})
 	return ordered
+}
+
+func (data Loaded) admission(key string) Admission {
+	return Admission{Ranked: data.ranked[key], Standing: data.standing[key]}
+}
+
+// UnorderedStatuses is the statuses whose issues a project's committed order leaves out: an issue
+// that is done, in triage, in the icebox or on the backlog waits for no slot.
+var UnorderedStatuses = []string{"done", "triage", "icebox", "backlog"}
+
+// ProjectOrder is a project's committed delivery-rank order: Keys, its issues of no status of
+// UnorderedStatuses, in the order CompareAdmission gives them (each rank the highest of its own
+// and of each issue of any project it blocks through unfinished blocked_by links, and at one rank
+// an eligible active issue before one in todo, as R48 asks), and Revision, the project's
+// delivery-rank revision. Unread says why the order cannot be read, as Load says it, and then Keys
+// is nil.
+type ProjectOrder struct {
+	Revision int64
+	Keys     []string
+	Unread   *issues.RankUnread
+}
+
+// ReadProjectOrder reads project's ProjectOrder from tx, with every project's issues as the
+// inputs of its ranks.
+func ReadProjectOrder(ctx context.Context, tx pgx.Tx, project string) (ProjectOrder, error) {
+	var keys []string
+	var revision int64
+	if err := tx.QueryRow(ctx, `
+		select array(select key from issues where project_key = $1 and status <> all($2::text[]) order by key),
+		       `+store.ProjectRankRevisionOf("$1"), project, UnorderedStatuses).Scan(&keys, &revision); err != nil {
+		return ProjectOrder{}, readFailure(ctx, "read the issues of the project's committed delivery-rank order", err)
+	}
+	data, err := newLoaded().rank(ctx, tx, keys, everyProject, MaxClosure)
+	if err != nil {
+		return ProjectOrder{}, err
+	}
+	if data.Unread != nil {
+		return ProjectOrder{Revision: revision, Unread: data.Unread}, nil
+	}
+	return ProjectOrder{Revision: revision, Keys: data.inRankOrder(keys)}, nil
 }
 
 type RankLink struct {
@@ -100,7 +134,7 @@ type OrderEntry struct {
 type Across struct {
 	Order        []OrderEntry
 	StackLending []StackLending
-	Unread       *Unread
+	Unread       *issues.RankUnread
 }
 
 func BuildAcross(keys []string, loaded Loaded) Across {

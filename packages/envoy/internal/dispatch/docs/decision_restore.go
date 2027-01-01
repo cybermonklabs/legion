@@ -115,7 +115,7 @@ const issueDocumentColumns = `a.id::text, a.ref_key, a.issue_key, coalesce(a.pro
 // kept for one release: decisions-step
 type restoredBlock struct {
 	work     graphcensus.RestoreWork
-	row      model.Ask
+	row      asks.Ask
 	rowless  bool
 	joins    bool
 	id       string
@@ -187,7 +187,7 @@ type issueRestore struct {
 	at                time.Time
 	spec              issueDocument
 	decisions         *issueDocument
-	rows              map[string]model.Ask
+	rows              map[string]asks.Ask
 	answered          map[string]bool
 	specBlocks        map[string]bool
 	documents         map[string]issueDocument
@@ -364,7 +364,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 // kept for one release: decisions-step
 func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) error {
 	rows, err := r.tx.Query(ctx, `
-		select `+AskColumns+` from asks a
+		select `+asks.Columns+` from asks a
 		where a.issue_key = $1 and a.kind = 'question'
 		order by a.id
 		for no key update
@@ -372,9 +372,9 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 	if err != nil {
 		return fmt.Errorf("read the asks of %s: %w", r.issue, err)
 	}
-	r.rows = map[string]model.Ask{}
+	r.rows = map[string]asks.Ask{}
 	for rows.Next() {
-		ask, err := ScanAsk(rows)
+		ask, err := asks.Scan(rows)
 		if err != nil {
 			rows.Close()
 			return fmt.Errorf("read an ask of %s: %w", r.issue, err)
@@ -500,7 +500,7 @@ func (r *issueRestore) holdDecisionsRoomRemovals(ctx context.Context) error {
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}
-	authors, err := pendingRoomAuthors(ctx, r.tx, r.decisions.id, joinedLiveWrite(ctx, r.decisions.id))
+	authors, err := r.service.pendingRoomAuthors(ctx, r.tx, r.decisions.id, joinedLiveWrite(ctx, r.decisions.id))
 	if err != nil {
 		return err
 	}
@@ -556,10 +556,8 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 		return graphstore.NoEvent, nil
 	}
 	*number = written.Version.Number
-	event, err := r.service.events.Append(ctx, r.tx, model.Event{
-		IssueKey: new(r.issue), Type: "artifact.version", Actor: DecisionStepActor,
-		Payload: ArtifactVersionEventPayload(document.id, document.name, written.Version, nil, written.Changes),
-	})
+	event, err := r.service.events.Append(ctx, r.tx, model.ArtifactVersion.New(model.Event{IssueKey: new(r.issue)}, DecisionStepActor,
+		ArtifactVersionEventPayload(document.id, document.name, written.Version, nil, written.Changes)))
 	if err != nil {
 		return graphstore.NoEvent, fmt.Errorf("append the version event of %s: %w", document.address, err)
 	}
@@ -587,7 +585,7 @@ func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocum
 	}
 	held := written.held
 	published, err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
-		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree)
+		written.Version.Number, written.Version.CreatedAt, held.markdown, held.offsets, held.tree)
 	if err != nil {
 		return fmt.Errorf("index version %d of %s: %w", written.Version.Number, document.address, err)
 	}

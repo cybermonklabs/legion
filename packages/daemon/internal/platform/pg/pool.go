@@ -17,8 +17,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -64,6 +64,20 @@ type Pool struct {
 	epoch        atomic.Int64
 	deposed      atomic.Pointer[DeposedError]
 	wroteNothing refusalSites
+	beforeCommit atomic.Pointer[beforeCommitHook]
+}
+
+type beforeCommitHook struct {
+	run func(context.Context, pgx.Tx) error
+}
+
+// SetBeforeCommit installs the pool's transaction-final write.
+func (p *Pool) SetBeforeCommit(fn func(context.Context, pgx.Tx) error) {
+	if fn == nil {
+		p.beforeCommit.Store(nil)
+		return
+	}
+	p.beforeCommit.Store(&beforeCommitHook{run: fn})
 }
 
 func Wrap(pool *pgxpool.Pool, opts ...Option) *Pool {
@@ -153,7 +167,7 @@ func (p *Pool) rawText(ctx context.Context) (*pgxpool.Conn, func(), error) {
 	if p.gate.Project != "" {
 		return nil, nil, ErrWriteOutsideTransaction
 	}
-	return p.Acquire(ctx)
+	return p.AcquireUngated(ctx)
 }
 
 func (p *Pool) QueryText(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -245,7 +259,7 @@ func (p *Pool) ExecText(ctx context.Context, sql string, args ...any) (pgconn.Co
 	return conn.Exec(ctx, sql, storableArgs(args)...)
 }
 
-func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, func(), error) {
+func (p *Pool) AcquireUngated(ctx context.Context) (*pgxpool.Conn, func(), error) {
 	conn, handed, err := p.acquire(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -415,7 +429,7 @@ type errRow struct {
 func (r errRow) Scan(...any) error { return r.err }
 
 func (p *Pool) Ping(ctx context.Context) error {
-	conn, unmark, err := p.Acquire(ctx)
+	conn, unmark, err := p.AcquireUngated(ctx)
 	if err != nil {
 		return err
 	}

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -149,7 +151,7 @@ type observedWrite struct {
 	Credits           map[string]model.Actor
 	CreditedBy        map[string]persistence.Version
 	Actor             *model.Actor
-	CreditSeq         uint64
+	Edited            bool
 	Added             map[string]struct{}
 	Renamed           map[string]struct{}
 	Carried           map[string]model.Actor
@@ -159,24 +161,28 @@ func observeWrite(write *liveWrite) *observedWrite {
 	if write == nil {
 		return nil
 	}
+	var stored renderedTree
+	if write.renderingStored {
+		stored = write.storedRendering()
+	}
 	observed := &observedWrite{
 		Cold:              write.cold,
 		Appended:          len(write.versions),
-		Markdown:          write.markdown,
-		Offsets:           write.offsets,
+		Markdown:          stored.markdown,
+		Offsets:           stored.offsets,
 		AnchorsTree:       write.anchorsTree != nil,
-		AnchorsTreeIsTree: write.anchorsTree != nil && write.anchorsTree == write.tree,
+		AnchorsTreeIsTree: write.anchorsTree != nil && write.anchorsTree == stored.tree,
 		Credits:           write.credits,
 		CreditedBy:        write.creditedBy,
 		Actor:             write.actor,
-		CreditSeq:         write.creditSeq,
+		Edited:            write.edited,
 		Added:             write.addedAskBlockIDs,
 		Renamed:           write.renamedAskBlockIDs,
 		Carried:           write.carriedAskAuthors,
 	}
-	if write.tree != nil {
+	if stored.tree != nil {
 		var err error
-		if observed.TreeMarkdown, observed.TreeOffsets, err = documentMarkdownWithOffsets(write.tree); err != nil {
+		if observed.TreeMarkdown, observed.TreeOffsets, err = documentMarkdownWithOffsets(stored.tree); err != nil {
 			observed.TreeErr = err.Error()
 		}
 	}
@@ -437,7 +443,7 @@ func compareObservations(t *testing.T, document *equivalenceDocument, margin, wh
 		differ("the write's credits", left.Credits, right.Credits)
 		differ("the appends that credited them", left.CreditedBy, right.CreditedBy)
 		differ("the write's latest content author", left.Actor, right.Actor)
-		differ("the write's credit sequence", left.CreditSeq, right.CreditSeq)
+		differ("whether the write made a content change", left.Edited, right.Edited)
 		differ("the ask blocks the write added", left.Added, right.Added)
 		differ("the ask blocks the write renamed", left.Renamed, right.Renamed)
 		differ("the ask authors the write carried", left.Carried, right.Carried)

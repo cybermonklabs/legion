@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 type CompletionRunner interface {
@@ -65,19 +64,28 @@ func refuses(effects []composed.WorkflowEffect) bool {
 }
 
 func SpentOnRefusal(ctx context.Context, tx pgx.Tx, issue, key string) (bool, error) {
+	refusal, err := CompletionRefusal(ctx, tx, issue, key)
+	return refusal != nil, err
+}
+
+func CompletionRefusal(ctx context.Context, tx pgx.Tx, issue, key string) (*intake.Refusal, error) {
 	var stored []byte
 	err := tx.QueryRow(ctx, `select effects from core_events where core = $1 and subject = $2 and key = $3`, Name, issue, key).Scan(&stored)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read the workflow core's result of %s: %w", key, err)
+		return nil, fmt.Errorf("read the workflow core's result of %s: %w", key, err)
 	}
 	var effects []composed.WorkflowEffect
 	if err := json.Unmarshal(stored, &effects); err != nil {
-		return false, fmt.Errorf("decode the workflow core's result of %s: %w", key, err)
+		return nil, fmt.Errorf("decode the workflow core's result of %s: %w", key, err)
 	}
-	return refuses(effects), nil
+	refusal := AnswerOf(corerun.Result[composed.WorkflowEffect]{Effects: effects}).Refusal
+	if refusal == nil {
+		return nil, nil
+	}
+	return &intake.Refusal{Status: int(refusal.Status), Code: refusal.Code, Message: refusal.Words}, nil
 }
 
 const AlreadyRecordedCode = "HANDOFF_ALREADY_RECORDED"
@@ -87,10 +95,6 @@ func CompletionResult(result corerun.Result[composed.WorkflowEffect], f intake.H
 	if answer.Recorded {
 		return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: AlreadyRecordedCode,
 			Message: "this completion was already received; this call changed nothing"}}
-	}
-	if result.Held != "" {
-		return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: record.PlanSinksHeldCode,
-			Message: result.Held + " Nothing of this completion was recorded; " + record.PlanSinksHeldInstruction}, Unspent: true}
 	}
 	if answer.Refusal != nil {
 		return intake.Result{Refusal: &intake.Refusal{Status: int(answer.Refusal.Status), Code: answer.Refusal.Code,

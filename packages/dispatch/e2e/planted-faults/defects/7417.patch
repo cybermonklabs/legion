@@ -1,8 +1,8 @@
 diff --git a/packages/dispatch/e2e/ask-body-today.e2e.ts b/packages/dispatch/e2e/ask-body-today.e2e.ts
-index 680129c527eb9..e06462e0ee972 100644
+index 7fdb5ea62cd755512a8591ff5d54b3d418808fc2..3f6a2f9b61358af051429b6629b04bc16f78010d 100644
 --- a/packages/dispatch/e2e/ask-body-today.e2e.ts
 +++ b/packages/dispatch/e2e/ask-body-today.e2e.ts
-@@ -1439,16 +1439,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
+@@ -1361,13 +1361,9 @@
      (sent.pathname === `${api}/references` &&
        sent.searchParams.get("to") === specBlockRef(data.key, "r2") &&
        !sent.searchParams.has("kind"));
@@ -10,13 +10,10 @@ index 680129c527eb9..e06462e0ee972 100644
 +  const allowed = (path: string) => {
      const sent = new URL(path, "http://ask-body.test");
      if (shell.has(sent.pathname)) return true;
--    // Main sends the reads a text's references make in one request, a `read` for each
--    // (`/api/v1/reference-reads`), so a batch is a read of this surface where each read it names
--    // is one.
 -    if (sent.pathname === referenceReads) {
 -      const reads = sent.searchParams.getAll("read");
 -      return reads.length > 0 && reads.every((read) => allowed(read));
 -    }
-     // A decision block's card drawn outside its block - a row of the drawer, a turn of the
-     // Conversation, the Decisions tab - reads the block's question with its writer's marks from
-     // the block's document (`useBlockQuestion`), and draws the picture that question holds.
+     if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
+     // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
+     // threads the reader dismissed (`dismissedThreadsQuery`).

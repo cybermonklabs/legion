@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -211,7 +211,7 @@ func TestAnOwedPassBoundsARecoveryWhoseCommitOutcomeIsUnknown(t *testing.T) {
 			if err := testpg.TakeExclusive(ctx, tx); err != nil {
 				return err
 			}
-			_, err := r.admission.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
+			_, err := r.admission.Recover(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 			return err
 		})
 	}()

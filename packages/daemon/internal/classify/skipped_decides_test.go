@@ -4,7 +4,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -41,16 +40,11 @@ func TestASkippedRunDecidesAsASucceededOne(t *testing.T) {
 		Concluded bool
 		HeadRuns  map[string]int64
 	}
-	type greenView struct {
-		Green []string
-		Why   record.ConflictWhy
-	}
 	for _, tc := range []struct {
 		reader string
-		reads  bool
 		decide func(conclusion record.RunConclusion, word string) any
 	}{
-		{"fence", false, func(conclusion record.RunConclusion, word string) any {
+		{"fence", func(conclusion record.RunConclusion, word string) any {
 			pr := record.PullRequest{HeadSHA: head, CheckedHead: head, Generation: 1, Snapshot: "h2-1",
 				Failing: []string{"ci"}, Cancelled: []string{},
 				CheckRuns: []record.AttemptRun{
@@ -62,7 +56,7 @@ func TestASkippedRunDecidesAsASucceededOne(t *testing.T) {
 				Failing:   []string{"lint"}})
 			return fenceView{Applied: applied, CheckedHead: got.CheckedHead, Generation: got.Generation, Kept: keptRunIDs(got.CheckRuns)}
 		}},
-		{"ApplySettlement", false, func(conclusion record.RunConclusion, word string) any {
+		{"ApplySettlement", func(conclusion record.RunConclusion, word string) any {
 			pr := record.PullRequest{HeadSHA: head, CheckedHead: head, Generation: 1, Snapshot: "h2-1",
 				Failing: []string{}, Cancelled: []string{},
 				CheckRuns: []record.AttemptRun{
@@ -79,25 +73,13 @@ func TestASkippedRunDecidesAsASucceededOne(t *testing.T) {
 			got.Failing, got.Cancelled = nil, nil
 			return appliedView{Stands: stands, Applied: applied, PR: got}
 		}},
-		{"ChecksConcludedOnHead", false, func(conclusion record.RunConclusion, word string) any {
+		{"ChecksConcludedOnHead", func(conclusion record.RunConclusion, word string) any {
 			pr := record.PullRequest{HeadSHA: head, CheckedHead: head, Failing: []string{},
 				CheckRuns: []record.AttemptRun{
 					{Name: "ci", ID: 2, Head: head, Conclusion: conclusion, GitHubConclusion: word},
 					{Name: "lint", ID: 1, Head: prior, Conclusion: record.RunSucceeded},
 				}}
 			return headView{Concluded: ChecksConcludedOnHead(pr), HeadRuns: keptRunIDs(HeadRuns(pr))}
-		}},
-		{"GreenContexts", true, func(conclusion record.RunConclusion, word string) any {
-			pr := record.PullRequest{HeadSHA: head, CheckedHead: head, Failing: []string{},
-				CheckRuns: []record.AttemptRun{
-					{Name: "ci", ID: 2, Head: head, Conclusion: conclusion, GitHubConclusion: word},
-					{Name: "pr-title", ID: 3, Head: head, Conclusion: record.RunSucceeded},
-				},
-				Statuses: []record.CommitStatus{keptStatus("deploy", record.CommitStatusSuccess, 1, head)}}
-			green := GreenContexts(pr)
-			rules := &record.BaseRules{Required: []string{"ci", "deploy", "pr-title"}}
-			return greenView{Green: green,
-				Why: ConflictNeedsMerge(phase.Reviewing, nil, false, phase.Order, &pr, nil, rules, green)}
 		}},
 	} {
 		t.Run(tc.reader, func(t *testing.T) {
@@ -110,12 +92,6 @@ func TestASkippedRunDecidesAsASucceededOne(t *testing.T) {
 					t.Fatalf("%s decides %+v for a %s run with the word %q and %+v for a succeeded one with none, want the same",
 						tc.reader, got, run.conclusion, run.word, succeeded)
 				}
-			}
-			if !tc.reads {
-				return
-			}
-			if failed := tc.decide(record.RunFailed, ""); reflect.DeepEqual(failed, succeeded) {
-				t.Fatalf("%s decides %+v for a failed run as for a succeeded one: the row does not reach the conclusion it reads", tc.reader, failed)
 			}
 		})
 	}

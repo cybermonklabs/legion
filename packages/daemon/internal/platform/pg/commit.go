@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/puddle/v2"
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -160,6 +160,15 @@ func OnCommitFirst(ctx context.Context, fn func()) {
 	scope.first = append(scope.first, fn)
 }
 
+func TryOnCommitFirst(ctx context.Context, limit int, fn func()) bool {
+	scope := writingScope(ctx, "pg.TryOnCommitFirst")
+	if len(scope.first) >= limit {
+		return false
+	}
+	scope.first = append(scope.first, fn)
+	return true
+}
+
 func OnCommitOutcomeUnknown(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "pg.OnCommitOutcomeUnknown")
 	scope.unknown = append(scope.unknown, fn)
@@ -287,7 +296,17 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 func runWrite(scoped context.Context, scope *commitScope, write func(ctx context.Context, tx pgx.Tx) error) error {
 	scope.writing.Store(true)
 	defer scope.writing.Store(false)
-	return write(scoped, scope.tx)
+	if err := write(scoped, scope.tx); err != nil {
+		return err
+	}
+	if scope.options.AccessMode != pgx.ReadOnly {
+		if pool := layerOf(scope.pool); pool != nil {
+			if hook := pool.beforeCommit.Load(); hook != nil {
+				return hook.run(scoped, scope.tx)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *commitScope) join(ctx context.Context, pool BeginPool, options pgx.TxOptions, write func(ctx context.Context, tx pgx.Tx) error) error {
@@ -326,7 +345,7 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 		registered, first, uncertain, before = len(scope.hooks), len(scope.first), len(scope.unknown), len(scope.beforeRelease)
 	}
 	held := treelock.HeldOf(ctx)
-	mark := false
+	var mark treelock.Mark
 	if held != nil {
 		mark = held.Mark()
 	}

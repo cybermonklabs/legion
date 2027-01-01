@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -55,11 +57,21 @@ func keptVolume(kind podKind, microVM *MicroVM, virtual bool) bool {
 	return issue && microVM != nil && microVM.KeepVolume && !virtual
 }
 
-func (l launch) keepsVolume() bool { return keptVolume(l.kind, l.microVM, l.virtual != nil) }
+func (l launch) keepsVolume() bool {
+	return keptVolume(l.kind, l.microVM, l.virtual != nil) && !l.keptLimited
+}
+
+const labelScopedVolume = "legion.dev/scoped-issue-volume"
 
 func keptTemplate(name, volume string) bool { return name == issueVolume && volume == volumeKept }
 
 func ownsKeptVolume(s *sandbox) bool { return holdsKeptVolume(s.Spec.VolumeClaimTemplates) }
+
+func ownsScopedVolume(s *sandbox) bool {
+	return slices.ContainsFunc(s.Spec.VolumeClaimTemplates, func(t volumeClaimTemplate) bool {
+		return keptTemplate(t.Metadata.Name, t.Metadata.Labels[labelVolume]) && t.Metadata.Labels[labelScopedVolume] == "true"
+	})
+}
 
 func holdsKeptVolume(templates []volumeClaimTemplate) bool {
 	return slices.ContainsFunc(templates, func(t volumeClaimTemplate) bool {
@@ -67,7 +79,18 @@ func holdsKeptVolume(templates []volumeClaimTemplate) bool {
 	})
 }
 
-func storedOwnsKeptVolume(u *unstructured.Unstructured) bool {
+func storedOwnsKeptVolume(u *unstructured.Unstructured) bool { return storedKeptTemplate(u) != nil }
+
+func storedOwnsScopedVolume(u *unstructured.Unstructured) bool {
+	kept := storedKeptTemplate(u)
+	scoped, _, _ := unstructured.NestedString(kept, "metadata", "labels", labelScopedVolume)
+	return scoped == "true"
+}
+
+func storedKeptTemplate(u *unstructured.Unstructured) map[string]any {
+	if u == nil {
+		return nil
+	}
 	field, _, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "volumeClaimTemplates")
 	templates, _ := field.([]any)
 	for _, template := range templates {
@@ -78,10 +101,10 @@ func storedOwnsKeptVolume(u *unstructured.Unstructured) bool {
 		name, _, _ := unstructured.NestedString(object, "metadata", "name")
 		volume, _, _ := unstructured.NestedString(object, "metadata", "labels", labelVolume)
 		if keptTemplate(name, volume) {
-			return true
+			return object
 		}
 	}
-	return false
+	return nil
 }
 
 type issuePod struct{}
@@ -116,28 +139,68 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	if _, issue := l.kind.(issuePod); !issue {
 		return
 	}
+	l.agentRoles = map[claim.Agent]claim.Role{}
 	reading, cancel := call(ctx)
 	defer cancel()
-	agents, err := r.store.PlanAgents(reading, r.project, l.spec.Issue)
-	var slots []claim.Agent
+	planned, err := r.store.PlanAgents(reading, r.project, l.spec.Issue)
 	if err == nil {
-		slots, err = r.agentSlots(reading, l.spec.Issue, l.roles, agents)
+		err = r.takeAgentSlots(reading, l, planned)
 	}
 	if err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan; its pod gets the slots of its roles and of its own claim, and its update round adds any other agent's slot once the plan reads again",
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan or the App of a role the plan names; its pod gets no slot of a plan agent that no unretired claim of the issue holds, and the start of such an agent waits for the pod's update round",
+			"claim", l.spec.Claim, "err", err)
+	}
+	if err := r.takeClaimSlots(ctx, l); err != nil {
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's claims, or the App of a role some of them hold; its pod keeps the slots of its plan's agents and gets no slot of a claim it could not resolve, whose start waits for the pod's update round",
 			"claim", l.spec.Claim, "err", err)
 	}
 	l.roles = slices.Clone(l.roles)
-	l.agentRoles = map[claim.Agent]claim.Role{}
-	for _, agent := range slots {
+	for _, agent := range slices.Sorted(maps.Keys(l.agentRoles)) {
 		l.roles = append(l.roles, launcherOf(agent))
-		l.agentRoles[agent] = agents[agent]
 	}
 	if own := l.slot(); !slices.Contains(l.roles, launcherOf(own)) {
 		if names, err := r.namesApp(reading, l.spec.Issue, l.spec.Role); err != nil || names {
 			l.roles = append(l.roles, launcherOf(own))
 		}
 	}
+}
+
+func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
+	reading, cancel := call(ctx)
+	defer cancel()
+	claims, err := r.store.IssueClaims(reading, r.project, l.spec.Issue)
+	if err != nil {
+		return err
+	}
+	byRole := map[claim.Role]map[claim.Agent]claim.Role{}
+	for _, c := range claims {
+		slot, ok := c.Token.Slot()
+		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || supervise.ClaimOver(&c) {
+			continue
+		}
+		if byRole[c.Role] == nil {
+			byRole[c.Role] = map[claim.Agent]claim.Role{}
+		}
+		byRole[c.Role][slot] = c.Role
+	}
+	var failed []error
+	for _, role := range slices.Sorted(maps.Keys(byRole)) {
+		if err := r.takeAgentSlots(reading, l, byRole[role]); err != nil {
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
+}
+
+func (r *Runtime) takeAgentSlots(ctx context.Context, l *launch, agents map[claim.Agent]claim.Role) error {
+	slots, err := r.agentSlots(ctx, l.spec.Issue, l.roles, agents)
+	if err != nil {
+		return err
+	}
+	for _, agent := range slots {
+		l.agentRoles[agent] = agents[agent]
+	}
+	return nil
 }
 
 func (r *Runtime) agentSlots(ctx context.Context, issue string, roles []claim.Role, agents map[claim.Agent]claim.Role) ([]claim.Agent, error) {
@@ -177,14 +240,6 @@ func (issuePod) prepare(l *launch) error {
 	return nil
 }
 
-func WorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
-	working, err := workspace.Location(TreeRoot, repository, issue)
-	if err != nil {
-		return "", err
-	}
-	return working.Dir, nil
-}
-
 func VirtualWorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
 	working, err := workspace.Location(VWSRoot, repository, issue)
 	if err != nil {
@@ -197,10 +252,13 @@ func issueWorkspaceDir(repository ghrepo.Repository, issue string, virtual bool)
 	if virtual {
 		return VirtualWorkspaceDir(repository, issue)
 	}
-	return WorkspaceDir(repository, issue)
+	return rolestart.WorkspaceDir(repository, issue)
 }
 
 func (issuePod) labels(project string, l launch) map[string]string {
+	if l.pool {
+		return map[string]string{labelProject: project, labelPool: poolGuest}
+	}
 	return map[string]string{
 		labelProject: project,
 		labelTree:    labelValue(l.spec.Tree),
@@ -211,11 +269,18 @@ func (issuePod) labels(project string, l launch) map[string]string {
 func (issuePod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.VolumeSource) {
 	if l.keepsVolume() {
 		templates := keptVolumeTemplates(r.project, labelValue(l.spec.Issue), r.diskSpec(l))
+		if l.spec.KeepIssueVolume {
+			templates[0].Metadata.Labels[labelScopedVolume] = "true"
+		}
 		return templates, corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 			ClaimName: IssueClaimName(l.spec.Claim),
 		}}
 	}
-	return nil, ephemeralDisk(r.diskSpec(l))
+	disk := r.diskSpec(l)
+	if l.blockWork() != nil {
+		disk.VolumeMode = new(corev1.PersistentVolumeBlock)
+	}
+	return nil, ephemeralDisk(disk)
 }
 
 func ephemeralDisk(spec corev1.PersistentVolumeClaimSpec) corev1.VolumeSource {
@@ -261,6 +326,9 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 		mounts = append(mounts, vwsMount(corev1.MountPropagationHostToContainer))
 		sidecar = []corev1.Container{r.vwsSidecar(l)}
 	}
+	if l.pool {
+		return sidecar
+	}
 	return append(sidecar, corev1.Container{
 		Name:            initContainer,
 		Image:           r.image,
@@ -275,26 +343,32 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 
 func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 	owner := fmt.Sprintf("%d:%d", podUser, podUser)
+	secrets := []corev1.VolumeMount{
+		{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
+		{Name: vwsGitCacheVolume, MountPath: vwsGitCacheCADir, ReadOnly: true},
+	}
+	if l.pool {
+		secrets = []corev1.VolumeMount{
+			{Name: storeTokenVolume, MountPath: ProvisionDir, ReadOnly: true},
+			{Name: storeTokenVolume, MountPath: vwsGitCacheCADir, ReadOnly: true},
+		}
+	}
 	return corev1.Container{
 		Name:  vwsContainer,
 		Image: r.image,
 		Command: []string{
-			vwsdBinary, "pod", "--device", vwsDiskDevice, "--run", vwsRunDir, "--owner", owner,
+			VWSDBinary, "pod", "--device", vwsDiskDevice, "--run", vwsRunDir, "--owner", owner,
 			"--git-cache", l.virtual.GitCache, "--git-cache-ca-file", vwsGitCacheCAFile,
 			"--git-token-file", ProvisionDir + "/" + provisionTokenKey, "--repo", l.spec.Repository.String(),
 		},
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		StartupProbe: &corev1.Probe{
-			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{vwsdBinary, "status", "--run", vwsRunDir}}},
+			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{VWSDBinary, "status", "--run", vwsRunDir}}},
 			PeriodSeconds:    1,
 			FailureThreshold: 120,
 		},
-		VolumeDevices: []corev1.VolumeDevice{{Name: vwsDiskVolume, DevicePath: vwsDiskDevice}},
-		VolumeMounts: []corev1.VolumeMount{
-			vwsMount(corev1.MountPropagationBidirectional),
-			{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
-			{Name: vwsGitCacheVolume, MountPath: vwsGitCacheCADir, ReadOnly: true},
-		},
+		VolumeDevices:   []corev1.VolumeDevice{{Name: vwsDiskVolume, DevicePath: vwsDiskDevice}},
+		VolumeMounts:    append([]corev1.VolumeMount{vwsMount(corev1.MountPropagationBidirectional)}, secrets...),
 		Resources:       vwsResources(),
 		SecurityContext: &corev1.SecurityContext{Privileged: new(true), RunAsUser: new(int64(0)), RunAsNonRoot: new(false)},
 	}
@@ -314,6 +388,18 @@ func vwsResources() corev1.ResourceRequirements {
 }
 
 func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
+	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
+	if l.pool {
+		disk := claimSpec(r.storageClass, l.virtual.DiskSize, l.kind, l.microVM)
+		disk.VolumeMode = new(corev1.PersistentVolumeBlock)
+		return []corev1.Volume{
+			{Name: storeTokenVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+				Medium: corev1.StorageMediumMemory, SizeLimit: new(resource.MustParse(storeTokenSize)),
+			}}},
+			{Name: tempVolume, VolumeSource: memory},
+			{Name: vwsDiskVolume, VolumeSource: ephemeralDisk(disk)},
+		}
+	}
 	items := r.provisionItems()
 	if l.virtual != nil {
 		items = r.virtualProvisionItems()
@@ -363,11 +449,20 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 		{Name: configVolume, MountPath: xdgConfigHome},
 	}
 	var flags []string
-	if l.virtual != nil {
+	var extra []corev1.VolumeMount
+	switch {
+	case l.pool:
+		shared = append(shared, vwsMount(corev1.MountPropagationHostToContainer))
+		flags = append(flags, "--"+launcher.PoolFlag)
+		extra = append(extra,
+			corev1.VolumeMount{Name: poolTokenVolume, MountPath: RolesDir + "/" + launcher.PoolTokenDirName, ReadOnly: true},
+			corev1.VolumeMount{Name: storeTokenVolume, MountPath: RolesDir + "/" + launcher.StoreTokenDirName},
+			corev1.VolumeMount{Name: tempVolume, MountPath: RolesDir + "/" + launcher.WorkspaceInitTempDirName},
+		)
+	case l.virtual != nil:
 		shared = append(shared, vwsMount(corev1.MountPropagationHostToContainer))
 		flags = append(flags, "--"+launcher.WorkspaceFlag, l.workspace)
 	}
-	var extra []corev1.VolumeMount
 	if r.testPostgres {
 		flags = append(flags, "--test-postgres")
 		if r.testPostgresDisk != nil {
@@ -375,14 +470,14 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 		}
 		extra = append(extra, corev1.VolumeMount{Name: testPGVolume, MountPath: TestPGDir})
 	}
-	microVMFlags, tokenMounts := microVMLauncher(r, l, WorkloadIdentityDir)
+	microVMFlags, tokenMounts := microVMLauncher(r, l)
 	flags = append(flags, microVMFlags...)
 	extra = append(extra, tokenMounts...)
 	return r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
 }
 
 func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar, providersMounts, shared []corev1.VolumeMount, flags []string, extra []corev1.VolumeMount) corev1.Container {
-	roles, own := r.rolesDirLayout(l.roles)
+	roles, own := r.rolesDirLayout(l)
 	return corev1.Container{
 		Name:  k.container(),
 		Image: r.image,
@@ -396,10 +491,26 @@ func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar
 	}
 }
 
-func (r *Runtime) rolesDirLayout(roles []claim.Role) (command []string, mounts []corev1.VolumeMount) {
-	command = []string{"--roles-dir", RolesDir}
-	for _, role := range roles {
+func (r *Runtime) rolesDirLayout(l launch) (command []string, mounts []corev1.VolumeMount) {
+	command = make([]string, 0, 2+2*len(l.roles))
+	command = append(command, "--roles-dir", RolesDir)
+	for _, role := range l.roles {
 		command = append(command, roleFlag, string(role))
+	}
+	if _, issue := l.kind.(issuePod); issue {
+		mounts = []corev1.VolumeMount{
+			{Name: roleRuntimeVolume, MountPath: RolesDir},
+			{Name: roleHomesVolume, MountPath: RoleHomesDir},
+		}
+		if r.agentSecrets != nil {
+			mounts = append(mounts, corev1.VolumeMount{Name: roleBrokerKeysVolume, MountPath: RolesDir + "/" + launcher.RoleBrokerKeysDir})
+		}
+		if !l.pool {
+			mounts = append(mounts, corev1.VolumeMount{Name: roleSecretsVolume, MountPath: RolesDir + "/" + launcher.RoleCredentialsDir, ReadOnly: true})
+		}
+		return command, mounts
+	}
+	for _, role := range l.roles {
 		dir := roleDir(role)
 		mounts = append(mounts,
 			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeLauncher, role), MountPath: dir + "/" + launcher.RoleLauncherDir, ReadOnly: true},
@@ -459,7 +570,7 @@ func (r *Runtime) sandboxRoles(s *sandbox) []claim.Role {
 	return roles
 }
 
-func microVMLauncher(r *Runtime, l launch, tokenDir string) (flags []string, mounts []corev1.VolumeMount) {
+func microVMLauncher(r *Runtime, l launch) (flags []string, mounts []corev1.VolumeMount) {
 	if l.microVM == nil {
 		return nil, nil
 	}
@@ -472,7 +583,7 @@ func microVMLauncher(r *Runtime, l launch, tokenDir string) (flags []string, mou
 	if endpoint.ServiceAccount != "" {
 		flags = append(flags, "--metadata-service-account", endpoint.ServiceAccount)
 	}
-	return flags, []corev1.VolumeMount{{Name: workloadIdentityTokenVolume, MountPath: tokenDir, ReadOnly: true}}
+	return flags, []corev1.VolumeMount{{Name: workloadIdentityTokenVolume, MountPath: WorkloadIdentityDir, ReadOnly: true}}
 }
 
 func metadataEndpointForPod(r *Runtime, kind podKind, vm *MicroVM) *MetadataEndpoint {
@@ -489,11 +600,21 @@ func metadataEndpointForPod(r *Runtime, kind podKind, vm *MicroVM) *MetadataEndp
 }
 
 func (issuePod) mainVolumes(r *Runtime, l launch) []corev1.Volume {
-	volumes := roleHomesVolumes()
+	volumes := append(roleHomesVolumes(), corev1.Volume{Name: roleRuntimeVolume, VolumeSource: corev1.VolumeSource{
+		EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory},
+	}})
 	if l.virtual != nil {
 		volumes = append(volumes, corev1.Volume{Name: vwsVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
 			Medium: corev1.StorageMediumMemory, SizeLimit: new(resource.MustParse("16Mi")),
 		}}})
+	}
+	if l.pool {
+		volumes = append(volumes, corev1.Volume{Name: poolTokenVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: poolSecretName(l.name), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
+			DefaultMode: new(int32(0o440)),
+		}}})
+	} else {
+		volumes = append(volumes, issueRoleSecrets(l))
 	}
 	if !r.testPostgres {
 		return volumes
@@ -510,22 +631,25 @@ func roleHomesVolumes() []corev1.Volume {
 }
 
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
-	var trailer, review []corev1.EnvVar
-	if l.spec.IssueTrailer != "" {
-		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
-	}
-	if l.reviewRole() && l.spec.ReviewHead != "" {
+	var review []corev1.EnvVar
+	if l.spec.ReviewHead != "" {
 		review = []corev1.EnvVar{
 			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},
 		}
+		if l.spec.ReviewBaseRef != "" {
+			review = append(review, corev1.EnvVar{Name: workspace.ReviewBaseRefEnv, Value: l.spec.ReviewBaseRef})
+		}
+		if l.spec.ReviewComparison != "" && l.spec.ReviewsRecordedCommits() {
+			review = append(review, corev1.EnvVar{Name: workspace.ReviewComparisonEnv, Value: l.spec.ReviewComparison})
+		}
+		if l.spec.ReviewCheckoutOnly {
+			review = append(review, corev1.EnvVar{Name: workspace.ReviewCheckoutOnlyEnv, Value: "1"})
+		}
 	}
+	kind, _ := rolestart.AgentEnvironment(l.spec)
 	return slices.Concat(
-		[]corev1.EnvVar{
-			{Name: "LEGION_TREE", Value: l.spec.Tree},
-			{Name: "LEGION_ISSUE", Value: l.spec.Issue},
-		},
-		trailer,
+		envVars(kind),
 		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}},
 		review,
 		ghAgentEnv(l),
@@ -549,6 +673,11 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 }
 
 func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox) error {
+	branches, err := r.store.RunningTaskBranches(ctx, r.project, l.spec.Issue)
+	if err != nil {
+		return err
+	}
+	l.taskBranches = branches
 	minting, cancel := call(ctx)
 	token, err := r.tokens.Token(minting, l.spec.Repository)
 	cancel()
@@ -628,57 +757,20 @@ func (controllerPod) secretAnnotations(launch) map[string]string { return nil }
 func (controllerPod) initContainers(*Runtime, launch) []corev1.Container { return nil }
 
 func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
-	if r.sessionWriterAudience() != "" {
-		return k.rolesDirContainer(r, l, resolved, providersMounts)
-	}
-	role := claim.RoleController
-	command := []string{
-		r.tools.Legion, "launcher", connectFlag, r.streamURL, "--token-file", LauncherDir + "/" + LauncherTokenFile,
-		"--sandbox", l.name, roleFlag, string(role), "--private-dir", LauncherPrivateDir,
-	}
-	mounts := []corev1.VolumeMount{
-		{Name: issueVolume, MountPath: TreeRoot},
-		{Name: roleVolume(claim.SlotVolumeLauncher, role), MountPath: LauncherDir, ReadOnly: true},
-		{Name: roleVolume(claim.SlotVolumePrivate, role), MountPath: LauncherPrivateDir},
-		{Name: roleVolume(claim.SlotVolumeState, role), MountPath: StateDir},
-		{Name: configVolume, MountPath: xdgConfigHome},
-		{Name: roleVolume(claim.SlotVolumeGH, role), MountPath: GHConfigDir, ReadOnly: true},
-	}
-	flags, tokenMounts := microVMLauncher(r, l, ControllerWorkloadIdentityDir)
-	command = append(command, flags...)
-	mounts = append(mounts, tokenMounts...)
-	return corev1.Container{
-		Name:            k.container(),
-		Image:           r.image,
-		Command:         slices.Concat(command, []string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags()),
-		Env:             resolved,
-		WorkingDir:      l.workspace,
-		VolumeMounts:    slices.Concat(mounts, providersMounts, agentSecretsMounts(r.agentSecrets, role, r.exchangeIn()), r.pod.VolumeMounts),
-		Resources:       k.resources(r),
-		SecurityContext: restrictedContainer(),
-	}
-}
-
-func (k controllerPod) rolesDirContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
-	flags, tokenMounts := microVMLauncher(r, l, WorkloadIdentityDir)
+	flags, tokenMounts := microVMLauncher(r, l)
 	return r.rolesDirLauncher(k, l, resolved, providersMounts, []corev1.VolumeMount{
 		{Name: issueVolume, MountPath: TreeRoot},
 		{Name: configVolume, MountPath: xdgConfigHome},
 	}, flags, tokenMounts)
 }
 
-func (controllerPod) mainVolumes(r *Runtime, _ launch) []corev1.Volume {
-	if r.sessionWriterAudience() == "" {
-		return nil
-	}
-	return roleHomesVolumes()
-}
+func (controllerPod) mainVolumes(*Runtime, launch) []corev1.Volume { return roleHomesVolumes() }
 
 func (controllerPod) initVolumes(*Runtime, launch) []corev1.Volume { return nil }
 
 func (controllerPod) agentEnv(l launch) []corev1.EnvVar {
-	env := []corev1.EnvVar{{Name: "LEGION_CONTROLLER", Value: "1"}}
-	return append(env, ghAgentEnv(l)...)
+	kind, _ := rolestart.AgentEnvironment(l.spec)
+	return append(envVars(kind), ghAgentEnv(l)...)
 }
 
 func (controllerPod) provision(context.Context, *Runtime, *launch, *sandbox) error { return nil }

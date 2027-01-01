@@ -1,6 +1,12 @@
 import type { Artifact, ArtifactBlock } from "@legion/contracts";
 import { commandLine } from "../dispatch-command";
-import type { AsOfRead, DispatchClient, DocumentRead } from "../dispatch-http";
+import {
+  type AsOfRead,
+  type DispatchClient,
+  type DocumentArtifact,
+  type DocumentRead,
+  ProjectDocumentsMovedError,
+} from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
 import { orLeftOut, type Reading } from "./as-of";
@@ -16,14 +22,14 @@ import {
 } from "./context";
 import { DocumentNotFoundError, dispatchAnswered } from "./failures";
 import { normalizeUUID } from "./refs";
-import { newestVersion } from "./uploaded-file";
+import { newestVersion, versionsOf } from "./uploaded-file";
 
 function artifactByReference(
-  artifacts: readonly Artifact[],
+  artifacts: readonly DocumentArtifact[],
   artifactReference: string,
   owner: Owner,
   canonical: boolean
-): Artifact {
+): DocumentArtifact {
   const bySlug = artifacts.find((candidate) => candidate.slug === artifactReference);
   if (canonical && bySlug !== undefined) return bySlug;
   const byId = artifacts.find((candidate) => candidate.id === artifactReference);
@@ -42,23 +48,23 @@ function artifactByReference(
 
 async function liveOrDeletedByReference(
   client: DispatchClient,
-  artifacts: readonly Artifact[],
+  artifacts: readonly DocumentArtifact[],
   reference: string,
   owner: Owner,
   { canonical, deleted, read }: { canonical: boolean; deleted: boolean; read: AsOfRead },
-  withDeleted: () => Promise<readonly Artifact[]>
-): Promise<Artifact> {
+  withDeleted: () => Promise<readonly DocumentArtifact[]>
+): Promise<DocumentArtifact> {
   try {
     return artifactByReference(artifacts, reference, owner, canonical);
   } catch (error) {
     if (!(error instanceof DocumentNotFoundError)) throw error;
-    let listed: readonly Artifact[];
+    let listed: readonly DocumentArtifact[];
     try {
       listed = await withDeleted();
     } catch (failed) {
-      throw deleted ? failed : error;
+      throw deleted || failed instanceof ProjectDocumentsMovedError ? failed : error;
     }
-    let found: Artifact;
+    let found: DocumentArtifact;
     try {
       found = artifactByReference(listed, reference, owner, canonical);
     } catch (unfound) {
@@ -71,20 +77,23 @@ async function liveOrDeletedByReference(
 export function listWithDeleted(
   client: DispatchClient,
   owner: Owner,
-  read: AsOfRead = {}
-): Promise<readonly Artifact[]> {
+  read: AsOfRead = {},
+  reference?: string
+): Promise<readonly DocumentArtifact[]> {
   const withDeleted = { includeDeleted: true };
   return owner.kind === "project"
-    ? client.listProjectArtifacts(owner.project, true, read, withDeleted)
+    ? read.asOf === undefined
+      ? client.listProjectDocuments(owner.project, { ...withDeleted, reference })
+      : client.listProjectArtifacts(owner.project, true, read, withDeleted)
     : client.listIssueArtifacts(owner.issue, read, withDeleted);
 }
 
 interface FoundDocument {
-  readonly artifact: Artifact;
+  readonly artifact: DocumentArtifact;
   readonly retired: boolean;
 }
 
-function listedDocument(artifact: Artifact): FoundDocument {
+function listedDocument(artifact: DocumentArtifact): FoundDocument {
   return { artifact, retired: false };
 }
 
@@ -123,7 +132,7 @@ async function documentByWholeId(
   client: DispatchClient,
   reference: string,
   read: AsOfRead,
-  owns: (artifact: Artifact) => boolean
+  owns: (artifact: Pick<Artifact, "issue_key" | "project">) => boolean
 ): Promise<FoundDocument | undefined> {
   if (normalizeUUID(reference) !== reference) return undefined;
   const found = await readOneDocument(
@@ -188,7 +197,10 @@ function resolvedDocument(
   };
 }
 
-function routeSettlesBareReference(routed: Artifact, reference: string): boolean {
+function routeSettlesBareReference(
+  routed: Pick<Artifact, "id" | "slug">,
+  reference: string
+): boolean {
   return (
     routed.id === reference || (routed.slug === reference && normalizeUUID(reference) === undefined)
   );
@@ -227,7 +239,10 @@ export async function resolveArtifact(
     ) {
       return resolvedDocument(owner, routed);
     }
-    const unlinked = await client.listProjectArtifacts(owner.project, true, read);
+    const unlinked =
+      read.asOf === undefined
+        ? await client.listProjectDocuments(owner.project, { reference: artifactReference })
+        : await client.listProjectArtifacts(owner.project, true, read);
     const artifacts =
       routed === undefined
         ? unlinked
@@ -245,17 +260,33 @@ export async function resolveArtifact(
         )
       : undefined;
     const candidates = identified === undefined ? artifacts : [identified.artifact, ...artifacts];
-    const artifact =
-      checkedWholeId && !deleted
-        ? artifactByReference(candidates, artifactReference, owner, canonical)
-        : await liveOrDeletedByReference(
-            client,
-            candidates,
-            artifactReference,
-            owner,
-            { canonical, deleted, read },
-            () => listWithDeleted(client, owner, read)
-          );
+    let artifact: DocumentArtifact;
+    try {
+      artifact =
+        checkedWholeId && !deleted
+          ? artifactByReference(candidates, artifactReference, owner, canonical)
+          : await liveOrDeletedByReference(
+              client,
+              candidates,
+              artifactReference,
+              owner,
+              { canonical, deleted, read },
+              () => listWithDeleted(client, owner, read, artifactReference)
+            );
+    } catch (error) {
+      if (read.asOf !== undefined || !(error instanceof DocumentNotFoundError)) throw error;
+      const ordinary = await client.listProjectDocuments(owner.project);
+      const documents =
+        routed === undefined
+          ? ordinary
+          : [
+              routed.artifact,
+              ...ordinary.filter((candidate) => candidate.id !== routed.artifact.id),
+            ];
+      throw new DocumentNotFoundError(
+        documentReferenceProblem(artifactReference, documents, owner)
+      );
+    }
     const found =
       [routed, identified].find((candidate) => candidate?.artifact.id === artifact.id) ??
       listedDocument(artifact);
@@ -464,7 +495,7 @@ function boundedEditDistance(a: readonly string[], b: readonly string[], limit: 
   return Math.min(previous[b.length] as number, limit + 1);
 }
 export function anchor(
-  artifact: Artifact,
+  artifact: Pick<Artifact, "id">,
   args: Record<string, unknown>
 ): { artifact: string; quote: string; occurrence?: number } | undefined {
   const quote = optionalString(args, "quote");
@@ -482,6 +513,53 @@ export function documentPlaysPlan(
       artifact.slug === "plan-md")
   );
 }
+
+function reviewContent(hash: string | null | undefined, source: string | null | undefined): string {
+  if (hash == null) return "";
+  return `, content sha256:${hash}${source === "backfill" ? " (hashed after approval)" : ""}`;
+}
+
+function approverName(by: string, kind: string | undefined): string {
+  if (kind === "plan_review") return `plan review (${by})`;
+  if (kind === "parent_owner") return `parent architect (${by})`;
+  return by;
+}
+
+export interface VersionApprovalReview {
+  readonly state: string;
+  readonly actor?: { readonly id?: string | undefined } | undefined;
+  readonly kind?: string | undefined;
+  readonly created_at: string;
+  readonly carries_version?: number | null | undefined;
+  readonly reason?: string | null | undefined;
+  readonly content_sha256?: string | null | undefined;
+  readonly content_sha256_source?: string | null | undefined;
+}
+
+export function versionApprovalLine(
+  version: number,
+  review: VersionApprovalReview | undefined,
+  retired: boolean
+): string {
+  if (review?.state !== "approved" && review?.state !== "changes_requested") {
+    return `Approval: v${version} was not approved`;
+  }
+  const by = review.actor?.id ?? "unknown";
+  const content = reviewContent(review.content_sha256, review.content_sha256_source);
+  if (review.state === "changes_requested") {
+    return `Approval: changes requested on v${version} by ${by} at ${review.created_at}: ${review.reason ?? ""}${content}`;
+  }
+  const approver = approverName(by, review.kind);
+  const retirement = retired ? ", superseded by the document's retirement" : "";
+  const origin = review.carries_version;
+  const approval = `Approval: approved v${version} by ${approver}`;
+  if (origin === undefined) {
+    return `${approval}, carry origin unknown (recorded at ${review.created_at})${retirement}${content}`;
+  }
+  const carry = origin === null ? "" : `, carried from v${origin}`;
+  return `${approval}${carry} at ${review.created_at}${retirement}${content}`;
+}
+
 export function approvalLine(
   artifact: Pick<Artifact, "approval" | "role" | "slug" | "issue_key">,
   issueClosed: boolean,
@@ -489,12 +567,9 @@ export function approvalLine(
 ): string | undefined {
   const approval = artifact.approval;
   if (approval === undefined || approval.state === "draft") return undefined;
-  const content =
-    approval.content_sha256 === undefined
-      ? ""
-      : `, content sha256:${approval.content_sha256}${approval.content_sha256_source === "backfill" ? " (hashed after approval)" : ""}`;
+  const content = reviewContent(approval.content_sha256, approval.content_sha256_source);
   const by = approval.by?.id ?? "unknown";
-  const approver = approval.kind === "plan_review" ? `plan review (${by})` : by;
+  const approver = approverName(by, approval.kind);
   switch (approval.state) {
     case "awaiting": {
       const turn = approval.waiting_on === undefined ? "" : `, waiting on ${approval.waiting_on}`;
@@ -517,6 +592,9 @@ export function approvalLine(
       if (documentPlaysPlan(artifact)) {
         return `${changed} - a plan review of this version records a new approval with dispatch plan-approve${content}`;
       }
+      if (approval.kind === "parent_owner") {
+        return `${changed} - the parent architect can approve the new version if it divides approved work and keeps each approved check unchanged${content}`;
+      }
       return `${changed} - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
     }
     case "changes_requested":
@@ -528,7 +606,7 @@ export function approvalLine(
 
 export function retiredLine(resolved: ResolvedArtifact): string {
   const { artifact } = resolved;
-  const latest = newestVersion(artifact.versions ?? [])?.number ?? 0;
+  const latest = newestVersion(versionsOf(artifact) ?? [])?.number ?? 0;
   const saved =
     latest === 0
       ? ""
@@ -539,13 +617,14 @@ export function retiredLine(resolved: ResolvedArtifact): string {
 export interface LiveBlocks {
   readonly bytes: Uint8Array;
   readonly token: string | undefined;
+  readonly deleteCount: number | undefined;
   readonly version: number | null;
   readonly blocks: ArtifactBlock[];
 }
 
 export async function liveBlocks(
   client: DispatchClient,
-  artifact: Artifact,
+  artifact: Pick<Artifact, "id" | "name">,
   read: AsOfRead = {}
 ): Promise<LiveBlocks> {
   const text = await client.docReadWithBlocks(artifact.id, read);
@@ -557,6 +636,7 @@ export async function liveBlocks(
   return {
     bytes: new TextEncoder().encode(text.markdown),
     token: text.token,
+    deleteCount: typeof text.delete_count === "number" ? text.delete_count : undefined,
     version: text.version ?? null,
     blocks: text.blocks,
   };

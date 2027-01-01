@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -45,7 +44,6 @@ type moveStart struct {
 	role                 claim.Role
 	start                record.WaitedStart
 	notices              []record.Notice
-	skipsMergeForward    bool
 	pull                 taskPull
 	owedEffect           int64
 	obligation           *record.ObligationRef
@@ -88,18 +86,14 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	}
 	closes := record.MergedInMerging(merge, move.into)
 	standing := closes
-	if closes {
-		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
+	if closes && move.owedEffect != 0 && linkedMerge == nil {
+		standing = false
+	} else if closes {
+		held, err := e.CloseHeld(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		linkHolds := len(holds) > 0
-		if !linkHolds {
-			if linkHolds, err = e.awaitsBoot(ctx, tx); err != nil {
-				return err
-			}
-		}
-		standing = !linkHolds
+		standing = !held
 	}
 	if standing {
 		if linkedMerge == nil {
@@ -130,16 +124,10 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 	}
-	if !move.skipsMergeForward {
-		if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
-			return err
-		}
-	}
-	if !closes {
+	if !closes || move.owedEffect != 0 && linkedMerge == nil {
 		return nil
 	}
-	_, err = e.closeMerged(ctx, tx, s, merge, nil)
-	return err
+	return nil
 }
 
 func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -220,22 +208,15 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.logOnCommit(ctx, "workflow: this child's blocker waits ended, so it starts",
 			"issue", issue.Key, "tree", issue.Tree, "blockers", waited)
 	}
-	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))
+	return nil
 }
 
 func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if err := e.planFirstStep(ctx, tx, issue); err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
-		return err
-	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		start, err := e.childArchitectStart(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
+		if err := e.StartAdmittedChildArchitect(ctx, tx, issue); err != nil {
 			return err
 		}
 	}
@@ -245,9 +226,6 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	}
 	if stored == nil {
 		return e.transition(ctx, tx, noPlanScope(issue), TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}, nil, "")
-	}
-	if _, held, err := e.HoldForSinks(ctx, tx, issue); err != nil || held {
-		return err
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
 		return err
@@ -267,19 +245,18 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 	return e.notice(ctx, tx, s.issue.Key, told)
 }
 
-func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
+func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
 	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
 		return err
 	}
-	kept := s.issue.Status
 	s.walk.State, s.walk.StoppedReason = record.TaskStopped, why
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a todo starts no task whose step no role may start; the task stays stopped",
+	e.logOnCommit(ctx, "workflow: a todo starts no task whose step no role may start; the task stays stopped and Dispatch's status stands",
 		"issue", s.issue.Key, "tree", s.issue.Tree, "task", s.walk.Task, "step", lost.Position, "reason", why)
-	if err := e.enqueue(ctx, tx, s.issue.Key, record.OrdinaryStatusWrite(kept, fact.Status, told.Reason)); err != nil {
+	if err := e.enqueue(ctx, tx, s.issue.Key, record.MessagePost{Body: told.Reason}); err != nil {
 		return err
 	}
 	return e.notice(ctx, tx, s.issue.Key, told)
@@ -292,14 +269,11 @@ func lostStop(s TaskScope, lost record.TaskPlace, d plan.Deployment) (string, re
 }
 
 func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
-	issues, err := e.store.Issues(ctx, tx)
+	issues, err := e.positionalBootIssues(ctx, tx)
 	if err != nil {
 		return err
 	}
 	for _, issue := range issues {
-		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
-			continue
-		}
 		scopes, err := e.scopes(ctx, tx, issue)
 		if err != nil {
 			return err

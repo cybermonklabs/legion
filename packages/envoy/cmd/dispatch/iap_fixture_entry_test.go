@@ -25,13 +25,19 @@ func serveIAPFixture() {
 		fmt.Fprintf(os.Stderr, "dispatch IAP fixture: %v\n", err)
 		os.Exit(2)
 	}
-	startup := prepareStartup()
-	if startup.boot.IAPAudience == "" {
-		fmt.Fprintln(os.Stderr, "dispatch IAP fixture: the settings name no IAP identity; set DISPATCH_IDENTITY=iap with DISPATCH_IAP_AUDIENCE")
-		os.Exit(2)
+	setDefaultLogger(os.Stderr)
+	build := mustBuildSettings()
+	if len(os.Args) > 1 {
+		os.Exit(subcommandMain(os.Args[1:], build.holds.eventMarks()))
+	} else {
+		startup := prepareStartup(build)
+		if startup.boot.IAPAudience == "" {
+			fmt.Fprintln(os.Stderr, "dispatch IAP fixture: the settings name no IAP identity; set DISPATCH_IDENTITY=iap with DISPATCH_IAP_AUDIENCE")
+			os.Exit(2)
+		}
+		startup.boot.IAPKeySetURL = keySet
+		runDispatch(startup)
 	}
-	startup.boot.IAPKeySetURL = keySet
-	runDispatch(startup)
 }
 
 func iapFixtureKeySet(value string) (string, error) {
@@ -76,8 +82,7 @@ func TestTheIAPFixtureRouterKeepsEveryIAPCheckAndNamesAVerifiedPrincipal(t *test
 		return response
 	}
 	startsGitHub := func(response *httptest.ResponseRecorder) bool {
-		return (response.Code == http.StatusFound || response.Code == http.StatusSeeOther) &&
-			strings.Contains(response.Header().Get("Location"), "/login/oauth/authorize")
+		return strings.Contains(onwardAddress(response), "/login/oauth/authorize")
 	}
 	valid := iapAssertionAs(t, keys, signing, oidc.IAPIssuer, testIAPAudience, subject, email, now.Add(9*time.Minute))
 	for _, path := range []string{"/api/v1/me/github-account", "/api/v2/me/github-account"} {
@@ -86,13 +91,13 @@ func TestTheIAPFixtureRouterKeepsEveryIAPCheckAndNamesAVerifiedPrincipal(t *test
 		}
 	}
 	if start := ask(http.MethodPost, "/auth/github/start", origin, valid, nil); !startsGitHub(start) {
-		t.Errorf("a same-origin POST /auth/github/start with a valid assertion: %d (Location %q), want a redirect to GitHub's authorization", start.Code, start.Header().Get("Location"))
+		t.Errorf("a same-origin POST /auth/github/start with a valid assertion: %d to %q, want a page that goes on to GitHub's authorization", start.Code, onwardAddress(start))
 	}
 	if start := ask(http.MethodPost, "/auth/github/start", "https://elsewhere.example", valid, nil); start.Code != http.StatusForbidden || startsGitHub(start) {
-		t.Errorf("a cross-site POST /auth/github/start with a valid assertion: %d (Location %q), want 403 and no link started", start.Code, start.Header().Get("Location"))
+		t.Errorf("a cross-site POST /auth/github/start with a valid assertion: %d to %q, want 403 and no link started", start.Code, onwardAddress(start))
 	}
-	if start := ask(http.MethodGet, "/auth/github/start", "", valid, nil); startsGitHub(start) || start.Code >= http.StatusInternalServerError {
-		t.Errorf("GET /auth/github/start with a valid assertion: %d (Location %q), want no link started: a start is a same-origin POST", start.Code, start.Header().Get("Location"))
+	if start := ask(http.MethodGet, "/auth/github/start", "", valid, nil); start.Code != http.StatusNotFound && start.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET /auth/github/start with a valid assertion: %d to %q, want 404 or 405: a start is a same-origin POST", start.Code, onwardAddress(start))
 	}
 	refused := map[string]struct {
 		assertion string
@@ -115,8 +120,8 @@ func TestTheIAPFixtureRouterKeepsEveryIAPCheckAndNamesAVerifiedPrincipal(t *test
 			}
 		}
 		start := ask(http.MethodPost, "/auth/github/start", origin, tc.assertion, tc.headers)
-		if startsGitHub(start) || start.Code >= 500 || start.Code < 300 {
-			t.Errorf("%s at a same-origin POST /auth/github/start: %d %s (Location %q), want a refusal or a sign-in redirect that starts no link", name, start.Code, start.Body.String(), start.Header().Get("Location"))
+		if signsIn := strings.HasPrefix(onwardAddress(start), "/auth/start"); !signsIn && (start.Code < 400 || start.Code >= 500) {
+			t.Errorf("%s at a same-origin POST /auth/github/start: %d %s, want a refusal or a page that goes on to the sign-in and starts no link", name, start.Code, start.Body.String())
 		}
 	}
 }

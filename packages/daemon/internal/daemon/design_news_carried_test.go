@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -335,18 +336,7 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 			r.sup.deps.Timeouts.RPC = testwait.Remaining(t)
 			flag := &orderPause{}
 			if tc.pause {
-				st := r.sup.deps.Store.(*store.Store)
-				pods, err := st.PodRecordsOf("LEGION")
-				if err != nil {
-					t.Fatal(err)
-				}
-				pauses := &projectPause{
-					store: st, records: projectRecords{Store: r.records, project: "LEGION"},
-					pods: pods, project: "LEGION", token: "legion", now: time.Now,
-					log: quietLogger(), workflow: &workflowRuntime{},
-				}
 				r.sup.deps.Paused = flag.Paused
-				r.sup.deps.PauseStopped = pauses.stopped
 			}
 			r.told(pathRoot, record.AudienceHolder, 3)
 			r.told(pathRoot, record.AudienceArchitect, 4)
@@ -365,8 +355,8 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 			if tc.pause {
 				id := openLegionPause(t, r.pool, time.Now())
 				flag.id.Store(id)
-				err := reviewer.Handle(r.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByReleased, Pause: id})
-				if !errors.Is(err, supervise.ErrSuspendHeld) {
+				err := reviewer.Handle(r.ctx, supervise.RequestEnd{Claim: token})
+				if !errors.Is(err, supervise.ErrInTurn) {
 					t.Fatalf("pause stop during the news task's turn = %v, want it held", err)
 				}
 			}
@@ -401,8 +391,11 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 				t.Fatalf("the reviewer holds %+v after its news task's result and acknowledgement, want nothing", held)
 			}
 			if tc.pause {
-				if state := reviewer.Claim().State; state != supervise.StateSuspended {
-					t.Fatalf("reviewer state after the result = %s, want suspended by the held pause stop", state)
+				if err := reviewer.Handle(r.ctx, supervise.RequestEnd{Claim: token}); err != nil {
+					t.Fatalf("the pause's end asked again after the result: %v", err)
+				}
+				if state := reviewer.Claim().State; state != supervise.StateQueued {
+					t.Fatalf("reviewer state after the pause's end = %s, want queued with its session kept", state)
 				}
 				var pending bool
 				if err := r.pool.QueryRow(r.ctx, `select exists (select 1 from pending_task_deliveries where claim_token = $1)`, token).Scan(&pending); err != nil {
@@ -490,12 +483,12 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 		t.Fatalf("the reviewer's role messages = %q, want the opened message last", published)
 	}
 
-	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
+	r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
 		if pair.ArtifactID == pathDoc && pair.To == 5 {
-			return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
+			return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 		}
-		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
-			Sections: []dispatch.SectionChange{{Heading: "Checks", Change: dispatch.ChangeChanged}}}, nil
+		return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
+			Sections: []documents.ArtifactSectionChange{{Heading: "Checks", Change: documents.ChangeChanged}}}, nil
 	}
 	mark, before := r.lastRowID(), len(conn.Prompts())
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)

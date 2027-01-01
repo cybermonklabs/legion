@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -144,16 +143,6 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 		if got, want := repoNumbers(tasks), []string{"acme/widgets#41", "acme/widgets#40"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the task pull requests of %s = %v, want %v: the task's own first among its rows, and no pull request of another repository",
 				planIssue, got, want)
-		}
-		projected, err := records.ProjectionPullRequests(ctx, tx, []string{planIssue, "LEGION-209"})
-		must(t, err)
-		if got, want := repoNumbers(projected[planIssue].Set), []string{"acme/gadgets#41", "acme/widgets#40", "acme/widgets#41"}; !reflect.DeepEqual(got, want) ||
-			len(projected) != 1 {
-			t.Fatalf("the projection of %s and LEGION-209 = %v, want %s's alone with the set %v: the task's pull requests and the linked one",
-				planIssue, projected, planIssue, want)
-		}
-		if m := projected[planIssue].Merge; m == nil || m.Repo != own.Repo || m.Number != own.Number {
-			t.Fatalf("the merge of %s = %+v, want %s#%d", planIssue, m, own.Repo, own.Number)
 		}
 		left, err := records.LeftPullRequests(ctx, tx, planIssue)
 		must(t, err)
@@ -299,43 +288,6 @@ func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
 		wantNamed("the ended run after its pull request moved", first, "acme/moved#41")
 		wantNamed("the open run after another pull request moved", second, "acme/renamed#44")
 	})
-}
-
-func TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository(t *testing.T) {
-	t.Parallel()
-	const issueRepo, otherRepo = "acme/widgets", "acme/gadgets"
-	firstRead := time.Date(2026, 11, 27, 1, 0, 0, 0, time.UTC)
-	for _, row := range []struct {
-		kind    OutboxKind
-		payload string
-	}{
-		{OutboxKindMergeQueueRead, `{"number":42,"head":"c0de"}`},
-		{OutboxKindMergeQueueRemoval, `{"number":42,"head":"c0de","unread":true}`},
-		{OutboxKindConflictConfirm, `{"number":42,"head":"c0de","firstReadAt":"` + firstRead.Format(time.RFC3339) + `"}`},
-		{OutboxKindMergeForward, `{"role":"implementer","step":"ask","head":"c0de","base":"main","phase":"implementing","pullRequest":42,"why":"` +
-			string(ConflictCheckNotGreen) + `"}`},
-	} {
-		t.Run(string(row.kind), func(t *testing.T) {
-			for _, tc := range []struct {
-				payload, want string
-			}{
-				{row.payload, issueRepo},
-				{row.payload[:len(row.payload)-1] + `,"repo":"` + otherRepo + `"}`, otherRepo},
-			} {
-				payload, err := DecodeOutboxPayload(OutboxRow{ID: 7, Kind: row.kind, Issue: planIssue, Payload: json.RawMessage(tc.payload)})
-				if err != nil {
-					t.Fatalf("decode the row %s: %v", tc.payload, err)
-				}
-				named, ok := payload.(interface{ RepoOf(issueRepo string) string })
-				if !ok {
-					t.Fatalf("the %s payload %T names no repository of its pull request", row.kind, payload)
-				}
-				if got := named.RepoOf(issueRepo); got != tc.want {
-					t.Fatalf("the row %s names the repository %q, want %q", tc.payload, got, tc.want)
-				}
-			}
-		})
-	}
 }
 
 func TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites(t *testing.T) {

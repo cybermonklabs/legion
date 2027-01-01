@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7349
 package delivery
 
 import (
@@ -14,8 +12,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -46,12 +45,12 @@ type intakeDelivery struct {
 	sealedSignal    chan struct{}
 	settled         *atomic.Bool
 
-	beforeHandBackPublish atomic.Pointer[func()]
-	afterHandBackAdmitted atomic.Pointer[func()]
-	tuning                *intakeTuning
-	missed                func(missed, after, at uint64)
-	lastStream            uint64
-	lastPending           uint64
+	deliveryHooks
+	tuning      *intakeTuning
+	missed      func(missed, after, at uint64)
+	lastStream  uint64
+	lastPending uint64
+	durable     string
 }
 
 type intakeMessage struct {
@@ -61,11 +60,11 @@ type intakeMessage struct {
 	work     func(context.Context)
 }
 
-func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
-	handling, abandon := context.WithCancel(context.Background())
+func (d *heldDurable) subscribeWith(handling context.Context, abandon context.CancelFunc, deliverSubject string) (*natsgo.Subscription, error) {
 	delivery := &intakeDelivery{
 		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
 		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning, missed: d.missed,
+		durable: d.name,
 	}
 	delivery.keys = newKeyedRunner(func(message intakeMessage) {
 		if message.work != nil {
@@ -107,13 +106,9 @@ func (d *intakeDelivery) settledBeforeRelease() bool {
 }
 
 func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverSubject string, deliver natsgo.MsgHandler) (*natsgo.Subscription, error) {
-	options := []natsgo.SubOpt{
-		natsgo.Bind(bus.Stream, wanted.Durable),
-		natsgo.ManualAck(),
-		natsgo.DeliverSubject(deliverSubject),
-		natsgo.SkipConsumerLookup(),
-	}
-	return client.Subscribe(wanted.FilterSubject, deliver, options...)
+	return client.Subscribe(bus.PushConsumer{
+		Stream: bus.Stream, Name: wanted.Durable, FilterSubject: wanted.FilterSubject, DeliverSubject: deliverSubject,
+	}, deliver)
 }
 
 const intakeStopBudget = 15 * time.Second
@@ -146,9 +141,7 @@ func (d *intakeDelivery) stop(ctx context.Context) {
 	}
 	giveUp := context.AfterFunc(ctx, d.abandon)
 	defer giveUp()
-	if armed := d.tuning.stopArmed.Load(); armed != nil {
-		(*armed)()
-	}
+	d.tuning.runAfterStopArmed()
 	d.stopped.Do(func() {
 		draining, answered := callNATS(d.tuning, "drain the intake's subscription", func() (*natsgo.Subscription, error) {
 			return d.nats.DrainSubscription(d.sub)
@@ -279,17 +272,13 @@ func (d *intakeDelivery) handBackOwn(msg *natsgo.Msg, after time.Duration) bool 
 }
 
 func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) bool {
-	if hook := d.beforeHandBackPublish.Load(); hook != nil {
-		(*hook)()
-	}
+	d.runBeforeHandBackPublish()
 	written, admitted := d.admitHandBack()
 	if !admitted {
 		d.tuning.log.Info(handBackSealed, "subject", msg.Subject)
 		return false
 	}
-	if hook := d.afterHandBackAdmitted.Load(); hook != nil {
-		(*hook)()
-	}
+	d.runAfterHandBackAdmitted()
 	callNATS(d.tuning, "hand a message back for redelivery", func() (struct{}, error) {
 		defer func() {
 			written()
@@ -300,7 +289,12 @@ func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) b
 			}
 			d.mu.Unlock()
 		}()
-		return struct{}{}, msg.NakWithDelay(after)
+		if err := msg.NakWithDelay(after); err != nil {
+			return struct{}{}, err
+		}
+		metadata, _ := msg.Metadata()
+		eventline.NewDurableAck(d.durable, msg.Subject, metadata, eventline.AckNak).Write()
+		return struct{}{}, nil
 	}, "subject", msg.Subject, "delay", after)
 	return true
 }
@@ -377,10 +371,14 @@ func (d *intakeDelivery) natsConnected() bool {
 	return bus.ConnectionUp(d.nats.Connection())
 }
 
-func (d *intakeDelivery) acknowledge(msg *natsgo.Msg) {
+func (d *intakeDelivery) acknowledge(msg *natsgo.Msg, outcome eventline.AckOutcome) {
 	failed, answered := callNATS(d.tuning, "acknowledge message", func() (bool, error) {
-		err := msg.Ack()
-		return err != nil, err
+		if err := msg.Ack(); err != nil {
+			return true, err
+		}
+		metadata, _ := msg.Metadata()
+		eventline.NewDurableAck(d.durable, msg.Subject, metadata, outcome).Write()
+		return false, nil
 	}, "subject", msg.Subject)
 	if answered && failed {
 		d.handBack(msg)
@@ -395,7 +393,7 @@ func (d *intakeDelivery) receive(msg *natsgo.Msg) {
 	}
 	key, envelope, wanted := d.key(msg)
 	if !wanted {
-		d.acknowledge(msg)
+		d.acknowledge(msg, eventline.AckAck)
 		return
 	}
 	if !d.keys.run(key, intakeMessage{msg: msg, envelope: envelope, key: key}) {
@@ -418,7 +416,7 @@ func (d *intakeDelivery) checkMissed(msg *natsgo.Msg) {
 }
 
 func (d *intakeDelivery) holdCovers() bool {
-	return d.hold == nil || d.holdClock.Now().Before(d.hold.Deadline())
+	return (d.hold == nil || d.holdClock.Now().Before(d.hold.Deadline())) && !fencedOut(d.handling)
 }
 
 func (d *intakeDelivery) mayAnswer() bool {
@@ -438,7 +436,8 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && contracts.IsGitHubAuthorityKind(tokens[4])
 	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
-	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict {
+	readiness := window && len(tokens) == 5 && tokens[4] == contracts.GithubReadinessKind
+	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict && !readiness {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -469,6 +468,8 @@ func subjectKey(subject string, tokens []string) string {
 		return "push " + tokens[2] + "/" + tokens[3]
 	case "merge_group":
 		return "merge_group " + tokens[2] + "/" + tokens[3]
+	case contracts.GithubReadinessKind:
+		return "readiness " + tokens[2] + "/" + tokens[3]
 	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
 		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
 		return "github_authority " + tokens[2] + "/" + tokens[3]

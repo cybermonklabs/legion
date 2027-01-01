@@ -1,6 +1,3 @@
-// token; the tmux runtime's pane-session registration and release (RegisterPaneSession,
-// ReleasePaneSession) present the box's machine identity instead (pane.go). No key, no token, no
-// launcher credential id, and no grant or brokered secret value ever
 package cipher
 
 import (
@@ -31,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/tlsalert"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -54,12 +51,11 @@ const (
 	releasePath     = "/v1/oauth/exchange/pod-sessions/release"
 )
 
-// Client speaks the broker's token-login, enrollment and session-registration routes. URL is the
-// broker's base URL with
 type Client struct {
 	URL       string
 	HTTP      *http.Client
 	TokenFile string
+	Service   string
 	Log       *slog.Logger
 	Machine   MachineIdentity
 
@@ -132,19 +128,10 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("broker answered %d %s: %s", e.Status, e.Code, e.Message)
 }
 
-// 429), POD_TOKEN_EXPIRED and MACHINE_TOKEN_EXPIRED, and POD_REGISTRAR_NOT_LISTED and
-// PANE_REGISTRAR_NOT_LISTED (RegistrarNotListed). A client-side NO_MACHINE_CREDENTIAL
-// the same key (TokenExpired), an expired machine token, which the box's identity reads afresh at
-// the next write (MachineTokenExpired), nor a registrar the broker does not yet list
-// (RegistrarNotListed). A 404 or a 405 is permanent here; RouteUnserved tells it apart for a
-// caller that reads it otherwise.
 func (e *APIError) Permanent() bool {
 	return e.Status >= 400 && e.Status < 500 && !httpoutage.Is(e.Status) && !e.TokenExpired() && !e.MachineTokenExpired() && !e.RegistrarNotListed()
 }
 
-// MachineTokenExpired is the broker refusing the box's machine subject token a pane route's
-// caller presented because it has expired (401 MACHINE_TOKEN_EXPIRED): the box's identity reads its
-// current token at the next write, so a renewal writes again rather than ending.
 func (e *APIError) MachineTokenExpired() bool { return e.Code == "MACHINE_TOKEN_EXPIRED" }
 
 func (e *APIError) RouteUnserved() bool {
@@ -153,12 +140,6 @@ func (e *APIError) RouteUnserved() bool {
 
 func (e *APIError) TokenExpired() bool { return e.Code == "POD_TOKEN_EXPIRED" }
 
-// RegistrarNotListed is the broker refusing a session registration because it does not list the
-// daemon as a registrar: a pod session's with 403 POD_REGISTRAR_NOT_LISTED, its
-// BROKER_POD_REGISTRARS not pairing the daemon's account with the pod's, and a tmux pane's with 403
-// PANE_REGISTRAR_NOT_LISTED, its BROKER_PANE_REGISTRARS not naming the box's machine. The broker
-// answers it until the deployment's registrar rows are applied, so a later write of the same
-// registration can succeed with nothing about the daemon changed. Every other 403 stays permanent.
 func (e *APIError) RegistrarNotListed() bool {
 	return e.Status == http.StatusForbidden && (e.Code == "POD_REGISTRAR_NOT_LISTED" || e.Code == "PANE_REGISTRAR_NOT_LISTED")
 }
@@ -189,7 +170,7 @@ func (c *Client) Login(ctx context.Context) (time.Time, error) {
 		return time.Time{}, err
 	}
 	c.state.Store(&loginState{cred: cred})
-	c.log().Info("agent-secrets: logged in with the daemon's ServiceAccount token", "expires_at", cred.expires.UTC().Format(time.RFC3339))
+	c.log().Info("agent-secrets: logged in with the daemon's ServiceAccount token", "service", c.loginService(), "expires_at", cred.expires.UTC().Format(time.RFC3339))
 	return cred.expires, nil
 }
 
@@ -208,7 +189,8 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 		return nil, fmt.Errorf("agent-secrets login: generate key: %w", err)
 	}
 	now, issued := time.Now(), c.clockOrReal().Now()
-	request, err := signRequestObject(key, c.URL, launcherService, now)
+	service := c.loginService()
+	request, err := signRequestObject(key, c.URL, service, now)
 	if err != nil {
 		return nil, fmt.Errorf("agent-secrets login: sign request object: %w", err)
 	}
@@ -233,6 +215,13 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 		return nil, fmt.Errorf("broker answered %d with no credential_id or no expires_at", status)
 	}
 	return &credential{key: key, id: answer.CredentialID, expires: answer.ExpiresAt, renewAt: issued.Add(answer.ExpiresAt.Sub(issued) / 2)}, nil
+}
+
+func (c *Client) loginService() string {
+	if c.Service != "" {
+		return c.Service
+	}
+	return launcherService
 }
 
 func unansweredLogin(ctx context.Context, err error) error {
@@ -334,7 +323,7 @@ func (c *Client) keepLoggedIn(ctx context.Context, retry loginRetry, retryAt tim
 func (c *Client) retryAfter(ctx context.Context, retry *loginRetry, err error) time.Time {
 	class, wait := retry.failed(err)
 	if ctx.Err() == nil {
-		c.log().Error("agent-secrets: the token login failed; retrying",
+		c.log().Error("agent-secrets: the token login failed; retrying", "service", c.loginService(),
 			"class", string(class), "schedule", class.schedule(), "retry_in", wait, "error", err)
 	}
 	return c.clockOrReal().Now().Add(wait)
@@ -544,9 +533,6 @@ func (c *Client) registerPodSession(ctx context.Context, podUID, podToken, sessi
 	return answer.ExpiresAt, true, nil
 }
 
-// presented, or thumbprint, the key the row is bound to) is Answered where the daemon sent Sent. A
-// tmux pane's registration (RegisterPaneSession) names no Pod, and its Field is session or
-// thumbprint. Its message names the pod, the session and both values, never a token.
 type AnswerMismatchError struct {
 	Field, Pod, Session, Sent, Answered string
 }
@@ -564,7 +550,6 @@ func registrationOf(pod, session string) string {
 
 func (*AnswerMismatchError) Permanent() bool { return true }
 
-// RegisterPodSession and RegisterPaneSession never send.
 type MissingThumbprintError struct{ Session string }
 
 func (e *MissingThumbprintError) Error() string {
@@ -573,9 +558,6 @@ func (e *MissingThumbprintError) Error() string {
 
 func (*MissingThumbprintError) Permanent() bool { return true }
 
-// otherwise a later process of this claim registered the session since. A tmux pane's registration
-// names no Pod and reads no Latest: a later launch of the pane's claim registered the session. Its
-// message names the pod, the session and the generations, never a token.
 type SupersededError struct {
 	Pod, Session           string
 	Sent, Answered, Latest int64

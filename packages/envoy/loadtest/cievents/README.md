@@ -1,35 +1,15 @@
 # The CI webhook rig
 
 `load.sh` drives the webhook listener and Dispatch's CI intake end to end. It sends signed GitHub
-deliveries to the listener, counts the raw CI copies the listener stores on `ENVOY_NOTIFICATIONS`,
-and checks each sent CI delivery against those copies and Dispatch's record. The Go command it
+deliveries to the listener, counts the CI copies the listener stores on `ENVOY_CI_COPIES` (the
+fields of each body that Dispatch reads, `githubbody.ProjectCICopy`), and checks each sent CI
+delivery against those copies and Dispatch's record. The Go command it
 runs is `loadtest/cmd/ci-webhook-replay` (`replay`, `observe`, `verify`).
-
-## What it runs
-
-- Three nats-server 2.15.4 in one cluster on loopback, without authentication, each with its own
-  file store.
-- The listener under test, with `ENVOY_GITHUB_CI_COPIES=on`. It creates `ENVOY_NOTIFICATIONS`
-  with three copies.
-- `envoy-dispatch` built from this checkout, on a new database on the Job's PostgreSQL server
-  (`DISPATCH_TEST_DATABASE_URL`). Dispatch creates `dispatch-ci` at its first bind.
-- `ci-webhook-replay observe`: a durable of its own over `notifications.github.*.*.ci.>`. Under
-  interest retention a copy leaves the stream once every durable over it has acknowledged it, so
-  the observer writes each copy to `copies.jsonl` before it acknowledges it.
-- `ci-webhook-replay replay`: each request is a new delivery, with a new `X-GitHub-Delivery`
-  GUID and an `X-Hub-Signature-256` over the bytes sent. Beside the CI kinds it sends the busiest
-  hour's other GitHub deliveries (the rates file's `corpus`), less every kind `dispatch-ci` reads.
 
 ## The listener build
 
-The listener must hold two changes:
-
-- P3, branch `INFRA-3663/ci-on-github-lane`: the raw copy on
-  `notifications.github.<owner>.<repo>.ci.<event>.<token>`, with `source_event_id` the delivery
-  GUID and dedupe key `github-ci.<GUID>`.
-- The interest-retention keeper, branch `INFRA-3663/notifications-interest`: the listener
-  switches the stream to interest retention once its keeper consumer (`keep-to-max-age-g<N>` or
-  `keep-to-max-age`) exists.
+The listener must publish to the dedicated streams and support the notification retention keeper.
+The Dispatch and listener builds must use the same stream routing.
 
 Give it in one of two ways:
 
@@ -40,19 +20,14 @@ Give it in one of two ways:
   `--input listener=<object>#<generation>@<sha256>` and named as `/work/in/listener`. `envoy-infra`
   is then built from this checkout.
 
-The script does not create the stream. It starts the listener with
-`ENVOY_NOTIFICATIONS_RETENTION` set to the run's retention (`--retention`): the listener keeps limits
-retention unless that setting asks for interest (`internal/bus/settings.go`). After the listener
-starts, the script waits up to 5 minutes for `ENVOY_NOTIFICATIONS` to be on that retention, with
-three copies and the run's byte limit (`stream-start.json`):
+The listener manages `ENVOY_NOTIFICATIONS`. The script sets `ENVOY_NOTIFICATIONS_RETENTION`
+from `--retention` and waits up to five minutes for the requested retention, three replicas,
+and the configured byte limit (`stream-start.json`).
 
-- `--retention interest`, the default: interest retention and a keeper whose filters reach no CI
-  copy. `ci-webhook-replay keeper` weighs each of the keeper's filters against the CI copies'
-  pattern with `bus.SubjectsOverlap` (`stream-start.json.keeper`, its verdict in
-  `stream-start.json.keeper-check`), and exits 2 where it cannot judge the keeper. A build without
-  the keeper leaves the stream on limits retention, and the run stops with UNKNOWN.
-- `--retention limits`: limits retention, as production runs until a NATS release passes the drain
-  and restart gate, with P3's listener alone; no keeper is read.
+- `--retention interest`, the default: interest retention with a keeper that covers every
+  notification subject, including session CI references and receipts. The verification exits 2
+  when it cannot read the keeper's filter configuration (`stream-start.json.keeper-check`).
+- `--retention limits`: no keeper check. The copy and receipt streams always use limits retention.
 
 The retention the run measured is in `retention.txt`, and the listener's `go version -m` output in
 `listener-build.txt`. The script reads the stream again at the end, with the same check.
@@ -88,7 +63,8 @@ Every run starts with these.
 
 1. The 1x phase's four CI kinds, scaled to 60 deliveries in 60 seconds by largest remainder, with
    the background beside them. All 60 must be answered 2xx. `verify` of those 60 must pass
-   (`minute-verify.log`): one copy each on the stream, and each applied or parked once.
+   (`minute-verify.log`): one copy each on the stream, holding the fields of the body sent (each
+   sent line's `copy_sha256`), and each applied or parked once.
 2. The control: 60 `check_run` deliveries in a minute, the first signed wrongly
    (`replay -bad-signature-at 1`). The listener must answer that one 401 and the other 59 2xx.
    `verify` of the control's deliveries must exit 1 with exactly one `MISMATCH` line, which names
@@ -127,13 +103,3 @@ drained within an hour, and the sampled live age stays under 10 minutes until th
 sample, metric or snapshot gives UNKNOWN, never a zero. `ci-webhook-replay report`
 (`loadtest/cmd/ci-webhook-replay/report.go`) reduces the samples into the report and its verdicts;
 its tests judge sample files without the rig, so a verdict can fail in `go test`.
-
-## Limits of the measurement
-
-- The bodies are the recorded ones in `scripts/fixtures/github/recorded`, compacted. Check runs
-  and suites get ids and heads of their own (the rates file's `heads_every`); workflow jobs and
-  runs keep their recorded ids.
-- The live age is sampled every 5 seconds, not observed continuously.
-- PostgreSQL is the Job's sidecar, whose version and `max_connections` are in
-  `database-create.txt`.
-- No process is pinned to a CPU.

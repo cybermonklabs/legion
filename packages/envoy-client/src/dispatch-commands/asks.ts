@@ -5,12 +5,14 @@ import type {
   CreateAskInput,
   EditAskInput,
   OpenAsk,
+  Suggestions,
 } from "@legion/contracts";
 import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
 import { textHead } from "../ask-answer";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
-import { declinedAskLines, relatedCheckLines } from "../related-check";
+import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
+import { askStateLines } from "../search-answer";
 import { ToolInputError } from "../tool-input-errors";
 import {
   handBackApprovalCommand,
@@ -27,6 +29,7 @@ import {
   type CommandContext,
   type DispatchToolResult,
   optionalBoolean,
+  optionalNumber,
   optionalString,
   type ReadingContext,
   type ResolvedArtifact,
@@ -35,6 +38,8 @@ import {
   type ToolArguments,
 } from "./context";
 import { anchor, resolveArtifact } from "./document-targets";
+import { comparedByMeaning } from "./meaning-check";
+import { refuseUnplacedAsk } from "./older-server";
 import { askId, normalizeUUID, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import { formatOpenAsksSummary, waitsOnPerson } from "./render-item";
 import {
@@ -44,6 +49,7 @@ import {
   followsAsk,
   withWriteRecipients,
 } from "./results";
+import { deleteCountOf } from "./text-asks";
 
 function askUrgency(args: ToolArguments): AskUrgency | undefined {
   const value = args.urgency;
@@ -275,6 +281,31 @@ export async function openAsksCommand(
   };
 }
 
+// The ask is already written here, so a check result this client cannot read returns no answers
+// instead of failing the command; relatedCheckLines reports that result itself.
+async function previousAnswers(
+  client: DispatchClient,
+  suggestions: Suggestions | null | undefined
+): Promise<Map<string, string[]>> {
+  try {
+    const answered = [
+      ...(suggestions?.related ?? []),
+      ...(suggestions?.other_projects ?? []),
+    ].filter((item) => item.kind === "ask" && item.ask?.state === "answered");
+    const reads = await Promise.allSettled(
+      answered.map(async (item) => {
+        const { id, state, answer } = (await client.getAsk(item.id)).ask;
+        return state === "answered" && answer !== null
+          ? [[id, askStateLines({ state, answer })] as const]
+          : [];
+      })
+    );
+    return new Map(reads.flatMap((read) => (read.status === "fulfilled" ? read.value : [])));
+  } catch {
+    return new Map();
+  }
+}
+
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
   const {
     args,
@@ -302,7 +333,10 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
   const anchored = anchorArgs && resolved ? anchor(resolved.artifact, anchorArgs) : undefined;
-  const question = await writePictures(resolved, askQuestionWithRef(args));
+  const under = optionalString(args, "under");
+  const after = optionalString(args, "after");
+  const respondsTo = optionalString(args, "responds_to");
+  const question = await writePictures(owner, askQuestionWithRef(args));
   const askInput = {
     question,
     ...(Array.isArray(options)
@@ -311,22 +345,41 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     ...(multiple === undefined ? {} : { multiple }),
     ...(urgency === undefined ? {} : { urgency }),
     ...(anchored === undefined ? {} : { anchor: anchored }),
+    ...(under === undefined ? {} : { under }),
+    ...(after === undefined ? {} : { after }),
+    ...(respondsTo === undefined ? {} : { responds_to: respondsTo }),
     actor,
   };
   const ask =
     resolved?.owner.kind === "project"
       ? await client.artifactAsk(resolved.artifact.id, askInput)
       : await client.ask(issue(), askInput);
+  refuseUnplacedAsk(ask, under, respondsTo);
   const askOwner =
     ask.issue_key !== null
       ? issueTopic(ask.issue_key)
       : resolved === undefined
         ? issueTopic(issue())
         : documentTopic(resolved.artifact);
-  const checkLines = relatedCheckLines(ask.advice?.suggestions, {
-    project: resolved?.artifact.project ?? (ask.issue_key ?? "").replace(/-[0-9]+$/, ""),
+  const asked = waitsOnPerson(ask);
+  const askedLine = `Asked ${ask.id} on ${askOwner.label}${ask.under === undefined ? "" : ` under ${ask.under}`} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`;
+  const project = resolved?.artifact.project ?? (ask.issue_key ?? "").replace(/-[0-9]+$/, "");
+  const advice = await comparedByMeaning(
+    context,
+    {
+      line: askedLine,
+      project,
+      issue: ask.issue_key,
+      document: resolved?.artifact.id,
+      checked: { text: ask.question },
+    },
+    ask.advice
+  );
+  const checkLines = relatedCheckLines(advice?.suggestions, {
+    project,
     text: stringArg(args, "question"),
     linkBase,
+    answers: await previousAnswers(client, advice?.suggestions),
   });
   const declinedLines =
     ask.issue_key === null ? [] : declinedAskLines(ask.advice, ask.issue_key, linkBase);
@@ -335,19 +388,20 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       legionRunsIssue: await legionRunsPostedIssue(client, input.tool, ask.issue_key, ask.advice),
     })
   );
-  const asked = waitsOnPerson(ask);
   return withWriteRecipients(
     {
       text: [
-        `Asked ${ask.id} on ${askOwner.label} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
+        askedLine,
         ...checkLines,
+        DECISION_SUPPORT_LINE,
         ...declinedLines,
         await followsAsk(askOwner, input.subscriptions),
         ...adviceLines,
       ].join("\n"),
       details: {
         ...(await followedAskDetails(client, ask, resolved?.artifact)),
-        ...(ask.advice === undefined ? {} : { advice: ask.advice }),
+        ...(ask.under === undefined ? {} : { under: ask.under }),
+        ...(advice === undefined ? {} : { advice }),
       },
     },
     ask
@@ -360,12 +414,18 @@ export async function editAskCommand(context: CommandContext): Promise<DispatchT
   const options = args.options;
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
-  const { id } = await resolveAskArgument(input.tool, args, client, hostSession);
+  const given = optionalNumber(args, "delete_count");
+  const { id, read } = await resolveAskArgument(input.tool, args, client, hostSession);
+  const block =
+    given === undefined ? (read ?? (await client.getAsk(id))).ask.block_artifact?.id : undefined;
+  const deleteCount =
+    given ?? (block === undefined ? undefined : await deleteCountOf(client.docRead(block)));
   const ask = await client.editAsk(id, {
     ...(question === undefined ? {} : { question }),
     ...(Array.isArray(options) ? { options: options as NonNullable<EditAskInput["options"]> } : {}),
     ...(multiple === undefined ? {} : { multiple }),
     ...(urgency === undefined ? {} : { urgency }),
+    ...(deleteCount === undefined ? {} : { delete_count: deleteCount }),
     actor,
   });
   return withWriteRecipients(
@@ -382,7 +442,7 @@ export async function resolveAskCommand(context: CommandContext): Promise<Dispat
   const kind = stringArg(args, "kind") as "retracted" | "resolved";
   const { id } = await resolveAskArgument(input.tool, args, client, hostSession);
   const ask = await client.resolveAsk(id, {
-    kind,
+    state: kind,
     reason: stringArg(args, "reason"),
     actor,
   });

@@ -16,13 +16,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -95,6 +96,8 @@ func TestATargetedGraphQLReadFinishesWhileABulkReadIsStalled(t *testing.T) {
 	}
 }
 
+const takeSlotFrame = "store.(*Pool).TakeGraphQLSlot("
+
 func TestGraphQLWaitersOnOneInstallationDoNotFillItsLanePool(t *testing.T) {
 	gate := newGraphQLSlotRig(t, false)
 	otherToken, err := gate.short.Token(gate.ctx, 8)
@@ -112,29 +115,19 @@ func TestGraphQLWaitersOnOneInstallationDoNotFillItsLanePool(t *testing.T) {
 	gate.awaitQueue(t)
 	second := gate.shortQuery(aCtx)
 
-	// Give the second A reader a chance to enter the slot path. Before the local
-	// guard it takes the other connection and queues on the same Postgres lock.
-	tick := time.NewTicker(10 * time.Millisecond)
-	defer tick.Stop()
-	observe := time.NewTimer(250 * time.Millisecond)
-	defer observe.Stop()
-	var waiting int
-observeWaiters:
-	for {
+	queuedInPostgres := func() (waiting int) {
 		if err := gate.pool.QueryRow(gate.ctx, `select count(*) from pg_locks
 			where not granted and locktype = 'advisory'
 			and database = (select oid from pg_database where datname = current_database())`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
-		if waiting == 2 {
-			break
-		}
-		select {
-		case <-tick.C:
-		case <-observe.C:
-			break observeWaiters
-		}
+		return waiting
 	}
+	testwait.Until(t, "the second A reader to wait at this process's guard, or to queue in Postgres", func() (int, bool) {
+		waiting := queuedInPostgres()
+		return waiting, waiting == 2 || len(goroutinetest.AllParkedAt("select", takeSlotFrame)) > 0
+	})
+	waiting := queuedInPostgres()
 	bCtx, stopB := context.WithTimeout(gate.ctx, 2*time.Second)
 	defer stopB()
 	if err := gate.query(bCtx, gate.short, otherToken, "query Short { viewer { login } }"); err != nil {
@@ -182,6 +175,15 @@ func TestReadForThirdInstallationDoesNotWaitForOtherInstallations(t *testing.T) 
 	}
 }
 
+func awaitFullLane[A any](t *testing.T, logs *logtest.Buffer, call string, answered <-chan A) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, "it waited for a connection of its full lane", call, answered, func() (string, bool) {
+		logged := logs.String()
+		return logged, strings.Contains(logged, "dispatch: GitHub GraphQL lane is full") &&
+			len(goroutinetest.ParkedIn("select", "pgxpool.(*Pool).Acquire(", takeSlotFrame)) > 0
+	})
+}
+
 func TestFullGraphQLLaneReportsOnlyTheWaitingInstallation(t *testing.T) {
 	for _, row := range []struct {
 		lane GraphQLLane
@@ -197,11 +199,22 @@ func TestFullGraphQLLaneReportsOnlyTheWaitingInstallation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			short, cancel := context.WithTimeout(ctx, time.Second)
-			_, _, _, times, err := client.GraphQLTimed(short, token, "query Other { viewer { login } }", nil, row.lane)
-			cancel()
-			if !errors.Is(err, context.DeadlineExceeded) || times.Sent {
-				t.Fatalf("fifth installation: sent=%t, error=%v; want a local wait ending at the deadline", times.Sent, err)
+			fake := clocktest.New(time.Now())
+			bounded, cancel := fake.WithTimeout(ctx, time.Hour)
+			defer cancel()
+			type answer struct {
+				sent bool
+				err  error
+			}
+			answered := make(chan answer, 1)
+			go func() {
+				_, _, _, times, err := client.GraphQLTimed(bounded, token, "query Other { viewer { login } }", nil, row.lane)
+				answered <- answer{times.Sent, err}
+			}()
+			awaitFullLane(t, &logs, "the fifth installation's read", answered)
+			fake.Advance(time.Hour)
+			if got := testwait.Receive(t, "the read ending at its deadline", answered); !errors.Is(got.err, context.DeadlineExceeded) || got.sent {
+				t.Fatalf("fifth installation: sent=%t, error=%v; want a local wait ending at the deadline", got.sent, got.err)
 			}
 			finish()
 			if _, status, _, _, err := client.GraphQLTimed(ctx, token, "query Other { viewer { login } }", nil, row.lane); err != nil || status != http.StatusOK {
@@ -263,12 +276,20 @@ func TestFullGraphQLLaneReportsWhileOneHolderIsUnlocking(t *testing.T) {
 	}()
 	testwait.Receive(t, "the fourth connection waiting to send its unlock", unlocking)
 
-	short, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	fake := clocktest.New(time.Now())
+	bounded, cancel := fake.WithTimeout(ctx, time.Hour)
 	defer cancel()
-	if release, err := pool.TakeGraphQLSlot(short, 11, false); !errors.Is(err, context.DeadlineExceeded) {
+	taken := make(chan error, 1)
+	go func() {
+		release, err := pool.TakeGraphQLSlot(bounded, 11, false)
 		if release != nil {
 			release()
 		}
+		taken <- err
+	}()
+	awaitFullLane(t, &logs, "the fifth installation's take while the fourth connection is unlocking", taken)
+	fake.Advance(time.Hour)
+	if err := testwait.Receive(t, "the take ending at its deadline", taken); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("fifth installation while the fourth connection is unlocking: %v; want a local wait", err)
 	}
 	resumeUnlock()

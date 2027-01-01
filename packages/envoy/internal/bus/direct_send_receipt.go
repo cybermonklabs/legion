@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -92,19 +92,24 @@ func (p DirectSendPublication) valid() bool {
 	return consumerNameToken(p.StreamID) && p.Sequence != 0 && consumerNameToken(p.EventID) && FirstHandlingEpoch(p.Epoch)
 }
 
-// PublishEnrolledDirectSend preserves the Send's existing deduplication. The headers locate the
-// origin and advertise the receiving epoch; neither is proof of authenticated ingress.
-func (c *Client) PublishEnrolledDirectSend(ctx context.Context, item contracts.Envelope, send listenerwire.DirectSend, epoch string) (StoredAck, error) {
+// PublishEnrolledDirectSend stores item on subject under msgID, which preserves the Send's existing
+// deduplication. The headers locate the origin and advertise the receiving epoch; neither is proof
+// of authenticated ingress. It refuses a copy that leaves less than native.OriginHeaderRoomBytes free
+// with those headers.
+func (c *Client) PublishEnrolledDirectSend(ctx context.Context, subject string, item contracts.Envelope, msgID string, send listenerwire.DirectSend, epoch string) (StoredAck, error) {
 	header := nats.Header{}
 	header.Set(FirstHandlingHeader, epoch)
 	header.Set(directSendAttemptHeader, strconv.Itoa(send.Attempt))
 	header.Set(directSendMessageHeader, send.MessageID)
 	header.Set(directSendEventHeader, item.EventID)
-	return c.publishAckOnAs(ctx, item, true, header, ForwardMsgID(item.DedupeKey, item.Topic))
+	if err := c.sessionCopyTooLarge(item, msgID, header); err != nil {
+		return StoredAck{}, err
+	}
+	return c.publishAckOnAs(ctx, subject, item, true, header, msgID)
 }
 
 func DirectSendOnFrame(sessionID, streamID string, msg SessionMessage) (DirectSendAttempt, DirectSendPublication) {
-	if msg.Subject != contracts.LegacyAgentSubject(sessionID) {
+	if msg.Subject != contracts.LegacyAgentSubject(sessionID) && !contracts.DispatchFormFor(msg.Subject, sessionID) {
 		return DirectSendAttempt{}, DirectSendPublication{}
 	}
 	epoch := msg.Header.Get(FirstHandlingHeader)
@@ -157,16 +162,16 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 	if err != nil {
 		return err
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	writeCtx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, 250*time.Millisecond)
 	header := expectLastSubjectSequence(0)
-	header.Set(nats.MsgIdHdr, subject)
+	header.Set(nats.MsgIdHdr, string(c.storageID("direct-record", subject)))
 	ack, err := c.publishStoredRaw(writeCtx, subject, data, header)
 	cancel()
 	if err == nil && !ack.Duplicate {
 		return nil
 	}
 	if err == nil || IsCASConflict(err) || errors.Is(err, ErrUnacknowledged) || errors.Is(err, context.DeadlineExceeded) {
-		stored, found, readErr := readDirectSendRecord[T](ctx, c, subject)
+		stored, found, readErr := readDirectSendRecord[T](ctx, c.LastStoredMessage, subject)
 		if readErr == nil && found && stored == value {
 			return nil
 		}
@@ -178,16 +183,16 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 	return err
 }
 
-func readDirectSendRecord[T any](ctx context.Context, c *Client, subject string) (T, bool, error) {
+func readDirectSendRecord[T any](ctx context.Context, read func(context.Context, string) (StoredMessage, error), subject string) (T, bool, error) {
 	var value T
-	stored, err := c.LastStoredMessage(ctx, subject)
-	if errors.Is(err, nats.ErrMsgNotFound) {
+	stored, err := read(ctx, subject)
+	if LeaderReturnedNoMessage(err) {
 		return value, false, nil
 	}
 	if err != nil {
 		return value, false, err
 	}
-	if stored.Subject != subject || stored.MsgID != subject || stored.serverWritten || stored.Sequence == 0 || json.Unmarshal(stored.Data, &value) != nil {
+	if stored.Subject != subject || (stored.MsgID != subject && !KeyedMessageID(stored.MsgID)) || stored.serverWritten || stored.Sequence == 0 || json.Unmarshal(stored.Data, &value) != nil {
 		return value, false, fmt.Errorf("invalid direct Send record")
 	}
 	return value, true, nil
@@ -195,7 +200,8 @@ func readDirectSendRecord[T any](ctx context.Context, c *Client, subject string)
 
 // DirectSendReceivedAt is the typed read for Dispatch's stale path. Missing records may still
 // be in flight from the Send or the core reply. A present but mismatched record never qualifies.
-// Dispatch supplies the bound for both this wait and the JetStream calls it makes.
+// Near the end of ctx's bound, a record the leader lists but cannot read answers
+// ErrUnreadableSubject, never an absent record.
 func (c *Client) DirectSendReceivedAt(ctx context.Context, session, message string, attempt int, requestKey, token string) (time.Time, string, error) {
 	key := DirectSendAttempt{session, message, attempt}.suffix()
 	if key == "" || !FirstHandlingKey(requestKey) || !FirstHandlingToken(token) {
@@ -217,13 +223,30 @@ func (c *Client) DirectSendReceivedAt(ctx context.Context, session, message stri
 	return handled.At, origin.EventID, nil
 }
 
+const (
+	directSendRecordPoll    = 25 * time.Millisecond
+	directSendRecordEndRead = 250 * time.Millisecond
+)
+
 func awaitDirectSendRecord[T any](ctx context.Context, c *Client, subject string) (T, error) {
+	endRead := false
+	own := c.ownClock()
+	began := own.Now()
 	for {
-		value, found, err := readDirectSendRecord[T](ctx, c, subject)
+		read := c.lastStoredMessageOnce
+		deadline, bounded := ctx.Deadline()
+		if bounded && !endRead && deadline.Sub(own.Now()) <= directSendRecordEndRead {
+			read, endRead = c.LastStoredMessage, true
+		}
+		value, found, err := readDirectSendRecord[T](ctx, read, subject)
 		if found || err != nil {
 			return value, err
 		}
-		if err := clock.Real().Sleep(ctx, 25*time.Millisecond); err != nil {
+		pause := own.Now().Sub(began) / 8
+		if bounded {
+			pause = min(pause, deadline.Sub(own.Now())-directSendRecordEndRead)
+		}
+		if err := clock.Real().Sleep(ctx, max(pause, directSendRecordPoll)); err != nil {
 			return value, err
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,9 +24,9 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -171,17 +172,16 @@ func readPaneKey(t *testing.T, dir string) *ecdsa.PrivateKey {
 	return key
 }
 
-// Under dispatch_token_broker a fresh Oh My Pi pane gets a Dispatch identity of its own before it
-// opens: the launch writes a key of the pane's own into a key directory of the pane's own under
-// the state directory, which only the daemon's user enters with no pane user, chooses the Oh My Pi
-// session the pane starts under, and registers at the secrets broker, under the box's machine
-// identity, that the session may trade with that key at the launch's generation — and only then
-// opens the pane. The pane starts Oh My Pi with `--session-id <that session>`, and is told the
-// broker, the pane identity kind (AGENT_SECRETS_MACHINE_IDENTITY=pane), the registrar the broker
-// answered at that registration (AGENT_SECRETS_PANE_REGISTRAR), its key directory and
-// DISPATCH_TOKEN_BROKER=1. It is told nothing of the box's machine identity — no token file, no
-// audience — and no DISPATCH_TOKEN_FILE, and no file the launch wrote holds the machine token: a
-// pane holding that token could trade it for the daemon's own entry, legion-daemon:<project>.
+func TestAPanesBrokerIsRefusedAtASpellingOfLocalhostThatGoSendsToAProxy(t *testing.T) {
+	t.Parallel()
+	for address, refused := range map[string]bool{"http://LOCALHOST:8443": true, "http://localhost:8443": false, "http://broker.example.test": false} {
+		_, err := newPaneBroker([]string{cipherclient.BrokerURLVar + "=" + address}, nil)
+		if (err != nil) != refused || (refused && !strings.Contains(err.Error(), "HTTP_PROXY")) {
+			t.Errorf("newPaneBroker for a broker at %s = %v, want a refusal: %t", address, err, refused)
+		}
+	}
+}
+
 func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -268,8 +268,234 @@ func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
 	}
 }
 
-// A pane whose registration the broker refuses — here a registrar it does not list yet — is a
-// failed launch: no pane opens with the shared bearer in its place, or with no identity at all.
+func TestCodexPaneCredentialFollowsItsRegisteredNativeThread(t *testing.T) {
+	t.Parallel()
+	const thread = "01991617-91b2-7000-8000-000000000007"
+	const foreign = "01991617-91b2-7000-8000-000000000008"
+	ctx := context.Background()
+	b, url := newPaneBrokerLog(t)
+	clk := clocktest.New(time.Now())
+	f, _ := brokerPaneRuntime(t, b, url, func(o *Options) {
+		o.Clock = clk
+		o.Launchers[runtime.BackendCodex] = NewCodexLauncher(runtime.CodexInstall{}, "https://models.example/v1", "codex-example", "/state/gateway-token")
+	})
+	spec := f.spec(t, claim.RoleImplementer)
+	spec.Backend, spec.Generation = runtime.BackendCodex, 7
+	loc, err := f.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.received("register"); len(got) != 0 {
+		t.Fatalf("before native registration the broker received %v", got)
+	}
+	pairs := f.pairs(t)
+	for _, name := range []string{"DISPATCH_TOKEN_FILE", "DISPATCH_TOKEN", "AGENT_SECRETS_MACHINE_TOKEN_FILE", "AGENT_SECRETS_PANE_REGISTRAR"} {
+		if value, ok := pairValue(pairs, name); ok {
+			t.Errorf("the Codex launch passed %s=%q", name, value)
+		}
+	}
+	receipt, hasReceipt := pairValue(pairs, "LEGION_CODEX_PANE_RECEIPT")
+	keyDir, hasKeyDir := pairValue(pairs, "AGENT_SECRETS_KEY_DIR")
+	if !hasReceipt || !hasKeyDir || !filepath.IsAbs(receipt) || !filepath.IsAbs(keyDir) {
+		t.Fatalf("the Codex launch named receipt %q and key directory %q, want absolute paths for both", receipt, keyDir)
+	}
+	if _, err := os.Stat(receipt); !os.IsNotExist(err) {
+		t.Fatalf("the receipt exists before native registration: %v", err)
+	}
+	home, _ := pairValue(pairs, "CODEX_HOME")
+	marker, _ := pairValue(pairs, "LEGION_CODEX_THREAD_FILE")
+	transcript := filepath.Join(home, "sessions", "rollout-"+thread+".jsonl")
+	foreignTranscript := filepath.Join(home, "sessions", "rollout-"+foreign+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{transcript, foreignTranscript} {
+		if err := os.WriteFile(file, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body, err := json.Marshal(map[string]string{"threadId": thread, "transcriptPath": transcript})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []runtime.SessionAdoption{
+		{Locator: loc, Backend: runtime.BackendOmp},
+		{Locator: loc, Backend: runtime.BackendClaude},
+		{Locator: runtime.Locator{Runtime: runtime.RuntimeSandbox}, Backend: runtime.BackendCodex},
+	} {
+		if activate, err := f.PrepareSessionAdoption(ctx, other); activate != nil || err != nil {
+			t.Fatalf("the tmux runtime tried to adopt a session outside its Codex launch: %+v, error %v", other, err)
+		}
+	}
+	other := loc
+	other.Claim = "legion-omp-legion-44-implementer"
+	for _, bad := range []struct {
+		name       string
+		loc        runtime.Locator
+		generation uint64
+		thread     string
+		file       string
+	}{
+		{"foreign claim", other, 7, thread, transcript},
+		{"foreign thread", loc, 7, foreign, foreignTranscript},
+		{"stale generation", loc, 6, thread, transcript},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			if _, err := f.PrepareSessionAdoption(ctx, runtime.SessionAdoption{
+				Locator: bad.loc, Backend: runtime.BackendCodex, Generation: bad.generation, Session: bad.thread, SessionFile: bad.file,
+			}); err == nil {
+				t.Fatal("the runtime accepted a registration for another native launch")
+			}
+		})
+	}
+	if got := b.received("register"); len(got) != 0 {
+		t.Fatalf("refused bindings reached the broker: %+v", got)
+	}
+	adoption := runtime.SessionAdoption{Locator: loc, Backend: runtime.BackendCodex, Generation: 7, Session: thread, SessionFile: transcript}
+	changedFile := adoption
+	changedFile.PreviousSessionFile = foreignTranscript
+	if _, err := f.PrepareSessionAdoption(ctx, changedFile); !errors.Is(err, claim.SameAgentRefusal) {
+		t.Fatalf("adopting a different transcript for an already registered thread: %v", err)
+	}
+	activate, err := f.PrepareSessionAdoption(ctx, adoption)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := activate(ctx); err != nil {
+		t.Fatalf("retry after accepting registration: %v", err)
+	}
+	want := map[string]any{
+		"session": thread, "generation": float64(7),
+		"thumbprint": paneKeyThumbprint(&readPaneKey(t, keyDir).PublicKey),
+	}
+	readRegistration := func(count int) {
+		t.Helper()
+		calls := b.received("register")
+		if len(calls) != count {
+			t.Fatalf("broker registrations = %v, want %d", calls, count)
+		}
+		for _, call := range calls {
+			for field, value := range want {
+				if call.body[field] != value {
+					t.Errorf("registration's %s = %v, want %v", field, call.body[field], value)
+				}
+			}
+		}
+	}
+	readRegistration(1)
+	raw, err := os.ReadFile(receipt)
+	var proof struct {
+		Session    string `json:"session"`
+		Generation int    `json:"generation"`
+		Registrar  string `json:"registrar"`
+	}
+	if err != nil || json.Unmarshal(raw, &proof) != nil || proof.Session != thread || proof.Generation != 7 ||
+		proof.Registrar != "system:serviceaccount:legion:box" {
+		t.Fatalf("receipt = %s (%v), want the broker registrar for the exact native launch", raw, err)
+	}
+	clk.AwaitArmed(t, "the Codex pane registration's renewal", 1)
+	clk.Advance(cipher.RegistrationRenewal)
+	testwait.Eventually(t, "the Codex pane registration renewed", func() bool { return len(b.received("register")) == 2 })
+	readRegistration(2)
+	if err := f.Release(ctx, runtime.Known{Claim: spec.Claim, Locator: &loc}); err != nil {
+		t.Fatal(err)
+	}
+	releases := b.received("release")
+	if len(releases) != 1 || releases[0].body["session"] != thread || releases[0].body["generation"] != float64(7) {
+		t.Fatalf("releases = %+v, want the exact native thread at generation 7", releases)
+	}
+	clk.Advance(2 * cipher.RegistrationRenewal)
+	readRegistration(2)
+	if err := activate(ctx); err == nil {
+		t.Fatal("a retired pane reactivated its registration")
+	}
+}
+
+func TestAReopenedCodexPaneDoesNotAdoptItsPredecessorsOMPRegistration(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	b, url := newPaneBrokerLog(t)
+	codex := NewCodexLauncher(runtime.CodexInstall{}, "https://models.example/v1", "codex-example", "/state/gateway-token")
+	f, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.Launchers[runtime.BackendCodex] = codex })
+	spec := f.spec(t, claim.RoleImplementer)
+	spec.Generation = 6
+	old, err := f.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Stop(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(runtime.AgentSecretsDir(f.stateDir, spec.Claim), "registration.json")
+	if _, err := os.Stat(record); err != nil {
+		t.Fatalf("the OMP predecessor left no registration file for the control: %v", err)
+	}
+	readProc := f.readProc
+	f.readProc = func(path string) ([]byte, error) {
+		if path == "/proc/4242/stat" {
+			return []byte("4242 (sh) " + strings.Replace(statTail, "1234567", "1234568", 1)), nil
+		}
+		return readProc(path)
+	}
+	spec.Generation, spec.Backend = 7, runtime.BackendCodex
+	next, err := f.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Incarnation == old.Incarnation {
+		t.Fatal("the OMP and Codex fixtures must have distinct pane incarnations")
+	}
+	restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) {
+		o.StateDir, o.Launchers[runtime.BackendCodex] = f.stateDir, codex
+	})
+	known := runtime.Known{Claim: spec.Claim, Locator: &next, Backend: spec.Backend, Generation: spec.Generation}
+	if err := restarted.ReconcileOrphans(ctx, []runtime.Known{known}, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { restarted.endPaneSession(spec.Claim, next.Incarnation) })
+
+	const thread = "01991617-91b2-7000-8000-000000000007"
+	root, err := codexSessionsDir(f.stateDir, spec.Claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(root, "7")
+	transcript := filepath.Join(home, "sessions", "rollout-"+thread+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcript, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker, err := json.Marshal(map[string]string{"threadId": thread, "transcriptPath": transcript})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "thread-7.json"), marker, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	activate, err := restarted.PrepareSessionAdoption(ctx, runtime.SessionAdoption{
+		Locator: next, Backend: runtime.BackendCodex, Generation: 7, Session: thread, SessionFile: transcript,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := activate(ctx); err != nil {
+		t.Fatalf("the adopted Codex pane could not register its own thread: %v", err)
+	}
+	calls := b.received("register")
+	if len(calls) != 2 || calls[0].body["generation"] != float64(6) ||
+		calls[1].body["generation"] != float64(7) || calls[1].body["session"] != thread {
+		t.Fatalf("broker registrations = %+v, want the OMP launch once followed by the Codex launch", calls)
+	}
+}
+
 func TestABrokerPaneWhoseRegistrationIsRefusedDoesNotOpen(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -287,12 +513,9 @@ func TestABrokerPaneWhoseRegistrationIsRefusedDoesNotOpen(t *testing.T) {
 	}
 }
 
-// A broker pane's end releases its registration at the broker, by its session and the launch's
-// generation, so a key left behind trades nothing: the claim's Release, and its Suspend, each end
-// the pane and release.
 func TestABrokerPanesEndReleasesItsRegistration(t *testing.T) {
 	t.Parallel()
-	for _, end := range []string{"Release", "Suspend"} {
+	for _, end := range []string{"Release", "Stop"} {
 		t.Run(end, func(t *testing.T) {
 			t.Parallel()
 			b, url := newPaneBrokerLog(t)
@@ -314,7 +537,7 @@ func TestABrokerPanesEndReleasesItsRegistration(t *testing.T) {
 			if end == "Release" {
 				err = f.Release(context.Background(), runtime.Known{Claim: spec.Claim, Locator: &loc})
 			} else {
-				err = f.Suspend(context.Background(), loc)
+				err = f.Stop(context.Background(), loc)
 			}
 			if err != nil {
 				t.Fatalf("%s: %v", end, err)
@@ -331,10 +554,6 @@ func TestABrokerPanesEndReleasesItsRegistration(t *testing.T) {
 	}
 }
 
-// A resume of a broker pane registers the session the claim recorded beside its file
-// (runtime.SpawnSpec.ResumeSessionID), so the pane's `dispatch` trades under the session it runs.
-// The id comes from the spec, never from the file's name: here the name gives another id. The pane
-// resumes the file the launch found, and starts under no chosen id.
 func TestABrokerPaneResumeRegistersTheSessionItResumes(t *testing.T) {
 	t.Parallel()
 	const recorded = "01a1f5de-4835-7667-b005-e99e3e17ee00"
@@ -358,9 +577,6 @@ func TestABrokerPaneResumeRegistersTheSessionItResumes(t *testing.T) {
 	}
 }
 
-// A broker pane's registration is written again every cipher.RegistrationRenewal while the pane
-// runs, with the same session, key and generation, since the broker honours a registration only a
-// day past its last write and a pane can outlive a day; its end stops the renewal.
 func TestABrokerPanesRegistrationIsRenewedWhileItRuns(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -391,10 +607,6 @@ func TestABrokerPanesRegistrationIsRenewedWhileItRuns(t *testing.T) {
 	}
 }
 
-// A renewal the broker refuses because the box's machine token has expired (401
-// MACHINE_TOKEN_EXPIRED) is written again on the retry's backoff, with the token the identity reads
-// then, rather than ending the renewal for good: the broker's own text says the daemon retries it,
-// and a renewal that stopped would leave the pane's trades refused a day after its last write.
 func TestABrokerPanesRenewalRefusedForAnExpiredMachineTokenIsWrittenAgain(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -419,10 +631,6 @@ func TestABrokerPanesRenewalRefusedForAnExpiredMachineTokenIsWrittenAgain(t *tes
 	testwait.Eventually(t, "the registration written again after the refusal", func() bool { return len(b.received("register")) == 3 })
 }
 
-// A daemon that restarts over a broker pane it adopts keeps that pane's registration written —
-// once at the adoption, since the earlier daemon's last write may be hours old, and on the renewal's
-// schedule from then on — and releases it at the pane's end, from the record the launch left beside
-// the pane's key: the same session, key and generation the launch registered.
 func TestAnAdoptedBrokerPaneKeepsItsRegistrationAndReleasesIt(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -461,9 +669,6 @@ func TestAnAdoptedBrokerPaneKeepsItsRegistrationAndReleasesIt(t *testing.T) {
 	}
 }
 
-// An adopted broker pane that a later sweep no longer names (adoptExactly lets it go, as for a
-// claim retired between two sweeps) ends the registration the runtime keeps for it: its renewal
-// stops and the broker is told to release it, as when a watched pane is found gone.
 func TestAnAdoptedBrokerPaneLetGoReleasesItsRegistration(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -487,9 +692,6 @@ func TestAnAdoptedBrokerPaneLetGoReleasesItsRegistration(t *testing.T) {
 	}
 }
 
-// The process watch owns the registration: a renewal kept for an incarnation the runtime no longer
-// watches — a sweep found the pane gone between the watch's publication and the renewal, at a
-// launch or at an adoption — ends at once and is released, whichever caller kept it.
 func TestARenewalKeptForAPaneNoLongerWatchedIsReleasedAtOnce(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -505,9 +707,6 @@ func TestARenewalKeptForAPaneNoLongerWatchedIsReleasedAtOnce(t *testing.T) {
 	}
 }
 
-// Under dispatch_token_broker the runtime sets the broker variables on each Oh My Pi pane itself, so
-// New refuses a PaneEnv that names one, with the sentence it gives every other name the runtime
-// sets. Without the setting the same PaneEnv builds.
 func TestNewRefusesAPaneVariableTheBrokerSets(t *testing.T) {
 	t.Parallel()
 	_, url := newPaneBrokerLog(t)

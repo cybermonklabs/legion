@@ -2,21 +2,22 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// operatorEntry is the operator entry of services, the one identity that writes the NATS writer
-// hold, and whether services lists one (config.ParseNATSServices admits one at most).
 func operatorEntry(services []config.NATSService) (config.NATSService, bool) {
 	for _, entry := range services {
 		if entry.Kind == config.NATSOperator {
@@ -26,15 +27,6 @@ func operatorEntry(services []config.NATSService) (config.NATSService, bool) {
 	return config.NATSService{}, false
 }
 
-// refuseHoldReadWithoutOperator refuses BROKER_NATS_HOLD_READ=true without an operator entry in
-// BROKER_NATS_SERVICES or without BROKER_NATS_HOLD_SIGNING_KEYS, naming the switch and what is
-// missing. With the switch on, the auth service refuses every client but the operator until it
-// reads a hold row signed by one of those keys, and only the operator's token writes one through
-// the hold's routes: without either, no such row could ever be written, and the hub would admit
-// nobody but an operator it may not even list. main runs it beside the other refusals of the
-// configuration, before it migrates the database or reads an issuer's keys, so the refusal costs
-// a deployment nothing but the start. It does not ask for a row: the broker starts with none, so
-// /v1/nats-hold/restore can write the first one and the secrets broker serves meanwhile.
 func refuseHoldReadWithoutOperator(cfg config.Config) error {
 	if !cfg.NATS.HoldRead {
 		return nil
@@ -53,9 +45,6 @@ func refuseHoldReadWithoutOperator(cfg config.Config) error {
 		strings.Join(missing, " and no "))
 }
 
-// migratedSchema is the schema st's migrations created their tables in, which the hold's routes
-// and its read name the hold's tables by: the first schema of the pool's search path that exists,
-// public in a deployment and a test's own where its database URL names one.
 func migratedSchema(ctx context.Context, st *store.Store) (string, error) {
 	var schema string
 	if err := st.Pool.QueryRow(ctx, `select current_schema()`).Scan(&schema); err != nil {
@@ -67,35 +56,43 @@ func migratedSchema(ctx context.Context, st *store.Store) (string, error) {
 	return schema, nil
 }
 
-func holdRoutes(cfg config.Config, st *store.Store, schema string, services []config.NATSService, tokens natscallout.PlatformTokens, floor *signedrecord.Floor) api.NATSHold {
-	hold := api.NATSHold{Pool: st.Pool, Schema: schema, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor}
+func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSService, tokens natscallout.PlatformTokens, apiCallers []identity.CallerVerifier, floor *signedrecord.Floor) api.NATSHold {
+	hold := api.NATSHold{
+		Store: natshold.Store{Pool: login.Pool, Schema: login.Schema}, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor,
+		Readers: cfg.NATSHoldReaders, HoldRead: cfg.NATS.HoldRead,
+	}
+	if len(cfg.NATSHoldReaders) > 0 {
+		hold.ReaderToken = natscallout.PlatformTokens{Verifiers: apiCallers}.Verify
+	}
 	if operator, listed := operatorEntry(services); listed && len(tokens.Verifiers) > 0 {
 		hold.OperatorToken, hold.OperatorAccount, hold.OperatorIssuers = tokens.Verify, operator.Account, operator.Issuers
 	}
 	return hold
 }
 
-// openHoldPool opens the hold read's own pool of size connections, from the shared pool's own
-// configuration so it signs in as the broker does, an RDS IAM token minter included (as
-// store.Store.Listener opens its pool). It is a pool of its own so a hold read, which every
-// decision of the auth service makes while BROKER_NATS_HOLD_READ is true, never waits on a
-// connection a secret request holds, nor holds one a secret request waits on. It dials nothing
-// until the first read, so a broker whose Postgres is down still starts.
-func openHoldPool(st *store.Store, size int) (*pgxpool.Pool, error) {
-	cfg := st.Pool.Config().Copy()
-	cfg.MaxConns = int32(size)
-	cfg.MinConns, cfg.MinIdleConns = 0, 0
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		return nil, fmt.Errorf("open the hold read's connection pool: %w", err)
-	}
-	return pool, nil
-}
-
-// holdReader is the read a natscallout.HoldView takes, over pool: natshold.Read of schema's hold
-// row, under its own deadline.
 func holdReader(pool *pgxpool.Pool, schema string) func(ctx context.Context) (natshold.Reading, bool, error) {
 	return func(ctx context.Context) (natshold.Reading, bool, error) {
 		return natshold.Read(ctx, pool, schema)
+	}
+}
+
+// hubHolds is true while a process that has yet to make its policy generation current must not: until it
+// is healthy, and while the hub refuses a process that an earlier silence of the hub had let pass.
+func hubHolds(callout *atomic.Pointer[natscallout.Service]) func() bool {
+	ready := loginReady(callout)
+	return func() bool { return ready() != nil || callout.Load().LoginState().Refused }
+}
+
+func loginReady(callout *atomic.Pointer[natscallout.Service]) func() error {
+	return func() error {
+		service := callout.Load()
+		if service == nil {
+			return natscallout.ErrLoginPending
+		}
+		err := service.LoginReady()
+		if errors.Is(err, natscallout.ErrLoginRefused) {
+			return api.ErrLoginRefused
+		}
+		return err
 	}
 }

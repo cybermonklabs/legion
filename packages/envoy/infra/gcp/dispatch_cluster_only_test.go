@@ -123,7 +123,13 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"parentStatusRuleProjects", func(a *gcp.DispatchArgs) { a.ParentStatusRuleProjects = []string{"ACME"} }},
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
 		{"issueCreateOutageProjects", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{"LEGION"} }},
-		{"nativeRemovalStep", func(a *gcp.DispatchArgs) { a.NativeRemovalStep = true }},
+		{"meaningGraphBuildMemory", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildMemory = pulumi.StringRef("52GB") }},
+		{"meaningGraphBuildCpus", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildCpus = pulumi.IntRef(4) }},
+		{"meaningGraphBuildWorkers", func(a *gcp.DispatchArgs) { a.MeaningGraphBuildWorkers = pulumi.IntRef(0) }},
+		{"meaningVectorArms", func(a *gcp.DispatchArgs) { a.MeaningVectorArms = pulumi.BoolRef(false) }},
+		{"meaningSlots", func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(4) }},
+		{"meaningPrewarmScope", func(a *gcp.DispatchArgs) { a.MeaningPrewarmScope = pulumi.StringRef("rerank") }},
+		{"meaningPrewarmSessions", func(a *gcp.DispatchArgs) { a.MeaningPrewarmSessions = pulumi.IntRef(2) }},
 		{"publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = dispatchPublicOrigin }},
 		{"servedOrigins", func(a *gcp.DispatchArgs) { a.ServedOrigins = []string{dispatchServedOrigin} }},
 		{"formerOrigins", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{dispatchFormerOrigin} }},
@@ -137,6 +143,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"mergeWindowImage", func(a *gcp.DispatchArgs) { a.MergeWindowImage = dispatchMergeWindowImage }},
 		{"mergeWindowRepos", func(a *gcp.DispatchArgs) { a.MergeWindowRepos = []string{"owner-a/repo-a"} }},
 		{"mergeWindowQueueCaps", func(a *gcp.DispatchArgs) { a.MergeWindowQueueCaps = map[string]int{"owner-a/repo-a": 6} }},
+		{"mergeWindowRunningHolderLimits", func(a *gcp.DispatchArgs) {
+			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/repo-a": "90m"}
+		}},
 		{"mergeBotModes", func(a *gcp.DispatchArgs) { a.MergeBotModes = map[string]string{"owner-a/repo-a": "print"} }},
 		{"mergeBotGroupSizes", func(a *gcp.DispatchArgs) { a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4} }},
 		{"mergeBotStacks", func(a *gcp.DispatchArgs) { a.MergeBotStacks = []string{"owner-a/repo-a"} }},
@@ -145,15 +154,24 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 			a.MergeBotRunnerGoogleServiceAccount = "runner@example.iam.gserviceaccount.com"
 		}},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
+		{"ownReplyInbox", func(a *gcp.DispatchArgs) { a.OwnReplyInbox = true }},
+		{"roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = "listener" }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
 		}},
 		{"natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = dispatchNatsAudience }},
 		{"agentSecretsUrl", func(a *gcp.DispatchArgs) { a.AgentSecretsUrl = "https://example-broker.internal.example" }},
 		{"agentSecretsAudience", func(a *gcp.DispatchArgs) { a.AgentSecretsAudience = "example-broker-audience" }},
+		{"githubReadBrokerProfile", func(a *gcp.DispatchArgs) { a.GitHubReadBrokerProfile = "EXAMPLE_GITHUB_READ" }},
+		{"githubReadRepository", func(a *gcp.DispatchArgs) { a.GitHubReadRepository = "example/widgets" }},
+		{"githubReadBrokerService", func(a *gcp.DispatchArgs) { a.GitHubReadBrokerService = "example-dispatch-reader" }},
+		{"mergeWindowContentsBrokerProfile", func(a *gcp.DispatchArgs) {
+			a.MergeWindowContentsBrokerProfile = "EXAMPLE_GITHUB_FETCH"
+		}},
 		{"brokerUrl", func(a *gcp.DispatchArgs) { a.BrokerUrl = "https://example-broker.internal.example" }},
 		{"brokerProxyUrl", func(a *gcp.DispatchArgs) { a.BrokerProxyUrl = "http://example-broker.internal.example:3128" }},
 		{"brokerCaConfigMap", func(a *gcp.DispatchArgs) { a.BrokerCaConfigMap = "example-airlock-ca-cert" }},
+		{"brokerServiceAccount", func(a *gcp.DispatchArgs) { a.BrokerServiceAccount = pulumi.StringRef(dispatchBrokerAccount) }},
 		{"oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = dispatchOidcAudience }},
 		{"oidcIssuer", func(a *gcp.DispatchArgs) { a.OidcIssuer = dispatchOidcIssuer }},
 		{"sessionMoveConsumers", func(a *gcp.DispatchArgs) {
@@ -180,18 +198,35 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"existingCluster", func(a *gcp.DispatchArgs) { a.ExistingCluster = exampleExistingCluster() }},
 		{"existingDatabaseInstance", func(a *gcp.DispatchArgs) { a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName) }},
 		{"existingNetwork", func(a *gcp.DispatchArgs) { a.ExistingNetwork = pulumi.StringRef(exampleExistingNetwork) }},
+		{"adoptedNetwork", func(a *gcp.DispatchArgs) { a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{} }},
 		{"replicas", func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(2) }},
+		{"roles", func(a *gcp.DispatchArgs) {
+			a.Roles = []gcp.DispatchRoleArgs{{Name: a.Hostname, Roles: []string{"all"}, Replicas: pulumi.IntRef(2)}}
+		}},
 		{"frontDoorReplicas", func(a *gcp.DispatchArgs) { a.FrontDoorReplicas = pulumi.IntRef(2) }},
 		{"listenerReplicas", func(a *gcp.DispatchArgs) { a.ListenerReplicas = pulumi.IntRef(1) }},
 		{"preStopSeconds", func(a *gcp.DispatchArgs) { a.PreStopSeconds = pulumi.IntRef(5) }},
 		{"terminationGracePeriodSeconds", func(a *gcp.DispatchArgs) { a.TerminationGracePeriodSeconds = pulumi.IntRef(35) }},
+		{"connectionBudget", func(a *gcp.DispatchArgs) {
+			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121}}
+		}},
 		{"natsInCluster", func(a *gcp.DispatchArgs) { a.NatsInCluster = pulumi.BoolRef(true) }},
 		{"natsReplicas", func(a *gcp.DispatchArgs) { a.NatsReplicas = pulumi.IntRef(dispatchNatsReplicas) }},
 		{"streamMaxBytes", func(a *gcp.DispatchArgs) { a.StreamMaxBytes = pulumi.IntRef(dispatchStreamMaxBytes) }},
+		{"streamsOperatorMade", func(a *gcp.DispatchArgs) { a.StreamsOperatorMade = pulumi.BoolRef(true) }},
 		{"senderMessagesPerMinute", func(a *gcp.DispatchArgs) { a.SenderMessagesPerMinute = pulumi.IntRef(60) }},
 		{"senderMessageBurst", func(a *gcp.DispatchArgs) { a.SenderMessageBurst = pulumi.IntRef(10) }},
 		{"signingKeyGenerations", func(a *gcp.DispatchArgs) { a.SigningKeyGenerations = []int{0, 1} }},
+		{"signingKeys", func(a *gcp.DispatchArgs) {
+			a.SigningKeys = []gcp.DispatchSigningKeyArgs{{Generation: pulumi.IntRef(0)}}
+		}},
 		{"sharedAgentToken", func(a *gcp.DispatchArgs) { a.SharedAgentToken = pulumi.BoolRef(false) }},
+		{"pushKeySecretName", func(a *gcp.DispatchArgs) { a.PushKeySecretName = "example-push-key" }},
+		{"pushKeySecretKey", func(a *gcp.DispatchArgs) { a.PushKeySecretKey = "value" }},
+		{"keepGeneratedPushKey", func(a *gcp.DispatchArgs) { a.KeepGeneratedPushKey = true }},
+		{"signInClientSecretName", func(a *gcp.DispatchArgs) { a.SignInClientSecretName = "example-sign-in" }},
+		{"signInClientSecretKey", func(a *gcp.DispatchArgs) { a.SignInClientSecretKey = "value" }},
+		{"listenerSharedToken", func(a *gcp.DispatchArgs) { a.ListenerSharedToken = pulumi.BoolRef(false) }},
 		{"appCpu", func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef("1") }},
 		{"appMemory", func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef("4Gi") }},
 		{"proxyCpu", func(a *gcp.DispatchArgs) { a.ProxyCpu = pulumi.StringRef("1") }},
@@ -199,7 +234,6 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"appEphemeralStorage", func(a *gcp.DispatchArgs) { a.AppEphemeralStorage = pulumi.StringRef("2Gi") }},
 		{"proxyEphemeralStorage", func(a *gcp.DispatchArgs) { a.ProxyEphemeralStorage = pulumi.StringRef("1Gi") }},
 		{"pprofPort", func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(6060) }},
-		{"apiV1End", func(a *gcp.DispatchArgs) { a.ApiV1End = dispatchAPIV1End }},
 		{"eventStore", setEventStore},
 		{"priorityClassName", func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("example-priority") }},
 		{"appPdbMinAvailable", func(a *gcp.DispatchArgs) { a.AppPdbMinAvailable = pulumi.IntRef(1) }},
@@ -208,6 +242,11 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"allowedNamespaces", func(a *gcp.DispatchArgs) { a.AllowedNamespaces = []string{"envoy"} }},
 		{"azureEmbedEndpoint", func(a *gcp.DispatchArgs) { a.AzureEmbedEndpoint = pulumi.String(azureEmbedEndpoint) }},
 		{"azureEmbedDeployment", func(a *gcp.DispatchArgs) { a.AzureEmbedDeployment = pulumi.String("example-embed-deployment") }},
+		{"azureEmbedHedgeDeployment", func(a *gcp.DispatchArgs) { a.AzureEmbedHedgeDeployment = pulumi.String("example-hedge-deployment") }},
+		{"azureEmbedKeepWarmInterval", func(a *gcp.DispatchArgs) { a.AzureEmbedKeepWarmInterval = pulumi.StringRef("45s") }},
+		{"azureEmbedKeepWarmDeployment", func(a *gcp.DispatchArgs) {
+			a.AzureEmbedKeepWarmDeployment = pulumi.String("example-embed-deployment")
+		}},
 		{"azureEmbedTokensPerMinute", func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }},
 		{"azureEmbedKeySecret", func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }},
 		{"azureTenantId", func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }},
@@ -229,10 +268,14 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"chatTokenSecret", func(a *gcp.DispatchArgs) {
 			a.ChatTokenSecret = pulumi.String("projects/example-project/secrets/dispatch-chat")
 		}},
+		{"webSearchKind", func(a *gcp.DispatchArgs) { a.WebSearchKind = pulumi.StringRef("parallel") }},
+		{"webSearchEndpoint", func(a *gcp.DispatchArgs) { a.WebSearchEndpoint = pulumi.String(webSearchEndpoint) }},
+		{"webSearchKeySecret", func(a *gcp.DispatchArgs) { a.WebSearchKeySecret = pulumi.String(webSearchKeySecret) }},
 		{"legionStateTokens", func(a *gcp.DispatchArgs) {
 			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
 		}},
 		{"consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh" }},
+		{"sourceCheck", func(a *gcp.DispatchArgs) { a.SourceCheck = true }},
 		{"replaceUnderHold", func(a *gcp.DispatchArgs) { a.ReplaceUnderHold = true }},
 		{"callerOwnsNetworkAdmissionAndSeedIam", func(a *gcp.DispatchArgs) { a.CallerOwnsNetworkAdmissionAndSeedIam = true }},
 		{"natsSeedGrantsByUid", func(a *gcp.DispatchArgs) { a.NatsSeedGrantsByUid = pulumi.BoolRef(false) }},

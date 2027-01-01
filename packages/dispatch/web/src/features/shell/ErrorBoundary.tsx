@@ -1,4 +1,6 @@
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { Button } from "@legion/design/ui";
+import { documentsWithUnsavedInput, onUnsavedInput } from "@legion/proof-editor/editing-session";
+import { Component, type ErrorInfo, type ReactNode, useSyncExternalStore } from "react";
 
 import {
   calloutDangerBorder,
@@ -6,6 +8,8 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { UnsavedInput } from "../doc/UnsavedInput";
+import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -15,6 +19,34 @@ interface ErrorBoundaryProps {
 
 interface ErrorBoundaryState {
   message: string | undefined;
+}
+
+function EveryUnsavedInput(): ReactNode {
+  const documents = useSyncExternalStore(onUnsavedInput, documentsWithUnsavedInput);
+  return documents.map((artifactId) => <UnsavedInput artifactId={artifactId} key={artifactId} />);
+}
+
+function ReloadDispatch(): ReactNode {
+  const reload = usePersonReload();
+  return (
+    <>
+      {reload.held ? (
+        <>
+          <p className={`mt-2 text-sm ${dangerText}`} role="status">
+            {UNSAVED_HOLD_WORDS}
+          </p>
+          <div className="mt-2">
+            <EveryUnsavedInput />
+          </div>
+        </>
+      ) : null}
+      <div className="mt-3 flex">
+        <Button onClick={reload.press} variant="link">
+          Reload Dispatch
+        </Button>
+      </div>
+    </>
+  );
 }
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
@@ -41,11 +73,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     }
     return (
       <section
-        className={`rounded-xl border p-4 ${calloutDangerBorder}`}
+        className={`rounded-lg border p-4 ${calloutDangerBorder}`}
         data-testid="error-boundary"
         role="alert"
       >
-        <h2 className={`text-base font-semibold ${textPrimaryOnCanvas}`}>
+        <h2 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>
           Something went wrong in {this.props.region}.
         </h2>
         <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
@@ -53,13 +85,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           message below names the failure.
         </p>
         <p className={`mt-2 font-mono text-xs break-words ${dangerText}`}>{message}</p>
-        <button
-          className={`mt-3 text-sm font-medium underline ${dangerText}`}
-          onClick={() => window.location.reload()}
-          type="button"
-        >
-          Reload Dispatch
-        </button>
+        <ReloadDispatch />
       </section>
     );
   }

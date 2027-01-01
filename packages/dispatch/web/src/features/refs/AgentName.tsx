@@ -3,6 +3,7 @@ import { firstGrapheme } from "@legion/contracts/text-cut";
 import { Fragment, type ReactNode, useMemo } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import { inlineWarningText, pageStateText } from "../../theme/classes";
 import { askResolutionBadge } from "./actor";
@@ -18,7 +19,6 @@ import {
   resolveAgent,
   SessionAgentName,
 } from "./SessionName";
-import { Timestamp } from "./Timestamp";
 
 const NO_TITLES: RegistryTitles = { title: () => undefined, titles: new Map() };
 
@@ -97,7 +97,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
   if (!isSessionActor(actor)) {
     const text = actor.kind === "user" ? actorActText(actor.id, actor.act) : actor.id;
     const name = page === null ? text : markedPersonName(actor, props.author === true, text, page);
-    const named = props.kind === "control" ? props.control(name) : name;
+    const named = props.kind === "control" ? props.children(name) : name;
     return props.className === undefined ? named : <span className={props.className}>{named}</span>;
   }
   return (
@@ -265,25 +265,15 @@ export function AskResolutionLine({
 
 export type AgentPart = string | AgentRef;
 
-export function AgentParts({
-  parts,
-  text,
-}: {
-  parts: readonly AgentPart[];
-  text?: (part: string, index: number) => ReactNode;
-}): ReactNode {
+export function sessionPart(sessionId: string | null | undefined): AgentPart {
+  return sessionId ? { sessionId, storedTitle: undefined } : "an agent";
+}
+
+export function AgentParts({ parts }: { parts: readonly AgentPart[] }): ReactNode {
   return parts.map((part, index) => (
     // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
     <Fragment key={index}>
-      {typeof part === "string" ? (
-        text === undefined ? (
-          part
-        ) : (
-          text(part, index)
-        )
-      ) : (
-        <AgentName {...part} inline />
-      )}
+      {typeof part === "string" ? part : <AgentName {...part} inline />}
     </Fragment>
   ));
 }

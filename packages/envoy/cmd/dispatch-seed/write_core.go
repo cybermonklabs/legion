@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -72,6 +73,10 @@ func (r *seedRun) drawComponentText() (title, prose string) {
 }
 
 func (r *seedRun) writeArchitecture(ctx context.Context) error {
+	hasKind, err := r.hasColumn(ctx, "component_depends", "kind")
+	if err != nil {
+		return err
+	}
 	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		for index, project := range r.plan.projects {
 			snapshot := int64(index + 1)
@@ -103,13 +108,19 @@ func (r *seedRun) writeArchitecture(ctx context.Context) error {
 				return fmt.Errorf("component %s/%s: %w", project.Key, component.ID, err)
 			}
 		}
+		insert := `insert into component_depends (project_key, from_id, to_id) values ($1, $2, $3)`
+		if hasKind {
+			insert = `insert into component_depends (project_key, from_id, to_id, kind) values ($1, $2, $3, $4)`
+		}
 		for _, component := range r.plan.components {
-			if component.Depends == "" {
+			if component.Depends.ID == "" {
 				continue
 			}
-			if _, err := tx.Exec(ctx, `
-				insert into component_depends (project_key, from_id, to_id) values ($1, $2, $3)
-			`, r.plan.projects[component.Project].Key, component.ID, component.Depends); err != nil {
+			arguments := []any{r.plan.projects[component.Project].Key, component.ID, component.Depends.ID}
+			if hasKind {
+				arguments = append(arguments, string(component.Depends.Kind))
+			}
+			if _, err := tx.Exec(ctx, insert, arguments...); err != nil {
 				return fmt.Errorf("component dependency %s: %w", component.ID, err)
 			}
 		}
@@ -123,7 +134,7 @@ func (r *seedRun) drawIssueTitle() string {
 
 func (r *seedRun) writeIssues(ctx context.Context) error {
 	issues := r.plan.issues
-	return r.inBatches(ctx, "issues", len(issues), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+	return r.inItemBatches(ctx, "issues", len(issues), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		rows := make([][]any, 0, to-from)
 		nodes := make([]graphstore.Node, 0, to-from)
 		for index := from; index < to; index++ {
@@ -137,9 +148,9 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 			if issue.OwnRepo {
 				repo = &r.plan.projects[issue.Project].OwnRepo
 			}
-			var closedAt any
+			var closedAt *time.Time
 			if issue.closed() {
-				closedAt = issue.CreatedAt.Add(seedSpan / 10)
+				closedAt = new(issue.CreatedAt.Add(seedSpan / 10))
 			}
 			rows = append(rows, []any{
 				issue.Key, project, issue.Number,

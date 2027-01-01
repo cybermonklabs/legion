@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
+
+const GitHubReconnectRequired = "reconnect_required"
 
 type heldProvider struct {
 	mu        sync.Mutex
@@ -77,11 +79,19 @@ func TestTwoProcessesRefreshAConnectionOnce(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	first, c := expiredConnection(t, database)
+	var claimReads atomic.Int64
+	watched := func(process *GitHubConnections) *GitHubConnections {
+		return &GitHubConnections{seal: process.seal, pool: tracedPool(t, database, func(sql string) {
+			if strings.Contains(sql, "refresh_claim_until > clock_timestamp()") {
+				claimReads.Add(1)
+			}
+		})}
+	}
 	second := NewGitHubConnections(database.Pool, testSigningKey)
 	provider := &heldProvider{arrived: make(chan struct{}, 2), release: make(chan struct{}), answer: rotatedPair}
 	results := make(chan GitHubConnection, 2)
 	failures := make(chan error, 2)
-	for _, process := range []*GitHubConnections{first, second} {
+	for _, process := range []*GitHubConnections{watched(first), watched(second)} {
 		go func() {
 			next, err := process.Refresh(t.Context(), c, provider)
 			failures <- err
@@ -89,10 +99,13 @@ func TestTwoProcessesRefreshAConnectionOnce(t *testing.T) {
 		}()
 	}
 	<-provider.arrived
-	time.Sleep(10 * githubRefreshPoll)
-	if refreshes, _ := provider.seen(); len(refreshes) != 1 || refreshes[0] != "throwaway_refresh" {
-		t.Fatalf("refreshes while one is held: %q, want the one refresh token once", refreshes)
-	}
+	testwait.Until(t, "ten reads of the held claim by the process that waits for the refresh", func() (int64, bool) {
+		if refreshes, _ := provider.seen(); len(refreshes) != 1 || refreshes[0] != "throwaway_refresh" {
+			t.Fatalf("refreshes while one is held: %q, want the one refresh token once", refreshes)
+		}
+		reads := claimReads.Load()
+		return reads, reads >= 10
+	})
 	close(provider.release)
 	for range 2 {
 		if err := <-failures; err != nil {
@@ -184,8 +197,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	fault := commitfaulttest.New()
 	const write = "token_generation = token_generation + 1"
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
-		config.ConnConfig.DialFunc = fault.Wrap(nil)
-		config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
+		fault.Configure(config)
 		config.ConnConfig.Tracer = heldCallWatch{}
 	})
 	const rotated = "rotated_access_not_a_secret"

@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import type { ArtifactRebuildReport } from "@legion/contracts";
+import type { RowWriter } from "@legion/proof-editor/pending-rows";
 import {
   discardPendingEdits,
   openPendingEdits,
@@ -7,19 +8,28 @@ import {
 } from "@legion/proof-editor/pending-store";
 import { type EditorView, serverWith, typeInto, Y } from "@legion/proof-editor/testing";
 import type { RefusalOutcome } from "@legion/proof-editor/transport";
+import {
+  forgetKeptInputMove,
+  UNLOAD_FALLBACK_PREFIX,
+  type UnloadRow,
+  writeUnloadFallback,
+} from "@legion/proof-editor/unload-fallback";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
+import { quietConsoleError } from "../../__tests__/act-warnings";
+import { stubFailedCopy } from "../../__tests__/clipboard";
 import { holdNotifications } from "../../__tests__/commits";
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import {
   answerTextReadsWithTheSeededText,
   artifact,
@@ -31,6 +41,7 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactText, ArtifactUploadResponse, Ask, AskRead } from "../../api/types";
 import { DeletedDocument } from "../artifacts/DeletedDocument";
 import { AskCard } from "../inbox/AskCard";
@@ -42,6 +53,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MarginReadTogether, PageReadTogether } from "../refs/reference-reads-together";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { pendingNotice } from "./connection";
+import { DISPATCH_BUSY } from "./DispatchBusy";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
@@ -54,13 +66,14 @@ beforeAll(async () => {
 const SCHEMA_REFUSAL =
   "document is outside the Proof schema. A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document";
 const UNLOADABLE_REFUSAL =
-  "the document's stored history cannot load. A rebuild from the latest saved version discards every edit made after that version. A person decides whether to rebuild the document";
+  "the document's stored history cannot load. A rebuild with no new text keeps every edit that Dispatch could add to its text, if its stored updates still give a document that Dispatch can read and store. If not, it restores the latest saved version and discards every edit made after it. A person decides whether to rebuild the document";
 
 const rebuiltReport: ArtifactRebuildReport = {
   head: 1,
   removed_checkpoints: 0,
   removed_snapshots: 0,
   removed_updates: 3,
+  source: "stored_updates",
   source_version: 1,
   validation_error: "decode live document: unexpected end of input",
 };
@@ -77,7 +90,8 @@ async function saveTyped(
   artifactId: string,
   client: number,
   deleteCount: number | undefined,
-  text: string
+  text: string,
+  writer?: RowWriter
 ): Promise<void> {
   const browser = new Y.Doc();
   browser.clientID = client;
@@ -87,7 +101,7 @@ async function saveTyped(
     update = emitted;
   });
   typeInto(browser, text);
-  const stored = await openPendingEdits(artifactId, client, deleteCount);
+  const stored = await openPendingEdits(artifactId, client, deleteCount, writer);
   if (stored === undefined || update === undefined) {
     throw new Error("fake-indexeddb refused to open, or the edit emitted no update");
   }
@@ -104,6 +118,193 @@ answerTextReadsWithTheSeededText();
 
 beforeEach(() => {
   answerRequests(...documentSurfaceHandlers());
+});
+
+function keptUnloadKeys(): string[] {
+  const keys: string[] = [];
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index);
+    if (key?.startsWith(UNLOAD_FALLBACK_PREFIX)) keys.push(key);
+  }
+  return keys;
+}
+
+function keptAsThePageWent(
+  artifactId: string,
+  text: string,
+  { clientId = 41, login = "alice" }: { clientId?: number; login?: string } = {}
+): UnloadRow[] {
+  const browser = new Y.Doc();
+  browser.clientID = clientId;
+  Y.applyUpdate(browser, Y.encodeStateAsUpdate(serverWith("The live document", 100)));
+  const rows: UnloadRow[] = [];
+  browser.on("update", (update: Uint8Array) =>
+    rows.push({
+      artifactId,
+      at: 1_800_000_000_000,
+      clientId,
+      deletes: 0,
+      document: undefined,
+      login,
+      update,
+    })
+  );
+  typeInto(browser, text);
+  writeUnloadFallback(rows, window.localStorage, "a-tab-that-went");
+  forgetKeptInputMove();
+  return rows;
+}
+
+function renderDeletedPage(document: typeof artifact) {
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  return render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <DeletedDocument
+          artifact={{
+            ...document,
+            deleted_at: "2026-11-30T10:00:00Z",
+            deleted_by: { id: "bob", kind: "user" },
+          }}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+test("ProofDocument moves the input a going page kept into the store before the document's connection opens", async () => {
+  const document = { ...artifact, id: "artifact-kept-as-the-page-went" };
+  const kept = keptAsThePageWent(document.id, " typed as the page went");
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const connect = await fake.runtime.loadTransport();
+  const keptAtOpen: string[][] = [];
+  fake.runtime.loadTransport = async () => (artifactId, callbacks) => {
+    keptAtOpen.push(keptUnloadKeys());
+    return connect(artifactId, callbacks);
+  };
+  try {
+    const { connections, view } = renderProofDocument({ document, fake });
+    await waitFor(() => expect(connections).toHaveLength(1));
+
+    expect(keptAtOpen).toEqual([[]]);
+    expect((await readKeptRows(document.id, "alice")).map((row) => [...row.update])).toEqual(
+      kept.map((row) => [...row.update])
+    );
+    view.unmount();
+  } finally {
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+    await discardAll(document.id);
+  }
+});
+
+test("a reload onto a deleted document's page shows the input the page kept as it went", async () => {
+  const document = { ...artifact, id: "artifact-kept-then-deleted" };
+  keptAsThePageWent(document.id, " typed as the page went");
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  try {
+    const view = renderDeletedPage(document);
+    const page = await screen.findByTestId("deleted-document");
+
+    await waitFor(() =>
+      expect(
+        within(page).queryAllByTestId("kept-edit"),
+        "the reloaded deleted page shows the input kept as the page went"
+      ).toHaveLength(1)
+    );
+    expect(keptUnloadKeys()).toEqual([]);
+    view.unmount();
+  } finally {
+    listAgents.mockRestore();
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+    await discardAll(document.id);
+  }
+});
+
+test("input a going page kept that the store refuses at the next load shows as not saved, and stays kept", async () => {
+  const document = { ...artifact, id: "artifact-kept-and-refused" };
+  keptAsThePageWent(document.id, " typed as the page went");
+  const quota = new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  const add = spyOn(IDBObjectStore.prototype, "add").mockImplementation(() => {
+    throw quota;
+  });
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  quietConsoleError();
+  try {
+    const view = renderDeletedPage(document);
+    const page = await screen.findByTestId("deleted-document");
+
+    const unsaved = await within(page).findByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("typed as the page went")).not.toBeNull();
+    expect(within(unsaved).getByRole("button", { name: "Copy text" })).not.toBeNull();
+    expect(keptUnloadKeys(), "the input stays kept for a later load").toHaveLength(1);
+    view.unmount();
+  } finally {
+    add.mockRestore();
+    listAgents.mockRestore();
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+    await discardAll(document.id);
+  }
+});
+
+test("input another login's page kept that the store refuses is not shown to the login signed in", async () => {
+  const document = { ...artifact, id: "artifact-kept-by-two-logins" };
+  keptAsThePageWent(document.id, " typed by alice");
+  keptAsThePageWent(document.id, " typed by bob", { clientId: 42, login: "bob" });
+  const quota = new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  const add = spyOn(IDBObjectStore.prototype, "add").mockImplementation(() => {
+    throw quota;
+  });
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  quietConsoleError();
+  try {
+    const view = renderDeletedPage(document);
+    const page = await screen.findByTestId("deleted-document");
+
+    const unsaved = await within(page).findByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("typed by alice")).not.toBeNull();
+    expect(within(page).queryByText("typed by bob"), "bob's input on alice's page").toBeNull();
+    expect(keptUnloadKeys(), "both logins' input stays kept for a later load").toHaveLength(2);
+    view.unmount();
+  } finally {
+    add.mockRestore();
+    listAgents.mockRestore();
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+    await discardAll(document.id);
+  }
+});
+
+test("a document's page keeps the input no store holds in localStorage as it goes", async () => {
+  const document = { ...artifact, id: "artifact-kept-on-pagehide" };
+  const { connections, editors, sync, view } = renderProofDocument({ document });
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const live = connections[0];
+    if (live === undefined) throw new Error("the page opened a connection");
+    live.unsavedRows = () => [
+      {
+        artifactId: document.id,
+        at: 1_800_000_000_000,
+        clientId: 61,
+        deletes: 0,
+        document: undefined,
+        login: "alice",
+        update: Uint8Array.of(1, 2, 3),
+      },
+    ];
+
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(
+      keptUnloadKeys().filter((key) => key.includes(`:${document.id}:`)),
+      "the page kept the input as it went"
+    ).toHaveLength(1);
+    view.unmount();
+  } finally {
+    window.dispatchEvent(new Event("pageshow"));
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+  }
 });
 
 test("ProofDocument repairs a document outside the schema by an upload under its own name", async () => {
@@ -302,7 +503,7 @@ test("ProofDocument keeps locally saved edits when another 404 blocks admission"
   }
 });
 
-test("a document's deleted page drops its live state, keeps every saved edit of it, and offers no restore", async () => {
+test("a document's deleted page saves the editor's unread input, drops its live state, keeps every saved edit of it, shows refused input as not saved, and offers no restore", async () => {
   const document = { ...artifact, id: "artifact-deleted-keeps-edits" };
   for (const [client, count] of [
     [1, 0],
@@ -317,8 +518,12 @@ test("a document's deleted page drops its live state, keeps every saved edit of 
   const queryClient = createQueryClient();
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   try {
-    const { connections, view } = renderProofDocument({ document, queryClient });
-    await waitFor(() => expect(connections).toHaveLength(1));
+    const { connections, editors, sync, view } = renderProofDocument({ document, queryClient });
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const live = connections[0];
+    if (live === undefined) throw new Error("the page opened a connection");
+    live.outcome = { unsaved: [{ from: 1, text: "typed as it was deleted", to: 1 }] };
     getArtifactText.mockRejectedValue(
       new ApiError(410, {
         code: "ARTIFACT_DELETED",
@@ -341,7 +546,11 @@ test("a document's deleted page drops its live state, keeps every saved edit of 
     );
 
     const page = await screen.findByTestId("deleted-document");
-    expect(connections[0]?.destroyed).toBe(true);
+    expect(editors[0]?.saves).toEqual([true, false]);
+    await waitFor(() => expect(live.savedAsked).toBe(2));
+    expect(live.destroyed).toBe(true);
+    const unsaved = await within(page).findByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("typed as it was deleted")).not.toBeNull();
     expect(within(page).getByText("This Dispatch does not restore documents yet.")).not.toBeNull();
     expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
     await waitFor(() => expect(within(page).getAllByTestId("kept-edit")).toHaveLength(4));
@@ -603,6 +812,10 @@ test("ProofDocument reads the document again when its socket is closed as opened
   try {
     const { callbacks, connections, editors, sync, view } = renderProofDocument();
     await sync();
+    await act(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
+    });
     await waitFor(() => expect(editors).toHaveLength(1));
     expect(callbacks[0]?.deleteCount).toBe(0);
     expect(await storedRowCount(artifact.id)).toBe(2);
@@ -639,9 +852,10 @@ test("ProofDocument shows the deleted document's view and keeps every saved edit
       })
     );
   try {
-    const { callbacks, connections, editors, sync, view } = renderProofDocument();
+    const { callbacks, connections, editors, placed, sync, view } = renderProofDocument();
     await sync();
-    await waitFor(() => expect(editors).toHaveLength(1));
+    await placed();
+    expect(editors).toHaveLength(1);
     expect(await storedRowCount(artifact.id)).toBe(2);
 
     act(() => callbacks[0]?.onDeletedSinceOpened());
@@ -675,6 +889,27 @@ test("ProofDocument's connection writes the signed-in login and the document on 
   }
 });
 
+// A rename keeps the artifact's id, so the page keeps its connection, and the store that
+// connection opened writes each later row with the writer the page gave it at connect. A row saved
+// after the rename names the document as it is named then.
+test("ProofDocument's connection names the renamed document on a row it saves after a rename", async () => {
+  const { callbacks, connections, rerender, view } = renderProofDocument();
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    rerender({ document: { ...artifact, name: "renamed.md", slug: "renamed" } });
+
+    await saveTyped(artifact.id, 3, undefined, " typed", callbacks[0]?.writer);
+
+    expect(connections).toHaveLength(1);
+    expect((await readKeptRows(artifact.id, "alice")).map((row) => row.document)).toEqual([
+      { issue: "CORE-1", name: "renamed.md", slug: "renamed" },
+    ]);
+  } finally {
+    view.unmount();
+    await discardAll(artifact.id);
+  }
+});
+
 test("ProofDocument counts a delete close in the run of refusals it backs off by", async () => {
   const { callbacks, connections, refuse, sync, view } = renderProofDocument();
   try {
@@ -686,6 +921,135 @@ test("ProofDocument counts a delete close in the run of refusals it backs off by
     expect(refuseHoldingTimers(refuse).delays).toEqual([1_000]);
   } finally {
     view.unmount();
+  }
+});
+
+test.each([
+  ["outside the Proof schema", (fake: FakeDocumentRuntime) => fake.refuse()],
+  [
+    "as opened before a delete",
+    (fake: FakeDocumentRuntime) => fake.callbacks.at(-1)?.onDeletedSinceOpened(),
+  ],
+] as const)(
+  "ProofDocument saves the editor's unread input before it tears down a socket closed %s",
+  async (_how, close) => {
+    const rendered = renderProofDocument();
+    const { connections, editors, holdSaves, sync, view } = rendered;
+    try {
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      const release = holdSaves();
+
+      act(() => close(rendered));
+      await act(async () => {});
+
+      expect(editors[0]?.saves).toEqual([true]);
+      expect(connections[0]?.destroyed, "the connection waits for the save").toBe(false);
+      expect(editors[0]?.destroyed, "the editor waits for the save").toBe(false);
+      act(() => release());
+      await waitFor(() => expect(connections[0]?.destroyed).toBe(true));
+      expect(connections[0]?.savedAsked).toBe(2);
+      expect(editors[0]?.saves).toEqual([true, true]);
+      expect(editors[0]?.destroyed).toBe(true);
+      await waitFor(() => expect(connections).toHaveLength(2));
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("ProofDocument tears down and reconnects after a refused socket whose save fails", async () => {
+  const logged = quietConsoleError();
+  const { connections, editors, refuse, sync, view } = renderProofDocument();
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const failure = new Error("the store refused the write");
+    const first = connections[0];
+    if (first === undefined) throw new Error("the page opened a connection");
+    first.saved = () => Promise.reject(failure);
+
+    act(() => refuse());
+
+    await waitFor(() => expect(connections).toHaveLength(2));
+    expect(first.destroyed).toBe(true);
+    expect(editors[0]?.destroyed).toBe(true);
+    expect(logged).toHaveBeenCalledWith(
+      "Could not save the editor's unread input before its teardown",
+      failure
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("ProofDocument shows input the store refused as not saved, with Copy text, beside the fresh copy it opens after a 4410", async () => {
+  const user = userEvent.setup();
+  const copied: string[] = [];
+  const writeText = spyOn(navigator.clipboard, "writeText").mockImplementation(async (text) => {
+    copied.push(text);
+  });
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { callbacks, connections, editors, sync, view } = renderProofDocument({
+    document: { ...artifact, id: "artifact-refused-save" },
+    fake,
+  });
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const first = connections[0];
+    if (first === undefined) throw new Error("the page opened a connection");
+    first.outcome = { unsaved: [{ from: 1, text: "typed as it closed", to: 1 }] };
+    expect(screen.queryByRole("region", { name: "Edits not saved" })).toBeNull();
+
+    act(() => callbacks.at(-1)?.onDeletedSinceOpened());
+
+    await waitFor(() => expect(connections).toHaveLength(2));
+    await act(async () => fake.sync());
+    await waitFor(() => expect(editors).toHaveLength(2));
+    const notice = screen.getByRole("region", { name: "Edits not saved" });
+    expect(within(notice).getByText("typed as it closed")).not.toBeNull();
+    await user.click(within(notice).getByRole("button", { name: "Copy text" }));
+    await waitFor(() => expect(copied).toEqual(["typed as it closed"]));
+    await within(notice).findByText("Copied");
+  } finally {
+    view.unmount();
+    writeText.mockRestore();
+  }
+});
+
+test("Copy text that the browser refuses says so and prints the text, and the rows stay", async () => {
+  const user = userEvent.setup();
+  const restoreCopy = stubFailedCopy();
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { callbacks, connections, editors, sync, view } = renderProofDocument({
+    document: { ...artifact, id: "artifact-refused-copy" },
+    fake,
+  });
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const first = connections[0];
+    if (first === undefined) throw new Error("the page opened a connection");
+    first.outcome = { unsaved: [{ from: 1, text: "typed and never copied", to: 1 }] };
+    act(() => callbacks.at(-1)?.onDeletedSinceOpened());
+    await waitFor(() => expect(connections).toHaveLength(2));
+    await act(async () => fake.sync());
+
+    const notice = await screen.findByRole("region", { name: "Edits not saved" });
+    await user.click(within(notice).getByRole("button", { name: "Copy text" }));
+
+    await waitFor(() =>
+      expect(within(notice).getByRole("status")).toHaveTextContent("could not be copied")
+    );
+    expect(
+      within(notice).getAllByText("typed and never copied").length,
+      "the text stays, to select by hand"
+    ).toBeGreaterThan(0);
+    expect(within(notice).getByRole("button", { name: "Copy text" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    restoreCopy();
   }
 });
 
@@ -940,41 +1304,372 @@ test("an update refusal whose edit is kept in this tab reads the document again 
   }
 });
 
-test("ProofDocument offers a rebuild for a history that cannot load and reconnects after it", async () => {
+test.each([
+  { gone: false, source: "stored_updates" },
+  { gone: true, source: "saved_version" },
+] as const)(
+  "ProofDocument offers a rebuild for a history that cannot load, reconnects after it and tells of later edits only after one from $source",
+  async ({ gone, source }) => {
+    const user = userEvent.setup();
+    const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+    );
+    const rebuildArtifact = spyOn(api, "rebuildArtifact").mockResolvedValue({
+      ...rebuiltReport,
+      source,
+      source_version: 4,
+    });
+    const confirm = spyOn(window, "confirm").mockReturnValue(true);
+    const { connections, view } = renderProofDocument();
+    try {
+      expect(await screen.findByText(UNLOADABLE_REFUSAL)).not.toBeNull();
+      expect(connections).toHaveLength(0);
+      getArtifactText.mockResolvedValue({
+        markdown: "The live document",
+        token: "sha256:live-document",
+        version: 1,
+        unsettled: false,
+      });
+      await user.click(screen.getByRole("button", { name: "Rebuild this document" }));
+      await waitFor(() => expect(rebuildArtifact).toHaveBeenCalledTimes(1));
+      expect(rebuildArtifact.mock.calls[0]).toEqual([artifact.id, undefined, keyedAttempt]);
+      await waitFor(() => expect(connections).toHaveLength(1));
+      expect(
+        screen.queryByRole("button", { name: "Rebuild this document" })
+      ).not.toBeInTheDocument();
+      const told = screen.queryByText(
+        "Dispatch rebuilt this document from version 4, its latest saved version. Any edits made after that version are gone."
+      );
+      if (gone) expect(told).toBeInTheDocument();
+      else expect(told).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      confirm.mockRestore();
+      rebuildArtifact.mockRestore();
+      getArtifactText.mockRestore();
+    }
+  }
+);
+
+test("a page shows why the server refused its rebuild, and keeps the button", async () => {
   const user = userEvent.setup();
-  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+  const refusal =
+    "document artifact-1 is open in another Dispatch process. Ask again after the deploy, in a few minutes.";
+  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
     new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
   );
-  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockResolvedValue(rebuiltReport);
+  const rebuild = spyOn(api, "rebuildArtifact").mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_LIVE", error: refusal })
+  );
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
   const { connections, view } = renderProofDocument();
   try {
-    expect(await screen.findByText(UNLOADABLE_REFUSAL)).not.toBeNull();
+    const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
+    const reads = getText.mock.calls.length;
+    await user.click(pressed);
+    expect(await screen.findByText(refusal, { exact: false })).toBeVisible();
+    await waitFor(() => expect(getText.mock.calls.length).toBeGreaterThan(reads));
+    await afterFrameAndTasks();
+    expect(screen.getByText(refusal, { exact: false })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Rebuild this document" })).toBeEnabled();
     expect(connections).toHaveLength(0);
-    getArtifactText.mockResolvedValue({
-      markdown: "The live document",
-      token: "sha256:live-document",
-      version: 1,
-      unsettled: false,
-    });
-    await user.click(screen.getByRole("button", { name: "Rebuild from the latest version" }));
-    await waitFor(() => expect(rebuildArtifact).toHaveBeenCalledTimes(1));
-    expect(rebuildArtifact.mock.calls[0]).toEqual([artifact.id, undefined, keyedAttempt]);
-    await waitFor(() => expect(connections).toHaveLength(1));
-    expect(
-      screen.queryByRole("button", { name: "Rebuild from the latest version" })
-    ).not.toBeInTheDocument();
   } finally {
     view.unmount();
     confirm.mockRestore();
-    rebuildArtifact.mockRestore();
-    getArtifactText.mockRestore();
+    rebuild.mockRestore();
+    getText.mockRestore();
+  }
+});
+
+test.each([
+  ["made the document load", "DOCUMENT_LOADS"],
+  ["is still being stored or has opened the document", "DOCUMENT_LIVE"],
+])(
+  "a rebuild refused because another person's rebuild %s opens the document",
+  async (_why, code) => {
+    const user = userEvent.setup();
+    const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+    );
+    const rebuild = spyOn(api, "rebuildArtifact").mockRejectedValue(
+      new ApiError(409, { code, error: "another person rebuilt it" })
+    );
+    const confirm = spyOn(window, "confirm").mockReturnValue(true);
+    const { connections, view } = renderProofDocument();
+    try {
+      const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
+      getText.mockResolvedValue({
+        markdown: "Rebuilt text",
+        token: "sha256:rebuilt",
+        version: 1,
+        unsettled: false,
+      });
+      await user.click(pressed);
+      await waitFor(() => expect(connections).toHaveLength(1));
+      expect(pressed).not.toBeInTheDocument();
+      expect(rebuild).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      confirm.mockRestore();
+      rebuild.mockRestore();
+      getText.mockRestore();
+    }
+  }
+);
+
+test("a rebuild whose answer was lost opens the document and says that it was made", async () => {
+  const user = userEvent.setup();
+  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+  );
+  const rebuild = spyOn(api, "rebuildArtifact").mockRejectedValue(
+    new ApiError(409, { code: "KEY_COMMITTED", error: "made; the answer was lost" })
+  );
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const { connections, view } = renderProofDocument();
+  try {
+    const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
+    getText.mockResolvedValue({
+      markdown: "Rebuilt text",
+      token: "sha256:rebuilt",
+      version: 1,
+      unsettled: false,
+    });
+    await user.click(pressed);
+    expect((await screen.findByTestId("landed-without-answer")).textContent).toBe(
+      "The rebuild of spec.md was made, but Dispatch lost its answer, so it may take a moment to appear."
+    );
+    await waitFor(() => expect(connections).toHaveLength(1));
+    expect(pressed).not.toBeInTheDocument();
+    expect(rebuild).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    confirm.mockRestore();
+    rebuild.mockRestore();
+    getText.mockRestore();
+  }
+});
+
+test("a rebuild reports its saved-version result when window focus already admitted the page before its answer", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<ArtifactRebuildReport>();
+  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+  );
+  const rebuild = spyOn(api, "rebuildArtifact").mockReturnValue(answer.promise);
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const queryClient = createQueryClient();
+  const { connections, view } = renderProofDocument({ queryClient });
+  try {
+    const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
+    await user.click(pressed);
+    await waitFor(() => expect(rebuild).toHaveBeenCalledTimes(1));
+    getText.mockResolvedValue({
+      markdown: "Rebuilt text",
+      token: "sha256:rebuilt",
+      version: 4,
+      unsettled: false,
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(connections).toHaveLength(1));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    const result =
+      "Dispatch rebuilt this document from version 4, its latest saved version. Any edits made after that version are gone.";
+    expect(screen.queryByText(result)).not.toBeInTheDocument();
+    const readsBeforeAnswer = getText.mock.calls.length;
+
+    jest.useFakeTimers();
+    await act(async () => {
+      answer.resolve({ ...rebuiltReport, source: "saved_version", source_version: 4 });
+    });
+    await onRealTurns(
+      () =>
+        getText.mock.calls.length > readsBeforeAnswer &&
+        queryClient.isFetching({ queryKey: ["artifact", artifact.id] }) === 0,
+      "the rebuild answer's document reads have settled"
+    );
+    await tick(0);
+    expect(screen.getByText(result)).toBeInTheDocument();
+    expect(connections).toHaveLength(1);
+  } finally {
+    view.unmount();
+    await act(async () => {
+      answer.resolve(rebuiltReport);
+    });
+    queryClient.clear();
+    jest.useRealTimers();
+    confirm.mockRestore();
+    rebuild.mockRestore();
+    getText.mockRestore();
+  }
+});
+
+test("a repair-upload answer refreshes the document when window focus already admitted the page", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<ArtifactUploadResponse>();
+  const repaired: ArtifactText = {
+    markdown: "Repaired text",
+    token: "sha256:repair",
+    version: 2,
+    unsettled: false,
+  };
+  const uploaded: ArtifactUploadResponse = {
+    artifact,
+    version: {
+      authors: [{ id: "alice", kind: "user" }],
+      created_at: "2026-10-02T00:00:00Z",
+      named: true,
+      number: 2,
+      summary: null,
+    },
+  };
+  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL })
+  );
+  const upload = spyOn(api, "uploadArtifact").mockReturnValue(answer.promise);
+  const queryClient = createQueryClient();
+  const { connections, view } = renderProofDocument({ queryClient });
+  try {
+    await screen.findByText(SCHEMA_REFUSAL);
+    await user.upload(
+      screen.getByLabelText("Upload artifact"),
+      new File(["Repaired text"], "repair.md", { type: "text/markdown" })
+    );
+    const pressed = await screen.findByRole("button", { name: "Upload" });
+    await user.click(pressed);
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+    getText.mockResolvedValue(repaired);
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(connections).toHaveLength(1));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    const readsBeforeAnswer = getText.mock.calls.length;
+
+    await act(async () => {
+      answer.resolve(uploaded);
+    });
+    await waitFor(() => {
+      expect(getText.mock.calls.length).toBeGreaterThan(readsBeforeAnswer);
+      expect(queryClient.isFetching({ queryKey: ["artifact", artifact.id] })).toBe(0);
+    });
+    expect(connections).toHaveLength(1);
+    expect(connections[0]?.destroyed).toBe(false);
+    expect(screen.queryByText(SCHEMA_REFUSAL)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Upload artifact")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    await act(async () => {
+      answer.resolve(uploaded);
+    });
+    queryClient.clear();
+    upload.mockRestore();
+    getText.mockRestore();
+  }
+});
+
+test.each([
+  ["gains the focus", "focus"],
+  ["is shown again", "visibilitychange"],
+] as const)(
+  "a page blocked on a rebuild whose window %s reads the text once, keeps the prompt while it is refused, and connects once it is not",
+  async (_name, signal) => {
+    const rebuilt: ArtifactText = {
+      markdown: "Rebuilt text",
+      token: "sha256:rebuilt",
+      version: 1,
+      unsettled: false,
+    };
+    const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+    );
+    const { connections, view } = renderProofDocument();
+    const signalWindow = () =>
+      act(async () => {
+        window.dispatchEvent(new Event(signal));
+      });
+    try {
+      const prompt = await screen.findByRole("button", { name: "Rebuild this document" });
+      expect(document.visibilityState).toBe("visible");
+      const blocked = getText.mock.calls.length;
+
+      await signalWindow();
+      await afterFrameAndTasks();
+      expect(getText, "the blocked page read the text again").toHaveBeenCalledTimes(blocked + 1);
+      expect(prompt, "the same prompt through the refused read").toBeInTheDocument();
+      expect(connections).toHaveLength(0);
+
+      const read = Promise.withResolvers<ArtifactText>();
+      getText.mockReturnValue(read.promise);
+      await signalWindow();
+      await signalWindow();
+      expect(getText, "one read for two signals while it is out").toHaveBeenCalledTimes(
+        blocked + 2
+      );
+      expect(prompt, "the same prompt while the read is out").toBeInTheDocument();
+
+      getText.mockResolvedValue(rebuilt);
+      await act(async () => {
+        read.resolve(rebuilt);
+      });
+      await waitFor(() => expect(connections).toHaveLength(1));
+      expect(prompt).not.toBeInTheDocument();
+
+      const admitted = getText.mock.calls.length;
+      await signalWindow();
+      await afterFrameAndTasks();
+      expect(getText, "no read once the page is admitted").toHaveBeenCalledTimes(admitted);
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.destroyed).toBe(false);
+    } finally {
+      view.unmount();
+      getText.mockRestore();
+    }
+  }
+);
+
+test("window focus asks only the page's current connection to reconnect", async () => {
+  const getText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "The live document",
+    token: "sha256:live-document",
+    version: 1,
+    unsettled: false,
+  });
+  const { connections, refuseUpdate, sync, view } = renderProofDocument();
+  try {
+    await sync();
+    const previous = connections[0];
+    if (previous === undefined) throw new Error("the page opened a connection");
+    await act(async () => {
+      refuseUpdate(Promise.resolve({ changed: true, dropped: 0, kept: 0, keptInTab: 0 }));
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    const current = connections[1];
+    if (current === undefined) throw new Error("the page opened a replacement connection");
+    expect(previous.destroyed).toBe(true);
+    const readsBeforeFocus = getText.mock.calls.length;
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(current.reconnected).toBe(1);
+    expect(previous.reconnected).toBe(0);
+    expect(getText).toHaveBeenCalledTimes(readsBeforeFocus);
+    expect(connections).toHaveLength(2);
+    expect(current.destroyed).toBe(false);
+  } finally {
+    view.unmount();
+    getText.mockRestore();
   }
 });
 
 for (const inside of [false, true]) {
   describe(inside ? "inside NoTooltips" : "outside NoTooltips", () => {
-    test("Rebuild from the latest version hands the focus on once its write lands", async () => {
+    test("Rebuild this document hands the focus on once its write lands", async () => {
       const user = userEvent.setup();
       const read = Promise.withResolvers<ArtifactText>();
       const writing = Promise.withResolvers<ArtifactRebuildReport>();
@@ -996,7 +1691,7 @@ for (const inside of [false, true]) {
       });
       try {
         const pressed = await screen.findByRole("button", {
-          name: "Rebuild from the latest version",
+          name: "Rebuild this document",
         });
         act(() => pressed.focus());
         await user.keyboard("{Enter}");
@@ -1036,6 +1731,57 @@ for (const inside of [false, true]) {
   });
 }
 
+test("Rebuild on an issue page hands the focus on when an earlier read of the text was paused at its landing", async () => {
+  const user = userEvent.setup();
+  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+  );
+  const rebuild = spyOn(api, "rebuildArtifact").mockResolvedValue(rebuiltReport);
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const stopFixup = emulateChromiumFocusFixup();
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { view } = renderProofDocument({
+    queryClient,
+    wrapPage: (page) => (
+      <main>
+        <button type="button">Version history</button>
+        <NoTooltips>{page}</NoTooltips>
+      </main>
+    ),
+  });
+  try {
+    const pressed = await screen.findByRole("button", {
+      name: "Rebuild this document",
+    });
+    act(() => pressed.focus());
+    await pauseRead(queryClient, ["artifact", artifact.id, "text"]);
+    getText.mockResolvedValue({
+      markdown: "Rebuilt text",
+      token: "sha256:rebuilt",
+      unsettled: false,
+      version: 1,
+    });
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(rebuild).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(pressed).toHaveFocus();
+
+    resumeReads();
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Version history" }));
+  } finally {
+    resumeReads();
+    stopFixup();
+    view.unmount();
+    queryClient.clear();
+    confirm.mockRestore();
+    rebuild.mockRestore();
+    getText.mockRestore();
+  }
+});
+
 test("Rebuild keeps the focus outside NoTooltips while the rebuild runs", async () => {
   const user = userEvent.setup();
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
@@ -1046,7 +1792,7 @@ test("Rebuild keeps the focus outside NoTooltips while the rebuild runs", async 
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
   const { view } = renderProofDocument();
   try {
-    const name = "Rebuild from the latest version";
+    const name = "Rebuild this document";
     const button = await screen.findByRole("button", { name });
     await pressHeld(user, button, { name, sent: () => rebuildArtifact.mock.calls.length });
     expect(confirm).toHaveBeenCalledTimes(1);
@@ -1075,11 +1821,9 @@ test("a rebuild the reader stopped says it may have been made, not a message's w
   const queryClient = createQueryClient();
   const { view } = renderProofDocument({ queryClient });
   try {
-    await screen.findByRole("button", { name: "Rebuild from the latest version" });
+    await screen.findByRole("button", { name: "Rebuild this document" });
     jest.useFakeTimers();
-    await userOnFakeClock().click(
-      screen.getByRole("button", { name: "Rebuild from the latest version" })
-    );
+    await userOnFakeClock().click(screen.getByRole("button", { name: "Rebuild this document" }));
     await stopTheLateWrite(queryClient);
     expect(
       screen.getByText(
@@ -1113,9 +1857,7 @@ test("ProofDocument offers no rebuild for a document service that is unavailable
       )
     ).not.toBeNull();
     expect(connections).toHaveLength(0);
-    expect(
-      screen.queryByRole("button", { name: "Rebuild from the latest version" })
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Rebuild this document" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
     getArtifactText.mockRestore();
@@ -1140,7 +1882,7 @@ test("ProofDocument shows content this build cannot show yet without a replace d
     expect(connections).toHaveLength(0);
     expect(screen.queryByLabelText("Upload artifact")).toBeNull();
     expect(screen.queryByText("Upload markdown to replace and repair this document.")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Rebuild from the latest version" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Rebuild this document" })).toBeNull();
     expect(within(view.container).queryByText(/This document could not load/)).toBeNull();
     await waitFor(() => expect(getArtifactText.mock.calls.length).toBeGreaterThan(1));
 
@@ -1191,13 +1933,38 @@ test("a pane draws neither prompt for a blocked admission and reports it to its 
   try {
     await waitFor(() => expect(reported).toHaveLength(2));
     expect(reported[1]).toBe(UNLOADABLE_REFUSAL);
-    expect(
-      screen.queryByRole("button", { name: "Rebuild from the latest version" })
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Rebuild this document" })).not.toBeInTheDocument();
     expect(history.connections).toHaveLength(0);
   } finally {
     history.view.unmount();
     getArtifactText.mockRestore();
+  }
+});
+
+test("a pane tells its host of a busy answer until it draws the document, then says so itself", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const releaseBuild = fake.holdBuilds();
+  let reports = 0;
+  const { sync, view } = renderProofDocument({
+    fake,
+    onBusy: () => {
+      reports += 1;
+    },
+    surface: "pane",
+  });
+  try {
+    await sync();
+    act(() => fake.callbacks[0]?.onBusy(true));
+    expect(reports).toBe(1);
+    expect(screen.queryByText(DISPATCH_BUSY)).not.toBeInTheDocument();
+
+    releaseBuild();
+    await waitFor(() => expect(fake.editors[0]?.revealed).toBe(true));
+    act(() => fake.callbacks[0]?.onBusy(true));
+    expect(screen.getByText(DISPATCH_BUSY)).toBeInTheDocument();
+    expect(reports).toBe(1);
+  } finally {
+    view.unmount();
   }
 });
 
@@ -1354,7 +2121,7 @@ for (const opening of [
                   onVersionChange={() => {}}
                   owner={{ key: "CORE-1", kind: "issue" }}
                   showDiff={false}
-                  user={{ event_head: "0", kind: "user", login: "alice" }}
+                  user={{ kind: "user", login: "alice" }}
                 />
                 <MarginReadTogether gathered>
                   <AskCard ask={card} documentLink={false} variant="compact" />

@@ -13,14 +13,15 @@ import (
 )
 
 const (
-	PassDocumentSearchFill = "document-search-fill"
-	PassSessionTitlesFill  = "session-titles-fill"
-	PassVersionCountsFill  = "version-counts-fill"
-	PassIssueSessionsFill  = "issue-sessions-fill"
-	PassDecisionsPhase1    = "decisions-phase-1"
-	PassParentStatusRepair = "parent-status-repair"
-	PassProjectOwners      = "project-owners"
-	PassDashboardAssets    = "dashboard-assets"
+	PassIssueLastEventFill          = "issue-last-event-fill"
+	PassVersionCountsFill           = "version-counts-fill"
+	PassPersonAnswersFill           = "person-answers-fill"
+	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
+	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
+	PassDecisionsPhase1             = "decisions-phase-1"
+	PassParentStatusRepair          = "parent-status-repair"
+	PassProjectOwners               = "project-owners"
+	PassDashboardAssets             = "dashboard-assets"
 )
 
 var embeddedMigrations = sync.OnceValues(store.EmbeddedVersions)
@@ -33,7 +34,7 @@ type Build struct {
 	// ParentStatusRepair is whether DISPATCH_PARENT_STATUS_RULE_PROJECTS lists a project, so that
 	// the parent status repair must record its end for this release build.
 	ParentStatusRepair bool
-	HoldDecisionsStep  bool
+	DecisionsStepHold
 }
 
 // Report lists every missing prerequisite in migration and pass order.
@@ -97,7 +98,7 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("read embedded migrations: %w", err)
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return Report{}, fmt.Errorf("begin the release readiness check: %w", err)
 	}
@@ -120,18 +121,22 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		args               []any
 		skip               bool
 	}{
-		{name: PassDocumentSearchFill, table: "document_search_backfill",
-			query: `select exists (select 1 from public.document_search_backfill where done = true)`},
-		{name: PassSessionTitlesFill, table: "session_titles_backfill",
-			query: `select not exists (select 1 from public.session_titles_backfill)`},
+		{name: PassIssueLastEventFill, table: "release_pass_receipts",
+			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			args:  []any{PassIssueLastEventFill, build.ReleaseBuild}},
 		{name: PassVersionCountsFill, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassVersionCountsFill, build.ReleaseBuild}},
-		{name: PassIssueSessionsFill, table: "issue_sessions_fill",
-			query: `select not exists (select 1 from public.issue_sessions_fill)`},
+		{name: PassPersonAnswersFill, table: "release_pass_receipts",
+			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			args:  []any{PassPersonAnswersFill, build.ReleaseBuild}},
+		{name: PassWorkflowStepOrderFill, table: "workflow_step_fill",
+			query: `select exists (select 1 from public.workflow_step_fill where singleton and done)`},
+		{name: PassWorkflowTaskAttemptKeysFill, table: "workflow_task_attempt_keys_fill",
+			query: store.WorkflowTaskAttemptKeysReadySQL},
 		{name: PassDecisionsPhase1, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
-			args:  []any{PassDecisionsPhase1, build.ReleaseBuild}, skip: build.HoldDecisionsStep},
+			args:  []any{PassDecisionsPhase1, build.ReleaseBuild}, skip: build.DecisionsStepHeld()},
 		{name: PassParentStatusRepair, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassParentStatusRepair, build.ReleaseBuild}, skip: !build.ParentStatusRepair},

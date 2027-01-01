@@ -51,26 +51,6 @@ const (
 	headThree   = "3333333333333333333333333333333333333333"
 )
 
-func reviewerSubmitted(head string) *record.SubmittedReview {
-	return submittedAt(reviewClaim, head, 0)
-}
-
-func submittedAt(by claim.Token, head string, entry int64) *record.SubmittedReview {
-	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
-}
-
-func roundSubmitted(t *testing.T, pool *pgxpool.Pool, by claim.Token, head string) *record.SubmittedReview {
-	t.Helper()
-	return submittedAt(by, head, entryOf(t, pool, "LEGION-208", claim.RoleReviewer).Entry.Entry)
-}
-
-func submittedBy(author, head string) *record.SubmittedReview {
-	if author == testReviewApp {
-		return reviewerSubmitted(head)
-	}
-	return nil
-}
-
 func mergingEngine() *Engine {
 	return mergingEngineAt(time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC))
 }
@@ -84,13 +64,33 @@ func mergingEngineAt(now time.Time) *Engine {
 }
 
 func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
-	raw := applyFactsRaw(t, pool, engine)
-	return func(id string, fact intake.Fact) intake.Result {
-		t.Helper()
-		result := raw(id, fact)
-		joinsEndAll(t, pool, engine)
-		return result
+	return applyFactsRaw(t, pool, engine)
+}
+
+type custodyResume struct{ records record.Store }
+
+type custodyStopNotice struct{ records record.Store }
+
+func (custody custodyStopNotice) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	stop, ok := fact.(intake.StopReached)
+	if !ok || stop.Seq <= 0 {
+		return intake.Result{}, nil
 	}
+	_, err := custody.records.HoldStopSeq(ctx, tx, stop.Issue, stop.By, stop.Seq)
+	return intake.Result{}, err
+}
+
+func (custody custodyResume) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	move, ok := fact.(intake.DispatchIssue)
+	if !ok || move.Status != "todo" {
+		return intake.Result{}, nil
+	}
+	issue, err := custody.records.Issue(ctx, tx, move.Key)
+	if err != nil || issue == nil || !authorizedStoppedTodo(*issue, move) || !issue.TodoClearsHold(move.Seq) {
+		return intake.Result{}, err
+	}
+	_, err = custody.records.ResumeStopped(ctx, tx, move.Key)
+	return intake.Result{}, err
 }
 
 func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
@@ -103,7 +103,8 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 		bootBefore(t, pool, engine)
 		fact = namedReport(t, pool, fact)
 		fact = heldAsRead(t, pool, documents, fact)
-		result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact,
+			custodyResume{engine.store}, historicalPlanWriter{engine}, admissionStub{}, custodyStopNotice{engine.store})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
 		}
@@ -114,9 +115,7 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 
 func complete(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) intake.Result {
 	t.Helper()
-	result := completeRaw(t, pool, engine, id, fact)
-	joinsEndAll(t, pool, engine)
-	return result
+	return completeRaw(t, pool, engine, id, fact)
 }
 
 func completeRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) intake.Result {

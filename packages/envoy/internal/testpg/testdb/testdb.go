@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"slices"
@@ -46,13 +47,9 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	if err != nil {
 		t.Fatal(err)
 	}
-	from := ""
-	if template != "" {
-		from = " template " + pgx.Identifier{template}.Sanitize()
-	}
 	conn := acquireAdmin(t, pool, adminURL, server.Host, name)
 	defer conn.release()
-	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
+	adminExec(t, conn.Conn, server.Host, createStatement(name, template))
 	t.Cleanup(func() {
 		ctx, cancel := DropContext(t)
 		defer cancel()
@@ -64,6 +61,14 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	})
 	adminExec(t, conn.Conn, server.Host, WithoutJIT(name))
 	return DatabaseURL(*server, name, set...)
+}
+
+func createStatement(name, template string) string {
+	from := ""
+	if template != "" {
+		from = " template " + pgx.Identifier{template}.Sanitize()
+	}
+	return "create database " + pgx.Identifier{name}.Sanitize() + from + " strategy file_copy"
 }
 
 func Drop(ctx context.Context, conn *pgx.Conn, name string) error {
@@ -139,7 +144,7 @@ func DropContext(t testing.TB) (context.Context, context.CancelFunc) {
 	if !bounded {
 		return context.WithCancel(context.Background())
 	}
-	if late := time.Now().Add(testwait.CleanupShare); late.After(end) {
+	if late := time.Now().Add(testwait.CleanupShare()); late.After(end) {
 		end = late
 	}
 	return context.WithDeadline(context.Background(), end)
@@ -147,6 +152,78 @@ func DropContext(t testing.TB) (context.Context, context.CancelFunc) {
 
 func WithoutJIT(name string) string {
 	return "alter database " + pgx.Identifier{name}.Sanitize() + " set jit = off"
+}
+
+// WithRoleStatementTimeout is the statement that gives the role of the login that runs it a
+// default statement_timeout of d, in whole milliseconds, for every session of that role on the
+// database name from then on: Dispatch's migration 20261224031500_role_statement_timeout gives the
+// server's role its default in its own database the same way (store.RoleStatementTimeout). It
+// names the role current_user, so the connection that runs it signs in as the login the test's own
+// sessions use, as an admin connection to the same server does. A copy of a database keeps none of
+// its role settings, so a harness that gives its databases the default runs it on each database it
+// makes, beside WithoutJIT. DatabaseOn does not: a database a test makes there starts with no
+// statement_timeout of its role's, so a test can read what a migration gives it.
+func WithRoleStatementTimeout(name string, d time.Duration) string {
+	return "alter role current_user in database " + name + " set statement_timeout = '" + strconv.FormatInt(d.Milliseconds(), 10) + "ms'"
+}
+
+// Warm runs statements once on connection, a *pgx.Conn or a *pgxpool.Conn, in a transaction that
+// turns its own statement_timeout off and then rolls back, and fails t if one fails. pgx prepares
+// a statement new to a connection in a round trip of its own, under the session's default
+// statement_timeout and before a batch that lifts that default runs, so on a loaded runner the
+// prepare alone can pass a short role default (WithRoleStatementTimeout). A test that times
+// statements under such a default warms each connection it times them on: pgx keys a prepared
+// statement by its text, so statements sends the texts the timed run sends.
+func Warm(t testing.TB, connection interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, statements func(context.Context, pgx.Tx) error) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the warm-up: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the warm-up's statement_timeout off: %v", err)
+	}
+	if err := statements(ctx, tx); err != nil {
+		t.Fatalf("run the statements once to prepare them: %v", err)
+	}
+}
+
+// ExecSetupMaintenance runs statement, a VACUUM or an ANALYZE that a test's setup runs over the rows
+// it wrote, on a session of its own with statement_timeout off, then closes that session with a
+// fresh 5 s bound, as dispatch-seed's vacuum does. It is for maintenance in a test's setup, never
+// for a statement the test measures: the role's default (WithRoleStatementTimeout, and Dispatch's
+// store.RoleStatementTimeout) bounds every statement a test database's role sends, and a vacuum or
+// an analyze of a large corpus on a loaded runner can pass it. VACUUM runs in no transaction, so a
+// transaction-local statement_timeout cannot lift it. The session is a connection taken out of
+// pool (pgxpool's Hijack) and closed, so no connection the pool keeps holds the override, and a
+// harness that records the connections a pool hands out sees it closed: storetest waits for the
+// backend of each one a Fill took out and closed, where a connection opened beside the pool would
+// read as a session the Fill left on its template. ctx still cancels the statement. pool is a
+// *pgxpool.Pool or Dispatch's *store.Pool: this package imports no store, so store's own tests call
+// it too. It waits for a free connection as any Acquire does, so a caller holds none of a full pool's
+// connections when it calls.
+func ExecSetupMaintenance(ctx context.Context, pool interface {
+	Acquire(context.Context) (*pgxpool.Conn, error)
+}, statement string) error {
+	held, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("take a session for %q: %w", statement, err)
+	}
+	connection := held.Hijack()
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		return fmt.Errorf("turn the statement_timeout off for %q: %w", statement, err)
+	}
+	_, err = connection.Exec(ctx, statement)
+	return err
 }
 
 func NewDatabaseName(prefix string) (string, error) {
@@ -204,6 +281,17 @@ func WithConnectEnd(databaseURL string, end time.Time, bounded bool) (string, er
 	return parsed.String(), nil
 }
 
+func WithApplicationName(t testing.TB, databaseURL, name string) string {
+	t.Helper()
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal("the URL of the test database does not parse")
+	}
+	escapedName := strings.ReplaceAll(url.QueryEscape(name), "+", "%20")
+	parsed.RawQuery = strings.Join(append(otherPairs(parsed.RawQuery, "application_name"), "application_name="+escapedName), "&")
+	return parsed.String()
+}
+
 func ServerKey(adminURL string) string {
 	parsed, err := url.Parse(adminURL)
 	if err != nil {
@@ -223,19 +311,23 @@ func connectTimeout(end time.Time, bounded bool) string {
 const NoDeadlineConnectTimeout = 2 * time.Minute
 
 func ConnectEnd(t testing.TB) (time.Time, bool) {
-	named, ok := t.(interface{ Deadline() (time.Time, bool) })
-	if !ok {
+	if _, ok := t.(interface{ Deadline() (time.Time, bool) }); !ok {
 		return time.Time{}, false
 	}
-	deadline, bounded := named.Deadline()
-	if !bounded {
-		return time.Time{}, false
-	}
-	return deadline.Add(-testwait.Margin), true
+	return testwait.GiveUpAt(t)
 }
 
 func TimeoutUntil(end time.Time) time.Duration {
 	return time.Duration(max(1, int64(time.Until(end)/time.Second))) * time.Second
+}
+
+func LockTimeoutUntil(end time.Time, bounded bool) time.Duration {
+	const largest = math.MaxInt32 * time.Millisecond
+	if !bounded {
+		return largest
+	}
+	remaining := min(time.Until(end), largest)
+	return min(max(remaining.Truncate(time.Millisecond)+time.Millisecond, time.Millisecond), largest)
 }
 
 type AdminPool struct {

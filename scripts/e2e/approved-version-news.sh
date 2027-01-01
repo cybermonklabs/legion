@@ -46,9 +46,12 @@ gateway_mint_seconds=30
 
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/target-go.sh
+. "$root/scripts/e2e/lib/target-go.sh"
 
 version_news_evidence=${APPROVED_VERSION_NEWS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-evidence.XXXXXXXX")}
 base_tree=''
+target_go_dir=''
 prompts_tree=''
 plan_tree=''
 full_plan=''
@@ -70,7 +73,7 @@ finish() {
     kill "$gateway_refresher" 2>/dev/null || :
     wait "$gateway_refresher" 2>/dev/null || :
   fi
-  for tree in "$base_tree" "$prompts_tree" "$plan_tree" "$gateway_tree"; do
+  for tree in "$base_tree" "$prompts_tree" "$plan_tree" "$gateway_tree" "$target_go_dir"; do
     [ -z "$tree" ] || rm -rf "$tree"
   done
   said="assertions: $counted/$expected"
@@ -126,6 +129,13 @@ news_base() {
   note "the base: $base_sha, the parent of $news_change, the change this proof measures"
 }
 
+control_install_driver() {
+  local tree=$1
+  local -a sources=()
+  target_go_pairs sources "$root" "$tree" "$driver_file" "$steps_file" "$seed_file"
+  target_go_materialize "$tree" "${sources[@]}"
+}
+
 control_compat() {
   local tree=$1 daemon_dir seam fn source file use
   daemon_dir=$tree/packages/daemon/internal/daemon
@@ -139,7 +149,7 @@ control_compat() {
     if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
       note "the base's package daemon defines $fn, so the control writes no file for it"
     else
-      cp "$root/scripts/e2e/lib/$source" "$daemon_dir/$file" || fail "could not write $daemon_dir/$file"
+      target_go_materialize "$tree" "$root/scripts/e2e/lib/$source" "$daemon_dir/$file" || fail "could not write $daemon_dir/$file"
       note "wrote $daemon_dir/$file: the base's package daemon defines no $fn, which part one's driver $use"
     fi
   done
@@ -165,6 +175,8 @@ control_compat() {
     control_adapt "$tree" - "the base lacks api.HandoffCompleteRequest's PlanRating and PlanReason" \
       'PlanRating: &rating, PlanReason: &reason\}' '}' \
       '^([[:space:]]*)rating, reason := ' '\1_, _ = '
+  [ -n "$(find "$tree/packages/envoy/internal/dispatch/api" -name 'route_api_v2_projects+post.go' -print -quit 2>/dev/null)" ] ||
+    control_adapt "$tree" - "the base's Dispatch serves no POST /api/v2/projects" '"/api/v2/projects"' '"/api/v1/projects"'
 }
 
 control_adapt() {
@@ -172,7 +184,7 @@ control_adapt() {
   shift 3
   if [ "$seam" != - ]; then
     file=$tree/packages/daemon/internal/daemon/approved_version_news_control_${seam}_live_test.go
-    cp "$root/scripts/e2e/lib/approved-version-news-control-$seam.go.txt" "$file" || fail "could not write $file"
+    target_go_materialize "$tree" "$root/scripts/e2e/lib/approved-version-news-control-$seam.go.txt" "$file" || fail "could not write $file"
     note "wrote $file, since $why"
   fi
   while [ $# -ge 2 ]; do
@@ -181,7 +193,7 @@ control_adapt() {
     found=no
     for file in "$driver_file" "$steps_file" "$seed_file"; do
       if grep -q -E "$from" "$tree/$file"; then
-        sed -i -E "s/$from/$to/g" "$tree/$file" || fail "could not adapt $tree/$file, though $why"
+        sed -i -E "s#$from#$to#g" "$tree/$file" || fail "could not adapt $tree/$file, though $why"
         found=yes
       fi
     done
@@ -511,7 +523,7 @@ if [ "$parts" = both ]; then
     refuse "LEGION_OMP_PATH is required: it names the Oh My Pi every pane of part two runs (an absolute executable path). Part two launches real agents and guesses no build"
   [ -x "$LEGION_OMP_PATH" ] || refuse "LEGION_OMP_PATH ($LEGION_OMP_PATH) is not an executable file"
   [ -n "${ANTHROPIC_BASE_URL:-}" ] || refuse "ANTHROPIC_BASE_URL is required: it names the model gateway part two's sessions reach"
-  key_file=${APPROVED_VERSION_NEWS_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
+  key_file=${APPROVED_VERSION_NEWS_MODEL_KEY_FILE:-/var/run/operator/token}
   if [ -r "$key_file" ] && [ -s "$key_file" ]; then
     key_said="model key file $key_file (read by the driver, never printed)"
   else
@@ -536,7 +548,7 @@ pass
 
 if [ -n "$gateway_audience" ]; then
   begin gateway-token
-  gateway_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-gateway.XXXXXXXX")
+  gateway_tree=$(mktemp -d -p /dev/shm legion-e2e-approved-version-news-gateway.XXXXXXXX) || fail "could not make a private directory in /dev/shm for the identity token"
   key_file=$gateway_tree/key
   mint_gateway_token || fail "$gateway_said"
   refresh_gateway_token &
@@ -572,12 +584,11 @@ if [ "$parts" = both ]; then
 fi
 
 if [ -n "$control" ]; then
+  target_go_dir=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-go.XXXXXXXX")
   begin base-tree
   base_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-base.XXXXXXXX")
   git -C "$root" archive "$base_sha" | tar -x -C "$base_tree" || fail "git archive $base_sha | tar -x into $base_tree failed"
-  for file in "$driver_file" "$steps_file" "$seed_file"; do
-    cp "$root/$file" "$base_tree/$file" || fail "could not copy $file into $base_tree"
-  done
+  control_install_driver "$base_tree" || fail "could not copy part one's driver into $base_tree"
   build_tree=$base_tree
   note "$base_sha extracted into $base_tree, with this checkout's $driver_file, $steps_file and $seed_file"
   control_compat "$base_tree"

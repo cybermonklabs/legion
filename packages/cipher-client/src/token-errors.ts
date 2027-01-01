@@ -7,7 +7,7 @@ import {
   type RefusalContext,
   shownOAuthCode,
 } from "./refusal-text";
-import { SIGNIN_COMMAND } from "./signins";
+import { SIGNIN_COMMAND, signInNamed } from "./signins";
 import { POD_SESSION_NOT_REGISTERED } from "./wire";
 
 const INVALID_DPOP_PROOF = "invalid_dpop_proof";
@@ -106,6 +106,17 @@ export class BrokerTradeFailedError extends Error {
   }
 }
 
+/** The broker's answer says that its token has already ended, since a restricted member's sign-in names
+ *  no project. The sign-in stays good: a trade of it that names a project works. */
+export class ProjectsRequiredError extends BrokerTradeFailedError {
+  constructor(who: string) {
+    super(
+      `the secrets broker answered ${who} a token that has already ended: the sign-in names no project, and its person is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on`
+    );
+    this.name = "ProjectsRequiredError";
+  }
+}
+
 export class TokenClientClosedError extends Error {
   constructor() {
     super("the secrets broker client was closed, and trades no more");
@@ -113,13 +124,14 @@ export class TokenClientClosedError extends Error {
   }
 }
 
+/** An issuer no longer honours a sign-in. Do not keep the record's raw person field. */
 export class SignInEndedError extends Error {
   constructor(
     readonly issuer: string,
-    readonly person: string
+    person: string
   ) {
     super(
-      `${issuer} no longer honours ${person}'s sign-in on this machine; run: ${SIGNIN_COMMAND}`
+      `${issuer} no longer honours ${signInNamed(person)} on this machine; run: ${SIGNIN_COMMAND}`
     );
     this.name = "SignInEndedError";
   }
@@ -163,6 +175,7 @@ export class LockHeldError extends Error {
 export function isFinalRefusal(error: unknown): boolean {
   return (
     (error instanceof BrokerRefusedError && error.permanent) ||
+    error instanceof ProjectsRequiredError ||
     error instanceof SignInEndedError ||
     error instanceof DeviceLoginEndedError ||
     error instanceof DeviceLoginReplacedError

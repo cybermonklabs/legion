@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,8 +21,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -39,8 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -123,6 +125,7 @@ type rigConfig struct {
 	maxConns            int
 	minters             map[string]requests.TypeMinter
 	accessLifetime      time.Duration
+	accessClock         clock.Clock
 	personPods          []personPod
 	exchangeAccounts    string
 	exchangeJobAccounts string
@@ -130,6 +133,7 @@ type rigConfig struct {
 	projectAccess       *projectaccess.Client
 
 	projectAccessNow func() time.Time
+	dispatchReads    clock.Clock
 
 	projects projectaccess.Access
 
@@ -149,6 +153,7 @@ type rigConfig struct {
 	rereadBudget         *ratelimit.Limit
 	storeCheck           func(ctx context.Context) error
 	observe              func(*http.Request)
+	renewalAnswer        time.Duration
 }
 
 const (
@@ -176,6 +181,7 @@ type ProviderOption func(*providerConfig)
 
 type providerConfig struct {
 	accessLifetime time.Duration
+	accessClock    clock.Clock
 	projectAccess  projectaccess.Access
 	hold           *hold.Gate
 	identities     *identity.Registry
@@ -183,6 +189,12 @@ type providerConfig struct {
 	google         *oidctest.Issuer
 	secondCluster  *oidctest.Issuer
 	keysWaitArm    oidc.WaitArm
+	actorPilot     *exchange.ActorPilot
+	paneAccounts   []string
+	paneEntries    []string
+	jobAccounts    string
+
+	dispatchReadLimit time.Duration
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -197,8 +209,38 @@ func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
 }
 
+// WithActorPilot sets the provider's BROKER_ACTOR_PILOT. Beside WithGoogleIssuer the Google
+// provider also boots the setting, so the pilot's Google token trades at GoogleMachineAudience.
+func WithActorPilot(pilot exchange.ActorPilot) ProviderOption {
+	return func(c *providerConfig) { c.actorPilot = &pilot }
+}
+
+// WithPaneRegistrar lists one more machine identity, the cluster account account, in
+// BROKER_EXCHANGE_ACCOUNTS, with an entry of ExchangeProject that names person and fixes the
+// session session, the machine's own, as a box's daemon's entry does, or no session when session
+// is empty, and in BROKER_PANE_REGISTRARS, so a test reaches a pane registrar that acts for a
+// person other than ExchangePerson, or one whose pods trade under names registered for them. It
+// boots its own registry, so it cannot stand beside the one NewRig builds.
+func WithPaneRegistrar(account, person, session string) ProviderOption {
+	return func(c *providerConfig) {
+		entry := account + "=" + ExchangeProject + "=" + person
+		if session != "" {
+			entry += "=" + session
+		}
+		c.paneAccounts = append(c.paneAccounts, account)
+		c.paneEntries = append(c.paneEntries, entry)
+	}
+}
+
 func WithLease(lease time.Duration) Option {
 	return func(c *rigConfig) { c.lease = lease }
+}
+
+// WithRenewalAnswer has the broker answer each renewal of an enrollment with a lease that ends
+// after lease, while its store keeps the one WithLease gives. A client paces its renewals by the
+// answer, so it renews often, and a machine that stands still ends no enrollment.
+func WithRenewalAnswer(lease time.Duration) Option {
+	return func(c *rigConfig) { c.renewalAnswer = lease }
 }
 
 func WithPoolMaxConns(n int) Option {
@@ -214,8 +256,19 @@ func WithObserver(observe func(*http.Request)) Option {
 }
 
 func WithDispatchAccess(baseURL string, account ciphertoken.Account, now func() time.Time) Option {
+	return withDispatchReads(nil, baseURL, account, now)
+}
+
+// WithPatientDispatchAccess is WithDispatchAccess for a test that measures no limit of the broker's reads
+// of Dispatch: each read waits until t gives up, so that a slow machine is not a Dispatch out of order.
+func WithPatientDispatchAccess(t testing.TB, baseURL string, account ciphertoken.Account, now func() time.Time) Option {
+	return withDispatchReads(clocktest.TimeoutsAtGiveUp(t, clock.Real()), baseURL, account, now)
+}
+
+func withDispatchReads(clk clock.Clock, baseURL string, account ciphertoken.Account, now func() time.Time) Option {
 	return func(c *rigConfig) {
-		c.projectAccess = projectaccess.New(baseURL, account, nil)
+		c.dispatchReads = clk
+		c.projectAccess = projectaccess.NewOn(clk, baseURL, account, nil)
 		if now != nil {
 			c.projectAccess.UseClock(now)
 		}
@@ -233,6 +286,11 @@ func WithHoldRequiresDeadline() Option {
 
 func WithAccessLifetime(d time.Duration) Option {
 	return func(c *rigConfig) { c.accessLifetime = d }
+}
+
+// WithAccessClock selects access-token and hold time without changing proof or I/O clocks.
+func WithAccessClock(c clock.Clock) Option {
+	return func(config *rigConfig) { config.accessClock = c }
 }
 
 func WithProfiles(file string) Option {
@@ -335,6 +393,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 			mux.ServeHTTP(w, r)
 		})
 	}
+	if config.renewalAnswer > 0 {
+		handler = answerRenewals(t, handler, config.renewalAnswer)
+	}
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	var edgeMux *http.ServeMux
@@ -421,10 +482,19 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	providerOptions := []ProviderOption{func(c *providerConfig) { c.identities = identities }}
 	var gate *hold.Gate
 	if config.projectAccess != nil {
-		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: config.projectAccessNow, RequireDeadline: config.holdRequiresDeadline})
+		config.projectAccess.RequireDeadline = config.holdRequiresDeadline
+		now := config.projectAccessNow
+		if config.accessClock != nil {
+			now = config.accessClock.Now
+			config.projectAccess.UseClock(now)
+		}
+		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: now, Clock: config.dispatchReads})
 		providerOptions = append(providerOptions, func(c *providerConfig) {
 			c.projectAccess = config.projectAccess
 			c.hold = gate
+			if config.dispatchReads != nil {
+				c.dispatchReadLimit = 2 * time.Hour
+			}
 		})
 	}
 	if config.projects != nil {
@@ -432,6 +502,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	providerOptions = append(providerOptions, func(c *providerConfig) {
 		c.accessLifetime, c.dispatchSignIn = config.accessLifetime, !config.dispatchSignInOff
+		c.accessClock = config.accessClock
 	})
 	provider := NewOAuthProvider(t, st, issuer, providerOptions...)
 	mach, err := machine.New(machine.Service{
@@ -527,6 +598,16 @@ func Caller(t *testing.T, name string) api.Account {
 
 const MachineLoginURL = "https://dispatch.example/credentials/machine"
 
+func WithJobAccounts(entries string) ProviderOption {
+	return func(c *providerConfig) { c.jobAccounts = entries }
+}
+
+// exchangeAccounts is the BROKER_EXCHANGE_ACCOUNTS newIdentities boots unless a listing replaces it.
+const exchangeAccounts = ExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + ExchangeSession +
+	" " + ExchangeRolesAccount + "=" + ExchangeProject + "=" + ExchangePerson +
+	" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
+	" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession
+
 func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, arm oidc.WaitArm, listings ...map[string]string) identityboot.Boot {
 	t.Helper()
 	env := map[string]string{
@@ -534,11 +615,8 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 		"BROKER_EXCHANGE_K8S_AUDIENCE":    ExchangeAudience,
 		"BROKER_EXCHANGE_GITHUB_ISSUER":   issuer.URL(),
 		"BROKER_EXCHANGE_GITHUB_AUDIENCE": githubAudience,
-		"BROKER_EXCHANGE_ACCOUNTS": ExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + ExchangeSession +
-			" " + ExchangeRolesAccount + "=" + ExchangeProject + "=" + ExchangePerson +
-			" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
-			" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession,
-		"BROKER_EXCHANGE_WORKFLOWS": ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
+		"BROKER_EXCHANGE_ACCOUNTS":        exchangeAccounts,
+		"BROKER_EXCHANGE_WORKFLOWS":       ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
 	}
 	for _, listing := range listings {
 		for setting, value := range listing {
@@ -625,12 +703,23 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if accessLifetime == 0 {
 		accessLifetime = 15 * time.Minute
 	}
-	if config.identities != nil && (config.google != nil || config.secondCluster != nil) {
-		t.Fatal("ciphertest.WithGoogleIssuer or WithSecondCluster beside a registry NewRig built: that registry holds neither")
+	if config.identities != nil && (config.google != nil || config.secondCluster != nil || len(config.paneEntries) > 0 || config.jobAccounts != "") {
+		t.Fatal("ciphertest.WithGoogleIssuer, WithSecondCluster, WithPaneRegistrar or WithJobAccounts beside a registry NewRig built: that registry holds none of them")
 	}
 	identities := config.identities
 	if identities == nil {
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm).Registry
+		var pilot map[string]string
+		if config.google != nil && config.actorPilot != nil {
+			p := config.actorPilot
+			pilot = map[string]string{"BROKER_ACTOR_PILOT": strings.Join([]string{p.Account, p.Subject, p.ActorUID, p.Registrar,
+				p.Owner, p.Project, p.Person, p.Session, GoogleMachineAudience}, "=")}
+		}
+		var panes map[string]string
+		if len(config.paneEntries) > 0 {
+			panes = map[string]string{"BROKER_EXCHANGE_ACCOUNTS": exchangeAccounts + " " + strings.Join(config.paneEntries, " ")}
+		}
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot, panes,
+			map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": config.jobAccounts}).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
 	if err != nil {
@@ -644,16 +733,28 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	// BROKER_PANE_REGISTRARS: DaemonExchangeAccount, the Legion daemon's own machine identity, so
 	// a daemon of a test registers its panes' sessions as a box's daemon does, and ExchangeAccount,
-	// a second machine, so a test reaches a session name another machine holds.
+	// a second machine of the same person, so a test reaches a session name another machine of
+	// that person registered; and each machine WithPaneRegistrar adds.
 	pods := identities.Pods().Kind()
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry:    identities,
 		Projects:    config.projectAccess,
 		Hold:        config.hold,
 		KeysWaitArm: config.keysWaitArm,
+		ActorPilot:  config.actorPilot,
+
+		DispatchReadLimit: config.dispatchReadLimit,
 		PaneRegistrars: []identity.Account{
 			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
 		},
+	}
+	var accessNow func() time.Time
+	if config.accessClock != nil {
+		accessNow = config.accessClock.Now
+		exchangeConfig.Clock = clocktest.WithNow(clock.Real(), accessNow)
+	}
+	for _, account := range config.paneAccounts {
+		exchangeConfig.PaneRegistrars = append(exchangeConfig.PaneRegistrars, identity.Account{Kind: pods, Address: account})
 	}
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()
@@ -663,6 +764,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
 		RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: MachineLoginURL, ProofSkew: time.Minute,
 		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn,
+		AccessTokenNow: accessNow, IntrospectionNow: accessNow,
 	}, oauthStore)
 	if err != nil {
 		t.Fatalf("oauth.New: %v", err)
@@ -959,4 +1061,31 @@ func (r *Rig) SetPodOperator(account, person string) {
 		return
 	}
 	r.podOperators[account] = person
+}
+
+func answerRenewals(t testing.TB, broker http.Handler, lease time.Duration) http.Handler {
+	routes := http.NewServeMux()
+	routes.Handle("/", broker)
+	routes.HandleFunc("POST /v1/enrollments/{id}/renew", func(w http.ResponseWriter, r *http.Request) {
+		answer := httptest.NewRecorder()
+		broker.ServeHTTP(answer, r)
+		body := answer.Body.Bytes()
+		if answer.Code == http.StatusOK {
+			var renewed struct {
+				LeaseExpiresAt time.Time `json:"lease_expires_at"`
+			}
+			err := json.Unmarshal(body, &renewed)
+			if err != nil || !renewed.LeaseExpiresAt.After(time.Now()) {
+				t.Errorf("ciphertest: the broker answered a renewal %q (%v); want a lease_expires_at still to come", body, err)
+			}
+			if body, err = json.Marshal(map[string]any{"lease_expires_at": time.Now().Add(lease)}); err != nil {
+				t.Errorf("ciphertest: encode a renewal's answer: %v", err)
+			}
+		}
+		maps.Copy(w.Header(), answer.Header())
+		w.Header().Del("Content-Length")
+		w.WriteHeader(answer.Code)
+		_, _ = w.Write(body)
+	})
+	return routes
 }

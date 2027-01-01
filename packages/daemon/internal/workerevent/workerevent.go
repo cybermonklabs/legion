@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
 const (
@@ -29,7 +31,18 @@ const (
 	StartResume = "resume"
 )
 
+// TaskLaunchExecution is the durable outgoing observation for one Dispatch launch.
+const TaskLaunchExecutionKind = "task_launch_execution"
+
+type TaskLaunchExecution struct {
+	SourceIssue string                 `json:"sourceIssue"`
+	Attempt     string                 `json:"attempt"`
+	Launch      uint64                 `json:"launch"`
+	Execution   report.LaunchExecution `json:"execution"`
+}
+
 type Event struct {
+	ID         string `json:"-"`
 	Kind       string `json:"kind"`
 	Issue      string `json:"issue"`
 	Role       string `json:"role"`

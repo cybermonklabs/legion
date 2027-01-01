@@ -1,6 +1,9 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "postgres_server")
+load(":snapshot.bzl", "postgres_snapshot")
 
 alias(
     name = "postgres",
@@ -26,7 +29,10 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:locale",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:locale",
     }),
-    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
+    visibility = [
+        "//bazel/images/postgres:__pkg__",
+        "//packages/envoy/deploy/scripts:__pkg__",
+    ],
 )
 
 alias(
@@ -44,6 +50,42 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:bin/pg_isready",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:bin/pg_isready",
     }),
+)
+
+alias(
+    name = "postgres17",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql17_aarch64//:tree",
+        "@platforms//cpu:x86_64": "@postgresql17_x86_64//:tree",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_postgres17",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql17_aarch64//:bin/postgres",
+        "@platforms//cpu:x86_64": "@postgresql17_x86_64//:bin/postgres",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "postgres17_textsearch",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql17_textsearch_aarch64//:tree",
+        "@platforms//cpu:x86_64": "@postgresql17_textsearch_x86_64//:tree",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_postgres17_textsearch",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql17_textsearch_aarch64//:bin/postgres",
+        "@platforms//cpu:x86_64": "@postgresql17_textsearch_x86_64//:bin/postgres",
+    }),
+    visibility = ["//visibility:public"],
 )
 
 alias(
@@ -86,8 +128,25 @@ sh_binary(
     name = "pg_server",
     srcs = ["pg_server.sh"],
     data = [
+        "bin/locale",
         ":locale",
-        ":postgres",
+    ],
+)
+
+sh_binary(
+    name = "pg_server_in_memory",
+    srcs = ["pg_server_in_memory.sh"],
+    data = [":pg_server"],
+    env = {"PG_SERVER": "$(rlocationpath :pg_server)"},
+)
+
+sh_test(
+    name = "pg_server_in_memory_test",
+    size = "small",
+    srcs = ["pg_server_in_memory.test.sh"],
+    data = [
+        "pg_server_in_memory.sh",
+        "//bazel/sh:test-lib.sh",
     ],
 )
 
@@ -102,31 +161,199 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
-# The HNSW lock tests wait on an actual autovacuum worker, not on the launcher's default minute.
+cc_binary(
+    name = "libfixed_clock.so",
+    srcs = ["fixed_clock.c"],
+    linkopts = ["-ldl"],
+    linkshared = True,
+)
+
+postgres_snapshot(
+    name = "dispatch_snapshot",
+    builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+)
+
+postgres_snapshot(
+    name = "dispatch_snapshot_client",
+    builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    client = True,
+)
+
+sh_binary(
+    name = "build_cold_start_templates",
+    srcs = ["build-cold-start-templates.sh"],
+)
+
+_COLD_START_BUILDER_INPUTS = [
+    "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    ":bin_postgres",
+    "//packages/envoy/cmd/dispatch-seed",
+    "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
+]
+
+postgres_snapshot(
+    name = "dispatch_cold_start_snapshot",
+    builder = ":build_cold_start_templates",
+    builder_args = ["$(location %s)" % file for file in _COLD_START_BUILDER_INPUTS],
+    builder_inputs = _COLD_START_BUILDER_INPUTS,
+)
+
+_DISPATCH_SNAPSHOT_INPUTS = [
+    "pg_snapshot.sh",
+    "pg_server.sh",
+    ":bin_postgres",
+    ":locale_ctype",
+    ":libfixed_clock.so",
+    "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    "@bsd_tar_toolchains//:resolved_target_toolchain",
+]
+
+sh_test(
+    name = "dispatch_snapshot_bytes_test",
+    size = "small",
+    srcs = ["dispatch_snapshot_bytes.test.sh"],
+    args = ["$(rootpath %s)" % file for file in [":dispatch_snapshot"] + _DISPATCH_SNAPSHOT_INPUTS],
+    data = _DISPATCH_SNAPSHOT_INPUTS + [
+        "bin/locale",
+        ":dispatch_snapshot",
+        ":locale",
+        ":postgres",
+    ],
+)
+
+sh_test(
+    name = "pg_server_other_libc_test",
+    size = "small",
+    srcs = ["pg_server_other_libc.test.sh"],
+    args = ["$(rootpath %s)" % file for file in [
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale_ctype",
+        "@bsd_tar_toolchains//:resolved_target_toolchain",
+    ]],
+    data = [
+        "bin/locale",
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale",
+        ":locale_ctype",
+        ":postgres",
+        "@bsd_tar_toolchains//:resolved_target_toolchain",
+    ],
+)
+
+harness_test(
+    name = "dispatch_server_clock_test",
+    size = "small",
+    src = "dispatch_server_clock.test.sh",
+    data = [":bin_postgres"],
+    env = {"POSTGRES": "$(rlocationpath :bin_postgres)"},
+    services = ["postgres_dispatch"],
+)
+
+postgres_server(
+    name = "server_dispatch",
+    medium_shm_mib = 2048,
+    snapshot = ":dispatch_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_dispatch_disk",
+    snapshot = ":dispatch_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_dispatch_cold_start",
+    snapshot = ":dispatch_cold_start_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_dispatch_client",
+    snapshot = ":dispatch_snapshot_client",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server17",
+    args = [
+        "-c",
+        "shared_preload_libraries=",
+    ],
+    init_sql = "server17.sql",
+    postgres = "//bazel/postgres:bin_postgres17",
+    tree = "//bazel/postgres:postgres17",
+    visibility = ["//visibility:public"],
+)
+
 postgres_server(
     name = "server_autovacuum",
     args = [
         "-c",
         "autovacuum_naptime=1s",
     ],
+    snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
 )
 
 postgres_server(
-    name = "server_pg_stat",
-    args = [
-        "-c",
-        "shared_preload_libraries=pg_stat_statements,pg_textsearch",
-        "-c",
-        "max_connections=200",
-    ],
+    name = "server_large",
+    shm_mib = 2048,
     visibility = ["//visibility:public"],
 )
 
 postgres_server(
     name = "server_bun",
-    scram_iterations = 4096,
     visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_commit_ts",
+    args = [
+        "-c",
+        "track_commit_timestamp=on",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "pg_schema",
+    srcs = ["pg_schema.sh"],
+    data = [
+        "bin/locale",
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale",
+        ":locale_ctype",
+        ":postgres",
+        "@postgresql//:pg_dump",
+    ],
+)
+
+_MIGRATEDB = "//packages/daemon/internal/testpg/cmd/migratedb"
+
+genrule(
+    name = "legion_schema",
+    srcs = [_MIGRATEDB],
+    outs = ["legion_schema.sql"],
+    cmd = " ".join([
+        "PG_SERVER=$(rlocationpath pg_server.sh)",
+        "POSTGRES=$(rlocationpath :bin_postgres)",
+        "LOCALE_CTYPE=$(rlocationpath :locale_ctype)",
+        "PG_DUMP=$(rlocationpath @postgresql//:pg_dump)",
+        "$(execpath :pg_schema) $(execpath %s) legion_migrated $@" % _MIGRATEDB,
+    ]),
+    tags = ["block-network"],
+    tools = [
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale_ctype",
+        ":pg_schema",
+        "@postgresql//:pg_dump",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 all_files()

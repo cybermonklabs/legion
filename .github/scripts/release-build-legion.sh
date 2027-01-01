@@ -1,57 +1,42 @@
 #!/usr/bin/env bash
-# The release archives of the Go `legion`: one per target .github/go-release-targets.json lists,
-# each holding that target's static binary and its THIRD_PARTY_NOTICES, packed into
-# assets/legion-<os>-<arch>.tar.gz for the publish job to upload.
+# Builds one release archive, the static `legion`, `legiond`, `legion-harness` and
+# `legion-toolwrap` for a target that `release-push.sh legion-targets` prints, and exposes
+# inspection modes so callers query the exact Go build environment rather than keeping a copy:
 #
-# This script is where the release says with which environment and command legion is built for a
-# target. Its modes answer those questions from the same functions its build runs, so a reader
-# asks it rather than keeping a copy. Which targets it builds is release-push.sh legion-targets,
-# beside this script, which the build runs and a reader runs itself:
-#
-#   .github/scripts/release-build-legion.sh
+#   .github/scripts/release-build-legion.sh build <os>/<arch>
 #   .github/scripts/release-build-legion.sh list <os>/<arch> <go list flag>...
+#   .github/scripts/release-build-legion.sh listd <os>/<arch> <go list flag>...
 #   .github/scripts/release-build-legion.sh env <os>/<arch> <go env argument>...
 #   .github/scripts/release-build-legion.sh modules <os>/<arch>
 #   .github/scripts/release-build-legion.sh link <os>/<arch>
+#   .github/scripts/release-build-legion.sh linkd <os>/<arch>
 #
-# No argument: the build. It reads six variables of the step's environment: $VERSION, the
-# version this run releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair this
-# binary links, and $LEGION_CONTRACT_ORDER, the stamp of this commit's contract entries in main's
-# merge order (scripts/daemon-contract-order.sh --stamp), which the step's `env:` carries from the
-# version, plugin_versions and contract_order steps, and $GITHUB_SHA and $GITHUB_WORKSPACE, which
-# the runner sets. It reads the targets and writes out/ and assets/ of the checkout, and stops,
-# building nothing, when release-push.sh legion-targets refuses the list.
+# build: it reads six variables of the step's environment: $VERSION, the version this run
+# releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair this binary links (carried
+# from plan_and_reserve's plan output), $LEGION_CONTRACT_ORDER, the stamp of this commit's
+# contract entries in main's merge order (scripts/daemon-contract-order.sh --stamp, which the plan
+# job runs, carried in the same plan output), and $GITHUB_SHA and $GITHUB_WORKSPACE, which the
+# runner sets. It writes out/ and assets/ of the checkout, and refuses a target that is not listed.
 #
 # The stamp is linked in as api.contractOrder, from which the daemon numbers each entry by its
 # rank, so a released daemon gives each entry the number every older build of main gave it. The
 # build refuses to start without one, before it reads the targets: an unstamped binary numbers its
 # entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty value.
 #
-# list: `go list <go list flag>... ./cmd/legion` in packages/daemon, with the environment the build
-# gives <os>/<arch>: what that target's binary is built from.
+# list / listd: `go list <flag>...` in packages/daemon for the CLI commands or `./cmd/legiond`.
 # env: `go env <go env argument>...` in packages/daemon with that environment, such as GOWORK, the
 # go.work that target's build reads.
-# modules: `go list -m` in packages/daemon with that environment, the go.mod of each main module:
-# in workspace mode each module the go.work uses, whose require lines all feed the one version
-# selection the binary is built with, whether or not a package of it is linked.
-# link: the build's `go build` of ./cmd/legion for <os>/<arch>, with its environment, flags and -X
-# list, into /dev/null, with placeholder values. It links as well as compiles, so an -X whose
-# variable is not a string, which compiles but the linker refuses, fails it as it would fail the
-# release. The build and link run the one go build line of go_build and take the -X list from
-# release_ldflags, so a flag or an -X variable the release gains reaches link too.
-# The modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them, and write
-# nothing. A mode the script does not know, a mode without a target, and `modules` or `link` with
-# more than its target exit 2 with the usage.
+# modules: `go list -m -f '{{.GoMod}}'` in packages/daemon with that environment, the go.mod of
+# each main module: in workspace mode each module the go.work uses, whose require lines all feed
+# the one version selection the binary is built with, whether or not a package of it is linked.
+# link / linkd: test-link `./cmd/legion` or `./cmd/legiond` to `/dev/null` with placeholder flags.
+# The inspection modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them.
 #
 # Run from the repository root.
-# CI runs the build in release.yaml's legion_build job, at the step "Build legion";
-# .github/scripts/check-legion-release-paths.sh runs list, env and modules
-# (//.github/scripts:check_legion_release_paths), and .github/scripts/go-release-notices.sh runs
-# link with a recording go that builds nothing (//.github/scripts:go_release_notices), to hold
-# Bazel's legion build to this script's command.
+# CI runs the build in release.yaml's legion_build job, at the step "Build legion".
 set -euo pipefail
 
-usage='usage: release-build-legion.sh [list <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | link <os>/<arch>]'
+usage='usage: release-build-legion.sh [build <os>/<arch> | list <os>/<arch> <go list flag>... | listd <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | linkd <os>/<arch> | link <os>/<arch>]'
 
 # for_target <os>/<arch> <command>...: run <command> with the environment the build gives that
 # target: no cgo, so the binary is static, and the target's GOOS and GOARCH.
@@ -61,32 +46,19 @@ for_target() {
   CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" "$@"
 }
 
+release_commands=(./cmd/legion ./cmd/legion-harness ./cmd/legion-toolwrap)
+
 release_ldflags() {
   printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
 }
 
-go_build() {
-  for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
+daemon_ldflags() {
+  local app=github.com/sjawhar/legion/daemon/internal/app
+  printf '%s' "-X $app.revision=$1 -X $app.release=$2 -X $app.piLegionVersion=$3 -X $app.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
 }
 
-build() {
-  local list target dir flags
-  local -a each
-  # The stamp, here and not at the top: the modes, which the Bazel checks the header names run,
-  # have none and need none.
-  : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
-  list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
-  flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
-  mkdir -p out assets
-  mapfile -t each <<<"$list"
-  for target in "${each[@]}"; do
-    dir="legion-${target%/*}-${target#*/}"
-    mkdir -p "out/$dir"
-    go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/legion"
-    (cd packages/daemon && for_target "$target" \
-      ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
-    tar czf "assets/$dir.tar.gz" -C out "$dir"
-  done
+go_build() {
+  for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" "$4"
 }
 
 refuse() {
@@ -94,26 +66,56 @@ refuse() {
   exit 2
 }
 
-if [ $# -eq 0 ]; then
-  build
-  exit 0
-fi
+build() {
+  local target=$1 list dir flags daemon_flags command
+  # The stamp, here and not at the top: the other modes have none and need none.
+  : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
+  list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
+  # grep takes each line of its pattern as a pattern of its own.
+  if [[ $target == *$'\n'* ]] || ! grep -Fxq -- "$target" <<<"$list"; then
+    refuse ".github/go-release-targets.json does not list the legion target ${target@Q}"
+  fi
+  flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
+  daemon_flags=$(daemon_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
+  dir="legion-${target%/*}-${target#*/}"
+  mkdir -p "out/$dir" assets
+  for command in "${release_commands[@]}"; do
+    go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/${command##*/}" "$command"
+  done
+  go_build "$target" "$daemon_flags" "$GITHUB_WORKSPACE/out/$dir/legiond" ./cmd/legiond
+  (cd packages/daemon && for_target "$target" \
+    ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" \
+      "${release_commands[0]}" ./cmd/legiond "${release_commands[@]:1}")
+  tar czf "assets/$dir.tar.gz" -C out "$dir"
+}
+
+[ $# -gt 0 ] || refuse "it needs a mode"
 case $1 in
-  list | env | modules | link)
+  build | list | listd | env | modules | link | linkd)
     [ $# -ge 2 ] || refuse "$1 needs a target"
     mode=$1 target=$2
     shift 2
-    if [ "$mode" = list ]; then
-      for_target "$target" go -C packages/daemon list "$@" ./cmd/legion
+    if [ "$mode" = build ]; then
+      [ $# -eq 0 ] || refuse "build takes a target alone"
+      build "$target"
+    elif [ "$mode" = list ]; then
+      for_target "$target" go -C packages/daemon list "$@" "${release_commands[@]}"
+    elif [ "$mode" = listd ]; then
+      for_target "$target" go -C packages/daemon list "$@" ./cmd/legiond
     elif [ "$mode" = env ]; then
       for_target "$target" go -C packages/daemon env "$@"
     elif [ "$mode" = modules ]; then
       [ $# -eq 0 ] || refuse "modules takes a target alone"
       for_target "$target" go -C packages/daemon list -m -f '{{.GoMod}}'
     else
-      [ $# -eq 0 ] || refuse "link takes a target alone"
-      flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
-      go_build "$target" "$flags" /dev/null
+      [ $# -eq 0 ] || refuse "$mode takes a target alone"
+      if [ "$mode" = link ]; then
+        flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
+        go_build "$target" "$flags" /dev/null ./cmd/legion
+      else
+        flags=$(daemon_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
+        go_build "$target" "$flags" /dev/null ./cmd/legiond
+      fi
     fi
     ;;
   *) refuse "unknown mode $1" ;;

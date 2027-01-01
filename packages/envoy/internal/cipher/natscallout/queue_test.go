@@ -20,15 +20,17 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func connectAll(t *testing.T, url string, sessions []*session) []error {
@@ -62,7 +64,7 @@ func sessionsNamed(t *testing.T, prefix string, n int) []*session {
 func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	_, url := startPatientDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_queued", 3)
 	start := time.Now()
 	fake := clocktest.New(start)
@@ -152,9 +154,9 @@ func TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent(t *testing.T) {
 	service := startTuned(t, url, keys, deps, decide, replicaSlots(1))
 	releaseHolderAtCleanup(t, service, release)
 
-	held := connectSessionInBackgroundWithin(t, url, holder, patientTimeout(t))
+	held := connectSessionInBackground(t, url, holder)
 	testwait.Receive(t, "holder entered the decision slot", entered)
-	waited := connectSessionInBackgroundWithin(t, url, waiter, patientTimeout(t))
+	waited := connectSessionInBackground(t, url, waiter)
 	testwait.Until(t, "one request waiting for the slot", func() (int64, bool) {
 		n := service.waiting.Load()
 		return n, n == 1
@@ -242,11 +244,11 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	service := startTuned(t, url, keys, deps, decide, replicaSlots(1), replicaWaitingBound(2))
 	releaseHolderAtCleanup(t, service, release)
 
-	held := connectSessionInBackgroundWithin(t, url, holder, patientTimeout(t))
+	held := connectSessionInBackground(t, url, holder)
 	testwait.Receive(t, "holder entered the decision slot", entered)
 	var waited []<-chan error
 	for _, waiter := range waiters {
-		waited = append(waited, connectSessionInBackgroundWithin(t, url, waiter, patientTimeout(t)))
+		waited = append(waited, connectSessionInBackground(t, url, waiter))
 	}
 	testwait.Until(t, "both waiters waiting for the slot", func() (int64, bool) {
 		n := service.waiting.Load()
@@ -359,16 +361,55 @@ func TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute(t *testing.T
 	require.Zero(t, service.refusing.Load(), "a dropped request is still counted being refused")
 }
 
-func connectSessionInBackground(t *testing.T, url string, s *session) <-chan error {
-	t.Helper()
-	return connectSessionInBackgroundWithin(t, url, s, 10*time.Second)
+type heldKey struct {
+	nkeys.KeyPair
+	released <-chan struct{}
 }
 
-func connectSessionInBackgroundWithin(t *testing.T, url string, s *session, timeout time.Duration) <-chan error {
+func (k heldKey) Open([]byte, string) ([]byte, error) {
+	<-k.released
+	return nil, nkeys.ErrCouldNotDecrypt
+}
+
+func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T) {
+	t.Parallel()
+	const (
+		restart = 500
+		flood   = 10 * restart
+	)
+	keys := testnats.NewCalloutKeys(t)
+	service := startService(t, testnats.StartWithCallout(t, keys), keys, Deps{Clock: clocktest.New(time.Now())}, Decide)
+	released := make(chan struct{})
+	service.answer.xkey = heldKey{released: released}
+	for range cap(service.slots) {
+		service.slots <- struct{}{}
+	}
+	t.Cleanup(func() {
+		close(released)
+		for range cap(service.slots) {
+			<-service.slots
+		}
+	})
+	deliver := func(requests int) {
+		for range requests {
+			service.deliver(&nats.Msg{Header: nats.Header{serverXKeyHeader: {"held"}}})
+		}
+	}
+
+	deliver(restart)
+	require.EqualValues(t, restart, service.waiting.Load(), "with every decision slot taken, the replica queued only some of the %d connections a hub restart brings back at once", restart)
+
+	deliver(flood - restart)
+	waiting, refusing := service.waiting.Load(), service.refusing.Load()
+	require.GreaterOrEqual(t, refusing, int64(restart), "with %d requests queued, the replica refuses too few at once to answer another restart's %d connections", waiting, restart)
+	require.Less(t, waiting+refusing, int64(flood), "the replica holds every request of a flood of %d", flood)
+}
+
+func connectSessionInBackground(t *testing.T, url string, s *session) <-chan error {
 	t.Helper()
 	result := make(chan error, 1)
 	go func() {
-		nc, err := connectSessionWithin(t, url, s, nil, timeout)
+		nc, err := connectSession(t, url, s, nil)
 		if err == nil {
 			nc.Close()
 		}
@@ -381,21 +422,22 @@ func releaseHolderAtCleanup(t *testing.T, service *Service, release func()) {
 	t.Helper()
 	t.Cleanup(func() {
 		release()
-		if service.conn.IsClosed() {
+		if hubConn(t, service).IsClosed() {
 			return
 		}
-		if err := service.sub.Drain(); err != nil {
+		held := heldQueue(t, service)
+		if err := held.sub.Drain(); err != nil {
 			t.Errorf("the replica's subscription did not drain: %v", err)
 			return
 		}
-		testwait.Receive(t, "the replica's last delivery to return", service.delivered)
+		testwait.Receive(t, "the replica's last delivery to return", held.ended)
 		answered := make(chan struct{})
 		go func() {
 			service.wait.Wait()
 			close(answered)
 		}()
 		testwait.Receive(t, "the replica to write every answer it started", answered)
-		if err := service.conn.FlushWithContext(testnats.Context(t)); err != nil {
+		if err := hubConn(t, service).FlushWithContext(testnats.Context(t)); err != nil {
 			t.Errorf("the replica's connection did not flush its answers to the hub: %v", err)
 		}
 	})
@@ -404,23 +446,32 @@ func releaseHolderAtCleanup(t *testing.T, service *Service, release func()) {
 func startPatientDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.StartWithCalloutServer(t, keys)
-	timeout := patientTimeout(t)
-	server.Restart(t, withDebug(calloutConfigWithTimeout(t, keys, timeout)))
-	require.Equal(t, timeout.Seconds(), hubAuthTimeout(t, server), "the patient hub's /varz auth_timeout")
+	restartPatientCalloutServer(t, server, keys)
 	return server, url
 }
 
+func restartPatientCalloutServer(t *testing.T, server *testnats.Server, keys testnats.CalloutKeys) {
+	t.Helper()
+	timeout := patientTimeout(t)
+	server.Restart(t, withDebug(calloutConfigWithTimeout(t, keys, timeout)))
+	require.Equal(t, timeout.Seconds(), hubAuthTimeout(t, server), "the patient hub's /varz auth_timeout")
+}
+
+func startPatientCallout(t *testing.T, keys testnats.CalloutKeys, static ...testnats.StaticUser) (url string) {
+	t.Helper()
+	_, url = testnats.StartConfig(t, calloutConfigWithTimeout(t, keys, patientTimeout(t), static...), []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
+	return url
+}
+
+const hubOutlastsItsClients = 2 * time.Second
+
 func patientTimeout(t *testing.T) time.Duration {
 	t.Helper()
-	deadline, ok := t.Deadline()
-	if !ok {
-		return 24 * time.Hour
+	giveUp := testwait.UntilGiveUp(t).Truncate(time.Second)
+	if deployed := testnats.CalloutAuthTimeout * time.Second; giveUp <= deployed {
+		t.Fatalf("the test's give-up in %s leaves a patient hub no longer than the deployed %s", giveUp, deployed)
 	}
-	timeout := (time.Until(deadline) - 15*time.Second).Truncate(time.Second)
-	if deployed := testnats.CalloutAuthTimeout * time.Second; timeout <= deployed {
-		t.Fatalf("the test binary's deadline %s leaves a patient hub %s, not above the deployed %s", deadline.Format(time.RFC3339Nano), timeout, deployed)
-	}
-	return timeout
+	return giveUp + hubOutlastsItsClients
 }
 
 func armedAt(fake *clocktest.Fake, at time.Time) int {
@@ -469,9 +520,9 @@ func TestAClosingReplicaAnswersTheRequestsItHolds(t *testing.T) {
 	t.Parallel()
 	hold := newDeliveryHold()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	_, url := startPatientDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_held", 3)
-	service := startTuned(t, url, keys, Deps{Introspect: introspector(sessions...)}, Decide, replicaHoldDelivery(hold))
+	service := startTuned(t, url, keys, Deps{Clock: clocktest.New(time.Now()), Introspect: introspector(sessions...)}, Decide, replicaHoldDelivery(hold))
 	t.Cleanup(hold.release)
 	hold.arm()
 
@@ -480,20 +531,16 @@ func TestAClosingReplicaAnswersTheRequestsItHolds(t *testing.T) {
 		results <- connectAll(t, url, sessions)
 	}()
 	testwait.Receive(t, "first delivery held", hold.entered)
-	testwait.Until(t, "all three requests held by the subscription", func() (int, bool) {
-		pending, _, err := service.sub.Pending()
-		require.NoError(t, err)
-		return pending, pending == len(sessions)
+	held := heldQueue(t, service)
+	testwait.Until(t, "the two other requests to reach the replica behind the held one", func() (int, bool) {
+		return len(held.requests), len(held.requests) == len(sessions)-1
 	})
 	closed := make(chan struct{})
 	go func() {
 		service.Close()
 		close(closed)
 	}()
-	testwait.Until(t, "the closing replica draining", func() (bool, bool) {
-		draining := service.sub.IsDraining()
-		return draining, draining
-	})
+	awaitLeft(t, held)
 	hold.release()
 	testwait.Receive(t, "the replica's Close to return", closed)
 	errs := testwait.Receive(t, "three client results", results)
@@ -525,26 +572,26 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 	hold.arm()
 
 	staying := startTuned(t, url, keys, deps, Decide, replicaRedialWait(recorder.take))
-	holdOneProbe(t, url, probes, closing.sub, hold)
+	held := heldQueue(t, closing)
+	holdOneProbe(t, url, probes, hold)
 
 	server.Stop(t)
-	awaitStatus(t, "both replicas reconnecting", nats.RECONNECTING, closing.conn, staying.conn)
+	awaitStatus(t, "both replicas reconnecting", nats.RECONNECTING, hubConn(t, closing), hubConn(t, staying))
 	closed := make(chan struct{})
 	go func() {
 		closing.Close()
 		close(closed)
 	}()
-	valid := testwait.Until(t, "the closing replica unsubscribed or draining", func() (bool, bool) {
-		valid := closing.sub.IsValid()
-		return valid, !valid || closing.sub.IsDraining()
+	testwait.Until(t, "the closing replica to end its subscription while the hub is away", func() (bool, bool) {
+		valid := held.sub.IsValid()
+		return valid, !valid
 	})
-	require.False(t, valid, "the closing replica drained its subscription while reconnecting instead of unsubscribing")
 	server.Start(t)
 	require.NoError(t, staying.Ready(testwait.Context(t)))
-	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, closing.conn)
-	require.NoError(t, closing.conn.FlushWithContext(testnats.Context(t)))
-	require.False(t, closing.sub.IsValid(), "the closing replica retained its authorization subscription across reconnect")
-	watch.connected(t, closing.conn)
+	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, hubConn(t, closing))
+	require.NoError(t, hubConn(t, closing).FlushWithContext(testnats.Context(t)))
+	require.False(t, held.sub.IsValid(), "the closing replica retained its authorization subscription across reconnect")
+	watch.connected(t, hubConn(t, closing))
 	hold.release()
 	testwait.Receive(t, "the released request entered its decision", deciding)
 
@@ -573,31 +620,29 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	staying := startTuned(t, url, keys, deps, Decide, replicaRedialWait(recorder.take))
 	hold.arm()
 
-	holdOneProbe(t, url, probes, closing.sub, hold)
+	held := heldQueue(t, closing)
+	holdOneProbe(t, url, probes, hold)
 
 	closed := make(chan struct{})
 	go func() {
 		closing.Close()
 		close(closed)
 	}()
-	testwait.Until(t, "the closing replica draining", func() (bool, bool) {
-		draining := closing.sub.IsDraining()
-		return draining, draining
-	})
+	awaitLeft(t, held)
 	server.Stop(t)
-	awaitStatus(t, "both replicas reconnecting", nats.RECONNECTING, closing.conn, staying.conn)
+	awaitStatus(t, "both replicas reconnecting", nats.RECONNECTING, hubConn(t, closing), hubConn(t, staying))
 	server.Start(t)
 	require.NoError(t, staying.Ready(testwait.Context(t)))
-	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, closing.conn)
-	require.NoError(t, closing.conn.FlushWithContext(testnats.Context(t)))
-	watch.connected(t, closing.conn)
+	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, hubConn(t, closing))
+	require.NoError(t, hubConn(t, closing).FlushWithContext(testnats.Context(t)))
+	watch.connected(t, hubConn(t, closing))
 	hold.release()
 	testwait.Until(t, "the closing replica's drain to end", func() (bool, bool) {
-		valid := closing.sub.IsValid()
+		valid := held.sub.IsValid()
 		return valid, !valid
 	})
 	testwait.Until(t, fmt.Sprintf("the closing connection (cid %d) to close while its first decision is held, on the client and in the hub's /connz", watch.cid), func() (string, bool) {
-		status, closedOnHub := closing.conn.Status(), len(watch.listed(t, "closed")) == 1
+		status, closedOnHub := hubConn(t, closing).Status(), len(watch.listed(t, "closed")) == 1
 		return fmt.Sprintf("the client reads it %s, and the hub lists it closed: %t", status, closedOnHub), status == nats.CLOSED && closedOnHub
 	})
 
@@ -726,7 +771,7 @@ func requireEachAdmittedAwayFrom(t *testing.T, url string, watch *closingWatch, 
 	}
 }
 
-func holdOneProbe(t *testing.T, url string, probes []*session, sub *nats.Subscription, hold *deliveryHold) {
+func holdOneProbe(t *testing.T, url string, probes []*session, hold *deliveryHold) {
 	t.Helper()
 	for _, probe := range probes {
 		result := connectSessionInBackground(t, url, probe)
@@ -744,12 +789,30 @@ func holdOneProbe(t *testing.T, url string, probes []*session, sub *nats.Subscri
 			}
 		})
 		if held {
-			break
+			return
 		}
 	}
-	pending, _, err := sub.Pending()
-	require.NoError(t, err)
-	require.Positive(t, pending, "the closing replica was routed no request to hold")
+	t.Fatal("the closing replica was routed no request to hold")
+}
+
+func heldQueue(t *testing.T, service *Service) *natsSub {
+	t.Helper()
+	level := service.LoginState().Level
+	for _, sub := range service.hub.left() {
+		if sub.sub.Queue == natslevel.Queue(level) {
+			return sub
+		}
+	}
+	t.Fatalf("the service holds no queue of level %d", level)
+	return nil
+}
+
+func awaitLeft(t *testing.T, sub *natsSub) {
+	t.Helper()
+	testwait.Until(t, "the closing replica to leave its queue", func() (bool, bool) {
+		left := !sub.sub.IsValid() || sub.sub.IsDraining()
+		return left, left
+	})
 }
 
 func TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed(t *testing.T) {
@@ -773,11 +836,12 @@ func TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed(t *testing.T) 
 	t.Cleanup(hold.release)
 	t.Cleanup(release)
 	hold.arm()
+	queue := heldQueue(t, service)
 	connectSessionInBackground(t, url, held)
 	testwait.Receive(t, "the request held in delivery", hold.entered)
 
 	server.Stop(t)
-	awaitStatus(t, "the replica reconnecting", nats.RECONNECTING, service.conn)
+	awaitStatus(t, "the replica reconnecting", nats.RECONNECTING, hubConn(t, service))
 	closed := make(chan bool, 1)
 	go func() {
 		service.Close()
@@ -797,7 +861,7 @@ func TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed(t *testing.T) 
 		}
 	})
 	require.True(t, waiting, "Close returned without waiting for delivery")
-	require.False(t, service.sub.IsValid(), "Close was not waiting after unsubscribing")
+	require.False(t, queue.sub.IsValid(), "Close was not waiting after unsubscribing")
 	hold.release()
 	testwait.Receive(t, "the decision for the released delivery to start", deciding)
 	select {
@@ -879,12 +943,14 @@ func TestARequestDroppedPastThePendingLimitIsCounted(t *testing.T) {
 	t.Cleanup(hold.release)
 	hold.arm()
 
-	connect := func() { _, _ = nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second)) }
+	giveUp := testwait.UntilGiveUp(t)
+	connect := func() { _, _ = nats.Connect(url, nats.NoReconnect(), nats.Timeout(giveUp)) }
 	go connect()
-	testwait.Receive(t, "the first delivery occupying the pending limit", hold.entered)
-	go connect()
-	go connect()
-	testwait.Until(t, "both requests past the pending limit counted", func() (int, bool) {
+	testwait.Receive(t, "the first delivery held outside the subscription", hold.entered)
+	for range 3 {
+		go connect()
+	}
+	testwait.Until(t, "the two requests past the one that the subscription holds counted", func() (int, bool) {
 		drops := droppedFor(t, registry, dropPendingLimit)
 		return drops, drops == 2
 	})

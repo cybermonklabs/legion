@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -22,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -31,7 +35,8 @@ type Store interface {
 	ReceiveQuestion(ctx context.Context, q store.AnswerQuestion) (store.AnswerQuestion, bool, error)
 	OpenQuestions(ctx context.Context, project string) ([]store.AnswerQuestion, error)
 	UpdateQuestion(ctx context.Context, q store.AnswerQuestion, from ...store.QuestionState) error
-	DeliverForward(ctx context.Context, q store.AnswerQuestion, notice workerevent.Event, from ...store.QuestionState) error
+	NoteForwardRefusal(ctx context.Context, id string) error
+	DeliverForward(ctx context.Context, q store.AnswerQuestion, notice workerevent.Event, epoch uint64, leftOut func(*supervise.SupersededError), from ...store.QuestionState) error
 	AnswerToolCalls(ctx context.Context, question string) ([]store.AnswerToolCall, error)
 	FinishAnswerToolCall(ctx context.Context, question string, seq int, result string, exit *int, at time.Time) error
 	AnswerSpend(ctx context.Context, project string, at time.Time) (float64, error)
@@ -42,13 +47,14 @@ type Dispatch interface {
 	Reader
 	ReplyToMessage(ctx context.Context, messageID string, attempt int, session, body string) error
 	ReplyToComment(ctx context.Context, commentID, target string, attempt int, session, body string) error
+	ReplyToDirectPost(ctx context.Context, commentID, target string, attempt int, session, body string) error
 	ReplyOnAsk(ctx context.Context, issue, askID, session, body string) error
 	ReplyInThread(ctx context.Context, issue, commentID, session, body string) error
 }
 
 type Envoy interface {
 	Send(ctx context.Context, m notify.Message) error
-	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error)
+	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (notify.Published, error)
 }
 
 type Gate interface {
@@ -141,6 +147,7 @@ const (
 	ReasonNoPrice        Reason = Reason(answer.NoPrice)
 	ReasonUnmetered      Reason = Reason(answer.Unmetered)
 	ReasonPostRefused    Reason = "post_refused"
+	ReasonPostNoRoute    Reason = "post_no_route"
 )
 
 type Config struct {
@@ -162,6 +169,8 @@ type Config struct {
 	Answer          func(ctx context.Context, req answer.Request) (answer.Reply, error)
 	Paused          func() bool
 	Now             func() time.Time
+	Sleep           func(ctx context.Context, d time.Duration) error
+	Rand            func() float64
 	Log             *slog.Logger
 	Sweep           time.Duration
 }
@@ -197,6 +206,12 @@ func New(cfg Config) (*Loop, error) {
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
+	}
+	if cfg.Sleep == nil {
+		cfg.Sleep = sleep
+	}
+	if cfg.Rand == nil {
+		cfg.Rand = rand.Float64
 	}
 	return &Loop{cfg: cfg, wake: make(chan struct{}, 1), running: map[string]bool{}, kept: map[string]bool{}}, nil
 }
@@ -423,7 +438,13 @@ func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.Ag
 
 func (l *Loop) conversationFor(ctx context.Context, h intake.Handoff) (store.AgentConversation, bool, error) {
 	var conv store.AgentConversation
-	if token, isRole := strings.CutPrefix(h.OriginalTopic, notify.RoleTopicPrefix); isRole {
+	if lane, isRole := strings.CutPrefix(h.OriginalTopic, notify.RoleTopicPrefix); isRole {
+		project, token, legacy := subjectforms.CanonicalRole(lane)
+		if !legacy {
+			if named, err := claim.ProjectToken(project); err != nil || named != l.cfg.Project {
+				return store.AgentConversation{}, false, nil
+			}
+		}
 		role, err := l.cfg.Store.RoleConversations(ctx, claim.Token(token))
 		if err != nil {
 			return store.AgentConversation{}, false, err

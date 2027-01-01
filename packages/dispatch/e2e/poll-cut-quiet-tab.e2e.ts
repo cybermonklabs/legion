@@ -24,15 +24,15 @@ import {
   CREDENTIALS,
   describeReads,
   INBOX,
+  INBOX_COUNT,
   pageNow,
   recordWireReads,
   STATES,
   someAnswers,
-  WAITING_COUNT,
   type WireReads,
 } from "./wire-reads";
 
-const RECORDED = [AGENTS, STATES, INBOX, CREDENTIALS, WAITING_COUNT];
+const RECORDED = [AGENTS, STATES, INBOX, CREDENTIALS, INBOX_COUNT];
 const POLL_MS = 15_000;
 const WAIT_MS = 60_000;
 const HIDDEN_MS = 31_000;
@@ -133,16 +133,12 @@ test("a quiet issue page receives no body: every agents, credential and count re
     await reads.settle(RECORDED);
     const loaded = reads.mark();
 
-    // Polls on the page's clock until three answers of each are in, or 60 s. Before each, one
-    // session the page does not draw joins and another leaves, and the drawn ones' heartbeats move
-    // on every read of the listener.
     const from = await pageNow(page);
     for (
       let round = 1;
       agentsAnswers(reads, loaded).length < 3 || reads.answers(CREDENTIALS, loaded).length < 3;
       round += 1
     ) {
-      // The page's clock is the deadline's own measure and no drawn state, so one reading is right.
       if ((await pageNow(page)) - from >= WAIT_MS) break;
       await setLiveSessions([builder, reviewer, round % 2 === 1 ? joining : leaving, ...roster]);
       await page.clock.fastForward(POLL_MS);
@@ -158,7 +154,7 @@ test("a quiet issue page receives no body: every agents, credential and count re
     await setHidden(page, false);
     await expect
       .poll(() =>
-        Math.min(agentsAnswers(reads, shown).length, reads.answers(WAITING_COUNT, shown).length)
+        Math.min(agentsAnswers(reads, shown).length, reads.answers(INBOX_COUNT, shown).length)
       )
       .toBeGreaterThan(0)
       .catch(() => undefined);
@@ -203,7 +199,7 @@ test("a quiet issue page receives no body: every agents, credential and count re
       "the answers after the first load that are not a 304 of under 1 KB"
     ).toBe("none");
     someAnswers(agentsAnswers(reads, shown), "the agents reads the show started");
-    someAnswers(reads.answers(WAITING_COUNT, shown), "the count read the show started");
+    someAnswers(reads.answers(INBOX_COUNT, shown), "the count read the show started");
   } finally {
     await alice.close();
   }

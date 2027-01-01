@@ -178,7 +178,7 @@ func computedFacts(t *testing.T, pool *store.Pool, project string, now time.Time
 func grownFacts(population *metrics.Population) map[string]metrics.IssueFacts {
 	grown := map[string]metrics.IssueFacts{}
 	for key, closed := range metrics.ProjectFactsClosed(population, nil) {
-		grown[key] = closed.FactsAt(population.To)
+		grown[key] = closed.Grown(closed.Growth, population.To.Sub(closed.AsOf))
 	}
 	return grown
 }
@@ -593,7 +593,7 @@ func TestAStepOfAPlanRoleReadsAlikeOnBothSides(t *testing.T) {
 	}
 	computed := map[string]metrics.IssueFacts{}
 	for key, closed := range metrics.ProjectFactsClosed(population, nil) {
-		computed[key] = closed.FactsAt(population.To)
+		computed[key] = closed.Grown(closed.Growth, population.To.Sub(closed.AsOf))
 	}
 	reading, err := independent.Read(ctx, database.Pool, independent.Scope{Project: "STEP"}, independent.Window{To: now})
 	if err != nil {
@@ -707,7 +707,7 @@ func TestAWaitInVerifyingReadsAlikeOnBothSides(t *testing.T) {
 	}
 	computed := map[string]metrics.IssueFacts{}
 	for key, closed := range metrics.ProjectFactsClosed(population, nil) {
-		computed[key] = closed.FactsAt(population.To)
+		computed[key] = closed.Grown(closed.Growth, population.To.Sub(closed.AsOf))
 	}
 	reading, err := independent.Read(ctx, database.Pool, independent.Scope{Project: "VER"}, independent.Window{To: now})
 	if err != nil {
@@ -755,12 +755,6 @@ func TestAWaitInVerifyingReadsAlikeOnBothSides(t *testing.T) {
 	}
 }
 
-// TestIndependentReadAsOfSnapshotAndTitleTieBreak: Read stands what it takes from the log as of
-// Window.To, in one snapshot. An issue created after To is absent; an issue closed after To is open
-// and its work time runs to To; a retitle after To does not take a session's title away; a handoff
-// after To makes no issue one that Legion worked. Where two titled events of a session share a
-// moment the first inserted (the lower id) names it, as session_titles' trigger and fill name it.
-// A non-zero Window.From and a zero Window.To are refused, not ignored.
 func TestIndependentReadAsOfSnapshotAndTitleTieBreak(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()

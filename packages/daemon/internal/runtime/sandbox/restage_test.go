@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -41,6 +42,7 @@ func secondRuntime(t *testing.T, g *rig, move func(*Options)) (restarted func() 
 	}
 	r.gatewayClassBoot.Store(testGatewayClassBoot)
 	g.startWatched(func() error { return r.start(g.ctx, g.clients) })
+	r.keptSettledAfter = time.Time{}
 	return func() *Runtime {
 		g.r = r
 		return r
@@ -176,7 +178,7 @@ func TestAStopFirstRelaunchOfARoleOnAMovedStreamIsRefusedItsStopAndReplacesThePo
 	stops := stopsSent(g, workerToken)
 
 	began := time.Now()
-	err := r2.Suspend(g.ctx, testerLoc)
+	err := r2.Stop(g.ctx, testerLoc)
 	took := time.Since(began)
 	if moved := (movedAddress{connectFlag, testOptions().StreamURL, movedStreamURL}).String(); err == nil || !strings.Contains(err.Error(), moved) {
 		t.Fatalf("the relaunch's stop of the tester = %v after %s, want a refusal naming %q", err, took, moved)
@@ -214,7 +216,7 @@ func TestARoleToldAStaleDaemonURLGetsANewGenerationInTheSamePod(t *testing.T) {
 	r2 := restarted()
 	g.connectRunning(workerToken, loc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	obs := readopt(t, g.ctx, r2, loc)[0]
@@ -256,7 +258,7 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 	r2 := secondRuntime(t, g, func(o *Options) { o.AgentSecrets = broker })()
 	g.connectRunning(workerToken, testerLoc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, testerLoc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, testerLoc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	obs := readopt(t, g.ctx, r2, testerLoc)[0]
@@ -322,6 +324,16 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 
 func ghItems(t *testing.T, pod *corev1.Pod, role claim.Role) []corev1.KeyToPath {
 	t.Helper()
+	if source := slotSecretProjection(pod, role); source != nil {
+		var items []corev1.KeyToPath
+		for _, item := range source.Items {
+			if name, ok := strings.CutPrefix(item.Path, string(role)+"/gh/"); ok {
+				item.Path = name
+				items = append(items, item)
+			}
+		}
+		return items
+	}
 	name := roleVolume(claim.SlotVolumeGH, role)
 	for _, volume := range pod.Spec.Volumes {
 		if volume.Name != name {
@@ -355,7 +367,7 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 	g := newRig(t, nil)
 	tester := workerSpec(t)
 	testerLoc := g.spawn(tester)
-	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
+	const ghVolumeName = "role-secrets/tester/gh"
 	if held := ghItems(t, g.pod(testerLoc.Sandbox.Name), claim.RoleTester); !slices.Equal(held, ghItemsFor(staticDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q and nothing else", held, staticDirs)
 	}
@@ -363,7 +375,7 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 	r2 := secondRuntime(t, g, servingAddedOwner)()
 	g.connectRunning(workerToken, testerLoc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, testerLoc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, testerLoc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	obs := readopt(t, g.ctx, r2, testerLoc)[0]
@@ -433,10 +445,9 @@ func TestAPodWithoutThePrepushListHasNotDrifted(t *testing.T) {
 	if drifted := driftOf(t, g, g.r, loc); len(drifted) > 0 {
 		t.Fatalf("PodDrift of a pod projecting no trusted list = %q, want no reason", drifted)
 	}
-	for _, role := range podKindFor(claim.RoleTester).roles(g.r.issueRoles) {
-		if moved, drifted := g.r.movedGhDirs(g.pod(name), role); drifted {
-			t.Errorf("%s's gh directories read as moved (%s), want none: the pod holds every directory the daemon serves and projects the pairs file", role, moved.String())
-		}
+	reasons, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, podKindFor(claim.RoleTester).roles(g.r.issueRoles))
+	if err != nil || len(reasons) != 0 {
+		t.Errorf("IssuePodDrift for the pod projecting no trusted list = %v, %v; want no reason or error", reasons, err)
 	}
 }
 
@@ -459,8 +470,19 @@ func projectARepositoryDirectory(t *testing.T, g *rig, r *Runtime, name string) 
 
 func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev1.KeyToPath) {
 	t.Helper()
-	roles := podKindFor(claim.RoleTester).roles(r.issueRoles)
 	project := func(spec *corev1.PodSpec) {
+		roles := builtRoles(*spec)
+		if slices.ContainsFunc(spec.Volumes, func(v corev1.Volume) bool { return v.Name == roleSecretsVolume }) {
+			spec.Volumes = slices.DeleteFunc(spec.Volumes, func(v corev1.Volume) bool { return v.Name == roleSecretsVolume })
+			for _, role := range roles {
+				spec.Volumes = append(spec.Volumes, corev1.Volume{
+					Name: roleVolume(claim.SlotVolumeGH, role),
+					VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+						SecretName: roleSecretName(name, role), Items: slices.Clone(items), DefaultMode: new(int32(0o440)),
+					}},
+				})
+			}
+		}
 		for i, volume := range spec.Volumes {
 			for _, role := range roles {
 				if volume.Name == roleVolume(claim.SlotVolumeGH, role) && volume.Secret != nil {
@@ -515,7 +537,7 @@ func TestAPodProjectingARepositoryDirectoryHasDrifted(t *testing.T) {
 	r2 := secondRuntime(t, g, func(*Options) {})()
 	g.connectRunning(workerToken, testerLoc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, testerLoc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, testerLoc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	want := (movedAddress{ghVolumeName + " holds a repository directory", repositoryDirectory, "the owner directories alone"}).String()
@@ -603,7 +625,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
 	pod := g.pod(loc.Sandbox.Name)
-	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
+	const ghVolumeName = "role-secrets/tester/gh"
 	if held := ghItems(t, pod, claim.RoleTester); !slices.Equal(held, ghItemsFor(renamedDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q: the directories a daemon of either state serves, and the owner predicate's own answer", held, renamedDirs)
 	}
@@ -614,7 +636,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	}
 	read := func(r *Runtime) reading {
 		t.Helper()
-		_, moved := r.movedGhDirs(g.pod(loc.Sandbox.Name), claim.RoleTester)
+		moved := len(ghVolumeReasons(driftReasonsOf(t, g, r, loc), claim.RoleTester)) > 0
 		return reading{
 			moved:      moved,
 			configDir:  startEnv(lastStart(t, g, workerToken))["GH_CONFIG_DIR"],
@@ -642,7 +664,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	r2 := secondRuntime(t, g, servingRenamed(stateB...))()
 	g.connectRunning(workerToken, loc.Sandbox.Generation)
 	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	if obs := readopt(t, g.ctx, r2, loc)[0]; obs.Kind != runtime.Alive || obs.Locator != loc {
@@ -675,11 +697,13 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	}
 
 	r3 := secondRuntime(t, g, servingAddedOwner)()
-	control, ok := r3.movedGhDirs(pod, claim.RoleTester)
-	if want := (movedAddress{ghVolumeName, ghDirsName(renamedDirs), ghDirsName(servedDirs)}); !ok || control != want {
-		t.Fatalf("the control reads %+v (moved %t), want %+v: a daemon serving an owner the pod projects no directory for moves it", control, ok, want)
+	control := ghVolumeReasons(driftReasonsOf(t, g, r3, loc), claim.RoleTester)
+	wantControl := (movedAddress{ghVolumeName, ghDirsName(renamedDirs), ghDirsName(servedDirs)}).String()
+	if len(control) != 1 || control[0].Kind != runtime.DriftGhOwner || control[0].Text != wantControl {
+		t.Fatalf("the control reads %v, want one draining reason %q", control, wantControl)
 	}
-	launched := ghItems(t, &corev1.Pod{Spec: r3.podTemplate(launchOf(t, r3, spec)).Spec}, claim.RoleTester)
+	build := launchOf(t, r3, spec)
+	launched := ghItems(t, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: build.name}, Spec: r3.podTemplate(build).Spec}, claim.RoleTester)
 	for _, item := range ghItemsFor(addedOwner) {
 		if item.Key == GitHubPairsKey || item.Key == PrepushRepositoriesKey {
 			continue
@@ -704,7 +728,7 @@ func TestChangingTheBrokersAudienceDriftsEveryRoleOfThePodTogether(t *testing.T)
 	for _, loc := range []runtime.Locator{testerLoc, reviewerLoc} {
 		g.connectRunning(loc.Claim, loc.Sandbox.Generation)
 		g.eventually("the "+string(loc.Claim)+" launcher to report its child to the restarted daemon", func() bool {
-			state, connected := r2.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+			state, connected := r2.launchers.State(loc.Claim, loc.Sandbox.PodUID)
 			return connected && state.Child != nil
 		})
 	}
@@ -813,7 +837,7 @@ func TestAPodEnrolledOtherwiseThanTheRuntimeIsNowHasDrifted(t *testing.T) {
 					corev1.VolumeProjection{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{
 						Path: "namespace", FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.namespace"},
 					}}}})
-			case volume.EmptyDir != nil && strings.HasPrefix(volume.Name, claim.SlotVolumeAgentSecretsKey):
+			case volume.EmptyDir != nil && volume.Name == roleBrokerKeysVolume:
 				volume.EmptyDir.SizeLimit = nil
 			}
 		}
@@ -840,7 +864,7 @@ func TestAPodEnrolledOtherwiseThanTheRuntimeIsNowHasDrifted(t *testing.T) {
 			r2 := secondRuntime(t, g, func(o *Options) { o.AgentSecrets = &now })()
 			g.connectRunning(workerToken, loc.Sandbox.Generation)
 			g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			want := (movedAddress{agentSecretsTokenVolume, enrollmentName(brokerTokenProjection(&before)), enrollmentName(brokerTokenProjection(&now))}).String()
@@ -908,7 +932,7 @@ func TestEvaluateReadsAPodStaleExactlyWhenRelaunchReplacesIt(t *testing.T) {
 			for _, loc := range []runtime.Locator{testerLoc, reviewerLoc} {
 				g.connectRunning(loc.Claim, loc.Sandbox.Generation)
 				g.eventually("the "+string(loc.Claim)+" launcher to report its child to the restarted daemon", func() bool {
-					state, connected := r2.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+					state, connected := r2.launchers.State(loc.Claim, loc.Sandbox.PodUID)
 					return connected && state.Child != nil
 				})
 			}

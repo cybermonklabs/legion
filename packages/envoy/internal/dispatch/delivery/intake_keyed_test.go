@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,11 +15,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type heldPullRequests struct {
@@ -45,7 +46,7 @@ func holdPullRequestOne(fake *fakeGitHub, also ...string) *heldPullRequests {
 			<-hold.held
 		}
 		held.record("end " + number)
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusNotFound)
 	})
 	return held
 }
@@ -120,9 +121,9 @@ func mergedPullRequest(number int) map[string]string {
 	}
 }
 
-func deliveryConsumerInfo(t *testing.T, natsClient *bus.Client) *natsgo.ConsumerInfo {
+func deliveryConsumerInfo(t *testing.T, natsClient *envoybustest.Client) *natsgo.ConsumerInfo {
 	t.Helper()
-	info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the delivery consumer: %v", err)
 	}
@@ -288,7 +289,7 @@ func holdPullRequestOneUntilAbandoned(fake *fakeGitHub) *heldPullRequests {
 			}
 		}
 		held.record("end " + number)
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusNotFound)
 	})
 	return held
 }
@@ -455,10 +456,10 @@ func TestABindThatReturnsAfterTheSignalStopsByTheBudgetFromTheSignal(t *testing.
 	stopClock := fakeIntakeClock()
 	intake.clock = stopClock
 	subscribed, bindReturns := make(chan struct{}), make(chan struct{})
-	intake.boundHook = func() {
+	setBoundHook(t, intake, func() {
 		close(subscribed)
 		<-bindReturns
-	}
+	})
 	stop := runIntake(t, intake)
 	letBindReturn := sync.OnceFunc(func() { close(bindReturns) })
 	t.Cleanup(letBindReturn)
@@ -604,10 +605,10 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 	natsClient := intakeTestClient(t)
 	wanted := deliveryConsumerConfig(tuningFor(t))
 	wanted.DeliverPolicy = natsgo.DeliverNewPolicy
-	if err := natsClient.JS().DeleteConsumer(bus.Stream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("delete the delivery durable: %v", err)
 	}
-	if _, err := natsClient.JS().AddConsumer(bus.Stream, &wanted); err != nil {
+	if _, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
@@ -646,10 +647,10 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 		t.Helper()
 		wanted := deliveryConsumerConfig(tuningFor(t))
 		wanted.DeliverPolicy = natsgo.DeliverNewPolicy
-		if err := natsClient.JS().DeleteConsumer(bus.Stream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			t.Fatalf("delete the delivery durable: %v", err)
 		}
-		if _, err := natsClient.JS().AddConsumer(bus.Stream, &wanted); err != nil {
+		if _, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
 			t.Fatalf("create the delivery durable: %v", err)
 		}
 		return wanted
@@ -705,111 +706,11 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 	}
 }
 
-func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *testing.T) {
-	t.Parallel()
-	logs, logger := captureTestLogs(t)
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	fake := newFakeGitHub(t)
-	held := holdPullRequestOne(fake)
-	github := fake.newHoldingClient()
-	natsClient := intakeTestClient(t, bus.WithLogger(logger))
-	hooked := make(chan struct{}, 8)
-	natsClient.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
-		hooked <- struct{}{}
-		return nil
-	})
-	ackWaitPastTheRun(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	intake.clock = fakeIntakeClock()
-	stop := runIntake(t, intake)
-	t.Cleanup(held.release)
-	awaitBoundDurable(t, natsClient)
-
-	observer := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(observer.Close)
-	deliverSubject := deliveryConsumerInfo(t, natsClient).Config.DeliverSubject
-	keepInterest, err := observer.SubscribeSync(deliverSubject)
-	if err != nil {
-		t.Fatalf("subscribe to keep interest on %q across the connection replacement: %v", deliverSubject, err)
-	}
-	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the subscription keeping interest across the connection replacement: %v", err)
-	}
-
-	natsClient.Conn.Close()
-	testwait.Receive(t, "the client's reconnect hooks to run", hooked)
-	if err := natsClient.Connection().FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the client's restored subscription: %v", err)
-	}
-	if err := keepInterest.Unsubscribe(); err != nil {
-		t.Fatalf("unsubscribe after the client's restored subscription reached the server: %v", err)
-	}
-	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the unsubscribe after the connection replacement: %v", err)
-	}
-	waitFor(t, func() bool { return natsClient.SubOK() && deliveryConsumerInfo(t, natsClient).PushBound }, func() string {
-		return "the client never bound the intake's subscription again on its new connection"
-	})
-	intake.mu.Lock()
-	delivery := intake.delivering
-	intake.mu.Unlock()
-	if delivery.sub.IsValid() {
-		t.Fatal("the handle subscribe returned is still valid on the replaced connection; the test proves nothing")
-	}
-
-	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
-	held.awaitEntered(t)
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		stop()
-	}()
-	waitFor(t, delivery.stopping.Load, func() string { return "the intake never began stopping" })
-	waitFor(t, func() bool { return !deliveryConsumerInfo(t, natsClient).PushBound }, func() string {
-		return "the stopping intake's subscription stayed bound to the durable while its handler ran: the stop did not drain " +
-			"the subscription the client restored on its new connection"
-	})
-	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
-	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 2, mergedPullRequest(2))
-	var info *natsgo.ConsumerInfo
-	waitFor(t, func() bool {
-		info = deliveryConsumerInfo(t, natsClient)
-		return info.NumPending > 0 || info.Delivered.Consumer != before
-	}, func() string {
-		return fmt.Sprintf("the durable never counted pull request 2, published during the stop, pending or delivered: %+v", info)
-	})
-	if info.PushBound || info.Delivered.Consumer != before {
-		t.Fatalf("with pull request 2 pending the durable reads push_bound=%t and %d message(s) delivered since the stop drained it, want unbound and none: the stopping intake was still subscribed",
-			info.PushBound, info.Delivered.Consumer-before)
-	}
-	if events := held.of("1"); !slices.Equal(events, []string{"start 1"}) {
-		t.Fatalf("pull request 1's events as pull request 2 was published during the stop = %q, want its held fetch alone: the stop drained with no handler running", events)
-	}
-
-	held.release()
-	testwait.Receive(t, "the stopping intake to return once its handler ended", stopped)
-	if delivered := deliveryConsumerInfo(t, natsClient).Delivered.Consumer; delivered != before {
-		t.Fatalf("the durable delivered %d message(s) to the stopping intake after its stop began, want none", delivered-before)
-	}
-	for _, record := range logs() {
-		if message, _ := record["msg"].(string); strings.Contains(message, "drain") {
-			t.Errorf("the stop logged %q (%v)", message, record["error"])
-		}
-	}
-
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t, bus.WithLogger(logger)), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
-	awaitAcknowledged(t, natsClient)
-	if events, want := held.of("2"), []string{"start 2", "end 2"}; !slices.Equal(events, want) {
-		t.Fatalf("pull request 2's events = %q, want %q: the next process handles the message published during the stop", events, want)
-	}
-}
-
 func githubEnvelopeData(t *testing.T, topic, payload string) []byte {
 	t.Helper()
 	data, err := json.Marshal(contracts.Envelope{
 		EventID: "event-1", Source: "github", SourceEventID: "1", Topic: topic,
-		DedupeKey: "github.1", Payload: payload, TraceID: "test-trace", IssuedAt: time.Now().Unix(),
+		DedupeKey: "github.1", Payload: payload, TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("encode the envelope of %s: %v", topic, err)
@@ -832,6 +733,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		checksPayload     = `{"kind":"checks","repo":"cybermonklabs/legion","number":"42","sha":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",` +
 			`"check_runs":[{"name":"go-checks","id":901,"conclusion":"success"}],"generation":1,` +
 			`"passed":{"count":1,"checks":["go-checks"]},"failed":{"count":0,"checks":[]},"failing_checks":[]}`
+		readinessPayload = `{"kind":"readiness_status","repo":"cybermonklabs/legion","sha":"head","context":"ci","state":"pending"}`
 	)
 	for _, tc := range []struct {
 		name      string
@@ -856,6 +758,15 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		},
 		{name: "the checks under the repository's former name with the window off", subject: "notifications.github.sjawhar.legion.pr.42.checks", payload: checksPayload, windowOff: true},
 		{name: "a subject past a settlement's", subject: "notifications.github.cybermonklabs.legion.pr.42.checks.more", payload: checksPayload, windowOff: true},
+		{
+			name:    "a readiness event of a window repository",
+			subject: "notifications.github.cybermonklabs.legion.readiness", payload: readinessPayload,
+			key: "readiness cybermonklabs/legion", wanted: true, envelope: true,
+		},
+		{name: "a readiness event with the window off", subject: "notifications.github.cybermonklabs.legion.readiness", payload: readinessPayload, windowOff: true},
+		{name: "a readiness event under another repository's subject", subject: "notifications.github.acme.widgets.readiness", payload: readinessPayload},
+		{name: "a readiness event whose payload names another repository", subject: "notifications.github.cybermonklabs.legion.readiness", payload: `{"kind":"readiness_status","repo":"acme/widgets"}`},
+		{name: "a subject past the readiness kind", subject: "notifications.github.cybermonklabs.legion.readiness.more", payload: readinessPayload},
 		{name: "a merge group with the window off", subject: "notifications.github.cybermonklabs.legion.merge_group", payload: mergeGroupPayload, windowOff: true},
 		{
 			name:    "a pull request with the window off",
@@ -992,7 +903,7 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 	var fetches atomic.Int64
 	fake.handle("GET /repos/cybermonklabs/legion/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		fetches.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusNotFound)
 	})
 	natsClient := intakeTestClient(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
@@ -1003,7 +914,7 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 		EventID: id, Source: "github", SourceEventID: id, DedupeKey: "github." + id,
 		Topic:   "notifications.github.cybermonklabs.legion.pr.42",
 		Payload: `{"kind":"pr","action":"closed","merged":"true","repo":"cybermonklabs/legion","number":"42","author":"octocat"}`,
-		TraceID: id, IssuedAt: time.Now().Unix(),
+		TraceID: id, IssuedAt: time.Now().UnixMilli(),
 	}
 	renamed := published
 	renamed.Topic = "notifications.github.sjawhar.legion.pr.42"

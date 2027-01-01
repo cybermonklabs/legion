@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,18 +33,6 @@ func (p blockPair) fromFits(refKey string) bool {
 		return graphstore.AddressFits(p.nodeAddress)
 	}
 	return blockIDFits(refKey, p.blockID)
-}
-
-func blockFits(refKey string, nodes []model.ArtifactBlock) ([]bool, int) {
-	fits := make([]bool, len(nodes))
-	past := 0
-	for index, block := range nodes {
-		fits[index] = blockIDFits(refKey, block.ID)
-		if !fits[index] {
-			past++
-		}
-	}
-	return fits, past
 }
 
 func blockNode(address string, record IndexedVersion, at time.Time, state, supertag string, changed bool) graphstore.Node {
@@ -139,7 +128,7 @@ func (b *BlockIndexing) planBlockNodes(
 	ctx context.Context,
 	q store.Queryer,
 	stale bool,
-	nodes []model.ArtifactBlock,
+	nodes versionNodes,
 	texts blockTexts,
 	version VersionBlocks,
 	now time.Time,
@@ -229,26 +218,25 @@ func (b *BlockIndexing) planBlockParents(
 	ctx context.Context,
 	q store.Queryer,
 	index BlockIndex,
-	nodes []model.ArtifactBlock,
-	fits []bool,
+	nodes versionNodes,
 	askParents map[string]string,
 	only map[string]struct{},
 	writer model.Actor,
 ) ([]graphstore.UncausedTuple, map[string]blockFarEnd, error) {
 	placement := maps.Clone(index.placed)
-	if len(nodes) == 0 {
+	if len(nodes.blocks) == 0 {
 		return nil, placement, nil
 	}
-	placed, parents := placeBlocks(nodes, fits)
+	placed, parents, ordinals := placeBlocks(nodes)
 	if only != nil {
 		kept := 0
 		for position, block := range placed {
-			if _, own := only[nodes[block].ID]; own {
-				placed[kept], parents[kept] = block, parents[position]
+			if _, own := only[nodes.id(block)]; own {
+				placed[kept], parents[kept], ordinals[kept] = block, parents[position], ordinals[position]
 				kept++
 			}
 		}
-		placed, parents = placed[:kept], parents[:kept]
+		placed, parents, ordinals = placed[:kept], parents[:kept], ordinals[:kept]
 	}
 	if len(placed) == 0 {
 		return nil, placement, nil
@@ -259,19 +247,21 @@ func (b *BlockIndexing) planBlockParents(
 	refKey := b.refKey
 	b.placedIDs = make([]string, len(placed))
 	b.placedParents = make([]*string, len(placed))
+	b.placedPositions = make([]int32, len(placed))
 	wanted := make([]blockFarEnd, len(placed))
 	var asks []*string
 	if len(askParents) > 0 {
 		asks = make([]*string, len(placed))
 	}
 	for position, block := range placed {
-		b.placedIDs[position] = nodes[block].ID
+		b.placedIDs[position] = nodes.id(block)
+		b.placedPositions[position] = ordinals[position]
 		wanted[position] = blockFarEnd{kind: "artifact", id: refKey}
-		if parents[position] >= 0 {
-			b.placedParents[position] = &nodes[parents[position]].ID
-			wanted[position] = blockFarEnd{kind: BlockNodeKind, id: blockNodeAddress(refKey, nodes[parents[position]].ID)}
+		if parent := parents[position]; parent >= 0 {
+			b.placedParents[position] = &nodes.blocks[parent].ID
+			wanted[position] = blockFarEnd{kind: BlockNodeKind, id: blockNodeAddress(refKey, nodes.id(parent))}
 		}
-		if ask, held := askParents[nodes[block].ID]; held {
+		if ask, held := askParents[nodes.id(block)]; held {
 			asks[position] = &ask
 			wanted[position] = blockFarEnd{kind: graphstore.KindAsk, id: ask}
 		}
@@ -321,19 +311,57 @@ func (b *BlockIndexing) planBlockParents(
 	return tuples, placement, nil
 }
 
+func (b *BlockIndexing) takeUpsertPlacements() ([]*string, []*int32) {
+	if len(b.ids) == 0 || len(b.placedIDs) == 0 {
+		return nil, nil
+	}
+	parents := make([]*string, len(b.ids))
+	positions := make([]*int32, len(b.ids))
+	var remainingIDs []string
+	var remainingParents []*string
+	var remainingPositions []int32
+	placed := 0
+	for i, id := range b.ids {
+		if placed == len(b.placedIDs) {
+			break
+		}
+		if b.placedIDs[placed] != id && b.held.blocks[id].node == "" {
+			continue
+		}
+		for b.placedIDs[placed] != id {
+			remainingIDs = append(remainingIDs, b.placedIDs[placed])
+			remainingParents = append(remainingParents, b.placedParents[placed])
+			remainingPositions = append(remainingPositions, b.placedPositions[placed])
+			placed++
+		}
+		parents[i], positions[i] = b.placedParents[placed], &b.placedPositions[placed]
+		placed++
+	}
+	b.placedIDs = b.placedIDs[placed:]
+	b.placedParents = b.placedParents[placed:]
+	b.placedPositions = b.placedPositions[placed:]
+	if len(remainingIDs) > 0 {
+		b.placedIDs = append(remainingIDs, b.placedIDs...)
+		b.placedParents = append(remainingParents, b.placedParents...)
+		b.placedPositions = append(remainingPositions, b.placedPositions...)
+	}
+	return parents, positions
+}
+
 func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 	if len(b.placedIDs) == 0 {
 		return
 	}
 	batch.Queue(fmt.Sprintf("project the parents of the blocks of %s", b.artifactID), `
 		update document_blocks d
-		set node_kind = $3, node_address = $4 || '#' || p.block_id, parent_block_id = p.parent
-		from unnest($2::text[], $5::text[]) as p (block_id, parent)
+		set node_kind = $3, node_address = $4 || '#' || p.block_id, parent_block_id = p.parent, position = p.position
+		from unnest($2::text[], $5::text[], $6::integer[]) as p (block_id, parent, position)
 		where d.artifact_id = $1::uuid and d.block_id = p.block_id
 		  and (d.parent_block_id is distinct from p.parent
+		       or d.position is distinct from p.position
 		       or d.node_kind is distinct from $3
 		       or d.node_address is distinct from $4 || '#' || p.block_id)
-	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents)
+	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents, b.placedPositions)
 }
 
 func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
@@ -358,6 +386,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			continue
 		}
 		b.moved = append(b.moved, link.target)
+		b.dropped = append(b.dropped, link.blockPair)
 		fromKind, address := link.from(b.refKey)
 		if !graphstore.AddressFits(address) || !graphstore.AddressFits(link.target.ID) {
 			continue
@@ -399,7 +428,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			if link.sourceSeq != nil && *link.sourceSeq > 0 {
 				b.copied = append(b.copied, link)
 			}
-			if link.sourceSeq == nil && *b.publicationSeq != graphstore.NoEvent {
+			if link.sourceSeq == nil {
 				link.sourceSeq = b.publicationSeq
 				if link.named && asserted {
 					reasserted := b.assertedLink(link, writer)
@@ -432,7 +461,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			}
 			link.sourceSeq = ref.sourceSeq
 		}
-		if link.sourceSeq == nil && b.publicationSeq != nil && *b.publicationSeq != graphstore.NoEvent {
+		if link.sourceSeq == nil && b.publicationSeq != nil {
 			link.sourceSeq = b.publicationSeq
 		}
 		links = append(links, link)
@@ -556,12 +585,44 @@ func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graph
 	}
 }
 
+func pairColumns(pairs []blockPair) (blockIDs, kinds, toKinds, toIDs []string) {
+	blockIDs = make([]string, len(pairs))
+	kinds = make([]string, len(pairs))
+	toKinds = make([]string, len(pairs))
+	toIDs = make([]string, len(pairs))
+	for i, pair := range pairs {
+		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
+	}
+	return blockIDs, kinds, toKinds, toIDs
+}
+
+func namedLinks(arrays, columns string) string {
+	return `with p as materialized (
+			select $1::uuid as owner_id, named.*
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[]` + arrays + `) as named (block_id, kind, to_kind, to_id` + columns + `)
+		)`
+}
+
+const isLinkOfItsBlock = `r.block_id = p.block_id
+		  and (r.to_kind, r.to_id, r.kind) >= (p.to_kind, p.to_id, p.kind)
+		  and (r.to_kind, r.to_id, r.kind) <= (p.to_kind, p.to_id, p.kind)
+		  and (r.to_id || '') = p.to_id`
+
+const isNamedLink = `r.artifact_id = p.owner_id and ` + isLinkOfItsBlock
+
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
+	if len(b.dropped) > 0 {
+		blockIDs, kinds, toKinds, toIDs := pairColumns(b.dropped)
+		batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
+			`+namedLinks("", "")+`
+			delete from block_refs r using p where `+isNamedLink+`
+		`, b.artifactID, blockIDs, kinds, toKinds, toIDs)
+	}
 	pairs := b.pairs
-	blockIDs := make([]string, len(pairs))
-	kinds := make([]string, len(pairs))
-	toKinds := make([]string, len(pairs))
-	toIDs := make([]string, len(pairs))
+	if len(pairs) == 0 {
+		return
+	}
+	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
 	toTypes := make([]*string, len(pairs))
 	nodeKinds := make([]*string, len(pairs))
 	nodeAddresses := make([]*string, len(pairs))
@@ -574,7 +635,6 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		}
 	}
 	for i, pair := range pairs {
-		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
 		if len(pair.toTypes) > 0 {
 			joined := strings.Join(pair.toTypes, " ")
 			toTypes[i] = &joined
@@ -582,20 +642,6 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		if pair.nodeKind != "" {
 			nodeKinds[i], nodeAddresses[i] = &pair.nodeKind, &pair.nodeAddress
 		}
-	}
-	var scopeKinds, scopeBlocks []string
-	if b.scope != nil {
-		scopeKinds, scopeBlocks = b.scope.kinds, b.scope.blocks
-	}
-	batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
-		delete from block_refs r
-		where r.artifact_id = $1 and not exists (
-			select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-			where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
-		  and ($6::text[] is null or (r.kind = any($6::text[]) and r.block_id = any($7::text[])))
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, scopeKinds, scopeBlocks)
-	if len(pairs) == 0 {
-		return
 	}
 	batch.Queue(fmt.Sprintf("record the block mentions of version %d of %s", b.version, b.artifactID), `
 		insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, to_types, created_version, created_at, source_seq)
@@ -620,12 +666,11 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		return
 	}
 	batch.Queue(fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
+		`+namedLinks(", $9::text[], $10::text[]", ", node_kind, node_address")+`
 		update block_refs r
 		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $10::text[])
-		     as p (block_id, kind, to_kind, to_id, node_kind, node_address)
-		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
-		  and r.to_kind = p.to_kind and r.to_id = p.to_id and r.node_kind is null
+		from p
+		where `+isNamedLink+` and num_nulls(r.node_kind, p.block_id) = 1
 		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
 		  and octet_length(r.to_id) <= $8
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
@@ -645,11 +690,10 @@ func (b BlockIndexing) queueCopied(batch *store.WriteBatch) {
 		sourceSeqs[i] = *link.sourceSeq
 	}
 	batch.Queue(fmt.Sprintf("copy published block mention positions of %s", b.artifactID), `
+		`+namedLinks(", $6::bigint[]", ", source_seq")+`
 		update block_refs r set source_seq = p.source_seq
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::bigint[])
-		     as p (block_id, kind, to_kind, to_id, source_seq)
-		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
-		  and r.to_kind = p.to_kind and r.to_id = p.to_id and r.source_seq is null
+		from p
+		where `+isNamedLink+` and num_nulls(r.source_seq, p.block_id) = 1
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, sourceSeqs)
 }
 
@@ -671,41 +715,46 @@ func (b BlockIndexing) queueRehomed(batch *store.WriteBatch) {
 		}
 	}
 	batch.Queue(fmt.Sprintf("move the block mentions of version %d of %s to the node each hangs on now", b.version, b.artifactID), `
+		`+namedLinks(", $6::text[], $7::text[]", ", node_kind, node_address")+`
 		update block_refs r
 		set node_kind = p.node_kind, node_address = p.node_address
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
-		     as p (block_id, kind, to_kind, to_id, node_kind, node_address)
-		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
-		  and r.to_kind = p.to_kind and r.to_id = p.to_id
+		from p where `+isNamedLink+`
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, nodeKinds, nodeAddresses)
 }
 
-func PlaceBlocks(refKey string, blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, placed, parents []int) {
+func PlaceBlocks(refKey string, blocks []pmdoc.BlockOffset) (nodes []pmdoc.BlockOffset, placed, parents []int) {
 	nodes, _, _ = uniqueBlocks(blocks)
-	fits, _ := blockFits(refKey, nodes)
-	placed, parents = placeBlocks(nodes, fits)
+	placed, parents, _ = placeBlocks(versionNodes{blocks: nodes, refKey: refKey})
 	return nodes, placed, parents
 }
 
-func placeBlocks(nodes []model.ArtifactBlock, fits []bool) (placed, parents []int) {
+func placeBlocks(nodes versionNodes) (placed, parents []int, ordinals []int32) {
 	held := blockParents(nodes)
-	placed = make([]int, 0, len(nodes))
-	parents = make([]int, 0, len(nodes))
-	for index := range nodes {
-		if !fits[index] {
+	placed = make([]int, 0, len(nodes.blocks))
+	parents = make([]int, 0, len(nodes.blocks))
+	ordinals = make([]int32, 0, len(nodes.blocks))
+	var ordinal int32
+	for position := range nodes.blocks {
+		if !nodes.node(position) {
+			continue
+		}
+		at := ordinal
+		ordinal++
+		if !nodes.fits(position) {
 			continue
 		}
 		parent := -1
-		for above := held[index]; above >= 0; above = held[above] {
-			if fits[above] {
+		for above := held[position]; above >= 0; above = held[above] {
+			if nodes.fits(above) {
 				parent = above
 				break
 			}
 		}
-		placed = append(placed, index)
+		placed = append(placed, position)
 		parents = append(parents, parent)
+		ordinals = append(ordinals, at)
 	}
-	return placed, parents
+	return placed, parents, ordinals
 }
 
 func parentTuple(address, toKind, toID string, at time.Time, writer model.Actor, asserted bool) graphstore.UncausedTuple {
@@ -716,18 +765,21 @@ func parentTuple(address, toKind, toID string, at time.Time, writer model.Actor,
 	}}
 }
 
-func blockParents(blocks []model.ArtifactBlock) []int {
-	parents := make([]int, len(blocks))
+func blockParents(nodes versionNodes) []int {
+	parents := make([]int, len(nodes.blocks))
 	stack := make([]int, 0, 8)
-	for index, block := range blocks {
-		for len(stack) > 0 && blocks[stack[len(stack)-1]].To <= block.From {
+	for position, block := range nodes.blocks {
+		parents[position] = -1
+		if !nodes.node(position) {
+			continue
+		}
+		for len(stack) > 0 && nodes.blocks[stack[len(stack)-1]].To <= block.From {
 			stack = stack[:len(stack)-1]
 		}
-		parents[index] = -1
 		if len(stack) > 0 {
-			parents[index] = stack[len(stack)-1]
+			parents[position] = stack[len(stack)-1]
 		}
-		stack = append(stack, index)
+		stack = append(stack, position)
 	}
 	return parents
 }

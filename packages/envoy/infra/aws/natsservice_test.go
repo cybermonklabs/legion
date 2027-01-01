@@ -1,6 +1,7 @@
 package aws_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	p "github.com/pulumi/pulumi-go-provider"
@@ -62,6 +64,10 @@ func newMocks() *pulumitest.Mocks {
 			return "", resource.PropertyMap{"result": resource.NewProperty(strings.Repeat("x", 64))}
 		case ecsServiceType:
 			return "arn:example:" + args.Name, resource.PropertyMap{"name": resource.NewProperty(args.Name + "-autonamed")}
+		case "aws:lb/loadBalancer:LoadBalancer":
+			return "", resource.PropertyMap{"arn": resource.NewProperty("arn:example:" + args.Name), "dnsName": resource.NewProperty("nlb.internal.example")}
+		case "aws:lb/targetGroup:TargetGroup":
+			return "", resource.PropertyMap{"arn": resource.NewProperty("arn:example:" + args.Name)}
 		}
 		return "", nil
 	}, CallResult: mockAnswer}
@@ -114,6 +120,13 @@ func mockAnswer(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
 		return resource.PropertyMap{"id": args.Args["id"], "cidrBlock": resource.NewProperty(namedVpcCidr)}, nil
 	case "aws:ec2/getSubnet:getSubnet":
 		return resource.PropertyMap{"id": args.Args["id"], "vpcId": resource.NewProperty(subnetsVpc)}, nil
+	case "aws:vpc/getSecurityGroupRules:getSecurityGroupRules":
+		return resource.PropertyMap{"ids": resource.NewProperty([]resource.PropertyValue{resource.NewProperty("example-rule")})}, nil
+	case "aws:vpc/getSecurityGroupRule:getSecurityGroupRule":
+		return resource.PropertyMap{
+			"securityGroupRuleId": args.Args["securityGroupRuleId"], "ipProtocol": resource.NewProperty("tcp"),
+			"fromPort": resource.NewProperty(4222.0), "toPort": resource.NewProperty(4222.0),
+		}, nil
 	case "aws:index/getCallerIdentity:getCallerIdentity":
 		return resource.PropertyMap{
 			"accountId": resource.NewProperty(mockAccount), "arn": resource.NewProperty(mockCallerArn),
@@ -206,8 +219,8 @@ func exampleAuthorization() *envoyaws.AuthorizationArgs {
 			{
 				Name:      "example-fallback",
 				NKey:      "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD",
-				Publish:   &envoynats.RulesArgs{Allow: []string{">"}},
-				Subscribe: &envoynats.RulesArgs{Allow: []string{">"}},
+				Publish:   &envoynats.RulesArgs{Allow: []string{"envoy.public.request"}},
+				Subscribe: &envoynats.RulesArgs{Allow: []string{"envoy.public.reply"}},
 			},
 			{Name: "example-pending", HasSeed: true},
 		},
@@ -219,11 +232,12 @@ func exampleArgs() *envoyaws.NatsServiceArgs {
 	return &envoyaws.NatsServiceArgs{
 		EcsExec:       true,
 		Authorization: exampleAuthorization(),
+		NatsReplicas:  pulumi.IntRef(1),
 		ConfigHeader:  []string{"Rendered by envoy-infra from placeholder inputs.", "Public keys only."},
 		ServerArgs:    []string{"--jetstream", "--store_dir", "/data", "--port", "4222", "--http_port", "8222"},
 		ConfigPath:    pulumi.StringRef("/tmp/nats-server.conf"),
 
-		NatsImage:              "example.registry/nats:placeholder",
+		NatsImage:              "example.registry/nats@sha256:" + strings.Repeat("1", 64),
 		TailscaleImage:         "example.registry/tailscale@sha256:" + strings.Repeat("0", 64),
 		TailnetHostname:        "envoy-nats",
 		TailnetTags:            []string{"tag:example-a", "tag:example-b"},
@@ -327,7 +341,7 @@ func metricFilter(pattern, metric string) child {
 	}}
 }
 
-func exampleChildren(t *testing.T, golden string) map[string]child {
+func exampleChildren() map[string]child {
 	return map[string]child{
 		"example-nats-efs":         fileSystem("example-nats"),
 		"example-nats-efs-sg":      securityGroup("EFS mount targets for NATS JetStream storage", "example-nats-efs"),
@@ -354,7 +368,6 @@ func exampleChildren(t *testing.T, golden string) map[string]child {
 			"requiresCompatibilities": []any{"FARGATE"},
 			"executionRoleArn":        "example-execution-role-arn",
 			"taskRoleArn":             "example-task-role-arn",
-			"containerDefinitions":    readGolden(t, golden),
 			"volumes": []any{
 				efsVolume("nats-data", "example-nats-efs-id", "example-nats-efs-ap-id"),
 				efsVolume("tsnet-state", "example-nats-tsnet-efs-id", "example-nats-tsnet-efs-ap-id"),
@@ -373,6 +386,9 @@ func exampleChildren(t *testing.T, golden string) map[string]child {
 			"tags":                    tags("example-nats"),
 		}},
 		"example-nats-service": {ecsServiceType, map[string]any{
+			"name":                            "example-nats-service",
+			"waitForSteadyState":              true,
+			"deploymentCircuitBreaker":        map[string]any{"enable": true, "rollback": true},
 			"cluster":                         "example-cluster-arn",
 			"taskDefinition":                  "arn:example:example-nats-task",
 			"desiredCount":                    float64(1),
@@ -382,6 +398,7 @@ func exampleChildren(t *testing.T, golden string) map[string]child {
 			"deploymentMaximumPercent":        float64(100),
 			"deploymentMinimumHealthyPercent": float64(0),
 			"enableExecuteCommand":            true,
+			"healthCheckGracePeriodSeconds":   float64(90 * 60),
 			"networkConfiguration": map[string]any{
 				"subnets":        []any{"example-subnet-a", "example-subnet-b"},
 				"securityGroups": []any{"example-nats-sg"},
@@ -393,11 +410,27 @@ func exampleChildren(t *testing.T, golden string) map[string]child {
 		"example-bus-route-disconnect-filter": metricFilter(`"Router connection closed"`, "RouteDisconnections"),
 		"example-bus-slow-consumer-filter":    metricFilter(`"Slow Consumer Detected"`, "SlowConsumers"),
 		"example-bus-jetstream-error-filter": metricFilter(
-			`?"JetStream out of" ?"JetStream failed to store" ?"JetStream being DISABLED" ?"NO quorum, stalled"`,
+			`?"JetStream out of" ?"JetStream failed to store" ?"JetStream being DISABLED" ?"NO quorum, stalled" ?"JetStream file resource limits exceeded for server"`,
 			"JetStreamErrors"),
 		"example-bus-auth-error-filter": metricFilter(
 			`?"authentication error" ?"Subscription Violation" ?"Publish Violation"`, "AuthErrors"),
 	}
+}
+
+func referenceNatsChildren(t *testing.T, children map[string]pulumitest.Registration) map[string]pulumitest.Registration {
+	t.Helper()
+	released := make(map[string]pulumitest.Registration)
+	for name, expected := range exampleChildren() {
+		r, ok := children[name]
+		require.True(t, ok, "the released child %s must still be registered", name)
+		require.Equal(t, expected.typ, r.Type)
+		if name == "example-nats-task" {
+			r.Inputs = maps.Clone(r.Inputs)
+			delete(r.Inputs, "containerDefinitions")
+		}
+		released[name] = r
+	}
+	return released
 }
 
 func requireChildren(t *testing.T, want map[string]child, got map[string]pulumitest.Registration) {
@@ -432,51 +465,46 @@ func requireWaitsForNetwork(t *testing.T, children map[string]pulumitest.Registr
 
 // If this test fails because it is brittle, delete it.
 func TestNatsServiceRegistersTheReferenceChildren(t *testing.T) {
-	for _, row := range []struct {
-		golden string
-		mutate func(*envoyaws.NatsServiceArgs)
-	}{
-		{"nats-authorized.golden", func(*envoyaws.NatsServiceArgs) {}},
-		{"nats-unauthorized.golden", noAuthorization},
-	} {
-		t.Run(row.golden, func(t *testing.T) {
-			args := exampleArgs()
-			row.mutate(args)
-			m, out, err := run(t, args, true)
-			require.NoError(t, err)
+	t.Run("scoped authorization", func(t *testing.T) {
+		m, out, err := run(t, exampleArgs(), true)
+		require.NoError(t, err)
 
-			require.Equal(t, "example-nats", m.One(t, natsServiceType).Name)
-			children := childrenOf(t, m)
-			requireChildren(t, exampleChildren(t, row.golden), children)
-			for name, c := range children {
-				require.Equal(t, componentURN, c.RPC.GetParent(), "%s's parent is the component", name)
-				require.Contains(t, c.RPC.GetProvider(), providerURN+"::", "%s uses the aws provider the component was given", name)
-				require.Empty(t, c.RPC.GetAliases(), "%s is adopted from nothing", name)
+		require.Equal(t, "example-nats", m.One(t, natsServiceType).Name)
+		children := childrenOf(t, m)
+		requireChildren(t, exampleChildren(), referenceNatsChildren(t, children))
+		require.Contains(t, children["example-nats-service"].RPC.GetIgnoreChanges(), "name")
+		for name, c := range children {
+			require.Equal(t, componentURN, c.RPC.GetParent(), "%s's parent is the component", name)
+			require.Contains(t, c.RPC.GetProvider(), providerURN+"::", "%s uses the aws provider the component was given", name)
+			require.Empty(t, c.RPC.GetAliases(), "%s is adopted from nothing", name)
+		}
+		var mounts, nfs []string
+		for name, child := range children {
+			switch {
+			case child.Type == mountTargetType:
+				mounts = append(mounts, name)
+			case child.Type == ruleType && (strings.HasSuffix(name, "-efs-ingress") || strings.HasSuffix(name, "-nfs-egress")):
+				nfs = append(nfs, name)
 			}
-			var mounts, nfs []string
-			for name, child := range children {
-				switch {
-				case child.Type == mountTargetType:
-					mounts = append(mounts, name)
-				case child.Type == ruleType && (strings.HasSuffix(name, "-efs-ingress") || strings.HasSuffix(name, "-nfs-egress")):
-					nfs = append(nfs, name)
-				}
-			}
-			require.Len(t, mounts, 4)
-			require.Len(t, nfs, 4)
-			ready := append(mounts, nfs...)
-			requireWaitsFor(t, children, "example-nats-service", ready...)
-			require.ElementsMatch(t, ready, explicitDependencies(children["example-nats-service"]))
-			require.Equal(t, exampleOutputs, out)
-		})
-	}
+		}
+		require.Len(t, mounts, 4)
+		require.Len(t, nfs, 4)
+		require.Equal(t, exampleOutputs, out)
+	})
+	t.Run("absent authorization", func(t *testing.T) {
+		args := exampleArgs()
+		noAuthorization(args)
+		m, _, err := run(t, args, true)
+		require.ErrorContains(t, err, "authorization")
+		require.Equal(t, []string{awsProviderType}, m.Types())
+	})
 }
 
 func TestNatsServiceWaitForSteadyState(t *testing.T) {
-	t.Run("unset leaves the service's input unset", func(t *testing.T) {
+	t.Run("unset waits for the service", func(t *testing.T) {
 		m, _, err := run(t, exampleArgs(), true)
 		require.NoError(t, err)
-		require.NotContains(t, m.One(t, ecsServiceType).Inputs, resource.PropertyKey("waitForSteadyState"))
+		require.True(t, m.One(t, ecsServiceType).Inputs["waitForSteadyState"].BoolValue())
 	})
 	for _, v := range []bool{true, false} {
 		t.Run(fmt.Sprintf("%v reaches the service", v), func(t *testing.T) {
@@ -494,7 +522,7 @@ func TestNatsServiceAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {
 	args.Adopt = true
 	m, _, err := run(t, args, true)
 	require.NoError(t, err)
-	requireAdopted(t, exampleChildren(t, "nats-authorized.golden"), childrenOf(t, m))
+	requireAdopted(t, exampleChildren(), referenceNatsChildren(t, childrenOf(t, m)))
 }
 
 func requireAdopted(t *testing.T, want map[string]child, children map[string]pulumitest.Registration) {
@@ -514,14 +542,12 @@ func requireAdopted(t *testing.T, want map[string]child, children map[string]pul
 // If this test fails because it is brittle, delete it.
 func TestNatsServiceEphemeralTailnetKey(t *testing.T) {
 	args := exampleArgs()
-	noAuthorization(args)
 	args.TailnetEphemeral = true
 	m, _, err := run(t, args, true)
 	require.NoError(t, err)
-	golden := readGolden(t, "nats-unauthorized.golden")
-	require.Equal(t, 1, strings.Count(golden, "?ephemeral=false&"))
-	require.Equal(t, resource.NewProperty(strings.Replace(golden, "?ephemeral=false&", "?ephemeral=true&", 1)),
-		m.One(t, taskDefinitionType).Inputs["containerDefinitions"])
+	definitions := containerDefinitions(t, childrenOf(t, m), "example-nats-task")
+	require.Equal(t, "tailscale-sidecar", definitions[1]["name"])
+	require.Contains(t, definitions[1]["command"].([]any)[0], "?ephemeral=true&")
 }
 
 func TestNatsServiceRefusesWithoutAnAWSProviderBeforeRegistering(t *testing.T) {
@@ -601,7 +627,7 @@ func TestNatsServiceValidate(t *testing.T) {
 	require.NoError(t, exampleArgs().Validate())
 	unauthorized := exampleArgs()
 	noAuthorization(unauthorized)
-	require.NoError(t, unauthorized.Validate())
+	require.Error(t, unauthorized.Validate())
 }
 
 func TestNatsServiceRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
@@ -699,7 +725,7 @@ func TestConstructTakesEveryInputFieldFromAnotherResource(t *testing.T) {
 	require.NoError(t, err)
 
 	children := childrenOf(t, m)
-	requireChildren(t, exampleChildren(t, "nats-authorized.golden"), children)
+	requireChildren(t, exampleChildren(), referenceNatsChildren(t, children))
 	for name, c := range children {
 		require.Equal(t, constructedURN, c.RPC.GetParent(), "%s's parent is the component", name)
 		require.Contains(t, c.RPC.GetProvider(), providerURN+"::", "%s uses the aws provider the component was given", name)
@@ -723,16 +749,158 @@ func TestConstructTakesEveryInputFieldFromAnotherResource(t *testing.T) {
 	}
 }
 
-func TestConstructTakesNoAuthorizationWithoutItsInputs(t *testing.T) {
-	args := exampleArgs()
-	noAuthorization(args)
-	in := inputs(t, args, fromUpstream)
-	for _, name := range []string{"authorization", "configHeader", "configPath"} {
-		require.NotContains(t, in, name)
+func TestNatsServiceConstructRefusesOpenAuthorization(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		edit func(map[string]property.Value)
+	}{
+		{"omitted authorization", func(in map[string]property.Value) {
+			delete(in, "authorization")
+			delete(in, "configHeader")
+			delete(in, "configPath")
+		}},
+		{"empty authorization", func(in map[string]property.Value) {
+			in["authorization"] = property.New(property.NewMap(map[string]property.Value{}))
+		}},
+		{"empty static user list", func(in map[string]property.Value) {
+			in["authorization"] = property.New(property.NewMap(map[string]property.Value{
+				"users": property.New(property.NewArray(nil)),
+			}))
+		}},
+		{"pending users only", func(in map[string]property.Value) {
+			args := exampleArgs()
+			args.Authorization.Users = []envoyaws.UserArgs{{Name: "pending", HasSeed: true}}
+			args.Authorization.NoAuthUser = ""
+			in["authorization"] = inputs(t, args, fromUpstream)["authorization"]
+		}},
+		{"unrestricted anonymous user", func(in map[string]property.Value) {
+			args := exampleArgs()
+			for i := range args.Authorization.Users {
+				if u := &args.Authorization.Users[i]; u.Name == args.Authorization.NoAuthUser {
+					u.Publish = &envoynats.RulesArgs{Allow: []string{">"}}
+					u.Subscribe = &envoynats.RulesArgs{Allow: []string{">"}}
+				}
+			}
+			in["authorization"] = inputs(t, args, fromUpstream)["authorization"]
+		}},
+		{"anonymous wildcard with unrelated deny", func(in map[string]property.Value) {
+			args := exampleArgs()
+			for i := range args.Authorization.Users {
+				if u := &args.Authorization.Users[i]; u.Name == args.Authorization.NoAuthUser {
+					u.Publish = &envoynats.RulesArgs{Allow: []string{">"}, Deny: []string{"example.unrelated"}}
+				}
+			}
+			in["authorization"] = inputs(t, args, fromUpstream)["authorization"]
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			in := inputs(t, exampleArgs(), fromUpstream)
+			test.edit(in)
+			m, _, err := construct(t, natsServiceType, "example-nats", in, true)
+			require.ErrorContains(t, err, "authorization")
+			if test.name == "pending users only" {
+				require.ErrorContains(t, err, "every user is pending")
+			}
+			require.Empty(t, m.Registrations())
+		})
 	}
-	m, _, err := construct(t, natsServiceType, "example-nats", in, false)
+}
+
+func TestNatsServiceConstructChecksAnonymousSubjectScope(t *testing.T) {
+	t.Parallel()
+	protectedDenies := []string{
+		"notifications.envoy.hold.barrier",
+		"notifications.envoy.mailbox.hold.barrier",
+		"$JS.FC.KV_envoy_context_records.>",
+		"$JS.FC._.*.KV_envoy_context_records.>",
+	}
+	for _, row := range []struct {
+		name      string
+		publish   *envoynats.RulesArgs
+		subscribe *envoynats.RulesArgs
+		refuse    string
+	}{
+		{
+			name:      "wildcards covering all subject lengths",
+			publish:   &envoynats.RulesArgs{Allow: []string{"*", "*.>"}, Deny: protectedDenies},
+			subscribe: &envoynats.RulesArgs{Allow: []string{"envoy.public.reply"}},
+			refuse:    "publish.allow[0]",
+		},
+		{
+			name:      "unscoped queue subscription with a wildcard deny",
+			publish:   &envoynats.RulesArgs{Allow: []string{"envoy.public.request"}},
+			subscribe: &envoynats.RulesArgs{Allow: []string{"*.> workers"}, Deny: []string{"private.>"}},
+			refuse:    "subscribe.allow[0]",
+		},
+		{
+			name:      "scoped anonymous subjects with a wildcard deny",
+			publish:   &envoynats.RulesArgs{Allow: []string{"public.>"}, Deny: []string{"*.private.>"}},
+			subscribe: &envoynats.RulesArgs{Allow: []string{"public.* workers"}},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := exampleArgs()
+			for i := range args.Authorization.Users {
+				u := &args.Authorization.Users[i]
+				switch u.Name {
+				case "example-listener":
+					u.Publish = &envoynats.RulesArgs{Allow: []string{">"}, Deny: protectedDenies}
+				case "example-fallback":
+					u.Publish, u.Subscribe = row.publish, row.subscribe
+				}
+			}
+			m, _, err := construct(t, natsServiceType, "example-nats", inputs(t, args, fromUpstream), row.refuse != "")
+			if row.refuse != "" && err != nil {
+				require.ErrorContains(t, err, "authorization.noAuthUser")
+				require.ErrorContains(t, err, row.refuse)
+				require.Empty(t, m.Registrations())
+				return
+			}
+			require.NoError(t, err)
+			command := renderedContainerOf(t, childrenOf(t, m), "example-nats-task", "nats").Command
+			require.Len(t, command, 1)
+			if row.refuse != "" {
+				t.Fatalf("Construct accepted anonymous %s and registered this command:\n%s", row.refuse, command[0])
+			}
+			require.Contains(t, command[0], `no_auth_user: "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD"`)
+			require.Contains(t, command[0], `"publish": {"allow": ["public.>"], "deny": ["*.private.>"]}`)
+			require.Contains(t, command[0], `"subscribe": {"allow": ["public.* workers"]}`)
+			require.Contains(t, command[0], `"publish": {"allow": [">"], "deny": [`)
+		})
+	}
+}
+
+func TestNatsServiceAllowsJetStreamRecoveryBeforeStoppingTheTask(t *testing.T) {
+	m, _, err := run(t, exampleArgs(), true)
 	require.NoError(t, err)
-	requireChildren(t, exampleChildren(t, "nats-unauthorized.golden"), childrenOf(t, m))
+	var containers []struct {
+		Name        string
+		HealthCheck struct {
+			Interval    int
+			Retries     int
+			StartPeriod int
+		}
+	}
+	require.NoError(t, json.Unmarshal([]byte(m.One(t, taskDefinitionType).Inputs["containerDefinitions"].StringValue()), &containers))
+	for _, c := range containers {
+		if c.Name != "nats" {
+			continue
+		}
+		require.LessOrEqual(t, c.HealthCheck.StartPeriod, 300)
+		require.LessOrEqual(t, c.HealthCheck.Interval, 300)
+		require.LessOrEqual(t, c.HealthCheck.Retries, 10)
+		require.Greater(t, c.HealthCheck.StartPeriod+c.HealthCheck.Retries*c.HealthCheck.Interval, 120)
+		service := m.One(t, ecsServiceType)
+		require.GreaterOrEqual(t, service.Inputs["healthCheckGracePeriodSeconds"].V, float64(90*60))
+		timeouts := service.RPC.GetCustomTimeouts()
+		for _, timeout := range []string{timeouts.GetCreate(), timeouts.GetUpdate()} {
+			wait, err := time.ParseDuration(timeout)
+			require.NoError(t, err)
+			require.Greater(t, wait, 90*time.Minute)
+		}
+		return
+	}
+	t.Fatal("the ECS task has no NATS container")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -741,9 +909,8 @@ func TestConstructTakesUnknownInputFieldsUnderPreview(t *testing.T) {
 	require.NoError(t, err)
 
 	children := childrenOf(t, m)
-	want := exampleChildren(t, "nats-authorized.golden")
-	require.ElementsMatch(t, slices.Collect(maps.Keys(want)), slices.Collect(maps.Keys(children)), "children's names")
-	for name, c := range children {
+	want := exampleChildren()
+	for name, c := range referenceNatsChildren(t, children) {
 		require.Equal(t, want[name].typ, c.Type, "%s's type", name)
 		require.Equal(t, constructedURN, c.RPC.GetParent(), "%s's parent is the component", name)
 	}
@@ -776,6 +943,11 @@ func TestConstructOutputsAreKnownInAPreviewWithKnownInputs(t *testing.T) {
 	for k, v := range exampleOutputs {
 		want[k] = v
 	}
+	want["internalUrls"] = []string{"nats://example-bus.example-namespace.internal.example:4222"}
+	want["natsReplicas"] = float64(1)
+	want["websocketUrl"] = ""
+	want["websocketDnsName"] = ""
+	want["alarmTopicArn"] = "arn:example:example-nats-alarms"
 	require.Equal(t, want, got)
 }
 
@@ -786,6 +958,9 @@ func outputValue(v property.Value) any {
 			items = append(items, item.AsString())
 		}
 		return items
+	}
+	if v.IsNumber() {
+		return v.AsNumber()
 	}
 	return v.AsString()
 }

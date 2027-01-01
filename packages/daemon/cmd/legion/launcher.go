@@ -2,43 +2,58 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	return newLauncherCommandRunning(stdout, stderr, func(ctx context.Context, cfg launcher.Config) error {
 		defer podLogs(stderr)()
-		return launcher.Run(ctx, cfg)
+		running, stop := signal.NotifyContext(ctx, syscall.SIGHUP, syscall.SIGQUIT)
+		defer stop()
+		err := launcher.Run(running, cfg)
+		if running.Err() != nil {
+			return nil
+		}
+		return err
 	})
 }
 
 func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Context, launcher.Config) error) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:    "launcher --connect tcp://host:port --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--workspace <dir>] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir>)",
+		Use:    "launcher --connect <tcp://host:port|unix:///path|wss://host:port" + transport.Path + "> --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> (--private-dir <dir> | --reap-orphans [--private-dir <dir>]))",
 		Short:  "PID 1 of an issue pod's roles container or the controller's pod: starts and stops each role's worker-shim on the daemon's command",
 		Hidden: true,
 	}
-	wordFirst(cmd)
+	clicmd.WordFirst(cmd)
 	flags := cmd.Flags()
-	connect := flags.String("connect", "", "the daemon launcher stream: tcp://host:port")
-	tokenFile := flags.String("token-file", "", "the role-private launcher token file (the controller pod's one role)")
+	connect := flags.String("connect", "", "daemon worker stream: tcp://host:port, unix:///path or wss://host:port"+transport.Path+" (WSS requires "+transport.CAFileEnv+")")
+	tokenFile := flags.String("token-file", "", "without --roles-dir: the launcher token file of the one role")
 	sandbox := flags.String("sandbox", "", "the issue Sandbox name")
 	roles := flags.StringArray("role", nil, "a role this launcher serves; repeated with --roles-dir for an issue pod's roles")
-	rolesDir := flags.String("roles-dir", "", "an issue pod's container-level per-slot root: each slot's launcher token, gh bundle and private, state and agent-secrets directories under <dir>/<slot>, a slot being named for the agent that runs in it")
+	rolesDir := flags.String("roles-dir", "", "a pod's container-level per-slot root: each slot's launcher token, gh bundle and private, state and agent-secrets directories under <dir>/<slot>, a slot being named for the agent that runs in it")
 	podUID := flags.String("pod-uid", os.Getenv("POD_UID"), "the current Kubernetes pod UID (POD_UID by default)")
-	privateDir := flags.String("private-dir", "", "the controller container's own memory-backed directory for each generation's credentials")
+	privateDir := flags.String("private-dir", "", "without --roles-dir: a memory-backed directory for each generation's credentials; with --reap-orphans, a temporary directory that ends with the launcher when unset")
 	stopGrace := flags.Duration("stop-grace", 0, "container shutdown grace (30s when unset)")
+	reapOrphans := flags.Bool(shimwire.ReapOrphansFlag, false, "with --token-file, outside a container: adopt every orphan of what this launcher starts, and end every process below it with the agent run (Linux)")
 	workspace := flags.String(launcher.WorkspaceFlag, "", "the issue's workspace the launcher reads and whose clone it sweeps, an absolute path, for a pod whose container works outside it (a virtual workspace); the launcher's own working directory when unset")
+	pool := flags.Bool(launcher.PoolFlag, false, "a warm pod's launcher, with --roles-dir: it says hello with the pod's pool token and serves no role until the daemon adopts the pod for an issue, sending the issue's secrets and workspace, which it writes before it provisions the workspace and starts its roles")
 	sessionInstance := flags.String("session-instance", "", "the Cloud SQL instance holding the session database: project:region:instance")
 	sessionDatabase := flags.String("session-database", "", "the session database in that instance")
 	sessionUser := flags.String("session-user", "", "the IAM login this pod signs in to the session database as")
@@ -50,10 +65,11 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	metadataPool := flags.String("metadata-workload-pool", "", "serve the pod-local metadata endpoint of a microVM pod's container, with --microvm, for this Workload Identity pool, <project>.svc.id.goog, given with --metadata-identity-provider")
 	metadataProvider := flags.String("metadata-identity-provider", "", "the cluster's identity provider the metadata endpoint exchanges the pod's ServiceAccount token with: https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>")
 	metadataAccount := flags.String("metadata-service-account", "", "Google service account email for the pod-local metadata endpoint to impersonate")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		cfg := launcher.Config{
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
-			Stdout: stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace,
+			StreamCAFile: os.Getenv(transport.CAFileEnv),
+			Stdout:       stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace, Pool: *pool,
 			TestPostgresDisk: *testPostgresDisk,
 			SessionDatabase: ompsessions.Database{
 				Instance: *sessionInstance, Name: *sessionDatabase, User: *sessionUser, ImpersonateServiceAccount: *sessionAccount,
@@ -86,10 +102,19 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 			}
 			token, err := os.ReadFile(*tokenFile)
 			if err != nil {
-				printRefusal(stderr, "launcher", fmt.Errorf("token file %s: %w", *tokenFile, err))
+				redact.PrintRefusal(stderr, "launcher", fmt.Errorf("token file %s: %w", *tokenFile, err))
 				return 1
 			}
-			cfg.Token, cfg.PrivateDir = strings.TrimSpace(string(token)), *privateDir
+			cfg.Token, cfg.PrivateDir, cfg.ReapOrphans = strings.TrimSpace(string(token)), *privateDir, *reapOrphans
+			if *reapOrphans && *privateDir == "" {
+				own, err := os.MkdirTemp("", "legion-launcher-")
+				if err != nil {
+					fmt.Fprintln(stderr, err)
+					return 1
+				}
+				defer func() { _ = os.RemoveAll(own) }()
+				cfg.PrivateDir = own
+			}
 		}
 		if err := run(ctx, cfg); err != nil && ctx.Err() == nil {
 			fmt.Fprintln(stderr, redact.URLCredentials(err.Error()))
@@ -101,7 +126,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	return cmd
 }
 
-const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--admin-dir <dir>] [--microvm] --status-fd <n> -- <shim argv…>"
+const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --home-layers <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--own-home] --status-fd <n> -- <shim argv…>"
 
 func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
 	return newRoleInitCommandRunning(stdout, stderr, launcher.RoleInit)
@@ -117,14 +142,15 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	flags := cmd.Flags()
 	cover := launcher.RoleCoverFlags(flags)
 	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
+	ownHome := flags.Bool(launcher.OwnHomeFlag, false, launcher.OwnHomeFlagUsage)
 	role := flags.String("role", "", "the role whose namespaces this process is the init of")
 	generation := flags.Uint64("generation", 0, "the generation this role-init runs, which names its own overlay work directory")
 	statusFD := flags.Int("status-fd", 0, "the descriptor to report the shim's own wait status on")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		fmt.Fprintf(own, "legion launcher role-init: %v\n%s\n", err, roleInitUsage)
-		return exitCode(launcher.RoleInitSetupFailedExit)
+		return clicmd.ExitCode(launcher.RoleInitSetupFailedExit)
 	})
-	cmd.RunE = runs(func(ctx context.Context, args []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		argv, err := afterDash(cmd, args)
 		if err != nil || len(argv) == 0 {
 			if err != nil {
@@ -135,9 +161,16 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 		}
 		if err := roleInit(ctx, launcher.RoleInitConfig{
 			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
-			Argv: argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
-		}); err != nil {
+			Argv: argv, MicroVM: *microVM, OwnHome: *ownHome, Stdout: stdout, Stderr: stderr,
+		}); errors.Is(err, launcher.ErrRoleLeft) {
 			fmt.Fprintln(own, err)
+			return launcher.RoleLeftExit
+		} else if err != nil {
+			fmt.Fprintln(own, err)
+			var missing runtime.MissingCheckout
+			if errors.As(err, &missing) {
+				return launcher.RoleInitMissingCheckoutExit
+			}
 			return launcher.RoleInitSetupFailedExit
 		}
 		return 0
@@ -145,7 +178,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	return cmd
 }
 
-const volumeTrimDeleteUsage = "usage: legion launcher volume-trim-delete --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--admin-dir <dir>] [--microvm] (the cache trimmer's own deleter, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
+const volumeTrimDeleteUsage = "usage: legion launcher volume-trim-delete --roles-dir <dir> --home-layers <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] (the cache trimmer's own deleter, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
 func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 	stderr = redact.Writer(stderr)
@@ -153,11 +186,11 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 		Use:    strings.TrimPrefix(volumeTrimDeleteUsage, "usage: legion launcher "),
 		Short:  "the cache trimmer's deleter, which one sweep makes its removals through (the launcher runs it, never a person)",
 		Hidden: true,
-		Args:   noArguments,
+		Args:   clicmd.NoArguments,
 	}
 	cover := launcher.RoleCoverFlags(cmd.Flags())
 	microVM := cmd.Flags().Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
-	cmd.RunE = runs(func(context.Context, []string) int {
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
 		if err := launcher.VolumeTrimDelete(cover(), *microVM, os.Stdin, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -167,7 +200,7 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--admin-dir <dir>] [--microvm] [--all-heads] [--merged-head <id>]... [--issue <key>] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
+const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> --home-layers <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--merged-head <id>]... [--issue <key>] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
 func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	stderr = redact.Writer(stderr)
@@ -175,17 +208,16 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 		Use:    strings.TrimPrefix(workspaceReadUsage, "usage: legion launcher "),
 		Short:  "the launcher's read of the issue's workspace, in a namespace of its own (the launcher runs it, never a person)",
 		Hidden: true,
-		Args:   noArguments,
+		Args:   clicmd.NoArguments,
 	}
 	cover := launcher.RoleCoverFlags(cmd.Flags())
 	microVM := cmd.Flags().Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
 	issue := cmd.Flags().String("issue", "", "the issue whose tasks' working copies, beside its workspace, the read records first")
 	dir := cmd.Flags().String("workspace", "", "the issue's workspace to read, an absolute path")
 	budget := cmd.Flags().Int64("budget-ms", 0, "the read's budget in milliseconds, which its jj commands hold")
-	allHeads := cmd.Flags().Bool("all-heads", false, "read every head of the disk, as a pod a project's pause holds unused needs, in place of the read a role's shim makes")
 	mergedHeads := cmd.Flags().StringArray(launcher.MergedHeadFlag, nil, "the final head of one of the issue's merged pull requests, a commit id, which the read leaves out with its ancestors; repeated for each")
-	cmd.RunE = runs(func(context.Context, []string) int {
-		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, *issue, time.Duration(*budget)*time.Millisecond, *allHeads, *mergedHeads, stdout); err != nil {
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
+		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, *issue, time.Duration(*budget)*time.Millisecond, *mergedHeads, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -194,7 +226,7 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-const packRefsUsage = "usage: legion launcher pack-refs --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--admin-dir <dir>] [--microvm] --reviews-dir <dir> --clone <dir> --status-fd <n> -- <git argv…> (the init of the namespaces the git lock sweep's pack runs git in, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
+const packRefsUsage = "usage: legion launcher pack-refs --roles-dir <dir> --home-layers <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] --reviews-dir <dir> --clone <dir> --status-fd <n> -- <git argv…> (the init of the namespaces the git lock sweep's pack runs git in, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
 func newPackRefsCommand(stdout, stderr io.Writer) *cobra.Command {
 	own := redact.Writer(stderr)
@@ -211,9 +243,9 @@ func newPackRefsCommand(stdout, stderr io.Writer) *cobra.Command {
 	statusFD := flags.Int("status-fd", 0, "the descriptor to report git's own wait status on")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		fmt.Fprintf(own, "legion launcher pack-refs: %v\n%s\n", err, packRefsUsage)
-		return exitCode(launcher.PackRefsSetupFailedExit)
+		return clicmd.ExitCode(launcher.PackRefsSetupFailedExit)
 	})
-	cmd.RunE = runs(func(_ context.Context, args []string) int {
+	cmd.RunE = clicmd.Runs(func(_ context.Context, args []string) int {
 		argv, err := afterDash(cmd, args)
 		if err != nil || len(argv) == 0 {
 			if err != nil {
@@ -234,7 +266,7 @@ func newPackRefsCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-const watchmanUsage = "usage: legion launcher watchman --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--admin-dir <dir>] [--microvm] --workspace <dir> --state-dir <dir> (the init of the namespaces the pod's watchman runs in, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
+const watchmanUsage = "usage: legion launcher watchman --roles-dir <dir> --home-layers <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] --workspace <dir> --state-dir <dir> (the init of the namespaces the pod's watchman runs in, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
 func newWatchmanCommand(stdout, stderr io.Writer) *cobra.Command {
 	own := redact.Writer(stderr)
@@ -250,9 +282,9 @@ func newWatchmanCommand(stdout, stderr io.Writer) *cobra.Command {
 	stateDir := flags.String("state-dir", "", "the directory of the socket every role is told and watchman's listener, statefile and log, an absolute path")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		fmt.Fprintf(own, "legion launcher watchman: %v\n%s\n", err, watchmanUsage)
-		return exitCode(launcher.WatchmanSetupFailedExit)
+		return clicmd.ExitCode(launcher.WatchmanSetupFailedExit)
 	})
-	cmd.RunE = runs(func(_ context.Context, args []string) int {
+	cmd.RunE = clicmd.Runs(func(_ context.Context, args []string) int {
 		if len(args) > 0 {
 			fmt.Fprintf(own, "legion launcher watchman: unexpected argument %q\n%s\n", args[0], watchmanUsage)
 			return launcher.WatchmanSetupFailedExit

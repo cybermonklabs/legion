@@ -1,8 +1,10 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 
 import type { CredentialPendingRow, InboxRow } from "../../api/types";
+import { compactAgeWords } from "../../components/list/relative-time";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
-import { formatAskAge } from "./ask-age";
+import type { CredentialRequests } from "../credentials/pending";
+import { readsOnePerson } from "./one-read";
 import { isMine } from "./sections";
 import { isSnoozed } from "./snooze";
 
@@ -26,7 +28,7 @@ export function blockedOnYouText(needs: NeedsYou | undefined): string {
   if (needs === undefined) return "Blocked on you";
   const { count, oldest } = needs;
   const items = `${count} ${count === 1 ? "item" : "items"}`;
-  return `Blocked on you: ${items}${oldest === undefined ? "" : `, oldest ${formatAskAge(oldest)}`}`;
+  return `Blocked on you: ${items}${oldest === undefined ? "" : `, oldest ${compactAgeWords(oldest)}`}`;
 }
 
 export function needsYou(
@@ -45,4 +47,32 @@ export function needsYou(
       undefined
     );
   return { count: since.length, oldest };
+}
+
+export function blockedOnYouCount({
+  asksWaiting,
+  credentials,
+  list,
+  ownAsks,
+  viewer,
+  waitingOn,
+}: {
+  readonly asksWaiting: number | undefined;
+  readonly credentials: CredentialRequests;
+  readonly list: readonly InboxRow[];
+  readonly ownAsks: readonly InboxRow[];
+  readonly viewer: string | undefined;
+  readonly waitingOn: string;
+}): NeedsYou | undefined {
+  if (credentials.status !== "listed") return undefined;
+  let waiting: NeedsYou | undefined;
+  if (!readsOnePerson(waitingOn)) {
+    waiting = needsYou(list, credentials.requests, viewer);
+  } else if (asksWaiting !== undefined) {
+    waiting = {
+      count: asksWaiting + credentials.requests.filter(awaitsDecision).length,
+      oldest: needsYou(ownAsks, credentials.requests, viewer).oldest,
+    };
+  }
+  return waiting !== undefined && waiting.count > 0 ? waiting : undefined;
 }

@@ -38,8 +38,6 @@ var socketQueues struct {
 	err      error
 }
 
-const socketQueuesSpare = 30 * time.Second
-
 func probeSocketQueues(t *testing.T) (bool, error) {
 	listener, err := testport.ListenLoopback()
 	if err != nil {
@@ -76,7 +74,7 @@ func probeSocketQueues(t *testing.T) (bool, error) {
 		}
 	}()
 	id := <-writer
-	bound, err := testwait.Left(t, socketQueuesSpare)
+	bound, err := testwait.Left(t, testwait.Margin())
 	if err != nil {
 		return false, err
 	}
@@ -103,5 +101,5 @@ func probeSocketQueues(t *testing.T) (bool, error) {
 		}
 		return false, nil
 	}
-	return false, fmt.Errorf("the writer to a loopback connection nobody reads was not parked on its socket %s before the test binary's deadline", socketQueuesSpare)
+	return false, fmt.Errorf("the writer to a loopback connection nobody reads was not parked on its socket %s before the test binary's deadline", testwait.Margin())
 }

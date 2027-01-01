@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -17,9 +18,9 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -39,6 +40,7 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, tick clock.
 			r.refreshGitHubCredentials(ctx)
 			r.refreshCacheTokens(ctx)
 			r.readCacheHealth(ctx)
+			r.pushAdoptions(ctx)
 			tick.Reset(interval)
 		}
 	}
@@ -111,7 +113,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if !refreshable(pod) {
 			continue
 		}
-		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+		if issue, provisioned := podIssue(pod); provisioned {
 			issues = append(issues, issue)
 		}
 	}
@@ -227,6 +229,22 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 
 func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, holders map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles) {
 	key := slotKey{sandbox: pod.Name, slot: slot}
+	commit := r.slotRefresh(key)
+	if commit == nil {
+		return
+	}
+	judge := func(secret *corev1.Secret) claim.Role {
+		return r.slotAppRole(holders, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
+	}
+	_, role, err := r.writeSlotCredential(ctx, pod, uid, slot, repo, bundles, slotWrite{
+		role: judge, commit: commit, holder: holders[key],
+	})
+	if err != nil && !errors.Is(err, errSecretNotOwned) && !errors.Is(err, errSlotLaunching) && !errors.Is(err, appauth.ErrRoleNotDefined) {
+		r.log.Warn("sandbox runtime: github credential refresh failed", "sandbox", pod.Name, "slot", slot, "role", role, "err", err)
+	}
+}
+
+func (r *Runtime) slotRefresh(key slotKey) func(func() error) error {
 	r.launchedMu.Lock()
 	fence := r.slotFences[key]
 	var version uint64
@@ -236,17 +254,10 @@ func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, 
 	}
 	r.launchedMu.Unlock()
 	if inFlight {
-		return
+		return nil
 	}
-	judge := func(secret *corev1.Secret) claim.Role {
-		return r.slotAppRole(holders, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
-	}
-	commit := func(update func() error) error {
+	return func(update func() error) error {
 		return r.refreshUpdate(key, fence, version, update)
-	}
-	_, role, err := r.writeSlotCredential(ctx, pod, uid, slot, repo, bundles, slotWrite{role: judge, commit: commit})
-	if err != nil && !errors.Is(err, errSecretNotOwned) && !errors.Is(err, errSlotLaunching) && !errors.Is(err, appauth.ErrRoleNotDefined) {
-		r.log.Warn("sandbox runtime: github credential refresh failed", "sandbox", pod.Name, "slot", slot, "role", role, "err", err)
 	}
 }
 
@@ -342,23 +353,123 @@ func (r *Runtime) refreshUpdate(key slotKey, observed *slotFence, version uint64
 }
 
 type slotCredential struct {
-	owner, token, app string
-	changed           bool
+	owner, proofOwner, token, app string
+	changed                       bool
+	owners                        []string
 }
 
 type slotWrite struct {
-	role     func(*corev1.Secret) claim.Role
-	launched *slotHolder
-	commit   func(update func() error) error
+	role       func(*corev1.Secret) claim.Role
+	holder     slotHolder
+	outside    bool
+	launched   *slotHolder
+	repository *taskSlotRepository
+	commit     func(update func() error) error
+}
+
+type taskSlotRepository struct {
+	Repository     string                      `json:"repository"`
+	Role           appauth.RepositoryLeaseRole `json:"role"`
+	SameRepository bool                        `json:"same_repository,omitempty"`
+}
+
+func (write slotWrite) repositoryCredential(secret *corev1.Secret) (*taskSlotRepository, error) {
+	if write.launched != nil {
+		return write.repository, nil
+	}
+	_, recorded, _ := strings.Cut(secret.Annotations[launchedRoleAnnotation], "\n")
+	if recorded == "" {
+		return nil, nil
+	}
+	var scope taskSlotRepository
+	if err := json.Unmarshal([]byte(recorded), &scope); err != nil {
+		return nil, fmt.Errorf("read the task's repository credential scope in %s: %w", secret.Name, err)
+	}
+	return &scope, nil
+}
+
+func (r *Runtime) taskSlotBundle(ctx context.Context, scope *taskSlotRepository) (ghconfig.Bundle, ghrepo.Repository, error) {
+	repo, err := ghrepo.Parse("the task's credential repository", scope.Repository)
+	if err != nil {
+		return ghconfig.Bundle{}, repo, err
+	}
+	if r.githubRepositoryCredential == nil {
+		return ghconfig.Bundle{}, repo, fmt.Errorf("%w: no repository-only GitHub credential source for %s", appauth.ErrNarrowingRefused, repo)
+	}
+	bundle, err := r.githubRepositoryCredential(ctx, scope.Role, repo)
+	if err == nil {
+		err = bundle.Validate()
+	}
+	if err == nil && len(bundle.Dirs) != 1 {
+		err = fmt.Errorf("%w: the task's credential bundle for %s contains more than one account", appauth.ErrNarrowingRefused, repo)
+	}
+	return bundle, repo, err
+}
+
+func taskSlotLayout(projected ghProjection, secret *corev1.Secret, bundle ghconfig.Bundle, repo ghrepo.Repository) map[string]ghconfig.Rendered {
+	served := servedLayout(projected, repo, bundle)
+	for _, dir := range projected.dirs {
+		if _, held := served[dir]; !held {
+			served[dir] = ghconfig.Rendered{}
+		}
+	}
+	for key := range secret.Data {
+		if dir, named := GitHubHostsDir(key); named {
+			if _, held := served[dir]; !held {
+				served[dir] = ghconfig.Rendered{}
+			}
+		}
+	}
+	return served
 }
 
 const launchedRoleAnnotation = "legion.dev/launched-role"
+
+func (r *Runtime) outsideSlotLease(ctx context.Context, pod *corev1.Pod, secret *corev1.Secret, podRepo ghrepo.Repository, bundles *appauth.Bundles, write slotWrite, scope *taskSlotRepository) (*appauth.OutsideTaskLease, error) {
+	loc := write.holder.locator
+	required := scope != nil || loc != nil && loc.OutsideTask
+	if loc == nil || loc.Sandbox == nil || loc.Sandbox.PodUID != string(pod.UID) || loc.Sandbox.Generation != write.holder.generation {
+		if required {
+			return nil, errors.New("the outside task's slot has no exact current process")
+		}
+		return nil, nil
+	}
+	generation, _, ok := readLaunched(secret.Annotations[launchedRoleAnnotation])
+	if required && (!ok || generation != write.holder.generation) {
+		return nil, errors.New("the outside task's credential generation differs from its slot holder")
+	}
+	original, err := bundles.ReadOutsideTask(ctx, *loc)
+	if err != nil {
+		return nil, err
+	}
+	if original == nil {
+		if required {
+			return nil, errors.New("the outside task's slot has no current original credential authority")
+		}
+		return nil, nil
+	}
+	if scope == nil || scope.SameRepository {
+		if podRepo.IsZero() || !r.renames.Same(podRepo.String(), original.Repository.String()) {
+			return nil, errors.New("the outside task's slot is missing its repository-only credential scope")
+		}
+		return original, nil
+	}
+	role, err := original.RepositoryRole()
+	if err != nil {
+		return nil, err
+	}
+	if !r.renames.Same(scope.Repository, original.Repository.String()) || scope.Role != role {
+		return nil, errors.New("the slot's scoped credential differs from the original task's authority")
+	}
+	return original, nil
+}
 
 func launchedRecord(generation uint64, role claim.Role) string {
 	return strconv.FormatUint(generation, 10) + "/" + string(role)
 }
 
 func readLaunched(record string) (uint64, claim.Role, bool) {
+	record, _, _ = strings.Cut(record, "\n")
 	at, role, ok := strings.Cut(record, "/")
 	if !ok || role == "" {
 		return 0, "", false
@@ -367,12 +478,13 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 	return generation, claim.Role(role), err == nil
 }
 
-func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, repo ghrepo.Repository, bundles *appauth.Bundles, write slotWrite) (slotCredential, claim.Role, error) {
+func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, podRepo ghrepo.Repository, bundles *appauth.Bundles, write slotWrite) (slotCredential, claim.Role, error) {
 	var role claim.Role
 	launcher := launcherOf(slot)
 	name := roleSecretName(pod.Name, launcher)
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	for retried := false; ; retried = true {
+		repo := podRepo
 		secret, err := secrets.Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
 			return slotCredential{}, role, err
@@ -390,6 +502,14 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			return slotCredential{}, role, fmt.Errorf("Secret %s records no %s", name, GitHubDefaultKey)
 		}
 		owner := string(recorded)
+		scope, err := write.repositoryCredential(secret)
+		if err != nil {
+			return slotCredential{}, role, err
+		}
+		narrowed := scope != nil && !scope.SameRepository
+		if narrowed && owner == "" {
+			return slotCredential{}, role, errors.New("the slot has no default GitHub credential to replace with the task's repository credential")
+		}
 		if owner == "" {
 			if launcher != claim.RoleController || write.launched != nil {
 				return slotCredential{}, role, nil
@@ -404,8 +524,22 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		minting, cancel := call(ctx)
 		var bundle ghconfig.Bundle
-		if launcher == claim.RoleController {
+		var original *appauth.OutsideTaskLease
+		if write.launched == nil && launcher != claim.RoleController {
+			original, err = r.outsideSlotLease(minting, pod, secret, podRepo, bundles, write, scope)
+			if err != nil {
+				cancel()
+				return slotCredential{}, role, err
+			}
+		}
+		if narrowed {
+			bundle, repo, err = r.taskSlotBundle(minting, scope)
+			owner = bundle.Default
+		} else if launcher == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, owner)
+		} else if original != nil {
+			repo = original.Repository
+			bundle, err = bundles.OutsideTaskBundle(minting, *original)
 		} else {
 			bundle, err = bundles.Bundle(minting, secret.Annotations[annotationIssue], role, repo)
 		}
@@ -413,34 +547,77 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		if err != nil {
 			return slotCredential{}, role, err
 		}
-		served := servedLayout(pod, slot, repo, bundle)
+		projected, _ := ghProjectionOf(pod, launcher)
+		served := servedLayout(projected, repo, bundle)
+		if narrowed {
+			if !poolGuestSpec(pod.Spec) && !slices.Contains(projected.dirs, owner) {
+				return slotCredential{}, role, fmt.Errorf("the slot cannot project the task's credential directory for %s", owner)
+			}
+			served = taskSlotLayout(projected, secret, bundle, repo)
+		}
 		written, ok := served[owner]
 		if !ok {
 			return slotCredential{}, role, fmt.Errorf("the credential holds no directory for the Secret's default owner %s", owner)
 		}
-		wrote := slotCredential{owner: owner, app: written.App}
+		wrote := slotCredential{owner: owner, proofOwner: owner, app: written.App}
+		if previousDefault := string(recorded); narrowed && slices.Contains(projected.dirs, previousDefault) {
+			// Watching the old default file fences the Secret's atomic projection when a scoped
+			// token previously seen at the source owner's path is still there.
+			served[previousDefault] = written
+			wrote.proofOwner = previousDefault
+		}
 		if write.launched != nil {
 			wrote.token, err = ghconfig.TokenFromHosts([]byte(written.Hosts))
 			if err != nil {
 				return slotCredential{}, role, fmt.Errorf("the credential's %s: %w", owner, err)
 			}
+			if launcher != claim.RoleController {
+				guest := poolGuestSpec(pod.Spec)
+				for _, name := range bundle.InstallationOwners {
+					if (guest || slices.Contains(projected.dirs, name)) && served[name].Hosts == bundle.Dirs[name].Hosts {
+						wrote.owners = append(wrote.owners, name)
+					}
+				}
+			}
 		}
+		_, heldScope, wasScoped := strings.Cut(secret.Annotations[launchedRoleAnnotation], "\n")
 		var changed []string
 		for _, dir := range slices.Sorted(maps.Keys(served)) {
-			if string(secret.Data[GitHubHostsKey(dir)]) != served[dir].Hosts {
+			if string(secret.Data[GitHubHostsKey(dir)]) != served[dir].Hosts ||
+				(narrowed || wasScoped) && string(secret.Data[GitHubConfigKey(dir)]) != served[dir].Config {
 				changed = append(changed, dir)
-				wrote.changed = wrote.changed || dir == owner
+				wrote.changed = wrote.changed || dir == wrote.proofOwner
 			}
 		}
 		pairs := ghconfig.RenderPairs(bundle.Pairs)
 		stalePairs := string(secret.Data[GitHubPairsKey]) != pairs
 		stalePrepush := string(secret.Data[PrepushRepositoriesKey]) != r.prepushRepositories
-		record := false
+		launchRecord := ""
 		if write.launched != nil {
-			_, was, ok := readLaunched(secret.Annotations[launchedRoleAnnotation])
-			record = !ok || was != write.launched.role
+			at, was, named := readLaunched(secret.Annotations[launchedRoleAnnotation])
+			record := scope
+			if record == nil && write.outside {
+				record = &taskSlotRepository{SameRepository: true}
+			}
+			scopeRecord := ""
+			if record != nil {
+				encoded, err := json.Marshal(record)
+				if err != nil {
+					return slotCredential{}, role, err
+				}
+				scopeRecord = string(encoded)
+			}
+			if !named || was != write.launched.role || scopeRecord != heldScope ||
+				record != nil && at != write.launched.generation {
+				launchRecord = launchedRecord(write.launched.generation, write.launched.role)
+				if scopeRecord != "" {
+					// A reader that knows only generation/role sees an undefined role and
+					// leaves the scoped credentials in place.
+					launchRecord += "\n" + scopeRecord
+				}
+			}
 		}
-		if len(changed) == 0 && !stalePairs && !stalePrepush && !record {
+		if len(changed) == 0 && !stalePairs && !stalePrepush && launchRecord == "" {
 			return wrote, role, nil
 		}
 		for _, dir := range changed {
@@ -449,13 +626,21 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		secret.Data[GitHubPairsKey] = []byte(pairs)
 		secret.Data[PrepushRepositoriesKey] = []byte(r.prepushRepositories)
-		if record {
+		if launchRecord != "" {
 			if secret.Annotations == nil {
 				secret.Annotations = map[string]string{}
 			}
-			secret.Annotations[launchedRoleAnnotation] = launchedRecord(write.launched.generation, write.launched.role)
+			secret.Annotations[launchedRoleAnnotation] = launchRecord
 		}
 		err = write.commit(func() error {
+			if original != nil {
+				checking, cancel := call(ctx)
+				err := bundles.CheckOutsideTask(checking, *write.holder.locator, *original)
+				cancel()
+				if err != nil {
+					return err
+				}
+			}
 			_, err := secrets.Update(ctx, secret, metav1.UpdateOptions{})
 			return err
 		})
@@ -476,36 +661,51 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 	}
 }
 
-func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l launch, credentialWait bool, deadline time.Time) (*shimwire.LauncherGitHubCredential, func(), error) {
+func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l *launch, credentialWait bool, deadline time.Time) (*shimwire.LauncherGitHubCredential, []string, func(), error) {
 	spec, slot := l.spec, l.slot()
 	release, err := r.markSlotLaunch(ctx, slotKey{sandbox: pod.Name, slot: slot})
 	if err != nil {
-		return nil, func() {}, fmt.Errorf("wait out the refresh of its slot's github credential: %w", err)
+		return nil, nil, func() {}, fmt.Errorf("wait out the refresh of its slot's github credential: %w", err)
 	}
 	owner := metav1.GetControllerOf(pod)
 	if owner == nil {
-		return nil, release, fmt.Errorf("write its slot's github credential: pod %s names no Sandbox that owns it", pod.Name)
+		return nil, nil, release, fmt.Errorf("write its slot's github credential: pod %s names no Sandbox that owns it", pod.Name)
 	}
 	repo, _ := fetchRepository(pod)
+	var scope *taskSlotRepository
+	if role := spec.TaskRepositoryCredential; role != nil {
+		if !credentialWait {
+			return nil, nil, release, errors.New("the launcher cannot wait for the task's repository credential")
+		}
+		scope = &taskSlotRepository{
+			Repository: spec.Repository.String(),
+			Role:       appauth.RepositoryLeaseRole{App: appauth.AppRole(role.App), Profile: role.Profile},
+		}
+	}
 	wrote, _, err := r.writeSlotCredential(ctx, pod, owner.UID, slot, repo, r.newGitHubBundles(), slotWrite{
-		launched: &slotHolder{role: spec.Role, generation: spec.Generation},
-		commit:   func(update func() error) error { return update() },
+		launched:   &slotHolder{role: spec.Role, generation: spec.Generation},
+		outside:    spec.TaskScope,
+		repository: scope,
+		commit:     func(update func() error) error { return update() },
 	})
 	if err != nil {
-		return nil, release, fmt.Errorf("write its slot's github credential: %w", err)
+		return nil, nil, release, fmt.Errorf("write its slot's github credential: %w", err)
+	}
+	if scope != nil {
+		l.gitHubDefault = wrote.owner
 	}
 	if wrote.owner == "" || !credentialWait {
-		return nil, release, nil
+		return nil, wrote.owners, release, nil
 	}
 	if wrote.changed {
 		r.log.Info("sandbox runtime: the start waits for its slot's gh files to hold its credential",
 			"claim", spec.Claim, "slot", slot, "app", wrote.app, "generation", spec.Generation)
 	}
 	return &shimwire.LauncherGitHubCredential{
-		HostsFile:   wrote.owner + "/" + ghconfig.HostsFile,
+		HostsFile:   wrote.proofOwner + "/" + ghconfig.HostsFile,
 		TokenDigest: shimwire.GitHubTokenDigest(wrote.token),
 		WaitMs:      int(max(deadline.Sub(r.clock.Now()), time.Millisecond).Milliseconds()),
-	}, release, nil
+	}, wrote.owners, release, nil
 }
 
 func (r *Runtime) controllerDefaultUnserved(ctx context.Context, pod *corev1.Pod, l launch) (bool, error) {
@@ -523,7 +723,8 @@ func (r *Runtime) controllerDefaultUnserved(ctx context.Context, pod *corev1.Pod
 		return false, err
 	}
 	repo, _ := fetchRepository(pod)
-	_, served := servedLayout(pod, slot, repo, bundle)[l.gitHubDefault]
+	projected, _ := ghProjectionOf(pod, launcherOf(slot))
+	_, served := servedLayout(projected, repo, bundle)[l.gitHubDefault]
 	return !served, nil
 }
 
@@ -535,6 +736,7 @@ type slotKey struct {
 type slotHolder struct {
 	role       claim.Role
 	generation uint64
+	locator    *runtime.Locator
 }
 
 func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey]slotHolder, error) {
@@ -548,7 +750,7 @@ func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey
 	holders := make(map[slotKey]slotHolder, len(claims))
 	for _, c := range claims {
 		if slot, ok := c.Token.Slot(); ok && c.Role != "" {
-			holders[slotKey{sandbox: SandboxName(c.Token), slot: slot}] = slotHolder{role: c.Role, generation: c.Generation}
+			holders[slotKey{sandbox: r.sandboxOf(c.Token), slot: slot}] = slotHolder{role: c.Role, generation: c.Generation, locator: c.Locator}
 		}
 	}
 	return holders, nil
@@ -565,8 +767,7 @@ func (r *Runtime) slotAppRole(holders map[slotKey]slotHolder, sandbox string, sl
 	return launcherOf(slot)
 }
 
-func servedLayout(pod *corev1.Pod, slot claim.Agent, repo ghrepo.Repository, bundle ghconfig.Bundle) map[string]ghconfig.Rendered {
-	projected, _ := ghProjectionOf(pod, launcherOf(slot))
+func servedLayout(projected ghProjection, repo ghrepo.Repository, bundle ghconfig.Bundle) map[string]ghconfig.Rendered {
 	layout := bundle
 	if projected.secret && !projected.pairs {
 		layout = bundle.RoutedByOwner(repo)

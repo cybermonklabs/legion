@@ -1,21 +1,16 @@
 package workflow
 
 import (
-	"context"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const (
@@ -27,7 +22,7 @@ const (
 
 const bmBranch = "legion/" + bmY
 
-func TestBaseMergedNotice(t *testing.T) {
+func TestPullRequestMergeLeavesOtherIssuesUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -36,7 +31,6 @@ func TestBaseMergedNotice(t *testing.T) {
 	}{
 		{name: "case 1: Y in merging alone waits in verifying", at: phase.Merging},
 		{name: "case 2: Y in merging with its child Z waits in verifying", at: phase.Merging, child: true},
-		{name: "case 3: Y in reviewing with its child Z", at: phase.Reviewing, child: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -52,68 +46,8 @@ func TestBaseMergedNotice(t *testing.T) {
 			}
 
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 12, MergeSHA: "merge-12"}
-			applyMerge := func(id string) {
-				t.Helper()
-				if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", id, merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
-					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
-				}
-			}
-
-			applyMerge("merged")
-			want := map[string]string{bmX: "pull request #34 of " + bmX}
-			if tc.child {
-				want[bmZ] = "pull request #13 of " + bmZ
-			}
-			for key, names := range want {
-				told := noticesOf(t, pool, key, record.BaseMergedNotice)
-				if len(told) != 1 || told[0].Role != claim.RoleArchitect ||
-					!strings.Contains(told[0].Reason, "pull request #12 of "+bmY) || !strings.Contains(told[0].Reason, names) {
-					t.Fatalf("the base-merged notices of %s = %+v, want one to the architect naming pull request #12 of %s and %s", key, told, bmY, names)
-				}
-			}
-			for _, key := range []string{bmW, bmY} {
-				if told := noticesOf(t, pool, key, record.BaseMergedNotice); len(told) != 0 {
-					t.Fatalf("the base-merged notices of %s = %+v, want none", key, told)
-				}
-			}
-			assertNoticeCount(t, pool, record.BaseMergedNotice, len(want))
-
-			if record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect) {
-				t.Fatal("the walk of a base-merged notice starts at the issue's parent, want at the issue")
-			}
-			project, err := claim.ProjectToken("LEGION")
-			if err != nil {
-				t.Fatal(err)
-			}
-			type route struct{ issue, owner string }
-			routes := []route{{issue: bmX, owner: bmX}}
-			if tc.child {
-				routes = append(routes, route{issue: bmZ, owner: bmZ})
-			}
-			told := make([]record.Issue, len(routes))
-			for i, r := range routes {
-				told[i] = storedIssue(t, pool, r.issue)
-			}
-			owners := make([]string, len(routes))
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				for i := range routes {
-					walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, project, told[i].Tree)
-					if err != nil {
-						return err
-					}
-					owners[i] = walk.Owner(told[i], record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect))
-				}
-				return nil
-			})
-			for i, r := range routes {
-				if owners[i] != r.owner {
-					t.Fatalf("the base-merged notice of %s is owned by %s, want %s", r.issue, owners[i], r.owner)
-				}
-			}
-
-			applyMerge("merged-again")
-			assertNoticeCount(t, pool, record.BaseMergedNotice, len(want))
+			takeMergeIssue(t, pool, engine, bmY, "sjawhar/legion", 12, "merge-12", bmY+"-head")
+			settleOnce(t, pool, engine, bmY)
 
 			for _, key := range bystanders {
 				if after := bystanderOf(t, pool, key); !reflect.DeepEqual(after, before[key]) {
@@ -121,22 +55,11 @@ func TestBaseMergedNotice(t *testing.T) {
 				}
 			}
 
-			merged := noticesOf(t, pool, bmY, "pr-merged")
-			switch {
-			case tc.at == phase.Reviewing:
-				if got := issueAt(t, pool, bmY); got != phase.Reviewing {
-					t.Fatalf("Y stands in %s after its merge, want reviewing", got)
-				}
-				if len(merged) != 1 || !strings.Contains(merged[0].Reason, "sjawhar/legion#12") {
-					t.Fatalf("Y's pr-merged notices = %+v, want one naming sjawhar/legion#12", merged)
-				}
-			default:
-				if got := issueAt(t, pool, bmY); got != phase.Verifying {
-					t.Fatalf("Y stands in %s after its merge, want verifying", got)
-				}
-				if len(merged) != 0 {
-					t.Fatalf("Y's pr-merged notices = %+v, want none: the merge takes the awaitsMerge path", merged)
-				}
+			if got := issueAt(t, pool, bmY); got != phase.Verifying {
+				t.Fatalf("Y stands in %s after its recorded merge, want verifying", got)
+			}
+			if got := noticesOf(t, pool, bmY, "pr-merged"); len(got) != 0 {
+				t.Fatalf("the recorded final merge queued premature notices: %+v", got)
 			}
 		})
 	}
@@ -166,7 +89,7 @@ func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, chi
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: bmZ, Index: 2})
 		})
-		seedArchitectClaimIn(t, pool, bmY, bmZ, 3, supervise.StateWorking, "")
+		seedArchitectClaimIn(t, pool, bmY, bmZ, 3, supervise.StateWorking)
 		seedPR(t, pool, pullRequest(bmZ, 13, bmBranch))
 	}
 }

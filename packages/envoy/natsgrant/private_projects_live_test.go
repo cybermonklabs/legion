@@ -5,7 +5,6 @@ package natsgrant_test
 import (
 	"context"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -30,8 +29,6 @@ func privateProjectsClient(t *testing.T, uri, seed, name string) *bus.Client {
 	return client
 }
 
-// On a real server, Dispatch's granted user binds the provisioned bucket, puts, deletes and lists
-// keys, while a listener reads them but cannot write. Static grants cannot open the bucket.
 func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	const machine = "private-projects-machine"
@@ -39,14 +36,14 @@ func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T
 	listenerSeed, listenerKey := testnats.User(t)
 	staticDispatchSeed, staticDispatchKey := testnats.User(t)
 	staticListenerSeed, staticListenerKey := testnats.User(t)
-	dispatch, listener := natsgrant.Dispatch(machine), natsgrant.Listener(machine)
+	dispatch, listener := natsgrant.Dispatch(machine, storeWords), natsgrant.Listener(machine, storeWords)
 	dispatch.Publish = append(dispatch.Publish, natsgrant.PrivateProjectsWrite()...)
 	listener.Publish = append(listener.Publish, natsgrant.PrivateProjectsRead()...)
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: dispatchKey, Grant: streamNamesServerGrant(dispatch)},
 		testnats.GrantedUser{Public: listenerKey, Grant: streamNamesServerGrant(listener)},
-		testnats.GrantedUser{Public: staticDispatchKey, Grant: streamNamesServerGrant(natsgrant.Dispatch(machine))},
-		testnats.GrantedUser{Public: staticListenerKey, Grant: streamNamesServerGrant(natsgrant.Listener(machine))},
+		testnats.GrantedUser{Public: staticDispatchKey, Grant: streamNamesServerGrant(natsgrant.Dispatch(machine, storeWords))},
+		testnats.GrantedUser{Public: staticListenerKey, Grant: streamNamesServerGrant(natsgrant.Listener(machine, storeWords))},
 	)
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
@@ -66,16 +63,18 @@ func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T
 	gone, err := kv.PutWithin(ctx, "GONE", []byte("private"))
 	require.NoError(t, err, "Dispatch's answer puts a second key")
 	require.NoError(t, kv.DeleteWithin(ctx, "GONE", jetstream.LastRevision(gone)), "Dispatch's answer deletes a key at its revision")
-	_, held, err := kv.HeldEntries(ctx, ">")
+	held, err := kv.HeldEntries(ctx, ">")
 	require.NoError(t, err, "Dispatch's answer lists the bucket")
-	require.Equal(t, []string{"PRIV"}, entryKeys(held))
+	require.Equal(t, []string{"PRIV"}, entryKeys(held.Entries))
 
 	stream, err := adminJS.StreamInfo("KV_" + bus.PrivateProjectsBucket)
 	require.NoError(t, err)
 	changed := stream.Config
 	changed.Description = "writer must not change the topology"
-	_, err = writer.JS().UpdateStream(&changed, natsgo.MaxWait(2*time.Second))
-	require.Error(t, err, "Dispatch's grant allowed a stream update")
+	updateCtx, cancelUpdate := context.WithCancel(ctx)
+	_, err = writer.JS().UpdateStream(&changed, natsgo.Context(updateCtx))
+	cancelUpdate()
+	requireRefused(t, err, "$JS.API.STREAM.UPDATE."+changed.Name, "Dispatch's grant")
 	unchanged, err := adminJS.StreamInfo(changed.Name)
 	require.NoError(t, err)
 	require.NotEqual(t, changed.Description, unchanged.Config.Description)
@@ -88,16 +87,18 @@ func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T
 	state, err := read.ReadStreamState(ctx)
 	require.NoError(t, err, "a listener's answer reads the bucket's stream")
 	require.NotZero(t, state.LastSeq)
-	_, held, err = read.HeldEntries(ctx, ">")
+	held, err = read.HeldEntries(ctx, ">")
 	require.NoError(t, err, "a listener's answer lists the bucket")
-	require.Equal(t, []string{"PRIV"}, entryKeys(held))
+	require.Equal(t, []string{"PRIV"}, entryKeys(held.Entries))
 	entry, err := read.GetFromLeader(ctx, "PRIV")
 	require.NoError(t, err, "a listener's answer reads a key from the stream's leader")
 	require.Equal(t, "private", string(entry.Value()))
-	putCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	_, err = read.PutWithin(putCtx, "PRIV", []byte("private"))
-	require.ErrorIs(t, err, bus.ErrPublishDenied, "a listener's answer writes the bucket")
+	put := "$KV." + bus.PrivateProjectsBucket + ".PRIV"
+	_, err = reader.APIRequester().RequestWithContext(ctx, put, []byte("must not be stored"))
+	requireRefused(t, err, put, "the listener's grant")
+	entry, err = read.GetFromLeader(ctx, "PRIV")
+	require.NoError(t, err)
+	require.Equal(t, "private", string(entry.Value()))
 
 	t.Run("the static grants are refused the bucket", func(t *testing.T) {
 		staticWriter := privateProjectsClient(t, server.URL(), staticDispatchSeed, "static-dispatch")

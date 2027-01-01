@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestIntrospectionAnswerMapsEveryMalformedClaim verifies that introspectionAnswer maps every
-// *oauthwire.ClaimsError — not only projects — to ErrStoredClaimMalformed with malformedClaimOwner.
 func TestIntrospectionAnswerMapsEveryMalformedClaim(t *testing.T) {
 	t.Parallel()
 	const sessionName = "malformed-claim-session"
@@ -86,7 +84,7 @@ func TestIntrospectionAnswerMapsEveryMalformedClaim(t *testing.T) {
 			req := oauth2.NewAccessRequest(session)
 			req.Client = &oauth2.DefaultClient{ID: oauthwire.ExchangeClientID}
 
-			_, _, _, err := introspectionAnswer(req, identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-dispatch"})
+			_, _, _, err := introspectionAnswer(req, identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-dispatch"}, "")
 			if !errors.Is(err, ErrStoredClaimMalformed) {
 				t.Fatalf("introspectionAnswer(%s) err = %v, want ErrStoredClaimMalformed", tc.name, err)
 			}
@@ -104,20 +102,6 @@ func TestIntrospectionAnswerMapsEveryMalformedClaim(t *testing.T) {
 	}
 }
 
-// TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller: a token whose introspectors claim
-// is no string or a JSON null, rows no broker wrote, is not live to a listed caller and names
-// nothing of itself to it, as a token bound to other callers is, and the refusal says why the
-// claim did not read, naming that claim alone and quoting no stored value; the NATS auth service's
-// reader, which a binding holds as it holds a listed caller, is refused it the same way. A token
-// bound to the reader is live to it, and one bound to another is not.
-//
-// Control: drop the unread-binding term of introspectionAnswer's check; both rows answer
-// ErrStoredClaimMalformed, whose text names the session, to the listed caller and to the NATS
-// auth service's reader. Hold the NATS reader to no binding; its rows answer
-// ErrStoredClaimMalformed. Read a JSON null introspectors claim as not held in
-// oauthwire.ReadClaims; the null row answers the token live.
-// Log the whole claims error as the refusal's cause; the row beside a malformed
-// credential_created_at quotes that claim's stored value.
 func TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller(t *testing.T) {
 	t.Parallel()
 	reader := identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-dispatch"}
@@ -134,7 +118,7 @@ func TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller(t *testing.T) {
 		session.Extra = extra
 		req := oauth2.NewAccessRequest(session)
 		req.Client = &oauth2.DefaultClient{ID: oauthwire.ExchangeClientID}
-		got, _, elsewhere, err := introspectionAnswer(req, reader)
+		got, _, elsewhere, err := introspectionAnswer(req, reader, "")
 		return got, elsewhere, err
 	}
 	answer := func(introspectors any, reader identity.Account) (oauthwire.Introspection, *boundElsewhere, error) {
@@ -159,5 +143,55 @@ func TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller(t *testing.T) {
 	}
 	if got, elsewhere, err := answer("kubernetes:system:serviceaccount:example-ns:other", reader); err != nil || got.Active || elsewhere == nil || elsewhere.malformed != "" {
 		t.Errorf("a token bound to another caller = %+v, %+v, %v; want not live, refused as bound elsewhere with a binding that reads", got, elsewhere, err)
+	}
+}
+
+// A stored prior registration is answered only on an attested pod's person token, and only while
+// BROKER_SESSION_MOVE_LEGACY_ACCOUNT still names its principal: an operator who unsets or changes
+// the setting withdraws the evidence from tokens minted before.
+func TestIntrospectionAnswersAPriorRegistrationOnlyOnAnAttestedPodWhileItsAccountIsConfigured(t *testing.T) {
+	t.Parallel()
+	const legacy = "system:serviceaccount:example-sessions:example-session"
+	reader := identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-dispatch"}
+	stored := func(change func(*oauthwire.Claims)) oauthwire.Claims {
+		claims := oauthwire.Claims{
+			Session: "moved-session", Person: "ada@example.com", PersonPod: true, SandboxUID: "target-sandbox",
+			ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{},
+			PriorRegistration: &oauthwire.PriorRegistration{Principal: "service:" + legacy, KeyThumbprint: "old-key"},
+		}
+		if change != nil {
+			change(&claims)
+		}
+		return claims
+	}
+	for _, row := range []struct {
+		name    string
+		claims  oauthwire.Claims
+		account string
+		want    bool
+	}{
+		{"attested pod under the configured account", stored(nil), legacy, true},
+		{"setting unset since the mint", stored(nil), "", false},
+		{"setting names another account since the mint", stored(nil), "system:serviceaccount:example-sessions:other", false},
+		{"unattested pod", stored(func(c *oauthwire.Claims) { c.SandboxUID = "" }), legacy, false},
+		{"read token", stored(func(c *oauthwire.Claims) { c.ProjectScope = oauthwire.ProjectScopeReadPerson }), legacy, false},
+		{"person's own token", stored(func(c *oauthwire.Claims) { c.PersonPod, c.SandboxUID = false, "" }), legacy, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			session := oauthstore.NewExchangeSession()
+			session.SetClaims(row.claims)
+			req := oauth2.NewAccessRequest(session)
+			req.Client = &oauth2.DefaultClient{ID: oauthwire.ExchangeClientID}
+			got, _, _, err := introspectionAnswer(req, reader, row.account)
+			if err != nil || !got.Active {
+				t.Fatalf("introspectionAnswer = %+v, %v; want a live answer", got, err)
+			}
+			if row.want != (got.PriorRegistration != nil) {
+				t.Fatalf("prior registration = %+v; want present=%t", got.PriorRegistration, row.want)
+			}
+			if row.want && *got.PriorRegistration != *row.claims.PriorRegistration {
+				t.Fatalf("prior registration = %+v; want %+v", got.PriorRegistration, row.claims.PriorRegistration)
+			}
+		})
 	}
 }

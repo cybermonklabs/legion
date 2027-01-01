@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -21,6 +22,8 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
+
+	"github.com/sjawhar/envoy/testwait"
 )
 
 const (
@@ -46,6 +49,43 @@ func baseFiles() map[string]string {
 		"README.md":       "readme\n",
 		"other/other.txt": "o\n",
 	}
+}
+
+var packageFixtures struct {
+	sync.Mutex
+	dir string
+}
+
+func TestMain(m *testing.M) {
+	if os.Getenv(nativeClockResultsOut) == "" {
+		testwait.SkipChildTests("TestNativeClockCarry")
+	}
+	setupBiomeTool()
+	code := testrepo.Run(m)
+	if packageFixtures.dir != "" {
+		_ = os.RemoveAll(packageFixtures.dir)
+	}
+	os.Exit(code)
+}
+
+type packageTB struct{ testing.TB }
+
+func (p packageTB) TempDir() string {
+	p.Helper()
+	packageFixtures.Lock()
+	defer packageFixtures.Unlock()
+	if packageFixtures.dir == "" {
+		dir, err := os.MkdirTemp("", "legion-carry-fixtures-")
+		if err != nil {
+			p.Fatal(err)
+		}
+		packageFixtures.dir = dir
+	}
+	dir, err := os.MkdirTemp(packageFixtures.dir, "")
+	if err != nil {
+		p.Fatal(err)
+	}
+	return dir
 }
 
 type cli struct {
@@ -555,6 +595,7 @@ if [ "$1" = install ]; then
 	mkdir -p node_modules/typescript/lib && : > node_modules/typescript/lib/typescript.js
 	exit $?
 fi
+unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
 exec "$LEGION_TEST_SIGNAL_BINARY" '-test.run=^TestSignalBridgeHelper$'
 `
 	if err := os.WriteFile(filepath.Join(shim, "bun"), []byte(script), 0o755); err != nil {
@@ -647,7 +688,7 @@ func TestCarryAndApplyAgreeOnIncompleteHistory(t *testing.T) {
 	}
 }
 
-func mapJSON(t *testing.T, m manifest.Manifest) string {
+func mapJSON(t testing.TB, m manifest.Manifest) string {
 	t.Helper()
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {

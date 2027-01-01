@@ -53,7 +53,7 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+		Role: claim.RolePlanner, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,8 +68,8 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 		}
 	}
 	failed := machine.Claim()
-	if failed.State != supervise.StateFailed {
-		t.Fatalf("the planner is %s after its relaunches onto the current plugin ran out, want %s", failed.State, supervise.StateFailed)
+	if failed.State != supervise.StateExhausted {
+		t.Fatalf("the planner is %s after its relaunches onto the current plugin ran out, want %s", failed.State, supervise.StateExhausted)
 	}
 	if failed.Failure == "" {
 		t.Fatal("the failed planner carries no sentence, so the fact below proves nothing of the one the daemon applies")
@@ -105,7 +105,7 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+		Role: claim.RolePlanner, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +119,8 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 			t.Fatal("a registration on a contract this daemon does not speak was taken, want it refused")
 		}
 	}
-	if state := machine.Claim().State; state != supervise.StateFailed {
-		t.Fatalf("the planner is %s after its launches failed to the limit, want %s: the case proves nothing", state, supervise.StateFailed)
+	if state := machine.Claim().State; state != supervise.StateExhausted {
+		t.Fatalf("the planner is %s after its launches failed to the limit, want %s: the case proves nothing", state, supervise.StateExhausted)
 	}
 	testwait.Eventually(t, "the planner's failure to reach the workflow", func() bool { return len(facts.applied()) > 0 })
 
@@ -130,8 +130,8 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 	if wake := machine.WaitingWake(); wake == nil || wake.Kind != supervise.WakeLaunchHeld {
 		t.Fatalf("the retried planner waits on %+v, want its launch held for its failed launches (%s)", wake, supervise.WakeLaunchHeld)
 	}
-	if state := machine.Claim().State; state == supervise.StateFailed {
-		t.Fatalf("the held planner is %s, want it waiting to launch: the hold fails nothing", state)
+	if state := machine.Claim().State; supervise.IsGone(state) {
+		t.Fatalf("the held planner is %s, want it waiting to launch: the hold ends nothing", state)
 	}
 	if got := facts.applied(); len(got) != 1 {
 		t.Fatalf("the workflow was told %d failures of the planner, want one: the hold at the bound tells no one more", len(got))

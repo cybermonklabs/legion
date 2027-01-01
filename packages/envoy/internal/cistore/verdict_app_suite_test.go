@@ -4,19 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -34,12 +36,21 @@ const (
 	verdictSecret = "s"
 	verdictHead   = "abcdef1234567890abcdef1234567890abcdef12"
 
-	verdictSubject = "notifications.github.acme.widgets.pr.42.checks"
-	verdictMarker  = "marker: published once the summary passes ended"
+	verdictOwner  = "acme"
+	verdictMarker = "marker: published once the summary passes ended"
 )
+
+var verdictRepos atomic.Int32
+
+var processLog = func() *logtest.Buffer {
+	written := &logtest.Buffer{}
+	log.SetOutput(io.MultiWriter(log.Writer(), written))
+	return written
+}()
 
 type verdictDeployment struct {
 	t         *testing.T
+	repo      string
 	client    *bus.Client
 	fake      *clocktest.Fake
 	listeners []*verdictListener
@@ -55,7 +66,26 @@ func newVerdictDeployment(t *testing.T) *verdictDeployment {
 	t.Cleanup(client.Close)
 	fake := clocktest.New(time.Date(2026, 11, 20, 3, 0, 0, 0, time.UTC))
 	t.Cleanup(func() { fake.Advance(time.Hour) })
-	return &verdictDeployment{t: t, client: client, fake: fake}
+	return &verdictDeployment{t: t, repo: fmt.Sprintf("widgets-%d", verdictRepos.Add(1)), client: client, fake: fake}
+}
+
+func (d *verdictDeployment) subject() string {
+	return contracts.GithubSubject(verdictOwner, d.repo, "pr.42.checks")
+}
+
+func (d *verdictDeployment) logged() string {
+	d.t.Helper()
+	repository := verdictOwner + "/" + d.repo
+	var lines strings.Builder
+	for line := range strings.Lines(processLog.String()) {
+		if strings.Contains(line, "repo="+repository+" ") || strings.Contains(line, fmt.Sprintf("repository=%q", repository)) {
+			lines.WriteString(line)
+		}
+	}
+	if lines.Len() == 0 {
+		d.t.Fatalf("the process's log names %s in no line, want one of each delivery the listener served", repository)
+	}
+	return lines.String()
 }
 
 type verdictListener struct {
@@ -65,7 +95,6 @@ type verdictListener struct {
 	store      *cistore.Store
 	loopStart  time.Time
 	messages   chan *nats.Msg
-	logged     *logtest.Buffer
 }
 
 func newVerdictListener(t *testing.T) *verdictListener {
@@ -76,11 +105,6 @@ func newVerdictListener(t *testing.T) *verdictListener {
 func verdictListenerOn(d *verdictDeployment, verdictAppID string) *verdictListener {
 	t := d.t
 	t.Helper()
-	logged := &logtest.Buffer{}
-	previous, flags := log.Writer(), log.Flags()
-	log.SetOutput(logged)
-	log.SetFlags(0)
-	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
 	store := openListener(t, d.client.Conn, cistore.WithClock(d.fake))
 	loop, endLoop := context.WithCancel(t.Context())
 	t.Cleanup(endLoop)
@@ -94,14 +118,14 @@ func verdictListenerOn(d *verdictDeployment, verdictAppID string) *verdictListen
 	}
 	d.fake.AwaitArmedCountAt(t, fmt.Sprintf("the first pass of each of the %d summary loops started at %s", started, loopStart.Format(time.RFC3339Nano)), loopStart.Add(loopTick), started)
 	messages := make(chan *nats.Msg, 64)
-	sub, err := d.client.Conn.ChanSubscribe(verdictSubject, messages)
+	sub, err := d.client.Conn.ChanSubscribe(d.subject(), messages)
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
 	handler := webhook.GitHubHandler(verdictSecret, "@legion", verdictAppID, d.client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	deliveries := 0
-	l := &verdictListener{t: t, deployment: d, store: store, loopStart: loopStart, messages: messages, logged: logged, handler: func(event, body string) {
+	l := &verdictListener{t: t, deployment: d, store: store, loopStart: loopStart, messages: messages, handler: func(event, body string) {
 		t.Helper()
 		deliveries++
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))
@@ -124,10 +148,14 @@ func (d *verdictDeployment) pastDebounce() time.Time {
 
 func (d *verdictDeployment) cached() {
 	d.t.Helper()
-	key := cistore.Key("acme", "widgets", "42", verdictHead)
+	key := cistore.Key(verdictOwner, d.repo, "42", verdictHead)
 	for _, l := range d.listeners {
 		awaitCachedAsStored(d.t, l.store, d.client.Conn, key)
 	}
+}
+
+func (l *verdictListener) repository() string {
+	return fmt.Sprintf(`{"name": %q, "owner": {"login": %q}, "full_name": %q}`, l.deployment.repo, verdictOwner, verdictOwner+"/"+l.deployment.repo)
 }
 
 func (l *verdictListener) run(id int, name, conclusion string, app int) {
@@ -136,8 +164,8 @@ func (l *verdictListener) run(id int, name, conclusion string, app int) {
 		"action": "completed",
 		"check_run": {"id": %d, "name": %q, "status": "completed", "conclusion": %q, "completed_at": "2026-11-20T03:00:00Z",
 			"head_sha": %q, "app": {"id": %d}, "check_suite": {"id": 900}, "pull_requests": [{"number": 42}]},
-		"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"}
-	}`, id, name, conclusion, verdictHead, app))
+		"repository": %s
+	}`, id, name, conclusion, verdictHead, app, l.repository()))
 }
 
 func (l *verdictListener) suite(id int, action, status, conclusion string, app int) {
@@ -146,8 +174,8 @@ func (l *verdictListener) suite(id int, action, status, conclusion string, app i
 		"action": %q,
 		"check_suite": {"id": %d, "status": %q, "conclusion": %q, "updated_at": "2026-11-20T03:00:00Z",
 			"head_sha": %q, "app": {"id": %d}, "latest_check_runs_count": 0, "pull_requests": [{"number": 42}]},
-		"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"}
-	}`, action, id, status, conclusion, verdictHead, app))
+		"repository": %s
+	}`, action, id, status, conclusion, verdictHead, app, l.repository()))
 }
 
 func (l *verdictListener) suiteWithoutApp(id int, action, status, conclusion string) {
@@ -156,14 +184,14 @@ func (l *verdictListener) suiteWithoutApp(id int, action, status, conclusion str
 		"action": %q,
 		"check_suite": {"id": %d, "status": %q, "conclusion": %q, "updated_at": "2026-11-20T03:00:00Z",
 			"head_sha": %q, "latest_check_runs_count": 0, "pull_requests": [{"number": 42}]},
-		"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"}
-	}`, action, id, status, conclusion, verdictHead))
+		"repository": %s
+	}`, action, id, status, conclusion, verdictHead, l.repository()))
 }
 
 func (l *verdictListener) recorded(id int, status, app string) {
 	l.t.Helper()
-	if err := l.store.RecordSuite(l.t.Context(), contracts.CIObservation{
-		Owner: "acme", Repo: "widgets", Number: "42", SHA: verdictHead,
+	if _, err := l.store.RecordSuite(l.t.Context(), contracts.CIObservation{
+		Owner: verdictOwner, Repo: l.deployment.repo, Number: "42", SHA: verdictHead,
 		AppID: app, SuiteID: fmt.Sprint(id), Status: status, ObservedAt: "2026-11-20T02:00:00Z",
 	}); err != nil {
 		l.t.Fatalf("record suite %d: %v", id, err)
@@ -172,6 +200,7 @@ func (l *verdictListener) recorded(id int, status, app string) {
 
 // If this test fails because it is brittle, delete it.
 func TestASuiteWithNoAppIDStillHoldsTheHead(t *testing.T) {
+	t.Parallel()
 	l := newVerdictListener(t)
 	l.recorded(820, "queued", "")
 	l.suite(900, "completed", "completed", "success", actionsApp)
@@ -179,8 +208,8 @@ func TestASuiteWithNoAppIDStillHoldsTheHead(t *testing.T) {
 	if settled, ok := l.settledByDebounce(); ok {
 		t.Fatalf("the head settled as %+v while a suite naming no App was queued, want it held", settled)
 	}
-	if strings.Contains(l.logged.String(), "ci: left out the verdict App's own check suite") {
-		t.Fatalf("the listener left a suite naming no App out:\n%s", l.logged.String())
+	if strings.Contains(l.deployment.logged(), "ci: left out the verdict App's own check suite") {
+		t.Fatalf("the listener left a suite naming no App out:\n%s", l.deployment.logged())
 	}
 	l.suiteWithoutApp(820, "completed", "completed", "success")
 	l.settlement("a settlement once the suite naming no App completed")
@@ -211,7 +240,7 @@ func (l *verdictListener) settledByDebounce() (cistore.Summary, bool) {
 		})
 		return fmt.Sprintf("the fake at %s, %d timers armed at %v", d.fake.Now().Format(time.RFC3339Nano), len(armed), armed), there
 	})
-	if err := d.client.Conn.Publish(verdictSubject, []byte(verdictMarker)); err != nil {
+	if err := d.client.Conn.Publish(d.subject(), []byte(verdictMarker)); err != nil {
 		t.Fatalf("publish the marker: %v", err)
 	}
 	msg := testwait.Receive(t, "the marker published once every summary loop parked", l.messages)
@@ -259,12 +288,13 @@ func (l *verdictListener) decode(msg *nats.Msg) cistore.Summary {
 
 // If this test fails because it is brittle, delete it.
 func TestVerdictAppSuiteLeavesTheHeadToSettle(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"requested", "rerequested", "completed"} {
 		t.Run(action, func(t *testing.T) {
 			l := newVerdictListener(t)
 			l.suite(800, action, "queued", "", verdictApp)
-			if want := fmt.Sprintf("ci: left out the verdict App's own check suite suite=800 app_id=%d action=%s repo=acme/widgets sha=%s pr=42", verdictApp, action, verdictHead); !strings.Contains(l.logged.String(), want) {
-				t.Fatalf("the listener logged\n%s\nwant the line %q", l.logged.String(), want)
+			if want := fmt.Sprintf("ci: left out the verdict App's own check suite suite=800 app_id=%d action=%s repo=%s/%s sha=%s pr=42", verdictApp, action, verdictOwner, l.deployment.repo, verdictHead); !strings.Contains(l.deployment.logged(), want) {
+				t.Fatalf("the listener logged\n%s\nwant the line %q", l.deployment.logged(), want)
 			}
 			l.suite(900, "completed", "completed", "success", actionsApp)
 			l.run(1, "build", "success", actionsApp)
@@ -278,6 +308,7 @@ func TestVerdictAppSuiteLeavesTheHeadToSettle(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestLegionVerdictRunIsLeftOutOfTheSettlement(t *testing.T) {
+	t.Parallel()
 	l := newVerdictListener(t)
 	l.run(2, checknames.LegionVerdictCheck, "failure", verdictApp)
 	l.run(3, checknames.LegionVerdictCheck, "failure", otherApp)
@@ -290,13 +321,14 @@ func TestLegionVerdictRunIsLeftOutOfTheSettlement(t *testing.T) {
 	if settled.Passed.Count != 1 || settled.Failed.Count != 0 {
 		t.Fatalf("settlement = %+v, want build passing and nothing failing", settled)
 	}
-	if want := fmt.Sprintf("ci: left out the verdict App's own legion-verdict run check_run=2 app_id=%d", verdictApp); !strings.Contains(l.logged.String(), want) {
-		t.Fatalf("the listener logged\n%s\nwant the line %q", l.logged.String(), want)
+	if want := fmt.Sprintf("ci: left out the verdict App's own legion-verdict run check_run=2 app_id=%d", verdictApp); !strings.Contains(l.deployment.logged(), want) {
+		t.Fatalf("the listener logged\n%s\nwant the line %q", l.deployment.logged(), want)
 	}
 }
 
 // If this test fails because it is brittle, delete it.
 func TestAnotherAppsIncompleteSuiteHoldsSettlement(t *testing.T) {
+	t.Parallel()
 	l := newVerdictListener(t)
 	l.recorded(810, "queued", fmt.Sprint(actionsApp))
 	l.suite(811, "requested", "queued", "", otherApp)
@@ -305,8 +337,8 @@ func TestAnotherAppsIncompleteSuiteHoldsSettlement(t *testing.T) {
 	if settled, ok := l.settledByDebounce(); ok {
 		t.Fatalf("the head settled as %+v while GitHub Actions' suite was queued, want it held", settled)
 	}
-	if strings.Contains(l.logged.String(), "ci: left out the verdict App's own check suite") {
-		t.Fatalf("the listener left another App's suite out:\n%s", l.logged.String())
+	if strings.Contains(l.deployment.logged(), "ci: left out the verdict App's own check suite") {
+		t.Fatalf("the listener left another App's suite out:\n%s", l.deployment.logged())
 	}
 	l.suite(810, "completed", "completed", "success", actionsApp)
 	l.settlement("a settlement once GitHub Actions' suite completed")
@@ -314,14 +346,15 @@ func TestAnotherAppsIncompleteSuiteHoldsSettlement(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAVerdictAppSuiteRecordedBeforeTheSettingDoesNotHoldTheHead(t *testing.T) {
+	t.Parallel()
 	d := newVerdictDeployment(t)
 	before := verdictListenerOn(d, "")
 	before.recorded(800, "queued", fmt.Sprint(verdictApp))
 
 	after := verdictListenerOn(d, fmt.Sprint(verdictApp))
 	after.suite(800, "completed", "completed", "success", verdictApp)
-	if !strings.Contains(after.logged.String(), "ci: left out the verdict App's own check suite suite=800") {
-		t.Fatalf("the listener with the setting logged\n%s\nwant the verdict App's completed suite left out", after.logged.String())
+	if !strings.Contains(d.logged(), "ci: left out the verdict App's own check suite suite=800") {
+		t.Fatalf("the listener with the setting logged\n%s\nwant the verdict App's completed suite left out", d.logged())
 	}
 	after.suite(900, "completed", "completed", "success", actionsApp)
 	after.run(1, "build", "success", actionsApp)
@@ -332,6 +365,7 @@ func TestAVerdictAppSuiteRecordedBeforeTheSettingDoesNotHoldTheHead(t *testing.T
 }
 
 func TestAnotherAppsSuiteRecordedBeforeTheSettingStillHoldsTheHead(t *testing.T) {
+	t.Parallel()
 	d := newVerdictDeployment(t)
 	before := verdictListenerOn(d, "")
 	before.recorded(810, "queued", fmt.Sprint(actionsApp))

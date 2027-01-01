@@ -4,6 +4,7 @@ import type {
   CommentThreadPage,
   MessageThreadPage,
 } from "@legion/contracts";
+import type { ReferencedByRowsV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type InfiniteData,
   type Mutation,
@@ -43,13 +44,13 @@ import type {
   MyAnswersResponse,
   MyRepliesResponse,
   MyReplyRow,
+  PageOfPersonNode,
   PersonNode,
-  PersonNodes,
   ReferenceLink,
   ReferenceTarget,
   ReplyBlockWithTrees,
-  SearchResponse,
   SearchResult,
+  SearchResultsV2,
   Version,
 } from "./types";
 import { byViewer } from "./write-events";
@@ -133,15 +134,19 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
         ? markedThreadPage(answer, post)
         : undefined,
   people: (answer, post) =>
-    isPages<PersonNodes>(answer)
+    isPages<PageOfPersonNode>(answer)
       ? markedPages(answer, (page) => markedPersonPage(page, post))
       : undefined,
   "reference-targets": (answer, post) =>
     post.names === undefined
       ? undefined
       : markedNamesRead(answer as ReferenceTargetsAnswer | undefined, post.names, post.mark),
+  "referenced-by": (answer, post) =>
+    isPages<ReferencedByRowsV2>(answer)
+      ? markedPages(answer, (page) => markedReferencedByPage(page, post))
+      : undefined,
   "references to": (answer, post) => markedGraphRead(answer as GraphReferences, post),
-  search: (answer, post) => markedSearch(answer as SearchResponse, post),
+  search: (answer, post) => markedSearch(answer as SearchResultsV2, post),
 };
 
 const THREADS_PAGE_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
@@ -189,9 +194,6 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
     "the text of the document a definition cites, read to name the block it cites: the document's own words, an accepted suggestion's among them since the accept, and each block's count of comments and asks, never a comment's body",
   definition:
     "one of the reader's own definitions: the words they selected in an ask or a document, what the record says they mean, and the asking session's answer to its side question, which Dispatch keeps with the definition and writes as no message (`answerDefinitionFrame`)",
-  delivery: "the delivery dashboard's prefix: runs, jobs and measures",
-  "delivery run": "one deploy run with its jobs",
-  "delivery timeline": "the delivery timeline's pull requests and runs",
   "delivery-settings": "the delivery timeline's configuration",
   "doc-summary": "a document's name and owner for a link's card (census C.15)",
   "document-read": "the version of a document the reader last read",
@@ -232,6 +234,8 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "me asks":
     "the reader's counts of asks: numbers, session ids and issue keys, no ask row and no text",
   "project-access": "a project's owner, visibility and access list",
+  "me-inbox":
+    "the counts of the reader's one Inbox read (GET /api/v2/me/inbox?shape=counts): numbers alone, no row and no text",
   "new-issue-settings": "the label and session a new issue from the bar takes",
   priorities: "the priorities and the work under them",
   "priorities full": "the priorities and the work under them",
@@ -239,8 +243,9 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "priorities summary": "the two counts of work under no priority and parked under one",
   project: "a project's documents by name, as `artifacts` lists an issue's",
   "project-default-assignees": "each project's default assignee",
-  "project-flow": "a project's Delivery and Pipeline numbers, read from telemetry views",
   projects: "the projects",
+  "referenced-by-count":
+    "how many rows an issue's Referenced by list holds (`referencedByCountQuery`): a number",
   "references questions": "which asks a source cites, by id (census C.15)",
   related: "issues related by their words, printed by owner label alone (census C.15)",
   signins: "the reader's sign-ins",
@@ -823,7 +828,7 @@ function carriesPostBody(event: DispatchEvent, kind: CorrectedPost["kind"]): eve
   return POST_BODY_EVENTS[kind][event.type] === true;
 }
 
-const BODY_TREE = "payload.body";
+const POST_WORD_TREES: readonly string[] = ["payload.body", "payload.suggestion.replace_with"];
 
 function markedEvent(event: DispatchEvent, post: CorrectedPost): DispatchEvent | undefined {
   if (!carriesPostBody(event, post.kind) || event.payload.id !== post.id) {
@@ -835,7 +840,7 @@ function markedEvent(event: DispatchEvent, post: CorrectedPost): DispatchEvent |
     return { ...event, payload: { ...event.payload, edited_at: editedAt } } as DispatchEvent;
   }
   const deleted = { deleted_at: mark.deletion.at, deleted_by: mark.deletion.by };
-  const trees = withoutBodyTree(event.trees);
+  const trees = withoutPostTrees(event.trees);
   if ("suggestion" in event.payload) {
     const { body: _body, body_truncated: _cut, suggestion: _suggestion, ...kept } = event.payload;
     const anchor =
@@ -848,14 +853,13 @@ function markedEvent(event: DispatchEvent, post: CorrectedPost): DispatchEvent |
   return { ...event, payload: { ...kept, ...deleted }, trees } as DispatchEvent;
 }
 
-function withoutBodyTree(
+function withoutPostTrees(
   trees: Readonly<Record<string, DisplayTree>> | undefined
 ): Readonly<Record<string, DisplayTree>> | undefined {
-  if (trees === undefined || !(BODY_TREE in trees)) {
-    return trees;
-  }
-  const { [BODY_TREE]: _tree, ...kept } = trees;
-  return kept;
+  if (trees === undefined) return undefined;
+  return Object.fromEntries(
+    Object.entries(trees).filter(([path]) => !POST_WORD_TREES.includes(path))
+  );
 }
 
 function isThreadPage(answer: unknown): answer is MyRepliesResponse {
@@ -901,11 +905,14 @@ function markedThreadRow(row: MyReplyRow, post: CorrectedPost): MyReplyRow | und
   return marked;
 }
 
-function markedPersonPage(page: PersonNodes, post: CorrectedPost): PersonNodes | undefined {
-  const rows = markEach(page.rows, (row) =>
+function markedPersonPage(
+  page: PageOfPersonNode,
+  post: CorrectedPost
+): PageOfPersonNode | undefined {
+  const items = markEach(page.items, (row) =>
     row.kind === post.kind && row.id === post.id ? markedPersonNode(row, post.mark) : undefined
   );
-  return rows === undefined ? undefined : { ...page, rows };
+  return items === undefined ? undefined : { ...page, items };
 }
 
 function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
@@ -916,11 +923,11 @@ function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
   return { ...kept, ...deletionMarks(mark.deletion), title: "" };
 }
 
-function markedSearch(answer: SearchResponse, post: CorrectedPost): SearchResponse | undefined {
-  const results = markEach(answer.results, (hit) =>
+function markedSearch(answer: SearchResultsV2, post: CorrectedPost): SearchResultsV2 | undefined {
+  const items = markEach(answer.items, (hit) =>
     hit.kind === post.kind && hit.id === post.id ? markedHit(hit, post.mark) : undefined
   );
-  return results === undefined ? undefined : { ...answer, results };
+  return items === undefined ? undefined : { ...answer, items };
 }
 
 function markedHit(hit: SearchResult, mark: PostMark): SearchResult {
@@ -967,6 +974,14 @@ function markedGraphRead(read: GraphReferences, post: CorrectedPost): GraphRefer
     : { ...read, edges: edges ?? read.edges, node: node ?? read.node };
 }
 
+function markedReferencedByPage(
+  page: ReferencedByRowsV2,
+  post: CorrectedPost
+): ReferencedByRowsV2 | undefined {
+  const items = markEach(page.items, (edge) => markedEdge(edge, post));
+  return items === undefined ? undefined : { ...page, items };
+}
+
 function markedEdge(edge: GraphEdge, post: CorrectedPost): GraphEdge | undefined {
   const node = markedGraphNode(edge.node as GraphReferences["node"], post);
   if (node === undefined) {
@@ -996,7 +1011,11 @@ function markedReferenceLink(row: ReferenceLink, post: CorrectedPost): Reference
   if (node === undefined) {
     return undefined;
   }
-  return post.mark.kind === "edited" ? { ...row, node } : { ...row, name: "", node };
+  if (post.mark.kind === "edited") {
+    return { ...row, node };
+  }
+  const { name_tree: _tree, ...kept } = row;
+  return { ...kept, name: "", node };
 }
 
 function markedGraphNode(
@@ -1042,7 +1061,7 @@ function markedNamesRead(
 }
 
 function deletedTarget(target: ReferenceTarget, deleted: PostDeletion): ReferenceTarget {
-  const { deleted_by: _by, text_tree: _tree, ...kept } = target;
+  const { deleted_by: _by, name_tree: _name, text_tree: _tree, ...kept } = target;
   return {
     ...kept,
     ...deletionMarks(deleted),

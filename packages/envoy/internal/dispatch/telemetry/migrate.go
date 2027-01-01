@@ -36,25 +36,45 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1`
 
 const readRecordedStatement = "SELECT version, name, checksum, applied_checksum FROM events.legion_schema_versions FINAL ORDER BY version FORMAT JSONEachRow"
 
-type Lock func(ctx context.Context, fn func(context.Context) error) error
+// Lock runs fn while its caller holds the key that one runner of the migrations holds at a time.
+// held answers an error once the session that holds the key has ended, after which another runner
+// can hold it.
+type Lock func(ctx context.Context, fn func(ctx context.Context, held func(context.Context) error) error) error
 
-func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
+// EmbeddedSchema is the event store's migrations that this build holds, in version order.
+func EmbeddedSchema() ([]pgmigrate.Migration, error) {
 	migrations, err := embeddedSchema()
 	if err != nil {
 		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
 	}
-	return migrate(ctx, client, lock, migrations)
+	return migrations, nil
 }
 
-func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigrate.Migration) ([]int, error) {
+func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
+	migrations, err := EmbeddedSchema()
+	if err != nil {
+		return nil, err
+	}
+	return MigrateWith(ctx, client, lock, migrations)
+}
+
+// MigrateWith applies those of migrations that the store does not record, in their order, while lock
+// holds the key.
+func MigrateWith(ctx context.Context, client *Client, lock Lock, migrations []pgmigrate.Migration) ([]int, error) {
 	for _, migration := range migrations {
 		if migration.NonTransactional {
 			return nil, fmt.Errorf("clickhouse migration %s carries the Postgres runner's non-transactional marker, which this runner has no use for; none applied", migration.Name)
 		}
 	}
 	var applied []int
-	err := lock(ctx, func(ctx context.Context) error {
-		if err := client.Exec(ctx, versionTableDDL); err != nil {
+	err := lock(ctx, func(ctx context.Context, held func(context.Context) error) error {
+		exec := func(ctx context.Context, statement string) error {
+			if err := held(ctx); err != nil {
+				return fmt.Errorf("the run no longer holds the migration key, so it sends no further statement: %w", err)
+			}
+			return client.Exec(ctx, statement)
+		}
+		if err := exec(ctx, versionTableDDL); err != nil {
 			return fmt.Errorf("make %s: %w", versionTable, err)
 		}
 		recorded, err := readRecorded(ctx, client)
@@ -75,7 +95,7 @@ func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigr
 			if done[migration.Version] {
 				continue
 			}
-			if err := apply(ctx, client, migration); err != nil {
+			if err := apply(ctx, exec, migration); err != nil {
 				return err
 			}
 			applied = append(applied, migration.Version)
@@ -148,13 +168,13 @@ func readRecorded(ctx context.Context, client *Client) ([]pgmigrate.Recorded, er
 	return recorded, nil
 }
 
-func apply(ctx context.Context, client *Client, migration pgmigrate.Migration) error {
+func apply(ctx context.Context, exec func(ctx context.Context, statement string) error, migration pgmigrate.Migration) error {
 	statements, err := Statements(migration.SQL)
 	if err != nil {
 		return fmt.Errorf("clickhouse migration %s: %w", migration.Name, err)
 	}
 	for index, statement := range statements {
-		if err := client.Exec(ctx, statement); err != nil {
+		if err := exec(ctx, statement); err != nil {
 			return fmt.Errorf("clickhouse migration %s, statement %d of %d: %w", migration.Name, index+1, len(statements), err)
 		}
 	}
@@ -163,7 +183,7 @@ func apply(ctx context.Context, client *Client, migration pgmigrate.Migration) e
 	if err != nil {
 		return err
 	}
-	if err := client.Exec(ctx, "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum) FORMAT JSONEachRow\n"+string(row)); err != nil {
+	if err := exec(ctx, "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum) FORMAT JSONEachRow\n"+string(row)); err != nil {
 		return fmt.Errorf("record clickhouse migration %s: %w", migration.Name, err)
 	}
 	return nil
@@ -225,26 +245,3 @@ func closing(text string, open int) (int, bool) {
 	}
 	return 0, false
 }
-
-type Grant struct {
-	Privileges  string
-	On          string
-	GrantOption bool
-}
-
-var SchemaGrants = []Grant{
-	{Privileges: "SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW", On: "events.*", GrantOption: true},
-	{Privileges: "CREATE ROLE, CLUSTER", On: "*.*"},
-	{Privileges: "ALTER ROLE", On: RoleReader},
-	{Privileges: "ALTER ROLE", On: RoleDispatchReader},
-}
-
-var BusWriterGrants = []Grant{
-	{Privileges: "INSERT, SELECT", On: "events.bus_in"},
-}
-
-const (
-	RoleReader         = "legion_reader"
-	RoleDispatchReader = "legion_dispatch_reader"
-	RoleBusWriter      = "legion_bus_writer"
-)

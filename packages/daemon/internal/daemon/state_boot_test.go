@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -48,9 +48,7 @@ func seedBootStore(t *testing.T, cfg config.Config, issue string, earlier bool, 
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch, issue_state)
 		values ($1, $1, $2, 'shipped', 'done', 1, 'done', 'A', 1, 'acme/widgets', 'main', 'done')`, issue, cfg.Project); err != nil {
 		t.Fatalf("seed the issue: %v", err)
@@ -141,10 +139,7 @@ func TestABootedDaemonPublishesItsBootEventFirst(t *testing.T) {
 			if got := slices.Sorted(maps.Keys(keys)); !reflect.DeepEqual(got, []string{"kind", "schemaVersion", "seq", "settings"}) {
 				t.Fatalf("the boot event carries the keys %v, want seq, kind, settings and schemaVersion alone", got)
 			}
-			status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-			if status != http.StatusOK {
-				t.Fatalf("GET the state = %d %s", status, body)
-			}
+			body := d.stateBody()
 			var state struct {
 				Settings json.RawMessage `json:"settings"`
 				Daemon   struct {
@@ -198,10 +193,7 @@ func TestADaemonWithNoDispatchURLWritesAndPublishesNoStateEvent(t *testing.T) {
 	}
 
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d %s", status, body)
-	}
+	body := d.stateBody()
 	var state struct {
 		Daemon map[string]json.RawMessage `json:"daemon"`
 	}
@@ -264,7 +256,7 @@ func newResetBootRig(t *testing.T) *resetBootRig {
 }
 
 func (r *resetBootRig) boot(run string, records record.Store) error {
-	w := &workflowRuntime{pool: r.pool, records: projectRecords{Store: records, project: "LEGION"}, dispatchProject: "LEGION",
+	w := &workflowRuntime{pool: r.pool, records: projectRecords{Store: records, project: "LEGION"}, projectID: "legion", dispatchProject: "LEGION",
 		gatedSteps: []record.DesignStep{record.DesignStepSpec}, log: quietLogger(),
 		engine: workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)}
 	err := w.recordBoot(context.Background(), r.st, run, api.Settings{})
@@ -287,7 +279,7 @@ func (r *resetBootRig) published(t *testing.T) ([]string, []publishedState) {
 	return got, states
 }
 
-func (r *resetBootRig) assertSpecClosedByTheReset(t *testing.T, event stateEvent) {
+func (r *resetBootRig) assertSpecClosedByTheReset(t *testing.T, event stateevent.Event) {
 	t.Helper()
 	if len(event.Changes) != 1 {
 		t.Fatalf("the reset's change names %+v, want the spec step's design-gate answer alone", event.Changes)

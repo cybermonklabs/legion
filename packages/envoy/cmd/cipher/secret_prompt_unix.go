@@ -17,7 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // pasteGapDeciseconds is how long, in tenths of a second, the terminal must stay quiet after the
@@ -814,6 +814,5 @@ func raiseSignal(sig os.Signal) bool {
 			os.Exit(1)
 		}
 	}
-	_ = syscall.Kill(os.Getpid(), s)
-	return true
+	return sendToSelf(s)
 }

@@ -66,6 +66,8 @@ function legionServer(initial: readonly LegionSetting[]): LegionServer {
   };
 }
 
+/**
+ *  kind but `user`, which the SPA's contract cannot type, hence the cast. */
 async function renderSection(
   server: LegionServer,
   human = true,
@@ -203,6 +205,8 @@ test.each([
         sent: () => writes.reduce((count, write) => count + write.mock.calls.length, 0),
         start: start === undefined ? undefined : section.getByRole("button", { name: start }),
       });
+      const writer = role === "button" ? label : "Save Legion daemon";
+      expect(section.getByRole("button", { name: writer })).toHaveAttribute("aria-busy", "true");
     } finally {
       await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
     }

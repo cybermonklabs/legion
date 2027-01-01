@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,16 +18,18 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -110,12 +113,28 @@ func wantDeliveryServed(t *testing.T, route string, recorder *httptest.ResponseR
 	}
 }
 
-func wantDeliveryFailed(t *testing.T, route string, recorder *httptest.ResponseRecorder) {
+// wantDeliveryFailed holds a delivery the silent bus failed to a 503 whose error keeps its words and
+// whose code names the bus's answer: bus_unanswered for a record write that went unanswered, and
+// for a publish the code publishFailureCode names.
+func wantDeliveryFailed(t *testing.T, route string, recorder *httptest.ResponseRecorder, code string) {
 	t.Helper()
-	if recorder.Code != http.StatusServiceUnavailable || recorder.Body.String() != "service unavailable\n" {
-		t.Fatalf("%s with the bus silent: status %d, body %q; want 503 service unavailable", route, recorder.Code, recorder.Body.String())
+	var refusal listenerwire.APIError
+	if recorder.Code != http.StatusServiceUnavailable || json.Unmarshal(recorder.Body.Bytes(), &refusal) != nil ||
+		refusal.Error != "service unavailable" || refusal.Code != code {
+		t.Fatalf("%s with the bus silent: status %d, body %q; want 503 with the error %q and the code %s",
+			route, recorder.Code, recorder.Body.String(), "service unavailable", code)
 	}
-	t.Logf("%s with the bus silent: 503 service unavailable", route)
+	t.Logf("%s with the bus silent: 503 %s", route, recorder.Body.String())
+}
+
+// publishFailureCode is the code of a webhook publish that ended with err on the silent bus:
+// maybe_stored once the publish went out and its acknowledgement never came (bus.ErrUnacknowledged),
+// since the stream may hold it, and bus_unanswered otherwise.
+func publishFailureCode(err error) string {
+	if errors.Is(err, bus.ErrUnacknowledged) {
+		return listenerwire.CodeMaybeStored
+	}
+	return listenerwire.CodeBusUnanswered
 }
 
 type observedCIRecord struct {
@@ -123,19 +142,19 @@ type observedCIRecord struct {
 	run, suite chan error
 }
 
-func (r observedCIRecord) Record(ctx context.Context, observation contracts.CIObservation) error {
-	err := r.CIRecorder.Record(ctx, observation)
+func (r observedCIRecord) Record(ctx context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
+	decision, err := r.CIRecorder.Record(ctx, observation)
 	r.run <- err
-	return err
+	return decision, err
 }
 
-func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
-	err := r.CIRecorder.RecordSuite(ctx, observation)
+func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
+	decision, err := r.CIRecorder.RecordSuite(ctx, observation)
 	r.suite <- err
-	return err
+	return decision, err
 }
 
-func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	heads, err := r.CIRecorder.RecordHeld(ctx, observation)
 	r.run <- err
 	return heads, err
@@ -144,18 +163,19 @@ func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.
 func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	const consumer = "ci-cache-roll"
+	const machineID = "ci-cache-roll"
+	consumer := bus.ListenerDurable(machineID)
 	oldClient, holder := durableHeldElsewhere(t, uri, consumer)
 	logger := logging.New("test")
 	gate := newStartingGate("v1", logger)
 	gate.open(http.NewServeMux())
 	open := func(client *bus.Client) (*listenerDeps, http.Handler, http.Handler) {
-		store, err := cistore.Open(testwait.Context(t), client.Conn, logger)
+		store, err := cistore.Open(testwait.Context(t), client.Conn, logger, cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 		if err != nil {
 			t.Fatalf("open the CI store: %v", err)
 		}
 		t.Cleanup(store.StopWatch)
-		deps := &listenerDeps{client: client, consumer: consumer, ciStore: store}
+		deps := &listenerDeps{client: client, ciStore: store}
 		served := new(atomic.Pointer[listenerDeps])
 		served.Store(deps)
 		route := webhook.GitHubHandler(webhookSecret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
@@ -180,24 +200,17 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 	client := connectWebhookBus(t, proxy.URL())
 	scan := proxy.Withhold("", `"deliver_policy":"last_per_subject"`)
 	t.Cleanup(scan.Release)
-	replacement, newReady, newRoute := open(client)
+	_, newReady, newRoute := open(client)
 	testwait.Receive(t, "the new listener's initial CI scan request", scan.Held())
 	refilling := readyzAnswer{code: http.StatusServiceUnavailable, status: "starting", err: "ci cache refilling"}
 	if got := probe(newReady); got != refilling {
 		t.Fatalf("new listener readiness with its scan held = %+v, want %+v", got, refilling)
 	}
 
-	clk := clocktest.New(time.Unix(0, 0))
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	defer cancel()
-	bound := make(chan bindOutcome, 1)
-	go func() {
-		bind, err := bindStartupListenerDurable(ctx, clk, replacement, func(msg *nats.Msg) { _ = msg.Ack() }, logger, nil)
-		bound <- bindOutcome{bind: bind, err: err}
-	}()
-	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "the first retry while the cache is cold")
-	clk.Advance(durableBindDeadline + listenerDurableBindInterval)
-	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "a retry after the old bind deadline while the CI scan is still held")
+	rig := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-new", func(_ context.Context, msg *nats.Msg) {
+		_ = msg.Ack()
+	}, testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveAwaitingBinding, 10*time.Second)
 
 	const repo = `,"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
 	const commit = `"head_sha":"abcdef1234567890abcdef1234567890abcdef12","pull_requests":[]`
@@ -218,25 +231,16 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 	}
 	send(oldRoute, "while the CI scan is held")
 	if got := probe(newReady); got != refilling {
-		t.Fatalf("new listener readiness after a bind window with its scan held = %+v, want %+v", got, refilling)
+		t.Fatalf("new listener readiness after a delivery to the old listener = %+v, want %+v", got, refilling)
 	}
 	scan.Release()
 	testwait.Eventually(t, "the new listener to become ready", func() bool { return probe(newReady) == serving })
-	clk.Advance(listenerDurableBindInterval)
-	deadline := clk.Now().Add(durableBindDeadline)
-	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "the first retry after the CI scan")
-	if !holder.IsValid() || !oldClient.SubOK() || client.SubOK() {
+	if !holder.IsValid() || rig.receiver.report().State != receiveAwaitingBinding {
 		t.Fatal("the old listener must still own the durable when the replacement becomes ready")
 	}
 	send(newRoute, "after the CI scan")
-	clk.Set(deadline.Add(-time.Millisecond))
-	awaitBindRetry(t, clk, bound, deadline, "the final retry at the new bind deadline")
 	bustest.Close(t, oldClient)
-	awaitPushBound(t, client, consumer, false, "the old listener to release the durable")
-	clk.Set(deadline)
-	if outcome := testwait.Receive(t, "the replacement to bind the released durable", bound); outcome.err != nil || !client.SubOK() {
-		t.Fatalf("handoff did not bind the replacement: %+v, SubOK = %t", outcome, client.SubOK())
-	}
+	rig.awaitState(t, receiveActive, 10*time.Second)
 }
 
 func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
@@ -307,7 +311,7 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	for _, delivery := range deliveries {
 		answer := testwait.Receive(t, delivery.event+" to answer after RecordWait", delivery.answered)
 		wantAnswerAtBudget(t, delivery.event, due, answer)
-		wantDeliveryFailed(t, "a "+delivery.event+" delivery", answer.ResponseRecorder)
+		wantDeliveryFailed(t, "a "+delivery.event+" delivery", answer.ResponseRecorder, listenerwire.CodeBusUnanswered)
 		err := testwait.Receive(t, delivery.event+" record error", delivery.result)
 		const gaveUp = "cistore: the KV call did not answer: "
 		if !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), gaveUp) {
@@ -424,7 +428,7 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 			if !errors.Is(err, wantErr) || (errors.Is(err, bus.ErrReconnecting) && !route.client.Conn.IsConnected()) {
 				t.Fatalf("%s publish error = %v, want %v on the frozen connection", route.delivery, err, wantErr)
 			}
-			wantDeliveryFailed(t, route.delivery, testwait.Receive(t, route.delivery+" to answer 503", answered))
+			wantDeliveryFailed(t, route.delivery, testwait.Receive(t, route.delivery+" to answer 503", answered), publishFailureCode(err))
 		})
 	}
 }
@@ -460,8 +464,9 @@ func TestSlackAnswerClockExpiresWithoutMovingItsSignatureClock(t *testing.T) {
 	if err := publishCtx.Err(); err != context.DeadlineExceeded {
 		t.Fatalf("Slack publish context at the answer deadline = %v, want context.DeadlineExceeded", err)
 	}
-	if err := testwait.Receive(t, "the Slack publish to end at the answer deadline", pub.result); !errors.Is(err, context.DeadlineExceeded) {
+	err := testwait.Receive(t, "the Slack publish to end at the answer deadline", pub.result)
+	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Slack publish error = %v, want context.DeadlineExceeded", err)
 	}
-	wantDeliveryFailed(t, "the Slack delivery", testwait.Receive(t, "the Slack delivery to answer 503", answered))
+	wantDeliveryFailed(t, "the Slack delivery", testwait.Receive(t, "the Slack delivery to answer 503", answered), publishFailureCode(err))
 }

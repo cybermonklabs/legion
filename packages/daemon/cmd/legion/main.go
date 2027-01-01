@@ -7,15 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"reflect"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,47 +22,31 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/listenfd"
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/daemon"
-	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/pause"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/control"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/rolerules"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/versioninfo"
 )
 
 const (
-	defaultConfigPath = "./legion.yaml"
-	stopTimeout       = 30 * time.Second
-	aliveInterval     = 20 * time.Millisecond
+	stopTimeout   = 30 * time.Second
+	aliveInterval = 20 * time.Millisecond
 )
-
-var requestTimeout = 60 * time.Second
-
-func init() {
-	programbound.Register(&requestTimeout)
-}
 
 var revision string
 
 var release string
 
 var piLegionVersion, piEnvoyVersion string
-
-func dispatchRelease() string {
-	if release != "" {
-		return release
-	}
-	return revision
-}
 
 func helpRequested(arg string) bool {
 	return arg == "-h" || arg == "-help" || arg == "--help"
@@ -76,363 +56,39 @@ func newVersionCommand(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "print the version and the commit the binary was built from",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 	}
 	contracts := cmd.Flags().Bool("contracts", false, "print this build's daemon API contract, whether its entries are numbered in the order a stamp gives or by id, and each entry's id, number and slug")
-	cmd.RunE = runs(func(context.Context, []string) int {
+	roleRules := cmd.Flags().Bool("role-rules", false, "print the value of the label org.cybermonklabs.envoy.role-rules that this build's image has to carry")
+	cmd.MarkFlagsMutuallyExclusive("contracts", "role-rules")
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
 		if *contracts {
-			printContracts(stdout)
-			return 0
-		}
-		version := "(devel)"
-		if release != "" {
-			version = release
-		} else if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-			version = info.Main.Version
-		}
-		if revision != "" {
-			fmt.Fprintf(stdout, "legion %s commit %s\n", version, revision)
+			versioninfo.Contracts(stdout)
+		} else if *roleRules {
+			fmt.Fprintln(stdout, rolerules.RoleRules)
 		} else {
-			fmt.Fprintf(stdout, "legion %s\n", version)
-		}
-		if piLegionVersion != "" && piEnvoyVersion != "" {
-			fmt.Fprintf(stdout, "plugins @sjawhar/pi-legion %s @sjawhar/pi-envoy %s\n", piLegionVersion, piEnvoyVersion)
+			versioninfo.Version(stdout, "legion", release, revision, piLegionVersion, piEnvoyVersion)
 		}
 		return 0
 	})
 	return cmd
 }
 
-func printContracts(stdout io.Writer) {
-	fmt.Fprintf(stdout, "contract %d\n", api.DaemonAPIVersion())
-	order := "id"
-	if api.ContractOrderStamped() {
-		order = "stamped"
-	}
-	fmt.Fprintf(stdout, "order %s\n", order)
-	for _, entry := range api.NumberedEntries() {
-		fmt.Fprintf(stdout, "%d %d %s\n", entry.ID, entry.Number, entry.Slug)
-	}
-}
-
-func configOnly(_ *cobra.Command, args []string) error {
-	if len(args) > 0 {
-		return usageError{fmt.Errorf("unexpected argument %q; name the configuration with --config <file>", args[0])}
-	}
-	return nil
-}
-
-func newStartCommand(stderr io.Writer) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "start",
-		Short: "run the Legion daemon from legion.yaml in the foreground",
-		Args:  configOnly,
-	}
-	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return start(ctx, *configPath, stderr) })
-	return cmd
-}
-
-func newConfigCheckCommand(stdout, stderr io.Writer) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "check",
-		Short: "check legion.yaml as `legion start` reads it, running none of its key commands, and exit without starting",
-		Args:  configOnly,
-	}
-	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = runs(func(context.Context, []string) int { return checkConfig(*configPath, stdout, stderr) })
-	return cmd
-}
-
-func applyLinkedPlugins(cfg *config.Config) {
-	k := cfg.Runtime.Kubernetes
-	if k == nil || k.Plugins != nil || piLegionVersion == "" || piEnvoyVersion == "" {
-		return
-	}
-	k.Plugins = &config.PluginsConfig{PiLegion: piLegionVersion, PiEnvoy: piEnvoyVersion}
-	k.PluginsFromBinary = true
-}
-
-func pluginsSourceWords(source string) string {
-	if source == daemon.PluginsFromBinary {
-		return "the binary"
-	}
-	return source
-}
-
-func pluginsLine(cfg config.Config) string {
-	line := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract"
-	if pair, source := daemon.ResolvedPlugins(cfg); pair != nil {
-		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
-			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
-	}
-	var claude []string
-	for _, role := range legionclaim.Roles {
-		if cfg.BackendFor(role) == runtime.BackendClaude {
-			claude = append(claude, string(role))
-		}
-	}
-	if len(claude) == 0 {
-		return line
-	}
-	return line + fmt.Sprintf(". Claude Code runs %s, whose plugin is the worker image's: a plugin-contract change for such a role is answered by a new image, not by an install.",
-		strings.Join(claude, ", "))
-}
-
-func checkConfig(configPath string, stdout, stderr io.Writer) int {
-	cfg, err := config.LoadForValidation(configPath, nil)
-	if err == nil {
-		applyLinkedPlugins(&cfg)
-	}
-	var checked daemon.CheckedNATS
-	var warnings []string
-	if err == nil {
-		checked, warnings, err = daemon.CheckStart(cfg, os.Environ())
-	}
-	if err != nil {
-		printRefusal(stderr, "legion config check", err)
-		return 1
-	}
-	ok := "Config OK: project=" + cfg.Project + " design-gate-steps=" + designGateSteps(cfg.Gates.Steps())
-	if checked.PaneUser != "" {
-		ok += " nats-nkey-user=" + checked.PaneUser
-	}
-	if checked.DaemonUser != "" {
-		ok += " nats-daemon-nkey-user=" + checked.DaemonUser
-	}
-	if checked.DaemonServiceAccount != "" {
-		ok += " nats-daemon-service-account=" + checked.DaemonServiceAccount
-	}
-	fmt.Fprintln(stdout, ok)
-	for _, warning := range slices.Concat(cfg.Warnings, warnings) {
-		fmt.Fprintln(stdout, warning)
-	}
-	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
-		fmt.Fprintln(stdout, productionCheckLine(key, cfg.Projects[key]))
-		fmt.Fprintln(stdout, defaultStepsLine(key, cfg.Projects[key]))
-		if line := watchedWorkflowsLine(key, cfg.Projects[key]); line != "" {
-			fmt.Fprintln(stdout, line)
-		}
-	}
-	fmt.Fprintln(stdout, modelsLine(cfg))
-	if line, ok := planGuidanceLine(cfg); ok {
-		fmt.Fprintln(stdout, line)
-	}
-	for _, rename := range cfg.RepositoryRenames.Pairs() {
-		fmt.Fprintf(stdout, "repository rename: %s and %s are one repository wherever the daemon compares a name; keep the pair configured for as long as any record names %s\n",
-			rename.From, rename.To, rename.From)
-	}
-	deployment := daemon.Deployment(cfg)
-	for _, gap := range deployment.OpenFromConfiguration() {
-		fmt.Fprintln(stdout, gap.OpenLine())
-	}
-	if setting, unavailable := pause.Unavailable(cfg); unavailable {
-		fmt.Fprintln(stdout, "pause unavailable: "+string(setting))
-	}
-	if line, derived := daemon.IntakeHandlerLimitLine(cfg); derived {
-		fmt.Fprintln(stdout, line)
-	}
-	if cfg.Runtime.Name == "kubernetes" {
-		if line := deployment.BurstableLine(); line != "" {
-			fmt.Fprintln(stdout, "resources: "+line)
-		}
-		if line, derived := daemon.ProbeBudgetLine(cfg); derived {
-			fmt.Fprintln(stdout, line)
-		}
-		if pod := cfg.Runtime.Kubernetes.Pod; pod.ControllerServiceAccount != "" {
-			fmt.Fprintln(stdout, controllerAccountLine(pod, cfg.Runtime.Kubernetes.RepositoryCache))
-		}
-		cache := cfg.Runtime.Kubernetes.RepositoryCache
-		fmt.Fprintf(stdout, "repository cache: a %s volume for each repository a live record names, fetched from GitHub every %d minutes, kept %d hours after no live record names it; its container reserves cpu %s, memory %s, ephemeral storage %s under %s\n",
-			cache.Volume, cache.RefreshMinutes, cache.RetainHours, reservedUnder(cache.Resources.CPURequest, cache.Resources.CPU),
-			reservedUnder(cache.Resources.MemoryRequest, cache.Resources.Memory), cache.Resources.EphemeralStorageRequest, cache.Resources.EphemeralStorage)
-		fmt.Fprintln(stdout, pluginsLine(cfg))
-	}
-	return 0
-}
-
-func planGuidanceLine(cfg config.Config) (string, bool) {
-	if cfg.PlanGuidancePath == "" {
-		return "", false
-	}
-	return "plan_guidance: " + cfg.PlanGuidancePath + " — each owner's system prompt carries this guidance after its addressing; Legion requires none of it", true
-}
-
-func designGateSteps(steps []record.DesignStep) string {
-	if len(steps) == 0 {
-		return "none"
-	}
-	return strings.Join(record.StepNames(steps), ",")
-}
-
-func productionCheckLine(key string, project config.Project) string {
-	effect := "no production check"
-	if role := project.ProductionCheck; role != "" {
-		effect = fmt.Sprintf("a production check the %s works", role)
-	}
-	return fmt.Sprintf("projects.%s.production_check: %s — a merge that closes one of its issues opens %s",
-		key, project.ProductionCheckWord(), effect)
-}
-
-func modelsLine(cfg config.Config) string {
-	models := cfg.ModelsShown()
-	if len(models) == 0 {
-		return "models: none"
-	}
-	return "models: " + strings.Join(models, ", ")
-}
-
-func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheConfig) string {
-	others := pod.ServiceAccount + " (runtime.kubernetes.pod.service_account)"
-	if pod.ServiceAccount == "" {
-		others = "the namespace's default (runtime.kubernetes.pod.service_account is unset)"
-	}
-	line := "controller service account: the controller's pod runs as " + pod.ControllerServiceAccount +
-		" (runtime.kubernetes.pod.controller_service_account); "
-	if cache.Bucket == "" {
-		return line + "every other pod runs as " + others
-	}
-	return line + "every other pod but a repository cache's runs as " + others +
-		"; a repository cache's pod runs as " + cache.ServiceAccount + " (runtime.kubernetes.repository_cache.service_account)"
-}
-
-func defaultStepsLine(key string, project config.Project) string {
-	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it",
-		key, strings.Join(plan.Written(project.RunsByDefault()), ", "))
-}
-
-func watchedWorkflowsLine(key string, project config.Project) string {
-	if len(project.WatchedWorkflows) == 0 {
-		return ""
-	}
-	entries := make([]string, len(project.WatchedWorkflows))
-	for i, workflow := range project.WatchedWorkflows {
-		entries[i] = fmt.Sprintf("%q", workflow.String())
-	}
-	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — each workflow's runs on its repository's default branch, of the events after its @, and no run a pull request names: "+
-		"the daemon alerts on each failed one where its %s names a topic, and where it names none logs each such alert as having no recipient",
-		key, strings.Join(entries, ", "), alertline.TopicVariable)
-}
-
-func reservedUnder(request, limit string) string {
-	if request == limit {
-		return limit
-	}
-	return request + " under " + limit
-}
-
-func start(ctx context.Context, configPath string, stderr io.Writer) int {
-	log := slog.New(slog.NewJSONHandler(stderr, redact.HandlerOptions(nil)))
-	slog.SetDefault(log)
-
-	inherited, socket, err := adoptListenFD()
-	if err != nil {
-		printRefusal(stderr, "legion start", err)
-		return 1
-	}
-	if inherited != nil {
-		defer inherited.Close()
-	}
-	cfg, err := config.Load(configPath, nil)
-	if err != nil {
-		printRefusal(stderr, "legion start", err)
-		return 1
-	}
-	for _, warning := range cfg.Warnings {
-		log.Warn(warning)
-	}
-	if inherited != nil {
-		bind := listenfd.Setting{Name: "bind", Value: cfg.Bind, Set: true}
-		port := listenfd.Setting{Name: "port", Value: strconv.Itoa(cfg.Port), Set: true}
-		if err := socket.CheckAgainst(bind, port); err != nil {
-			printRefusal(stderr, "legion start: "+configPath, err)
-			return 1
-		}
-	}
-	applyLinkedPlugins(&cfg)
-	cfg.Revision = revision
-	absoluteConfig, err := filepath.Abs(configPath)
-	if err != nil {
-		printRefusal(stderr, "legion start: resolve "+configPath, err)
-		return 1
-	}
-	legions, err := registryPath()
-	if err != nil {
-		printRefusal(stderr, "legion start", err)
-		return 1
-	}
-
-	held, claimed, err := registry.Claim(legions, registry.Entry{
-		Team:       cfg.Project,
-		ConfigPath: absoluteConfig,
-		PID:        os.Getpid(),
-		Port:       cfg.Port,
-		Bind:       cfg.Bind,
-		StateDir:   cfg.StateDir,
-		StartedAt:  time.Now().UTC(),
-	})
-	if err != nil {
-		printRefusal(stderr, "legion start", err)
-		return 1
-	}
-	if !claimed {
-		fmt.Fprintf(stderr, "legion start: %s is already running (pid %d)\n", cfg.Project, held.PID)
-		return 1
-	}
-	defer func() {
-		if err := registry.RemoveIf(legions, cfg.Project, os.Getpid()); err != nil {
-			printRefusal(stderr, "legion start", err)
-		}
-	}()
-
-	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease()); err != nil {
-		printRefusal(stderr, "legion start", err)
-		return 1
-	}
-	return 0
-}
-
-func printRefusal(stderr io.Writer, prefix string, err error) {
-	fmt.Fprintf(stderr, "%s: %s\n", prefix, redact.URLCredentials(err.Error()))
-}
-
-const listenFDVariable = "LEGION_LISTEN_FD"
-
-func adoptListenFD() (net.Listener, listenfd.Socket, error) {
-	value, set := os.LookupEnv(listenFDVariable)
-	if !set {
-		return nil, listenfd.Socket{}, nil
-	}
-	socket, err := listenfd.Inspect(listenFDVariable, value)
-	if err != nil {
-		return nil, listenfd.Socket{}, err
-	}
-	listener, err := listenfd.Adopt(socket)
-	if err != nil {
-		return nil, listenfd.Socket{}, err
-	}
-	if err := os.Unsetenv(listenFDVariable); err != nil {
-		_ = listener.Close()
-		return nil, listenfd.Socket{}, fmt.Errorf("unset %s once its socket is adopted: %w", listenFDVariable, err)
-	}
-	return listener, socket, nil
-}
-
 func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "stop",
 		Short: "stop the daemon registered for legion.yaml's project",
-		Args:  configOnly,
+		Args:  clicmd.ConfigOnly,
 	}
-	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = runs(func(context.Context, []string) int { return stopLegion(*configPath, stdout, stderr) })
+	configPath := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml")
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int { return stopLegion(*configPath, stdout, stderr) })
 	return cmd
 }
 
 func stopLegion(configPath string, stdout, stderr io.Writer) int {
 	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
-		printRefusal(stderr, "legion stop", err)
+		redact.PrintRefusal(stderr, "legion stop", err)
 		return 1
 	}
 	entry, found, err := findLegion(cfg.Project)
@@ -445,23 +101,22 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	if !registry.Alive(entry.PID) {
-		legions, err := registryPath()
+	gone := !registry.Alive(entry)
+	if gone {
+		if err := removeRegistration(entry); err != nil {
+			fmt.Fprintf(stderr, "legion stop: %v\n", err)
+			return 1
+		}
+	} else {
+		gone, err = stopRegistered(context.Background(), entry)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion stop: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "legion stop: %s: %v\n", cfg.Project, err)
 			return 1
 		}
-		if err := registry.RemoveIf(legions, cfg.Project, entry.PID); err != nil {
-			fmt.Fprintf(stderr, "legion stop: %v\n", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "legion %s: not running (removed the entry of pid %d, which is gone)\n",
-			cfg.Project, entry.PID)
-		return 0
 	}
-	if err := stopProcess(entry.PID); err != nil {
-		fmt.Fprintf(stderr, "legion stop: %v\n", err)
-		return 1
+	if gone {
+		_, _ = fmt.Fprintf(stdout, "legion %s: not running (removed the entry of pid %d, which is gone)\n", cfg.Project, entry.PID)
+		return 0
 	}
 	fmt.Fprintf(stdout, "legion %s: stopped (pid %d)\n", cfg.Project, entry.PID)
 	return 0
@@ -470,12 +125,12 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
-		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the claims nothing will wake, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
-		Args:  configOnly,
+		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
+		Args:  clicmd.ConfigOnly,
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names, which the state read presents; the operator_token_file of the legion.yaml the command reads when it is left out", stdout, stderr)
 	asJSON := cmd.Flags().Bool("json", false, "print the state as the daemon serves it")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
 	return cmd
 }
 
@@ -487,16 +142,16 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	if !ok {
 		return 1
 	}
-	if op.bearer == "" && op.configuredTokenFile != "" {
-		bearer, err := config.ReadSecretPointer("operator_token_file", op.configuredTokenFile)
+	if op.Bearer == "" && c.configuredTokenFile != "" {
+		bearer, err := config.ReadSecretPointer("operator_token_file", c.configuredTokenFile)
 		if err != nil {
-			printRefusal(c.stderr, c.name(), err)
+			redact.PrintRefusal(c.stderr, c.name(), err)
 			return 1
 		}
-		op.bearer = bearer
+		op.Bearer = bearer
 	}
-	address := op.base
-	body, err := get(ctx, address+"/legion/v1/state", op.bearer)
+	address := op.Base
+	body, err := get(ctx, address+"/legion/v1/state", op.Bearer)
 	if err != nil {
 		fmt.Fprintf(stderr, "legion state: %v\n", err)
 		return 1
@@ -545,7 +200,6 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	}
 	fmt.Fprintln(stdout, awaitingSummary(state.Issues))
 	fmt.Fprintln(stdout, checksSummary(openChecks(state.Issues)))
-	fmt.Fprintln(stdout, mergeWaitsSummary(mergeWaits(state.Issues)))
 	fmt.Fprintln(stdout, roundsSummary(state.Issues))
 	fmt.Fprintln(stdout, openCallsSummary(state.Issues))
 	fmt.Fprintln(stdout, entrySummary(state.Issues))
@@ -558,10 +212,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	}
 	fmt.Fprintln(stdout, pendingSummary(state.PendingStatusWrites))
 	fmt.Fprintln(stdout, heldSummary(state.HeldOutboxRows))
-	for _, line := range branchRefusedLines(state.Issues) {
-		fmt.Fprintln(stdout, line)
-	}
-	fmt.Fprintln(stdout, strandedSummary(state.StrandedClaims, strandedSuspenders(ctx, op, state.StrandedClaims)))
+
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
 	}
@@ -569,6 +220,9 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 		fmt.Fprintln(stdout, line)
 	}
 	for _, line := range webhookAppLines(state.Repositories.WithoutWebhookApp) {
+		fmt.Fprintln(stdout, line)
+	}
+	if line := keptVolumesLine(state.KeptVolumes); line != "" {
 		fmt.Fprintln(stdout, line)
 	}
 	fmt.Fprintln(stdout, consumerNamesLine(state.Settings))
@@ -579,6 +233,16 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 		fmt.Fprintln(stdout, line)
 	}
 	return 0
+}
+
+func keptVolumesLine(kept *api.KeptVolumesView) string {
+	if kept == nil {
+		return ""
+	}
+	if kept.Limit == nil {
+		return fmt.Sprintf("kept claims %d, no limit", kept.Claims)
+	}
+	return fmt.Sprintf("kept claims %d of limit %d; %d kept volumes refused at the limit since the daemon started", kept.Claims, *kept.Limit, kept.Refusals)
 }
 
 func blockedSummary(blocked []api.BlockedIssue) string {
@@ -624,18 +288,21 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 }
 
 func admissionRankLine(rank api.AdmissionRankView) string {
-	if rank.ReadAt == nil {
+	setting := strings.ReplaceAll(string(rank.Setting), "_", " ")
+	switch {
+	case rank.ReadAt != nil:
+		line := fmt.Sprintf("rank: %s, read %s", setting, rank.ReadAt.UTC().Format(time.RFC3339Nano))
 		if rank.Unread != nil {
-			return "rank: not read yet: " + rank.Unread.Reason
+			line += "; unread: " + rank.Unread.Reason
 		}
+		return line
+	case rank.Unread != nil:
+		return "rank: not read yet: " + rank.Unread.Reason
+	case rank.Setting != "":
+		return fmt.Sprintf("rank: %s, committed revision %d", setting, rank.Revision)
+	default:
 		return "rank: not read yet"
 	}
-	line := fmt.Sprintf("rank: %s, read %s", strings.ReplaceAll(string(rank.Setting), "_", " "),
-		rank.ReadAt.UTC().Format(time.RFC3339Nano))
-	if rank.Unread != nil {
-		line += "; unread: " + rank.Unread.Reason
-	}
-	return line
 }
 
 func waitingLineLines(waiting []string, issues map[string]api.Issue) []string {
@@ -824,93 +491,6 @@ func checksSummary(checks []issueCheck) string {
 		len(checks), oldest.issue, oldest.check.PullRequest, merge, oldest.check.Role, look, oldest.check.NextWakeAt.UTC().Format(time.RFC3339))
 }
 
-type issueMergeWait struct {
-	issue string
-	wait  api.MergeWaitView
-	pull  *api.PullRequestView
-	own   *api.PullRequestView
-}
-
-func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
-	var waits []issueMergeWait
-	for key, issue := range issues {
-		if issue.MergeWait != nil {
-			var pull *api.PullRequestView
-			if len(issue.Tasks) > 0 {
-				tasks := make([]plan.Task, len(issue.Tasks))
-				for i := range issue.Tasks {
-					task := &issue.Tasks[i]
-					tasks[i] = plan.Task{ID: task.ID, Needs: task.Needs}
-				}
-				if sinks := plan.Sinks(tasks); len(sinks) == 1 {
-					for i := range issue.Tasks {
-						task := &issue.Tasks[i]
-						if task.ID == sinks[0] && task.PullRequest != nil && reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
-							pull = task.PullRequest
-							break
-						}
-					}
-				}
-			}
-			if pull == nil {
-				pull = issue.PullRequest
-				if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
-					pull = &issue.PullRequests[i].PullRequestView
-				}
-			}
-			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: pull, own: issue.PullRequest})
-		}
-	}
-	slices.SortFunc(waits, func(a, b issueMergeWait) int {
-		return cmp.Or(olderHead(a.wait.HeadUpdatedAt, b.wait.HeadUpdatedAt), cmp.Compare(a.issue, b.issue))
-	})
-	return waits
-}
-
-func olderHead(a, b *time.Time) int {
-	switch {
-	case a == nil && b == nil:
-		return 0
-	case a == nil:
-		return 1
-	case b == nil:
-		return -1
-	}
-	return a.Compare(*b)
-}
-
-func mergeWaitsSummary(waits []issueMergeWait) string {
-	if len(waits) == 0 {
-		return "merge waits: none"
-	}
-	oldest := waits[0]
-	head := oldest.wait.WaitsOn
-	if len(head) > 7 {
-		head = head[:7]
-	}
-	number := "#unrecorded"
-	if pull := oldest.pull; pull != nil {
-		number = "#" + strconv.Itoa(pull.Number)
-		if oldest.own != nil && !strings.EqualFold(pull.Repo, oldest.own.Repo) {
-			number = pull.Repo + number
-		}
-	}
-	var reading string
-	state, at := oldest.wait.MergeState, oldest.wait.StateReadAt
-	switch {
-	case state != "" && at != nil:
-		reading = "GitHub said " + state + ", read " + at.UTC().Format(time.RFC3339)
-	case state != "":
-		reading = "GitHub said " + state + ", read time not recorded"
-	case at != nil:
-		reading = "read " + at.UTC().Format(time.RFC3339) + " with no merge state"
-	default:
-		reading = "no read recorded for this head"
-	}
-	return fmt.Sprintf("merge waits: %d; the oldest head, %s %s, head %s, %s",
-		len(waits), oldest.issue, number, head, reading)
-}
-
 type issueRound struct {
 	issue string
 	round string
@@ -965,7 +545,11 @@ type claimCall struct {
 func openCalls(issues map[string]api.Issue) []claimCall {
 	var calls []claimCall
 	open := func(issue, label string, view api.ClaimView) {
-		if view.State != string(supervise.StateWorking) || openCallWord(view.Step) == "" {
+		inTurn := view.State == string(supervise.StateWorking)
+		if view.InTurn != nil {
+			inTurn = *view.InTurn
+		}
+		if !inTurn || openCallWord(view.Step) == "" {
 			return
 		}
 		calls = append(calls, claimCall{issue: issue, role: label, step: *view.Step})
@@ -1016,50 +600,10 @@ func heldSummary(held []api.HeldOutboxRow) string {
 		len(held), longest.Kind, longest.ID, longest.Issue, time.Duration(longest.WaitedSeconds)*time.Second, longest.WaitsOn)
 }
 
-func branchRefusedLines(issues map[string]api.Issue) []string {
-	var lines []string
-	for _, key := range slices.Sorted(maps.Keys(issues)) {
-		refused := issues[key].BranchRefused
-		if refused == nil {
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("  %s row %d, %s refused as %s at %s: %s",
-			key, refused.Row, refused.Write, refused.Kind, refused.At.UTC().Format(time.RFC3339), terminalText(refused.Reason)))
-	}
-	if len(lines) == 0 {
-		return []string{"refused issue branches: none"}
-	}
-	return append([]string{fmt.Sprintf("refused issue branches: %d", len(lines))}, lines...)
-}
-
-var strandedPhrases = map[api.StrandedMove]string{
-	api.StrandedResume:           "resume",
-	api.StrandedSuspendedWorkers: "suspended workers, each brought back as its suspendedBy calls for (legion claims list --json)",
-	api.StrandedReleasedNoResume: "released, woken over ten minutes ago and the pod never came back",
-	api.StrandedRetry:            "failed, retry",
-	api.StrandedWorkflowStart:    "failed or retired, needs a workflow start: the architect's retry_or_escalate of a held phase, a transition into the phase, or a tree close and re-admission",
-}
-
-func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) string {
-	if len(stranded) == 0 {
-		return "claims nothing will wake: none"
-	}
-	grouped := api.StrandedByMove(stranded, suspended)
-	var groups []string
-	for _, move := range api.StrandedMoves() {
-		if named := grouped[move]; len(named) > 0 {
-			groups = append(groups, strandedPhrases[move]+" "+strings.Join(named, ", "))
-		}
-	}
-	return fmt.Sprintf("claims nothing will wake: %d — %s", len(stranded), strings.Join(groups, "; "))
-}
-
 type entryBehind struct {
 	issue, task  string
 	role         legionclaim.Role
-	numbered     bool
 	entry, given int64
-	arms         []record.ArchitectStallArm
 }
 
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
@@ -1067,22 +611,14 @@ func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	for _, key := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[key]
 		if legionclaim.IsTreeRoot(key, issue.Tree) {
-			if len(issue.ArchitectStalls) == 0 {
-				continue
-			}
-			row := entryBehind{issue: key, role: legionclaim.RoleArchitect, arms: issue.ArchitectStalls}
-			if entry, given, works := architectEntry(issue); works {
-				row.numbered, row.entry, row.given = true, entry, given
-			}
-			behind = append(behind, row)
 			continue
 		}
 		if phaseWorkerBehind(issue.PhaseEntryRole, issue.PhaseEntry, issue.GivenEntry) {
-			behind = append(behind, entryBehind{issue: key, role: issue.PhaseEntryRole, numbered: true, entry: issue.PhaseEntry, given: issue.GivenEntry})
+			behind = append(behind, entryBehind{issue: key, role: issue.PhaseEntryRole, entry: issue.PhaseEntry, given: issue.GivenEntry})
 		}
 		for _, task := range issue.Tasks {
 			if phaseWorkerBehind(task.PhaseEntryRole, task.PhaseEntry, task.GivenEntry) {
-				behind = append(behind, entryBehind{issue: key, task: task.ID, role: task.PhaseEntryRole, numbered: true,
+				behind = append(behind, entryBehind{issue: key, task: task.ID, role: task.PhaseEntryRole,
 					entry: task.PhaseEntry, given: task.GivenEntry})
 			}
 		}
@@ -1094,40 +630,21 @@ func phaseWorkerBehind(role legionclaim.Role, entry, given int64) bool {
 	return role != "" && role != legionclaim.RoleArchitect && entry != given
 }
 
-func architectEntry(issue api.Issue) (entry, given int64, works bool) {
-	if issue.PhaseEntryRole == legionclaim.RoleArchitect {
-		return issue.PhaseEntry, issue.GivenEntry, true
-	}
-	for _, task := range issue.Tasks {
-		if task.PhaseEntryRole == legionclaim.RoleArchitect {
-			return task.PhaseEntry, task.GivenEntry, true
-		}
-	}
-	return 0, 0, false
-}
-
 func entrySummary(issues map[string]api.Issue) string {
 	behind := entriesBehind(issues)
 	if len(behind) == 0 {
-		return "roles not given their phase entry, and roots a wake names: none"
+		return "roles not given their phase entry: none"
 	}
 	named := make([]string, len(behind))
 	for i, row := range behind {
-		parts := make([]string, 0, 2+len(row.arms))
-		if row.numbered {
-			parts = append(parts, fmt.Sprintf("entry %d", row.entry), fmt.Sprintf("given %d", row.given))
-		}
-		for _, arm := range row.arms {
-			parts = append(parts, arm.Words())
-		}
+		numbers := fmt.Sprintf("entry %d, given %d", row.entry, row.given)
 		if row.task != "" {
-			named[i] = fmt.Sprintf("%s task %s %s: %s", row.issue, row.task, row.role, strings.Join(parts, ", "))
+			named[i] = fmt.Sprintf("%s task %s %s: %s", row.issue, row.task, row.role, numbers)
 		} else {
-			named[i] = fmt.Sprintf("%s %s: %s", row.issue, row.role, strings.Join(parts, ", "))
+			named[i] = fmt.Sprintf("%s %s: %s", row.issue, row.role, numbers)
 		}
 	}
-	return fmt.Sprintf("roles not given their phase entry, and roots a wake names: %d — %s",
-		len(behind), strings.Join(named, "; "))
+	return fmt.Sprintf("roles not given their phase entry: %d — %s", len(behind), strings.Join(named, "; "))
 }
 
 func wakesWaitingSummary(wakes []api.WakeWaiting) string {
@@ -1139,22 +656,6 @@ func wakesWaitingSummary(wakes []api.WakeWaiting) string {
 		held[i] = fmt.Sprintf("%s %s due %s", wake.Claim, wake.Kind, wake.DueAt.Format(time.RFC3339))
 	}
 	return fmt.Sprintf("wakes waiting: %d — %s", len(wakes), strings.Join(held, "; "))
-}
-
-func strandedSuspenders(ctx context.Context, op operator, stranded []api.StrandedClaim) api.Suspenders {
-	if len(stranded) == 0 || op.bearer == "" {
-		return nil
-	}
-	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
-	defer cancel()
-	list, ok, err := everyClaimPaged(func(path string) ([]byte, bool) {
-		status, answer, err := op.do(timed, http.MethodGet, path, nil)
-		return answer, err == nil && status/100 == 2
-	}, json.Unmarshal)
-	if !ok || err != nil {
-		return nil
-	}
-	return api.SuspendersOfOperatorClaims(list.Claims)
 }
 
 func repositoryLines(live []api.LiveRepositoryView) []string {
@@ -1279,7 +780,7 @@ func stateAddress(configPath string, port int) (string, *config.Config, error) {
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil, nil
 	}
 	if configPath == "" {
-		configPath = defaultConfigPath
+		configPath = clicmd.DefaultConfigPath
 	}
 	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
@@ -1295,15 +796,15 @@ func newLegionsCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "legions",
 		Short: "list the daemons registered on this machine",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 	}
 	asJSON := cmd.Flags().Bool("json", false, "print the registry as JSON")
-	cmd.RunE = runs(func(context.Context, []string) int { return runLegions(*asJSON, stdout, stderr) })
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int { return runLegions(*asJSON, stdout, stderr) })
 	return cmd
 }
 
 func runLegions(asJSON bool, stdout, stderr io.Writer) int {
-	legions, err := registryPath()
+	legions, err := registry.UserPath()
 	if err != nil {
 		fmt.Fprintf(stderr, "legion legions: %v\n", err)
 		return 1
@@ -1336,7 +837,7 @@ func runLegions(asJSON bool, stdout, stderr io.Writer) int {
 func exactWords(n int, what string) cobra.PositionalArgs {
 	return func(_ *cobra.Command, args []string) error {
 		if len(args) != n {
-			return usageError{fmt.Errorf("name %s (got %d words)", what, len(args))}
+			return clicmd.UsageError{Err: fmt.Errorf("name %s (got %d words)", what, len(args))}
 		}
 		return nil
 	}
@@ -1347,7 +848,7 @@ func newStatusCommand(stdout, stderr io.Writer) *cobra.Command {
 		Use:   "status <team>",
 		Short: "say whether a team's daemon is running",
 		Args:  exactWords(1, "one team"),
-		RunE: runs(func(ctx context.Context, args []string) int {
+		RunE: clicmd.Runs(func(ctx context.Context, args []string) int {
 			return runStatus(ctx, args[0], stdout, stderr)
 		}),
 	}
@@ -1359,14 +860,17 @@ func runStatus(ctx context.Context, team string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "legion status: %v\n", err)
 		return 1
 	}
-	if !found || !registry.Alive(entry.PID) {
+	if !found || !registry.Alive(entry) {
 		fmt.Fprintf(stdout, "legion %s: not running\n", team)
 		return 0
 	}
-	address := net.JoinHostPort(dialHost(entry.Bind), strconv.Itoa(entry.Port))
-	if _, err := get(ctx, "http://"+address+"/healthz", ""); err != nil {
+	base := "http://" + net.JoinHostPort(dialHost(entry.Bind), strconv.Itoa(entry.Port))
+	if cfg, err := config.LoadForLookup(entry.ConfigPath, nil); err == nil && cfg.APITLSRequested() {
+		base = cfg.DaemonURL
+	}
+	if _, err := get(ctx, base+"/healthz", ""); err != nil {
 		fmt.Fprintf(stderr, "legion %s: pid %d is alive but %s did not answer: %v\n",
-			team, entry.PID, address, err)
+			team, entry.PID, base, err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "legion %s: running — pid %d, port %d, healthy, started %s\n",
@@ -1387,7 +891,7 @@ func newRestartCommand(stderr io.Writer) *cobra.Command {
 		Use:   "restart <team>",
 		Short: "stop a registered daemon and start it again from the configuration it recorded",
 		Args:  exactWords(1, "one team"),
-		RunE: runs(func(ctx context.Context, args []string) int {
+		RunE: clicmd.Runs(func(ctx context.Context, args []string) int {
 			return runRestart(ctx, args[0], stderr)
 		}),
 	}
@@ -1403,39 +907,74 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "legion restart: no legion is registered for %s\n", team)
 		return 1
 	}
-	if registry.Alive(entry.PID) {
-		if err := stopProcess(entry.PID); err != nil {
+	executable, err := clikit.Sibling("legiond")
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "legion restart: %v\n", err)
+		return 1
+	}
+	if registry.Alive(entry) {
+		if _, err := stopRegistered(ctx, entry); err != nil {
 			fmt.Fprintf(stderr, "legion restart: %v\n", err)
 			return 1
 		}
 	}
-	return start(ctx, entry.ConfigPath, stderr)
+	signal.Reset(os.Interrupt, syscall.SIGTERM)
+	if status, ok := signalled(ctx); ok {
+		return status
+	}
+	if err := ctx.Err(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "legion restart: %v\n", err)
+		return 1
+	}
+	if err := clikit.Exec(executable, "start", "--config", entry.ConfigPath); err != nil {
+		_, _ = fmt.Fprintf(stderr, "legion restart: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
-func stopProcess(pid int) error {
-	if f := fault.ProcKillError(syscall.Kill(pid, syscall.SIGTERM)); f != nil && f.Class != fault.Gone {
-		return fmt.Errorf("signal pid %d: %w", pid, f.Err)
+func stopRegistered(ctx context.Context, entry registry.Entry) (bool, error) {
+	// kept for one release: registry-legacy-process-identity
+	if entry.ProcessStart == "" {
+		return false, fmt.Errorf("pid %d belongs to a daemon of the previous release; stop it through its supervisor; legion stop signals no process", entry.PID)
+	}
+	want := control.Identity{Project: entry.Team, PID: entry.PID, ProcessStart: entry.ProcessStart, StateDir: entry.StateDir, Revision: entry.Revision}
+	if err := control.Stop(ctx, entry.Control, want); err != nil {
+		if !errors.Is(err, control.ErrNotAnswering) {
+			return false, err
+		}
+		if registry.Alive(entry) {
+			return false, fmt.Errorf("pid %d is running and its control endpoint %s does not answer (%v); legion stop signals no process", entry.PID, entry.Control, err)
+		}
+		if err := removeRegistration(entry); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	deadline := time.Now().Add(stopTimeout)
-	for registry.Alive(pid) {
+	for registry.Alive(entry) {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("pid %d is still running %s after SIGTERM", pid, stopTimeout)
+			return false, fmt.Errorf("pid %d is still running %s after control stop", entry.PID, stopTimeout)
 		}
-		time.Sleep(aliveInterval)
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(aliveInterval):
+		}
 	}
-	return nil
+	return false, nil
 }
 
-func registryPath() (string, error) {
-	home, err := os.UserHomeDir()
+func removeRegistration(entry registry.Entry) error {
+	path, err := registry.UserPath()
 	if err != nil {
-		return "", fmt.Errorf("find the home directory the legions registry lives under: %w", err)
+		return err
 	}
-	return registry.Path(nil, home), nil
+	return registry.RemoveIf(path, entry)
 }
 
 func findLegion(team string) (registry.Entry, bool, error) {
-	legions, err := registryPath()
+	legions, err := registry.UserPath()
 	if err != nil {
 		return registry.Entry{}, false, err
 	}
@@ -1443,7 +982,7 @@ func findLegion(team string) (registry.Entry, bool, error) {
 }
 
 func get(ctx context.Context, route, bearer string) ([]byte, error) {
-	budget := programbound.Of(&requestTimeout)
+	budget := programbound.Of(&clicmd.RequestTimeout)
 	timed, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	began := time.Now()
@@ -1453,7 +992,7 @@ func get(ctx context.Context, route, bearer string) ([]byte, error) {
 			return fmt.Errorf("read %s: no answer in %s, past the %s this command allows one read of a daemon's API",
 				shown, time.Since(began).Round(time.Millisecond), budget)
 		}
-		return fmt.Errorf("read %w", redact.RequestError(daemonServer, route, err))
+		return fmt.Errorf("read %w", redact.RequestError(clicmd.DaemonServer, route, err))
 	}
 	request, err := http.NewRequestWithContext(timed, http.MethodGet, route, nil)
 	if err != nil {
@@ -1462,7 +1001,7 @@ func get(ctx context.Context, route, bearer string) ([]byte, error) {
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	response, err := daemonClient().Do(request)
+	response, err := clicmd.DaemonClient().Do(request)
 	if err != nil {
 		return nil, refuse(err)
 	}
@@ -1477,21 +1016,15 @@ func get(ctx context.Context, route, bearer string) ([]byte, error) {
 	return body, nil
 }
 
-func processEnvironment() map[string]string {
-	return environmentOf(os.Environ())
-}
-
-func environmentOf(environ []string) map[string]string {
-	env := make(map[string]string, len(environ))
-	for _, pair := range environ {
-		if name, value, ok := strings.Cut(pair, "="); ok {
-			env[name] = value
-		}
-	}
-	return env
-}
+var beforeForwardExec = func() {}
 
 func main() {
+	if route := forwardAtStartup(os.Args[1:]); route != "" {
+		beforeForwardExec()
+		err := clikit.ExecSibling("legiond", os.Args[1:]...)
+		_, _ = fmt.Fprintf(redact.Writer(os.Stderr), "legion %s: %v\n", route, err)
+		os.Exit(1)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))

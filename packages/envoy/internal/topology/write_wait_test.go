@@ -54,6 +54,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 	t.Parallel()
 	row := eventsRow(t)
 	stores := []topology.Store{row}
+	var cases []hubRow
 	for _, tc := range []struct {
 		name, prefix, contains string
 		prepare                func(t *testing.T, h *hub)
@@ -68,9 +69,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = 2 * time.Minute })
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			h := startHub(t)
+		cases = append(cases, hubRow{tc.name, func(t *testing.T, h *hub) {
 			if tc.prepare != nil {
 				tc.prepare(t, h)
 			}
@@ -125,8 +124,9 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			if differences := h.check(t, stores); len(differences) > 0 {
 				t.Fatalf("after Apply Check returned %v, want the declared %s", differences, row.Name())
 			}
-		})
+		}})
 	}
+	onHubs(t, 1, cases)
 	t.Run("a create never answered", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
@@ -163,6 +163,7 @@ func TestApplyReportsInterruptedWrites(t *testing.T) {
 	t.Parallel()
 	row := eventsRow(t)
 	create := "$JS.API.STREAM.CREATE." + row.Name()
+	var cases []hubRow
 	for _, tc := range []struct {
 		name      string
 		interrupt string
@@ -173,9 +174,7 @@ func TestApplyReportsInterruptedWrites(t *testing.T) {
 		{"cancel after create", create, context.Canceled, 1},
 		{"connection lost after create", create, nats.ErrConnectionClosed, 1},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			h := startHub(t)
+		cases = append(cases, hubRow{tc.name, func(t *testing.T, h *hub) {
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			creates := 0
@@ -205,8 +204,9 @@ func TestApplyReportsInterruptedWrites(t *testing.T) {
 				}
 				h.cluster.AwaitStream(t, row.Name(), strings.TrimSuffix(row.Config().Subjects[0], ">")+"settled")
 			}
-		})
+		}})
 	}
+	onHubs(t, 1, cases)
 }
 
 func TestApplyReturnsARefusedCreate(t *testing.T) {
@@ -227,69 +227,93 @@ func TestApplyReturnsARefusedCreate(t *testing.T) {
 	}
 }
 
-type leaderlessAnswers struct {
+const (
+	temporarilyUnavailable = `{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`
+	peerOffline            = `{"error":{"code":400,"err_code":10005,"description":"no suitable peers for placement, peer offline"}}`
+	insufficientStorage    = `{"error":{"code":400,"err_code":10005,"description":"no suitable peers for placement, insufficient storage"}}`
+)
+
+type replacedAnswers struct {
 	reconcile.Requester
-	prefix, contains string
+	prefix, contains, answer string
 }
 
-func (l *leaderlessAnswers) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-	msg, err := l.Requester.RequestWithContext(ctx, subject, data)
-	if err != nil || !strings.HasPrefix(subject, l.prefix) || !strings.Contains(string(data), l.contains) {
+func (r *replacedAnswers) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	msg, err := r.Requester.RequestWithContext(ctx, subject, data)
+	if err != nil || !strings.HasPrefix(subject, r.prefix) || !strings.Contains(string(data), r.contains) {
 		return msg, err
 	}
-	return &nats.Msg{Subject: subject, Data: []byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)}, nil
+	return &nats.Msg{Subject: subject, Data: []byte(r.answer)}, nil
 }
 
-func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T) {
+func TestApplyNamesTheChangeOfAWriteTheHubMayHaveMade(t *testing.T) {
 	t.Parallel()
 	row := eventsRow(t)
 	stores := []topology.Store{row}
 	stream, durable := reconcile.Change{Stream: row.Name()}, reconcile.Change{Stream: row.Name(), Consumer: topology.ClickHouseCIDurable}
+	updateStream := func(t *testing.T, h *hub) {
+		h.applied(t, stores)
+		h.updateStream(t, row.Name(), func(c *nats.StreamConfig) { c.MaxBytes = row.Config().MaxBytes / 2 })
+	}
+	var cases []hubRow
 	for _, tc := range []struct {
-		name, prefix, contains string
-		made, carried          []reconcile.Change
-		prepare                func(t *testing.T, h *hub)
+		name, prefix, contains, answer string
+		errCode                        uint16
+		possiblyMade                   bool
+		made, carried                  []reconcile.Change
+		prepare                        func(t *testing.T, h *hub)
 	}{
-		{name: "stream create", prefix: "$JS.API.STREAM.CREATE." + row.Name(), carried: []reconcile.Change{stream}},
-		{name: "durable create", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"create"`, made: []reconcile.Change{stream}, carried: []reconcile.Change{durable}},
-		{name: "stream update", prefix: "$JS.API.STREAM.UPDATE." + row.Name(), prepare: func(t *testing.T, h *hub) {
-			h.applied(t, stores)
-			h.updateStream(t, row.Name(), func(c *nats.StreamConfig) { c.MaxBytes = row.Config().MaxBytes / 2 })
-		}},
-		{name: "durable create on a held stream", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"create"`, prepare: func(t *testing.T, h *hub) {
-			h.applied(t, stores)
-			if err := h.admin.DeleteConsumer(row.Name(), topology.ClickHouseCIDurable, nats.Context(testwait.Context(t))); err != nil {
-				t.Fatalf("delete %s's durable: %v", row.Name(), err)
-			}
-		}},
+		{name: "stream create", prefix: "$JS.API.STREAM.CREATE." + row.Name(), answer: temporarilyUnavailable, errCode: reconcile.ErrCodeTemporarilyUnavailable,
+			possiblyMade: true, carried: []reconcile.Change{stream}},
+		{name: "durable create", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"create"`, answer: temporarilyUnavailable, errCode: reconcile.ErrCodeTemporarilyUnavailable,
+			possiblyMade: true, made: []reconcile.Change{stream}, carried: []reconcile.Change{durable}},
+		{name: "stream update", prefix: "$JS.API.STREAM.UPDATE." + row.Name(), answer: temporarilyUnavailable, errCode: reconcile.ErrCodeTemporarilyUnavailable,
+			possiblyMade: true, prepare: updateStream},
+		{name: "durable create on a held stream", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"create"`, answer: temporarilyUnavailable, errCode: reconcile.ErrCodeTemporarilyUnavailable,
+			possiblyMade: true, prepare: func(t *testing.T, h *hub) {
+				h.applied(t, stores)
+				if err := h.admin.DeleteConsumer(row.Name(), topology.ClickHouseCIDurable, nats.Context(testwait.Context(t))); err != nil {
+					t.Fatalf("delete %s's durable: %v", row.Name(), err)
+				}
+				h.cluster.AwaitMetaApplied(t)
+			}},
+		{name: "stream create answered peer offline", prefix: "$JS.API.STREAM.CREATE." + row.Name(), answer: peerOffline, errCode: reconcile.ErrCodeNoSuitablePeers,
+			possiblyMade: true, carried: []reconcile.Change{stream}},
+		{name: "stream update answered peer offline", prefix: "$JS.API.STREAM.UPDATE." + row.Name(), answer: peerOffline, errCode: reconcile.ErrCodeNoSuitablePeers,
+			possiblyMade: true, prepare: updateStream},
+		{name: "stream create answered insufficient storage", prefix: "$JS.API.STREAM.CREATE." + row.Name(), answer: insufficientStorage, errCode: reconcile.ErrCodeNoSuitablePeers},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		cases = append(cases, hubRow{tc.name, func(t *testing.T, h *hub) {
 			carried := tc.carried
 			if tc.prepare != nil {
-				twin := startHub(t)
-				tc.prepare(t, twin)
-				changes, err := twin.apply(t, stores)
+				tc.prepare(t, h)
+				changes, err := h.apply(t, stores)
 				if err != nil || len(changes) == 0 {
-					t.Fatalf("Apply on the twin hub returned %v and changes %v, want the update's changes", err, changes)
+					t.Fatalf("Apply of the prepared hub returned %v and changes %v, want the update's changes", err, changes)
 				}
 				carried = changes
-			}
-			h := startHub(t)
-			if tc.prepare != nil {
+				h.clear(t)
 				tc.prepare(t, h)
 			}
-			h.api = &leaderlessAnswers{Requester: h.api, prefix: tc.prefix, contains: tc.contains}
+			h.api = &replacedAnswers{Requester: h.api, prefix: tc.prefix, contains: tc.contains, answer: tc.answer}
 			changes, err := h.apply(t, stores)
+			if held := h.stream(t, row.Name()).MaxBytes; held != row.Config().MaxBytes {
+				t.Fatalf("the hub holds %s with max_bytes %d after the %s, want the declared %d", row.Name(), held, tc.name, row.Config().MaxBytes)
+			}
+			var answer *reconcile.APIError
+			if !errors.As(err, &answer) || answer.ErrCode != tc.errCode || !slices.Equal(changes, tc.made) {
+				t.Fatalf("Apply with the %s answered %s returned changes %v and %v, want %v and that answer", tc.name, tc.answer, changes, err, tc.made)
+			}
 			var write *reconcile.UnansweredWrite
-			if !errors.As(err, &write) || !reconcile.IsMomentary(err) {
-				t.Fatalf("Apply with the %s answered temporarily unavailable returned %v, want an UnansweredWrite", tc.name, err)
+			if errors.As(err, &write) != tc.possiblyMade || tc.possiblyMade && !reconcile.IsMomentary(err) {
+				t.Fatalf("Apply with the %s answered %s returned %v, want an UnansweredWrite: %t", tc.name, tc.answer, err, tc.possiblyMade)
 			}
-			if !slices.Equal(write.Changes, carried) || !slices.Equal(changes, tc.made) {
-				t.Fatalf("Apply returned changes %v and an UnansweredWrite carrying %v, want %v and %v", changes, write.Changes, tc.made, carried)
+			if tc.possiblyMade && !slices.Equal(write.Changes, carried) {
+				t.Fatalf("Apply with the %s answered %s returned an UnansweredWrite carrying %v, want %v", tc.name, tc.answer, write.Changes, carried)
 			}
-		})
+		}})
 	}
+	onHubs(t, 1, cases)
 }
 
 func TestApplyTellsAReadItsBoundEndedFromOneTheCallerEnded(t *testing.T) {

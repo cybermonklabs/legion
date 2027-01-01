@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,31 +66,6 @@ func (r *fleetRig) pluginTaskRequest(issue string, role claim.Role, secret, carr
 	return recorder.Code, answer
 }
 
-// v-silence-sweep's deterministic half, over one daemon: real machines over a real Postgres, the
-// runtime faked, the daemon's own HTTP handler and workflow engine, on a clock the test moves.
-//
-//   - The planner of LEGION-420 takes its first work, its start prompt, in a turn. Its next
-//     delivery is the one dropped: Oh My Pi acknowledges the prompt and no turn takes it, and the
-//     claim sits between turns holding that task.
-//     The implementer of LEGION-421 took its entry's work, took a turn and fell silent: it holds
-//     no task and owes its phase, the agent the deleted silence sweep sent its task again.
-//   - Past the former silence deadline (worker_silence_minutes, the shipped thirty minutes), two
-//     whole passes of the orphan sweep, which carries each of supervision's own sweeps, queue no
-//     start and send no prompt to either.
-//   - The planner's plugin asks POST /legion/v1/claims/task as the plugin calls it, with its
-//     claim, session and the secret its registration issued, and is answered the stored request:
-//     the dropped task with its delivery id, with no plan read and no launch. The turn its plugin
-//     starts takes the task and completes the phase, and the daemon sends no second prompt of it.
-//   - The implementer declares a wait of two hours. Before that time its ask is answered no task
-//     and nothing is sent to it, sweep after sweep. Once the wait ends, the same ask is answered
-//     its step's resume task: the wait was what held it back, and the record owes this agent the
-//     task the deleted sweep would have sent it.
-//
-// Its controls (v125 of v-silence-sweep): the task route answering every ask no task, past the
-// former deadline, leaves the planner with no task and fails its recovery (vsil-ctl1); that, with
-// the deleted sweep restored for the quiet implementer (through the boot's older-plugin task
-// applier, supervision.olderPluginTasks), sends that agent its task, and fails the deadline's
-// check of no unasked start (vsil-ctl2).
 func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	t.Parallel()
 	planned, planner := fleetIssueB, claim.RolePlanner
@@ -136,10 +112,12 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	})
 
 	rig.clock.advance(podUpdateSilence + time.Minute)
+	now := rig.clock.Now()
 	if c := rig.storedClaimOf(quiet, implementer); (c.State != supervise.StateReady && c.State != supervise.StateIdle) || supervise.HoldsTask(c.Pending) ||
-		!workflow.PastBound(c.Step.LastStep(), rig.s.cfg.WorkerSilence, rig.clock.Now()) {
-		t.Fatalf("the implementer as the store holds it = %s holding %+v, its last step at %s, want it between turns holding no task, past the former silence deadline of %s at %s",
-			c.State, c.Pending, c.Step.LastStep(), rig.s.cfg.WorkerSilence, rig.clock.Now())
+		c.Step.At.IsZero() && c.Step.TurnStartedAt.IsZero() ||
+		!c.Step.At.Add(podUpdateSilence).Before(now) || !c.Step.TurnStartedAt.Add(podUpdateSilence).Before(now) {
+		t.Fatalf("the implementer as the store holds it = %s holding %+v, its last step at %s in a turn begun at %s, want it between turns holding no task, past the former silence deadline of %s at %s",
+			c.State, c.Pending, c.Step.At, c.Step.TurnStartedAt, podUpdateSilence, now)
 	}
 	rig.orphanSweepPasses()
 	if queued := rig.superviseRequestsOf(""); len(queued) != 0 {
@@ -173,15 +151,19 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	if c := rig.claimOf(planned, planner); c.Pending == nil || c.Pending.ID != later || c.Pending.ConfirmedAt.IsZero() {
 		t.Fatalf("the turn the plugin started left the planner holding %+v, want %s confirmed by it", c.Pending, later)
 	}
-	if status, body := rig.complete(planned, planner, "planned"); status != http.StatusOK {
-		t.Fatalf("the planner's completion in that turn = %d %s, want 200", status, body)
+	status, body := rig.complete(planned, planner, "planned")
+	if status != http.StatusConflict || !strings.Contains(body, "HANDOFF_NO_RUN") || !strings.Contains(body, "this claim does not serve an imported launch") {
+		t.Fatalf("the planner's positional completion in that turn = %d %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch", status, body)
 	}
-	if moved := readIssue(t, rig.pool, planned); moved == nil || moved.Phase != phase.Implementing {
-		t.Fatalf("%s after the planner's completion = %+v, want it moved on to implementing", planned, moved)
+	if stood := readIssue(t, rig.pool, planned); stood == nil || stood.Phase != phase.Planning {
+		t.Fatalf("%s after the refused completion = %+v, want it still planning: the refusal records nothing", planned, stood)
+	}
+	if c := rig.claimOf(planned, planner); c.State != supervise.StateWorking || c.Pending == nil || c.Pending.ID != later || c.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the planner after the refused completion = %s holding %+v, want it working with %s still confirmed", c.State, c.Pending, later)
 	}
 	rig.handle(planned, planner, supervise.StreamTurnEnd{Claim: plannerToken})
-	if c := rig.claimOf(planned, planner); c.Pending != nil || c.State == supervise.StateWorking {
-		t.Fatalf("the planner once its turn ended = %s holding %+v, want the task retired at the turn's end", c.State, c.Pending)
+	if c := rig.claimOf(planned, planner); c.State != supervise.StateIdle || c.Pending != nil {
+		t.Fatalf("the planner once its turn ended = %s holding %+v, want it idle with %s retired", c.State, c.Pending, later)
 	}
 	rig.sent(planned, planner)
 	if got := rig.prompts(planned, planner); len(got) != 2 {
@@ -222,7 +204,6 @@ func (r *fleetRig) daemonWorkflow() *workflow.Engine {
 		Pool: r.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(r.pool, engine), Record: r.records,
 		Grants: r.grants, Log: quietLogger(), Dispatch: r.handoffs, ClaimTasks: engine, Now: r.clock.Now,
 	}).Handler
-	r.s.cfg.WorkerSilence = podUpdateSilence
 	r.s.olderPluginTasks = (&workflowRuntime{pool: r.pool, records: r.records, dispatchProject: "LEGION", log: quietLogger(),
 		engine: engine, handlers: []intake.Handler{engine}}).olderPluginTasks
 	return engine

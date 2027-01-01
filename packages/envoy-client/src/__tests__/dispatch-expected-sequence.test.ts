@@ -173,9 +173,9 @@ const server = Bun.serve({
         storedIssue = { ...storedIssue, ...(Object.fromEntries(sent) as Partial<StoredIssue>) };
         return Response.json(routeAnswer(ISSUE_ROUTE, storedIssue));
       }
-      if (pathname === "/api/v1/issues/ACME-1/messages" && request.method === "POST") {
+      if (pathname === "/api/v2/issues/ACME-1/messages" && request.method === "POST") {
         return Response.json(
-          routeAnswer("POST /api/v1/issues/{key}/messages", {
+          routeAnswer("POST /api/v2/issues/{key}/messages", {
             id: "message-1",
             issue_key: "ACME-1",
           }),
@@ -307,7 +307,7 @@ describe("issue-update --expected-sequence", () => {
     const { code, stdout } = await run(["--status", "done", "--expected-sequence", "7"]);
 
     expect(code, stdout).toBe(2);
-    expect(stdout).toContain("status done requires reason");
+    expect(stdout).toContain("status done requires a nonblank reason");
     expect(stdout).toContain(FENCE_RULE);
     expect(made()).toEqual([]);
   });

@@ -2,7 +2,6 @@ package workflowcore_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -158,17 +156,6 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
 				{id: "b", phases: retroLine, attests: []int64{2}, at: 4, state: workflow.TaskRunning},
 			}}}},
-		{name: "two merging tasks at the merge",
-			tasks: []contractTask{{id: "a", roles: pair}, {id: "b", roles: pair}},
-			stages: []stage{{name: "one done and one at its merge", write: func(ctx context.Context, tx pgx.Tx) error {
-				if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
-					return err
-				}
-				return standTask(ctx, tx, "b", contractMerge, record.TaskRunning)
-			}, want: []loadedTask{
-				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
-				{id: "b", phases: retroLine, attests: []int64{2}, at: 4, state: workflow.TaskRunning},
-			}}}},
 		{name: "a task at its merge's gate", attests: true,
 			tasks: []contractTask{{id: "a", roles: pair}, {id: "m", needs: []string{"a"}, roles: pair}},
 			stages: []stage{
@@ -216,7 +203,7 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Admitted, nil)
+			r := newRig(t, phase.Admitted)
 			r.write(func(ctx context.Context, tx pgx.Tx) error { return putContractPlan(ctx, tx, tc.attests, tc.tasks...) })
 			for _, st := range tc.stages {
 				r.write(st.write)
@@ -232,48 +219,79 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	}
 }
 
-func TestTheLoaderRefusesAPlanOfTwoSinks(t *testing.T) {
+func TestTheLoaderLetsEachTaskTakeItsOwnMerge(t *testing.T) {
 	t.Parallel()
+	r := newRig(t, phase.Admitted)
+	records := record.NewStore()
 	pair := []string{"implementer", "reviewer"}
-	r := newRig(t, phase.Admitted, nil)
+	a := record.PullRequest{Issue: issueKey, Generation: 7, Repo: "sjawhar/legion", Task: "a", Number: 41,
+		Base: "main", HeadSHA: "head-a", State: record.PullRequestMerged, MergeSHA: "merge-a", MergedAt: epoch, MergedAsOwn: true, Failing: []string{}}
+	b := record.PullRequest{Issue: issueKey, Generation: 7, Repo: "sjawhar/legion", Task: "b", Number: 42,
+		Base: "main", HeadSHA: "head-b", State: record.PullRequestOpen, Failing: []string{}}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		return putContractPlan(ctx, tx, false, contractTask{id: "a", roles: pair}, contractTask{id: "b", roles: pair})
-	})
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if err := standTask(ctx, tx, "a", contractStep(2), record.TaskRunning); err != nil {
+		if err := putContractPlan(ctx, tx, false, contractTask{id: "a", roles: pair}, contractTask{id: "b", roles: pair}); err != nil {
 			return err
 		}
-		return standTask(ctx, tx, "b", contractStep(2), record.TaskRunning)
+		for _, pr := range []*record.PullRequest{&a, &b} {
+			id, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, pr.Task)
+			if err != nil {
+				return err
+			}
+			if pr.Branch, err = records.AssignTaskBranch(ctx, tx, id); err != nil {
+				return err
+			}
+			if err := records.MoveTask(ctx, tx, id, contractMerge, record.TaskRunning); err != nil {
+				return err
+			}
+			if err := records.PutPullRequest(ctx, tx, *pr); err != nil {
+				return err
+			}
+		}
+		issue, err := records.Issue(ctx, tx, issueKey)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s to stand it on its running tasks: %v", issueKey, err)
+		}
+		issue.OwnState = record.IssueStateNone
+		return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Merging})
 	})
-	issue, refused := r.loadRefused(workflow.Event{})
-	var held *corerun.HeldSubject
-	if !errors.As(refused, &held) || !strings.Contains(held.Words, "Version 1 of the plan of "+issueKey) {
-		t.Fatalf("the load of a plan of two tasks with no needs recorded = %v, want the hold's words naming version 1", refused)
+	merged := func(at time.Time, pr record.PullRequest, early bool) workflow.State {
+		t.Helper()
+		event := workflow.NewPullRequest(workflowcore.TimeOf(at), workflow.PullRequestEvent{Task: pr.Task,
+			PullRequest: r.adapter().PullRequestOf(record.Issue{Key: issueKey}, pr)})
+		s := r.load(event)
+		if s.OwnState != "" {
+			t.Fatalf("the issue stands in its own state %q beside its running tasks: this case proves nothing", s.OwnState)
+		}
+		next, effects := workflow.Step(s, event)
+		var takes []workflow.Effect
+		for _, effect := range effects {
+			if effect.Kind == workflow.EffectTakeMerge {
+				takes = append(takes, effect)
+			}
+		}
+		if len(takes) != 1 || takes[0].Step.Task != pr.Task || takes[0].Merge != (workflow.PullRequestKey{Repo: pr.Repo, Number: int64(pr.Number)}) ||
+			takes[0].MergeEarly != early {
+			t.Fatalf("merge takes = %+v, want one take for %s's pull request %d, early %v", takes, pr.Task, pr.Number, early)
+		}
+		if len(next.Tasks) != 2 || next.Tasks[0].ID != "a" || next.Tasks[1].ID != "b" {
+			t.Fatalf("settled tasks = %+v, want a and b", next.Tasks)
+		}
+		return next
 	}
-	if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks || issue.Hold.From != phase.Reviewing {
-		t.Fatalf("the issue after the refused load stands %s (hold %+v), want held from reviewing for its plan", issue.Phase, issue.Hold)
+	first := merged(epoch, a, true)
+	if first.Tasks[0].State != workflow.TaskDone || first.Tasks[1].State != workflow.TaskRunning {
+		t.Fatalf("after a's merge, a = %s and b = %s; want done and running", first.Tasks[0].State, first.Tasks[1].State)
 	}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
+		if err := standTask(ctx, tx, "a", contractMerge, record.TaskDone); err != nil {
 			return err
 		}
-		return standTask(ctx, tx, "b", contractStep(2), record.TaskDone)
+		b.State, b.MergeSHA, b.MergedAt, b.MergedAsOwn = record.PullRequestMerged, "merge-b", epoch.Add(time.Minute), true
+		return records.PutPullRequest(ctx, tx, b)
 	})
-	issue, refused = r.loadRefused(workflow.Event{})
-	if !errors.As(refused, &held) || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks ||
-		issue.Hold.From != phase.Merging {
-		t.Fatalf("the load of the plan with every task done and no merge taken = %v, the issue %s (hold %+v), want it refused, held from merging",
-			refused, issue.Phase, issue.Hold)
-	}
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		stood, err := record.NewStore().Issue(ctx, tx, issueKey)
-		if err != nil || stood == nil {
-			return fmt.Errorf("read %s: %v", issueKey, err)
-		}
-		return record.NewStore().PutStanding(ctx, tx, *stood, record.PhaseCopy{Phase: phase.Done})
-	})
-	if issue, refused := r.loadRefused(workflow.Event{}); refused != nil || issue.Phase != phase.Done || issue.Hold != nil {
-		t.Fatalf("the load of the plan of an issue its record puts at done = %v, the issue %s (hold %+v), want it loaded at done", refused, issue.Phase, issue.Hold)
+	last := merged(epoch.Add(time.Minute), b, false)
+	if last.Tasks[0].State != workflow.TaskDone || last.Tasks[1].State != workflow.TaskVerifying {
+		t.Fatalf("after b's merge, a = %s and b = %s; want done and verifying", last.Tasks[0].State, last.Tasks[1].State)
 	}
 }
 
@@ -294,7 +312,7 @@ func TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Admitted, nil)
+			r := newRig(t, phase.Admitted)
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				return putContractPlan(ctx, tx, false, tc.tasks...)
 			})
@@ -307,7 +325,7 @@ func TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded(t *testing.T) {
 				return nil
 			})
 			issue, refused := r.loadRefused(workflow.Event{})
-			if refused != nil || issue.Hold != nil && issue.Hold.Reason == record.HoldPlanSinks {
+			if refused != nil || issue.Hold != nil {
 				t.Fatalf("the load of %s = %v, the issue %s (hold %+v), want it loaded and not held", tc.name, refused, issue.Phase, issue.Hold)
 			}
 		})
@@ -352,14 +370,14 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Admitted, nil)
+			r := newRig(t, phase.Admitted)
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				if err := putContractPlan(ctx, tx, true, contractTask{id: "a", roles: pair}, contractTask{id: "b", needs: []string{"a"}, roles: pair}); err != nil {
 					return err
 				}
 				return tc.write(ctx, tx)
 			})
-			if n := r.count(`select count(*) from plan_tasks where issue = $1 and generation = 7 and task = 'b' and `+tc.planted, issueKey); n != 1 {
+			if n := r.count(`select count(*) from retained_tasks where issue = $1 and generation = 7 and task = 'b' and `+tc.planted, issueKey); n != 1 {
 				t.Fatalf("tasks b stored with %s = %d, want 1: this case proves nothing", tc.planted, n)
 			}
 			var loaded workflow.State
@@ -385,42 +403,5 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 				t.Errorf("the refused event was spent (%d events), want none", n)
 			}
 		})
-	}
-}
-
-func TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough(t *testing.T) {
-	t.Parallel()
-	r, report := planned(t)
-	owe := workflowEffects(r.apply(report.Key, workflow.NewReport(0, report)).Effects)[0]
-	want := []workflow.Owed{{Effect: owe.ID, Claim: owe.Owe.Claim, Task: "default", Place: 2, Role: "implementer", Entry: 1}}
-	if owed := r.load(workflow.Event{}).Owed; !reflect.DeepEqual(owed, want) || liveOf(r, workflow.ObligationStep) != 1 {
-		t.Fatalf("before the hold the issue owes %+v with %d live step obligations, want %+v and one: the case's premise",
-			owed, liveOf(r, workflow.ObligationStep), want)
-	}
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
-			select issue, generation, 'z', plan_version, 'Do z.', 'waiting' from plan_tasks
-			where issue = $1 and generation = 7 and task = 'default'`, issueKey); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type)
-			values ($1, 7, 'z', 1, 'implementer', 'implementation')`, issueKey)
-		return err
-	})
-	issue, refused := r.loadRefused(workflow.NewReport(0, report))
-	var held *corerun.HeldSubject
-	if !errors.As(refused, &held) || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks {
-		t.Fatalf("the load of a report = %v, the issue %s (hold %+v), want it refused for the plan's tasks that no task needs",
-			refused, issue.Phase, issue.Hold)
-	}
-	if result := r.apply(workflowcore.DeliveredKey(owe.ID), workflow.NewDelivered(0, owe.ID)); result.Held != "" {
-		t.Fatalf("the delivered of the owe was refused %q, want it applied through the hold", result.Held)
-	}
-	if live, kept := liveOf(r, workflow.ObligationStep), r.keptIDs(); live != 0 || len(kept) != 0 {
-		t.Fatalf("after the delivery %s has %d live step obligations and keeps %v, want none of either: the owe stays open and a later start of the implementer is lost",
-			issueKey, live, kept)
-	}
-	if owed := r.load(workflow.NewDelivered(0, owe.ID)).Owed; owed != nil {
-		t.Fatalf("after the delivery the issue owes %+v, want nothing", owed)
 	}
 }

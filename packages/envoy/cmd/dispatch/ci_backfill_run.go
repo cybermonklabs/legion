@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,9 +29,10 @@ const backfillStatusPages = 10
 const backfillPerPage = 100
 
 type backfillLane struct {
-	boundary func(ctx context.Context) (seq uint64, epoch int64, err error)
-	publish  func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error)
-	durable  string
+	copyBoundary   func(ctx context.Context) (seq uint64, epoch int64, err error)
+	answerBoundary func(ctx context.Context) (seq uint64, epoch int64, err error)
+	publish        func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error)
+	durable        string
 }
 
 type backfillList struct {
@@ -261,9 +261,18 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		return read
 	}
 	owner, name, _ := strings.Cut(h.repo, "/")
-	seq, epoch, err := r.lane.boundary(ctx)
+	seq, epoch, err := r.lane.copyBoundary(ctx)
 	if err != nil {
-		return fail("read the stream's boundary", err)
+		return fail("read the copy boundary", err)
+	}
+	// A cover proves that its read started after an activation on the notification stream.
+	// Component answers instead carry the copy boundary used to compare GitHub evidence.
+	answerSeq, answerEpoch, err := r.lane.answerBoundary(ctx)
+	if err != nil {
+		return fail("read the notification boundary", err)
+	}
+	if r.lastEpoch != 0 && answerEpoch != r.lastEpoch {
+		return fail("read the notification boundary", errors.New("the stream changed while the backfill published answers"))
 	}
 	if err := r.pace.open(ctx); err != nil {
 		return fail("wait for the window", err)
@@ -275,7 +284,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	r.wire.register(token, inst)
 	subject := contracts.GithubCIRepairSubject(owner, name)
 	publish := func(object lanerepair.Object, body json.RawMessage) error {
-		answer := lanerepair.Answer{Kind: object.Kind, ID: object.ID, Status: 200, Phase: contracts.RepairPhaseObject, Body: body}
+		answer := lanerepair.Answer{Kind: object.Kind, ID: object.ID, Status: 200, Body: body}
 		answered := lanerepair.Read{Object: object, Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started, Answers: []lanerepair.Answer{answer}}
 		last, ids, err := r.lane.publish(ctx, subject, answered, lanerepair.Fields{Reason: contracts.RepairColdStart})
 		components = append(components, ids...)
@@ -284,7 +293,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		}
 		r.published++
 		read.answered++
-		r.lastSeq, r.lastEpoch = max(r.lastSeq, last), epoch
+		r.lastSeq, r.lastEpoch = max(r.lastSeq, last), answerEpoch
 		return nil
 	}
 	ready := func() error { return r.pace.ready(ctx, inst) }
@@ -349,7 +358,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		return fail("read the status list", listErr)
 	}
 	if cold && end {
-		if err := r.publishCover(ctx, subject, h, seq, epoch, activation, components); err != nil {
+		if err := r.publishCover(ctx, subject, h, answerSeq, answerEpoch, activation, components); err != nil {
 			return fail("publish the lane_start_cover answer", err)
 		}
 		read.covered = true
@@ -435,7 +444,7 @@ func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h back
 	cover := lanerepair.Read{
 		Object:   lanerepair.Object{Kind: contracts.GithubLaneStartCoverKind, Repo: h.repo, HeadSHA: h.sha, Name: h.sha},
 		Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started,
-		Answers: []lanerepair.Answer{{Kind: contracts.GithubLaneStartCoverKind, Status: 200, Phase: contracts.RepairPhaseObject, Body: body}},
+		Answers: []lanerepair.Answer{{Kind: contracts.GithubLaneStartCoverKind, Status: 200, Body: body}},
 	}
 	last, _, err := r.lane.publish(ctx, subject, cover, lanerepair.Fields{Reason: contracts.RepairColdStart})
 	if err != nil {
@@ -478,6 +487,13 @@ func listedObjects(page []byte, member string) ([]listedObject, error) {
 }
 
 func (r *ciBackfillRun) awaitApplied(ctx context.Context) error {
+	_, epoch, err := r.lane.answerBoundary(ctx)
+	if err != nil {
+		return err
+	}
+	if epoch != r.lastEpoch {
+		return fmt.Errorf("the notification stream is on epoch %d, not the epoch %d the run published on", epoch, r.lastEpoch)
+	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	said := time.Now()
@@ -539,12 +555,9 @@ func statusAnswerBody(status github.RepoStatus) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	var fields map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(encoded))
-	decoder.UseNumber()
-	if err := decoder.Decode(&fields); err != nil {
+	var entry contracts.StatusListEntry
+	if err := json.Unmarshal(encoded, &entry); err != nil {
 		return nil, err
 	}
-	delete(fields, "creator")
-	return contracts.StatusListAnswerBody([]map[string]any{fields}), nil
+	return contracts.StatusListAnswerBody([]contracts.StatusListEntry{entry}), nil
 }

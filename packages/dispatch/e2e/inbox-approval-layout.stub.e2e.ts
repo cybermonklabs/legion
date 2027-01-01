@@ -10,7 +10,7 @@ import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { answerIssueReadMarks, routeLayoutSockets } from "./layout-sockets";
-import { inboxApprovalDrawn } from "./review-routes";
+import { inboxApprovalCardDrawn } from "./review-routes";
 import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
@@ -36,7 +36,7 @@ async function openApproval(page: Page, scene: LayoutSeed, width: number): Promi
     });
   });
   await row.locator("time").first().click();
-  await expect(inboxApprovalDrawn(page).first()).toBeVisible();
+  await expect(inboxApprovalCardDrawn(page).first()).toBeVisible();
 }
 
 async function framesDrawn(page: Page, count: number): Promise<void> {
@@ -96,7 +96,6 @@ test("a resize of an opened approval raises no window error, at 360 and 1440 px"
       await openApproval(page, scene, open);
 
       const heights = await heightsResized(page, resized);
-      // Read before the next phase opens a new document, which takes the record with it.
       const errors = await page.locator("html").getAttribute("data-window-errors");
       for (const [step, read] of Object.entries(heights)) {
         if (new Set(read.map(Math.round)).size === 1) {

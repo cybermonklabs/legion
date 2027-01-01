@@ -4,6 +4,10 @@ set -euo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$HERE/../../../.." && pwd)
 ENVOY=$ROOT/packages/envoy
+# shellcheck source=scripts/e2e/lib/nats-server.sh
+source "$ROOT/scripts/e2e/lib/nats-server.sh"
+# shellcheck source-path=SCRIPTDIR source=../../scripts/lib/pg-url.sh
+. "$ENVOY/scripts/lib/pg-url.sh"
 SMOKE=0
 LISTENER_BIN=
 RETENTION=interest
@@ -73,6 +77,7 @@ else
   STREAM_MAX_BYTES=42949672960
   FILE_STORE=51539607552
 fi
+FILE_STORE=$((FILE_STORE + 2 * STREAM_MAX_BYTES))
 
 curl -fsSL -o "$DATA/tools/nats-server.tgz" https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz
 printf '%s  %s\n' f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85 "$DATA/tools/nats-server.tgz" | sha256sum -c -
@@ -87,17 +92,17 @@ chmod +x "$NATSCLI"
 nats() { "$NATSCLI" --server "$NATS_URL" "$@"; }
 
 (cd "$ENVOY" && go build -o "$DATA/bin/replay" ./loadtest/cmd/ci-webhook-replay && go build -o "$DATA/bin/corpus" ./loadtest/cmd/webhook-corpus &&
-  go build -o "$DATA/bin/dispatch" ./cmd/dispatch)
+  go build $(scripts/nats-server-stamp.sh) -o "$DATA/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets && go build -o "$DATA/bin/dispatch" ./cmd/dispatch)
 git -C "$ROOT" rev-parse HEAD > "$OUT/dispatch-revision.txt"
 if [ -n "$LISTENER_BIN" ]; then
   [ -f "$LISTENER_BIN" ] || unknown "--listener-bin $LISTENER_BIN is not a file"
   cp "$LISTENER_BIN" "$DATA/bin/listener"
   chmod +x "$DATA/bin/listener"
-  (cd "$ENVOY/infra" && go build -o "$DATA/bin/infra" ./cmd/envoy-infra)
+  (cd "$ENVOY/infra" && go build $(nats_server_stamp ..) -o "$DATA/bin/infra" ./cmd/envoy-infra)
   echo "given: $LISTENER_BIN" > "$OUT/listener-revision.txt"
 else
   (cd "$LISTENER_ROOT/packages/envoy" && go build -o "$DATA/bin/listener" ./cmd/listener)
-  (cd "$LISTENER_ROOT/packages/envoy/infra" && go build -o "$DATA/bin/infra" ./cmd/envoy-infra)
+  (cd "$LISTENER_ROOT/packages/envoy/infra" && go build $(nats_server_stamp ..) -o "$DATA/bin/infra" ./cmd/envoy-infra)
   git -C "$LISTENER_ROOT" rev-parse HEAD > "$OUT/listener-revision.txt"
 fi
 go version -m "$DATA/bin/listener" > "$OUT/listener-build.txt" || unknown "go version -m cannot read the listener binary"
@@ -133,6 +138,8 @@ for i in 0 1 2; do
   [ "$ready" = 1 ] || unknown "nats-server $i did not become healthy; see $OUT/nats-$i.log"
 done
 "$DATA/bin/infra" buckets create --nats "$NATS_URL" --replicas 3 > "$OUT/buckets.log" 2>&1 || unknown "envoy-infra buckets create failed; see $OUT/buckets.log"
+"$DATA/bin/fixturebuckets" -url "$NATS_URL" -replicas 3 -ci-evidence -ci-evidence-max-bytes "$STREAM_MAX_BYTES" > "$OUT/ci-evidence.log" 2>&1 ||
+  unknown "fixturebuckets could not provision the CI streams; see $OUT/ci-evidence.log"
 
 LISTENER_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 AGENT_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
@@ -172,25 +179,27 @@ for _ in $(seq 1 300); do
   kill -0 "$LPID" 2> /dev/null || break
   sleep 1
 done
-[ "$retained" = 1 ] || unknown "ENVOY_NOTIFICATIONS is not on $RETENTION retention (with a keeper that leaves out the CI copies, on interest retention), three copies and max_bytes $STREAM_MAX_BYTES (see $OUT/stream-start.json*): the listener build does not meet the contract in README.md"
+[ "$retained" = 1 ] || unknown "ENVOY_NOTIFICATIONS is not on $RETENTION retention (with the required keeper, on interest retention), three copies and max_bytes $STREAM_MAX_BYTES (see $OUT/stream-start.json*)"
 echo "retention: $RETENTION" > "$OUT/retention.txt"
 
 DBNAME=ci_events_$$
-DATABASE=$(python3 -c 'import sys, urllib.parse as u; p = u.urlsplit(sys.argv[1]); print(u.urlunsplit((p.scheme, p.netloc, "/" + sys.argv[2], p.query, p.fragment)))' \
-  "$DISPATCH_TEST_DATABASE_URL" "$DBNAME")
-psql "$DISPATCH_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -X -c "CREATE DATABASE $DBNAME" -c "SELECT version()" -c "SHOW max_connections" > "$OUT/database-create.txt"
+DATABASE=$(URL="$DISPATCH_TEST_DATABASE_URL" python3 -c 'import os, re, sys; print(re.sub(r"^(\w+://(?:[^/@]*@)?[^/?]*)(?:/[^?]*)?", lambda m: m[1] + "/" + sys.argv[1], os.environ["URL"], count=1))' \
+  "$DBNAME")
+pg_url_run "$DISPATCH_TEST_DATABASE_URL" psql -v ON_ERROR_STOP=1 -X -c "CREATE DATABASE $DBNAME" -c "SELECT version()" -c "SHOW max_connections" > "$OUT/database-create.txt"
+[ "$(pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 -c 'SELECT current_database()')" = "$DBNAME" ] ||
+  unknown "DISPATCH_TEST_DATABASE_URL leads to another database than the run's own, $DBNAME; a dbname in its query does that"
 start_dispatch() {
   env -i PATH="$PATH" HOME="$DATA/home" XDG_CONFIG_HOME="$DATA/home/.config" XDG_CACHE_HOME="$DATA/home/.cache" \
     XDG_DATA_HOME="$DATA/home/.local/share" TMPDIR="$DATA/tmp" DATABASE_URL="$DATABASE" DISPATCH_AGENT_TOKEN="$AGENT_KEY" \
     DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=19031 DISPATCH_SERVER_URL="$DISPATCH_URL" DISPATCH_WEB_DIST="$DATA/web" \
-    ENVOY_URL="$LISTENER_URL" ENVOY_TOKEN="$LISTENER_KEY" NATS_URLS="$NATS_URLS" \
+    ENVOY_URL="$LISTENER_URL" ENVOY_TOKEN="$LISTENER_KEY" NATS_URLS="$NATS_URLS" ENVOY_MACHINE_ID=dispatch-local \
     "$DATA/bin/dispatch" >> "$OUT/dispatch.log" 2>&1 &
   DPID=$!
   PIDS+=("$DPID")
   local ok=0
   for _ in $(seq 1 600); do
     if curl -fsS --max-time 5 "$DISPATCH_URL/healthz" > /dev/null 2>&1 &&
-      nats consumer info ENVOY_NOTIFICATIONS dispatch-ci --json > "$DATA/dispatch-ci.json" 2> /dev/null; then
+      nats consumer info ENVOY_CI_COPIES dispatch-ci --json > "$DATA/dispatch-ci.json" 2> /dev/null; then
       ok=1
       break
     fi
@@ -222,8 +231,8 @@ sample() {
   local phase=$1 ts metrics consumer stream live=null
   ts=$(date -u +%FT%T.%NZ)
   metrics=$(curl -fsS --max-time 10 "$DISPATCH_URL/metrics") || return 1
-  consumer=$(nats consumer info ENVOY_NOTIFICATIONS dispatch-ci --json) || return 1
-  stream=$(nats stream info ENVOY_NOTIFICATIONS --json | jq -c '.state | {messages, bytes, first_seq, last_seq, consumer_count}') || return 1
+  consumer=$(nats consumer info ENVOY_CI_COPIES dispatch-ci --json) || return 1
+  stream=$(nats stream info ENVOY_CI_COPIES --json | jq -c '.state | {messages, bytes, first_seq, last_seq, consumer_count}') || return 1
   if [ "$phase" = live ] && [ -s "$OUT/live-sent.jsonl" ]; then
     python3 - "$OUT/live-sent.jsonl" "$DATA/live.tsv" << 'PY'
 import json, sys, uuid
@@ -237,7 +246,7 @@ with open(sys.argv[1]) as src, open(sys.argv[2], 'w') as dst:
             dst.write(str(uuid.UUID(x['guid'])) + '\t' + x['event'] + '\t' + x['time'] + '\n')
 PY
     if [ -s "$DATA/live.tsv" ]; then
-      live=$(psql "$DATABASE" -X -qAt -v ON_ERROR_STOP=1 << SQL
+      live=$(pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 << SQL
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 CREATE TEMP TABLE live_sends (delivery text, kind text, sent_at timestamptz) ON COMMIT DROP;
 \copy live_sends FROM '$DATA/live.tsv'
@@ -324,7 +333,8 @@ BAD_GUID=$(jq -r 'select(.bad_signature) | .guid' "$OUT/control-sent.jsonl")
 jq -c 'select(.bad_signature | not)' "$OUT/control-sent.jsonl" > "$OUT/control-good.jsonl"
 cat "$OUT/minute-sent.jsonl" "$OUT/control-good.jsonl" > "$OUT/smoke-sent.jsonl"
 
-verify_once() { "$DATA/bin/replay" verify -sent "$1" -copies "$OUT/copies.jsonl" -database "$DATABASE" > "$2" 2>&1; }
+verify_with() { "$DATA/bin/replay" verify -sent "$2" -copies "$OUT/copies.jsonl" -database "$1"; }
+verify_once() { pg_url_run "$DATABASE" verify_with "$1" > "$2" 2>&1; }
 verified=0
 for _ in $(seq 1 24); do
   if verify_once "$OUT/smoke-sent.jsonl" "$OUT/minute-verify.log"; then verified=1; break; fi
@@ -407,7 +417,7 @@ mark live end
 drained=0
 for _ in $(seq 1 120); do
   kill -0 "$SAMPLER" 2> /dev/null || unknown "the sampler stopped; see $OUT/sampler.log"
-  if nats consumer info ENVOY_NOTIFICATIONS dispatch-ci --json > "$DATA/dispatch-ci-end.json" &&
+  if nats consumer info ENVOY_CI_COPIES dispatch-ci --json > "$DATA/dispatch-ci-end.json" &&
     jq -e '.num_pending == 0 and .num_ack_pending == 0' "$DATA/dispatch-ci-end.json" > /dev/null; then
     drained=1
     break

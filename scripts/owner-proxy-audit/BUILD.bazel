@@ -5,6 +5,7 @@ _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
 ) + [
+    "//packages/contracts:srcs",
     "//packages/test-fixtures:srcs",
     "//scripts/owner-proxy:all_files",
 ]
@@ -43,7 +44,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
         "-p",
         "scripts/owner-proxy-audit",

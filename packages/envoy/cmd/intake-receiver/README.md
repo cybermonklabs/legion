@@ -2,7 +2,6 @@
 
 `envoy-intake-receiver` checks GitHub and Slack webhook signatures and stores deliveries before answering.
 It runs independently of the session listener and the private processor.
-It has no GitHub client, CI store, hook inventory or administrative API.
 `--help` prints its settings without connecting to NATS.
 
 ## Settings
@@ -34,33 +33,17 @@ With none, the connection carries no credential; this is useful only for a local
 Use the receiver's least-privilege grant in production.
 Its reply inbox prefix is separate from every session's and the processor's.
 The receiver uses the pure NATS dial path, not the notification bus client's stream discovery.
+Under a layout step, connect through the auth service, with a service token file or a Google audience: it places the receiver in its own account, `INTAKE`, the only account from which its deliveries and bodies reach their stores.
+A seed's static user renders into `CLIENTS`, where neither family crosses, so the receiver's publishes from there are not stored.
 
 ## Routes and storage
 
 The public listener accepts HTTP/1.1 and cleartext HTTP/2 (h2c, with prior knowledge) on the same port.
-The route deadline starts at the first byte for HTTP/1 and at dispatch of the decoded request header block for HTTP/2, separately for each stream.
 
 - `POST /webhook/github`: raw HMAC-SHA256 verification, then durable storage; at most 25 MiB and seven seconds.
 - `POST /webhook/slack`: Slack v0 verification with a timestamp within five minutes, then durable storage; at most 1 MiB and two seconds.
 - A verified Slack `url_verification` request returns its JSON challenge and stores nothing. The answer histogram counts it, but the delivery counter does not call it stored.
-- Every other signed Slack JSON object is stored, including `app_rate_limited` and objects without a supplied `event_id`.
-- Signed malformed JSON and top-level null, arrays, strings, numbers or booleans get 400 `bad_request` and store nothing.
-- Another method on either route gets 405 with `Allow: POST`; a bad or absent signature gets 401; an oversized body gets 413.
-- A full or failed store, an expired read/store bound, or exhausted body room gets 503. No room also sets `Retry-After: 1`.
-- The configured HTTP/1 limit is 48 KiB (49,152 bytes) for the request line and headers. Go returns 431 `headers_too_large` before routing when its effective limit is exceeded or it reads more than 500 header values.
-  For HTTP/1, net/http reads up to 8 KiB past that bound (4,096 bytes of its own slop, and up to 4,096 bytes it reads ahead on a kept-alive connection).
-  HTTP/2 limits the decoded header list. The receipt adds under 1 KiB of headers to the request fields it copies, so those fields, including a status receipt's App ID, fit within NATS's 65,535-byte header block.
-  GitHub's and Slack's own request heads take under 1 KiB.
-- Go's other HTTP/1 responses before a route runs count as `malformed`: 400 for a malformed request line or header, 417 for an `Expect` other than `100-continue`, 501 for an unsupported transfer coding and 505 for an unsupported protocol version.
-- A Slack `type` too long for that header block is stored without its event header.
 - A delivery whose stored message, its header block and its content together, would take more than 1 MiB (1,048,576 bytes), the delivery stream's largest message, gets 503 `store_error` before any object is put.
-  Only a Slack delivery reaches it: its content holds the `event_id` whole, while GitHub's delivery id is a request header within the 48 KiB bound.
-
-Bodies are charged while buffered, including during store calls.
-The receiver reserves up to 2 MiB (one eighth of a smaller configured budget) for Slack inside the total bound.
-GitHub cannot consume that room.
-The session listener still uses the shared body-budget package with its existing single-over-limit-reader policy.
-The receiver's partitions instead enforce their hard shares, including buffer growth.
 
 Before startup, use [`envoy-infra topology apply`](../../infra/README.md#envoy-infra-topology)
 with the topology credential to create `ENVOY_INTAKE_DELIVERIES`, `envoy-intake-github`,
@@ -77,27 +60,6 @@ The receiver checks their settings, logs and counts differences, and refuses an 
 It creates no stream, bucket or consumer.
 Bodies at or below 512 KiB are inline; larger bodies are objects acknowledged in full before the delivery is published.
 2xx follows the stream's acknowledgement, including a duplicate acknowledgement.
-
-A delivery's subject and message id contain its route and a fixed-length receipt token.
-A supplied sender ID retains the lowercase hex of the first 16 bytes of SHA-256 of that exact ID, except for a verified GitHub `status` with target type `integration` and a canonical target App ID.
-That receipt stores `X-GitHub-Hook-Installation-Target-ID` unchanged and uses `stat` followed by the first 28 lowercase hexadecimal characters of SHA-256 of the length-framed delivery ID and App ID.
-A canonical App ID is a positive ASCII decimal with no leading zero and no separate digit cap. It is request metadata, not authentication data.
-With the same delivery ID, two Apps get distinct receipts, and a retry from the same App shares the receipt identity even if its body changes. The outbound publication ID is unchanged.
-Missing or invalid App IDs, other target types and other events keep the previous encoding. Receipts written without the App ID remain readable.
-Only an exact-case top-level nonempty string `event_id` supplies a Slack sender ID.
-Missing, null, non-string, empty and wrong-case values leave `SenderID` empty.
-Those Slack receipts use `body` followed by the first 28 characters of the complete raw body's lowercase-hex sha256.
-The three token forms are exactly 32 ASCII bytes. Their prefixes keep the new forms distinct from the ordinary hexadecimal token.
-Slack's body token compares exact bytes; JSON is neither trimmed nor canonicalized.
-The unmodified sender ID is length-framed in content, never in a NATS header, subject or object name.
-Only Slack's validated body-token variant permits empty `0:` framing.
-Each large body's object also contains its full 64-character lowercase-hex digest and a fresh attempt id.
-`delivery.Delivery.Identity` validates the route, sender ID, digest and, when present, the App metadata.
-Its value supplies `Subject`, `MessageID` and `ObjectName`; `ValidToken` checks the shared route-aware grammar.
-The attempt is one subject token of 1 to 22 bytes.
-The receipt's subject is at most 86 bytes, its object name at most 127, and the object's metadata subject at most 197.
-Both encoder and decoder reject invalid parts by name.
-GitHub's hook ID and `X-GitHub-Hook-Installation-Target-Type` remain separate fields in the stored receipt.
 
 A store error is classed by whether the store can hold the write, the same way for the body put and for the publish.
 A refusal nats.go makes before it sends anything (such as a message above the server's `max_payload`, or no room to buffer it while reconnecting), the stream's own refusal (a JetStream API error, a full store among them) and no stream answering the publish at all are answered `store_error`, or `full_store` for want of room, and delete only that attempt's object; so does a duplicate acknowledgement.
@@ -143,6 +105,13 @@ Each run writes `intake receiver started`, `intake receiver heartbeat` every fiv
 A store-setting difference writes `intake store setting differs` at ERROR.
 A failed attempt-object cleanup writes `intake object cleanup failed`; the processor's reclaim can remove the orphan.
 
+The receiver also writes the measured event lines of `packages/envoy/eventline` to standard error, each one JSON line in Cloud Logging's form.
+Each delivery whose signature checks writes one `envoy.webhook` line with its route, event (GitHub's `X-GitHub-Event`, or the Slack kind, `mention` or `message`), action, hook, result (`stored`, `duplicate`, `refused`, or `ignored` for a `url_verification`) and body size; a delivery whose signature does not check writes none.
+No line holds a body, a header other than the event and the hook id, or a hook URL.
+A JetStream API request of the start, or of a body object's delete, whose answer carries an error code writes `envoy.jetstream_api_error` with its API family, the code and the function that handled it.
+A body object's put writes none: nats.go answers its chunk publishes and its meta read through one error, so no line could name the API answer alone.
+Every line, and a mark each minute, carries the program `intake-receiver`, the host name as its replica, the run's lifetime id and start, and its number in the run's one line sequence.
+
 ## Shutdown
 
 The program registers its signal context before boot.
@@ -150,5 +119,6 @@ The first SIGINT or SIGTERM degrades readiness immediately and begins HTTP shutd
 In-flight requests keep their own storage bounds.
 NATS drains after HTTP, and the metrics listener closes last.
 The whole drain is bounded by eight seconds through `serviceboot.Run`.
-A successful drain exits zero; a deadline or drain error exits nonzero without another wait.
+After a signal, the event lines still queued are written until half a second before Cloud Run's kill, 10 seconds after the signal, whatever the drain came to; on a stop no signal began, such as a failed start, for at most 5 seconds from that stop's start, and a signal that arrives during it can only end the write sooner.
+A successful drain exits zero; a deadline or drain error exits nonzero without waiting again for the drain.
 A second signal during boot or drain restores the operating system's immediate termination behavior.

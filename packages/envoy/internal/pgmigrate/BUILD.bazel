@@ -1,28 +1,35 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "pgmigrate",
     srcs = [
         "baseline.go",
         "concurrent_index_scan.go",
-        "doc.go",
         "edits.go",
+        "giveway.go",
         "identity.go",
-        "landed.go",
+        "index_session.go",
         "lock.go",
+        "nohooks.go",
         "nontransactional.go",
         "operating_limits.go",
         "parse_tree.go",
         "scan.go",
         "scanl.go",
+        "scanl_driver.go",
         "set.go",
         "sources.go",
+        "testhooks.go",
+        "tokens.go",
         "touched.go",
+        "warnings.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/migrationid",
         "//packages/envoy/oplimit",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -49,23 +56,35 @@ go_test(
         "context_cut_test.go",
         "earlier_texts_test.go",
         "edits_test.go",
+        "giveway_hooks_test.go",
+        "giveway_test.go",
+        "guard_hooks_test.go",
+        "guard_nohooks_test.go",
         "identity_test.go",
+        "index_session_test.go",
         "lock_cut_test.go",
+        "lock_hooks_test.go",
         "lock_test.go",
+        "nontransactional_cancellation_test.go",
         "nontransactional_restore_test.go",
         "nontransactional_test.go",
         "parse_tree_test.go",
         "redaction_differential_test.go",
         "redaction_test.go",
         "scan_test.go",
+        "scanl_driver_test.go",
         "scanl_test.go",
         "set_test.go",
         "sources_test.go",
         "testmain_test.go",
+        "tokens_test.go",
         "touched_test.go",
+        "warnings_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":pgmigrate_test_trapchild",  # keep
+        "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
+        "//packages/envoy/internal/dispatch/asof:testdata/bind-statements.txt",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],  # keep
     embed = [":pgmigrate"],
@@ -78,9 +97,10 @@ go_test(
     })},  # keep
     services = ["postgres"],  # keep
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
@@ -88,6 +108,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_wasilibs_go_pgquery//parser",
         "@org_golang_google_protobuf//reflect/protoreflect",

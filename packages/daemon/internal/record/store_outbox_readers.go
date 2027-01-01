@@ -17,47 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return false, err
-	}
-	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
-		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2
-		and ($3 = '' or issue = $3) and ($4 = '' or payload->>'role' = $4)
-		and (($4 = '' and $5 = '') or coalesce(payload->>'claim', '') = $5))`,
-		project, string(kind), issue, string(role), string(token)).Scan(&pending); err != nil {
-		return false, fmt.Errorf("read whether %s has a %s controller notice pending: %w", project, kind, err)
-	}
-	return pending, nil
-}
-
-func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issues []string, role claim.Role) (map[string]struct{}, error) {
-	if len(issues) == 0 {
-		return nil, nil
-	}
-	rows, err := tx.Query(ctx, `select distinct issue from outbox
-		where kind = $1 and project = $2 and payload->>'kind' = $3
-		and issue = any($4) and ($5 = '' or payload->>'role' = $5)`,
-		string(OutboxKindControllerNotice), project, string(kind), issues, string(role))
-	if err != nil {
-		return nil, fmt.Errorf("read which of %v have a %s controller notice pending: %w", issues, kind, err)
-	}
-	defer rows.Close()
-	pending := make(map[string]struct{}, len(issues))
-	for rows.Next() {
-		var issue string
-		if err := rows.Scan(&issue); err != nil {
-			return nil, fmt.Errorf("read which of %v have a %s controller notice pending: %w", issues, kind, err)
-		}
-		pending[issue] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read which of %v have a %s controller notice pending: %w", issues, kind, err)
-	}
-	return pending, nil
-}
-
 func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
 	var pending bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $2
@@ -80,16 +39,6 @@ func (s *Postgres) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue s
 	return pending, nil
 }
 
-func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, head string) (bool, error) {
-	var queued bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
-		and payload->>'step' = $3 and payload->>'role' = $4 and payload->>'head' = $5)`,
-		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), string(role), head).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read the queued merge-forward asks of %s: %w", issue, err)
-	}
-	return queued, nil
-}
-
 func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload->>'role' = $3
@@ -103,8 +52,8 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 }
 
 func outboxDueArgs(now time.Time, own ...any) []any {
-	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise), string(OutboxKindIssueBranch),
-		lifecycleKindNames, string(OutboxKindIssueRelease), stateKindNames}, own...)
+	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise),
+		lifecycleKindNames, stateKindNames}, own...)
 }
 
 func kindNames(kinds []OutboxKind) []string {
@@ -173,10 +122,7 @@ func (s *Postgres) NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds [
 	return *next, true, nil
 }
 
-func (s *Postgres) BranchQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	return s.OutboxQueued(ctx, tx, issue, OutboxKindIssueBranch)
-}
-
+// backing off.
 func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2)`,
@@ -197,16 +143,6 @@ func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue,
 	return queued, nil
 }
 
-func (s *Postgres) TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error) {
-	var queued bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
-		and (payload->>'generation')::bigint = $3 and payload->>'task' = $4 and coalesce((payload->>'attempt')::int, 0) = $5)`,
-		issue, string(OutboxKindTaskBranch), int64(generation), task, attempt).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether the branch row of task %s of %s at generation %d, attempt %d, is still queued: %w", task, issue, generation, attempt, err)
-	}
-	return queued, nil
-}
-
 func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error) {
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
 		where issue = $1 and id <> $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
@@ -221,28 +157,84 @@ func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role
 	return row, true, nil
 }
 
-func (s *Postgres) ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error) {
+// CloseRequestQueued states whether the issue's close request of the given generation still waits
+// in the outbox: the daemon asked Dispatch's verified close and has not yet taken Dispatch's close.
+// A close queued before generations fenced it carries none and counts for every generation.
+// A CloseLook asks for no close and does not count.
+func (s *Postgres) CloseRequestQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
 	var queued bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
-		and payload->>'id' = $3)`, issue, string(OutboxKindForwardMergeRead), id).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether the forward-merge read %s of %s is queued: %w", id, issue, err)
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where `+closeRequestSQL+`)`, issue, int64(generation)).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read the queued close request of %s: %w", issue, err)
 	}
 	return queued, nil
 }
 
-func (s *Postgres) StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, before int64) (bool, error) {
-	var queued bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
-		and payload->>'op' = 'step_stop' and id < $3)`,
-		issue, string(OutboxKindSupervise), before).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether a step stop of %s queued before row %d is still in the outbox: %w", issue, before, err)
-	}
-	return queued, nil
+const closeRequestSQL = `issue = $1 and kind = '` + string(OutboxKindDispatchStatus) + `' and payload->>'kind' = '` + string(CloseStatusRow) + `'
+	and coalesce((payload->>'closeGeneration')::bigint, 0) in (0, $2) and (` + onlyLooksSQL + `) is not true`
+
+// QueuedCloseRequest is a close request that waits in the outbox, or that a run holds under a live lease.
+type QueuedCloseRequest struct {
+	Reason string
+	Held   bool
 }
 
+// NewestCloseRequest is the newest of the issue's close requests that CloseRequestQueued counts, nil
+// where there is none. The requests of an issue run in order, so a held newest one is the only one.
+// No run claims or ends it before the caller's transaction is over.
+func (s *Postgres) NewestCloseRequest(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*QueuedCloseRequest, error) {
+	var newest QueuedCloseRequest
+	err := tx.QueryRow(ctx, `select coalesce(payload->>'reason', ''), coalesce(lease_token <> '' and lease_until > now(), false)
+		from outbox where `+closeRequestSQL+` order by id desc limit 1 for update`, issue, int64(generation)).Scan(&newest.Reason, &newest.Held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the newest queued close request of %s: %w", issue, err)
+	}
+	return &newest, nil
+}
+
+// CloseRequestBeside states whether another close request of the row's issue is queued beside the
+// row, which is a close request of the given generation. It locks the row before it looks, so it
+// sees a request that a transaction holding the row through NewestCloseRequest queues at that moment.
+func (s *Postgres) CloseRequestBeside(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) (bool, error) {
+	if _, err := tx.Exec(ctx, `select 1 from outbox where id = $1 for update`, row.ID); err != nil {
+		return false, fmt.Errorf("lock the close request %d of %s: %w", row.ID, row.Issue, err)
+	}
+	var beside bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where `+closeRequestSQL+` and id <> $3)`,
+		row.Issue, int64(generation), row.ID).Scan(&beside); err != nil {
+		return false, fmt.Errorf("read the close request beside row %d of %s: %w", row.ID, row.Issue, err)
+	}
+	return beside, nil
+}
+
+// DropCloseRequestsBeside drops the close requests that CloseRequestBeside finds, for a run that ends
+// the row with no refusal. It drops none where the row asks for no close any more: a request queued
+// after another write dropped the row stands on its own.
+func (s *Postgres) DropCloseRequestsBeside(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	var generation int64
+	err := tx.QueryRow(ctx, `select coalesce((payload->>'closeGeneration')::bigint, 0) from outbox
+		where id = $1 and issue = $2 and kind = $3 and payload->>'kind' = $4 and (`+onlyLooksSQL+`) is not true for update`,
+		row.ID, row.Issue, string(OutboxKindDispatchStatus), string(CloseStatusRow)).Scan(&generation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("lock the close request %d of %s: %w", row.ID, row.Issue, err)
+	}
+	if _, err := tx.Exec(ctx, `delete from outbox where `+closeRequestSQL+` and id <> $3`, row.Issue, generation, row.ID); err != nil {
+		return fmt.Errorf("drop the close requests beside row %d of %s: %w", row.ID, row.Issue, err)
+	}
+	return nil
+}
+
+// OutboxWaiting is the issue's next row of the kind that no lane runs. A CloseLook writes nothing
+// and does not count.
 func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error) {
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
 		where issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false)
+		and (`+onlyLooksSQL+`) is not true
 		order by next_at, id limit 1 for update`, issue, string(kind)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil
@@ -285,6 +277,8 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 	return lanes, nil
 }
 
+// state shows held is exactly what the lanes hold back. A start fenced behind an issue release
+// is listed while the teardown runs, but not while it waits for its retry. Board rows are never held by
 func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -313,12 +307,21 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
+	return startsWaitingForPod(ctx, tx, "", project)
+}
+
+// StartsOfIssueWaitingForPod reads of one issue what StartsWaitingForPodSince reads of its project.
+func (s *Postgres) StartsOfIssueWaitingForPod(ctx context.Context, tx pgx.Tx, project, issue string) (map[string][]WaitingStart, error) {
+	return startsWaitingForPod(ctx, tx, " and issue = $2", project, issue)
+}
+
+func startsWaitingForPod(ctx context.Context, tx pgx.Tx, of, project string, more ...any) (map[string][]WaitingStart, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
 	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), awaits_pod_since from outbox
-		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
+		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+of+` order by id`, append([]any{project}, more...)...)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
@@ -392,14 +395,12 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
+	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn:
 		token, err := rowClaimOf(project, row.Issue, claim.Role(role), named)
 		if err != nil {
 			return ""
 		}
 		return token
-	case OutboxKindMergeQueueRemoval:
-		role = string(claim.RoleMerger)
 	case OutboxKindRoleMessage:
 		if _, ok := claim.Token(role).Slot(); ok {
 			return claim.Token(role)
@@ -411,22 +412,25 @@ func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Toke
 			return ""
 		}
 		return payload.(CapPrompt).Claim
-	default:
-		return ""
 	}
-	token, err := claim.NewToken(project, row.Issue, claim.Role(role))
-	if err != nil {
-		return ""
-	}
-	return token
+	return ""
 }
 
 func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
+	return waitingNotices(ctx, tx, "", project, now)
+}
+
+// WaitingNoticesOfIssue reads of one issue what WaitingNotices reads of its project.
+func (s *Postgres) WaitingNoticesOfIssue(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]OutboxRow, error) {
+	return waitingNotices(ctx, tx, " and issue = $3", project, now, issue)
+}
+
+func waitingNotices(ctx context.Context, tx pgx.Tx, of, project string, now time.Time, more ...any) ([]OutboxRow, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = '`+string(OutboxKindNotice)+`' and next_at > $1 and project = $2 order by id`, now, project)
+		where kind = '`+string(OutboxKindNotice)+`' and next_at > $1 and project = $2`+of+` order by id`, append([]any{now, project}, more...)...)
 	if err != nil {
 		return nil, fmt.Errorf("list waiting notices: %w", err)
 	}
@@ -543,7 +547,7 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx, &first, &out.WriteMark}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &out.Refusals, &stateSeq, &stateAt, &stateTx, &first}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)
@@ -566,20 +570,28 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	return out, nil
 }
 
+// StatePublication is how far the state lane has published a project.
+// ClaimsVisibleAt is the instant as of which a publishing daemon's state reads show the project's
+// claims, in place of their own clock; it is zero until the first publication of claims.
 type StatePublication struct {
-	Seq     int64
-	StateID string
+	Seq             int64
+	StateID         string
+	ClaimsVisibleAt time.Time
 }
 
 func (s *Postgres) StatePublication(ctx context.Context, tx pgx.Tx, project string) (StatePublication, error) {
 	var published StatePublication
 	var id *string
-	if err := tx.QueryRow(ctx, `select coalesce(max(last_seq), 0), max(store_id::text) from state_publication where project = $1`,
-		project).Scan(&published.Seq, &id); err != nil {
+	var visibleAt *time.Time
+	if err := tx.QueryRow(ctx, `select coalesce(max(last_seq), 0), max(store_id::text), max(claims_visible_at) from state_publication where project = $1`,
+		project).Scan(&published.Seq, &id, &visibleAt); err != nil {
 		return StatePublication{}, fmt.Errorf("read the state publication of %s: %w", project, err)
 	}
 	if id != nil {
 		published.StateID = *id
+	}
+	if visibleAt != nil {
+		published.ClaimsVisibleAt = visibleAt.UTC()
 	}
 	return published, nil
 }

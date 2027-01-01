@@ -2,7 +2,7 @@ package storetest
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -14,45 +14,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const openSetEnv = "STORETEST_OPEN_SET"
-
 func TestMain(m *testing.M) {
-	if raw := os.Getenv(openSetEnv); raw != "" {
-		if err := useRowOpenSet(raw); err != nil {
-			fmt.Fprintf(os.Stderr, "storetest: %s: %v\n", openSetEnv, err)
-			os.Exit(2)
-		}
-	}
-	if os.Getenv(eagerBuiltChildEnv) != "" {
-		os.Exit(RunEagerBuilt(func() int {
-			eagerBuildsBeforeRun = eagerBuilds.Load()
-			eagerDoneBeforeRun = eagerBuildsDone.Load()
-			return testwait.Run(m)
-		}, eagerBuilt))
-	}
 	os.Exit(Main(m))
 }
-
-const eagerBuiltChildEnv = "STORETEST_EAGER_BUILT_CHILD"
-
-var (
-	eagerBuilds          atomic.Int64
-	eagerBuildsBeforeRun int64
-	eagerBuildsDone      atomic.Int64
-	eagerDoneBeforeRun   int64
-)
-
-var eagerBuilt = Built{Key: "storetest eager Built", Build: func(ctx context.Context, databaseURL string) error {
-	eagerBuilds.Add(1)
-	if err := execOnBuild(ctx, databaseURL, "insert into storetest_row_set values (true)"); err != nil {
-		return err
-	}
-	eagerBuildsDone.Add(1)
-	return nil
-}}
 
 func execOnBuild(ctx context.Context, databaseURL string, statements ...string) error {
 	conn, err := pgx.Connect(ctx, databaseURL)
@@ -161,74 +129,13 @@ func TestABuiltFromTemplate1StartsEmptyAndTheBuiltsThatCopyItShareOneBuild(t *te
 	}
 }
 
-func TestRunEagerBuiltMakesItsTemplateBeforeTheTestsChild(t *testing.T) {
-	if os.Getenv(eagerBuiltChildEnv) == "" {
-		t.Skip(eagerBuiltChildEnv + " is not set: this test is the copy's of TestRunEagerBuiltMakesItsTemplateBeforeTheTests")
-	}
-	if eagerBuildsBeforeRun != 1 {
-		t.Fatalf("eagerBuilt's Build had run %d times when RunEagerBuilt called run; want 1", eagerBuildsBeforeRun)
-	}
-	if eagerDoneBeforeRun != 1 {
-		t.Fatalf("eagerBuilt's Build had completed its SQL %d times when RunEagerBuilt called run; want 1", eagerDoneBeforeRun)
-	}
-	clone := OpenBuilt(t, eagerBuilt)
-	var rows int
-	if err := clone.Pool.QueryRow(t.Context(), "select count(*) from storetest_row_set").Scan(&rows); err != nil || rows != 1 {
-		t.Fatalf("OpenBuilt's clone holds %d rows of its Build (%v); want the 1 it wrote into the copy of Open's template", rows, err)
-	}
-	if got := eagerBuilds.Load(); got != 1 {
-		t.Fatalf("eagerBuilt's Build ran %d times once OpenBuilt returned; want the 1 RunEagerBuilt ran", got)
-	}
-}
-
-type rowOpenSet struct {
-	Prefix     string `json:"prefix"`
-	BuildClass string `json:"buildClass"`
-	HoldClass  string `json:"holdClass"`
-	Digest     string `json:"digest"`
-	Gate       string `json:"gate"`
-}
-
-func useRowOpenSet(raw string) error {
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	var set rowOpenSet
-	if err := decoder.Decode(&set); err != nil {
-		return fmt.Errorf("does not parse: %w", err)
-	}
-	switch {
-	case !strings.HasPrefix(set.Prefix, "storetest_row_") || strings.Trim(set.Prefix, "abcdefghijklmnopqrstuvwxyz0123456789_") != "":
-		return fmt.Errorf("prefix %q is not a row's: storetest_row_ and lower-case letters, digits and underscores", set.Prefix)
-	case set.BuildClass == "" || set.HoldClass == "" || set.BuildClass == openScheme.buildClass || set.HoldClass == openScheme.holdClass:
-		return fmt.Errorf("lock classes %q and %q are not a row's own: each is named, and neither is production's", set.BuildClass, set.HoldClass)
-	case len(set.Digest) != 64 || strings.Trim(set.Digest, "0123456789abcdef") != "":
-		return fmt.Errorf("digest %q is not 64 lower-case hex", set.Digest)
-	}
-	openSet.scheme = scheme{prefix: set.Prefix, buildClass: set.BuildClass, holdClass: set.HoldClass}
-	openSet.digest = func() (string, error) { return set.Digest, nil }
-	openSet.migrate = func(databaseURL string) error { return migrateRowSet(databaseURL, set.Gate) }
-	return nil
-}
-
-func migrateRowSet(databaseURL, gate string) error {
-	if gate != "" {
-		if err := testwait.InMain("the gate file "+gate+" to exist", func() bool {
-			_, err := os.Stat(gate)
-			return err == nil
-		}); err != nil {
-			return err
-		}
-	}
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, databaseURL)
+func randomName(t testing.TB, prefix string) string {
+	t.Helper()
+	suffix, err := randomSuffix()
 	if err != nil {
-		return fmt.Errorf("connect to the build: %w", err)
+		t.Fatalf("%v", err)
 	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, "create table storetest_row_set (made boolean)"); err != nil {
-		return fmt.Errorf("create storetest_row_set: %w", err)
-	}
-	return nil
+	return prefix + suffix
 }
 
 func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
@@ -298,5 +205,78 @@ func TestCopyOfCopiesOnlyATestsDatabaseOfThisServer(t *testing.T) {
 		if !strings.Contains(stopped, source.named) {
 			t.Errorf("CopyOf of %s stopped with %q, want a stop that names %s", source.what, stopped, source.named)
 		}
+	}
+}
+
+// TestAServerTemplateDroppedAfterItsHoldWasLostIsMadeAgain ends the session that holds the template
+// and drops the template, as a sweep of another migration set may once the hold is gone.
+func TestAServerTemplateDroppedAfterItsHoldWasLostIsMadeAgain(t *testing.T) {
+	// Not parallel: the session that it ends is the one of every template of this process.
+	ready(t)
+	ctx := testwait.Context(t)
+	server := databaseURL(shared.server, "postgres")
+	admin, err := pgx.Connect(ctx, server)
+	if err != nil {
+		t.Fatalf("connect to the server: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = admin.Close(context.Background()) })
+
+	prefix := randomName(t, "lost_")[:len("lost_")+8] + "_"
+	builds := 0
+	ask := func() string {
+		return ServerTemplate(t, prefix, "one table", func(databaseURL string) error {
+			builds++
+			return execOnBuild(ctx, databaseURL, "create table held_rows (n integer)", "insert into held_rows values (1)")
+		})
+	}
+	testcleanup.Add(t, func() {
+		ctx, cancel := testdb.DropContext(t)
+		defer cancel()
+		conn, err := pgx.Connect(ctx, server)
+		if err != nil {
+			t.Errorf("connect to drop the databases named %s…: %v", prefix, err)
+			return
+		}
+		defer conn.Close(ctx)
+		// A build that failed is there under a name of its own.
+		rows, _ := conn.Query(ctx, "select datname from pg_database where starts_with(datname, $1)", prefix)
+		left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		for _, name := range left {
+			err = errors.Join(err, testdb.Drop(ctx, conn, name))
+		}
+		if err != nil {
+			t.Errorf("drop the databases named %s…: %v", prefix, err)
+		}
+	})
+	name := ask()
+	if again := ask(); again != name || builds != 1 {
+		t.Fatalf("a second call answered %s after %d builds; want %s, which the first made", again, builds, name)
+	}
+
+	// The session holds Open's template too, for the tests that run after this one.
+	testcleanup.Add(t, func() {
+		end, bounded := testdb.ConnectEnd(t)
+		if _, err := resolveOpen(end, bounded); err != nil {
+			t.Errorf("hold Open's template again: %v", err)
+		}
+	})
+	c := openConn.conn
+	var ended bool
+	c.mu.Lock()
+	err = admin.QueryRow(ctx, "select pg_terminate_backend($1, 10000)", int32(c.conn.PgConn().PID())).Scan(&ended)
+	c.mu.Unlock()
+	if err != nil || !ended {
+		t.Fatalf("end the session that holds the template: ended %t, %v", ended, err)
+	}
+	if _, err := admin.Exec(ctx, "drop database "+pgx.Identifier{name}.Sanitize()); err != nil {
+		t.Fatalf("drop the template as a sweep does: %v", err)
+	}
+
+	if again := ask(); again != name || builds != 2 {
+		t.Fatalf("after the drop the call answered %s after %d builds; want %s, made a second time", again, builds, name)
+	}
+	var free bool
+	if err := admin.QueryRow(ctx, "select pg_try_advisory_lock(hashtext($1), hashtext($2))", prefix+" hold", name).Scan(&free); err != nil || free {
+		t.Errorf("a sweep could take the lock of the template that was made again: %t, %v; want it held", free, err)
 	}
 }

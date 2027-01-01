@@ -1,0 +1,14 @@
+# nats-closer-short-list-counts: a list with fewer connections than its total counts as an answer.
+# package: ./internal/cipher/closer/
+# must fail: TestAListWithFewerConnectionsThanItsTotalIsNoAnswer
+--- a/packages/envoy/internal/cipher/closer/look.go
++++ b/packages/envoy/internal/cipher/closer/look.go
+@@ -263,7 +263,7 @@
+ 	}
+ 	whole := len(a.Data.Connections) >= a.Data.Total
+ 	c.reply(l.inquiries, a.Server.Name, whole, a.Data.Connections)
+-	l.take(a.Server.Name, whole, stays)
++	l.take(a.Server.Name, true, stays)
+ }
+ 
+ func (i Inquiry) user() string { return sessionUserPrefix + i.Session }

@@ -24,15 +24,26 @@ import {
   graphNodeKey,
   ISSUE_ROUTE_STATUSES,
   issueReferenceSections,
+  POINTER_KINDS,
 } from "@legion/contracts";
+import type { ReferenceDirectionV2, ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
+import { commandLine } from "../dispatch-command";
 import type { DispatchClient } from "../dispatch-http";
+import { dispatchIssueRef } from "../dispatch-owner";
 import { humanEditHead } from "../human-edit";
+import { nodeChangeHead } from "../node-change";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
 import { linkFor } from "./links";
-import { edgeLine, graphSectionLines, inboundWords } from "./render-graph";
+import {
+  type EdgeDirection,
+  edgeLine,
+  graphReferences,
+  graphSectionLines,
+  inboundWords,
+} from "./render-graph";
 
 function componentsLine(components: IssueComponents, asOf: string | undefined): string {
   const ids = components.ids ?? [];
@@ -278,15 +289,68 @@ export function olderServerWarnings(issue: {
   return warnings.length === 0 ? {} : { warnings };
 }
 
-export const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"];
+const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"];
 
-export function referencedByReadsEveryEdgeIn(
-  references: IssueReferencesAnswer | string
-): references is string | (IssueReferencesAnswer & { links?: undefined }) {
-  return typeof references === "string" || references.links === undefined;
+const SET_ON_PURPOSE_EDGES_IN: readonly GraphEdgeKind[] = [
+  ...STRUCTURAL_EDGES_IN,
+  "part_of",
+  "followed_by",
+  "affects",
+  "depends_on",
+  ...POINTER_KINDS,
+];
+
+interface ListedReferences {
+  readonly references: ReferenceRows;
+  readonly referencedBy: ReferenceRows;
 }
 
-function referenceLinkLine({ kinds, node, via }: ReferenceLink, near: "via" | "to"): string {
+export type IssueReferencesRead = { readonly incoming: GraphReferences | string } & (
+  | { readonly refusal: string }
+  | { readonly members: readonly string[] }
+  | { readonly listed: ListedReferences; readonly kindsIn: readonly GraphEdgeKind[] }
+);
+
+export function edgesSetOnPurposeIn(
+  client: DispatchClient,
+  issueRef: string,
+  cut: ReadCut | undefined
+): Promise<GraphReferences | string> {
+  return graphReferences(client, { to: issueRef, kind: SET_ON_PURPOSE_EDGES_IN }, cut);
+}
+
+export async function readIssueReferences(
+  client: DispatchClient,
+  issueKey: string,
+  references: ReferenceSummaryV2 | IssueReferencesAnswer | string,
+  setOnPurposeIn: GraphReferences | string,
+  cut: ReadCut | undefined
+): Promise<IssueReferencesRead> {
+  if (typeof references === "string") return { refusal: references, incoming: setOnPurposeIn };
+  if (!("members" in references)) {
+    return {
+      listed: {
+        references: summaryRows(references.links, "out", issueKey),
+        referencedBy: summaryRows(references.linked_from, "in", issueKey),
+      },
+      kindsIn: SET_ON_PURPOSE_EDGES_IN,
+      incoming: setOnPurposeIn,
+    };
+  }
+  if (references.links === undefined) {
+    return {
+      members: memberLines(references),
+      incoming: await graphReferences(client, { to: dispatchIssueRef(issueKey) }, cut),
+    };
+  }
+  return {
+    listed: wholeRows(references),
+    kindsIn: STRUCTURAL_EDGES_IN,
+    incoming: setOnPurposeIn,
+  };
+}
+
+export function referenceLinkLine({ kinds, node, via }: ReferenceLink, near: "via" | "to"): string {
   const address = node.ref ?? node.id;
   const target =
     node.deleted_at == null
@@ -294,6 +358,15 @@ function referenceLinkLine({ kinds, node, via }: ReferenceLink, near: "via" | "t
       : `${address} · ${deletedMark(node.deleted_at, node.deleted_by)}`;
   const words = near === "to" ? inboundWords(kinds ?? []) : (kinds ?? []).join(",");
   return `- ${words} ${node.kind} ${target} · ${near} ${via.kind} ${via.id}`;
+}
+
+interface ReferenceRow extends ReferenceLink {
+  readonly also_references?: boolean;
+}
+
+export function outgoingLine(row: ReferenceRow): string {
+  const also = row.also_references ? " · also references this issue" : "";
+  return `${referenceLinkLine(row, "via")}${also}`;
 }
 
 function memberLines(references: Pick<IssueReferencesAnswer, "members" | "truncated">): string[] {
@@ -309,36 +382,98 @@ function memberLines(references: Pick<IssueReferencesAnswer, "members" | "trunca
   ];
 }
 
-function referenceSections(
-  references: IssueReferencesAnswer | string,
-  incoming: GraphReferences | string,
-  outgoing: GraphReferences | string
-): { readonly references: readonly string[]; readonly referencedBy?: readonly string[] } {
-  if (referencedByReadsEveryEdgeIn(references)) {
+interface ReferenceRows {
+  readonly rows: readonly ReferenceRow[];
+  readonly cut: string | undefined;
+}
+
+function byText(left: string, right: string): number {
+  return left < right ? -1 : Number(left > right);
+}
+
+export function mentionsCommand(
+  issueKey: string,
+  direction: EdgeDirection,
+  offset: number
+): string {
+  return commandLine("dispatch_read", { issue: issueKey, references: direction, offset });
+}
+
+function summaryRows(
+  links: ReferenceDirectionV2,
+  direction: EdgeDirection,
+  issueKey: string
+): ReferenceRows {
+  const deliberate = links.deliberate ?? [];
+  const items = links.mentions.items ?? [];
+  const { total } = links.mentions;
+  if (items.length < total) {
     return {
-      references: typeof references === "string" ? [`- ${references}`] : memberLines(references),
+      rows: [...deliberate, ...items],
+      cut: `- mentions: ${items.length} of ${total} listed here, newest first. The rest: ${mentionsCommand(issueKey, direction, items.length)}`,
     };
   }
-  const sections = issueReferenceSections(references);
-  const structural =
+  return {
+    rows: [...deliberate, ...items].sort(
+      (left, right) =>
+        byText(left.node.kind, right.node.kind) || byText(left.node.id, right.node.id)
+    ),
+    cut: undefined,
+  };
+}
+
+function wholeRows(answer: IssueReferencesAnswer): ListedReferences {
+  const sections = issueReferenceSections(answer);
+  return {
+    references: {
+      rows: sections.references.map(({ row, alsoReferences }) => ({
+        ...row,
+        also_references: alsoReferences,
+      })),
+      cut: undefined,
+    },
+    referencedBy: { rows: sections.referencedBy, cut: undefined },
+  };
+}
+
+function referenceSections(
+  read: IssueReferencesRead,
+  outgoing: GraphReferences | string
+): { readonly references: readonly string[]; readonly referencedBy?: readonly string[] } {
+  const incoming = read.incoming;
+  if ("refusal" in read) {
+    if (typeof incoming === "string") return { references: [`- ${read.refusal}`] };
+    return {
+      references: [`- ${read.refusal}`],
+      referencedBy: [
+        ...(incoming.edges ?? []).map((edge) => edgeLine(edge, "in")),
+        `- links from text, and links to this issue's documents: not read (${read.refusal}). The links set on purpose to the issue itself are all listed here.`,
+      ],
+    };
+  }
+  if ("members" in read) return { references: read.members };
+  const { listed, kindsIn } = read;
+  const edgesIn =
     typeof incoming === "string"
       ? []
-      : (incoming.edges ?? []).filter((edge) => STRUCTURAL_EDGES_IN.includes(edge.kind));
+      : (incoming.edges ?? []).filter((edge) => kindsIn.includes(edge.kind));
+  const structuralIn = edgesIn.filter((edge) => STRUCTURAL_EDGES_IN.includes(edge.kind));
   const outgoingEdges = typeof outgoing === "string" ? [] : (outgoing.edges ?? []);
   const elsewhere = new Set(
-    [...outgoingEdges, ...structural].map((edge) => graphNodeKey(edge.node))
+    [...outgoingEdges, ...structuralIn].map((edge) => graphNodeKey(edge.node))
   );
-  const referencesLines = sections.references
-    .filter(({ row }) => !elsewhere.has(graphNodeKey(row.node)))
-    .map(({ alsoReferences, row }) => {
-      const also = alsoReferences ? " · also references this issue" : "";
-      return `${referenceLinkLine(row, "via")}${also}`;
-    });
+  const referencesLines = [
+    ...listed.references.rows
+      .filter(({ node }) => !elsewhere.has(graphNodeKey(node)))
+      .map(outgoingLine),
+    ...(listed.references.cut === undefined ? [] : [listed.references.cut]),
+  ];
   const referencedBy = [
-    ...sections.referencedBy.map((row) => referenceLinkLine(row, "to")),
+    ...listed.referencedBy.rows.map((row) => referenceLinkLine(row, "to")),
     ...(typeof incoming === "string"
       ? [`- ${incoming}`]
-      : structural.map((edge) => edgeLine(edge, "in"))),
+      : edgesIn.map((edge) => edgeLine(edge, "in"))),
+    ...(listed.referencedBy.cut === undefined ? [] : [listed.referencedBy.cut]),
   ];
   return {
     references: referencesLines.length === 0 ? ["- none"] : referencesLines,
@@ -349,12 +484,9 @@ function referenceSections(
 export function issueSummary(
   issue: IssueDetails,
   events: readonly DispatchEvent[],
-  references: IssueReferencesAnswer | string,
+  references: IssueReferencesRead,
   pictures: readonly string[],
-  graph: {
-    readonly incoming: GraphReferences | string;
-    readonly outgoing: GraphReferences | string;
-  },
+  outgoing: GraphReferences | string,
   linkBase: string | undefined,
   coverage: IssueCoverage | string,
   agents?: LiveAgents,
@@ -363,7 +495,7 @@ export function issueSummary(
   const asks = issue.open_asks ?? [];
   const labels = issue.labels ?? [];
   const links = issue.external_links ?? [];
-  const sections = referenceSections(references, graph.incoming, graph.outgoing);
+  const sections = referenceSections(references, outgoing);
   const spec = issue.artifacts?.find((artifact) => artifact.primary);
   const specApproval =
     spec === undefined ? undefined : approvalLine(spec, typeof issue.closed_at === "string");
@@ -414,7 +546,7 @@ export function issueSummary(
     "Events:",
     ...(events.length === 0 ? ["- none"] : events.map(eventLine)),
     ...pictures,
-    ...graphSectionLines(graph.incoming, graph.outgoing, sections.referencedBy),
+    ...graphSectionLines(references.incoming, outgoing, sections.referencedBy),
   ].join("\n");
 }
 
@@ -469,11 +601,19 @@ function eventHead(event: DispatchEvent): string | undefined {
       const { name, version, kind, reason } = event.payload;
       const verb = event.type === "artifact.approved" ? "approved" : "changes requested";
       const reviewer =
-        kind === "plan_review" ? " by plan review" : kind === "person" ? " by a person" : "";
+        kind === "plan_review"
+          ? " by plan review"
+          : kind === "parent_owner"
+            ? " by the parent architect"
+            : kind === "person"
+              ? " by a person"
+              : "";
       return textHead(`${name} v${version} ${verb}${reviewer}${reason ? `: ${reason}` : ""}`);
     }
     case "artifact.human_edited":
       return textHead(humanEditHead(event.payload));
+    case "node.changed":
+      return textHead(event.payload.nodes.map(nodeChangeHead).join("; "));
     case "artifact.removed":
     case "artifact.restored":
       return textHead(event.payload.artifact.name);
@@ -486,8 +626,14 @@ function eventHead(event: DispatchEvent): string | undefined {
         : `${head} · forced past ${forced.past.join(", ")}`;
     }
     case "issue.updated":
-    case "issue.closed":
       return `status ${event.payload.status}`;
+    case "issue.closed": {
+      const close = event.payload.close;
+      if (close?.disposition === "cancelled" && close.folded_into !== undefined) {
+        return `status ${event.payload.status} · folded into dispatch://${close.folded_into}`;
+      }
+      return `status ${event.payload.status}`;
+    }
     case "issue.pull_request_attribution_changed": {
       const { repo, number, from, to, source, reason } = event.payload;
       return `Pull request ${repo}#${number} moved from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;
@@ -498,6 +644,10 @@ function eventHead(event: DispatchEvent): string | undefined {
 }
 
 function eventRef(event: DispatchEvent): string | undefined {
+  if (event.type === "node.changed") {
+    const [only, ...others] = event.payload.nodes;
+    return only === undefined || others.length > 0 ? undefined : only.address;
+  }
   const payload: unknown = event.payload;
   const id =
     typeof payload === "object" && payload !== null && "id" in payload ? payload.id : undefined;
@@ -520,7 +670,11 @@ function eventActorText(actor: DispatchEvent["actor"]): string {
 function eventLine(event: DispatchEvent): string {
   const head = eventHead(event);
   const ref = eventRef(event);
-  return `- #${event.seq} ${event.type}${ref === undefined ? "" : ` ${ref}`} · ${eventActorText(event.actor)} · ${event.created_at}${head === undefined || head === "" ? "" : ` · ${head}`}`;
+  const under =
+    event.type === "ask.opened" || event.type === "comment.created"
+      ? event.payload.under
+      : undefined;
+  return `- #${event.seq} ${event.type}${ref === undefined ? "" : ` ${ref}`}${under === undefined ? "" : ` under ${under}`} · ${eventActorText(event.actor)} · ${event.created_at}${head === undefined || head === "" ? "" : ` · ${head}`}`;
 }
 
 export function childrenSummary(issue: IssueDetails): string {

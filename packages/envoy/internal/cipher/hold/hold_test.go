@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -37,7 +37,6 @@ const servedWarning = "broker: Dispatch could not be asked whether a person is h
 
 var rigStart = time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
 
-// line is one line a gate logged: its level, its message and each attribute as text.
 type line struct {
 	level   slog.Level
 	message string
@@ -90,7 +89,7 @@ func newRigWith(dispatchURL string, account ciphertoken.Account, st *store.Store
 	logged := &logs{}
 	registry := metrics.New()
 	r := &rig{clock: clock, logs: logged, registry: registry}
-	cfg := hold.Config{Log: slog.New(logged), Metrics: registry, Now: clock.Now, RequireDeadline: requireDeadline}
+	cfg := hold.Config{Log: slog.New(logged), Metrics: registry, Now: clock.Now}
 	for _, option := range options {
 		option(r, &cfg)
 	}
@@ -101,11 +100,19 @@ func newRigWith(dispatchURL string, account ciphertoken.Account, st *store.Store
 		client = projectaccess.New(dispatchURL, account, nil)
 	}
 	client.UseClock(clock.Now)
+	client.RequireDeadline = requireDeadline
 	client.Keep(st, slog.New(logged), registry)
 	r.client = client
 	cfg.Access = client
 	r.gate = hold.New(cfg)
 	return r
+}
+
+func (r *rig) awaitKept(t *testing.T) {
+	t.Helper()
+	if err := r.client.AwaitKept(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (r *rig) unchecked(t *testing.T, lastAnswer string) int {
@@ -265,7 +272,7 @@ func standingUntil(t *testing.T, st *store.Store, person string) (held bool, ans
 
 func keepHeld(t *testing.T, st *store.Store, person string, asOf time.Time) {
 	t.Helper()
-	if err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, new(true), asOf, nil); err != nil {
+	if err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, new(true), asOf, nil, 0); err != nil {
 		t.Fatalf("keep a held answer of %s: %v", person, err)
 	}
 }
@@ -308,6 +315,7 @@ func TestHeldWhenDispatchCannotBeAsked(t *testing.T) {
 	if err := first.gate.Check(ctx, bob); err != nil {
 		t.Fatalf("Check(%s) while Dispatch answers him not held = %v, want nil", bob, err)
 	}
+	first.awaitKept(t)
 	dispatch.SetDown(true)
 	first.clock.Advance(projectaccess.CacheTTL)
 
@@ -449,8 +457,10 @@ const noHeldWarning = "broker: Dispatch answers no held, as a Dispatch older tha
 func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	_ = newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"full","held":false,"as_of":%q}`, ada, asOf.Format(time.RFC3339Nano))),
-		projectaccesstest.StaticAccount("token"), openStore(t, databaseURL)).gate.Check(t.Context(), ada)
+	keeper := newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"full","held":false,"as_of":%q}`, ada, asOf.Format(time.RFC3339Nano))),
+		projectaccesstest.StaticAccount("token"), openStore(t, databaseURL))
+	_ = keeper.gate.Check(t.Context(), ada)
+	keeper.awaitKept(t)
 	url, calls := never(t)
 	r := newRig(url, projectaccesstest.StaticAccount("token"), openStore(t, databaseURL),
 		askingOn(clocktest.New(rigStart.AddDate(100, 0, 0))),
@@ -499,6 +509,7 @@ func TestHoldGateKeepsAnswerThirtySeconds(t *testing.T) {
 	check(ada, false, 1, "just under thirty seconds later, after Dispatch held her")
 	r.clock.Advance(time.Second)
 	check(ada, true, 2, "thirty seconds later")
+	r.awaitKept(t)
 	refuseWrites(t, st)
 	check(ada, true, 2, "again, with person_standing refusing writes: the answer it already wrote is not written again")
 	allowWrites(t, st)
@@ -507,6 +518,7 @@ func TestHoldGateKeepsAnswerThirtySeconds(t *testing.T) {
 		t.Fatalf("MemberKind(%s) = %q, %v; want full", bob, kind, err)
 	}
 	check(bob, false, 3, "after MemberKind fetched his answer")
+	r.awaitKept(t)
 	if held, _, found := standing(t, st, bob); !found || held {
 		t.Fatalf("person_standing for %s after the gate checked the answer MemberKind fetched = held %t (found %t), want it kept, not held", bob, held, found)
 	}
@@ -548,7 +560,9 @@ func TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget(t *test
 	keep := func(person string, held bool) {
 		t.Helper()
 		body := fmt.Sprintf(`{"person":%q,"member_kind":"full","held":%t,"as_of":%q}`, person, held, asOf.Format(time.RFC3339Nano))
-		_ = newRig(answering(t, http.StatusOK, body), projectaccesstest.StaticAccount("token"), openStore(t, databaseURL)).gate.Check(t.Context(), person)
+		keeper := newRig(answering(t, http.StatusOK, body), projectaccesstest.StaticAccount("token"), openStore(t, databaseURL))
+		_ = keeper.gate.Check(t.Context(), person)
+		keeper.awaitKept(t)
 		if kept, _, found := standing(t, openStore(t, databaseURL), person); !found || kept != held {
 			t.Fatalf("person_standing for %s = held %t (found %t), want held %t kept", person, kept, found, held)
 		}
@@ -603,15 +617,6 @@ func TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget(t *test
 	}
 }
 
-// TestACallerWithNoTimeToAskIsServedFromTheCache: a check whose caller has no more than the gate's
-// half-second reserve left asks Dispatch nothing, and is still answered from the answer the client
-// cached young (thirty seconds), as Dispatch's answer: with Dispatch answering, ada's check fills
-// the cache and the kept row, and a callout's check of her with 0.3 s left is served with no WARN
-// line and no broker_hold_unchecked_total count, and asks no second question.
-//
-// Control: the gate answering every such caller from the kept row alone, as it did; ada is served
-// with the WARN line and the count, as a person Dispatch could not be asked about, and the test
-// fails naming both.
 func TestACallerWithNoTimeToAskIsServedFromTheCache(t *testing.T) {
 	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	var mu sync.Mutex
@@ -658,6 +663,7 @@ func TestHoldGateKeepsTheLatestAnswer(t *testing.T) {
 	if err := later.gate.Check(ctx, ada); err != nil {
 		t.Fatalf("Check(%s) given not held as of t2 = %v, want nil", ada, err)
 	}
+	later.awaitKept(t)
 	earlier.clock.Advance(time.Second)
 	if err := earlier.gate.Check(ctx, ada); !isHeld(err) {
 		t.Fatalf("Check(%s) given held as of t1, asked later = %v, want hold.ErrHeld: the gate answers from Dispatch's answer", ada, err)
@@ -675,6 +681,7 @@ func TestTheHoldGatesAnswerLeavesItsKeptKindServed(t *testing.T) {
 	if err := r.gate.Check(ctx, ada); err != nil {
 		t.Fatalf("Check(%s) answered full, not held = %v, want nil", ada, err)
 	}
+	r.awaitKept(t)
 	_, heldAsOf, found := standing(t, st, ada)
 	member, kept, err := st.KeptMemberKind(ctx, ada)
 	if !found || err != nil || !kept || member.Kind != projectaccess.MemberFull || !member.AsOf.Equal(heldAsOf) {
@@ -712,6 +719,7 @@ func TestHoldGateKeepsTheHeldAnswerAgainstAnOlderNotHeld(t *testing.T) {
 	if err := older.gate.Check(ctx, ada); err != nil {
 		t.Fatalf("Check(%s) given not held as of t1, asked later = %v, want nil: the gate answers from Dispatch's answer", ada, err)
 	}
+	older.awaitKept(t)
 	newerServer.Close()
 	olderServer.Close()
 	older.clock.Advance(projectaccess.CacheTTL)
@@ -744,6 +752,7 @@ func TestHoldGateRefusesWhenAHeldAnswerCannotBeWritten(t *testing.T) {
 				t.Fatalf("Check(%s) not held, with person_standing refusing writes = %v, want nil", bob, err)
 			}
 		}
+		r.awaitKept(t)
 		if warned := r.logs.at(slog.LevelWarn, "", bob); len(warned) != 1 || warned[0].attrs["error"] == "" {
 			t.Fatalf("two checks of the one not-held answer for %s that could not be written logged %+v, want one WARN line with the error: that answer is tried once", bob, warned)
 		}

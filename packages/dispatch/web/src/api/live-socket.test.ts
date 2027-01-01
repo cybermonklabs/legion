@@ -15,7 +15,7 @@ import {
 } from "../__tests__/live-socket-harness";
 import { runningPage } from "../__tests__/running-page";
 import type { SocketRoundTrip } from "../lib/timing-contract";
-import { ApiError, isDeliveryNotConfigured } from "./client";
+import { ApiError } from "./client";
 import { type ReloadReason, subscribeReload } from "./event-compatibility";
 import {
   type AgentHandlers,
@@ -372,15 +372,18 @@ test("an error frame rejects the query with an ApiError carrying the code", asyn
     socket.receive({
       type: "error",
       sub,
-      code: "DELIVERY_NOT_CONFIGURED",
-      message: "delivery is not configured",
+      code: "INVALID_QUERY",
+      message: "query does not parse",
     });
     await settle();
     const result = observer.getCurrentResult();
     expect(result.status).toBe("error");
     expect(result.error).toBeInstanceOf(ApiError);
-    expect(isDeliveryNotConfigured(result.error)).toBe(true);
-    expect((result.error as ApiError).message).toBe("delivery is not configured");
+    expect(result.error).toMatchObject({
+      code: "INVALID_QUERY",
+      message: "query does not parse",
+      status: 400,
+    });
 
     void observer.refetch();
     await settle();
@@ -391,6 +394,82 @@ test("an error frame rejects the query with an ApiError carrying the code", asyn
     await settle();
     expect(observer.getCurrentResult().status).toBe("success");
   } finally {
+    unsubscribe();
+  }
+});
+
+test("a view refused after its answer is subscribed again without what the page held", async () => {
+  jest.useFakeTimers();
+  const random = spyOn(Math, "random").mockReturnValue(0.25);
+  const { unsubscribe } = observe();
+  try {
+    const { socket, sub } = await opened();
+    socket.receive(snapshot(sub));
+    await settle();
+    socket.receive({ type: "error", sub, code: "RESTRICTED_MEMBER", message: "full members only" });
+    expect(queryClient.getQueryState(key)?.status).toBe("error");
+
+    socket.drop(1006);
+    jest.advanceTimersByTime(500);
+    const again = sockets.latest();
+    again.open();
+    expect(again.subscribed("timeline")).toEqual({ type: "subscribe", sub, view });
+    again.receive(snapshot(sub));
+    await settle();
+    expect(queryClient.getQueryState(key)?.status).toBe("success");
+  } finally {
+    random.mockRestore();
+    unsubscribe();
+  }
+});
+
+test("a view that is read again and refused as hidden loses the data that the page held", async () => {
+  const { observer, unsubscribe } = observe();
+  try {
+    const { socket, sub } = await opened();
+    socket.receive(snapshot(sub));
+    await settle();
+    expect(observer.getCurrentResult().data).toEqual(body);
+
+    void observer.refetch();
+    await settle();
+    const again = socket.subscribed("timeline").sub;
+    expect(again).not.toBe(sub);
+    socket.receive({ type: "error", sub: again, code: "NOT_FOUND", message: "not found" });
+    await settle();
+    expect(observer.getCurrentResult()).toMatchObject({
+      error: { code: "NOT_FOUND" },
+      status: "error",
+    });
+    expect(observer.getCurrentResult().data).toBeUndefined();
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("a delta after an error brings the view back, and the next subscribe resumes from it", async () => {
+  jest.useFakeTimers();
+  const random = spyOn(Math, "random").mockReturnValue(0.25);
+  const { unsubscribe } = observe();
+  try {
+    const { socket, sub } = await opened();
+    socket.receive(snapshot(sub));
+    await settle();
+    socket.receive({ type: "error", sub, code: "DELIVERY_NOT_CONFIGURED", message: "no settings" });
+    expect(queryClient.getQueryState(key)?.status).toBe("error");
+
+    socket.receive(merged(sub, "41"));
+    await settle();
+    expect(queryClient.getQueryState(key)?.status).toBe("success");
+    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)?.prs).toEqual([pr]);
+
+    socket.drop(1006);
+    jest.advanceTimersByTime(500);
+    const again = sockets.latest();
+    again.open();
+    expect(again.subscribed("timeline").resume).toMatchObject({ seq: "41" });
+  } finally {
+    random.mockRestore();
     unsubscribe();
   }
 });
@@ -508,7 +587,6 @@ test("heartbeats keep a quiet socket from being replaced, and 46 s with no frame
     expect(socket.closedWith).toBeUndefined();
     expect(sockets.sockets).toHaveLength(1);
     expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)).toEqual(body);
-    expect(live.state().changedAt).toBe("2026-10-01T00:00:00Z");
 
     jest.setSystemTime(start + 106_000);
     document.dispatchEvent(new Event("visibilitychange"));
@@ -520,38 +598,16 @@ test("heartbeats keep a quiet socket from being replaced, and 46 s with no frame
   }
 });
 
-test("state is open with the last change time, reconnecting since <t>, or closed", async () => {
+test("state is open, reconnecting since <t>, or closed", async () => {
   jest.useFakeTimers();
   const start = Date.parse("2026-10-12T10:00:00Z");
   jest.setSystemTime(start);
-  expect(live.state()).toEqual({
-    state: "closed",
-    since: null,
-    stuck: false,
-    changedAt: null,
-    verdict: null,
-  });
+  expect(live.state()).toEqual({ state: "closed", since: null, stuck: false });
 
   const { unsubscribe } = observe();
   const { socket, sub } = await opened();
-  socket.receive(snapshot(sub, "40", "2026-10-12T09:58:00Z"));
-  expect(live.state()).toEqual({
-    state: "open",
-    since: null,
-    stuck: false,
-    changedAt: "2026-10-12T09:58:00Z",
-    verdict: null,
-  });
-  socket.receive(merged(sub));
-  expect(live.state().changedAt).toBe("2026-10-01T00:01:00Z");
-
-  const verdict = {
-    type: "freshness" as const,
-    freshness: { ...body.freshness, last_error: "rate limited" },
-    stale: ["prs"],
-  };
-  socket.receive(verdict);
-  expect(live.state().verdict).toEqual({ freshness: verdict.freshness, stale: ["prs"] });
+  socket.receive(snapshot(sub));
+  expect(live.state()).toEqual({ state: "open", since: null, stuck: false });
 
   jest.setSystemTime(start + 5_000);
   socket.drop(1006);
@@ -560,40 +616,6 @@ test("state is open with the last change time, reconnecting since <t>, or closed
   unsubscribe();
   await settle();
   expect(live.state().state).toBe("closed");
-});
-
-test("for each run a delta upserts, an open drill-down's run is read again", async () => {
-  const { unsubscribe } = observe();
-  let runReads = 0;
-  const run = new QueryObserver(queryClient, {
-    queryKey: ["delivery", "run", 42],
-    queryFn: async () => {
-      runReads += 1;
-      return { id: 42, url: "", jobs: [] };
-    },
-  });
-  const stopRun = run.subscribe(() => {});
-  try {
-    const { socket, sub } = await opened();
-    socket.receive(snapshot(sub));
-    await settle();
-    expect(runReads).toBe(1);
-
-    socket.receive(merged(sub));
-    await settle();
-    expect(runReads).toBe(1);
-    socket.receive({
-      ...merged(sub, "42"),
-      items: { runs: { upsert: [{ id: 42 } as never], remove: [] } },
-      counts: {},
-      revs: { items: { runs: { "42": "cccccccccccccccc" } } },
-    });
-    await settle();
-    expect(runReads).toBe(2);
-  } finally {
-    stopRun();
-    unsubscribe();
-  }
 });
 
 test("refreshQueries neither cancels nor invalidates a live query on its first load", async () => {
@@ -879,13 +901,13 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
   }
 });
 
-test("the socket names the page's entry chunk in its address", async () => {
+test("the socket names the page's entry chunk in its address, and no capability", async () => {
   const script = runningPage("/assets/index-current.js");
   const stop = live.subscribeEvents(eventFeed().handlers);
   try {
     const address = new URL(sockets.latest().url);
     expect(address.pathname).toBe("/ws/live");
-    expect(address.searchParams.get("web_build")).toBe("/assets/index-current.js");
+    expect([...address.searchParams]).toEqual([["web_build", "/assets/index-current.js"]]);
   } finally {
     stop();
     script.remove();

@@ -3,6 +3,7 @@ package bus
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -10,8 +11,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func startClickHouseOwner(t *testing.T, logs *capturedLogs) *Client {
@@ -70,6 +73,71 @@ func TestClickHouseDurableIsCreatedOnceWithEveryDeclaredFilter(t *testing.T) {
 	}
 }
 
+func TestAReadOfClickHousesDurableThatNoServerAnswersIsSentAgain(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	_, uri := testnats.Start(t)
+	other, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithName(t.Name()), WithLogger(captureLogs().logger))
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(other.Close)
+	if err := other.EnsureClickHouseDurable(t.Context()); err != nil {
+		t.Fatalf("make the durable the start reads: %v", err)
+	}
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.INFO", Stream, ClickHouseDurable))
+	client := relayedClient(t, relay, WithClock(fake))
+
+	relay.Arm(1)
+	ensured := runCall(func() (struct{}, error) { return struct{}{}, client.EnsureClickHouseDurable(t.Context()) })
+	awaitSent(t, relay, 1, "the start's first read of the durable, which the relay drops")
+	moveToUnlessEnded(t, fake, start.Add(firstReadLimit), "the lost read's limit", ensured.ended)
+	if _, err := ensured.await(t, "the start to go on once the lost read's limit passed"); err != nil {
+		t.Fatalf("a start whose first read of the durable drew no answer = %v, want it to read again and go on", err)
+	}
+	if sends := relay.Sent(); sends != 2 {
+		t.Fatalf("reads sent = %d, want 2: the lost one and the one that answered", sends)
+	}
+}
+
+func TestACreateOfClickHousesDurableAfterASlowReadHasItsOwnTimeAndIsSentAgain(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	_, uri := testnats.Start(t)
+	creates := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.CREATE", Stream, ClickHouseDurable))
+	reads := testnats.StartUnansweredRelayOn(t, creates.URL(), jsAPI("CONSUMER.INFO", Stream, ClickHouseDurable))
+	client, logs := ownerBeforeItsRetention(t, reads.URL(), fake)
+
+	const lostReads = 4
+	reads.Arm(lostReads)
+	creates.Arm(1)
+	ensured := runCall(func() (struct{}, error) { return struct{}{}, client.EnsureClickHouseDurable(t.Context()) })
+	at, limit := start, firstReadLimit
+	for read := 1; read <= lostReads; read++ {
+		at = at.Add(limit)
+		limit *= 2
+		awaitSent(t, reads, read, "a read of the durable that the relay drops")
+		moveToUnlessEnded(t, fake, at, fmt.Sprintf("the limit of lost read %d", read), ensured.ended)
+	}
+	awaitSent(t, creates, 1, "the create, which the relay drops")
+	at = at.Add(firstReadLimit)
+	if spent := at.Sub(start); spent <= RequestTimeout {
+		t.Fatalf("the lost create's limit ends %s after the start, want it past the read's own %s", spent, RequestTimeout)
+	}
+	moveToUnlessEnded(t, fake, at, "the lost create's limit", ensured.ended)
+	if _, err := ensured.await(t, "the start to go on once the lost create's limit passed"); err != nil {
+		t.Fatalf("a start whose create drew no answer after a slow read = %v, want it to send the create again and go on", err)
+	}
+	if sends := creates.Sent(); sends != 2 {
+		t.Fatalf("creates sent = %d, want 2: the lost one and the one that answered", sends)
+	}
+	if created := logs.recordsWithMsg(t, "created ClickHouse's durable"); len(created) != 1 {
+		t.Fatalf("the durable was logged as created %d times, want once", len(created))
+	}
+}
+
 func TestAGithubRateMessageReachesClickHousesDurable(t *testing.T) {
 	t.Parallel()
 	client := startClickHouseOwner(t, captureLogs())
@@ -85,23 +153,32 @@ func TestAGithubRateMessageReachesClickHousesDurable(t *testing.T) {
 	if len(control.FilterSubjects) != len(ClickHouseFilters())-1 {
 		t.Fatalf("the control's filters %v hold no fewer than the declaration's %v", control.FilterSubjects, ClickHouseFilters())
 	}
-	if _, err := client.JS().AddConsumer(Stream, &control); err != nil {
-		t.Fatalf("create the control durable: %v", err)
-	}
 	const id = "github-rate.dispatch.d.p/1.1.none.dispatch.1"
 	item := contracts.GithubRateEnvelope("dispatch", id, contracts.GithubRateSubject(contracts.GithubRateScopeNone, "dispatch", ""),
 		contracts.GithubRateSummary("dispatch", contracts.GithubRateScopeNone, "dispatch", 1, 0, 0), []byte(`{}`))
 	if _, err := client.PublishGithubRate(t.Context(), item); err != nil {
 		t.Fatalf("publish the github_rate message: %v", err)
 	}
-	for durable, want := range map[string]uint64{ClickHouseDurable: 1, without: 0} {
+	if _, err := client.JS().AddConsumer(Stream, &control); err != nil {
+		t.Fatalf("create the control durable: %v", err)
+	}
+	pending := func(durable string) uint64 {
+		t.Helper()
 		info, err := client.JS().ConsumerInfo(Stream, durable)
 		if err != nil {
 			t.Fatalf("read %s: %v", durable, err)
 		}
-		if info.NumPending != want {
-			t.Errorf("%s holds %d pending messages, want %d", durable, info.NumPending, want)
-		}
+		return info.NumPending
+	}
+	held := testwait.Until(t, "ClickHouse's durable to count the message", func() (uint64, bool) {
+		held := pending(ClickHouseDurable)
+		return held, held >= 1
+	})
+	if held != 1 {
+		t.Errorf("%s holds %d pending messages, want 1", ClickHouseDurable, held)
+	}
+	if held := pending(without); held != 0 {
+		t.Errorf("%s, created after the message was stored, holds %d pending messages, want 0", without, held)
 	}
 	subscription, err := client.JS().PullSubscribe("", ClickHouseDurable, nats.Bind(Stream, ClickHouseDurable))
 	if err != nil {
@@ -113,6 +190,13 @@ func TestAGithubRateMessageReachesClickHousesDurable(t *testing.T) {
 	}
 	if got := messages[0]; got.Subject != item.Topic || got.Header.Get(nats.MsgIdHdr) != id {
 		t.Fatalf("the durable handed over %s with Nats-Msg-Id %q, want %s with %q", got.Subject, got.Header.Get(nats.MsgIdHdr), item.Topic, id)
+	}
+	stream, err := client.JS().StreamInfo(Stream)
+	if err != nil {
+		t.Fatalf("read the notification stream: %v", err)
+	}
+	if stream.State.Msgs != 1 {
+		t.Fatalf("the notification stream holds %d messages, want one GitHub rate message", stream.State.Msgs)
 	}
 }
 

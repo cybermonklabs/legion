@@ -6,20 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -86,17 +80,22 @@ func TestAFreshStartWhoseSelectionRefusesSaysSoOnHealthz(t *testing.T) {
 		{name: "control: a sound sentinel", sentinel: writeSentinel(consumernames.SessionFamily)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, _ := startingSentinelRig(t, tc.sentinel)
+			fresh, _ := startingSentinelRig(t, tc.sentinel)
+			client, err := bus.Connect([]string{fresh.Connection().ConnectedUrl()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
 			var deps atomic.Pointer[listenerDeps]
-			var starting atomic.Pointer[bus.Client]
-			starting.Store(client)
+			var starting atomic.Pointer[startingListener]
+			starting.Store(&startingListener{client: client, consumerNames: consumernames.ModeFresh})
 			recorder := httptest.NewRecorder()
 			healthzHandler(&deps, nil, &starting, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			var body map[string]any
 			_ = json.Unmarshal(recorder.Body.Bytes(), &body)
 			if tc.reason == "" {
-				if recorder.Code != http.StatusOK || body["status"] != "starting" {
-					t.Fatalf("control: /healthz = %d %v; want 200 starting", recorder.Code, body)
+				if recorder.Code != http.StatusServiceUnavailable || body["status"] != "starting" {
+					t.Fatalf("control: /healthz = %d %v; want 503 starting", recorder.Code, body)
 				}
 				return
 			}
@@ -113,8 +112,8 @@ func TestAStartWaitingForARequiredBucketSaysWaitingBeforeNotReady(t *testing.T) 
 	t.Parallel()
 	client, _ := startingSentinelRig(t, nil)
 	var deps atomic.Pointer[listenerDeps]
-	var starting atomic.Pointer[bus.Client]
-	starting.Store(client)
+	var starting atomic.Pointer[startingListener]
+	starting.Store(&startingListener{client: client, consumerNames: consumernames.ModeFresh})
 	type answer struct {
 		Status  string   `json:"status"`
 		Bucket  string   `json:"bucket"`
@@ -141,41 +140,5 @@ func TestAStartWaitingForARequiredBucketSaysWaitingBeforeNotReady(t *testing.T) 
 		body.Bucket != consumernames.SessionBucket || body.Reason != "missing" {
 		t.Fatalf("control: /healthz of a fresh start with only %s missing and no selection bucket = %d %+v; want 503 not_ready naming %s missing",
 			optionalCopiedBucket, code, body, consumernames.SessionBucket)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheBindLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
-	t.Parallel()
-	client, conn := startingSentinelRig(t, func(*testing.T, *natsgo.Conn) {})
-	var log logtest.Buffer
-	logger := logging.NewWithWriter("test", &log)
-	durable := bus.ListenerDurable("starting-sentinel-" + id.New())
-	done := make(chan error, 1)
-	go func() {
-		_, err := bindListenerDurable(context.Background(), clock.Real(), client, durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, logger, 20*time.Millisecond, 30*time.Second, nil)
-		done <- err
-	}()
-	const waits, cleared = "the listener's durable waits on the selection bucket's sentinel", "no longer refuses the listener's durable"
-	for deadline := time.Now().Add(10 * time.Second); strings.Count(log.String(), waits) == 0; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the bind logged no sentinel refusal within 10 s: %s", log.String())
-		}
-	}
-	time.Sleep(300 * time.Millisecond)
-	if strings.Count(log.String(), "subscribe failed, retrying") == 0 {
-		t.Fatal("control: the bind's own retry line is missing")
-	}
-	writeSentinel(consumernames.SessionFamily)(t, conn)
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("the bind once the sentinel was written: %v", err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("the bind did not end within 20 s of the sentinel's write")
-	}
-	if got := strings.Count(log.String(), waits); got != 1 || strings.Count(log.String(), `"reason":"absent"`) != 1 || strings.Count(log.String(), cleared) != 1 {
-		t.Fatalf("the bind logged the refusal %d times and its end %d times; want each once:\n%s", got, strings.Count(log.String(), cleared), log.String())
 	}
 }

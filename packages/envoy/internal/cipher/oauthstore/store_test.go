@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -823,15 +824,12 @@ func TestBeginTXJoinsTheCallersTransaction(t *testing.T) {
 	}
 }
 
-// pinIssuer makes the ring's first key where the database has none (Secret) and answers ctx
-// carrying the store's ring snapshot, as an issuance entry pins it before it generates a
-// credential (PinIssuer).
 func pinIssuer(t *testing.T, s *oauthstore.Store, ctx context.Context) context.Context {
 	t.Helper()
 	if _, err := s.Secret(ctx); err != nil {
 		t.Fatal(err)
 	}
-	pinned, err := s.PinIssuer(ctx)
+	pinned, err := s.PinIssuer(accesscount.Track(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}

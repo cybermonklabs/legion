@@ -30,35 +30,56 @@ type Service struct {
 	AllowedHosts             []string
 	ConsumerNames            consumernames.Mode
 	HostListener             bool
+	NoSessionConsumerGrant   bool
 	EdgeProjects             []string
 	ProfileAddress           string
 	RelayLog                 bool
+	SourceCheck              bool
 }
 
 func (s Service) ListenAddress() string {
 	return net.JoinHostPort(s.ListenHost, strconv.Itoa(s.Port))
 }
 
-// Load reads the listener's configuration from its environment, with defaultPort the port when
-// PORT is unset. With ENVOY_LISTEN_FD it inspects the inherited socket that names, and
-// ENVOY_LISTEN_HOST and PORT, each only when set, must name the socket's address: no default stands
-// in for one that is unset, and PORT=0 names no socket. It only inspects the socket; main adopts
-// it. It refuses an ENVOY_MACHINE_ID whose NATS names another id can give, or NATS refuses, by the
-// rule of the naming mode ENVOY_CONSUMER_NAMES sets (bus.CheckListenerMachineIDInMode), so it reads
-// ENVOY_CONSUMER_NAMES before it checks the id.
+// NoSelectionRead names the setting that says the listener's NATS user holds no read of the
+// session consumers' selection bucket (consumernames.SessionBucket), and is empty where none does:
+// a host's listener (HostListener), whose user is the one its sessions share, and a listener whose
+// user holds no session-consumer grant (NoSessionConsumerGrant). Such a listener runs fixed names
+// for good and reads no cutover marker (cmd/listener's guardFixedNaming), and Load refuses the
+// fresh naming mode beside it.
+func (s Service) NoSelectionRead() string {
+	switch {
+	case s.HostListener:
+		return bus.ListenerRoleEnvVar + "=" + bus.ListenerRoleHost
+	case s.NoSessionConsumerGrant:
+		return bus.NoSessionConsumerGrantEnvVar + "=true"
+	}
+	return ""
+}
+
 func Load(defaultPort int) (Service, error) {
-	machine := strings.TrimSpace(os.Getenv("ENVOY_MACHINE_ID"))
+	return LoadFrom(defaultPort, os.LookupEnv)
+}
+
+// LoadFrom parses the listener configuration supplied by lookupEnv. An absent
+// setting and a setting with an empty value can have different meanings.
+func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, error) {
+	getenv := func(key string) string {
+		value, _ := lookupEnv(key)
+		return value
+	}
+	machine := strings.TrimSpace(getenv("ENVOY_MACHINE_ID"))
 	if machine == "" {
 		return Service{}, fmt.Errorf("ENVOY_MACHINE_ID is required")
 	}
-	consumerNames, err := consumernames.ModeFromEnv()
+	consumerNames, err := consumernames.ParseMode(getenv(consumernames.ModeEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
-	if err := bus.CheckListenerMachineIDInMode(machine, consumerNames); err != nil {
+	if err := bus.CheckListenerMachineID(machine); err != nil {
 		return Service{}, fmt.Errorf("ENVOY_MACHINE_ID %q %w", machine, err)
 	}
-	raw := strings.TrimSpace(os.Getenv("NATS_URLS"))
+	raw := strings.TrimSpace(getenv("NATS_URLS"))
 	if raw == "" {
 		return Service{}, fmt.Errorf("NATS_URLS is required")
 	}
@@ -67,7 +88,7 @@ func Load(defaultPort int) (Service, error) {
 		urls[i] = strings.TrimSpace(item)
 	}
 	port := defaultPort
-	portValue := strings.TrimSpace(os.Getenv("PORT"))
+	portValue := strings.TrimSpace(getenv("PORT"))
 	if portValue != "" {
 		next, err := strconv.Atoi(portValue)
 		if err != nil {
@@ -75,13 +96,13 @@ func Load(defaultPort int) (Service, error) {
 		}
 		port = next
 	}
-	hostValue := strings.TrimSpace(os.Getenv("ENVOY_LISTEN_HOST"))
+	hostValue := strings.TrimSpace(getenv("ENVOY_LISTEN_HOST"))
 	listenHost := hostValue
 	if listenHost == "" {
 		listenHost = "127.0.0.1"
 	}
 	var listenSocket *listenfd.Socket
-	if descriptor, set := os.LookupEnv("ENVOY_LISTEN_FD"); set {
+	if descriptor, set := lookupEnv("ENVOY_LISTEN_FD"); set {
 		socket, err := listenfd.Inspect("ENVOY_LISTEN_FD", descriptor)
 		if err != nil {
 			return Service{}, err
@@ -94,43 +115,44 @@ func Load(defaultPort int) (Service, error) {
 		}
 		listenHost, port, listenSocket = socket.Addr().IP.String(), socket.Addr().Port, &socket
 	}
-	replicas, err := bus.ParseNATSReplicas(os.Getenv(bus.ReplicasEnvVar))
+	replicas, err := bus.ParseNATSReplicas(getenv(bus.ReplicasEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
-	streamMaxBytes, err := bus.ParseStreamMaxBytes(os.Getenv(bus.StreamMaxBytesEnvVar))
+	streamMaxBytes, err := bus.ParseStreamMaxBytes(getenv(bus.StreamMaxBytesEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
-	interestRetention, err := bus.ParseNotificationsRetention(os.Getenv(bus.NotificationsRetentionEnvVar))
+	interestRetention, err := bus.ParseNotificationsRetention(getenv(bus.NotificationsRetentionEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
-	allowMsgTTL, err := bus.ParseNotificationsAllowMsgTTL(os.Getenv(bus.NotificationsAllowMsgTTLEnvVar))
+	allowMsgTTL, err := bus.ParseNotificationsAllowMsgTTL(getenv(bus.NotificationsAllowMsgTTLEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
-	sessionMaxAge, err := bus.ParseSessionMaxAge(os.Getenv(bus.SessionMaxAgeEnvVar))
+	sessionMaxAgeValue := getenv(bus.SessionMaxAgeEnvVar)
+	sessionMaxAge, err := bus.ParseSessionMaxAge(sessionMaxAgeValue)
 	if err != nil {
 		return Service{}, err
 	}
-	allowedHosts, err := parseAllowedHosts(os.Getenv("ENVOY_ALLOWED_HOSTS"))
+	allowedHosts, err := parseAllowedHosts(getenv("ENVOY_ALLOWED_HOSTS"))
 	if err != nil {
 		return Service{}, err
 	}
-	hostListener, err := bus.ParseListenerRole(os.Getenv(bus.ListenerRoleEnvVar))
+	hostListener, err := bus.ParseListenerRole(getenv(bus.ListenerRoleEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
-	if hostListener && consumerNames == consumernames.ModeFresh {
-		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener runs fixed names for good, since the NATS user its sessions share holds no selection bucket and no fresh name",
-			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, consumernames.ModeEnvVar, consumernames.ModeFresh)
+	noSessionConsumerGrant, err := bus.ParseNoSessionConsumerGrant(getenv(bus.NoSessionConsumerGrantEnvVar))
+	if err != nil {
+		return Service{}, err
 	}
 	if hostListener && sessionMaxAge > 0 {
 		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener owns no stream, so it may not set the session bucket's maximum age; it adopts the age the bucket carries, which a listener of a user of its own sets",
-			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, bus.SessionMaxAgeEnvVar, os.Getenv(bus.SessionMaxAgeEnvVar))
+			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, bus.SessionMaxAgeEnvVar, sessionMaxAgeValue)
 	}
-	edgeProjects, err := parseEdgeProjects(os.Getenv(EdgeProjectsEnvVar))
+	edgeProjects, err := parseEdgeProjects(getenv(EdgeProjectsEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
@@ -140,15 +162,19 @@ func Load(defaultPort int) (Service, error) {
 	if allowMsgTTL && interestRetention {
 		return Service{}, fmt.Errorf("%s=true requires Limits retention; unset %s or set it to limits", bus.NotificationsAllowMsgTTLEnvVar, bus.NotificationsRetentionEnvVar)
 	}
-	profileAddress, err := parseProfilePort(os.Getenv(ProfilePortEnvVar), listenHost)
+	profileAddress, err := parseProfilePort(getenv(ProfilePortEnvVar), listenHost)
 	if err != nil {
 		return Service{}, err
 	}
-	relayLog, err := parseRelayLog(os.Getenv(RelayLogEnvVar))
+	relayLog, err := parseRelayLog(getenv(RelayLogEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
-	return Service{
+	sourceCheck, err := parseSourceCheck(getenv(SourceCheckEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
+	service := Service{
 		AllowedHosts:             allowedHosts,
 		MachineID:                machine,
 		NATSURLs:                 urls,
@@ -162,10 +188,21 @@ func Load(defaultPort int) (Service, error) {
 		ListenSocket:             listenSocket,
 		ConsumerNames:            consumerNames,
 		HostListener:             hostListener,
+		NoSessionConsumerGrant:   noSessionConsumerGrant,
 		EdgeProjects:             edgeProjects,
 		ProfileAddress:           profileAddress,
 		RelayLog:                 relayLog,
-	}, nil
+		SourceCheck:              sourceCheck,
+	}
+	if setting := service.NoSelectionRead(); setting != "" && consumerNames == consumernames.ModeFresh {
+		return Service{}, fmt.Errorf("%s with %s=%s: the listener's NATS user holds no selection bucket and no fresh name, so the listener runs fixed names for good",
+			setting, consumernames.ModeEnvVar, consumernames.ModeFresh)
+	}
+	if service.NoSessionConsumerGrant && len(edgeProjects) != 0 {
+		return Service{}, fmt.Errorf("%s=true with %s=%s: an edge listener's NATS grant (natsgrant.Edge) holds the session consumers' calls and the read of their selection bucket",
+			bus.NoSessionConsumerGrantEnvVar, EdgeProjectsEnvVar, getenv(EdgeProjectsEnvVar))
+	}
+	return service, nil
 }
 
 var hostEntry = regexp.MustCompile(`^(\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\]|[0-9A-Fa-f:.]+|[A-Za-z0-9.-]+)$`)
@@ -189,10 +226,6 @@ func parseAllowedHosts(raw string) ([]string, error) {
 	return hosts, nil
 }
 
-// HostName is a Host header's or a host entry's name as the listener compares it: the port
-// stripped, the brackets taken off an IPv6 address, ASCII letters lower-cased (fold.ASCII), and one
-// trailing dot dropped, since DNS reads "name." as "name". Only ASCII is folded, as DNS folds it,
-// so no non-ASCII letter (U+0130 lower-cases to "i") can spell an allowed name.
 func HostName(host string) string {
 	if name, _, err := net.SplitHostPort(host); err == nil {
 		host = name
@@ -203,6 +236,9 @@ func HostName(host string) string {
 }
 
 // ProfilePortEnvVar names the port of the listener's profile server (Service.ProfileAddress).
+// The server answers 404 to /debug/pprof/symbol, which the index page still names: that handler reads a request of any size and holds its whole answer in memory.
+// Without that route, go tool pprof reads each profile in its default format, which carries the function names; a profile in the text format (?debug=1) shows no function names where go tool pprof has no copy of the program.
+// The server limits a request's body to 1 KiB, which no route needs: the other handlers read a request's form, and without the limit they hold tens of megabytes of it in memory, and a larger file in the temporary directory, for as long as the profile runs.
 const ProfilePortEnvVar = "ENVOY_PROFILE_PORT"
 
 func parseProfilePort(raw, host string) (string, error) {
@@ -231,7 +267,6 @@ func parseRelayLog(raw string) (bool, error) {
 	return false, fmt.Errorf("invalid %s %q: want 1 to write the relay log records, or 0 or unset for none", RelayLogEnvVar, raw)
 }
 
-// EdgeProjectsEnvVar names the projects an edge listener serves (Service.EdgeProjects).
 const EdgeProjectsEnvVar = "ENVOY_EDGE_PROJECTS"
 
 func parseEdgeProjects(raw string) ([]string, error) {
@@ -243,4 +278,18 @@ func parseEdgeProjects(raw string) ([]string, error) {
 		return nil, fmt.Errorf("%s=%q names no project: set it to the project keys the edge listener serves, or to the empty string for a listener that is no edge", EdgeProjectsEnvVar, raw)
 	}
 	return projects, nil
+}
+
+// SourceCheckEnvVar turns on the listener's publisher-source and stored-topic checks.
+const SourceCheckEnvVar = "ENVOY_LISTENER_SOURCE_CHECK"
+
+func parseSourceCheck(raw string) (bool, error) {
+	switch raw {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("invalid %s %q: want true, false, or unset", SourceCheckEnvVar, raw)
+	}
 }

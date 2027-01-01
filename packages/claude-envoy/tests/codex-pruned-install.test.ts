@@ -1,7 +1,8 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test"
+import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test"
+import * as fs from "node:fs"
 import { existsSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs"
 import { cp, mkdir, rm } from "node:fs/promises"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -12,9 +13,9 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { z } from "zod"
 import { buildCodexPlugin } from "../scripts/build"
 import { codexServersDirectory } from "../src/codex/codex-owner"
+import { processStarted } from "../src/codex/codex-process-reads"
 import { codexRuntimesDirectory } from "../src/codex/codex-runtime"
 import { sharedCodexRecordFile, writeSharedCodexRecord } from "../src/codex/codex-session-record"
-import { processStarted } from "../src/session-identity"
 import { connectedBeforeTheDeadline, toolAnswer } from "./mcp-connect"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -25,13 +26,16 @@ const scratch = temporaryDirectory("codex-pruned-build")
 const built = join(scratch, "codex-envoy")
 
 beforeAll(async () => {
-  await settled("the Codex plugin's build", buildCodexPlugin(built))
-})
+  const dist = process.env["BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT"]
+    ? resolve(import.meta.dir, "../dist")
+    : undefined
+  await settled("the Codex plugin's build", buildCodexPlugin(built, dist))
+}, 150_000)
 
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop()
-})
+}, 150_000)
 
 const makeDirectory = temporaryDirectories("codex-pruned")
 
@@ -49,7 +53,7 @@ function serverEnv(home: string): Record<string, string> {
 }
 
 function standbysOf(pid: number, started: string): number[] {
-  return readdirSync("/proc").flatMap((name) => {
+  return [...new Set(readdirSync("/proc"))].flatMap((name) => {
     if (!/^\d+$/.test(name)) return []
     try {
       const args = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")
@@ -106,6 +110,24 @@ function workingDirectory(pid: number): string {
 
 const HELP = { first: "Usage: dispatch <command> [flags]", last: "[exit 0]" }
 
+test("a repeated standby pid is read once and returned once", () => {
+  const fsNames: { readdirSync(path: string): string[] } = fs
+  const listing = spyOn(fsNames, "readdirSync").mockReturnValue(["101", "101", "self"])
+  const command = spyOn(fs, "readFileSync").mockReturnValue(
+    "bun\0--codex-standby\0" + "42\0" + "67\0",
+  )
+  try {
+    const pids = standbysOf(42, "67")
+    expect({ pids, reads: command.mock.calls }).toEqual({
+      pids: [101],
+      reads: [["/proc/101/cmdline", "utf8"]],
+    })
+  } finally {
+    command.mockRestore()
+    listing.mockRestore()
+  }
+})
+
 describe("a Codex plugin server whose plugin version Codex deleted", () => {
   test("still runs its dispatch tool, and works in a directory that still exists", async () => {
     const { home, install, state } = await installed()
@@ -122,6 +144,41 @@ describe("a Codex plugin server whose plugin version Codex deleted", () => {
     expect(cwd).toStartWith(join(codexRuntimesDirectory(state), "10.4.0-"))
     expect(existsSync(join(cwd, "dist", "dispatch.js"))).toBe(true)
     expect(readdirSync(join(cwd, "users"))).toEqual([String(server.pid)])
+  })
+
+  test("puts the version back for the session's hooks when Codex deletes it for a newer one", async () => {
+    const { home, install } = await installed()
+    const server = await startedServer(home, install)
+    const files = (root: string) => readdirSync(root, { recursive: true }).sort()
+    const hooks = readFileSync(join(install, "hooks", "hooks.json"), "utf8")
+    await mkdir(join(install, "..", "10.10.0"))
+
+    await rm(install, { force: true, recursive: true })
+
+    await until("the deleted version, back at its path", () => existsSync(install))
+    expect(files(install)).toEqual(files(built))
+    expect(readFileSync(join(install, "hooks", "hooks.json"), "utf8")).toBe(hooks)
+    expect(server.stderr()).toBe("")
+  })
+
+  test("waits longer after each failure to put the version back", async () => {
+    const { home, install } = await installed()
+    const server = await startedServer(home, install)
+    await rm(install, { force: true, recursive: true })
+    writeFileSync(install, "a file where the directory goes")
+    const missed = performance.now()
+
+    await mkdir(join(install, "..", "10.10.0"))
+
+    await until("the third failure to put the version back", () =>
+      server.stderr().includes("trying again in 4 s"),
+    )
+    expect(performance.now() - missed).toBeGreaterThanOrEqual(3_000)
+    expect(server.stderr().match(/trying again in \d+ s/g)).toEqual([
+      "trying again in 1 s",
+      "trying again in 2 s",
+      "trying again in 4 s",
+    ])
   })
 
   test("control: without its copy, its dispatch tool fails once the version is deleted", async () => {
@@ -201,7 +258,7 @@ describe("a Codex plugin server whose plugin version Codex deleted", () => {
       generation: crypto.randomUUID(),
       session_id: thread,
       source: "startup",
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     })
     const standby = await until("the standby's entry", () => {
       if (stderr.includes("could not start the Codex Envoy standby")) throw new Error(stderr)

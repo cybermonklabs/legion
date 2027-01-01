@@ -4,10 +4,10 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 
 import { projectLabelsQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
+import { EditorLabels, type LabelChipShape } from "../../components/list/labels";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import { pageLabelChip, pagePaperBg, surfaceMutedStrongBg } from "../../theme/classes";
+import { pagePaperBg } from "../../theme/classes";
 import {
   pageLineBorder,
   pageMutedText,
@@ -15,7 +15,6 @@ import {
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 
 const maxLabelLength = 40;
@@ -100,76 +99,95 @@ export function labelsControlName(
 }
 
 export interface IssueLabelsProps {
-  readonly chipClassName?: string;
+  readonly chip?: LabelChipShape;
   readonly disabled: boolean;
   readonly externalLinks: readonly ExternalLink[];
   readonly issueKey?: string;
   readonly labels: readonly string[];
   readonly onSave: (labels: string[]) => Promise<unknown>;
   readonly project: string;
+  readonly removeOnly?: boolean;
   readonly saving: boolean;
   readonly variant?: "default" | "rail";
 }
 
 export function IssueLabels({
-  chipClassName,
+  chip,
   disabled,
   externalLinks,
   issueKey,
   labels,
   onSave,
   project,
+  removeOnly = false,
   saving,
   variant = "default",
 }: IssueLabelsProps): ReactNode {
   const page = usePageWords();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<string[]>([]);
+  const [removed, setRemoved] = useState<string[]>([]);
   const [inputError, setInputError] = useState<string | null>(null);
-  const projectLabels = useQuery({ ...projectLabelsQuery(project), enabled: open });
+  const projectLabels = useQuery({ ...projectLabelsQuery(project), enabled: open && !removeOnly });
   const ownLabelKey = ownRepoLabelKey(labels, externalLinks);
+  const selected = useMemo(
+    () => (removeOnly ? labels.filter((label) => !includesLabel(removed, label)) : draft),
+    [draft, labels, removeOnly, removed]
+  );
   const options = useMemo(
     () =>
-      uniqueLabels([...draft, ...labels, ...(projectLabels.data ?? [])])
-        .filter((label) => label.length <= maxLabelLength || labelKey(label) === ownLabelKey)
+      uniqueLabels(removeOnly ? labels : [...draft, ...labels, ...(projectLabels.data ?? [])])
+        .filter(
+          (label) => removeOnly || label.length <= maxLabelLength || labelKey(label) === ownLabelKey
+        )
         .sort((left, right) => {
           const selectedOrder =
-            Number(includesLabel(draft, right)) - Number(includesLabel(draft, left));
+            Number(includesLabel(selected, right)) - Number(includesLabel(selected, left));
           return selectedOrder === 0 ? left.localeCompare(right) : selectedOrder;
         }),
-    [draft, labels, ownLabelKey, projectLabels.data]
+    [draft, labels, ownLabelKey, projectLabels.data, removeOnly, selected]
   );
-  const displayLabels = open ? draft : labels;
+  const displayLabels = open ? selected : labels;
+  const noLabelsToRemove = removeOnly && labels.length === 0;
   const triggerName = labelsControlName(
     issueKey,
-    page === null ? null : { labels: displayLabels, saving, words: page }
+    page === null || (removeOnly && !saving) ? null : { labels: displayLabels, saving, words: page }
   );
+  const triggerText = saving
+    ? (page?.ANSWER_LINES.saving_labels ?? "Saving labels…")
+    : removeOnly
+      ? triggerName
+      : displayLabels.length === 0
+        ? (page?.CONTROL_LABELS.add_label ?? "Labels")
+        : "+";
 
   const setOpenState = useCallback(
     (next: boolean) => {
       if (next) {
-        if (disabled || saving) return;
+        if (disabled || saving || noLabelsToRemove) return;
         setDraft([...labels]);
+        setRemoved([]);
         setInputError(null);
         setOpen(true);
         return;
       }
       if (!open) return;
-      const nextLabels = saveLabels(draft, labels);
+      const nextLabels = removeOnly ? selected : saveLabels(draft, labels);
       setOpen(false);
       setInputError(null);
       if (!labelsMatch(nextLabels, labels)) {
         void onSave(nextLabels).catch(() => undefined);
       }
     },
-    [disabled, draft, labels, onSave, open, saving]
+    [disabled, draft, labels, noLabelsToRemove, onSave, open, removeOnly, saving, selected]
   );
   const changeDraft = (next: string[]) => {
-    if (next.filter((label) => labelKey(label) !== ownLabelKey).length > maxLabels) {
+    if (!removeOnly && next.filter((label) => labelKey(label) !== ownLabelKey).length > maxLabels) {
       setInputError(`An issue can have at most ${maxLabels} labels.`);
       return;
     }
     setDraft(next);
+    setRemoved(labels.filter((label) => !includesLabel(next, label)));
     setInputError(null);
   };
   const createLabel = (value: string) => {
@@ -184,24 +202,6 @@ export function IssueLabels({
     }
     changeDraft([...draft, label]);
   };
-  const chips = displayLabels.map((label) => (
-    <span
-      className={
-        page === null
-          ? chipClassName === undefined
-            ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`
-            : `inline-flex shrink-0 items-center whitespace-nowrap ${chipClassName}`
-          : chipClassName === undefined
-            ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${pageLabelChip}`
-            : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${chipClassName}`
-      }
-      key={label}
-      {...page?.authorText}
-    >
-      {label}
-    </span>
-  ));
-
   return (
     <>
       <div
@@ -212,27 +212,24 @@ export function IssueLabels({
         }
         data-testid="issue-labels"
       >
-        {page === null ? (
-          <CappedGroup className="contents" label="labels" name="labels">
-            {chips}
-          </CappedGroup>
-        ) : (
-          chips
-        )}
+        <EditorLabels chip={chip} labels={displayLabels} />
         <MultiSelect
-          ariaDisabled={saving}
+          ariaDisabled={saving || (noLabelsToRemove && !open)}
           disabled={disabled}
           emptyMessage="No labels yet."
-          error={inputError ?? (projectLabels.isError ? "Could not load project labels." : null)}
+          error={
+            inputError ??
+            (!removeOnly && projectLabels.isError ? "Could not load project labels." : null)
+          }
           label="Labels"
           onChange={changeDraft}
-          onCreate={createLabel}
+          {...(removeOnly ? {} : { onCreate: createLabel })}
           onOpenChange={setOpenState}
           onQueryChange={() => setInputError(null)}
           open={open}
           options={options}
-          searchLabel="Search or create label"
-          selected={draft}
+          searchLabel={removeOnly ? "Search labels" : "Search or create label"}
+          selected={selected}
           triggerAriaLabel={triggerName}
           triggerClassName={`min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
             page === null
@@ -240,27 +237,9 @@ export function IssueLabels({
               : `${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`
           }`}
         >
-          {page === null ? (
-            saving ? (
-              "Saving labels…"
-            ) : displayLabels.length === 0 ? (
-              "Labels"
-            ) : (
-              "+"
-            )
-          ) : (
-            <span {...page.pageChrome}>
-              {}
-              {saving
-                ? page.ANSWER_LINES.saving_labels
-                : displayLabels.length === 0
-                  ? page.CONTROL_LABELS.add_label
-                  : "+"}
-            </span>
-          )}
+          {page === null ? triggerText : <span {...page.pageChrome}>{triggerText}</span>}
         </MultiSelect>
       </div>
-      {}
     </>
   );
 }

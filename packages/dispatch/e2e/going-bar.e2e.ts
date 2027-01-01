@@ -215,7 +215,7 @@ test("the bar acts on the issues the table has selected, and leaving the table c
     await closeBar(page);
 
     await page.getByRole("button", { name: "Board", exact: true }).click();
-    await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+    await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
     await page.locator("body").focus();
     await openBar(page, [`${await modKey(page)}+k`]);
     await expect(scope(page)).toHaveText(/Acting on the project CORE/);

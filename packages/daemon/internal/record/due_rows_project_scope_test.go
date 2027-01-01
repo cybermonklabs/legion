@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
@@ -23,7 +24,7 @@ func TestTheDueReadsProbeOnlyTheirOwnProject(t *testing.T) {
 			from generate_series(1, 24000) i`, []any{due}},
 		heldFixtureStatement{`analyze outbox`, nil},
 		heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			select case when i % 2 = 0 then 'issue_branch' else 'issue_release' end, 'OTHR' || i || '-1', '{}'::jsonb, 0, $1, ''
+			select case when i % 2 = 0 then 'task_attestation_read' else 'issue_suspend' end, 'OTHR' || i || '-1', '{}'::jsonb, 0, $1, ''
 			from generate_series(1, 4000) i`, []any{due}},
 		heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('supervise', 'LEGION-100', '{"op":"start","role":"implementer","needsSlot":true}'::jsonb, 0, $1, '')`, []any{due}},
@@ -72,6 +73,20 @@ func TestTheDueReadsProbeOnlyTheirOwnProject(t *testing.T) {
 				}
 			}
 			t.Logf("%s form=%s rows_read=%d\n%s", c.name, measured.Form, measured.RowsRead, pgplan.Outline(t, measured.Plan))
+		}
+	}
+}
+
+type heldFixtureStatement struct {
+	sql  string
+	args []any
+}
+
+func seedHeldFixture(ctx context.Context, t *testing.T, st *store.Store, statements ...heldFixtureStatement) {
+	t.Helper()
+	for _, s := range statements {
+		if _, err := st.Pool().Exec(ctx, s.sql, s.args...); err != nil {
+			t.Fatalf("seed %q: %v", s.sql, err)
 		}
 	}
 }

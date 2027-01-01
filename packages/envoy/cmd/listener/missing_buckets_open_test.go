@@ -11,11 +11,14 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -36,7 +39,7 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 	logger := logging.NewWithWriter("test-machine", logs)
 	missing := &missingBuckets{}
 	wait := func() error {
-		return awaitCopiedBuckets(context.Background(), logger, js, []string{bus.SessionBucket}, missing)
+		return awaitCopiedBuckets(context.Background(), logger, func() natsgo.JetStreamContext { return js }, []string{bus.SessionBucket}, missing)
 	}
 	if err := wait(); err != nil {
 		t.Fatalf("the start's wait with the bucket there: %v", err)
@@ -57,18 +60,18 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 		done <- opened{sessions, err}
 	}()
 
-	deadline := time.Now().Add(10 * time.Second)
-	for !slices.Equal(missing.list(), []string{bus.SessionBucket}) {
+	testwait.Until(t, "the wait to name the deleted bucket", func() ([]string, bool) {
 		select {
 		case got := <-done:
+			if got.sessions != nil {
+				t.Cleanup(got.sessions.StopWatch)
+			}
 			t.Fatalf("the store's open returned (%v) with its bucket deleted after the start's wait, want it waiting for the bucket", got.err)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the wait never named the deleted bucket; missing = %v", missing.list())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		names := missing.list()
+		return names, slices.Equal(names, []string{bus.SessionBucket})
+	})
 	var deps atomic.Pointer[listenerDeps]
 	recorder := httptest.NewRecorder()
 	healthzHandler(&deps, missing, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
@@ -82,6 +85,9 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 	}
 	select {
 	case got := <-done:
+		if got.sessions != nil {
+			t.Cleanup(got.sessions.StopWatch)
+		}
 		t.Fatalf("the store's open returned (%v) while its bucket is missing, want it waiting", got.err)
 	case <-time.After(3 * bucketWaitInterval):
 	}
@@ -93,17 +99,13 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 	if _, err := js.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the session bucket again: %v", err)
 	}
-	select {
-	case got := <-done:
-		if got.err != nil {
-			t.Fatalf("the store's open once the bucket is back: %v", got.err)
-		}
-		t.Cleanup(got.sessions.StopWatch)
-		if err := got.sessions.Put("ses_after_wait", session.SessionEntry{MachineID: "test-machine", Title: "after the wait"}); err != nil {
-			t.Fatalf("register through the opened store: %v", err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("the store's open never completed once the bucket was back")
+	got := testwait.Receive(t, "the store's open to complete once the bucket was back", done)
+	if got.err != nil {
+		t.Fatalf("the store's open once the bucket is back: %v", got.err)
+	}
+	t.Cleanup(got.sessions.StopWatch)
+	if err := got.sessions.Put("ses_after_wait", session.SessionEntry{MachineID: "test-machine", Title: "after the wait"}); err != nil {
+		t.Fatalf("register through the opened store: %v", err)
 	}
 	if names := missing.list(); len(names) != 0 {
 		t.Fatalf("missing after the open = %v, want none", names)

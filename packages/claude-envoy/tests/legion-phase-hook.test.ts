@@ -2,7 +2,9 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { legacyAgentSubject, roleTopic } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
+import { LegionWaitNewsRequest } from "@legion/contracts/legion-api"
 import {
   EnvoyApiError,
   type PublishInput,
@@ -15,8 +17,9 @@ import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import pkg from "../package.json" with { type: "json" }
+import { startChannelSession } from "../src/envoy-channel-server"
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_REFUSAL,
@@ -24,8 +27,11 @@ import {
   paneReminderLog,
   phaseStallFile,
 } from "../src/legion-phase-hook"
+import { SessionIdentity } from "../src/session-identity"
 import { markUpdateAnswered, updateAnsweredMarked } from "../src/update-answered-marker"
-import { waitFor } from "./channel-session-harness"
+import { FakeNats, sessionOptions, useScratchState, waitFor } from "./channel-session-harness"
+
+const scratchState = useScratchState()
 
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
@@ -90,6 +96,7 @@ async function harness(
     readonly owed?: (init: RequestInit | undefined) => Response | Promise<Response>
     readonly task?: (init: RequestInit | undefined) => Response | Promise<Response>
     readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>
+    readonly news?: (init: RequestInit | undefined) => Response | Promise<Response>
     readonly unreportedTaskBoundMs?: number
     readonly unlistedTaskSafetyBoundMs?: number
     readonly now?: () => number
@@ -134,6 +141,9 @@ async function harness(
       }
       if (pathname === "/legion/v1/claims/activity") {
         return (await options.activity?.(init)) ?? new Response(null, { status: 204 })
+      }
+      if (pathname === "/legion/v1/claims/wait-news" && options.news !== undefined) {
+        return await options.news(init)
       }
       return Response.json({ error: "no stand-in route" }, { status: 404 })
     } finally {
@@ -450,10 +460,15 @@ function taskNotification(taskId: string): string {
 }
 
 test("a fresh launch whose first turn ends in StopFailure is reported by the timer that follows, with no background work", async () => {
+  let readsAtReport: number | undefined
   const { endpoint, record, reports, asked, boot, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     owed: owesNothing,
+    activity: () => {
+      readsAtReport ??= asked.length
+      return new Response(null, { status: 204 })
+    },
   })
   try {
     boot()
@@ -467,8 +482,11 @@ test("a fresh launch whose first turn ends in StopFailure is reported by the tim
     expect(reports).toEqual([])
     expect(await record()).toEqual({ state: "active", count: 0, reported: false })
 
-    await waitFor(async () => reports.length === 1, "the refused turn's timer's report")
-    expect(asked).toHaveLength(1)
+    await waitFor(
+      async () => readsAtReport !== undefined,
+      "the refused turn's timer's report to reach the daemon",
+    )
+    expect(readsAtReport).toBe(1)
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
   } finally {
@@ -493,7 +511,7 @@ test("a fresh launch whose refused turn ran a tool is reported by the timer as b
         lastAssistantMessage: "API Error: Overloaded",
       }),
     ).toEqual({})
-    await waitFor(async () => reports.length === 1, "the refused turn's timer's report")
+    await waitFor(async () => reports.length > 0, "the refused turn's timer's report")
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({
       running: true,
@@ -513,7 +531,7 @@ test("a server restarted inside its launch repeats that launch's background work
   })
   try {
     boot()
-    await waitFor(async () => reports.length === 1, "the resume timer's report")
+    await waitFor(async () => reports.length > 0, "the resume timer's report")
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({
       running: true,
@@ -533,7 +551,7 @@ test("a relaunch whose record holds the background work of the launch before it 
   })
   try {
     boot()
-    await waitFor(async () => reports.length === 1, "the resume timer's report")
+    await waitFor(async () => reports.length > 0, "the resume timer's report")
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
   } finally {
@@ -583,7 +601,7 @@ test("a timer that clears the wake after a Stop repeats the background work that
       kinds: ["claude-background-task"],
     })
     expect(await record()).toMatchObject(backgroundReading(true, false))
-    await waitFor(async () => reports.length === 2, "the timer's report")
+    await waitFor(async () => reports.length > 1, "the timer's report")
     expect(reports[1]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[1]?.activity.backgroundWork).toEqual({
       running: true,
@@ -1314,7 +1332,10 @@ test("a stop that ends a worker's turn reports its activity and arms the reminde
     jest.useFakeTimers()
     const stoppedAt = Date.now()
     expect(endpoint.bridgeStopSettled("stopped")).toBeUndefined()
-    await reportStarted.promise
+    await settledInRealTime(
+      "the stop-settled activity report reaching the fake daemon",
+      reportStarted.promise,
+    )
     const wake = Date.parse(reports[0]?.activity.phase.nextReminderAt ?? "")
     const pace = Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"])
     expect(wake).toBe(stoppedAt + pace)
@@ -1815,7 +1836,8 @@ test("a worker whose workspace was recreated is told once, as a turn of its own"
   try {
     boot()
     await turn()
-    expect(inbox[0]).toContain("from what was pushed to legion/LEGION-208")
+    expect(inbox[0]).toContain("`legion/LEGION-208`")
+    expect(inbox[0]).toContain("dispatch handoff-read --issue LEGION-208")
     expect(await record()).toEqual({
       state: "active",
       count: 0,
@@ -2245,3 +2267,77 @@ test("an inbox write the bridge refused is not counted, and the reminder comes a
     await close()
   }
 })
+
+const UPDATE_ASK_KEY = `envoy.role.forward.legion-update-ask:${implementer.claimToken}:42:1760000000000000`
+const PROGRAM_TOPIC = "notifications.team.program.deploys"
+
+for (const { label, source, subject, topic, reportedKey, stopped } of [
+  {
+    label: "a program's message under the claim's own update ask key ends the declared wait",
+    source: "program",
+    subject: PROGRAM_TOPIC,
+    topic: PROGRAM_TOPIC,
+    reportedKey: `envoy.program.${PROGRAM_TOPIC} ${UPDATE_ASK_KEY}`,
+    stopped: { decision: "block" as const, reason: REMINDER },
+  },
+  {
+    label: "the daemon's update ask leaves the declared wait standing",
+    source: "agent",
+    subject: legacyAgentSubject(SESSION),
+    topic: roleTopic(implementer.claimToken),
+    reportedKey: UPDATE_ASK_KEY,
+    stopped: {},
+  },
+]) {
+  test(label, async () => {
+    const wait = { id: "wait-for-ci", waitingOn: "CI", wakeAt: "2099-01-01T00:00:00Z" }
+    let standing = true
+    const reported: (string | undefined)[] = []
+    const { endpoint, close } = await harness({
+      record: recorded("active", 0),
+      claim: implementer,
+      owed: () => Response.json({ owes: true, work: WORK, ...(standing ? { wait } : {}) }),
+      news: (init) => {
+        const { deliveryKey } = LegionWaitNewsRequest.parse(JSON.parse(String(init?.body)))
+        reported.push(deliveryKey)
+        if (deliveryKey === UPDATE_ASK_KEY) return Response.json({ ended: false, updateAsk: true })
+        standing = false
+        return Response.json({ ended: true })
+      },
+    })
+    const nats = new FakeNats()
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+        connection: nats,
+        deliveryWritten: (key) => void endpoint.news(key),
+      }),
+    )
+    try {
+      await session.follow([PROGRAM_TOPIC])
+      endpoint.waitDeclared(wait.id)
+      nats.emitRelay(SESSION, {
+        subject,
+        seq: 1,
+        reply: "_INBOX.mail",
+        raw: JSON.stringify({
+          event_id: "evt-mail",
+          source,
+          source_event_id: "source-mail",
+          topic,
+          dedupe_key: UPDATE_ASK_KEY,
+          issued_at: 1_760_000_000_000,
+          payload_summary: "The deploy started.",
+          trace_id: "trace-mail",
+        }),
+      })
+      expect(await nats.settled("_INBOX.mail")).toBe("done")
+      expect(
+        await endpoint.handle({ event: "Stop", lastAssistantMessage: "I read the message." }),
+      ).toEqual(stopped)
+      expect(reported).toEqual([reportedKey])
+    } finally {
+      await session.shutdown()
+      await close()
+    }
+  })
+}

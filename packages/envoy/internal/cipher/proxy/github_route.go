@@ -2,7 +2,7 @@
 // The route a GitHub call's line names (githubRoute): the shape of the call with the parts these
 // rules know to name one object made placeholders, so a reader counts an hour of calls by what they ask
 // GitHub for (each run's jobs polled, each pull request read): the owner and the repository, each
-// number, each 40-hex commit, and a file's path, a ref or a release tag after the words that
+// number, each whole commit id, and a file's path, a ref or a release tag after the words that
 // introduce one. A segment no rule names, a branch after commits or a label's name, stays.
 package proxy
 
@@ -11,17 +11,19 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // githubGraphQLPath is the path of GitHub's GraphQL endpoint on its API host.
 const githubGraphQLPath = "/graphql"
 
-// graphQLCapture is the body of a GraphQL call the chooser did not read, as it streams to GitHub:
-// the proxy dials before the command has finished writing it, and keeps the bytes it sends, up to
-// the bound the chooser reads (maxGraphQLBody), so the call line names the route GitHub ran once
-// the call is made. A body past the bound keeps nothing, and its route names graphql alone. The
-// transport reads it on a goroutine of its own, which may outlive the answer, so its reads and
-// whole are held apart.
+// graphQLCapture is the body of a GraphQL call the proxy did not read before it sent it on
+// (readGitHubGraphQL), as it streams to GitHub: the proxy dials before the command has finished
+// writing it, and keeps the bytes it sends, up to the bound readGitHubGraphQL reads
+// (maxGraphQLBody), so the call line names the route GitHub ran once the call is made (call). A
+// body past the bound keeps nothing, and its route names graphql alone. The transport reads it on a
+// goroutine of its own, which may outlive the answer, so its reads and its call are held apart.
 type graphQLCapture struct {
 	io.ReadCloser
 	mu    sync.Mutex
@@ -48,12 +50,16 @@ func (c *graphQLCapture) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// whole is the body the call sent and true where it sent all of it within the bound, and false
-// where it has not ended or went past the bound.
-func (c *graphQLCapture) whole() ([]byte, bool) {
+// call is the GraphQL call the body made: its parse where it ended within the bound, and nothing
+// read where it has not ended or went past the bound.
+func (c *graphQLCapture) call() graphQLCall {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.kept, c.ended && !c.over
+	kept, whole := c.kept, c.ended && !c.over
+	c.mu.Unlock()
+	if !whole {
+		return graphQLCall{attempted: true}
+	}
+	return graphQLCall{githubGraphQL: parseGitHubGraphQL(kept), attempted: true}
 }
 
 // githubRoute is the route of one call to GitHub's API host. A POST to /graphql is named by its
@@ -61,7 +67,7 @@ func (c *graphQLCapture) whole() ([]byte, bool) {
 // (readGitHubGraphQL), the zero value where it was not read, and the route is then "graphql"
 // alone. Every other call is its path as a template (restRoute). The query is never read: it can
 // carry anything a command put in it.
-func githubRoute(method, path string, graphql githubGraphQL) string {
+func githubRoute(method, path string, graphql graphQLCall) string {
 	if method == http.MethodPost && path == githubGraphQLPath {
 		return graphqlRoute(graphql)
 	}
@@ -71,7 +77,7 @@ func githubRoute(method, path string, graphql githubGraphQL) string {
 // restRoute is a REST path with every part that names one object made a placeholder: the owner
 // and the repository after /repos/ ({owner}/{repo}), the owner after /orgs/ and /users/
 // ({owner}), each segment of digits alone ({id}: a run, a job, a pull request, an issue, a
-// repository's id), each 40-hex commit ({sha}), and the whole rest of a path after contents,
+// repository's id), each whole commit id ({sha}), and the whole rest of a path after contents,
 // compare and branches, after git/refs, git/ref and git/matching-refs, and after releases/tags
 // ({path}), which is a file's path, a ref or a tag of its own and may hold slashes. Every other
 // segment stays as written: a word of GitHub's own, or a name no rule here templates. A trailing
@@ -114,18 +120,8 @@ func rest(route []string) bool {
 	return false
 }
 
-// isCommitSHA reports whether s is a 40-hex commit id, in either case.
 func isCommitSHA(s string) bool {
-	if len(s) != 40 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i] | 0x20
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
+	return commitid.Valid(strings.ToLower(s))
 }
 
 // graphqlRoute is "graphql <operation> <field>": the type of the operation GitHub runs, query
@@ -138,7 +134,7 @@ func isCommitSHA(s string) bool {
 // passed over whole, and so are the operation's name, its variable definitions and its
 // directives. A request that was not read, or a document this reader cannot follow to a field, is
 // "graphql" alone or "graphql <operation>", never a guess.
-func graphqlRoute(graphql githubGraphQL) string {
+func graphqlRoute(graphql graphQLCall) string {
 	if !graphql.read {
 		return "graphql"
 	}

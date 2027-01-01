@@ -1,0 +1,145 @@
+diff --git a/go/private/actions/archive.bzl b/go/private/actions/archive.bzl
+index 9ca117a..fd52786 100644
+--- a/go/private/actions/archive.bzl
++++ b/go/private/actions/archive.bzl
+@@ -36,6 +36,10 @@ load(
+     "//go/private/rules:cgo.bzl",
+     "cgo_configure",
+ )
++load(
++    "//go/private/rules:transition.bzl",
++    "same_mode_but_tags",
++)
+ 
+ def emit_archive(go, source = None, _recompile_suffix = "", recompile_internal_deps = None, is_external_pkg = False):
+     """See go/toolchains.rst#archive for full documentation."""
+@@ -84,7 +88,7 @@ def emit_archive(go, source = None, _recompile_suffix = "", recompile_internal_d
+     files = []
+     for a in direct:
+         files.append(a.runfiles)
+-        if a.source.mode != go.mode:
++        if a.source.mode != go.mode and not same_mode_but_tags(a.source.mode, go.mode):
+             fail("Archive mode does not match {} is {} expected {}".format(a.data.label, mode_string(a.source.mode), mode_string(go.mode)))
+     runfiles = source.runfiles.merge_all(files)
+ 
+diff --git a/go/private/rules/library.bzl b/go/private/rules/library.bzl
+index 03c6087..b0292e4 100644
+--- a/go/private/rules/library.bzl
++++ b/go/private/rules/library.bzl
+@@ -37,6 +37,7 @@ load(
+ )
+ load(
+     "//go/private/rules:transition.bzl",
++    "go_library_transition",
+     "non_go_transition",
+ )
+ 
+@@ -80,6 +81,7 @@ def _go_library_impl(ctx):
+ 
+ go_library = go_rule(
+     _go_library_impl,
++    cfg = go_library_transition,
+     attrs = {
+         "data": attr.label_list(
+             allow_files = True,
+diff --git a/go/private/rules/transition.bzl b/go/private/rules/transition.bzl
+index 13f9a65..8213a12 100644
+--- a/go/private/rules/transition.bzl
++++ b/go/private/rules/transition.bzl
+@@ -16,6 +16,10 @@ load(
+     "@bazel_skylib//lib:paths.bzl",
+     "paths",
+ )
++load(
++    "@bazel_skylib//lib:structs.bzl",
++    "structs",
++)
+ load(
+     "//go/private:mode.bzl",
+     "LINKMODES",
+@@ -179,6 +183,76 @@ go_transition = transition(
+     ] + TRANSITIONED_GO_SETTING_KEYS + _SETTING_KEY_TO_ORIGINAL_SETTING_KEY.values(),
+ )
+ 
++# The start of the import path of every package of the main repository. No other
++# package can import the library that a control patches.
++_MAIN_IMPORTPATHS = ("github.com/cybermonklabs/legion/", "github.com/sjawhar/")
++
++# Every setting that a control of the main repository's //bazel:controls.bzl
++# changes, at its default value.
++_CONTROL_DEFAULTS = {
++    "@@//bazel/control:library": "",
++    "@@//bazel/control:patch": Label("@@//bazel/control:no_patch"),
++}
++
++# The main repository's build tags that a third-party package names in a build constraint.
++_THIRD_PARTY_TAGS = ["pgquery_cgo"]
++
++_THIRD_PARTY_SETTING_KEYS = _CONTROL_DEFAULTS.keys() + [
++    "//go/config:tags",
++    _SETTING_KEY_TO_ORIGINAL_SETTING_KEY["//go/config:tags"],
++]
++
++def _third_party_tags(tags):
++    # A tag that selects files of the standard library stays, as each package has to be compiled
++    # against the standard library that its binary links.
++    return [t for t in tags if t in _THIRD_PARTY_TAGS or t in _TAG_AFFECTS_STDLIB]
++
++def same_mode_but_tags(third_party, mode):
++    """Whether third_party is mode with only the tags that reach a third-party package."""
++
++    # Each configuration writes its own pgoprofile file from the one profile.
++    return (structs.to_dict(third_party) | {"pgoprofile": None} ==
++            structs.to_dict(mode) | {"pgoprofile": None, "tags": _third_party_tags(mode.tags)})
++
++def _control_cannot_reach(library, importpath):
++    """Whether importpath, of the main repository, is not and cannot import library, a control's target.
++
++    Nothing imports a test, or a command in <directory>/cmd/<name>, whose import path ends as its
++    directory does. If a package did import such a target, it would link the unpatched code, and
++    the control would fail because its test passes.
++    """
++    package, _, target = library.removeprefix("//").partition(":")
++    if target.endswith("_test"):
++        return True
++    directories = package.split("/")
++    return directories[-2:-1] == ["cmd"] and not importpath.endswith("/cmd/" + directories[-1])
++
++def _go_library_transition_impl(settings, attr):
++    """Builds a package once for every control that cannot reach it.
++
++    A third-party package also builds once for every tag that it does not read.
++    """
++
++    # A library without an importpath takes that of the library it embeds.
++    if not attr.importpath:
++        return settings
++    if attr.importpath.startswith(_MAIN_IMPORTPATHS):
++        if _control_cannot_reach(settings["@@//bazel/control:library"], attr.importpath):
++            return settings | _CONTROL_DEFAULTS
++        return settings
++    return _CONTROL_DEFAULTS | {
++        "//go/config:tags": _third_party_tags(settings["//go/config:tags"]),
++        # As for the standard library, the record of the earlier tags would build a second,
++        # identical package.
++        _SETTING_KEY_TO_ORIGINAL_SETTING_KEY["//go/config:tags"]: "",
++    }
++
++go_library_transition = transition(
++    implementation = _go_library_transition_impl,
++    inputs = _THIRD_PARTY_SETTING_KEYS,
++    outputs = _THIRD_PARTY_SETTING_KEYS,
++)
++
+ # Every Go setting at its default value. The tool transitions below start from
+ # this so that their configurations differ from the default one in as few
+ # settings as possible, as each difference forks the configuration of
+@@ -193,7 +267,7 @@ _reset_transition_dict = dict({
+     "//go/config:linkmode": "auto",
+     "//go/config:tags": [],
+     "//go/config:pgoprofile": Label("//go/config:empty"),
+-}, **{setting: "" for setting in _SETTING_KEY_TO_ORIGINAL_SETTING_KEY.values()})
++}, **(_CONTROL_DEFAULTS | {setting: "" for setting in _SETTING_KEY_TO_ORIGINAL_SETTING_KEY.values()}))
+ 
+ _reset_transition_keys = sorted(_reset_transition_dict.keys())
+ 

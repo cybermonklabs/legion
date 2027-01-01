@@ -13,6 +13,7 @@ bun_test(
         "git.ts",
         "github.ts",
         "measure.ts",
+        "overlap-map.ts",
         "render.ts",
         "summary.ts",
         "types.ts",
@@ -46,7 +47,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
         "-p",
         "scripts/conflicts",

@@ -1,54 +1,168 @@
 # Which tests a CI job ran
 
-Each test leg of `ci.yaml` runs its part through `.github/scripts/ci-leg.sh` (`bazel test --config=ci`, which sets `GO_TEST_WRAP_TESTV=1` so `rules_go` runs Go tests with `-test.v=test2json` and writes JUnit `test.xml` for Go and Bun targets alike), and uploads `bazel-bep-<job>-<leg>`, whose `ordinary/` directory holds the Build Event Protocol file (`bep.json`), `test-results.jsonl`, each target's `testlogs/` (`test.xml`, `test.log`, and undeclared outputs) and `go-test-events/`, as `.github/scripts/leg-evidence.sh` keeps them.
-A test-arm64 or test-x86_64 leg whose upload failed does not fail for it, so such a run can lack a leg's artifact; it then carries a warning that names the artifact ([the evidence upload](../../.github/ci-notes/ci-job-test-arm64.md#the-evidence-upload)).
-The `targets` job uploads `ci-targets`, whose `selection.json` names each leg's labels and whose `parts/<job>-<leg>.txt` lists them, one a line; a leg reads its part from there and runs nothing else.
-`ci-ok` judges every job's result, and the browser legs' rows against the expected rows (`.github/scripts/ci-ok-browser-rows.sh`); `.github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict` says how.
-The leg artifact's `test-results.jsonl` records each BEP result's label, run, shard, attempt, status and `execution`: `executed`, `reused-local` (`cachedLocally`) or `reused-remote` (`executionInfo.cachedRemotely`).
-The retained `test.log` and `test.xml` of a reused result describe the earlier execution, not work done by this job.
-Only Go results executed in this invocation become test2json `*.jsonl` files: the leg's step "Keep the ordinary run's evidence" (`ci-leg.sh evidence`, which runs `leg-evidence.sh`) writes one under `ordinary/go-test-events/` of `bazel-bep-<job>-<leg>` for each executed result of a `go_test`, or of a wrapper whose inner is a `go_test` (the labels of the leg's `go-tests`), named `bazel-<job>-<leg>-<package>-<target>-<run>-<shard>-<attempt>.jsonl` and listed by its BEP id in `bazel/<job>-<leg>/executed.jsonl` beside it.
-A Go target that starts its own servers is such a wrapper (a `service_test`, or a `timed_service_test` where it has a deadline, `bazel/go/defs.bzl`); a `service_test` that runs a shell harness is not one.
-Each test's `Elapsed` is its own logged duration, while the package terminal's `Elapsed` is that result's BEP `testAttemptDurationMillis` divided by 1000.
-Bazel events have no `Time`: the log is converted after execution, so a timestamp would describe conversion, not the test.
-A cache hit runs nothing, so a reused pass contributes no execution events to this run.
-A run recorded before every Go test ran in the test legs may also hold `go-test-events-<job id>` artifacts, which its standalone Go jobs uploaded: one JSON object per line, where `<job id>` is the check run id from the jobs API and the job's URL.
-A test leg of the graph uploads no such artifact: its Go events are in its `bazel-bep-<job>-<leg>`, the ordinary and the fresh run alike.
-Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time;
-`test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
+On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
+The comparison base's `.github/scripts/ci-required.py` also lists the checks that `CONTRIBUTING.md`, under "Pull requests and merging", says it adds to every pull request.
+A build failure stops that job's remaining tests.
+A test failure does not: the job's other selected tests still run within its time limit.
+On a split pull request, the other groups continue.
+Only tests that finish have results.
+The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
+A changed changelog entry (`.changes/unreleased/<entry>.yaml`) is the exception if the comparison base's `.github/changelog-packages` names its package and the entry is a regular file before and after the change, where it exists.
+For that path the check runs `//:changelog_fragments_test`, and neither the package's tests nor its module's vets; each other changed path still selects its own package.
+Changing either BUILD filename, or another file Gazelle reads, also selects the root Gazelle test.
+Changing a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`.
+The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
+For `tools`, `scripts/nats-census`, `scripts/red-at-base`, `packages/atefake`, `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, look for `go list` and `go vet` in the selection step rather than in Bazel's test reports.
+The commands run in the changed module with the workspace disabled, even when there are no Bazel test labels.
+A change of `go.work` runs them in each of those modules but `servetest`, whose Go does not come from that file.
+The check fails if the package list is empty or either command fails.
+Remove a label from `KNOWN_FAILURES` with its repair.
+To take one of the checks that the selector adds to every pull request out while it fails on `main`, follow `CONTRIBUTING.md`.
+The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
+Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
+The check reports removed or renamed tests without blocking the change, except for the tests that `RELATED_TESTS` names and the Gazelle and architecture notes tests described below.
+`CONTRIBUTING.md` says how to remove or rename a test in `RELATED_TESTS`.
+The selector requires a small, non-manual test at the Gazelle and architecture notes labels when it selects them.
+It also refuses to remove or demote an existing small test at either label when its own package changes.
+An entry in `DEMOTION_EXCEPTIONS` does not exempt either test, and an entry in `KNOWN_FAILURES` omits it from the run without removing this protection.
+To rename one, first add the new test beside the old one and change `GAZELLE_TEST` or `NOTE_CHECK` in `.github/scripts/ci-required.py`.
+For a Gazelle rename, update the failure log reader in `packages/envoy/cmd/merge-bot-check/failed_target_records.go` in that first merge to read the new label as well as the old one.
+Remove the old test in the second merge.
+For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
+They reject `FLAKY` and retries even when the final attempt passed.
+The first `package-part` job of the required check, or `ci` when the run has no parts, checks the test inventory against the comparison base.
+A pull request from a branch of this repository, other than Dependabot's, has no parts: `ci` runs its whole selection.
+Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
+On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
+The separate `Full CI` workflow is not required for merging.
+`Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
+It leaves out the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, because one GitHub runner cannot finish them before its time limit.
+Its log warns that they are not judged and need the build service, and `not-judged.txt` in `bazel-bep-larger` lists them.
+It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft; a later push alone starts no run, so to test a later head, add the `full-ci` label.
+On a draft, and when a label other than `full-ci` is added, no job of `Full CI` runs, even if the pull request has the label.
+On the events above, when the pull request carries that label, the first job, `Find an earlier Full CI run`, removes it (if it cannot, its log warns; remove the label and add it again) and skips `Larger package tests` when an earlier run of the same merge commit of the head and base is still running or has a result, and names that run; if it cannot read the earlier runs, the tests run.
+Without the label, that job skips and `Larger package tests` starts at once.
+After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
+It also runs the affected shards of the daemon test, at most 14 to a job, in the jobs `runner-bound-1` to `runner-bound-K`.
+A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
+The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
+On a pull request, download `bazel-bep` from `CI`, and `bazel-bep-larger` from the `Full CI` run whose `Larger package tests` tested that head.
+On a staging push or a push to `main`, after a build that let no test start, `bep.json` holds the build's records.
+Each `testSummary` event names the target and its overall status.
+Each `testResult` event names the target, run, shard and attempt.
+`cachedLocally` and `executionInfo.cachedRemotely` distinguish cached results from tests that executed.
+Cached reports describe the earlier execution, not a test run on this pull request.
 
-The service step of `.github/scripts/ci-leg.sh` uses the Go `runtime-inputs services` writer to record the job's own container (a container job's image and options; a host leg records none) in the frozen runtime rc file.
-The job's services are no input of it: a test that reads one is `external`, so it executes whatever its key holds.
-Both ordinary and fresh tests read their explicit `test:ci --test_env` values and their declared inputs.
-Cacheable tests use a fixed `PATH`; their declared tools enter the result key through their runfiles, not through the runner's installed copy.
-The caller's whole workflow file is not a runtime identity either, so an unrelated comment or job edit changes no otherwise unchanged test key unless that target reads the file as declared data.
-Such a file keys a test only as declared data: a test that reads `.github/ci-tools.yaml` whole holds the file, as the manifest's own checks, the tree walks and the airlock's formal model (which runs the model tools' install in a copy of its declared files) do.
-A test that reads a few rows holds an excerpt of those rows alone (`ci_tools_excerpt` in `bazel/ci_tools_excerpt.bzl`), as fixturegit's jj rows and modelreplay's Quint rows are, so an edit to another row or to a comment line leaves its key as it was.
-A target whose program reads the checkout's whole manifest, or that runs after a job step that does, holds an excerpt of the rows read for it, which no program reads: the fixture model's targets and stall-notice-envoy's two (`packages/envoy/internal/mergestate`), whose install reads the model tools' rows, and the browser shards, whose job sets up the tools those rows pin.
-That is a cache key and not a selection: bazel-diff hashes an excerpt's inputs and not its output, so a pull request that edits the manifest still selects every test that holds an excerpt of it, and Bazel then answers each from its cache wherever the excerpt came out the same.
-Prove consumed runtime values with the executed test spawn's compact log or the actual test's observed environment, not `bazel aquery`: an analysis query does not expose the executed test environment, and `test:ci` lines do not apply to it.
-An identity records inputs but does not make an uncovered server, generated payload or host Docker/kernel dependency cacheable; those targets remain `external`, including retained direct callers whose complete runtime coverage is not yet declared.
+The artifact puts `test.log` and `test.xml` for failed attempts under `failed-tests/` and available XML reports for passing attempts under `test-reports/`.
+For a local run, Bazel writes these files under the directory reported by `bazel info bazel-testlogs`.
+For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks as errors with `failures="0"`; use Bazel's target status instead.
 
-To read one Bazel leg's logs or one job's `go-test-events` artifact:
+## Slow test cases
+
+After the tests, `ci` runs the comparison base's `bazel/slow_tests.py` on the collected reports.
+It refuses a test case over 60 seconds that the tested tree's `bazel/slow-tests.tsv` does not allow, also when the result came from the cache.
+A command case, the one case of a command report (a `command` suite that holds one `command` case, as a command-result writer writes it), with no row may take up to the `legion.command-deadline` its report records, where that is over 60 seconds.
+If a target passed and its report is missing, is unreadable or holds no case, the step judges the time of the whole attempt.
+If Bazel failed the target, the step names such a report and does not judge it.
+This step fails the job on its own, and does not change the result of `Build and test`.
+
+## Failed targets and interruptions
+
+Download `bazel-bep` from the run and read `ci-failed-targets.json` for the tests and `ci-failed-targets-build.json` for the build.
+In older `Full selection` jobs, `ci-failed-targets-test-build.json` describes a failed prerequisite build and `ci-failed-targets.json` also names its failures.
+If that job ran `//bazel/go:check_go_work_sum` separately, `go-work-sum-bep.json` holds its events and `ci-failed-targets-guard.json` describes the command.
+The combined `ci-failed-targets.json` can name a failure in the `guard` phase even when its own `exit_code` is 0.
+After an interruption or a passed deadline, no later command starts.
+On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
+On a staging push or an unsplit pull request, `ci` publishes the record.
+On a split pull request, from a fork or from Dependabot, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
+Its `part.json` lists the assigned tests, even when the list is empty.
+For a nonempty list, use `bep.json` to check what actually ran.
+Each `package-part` job that passes also publishes `ci-report-part-<attempt>-<part>`, which the `ci` job checks in place of the record.
+It holds the same `part.json` and, for a nonempty list, a `bep.json` with only the events and fields that `.github/scripts/ci-package-results.py` reads.
+That `bep.json` has no command-line event, and of Bazel's options it keeps only the commit metadata and whether a target file was given.
+The `ci` job saves its own selection as `required-targets.txt` in `bazel-bep` and checks it against the parts from that attempt.
+To retry, choose **Re-run all jobs** so that every part reports for the same attempt.
+For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
+If the inventory check fails on `main`, the parts still run when `select` publishes the selection.
+The failed inventory check keeps the run red, so the next run still compares against the last successful run.
+If the repair must start immediately, a person can cancel the run whose inventory check failed.
+The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
+A job killed before it can upload anything has no record.
+An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
+
+Version 1 records `producer`, `run_id`, `head_sha` and `base_sha` (null if the job did not find a base).
+For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job><suffix>`.
+The suffix is everything after `bazel-bep` in the artifact name, or empty for `bazel-bep` itself.
+For example, on a push to `main`, the record in `bazel-bep-layout` has a `run_id` that ends in `/main-cache-layout`.
+Readers must match the producer, run and revision and reject versions they do not know.
+The reader rejects a stream whose Bazel `COMMIT_SHA` metadata disagrees with `head_sha`.
+`command` identifies `build` or `test`, or is null if that command did not start.
+`termination` is `exited`, `timed_out`, `interrupted` or `not_started`; `exit_code` is the observed code when available.
+With `timed_out`, `exit_code` is 124, or 137 if Bazel did not stop within 5 seconds and was killed, or null if the job could not write it.
+A client that something else killed is `interrupted` with 137.
+A command that did not reach the deadline and whose exit code the job could not write, as on a full disk, is `interrupted` with a null `exit_code`, even if it ended by itself and later commands ran.
+`event_file` is `complete`, `incomplete` or `missing`.
+`complete` describes the event stream, not how many requested targets ran.
+An exited Bazel client with a cut event file can still report a confirmed result from the readable prefix.
+Bazel can outlive an interrupted or timed-out client and append a failure while the runner tears down Docker.
+So only the events that were in the file when the step ended count.
+If the job did not save the file's size at that moment, no event counts.
+`events_read` is false if no event of the file counts: then an empty list does not say that nothing failed.
+
+`failed_targets` lists confirmed `test_failure` and `build_failure` rows by label, configuration and Bazel status.
+The `phase` of a row is `test` or `build`, or in older jobs also `test-build` or `guard`.
+A build failure that `bazel test` repeats has one row, with the phase `test`.
+The older `Full selection` job wrote its records after the tests, after the separate workspace check if it ran, and again at its end.
+If a later write cannot read the whole event file of a command, because it was cut or removed, it keeps the failed targets and the first error that an earlier write named for that command.
+`first_error` has the phase and the text of the first error that Bazel printed, with the output of the action that failed.
+It is null if there is none: Bazel prints no such text for a failed test.
+The text can also hold the log of a test that failed at the same time, and it ends early if the action printed a line that starts like one of Bazel's own, such as `INFO` or `Target`.
+A text over 4,000 characters loses its middle.
+`test_summaries` includes judged Bazel statuses, including `FLAKY` separately from a target failure.
+`unjudged_targets` lists explicit aborts and test summaries that did not give a test verdict.
+`tests_judged` counts observed target and configuration pairs with a judged test summary; it is a lower bound when the event file is incomplete, or null when an incomplete test invocation yielded no trusted summary.
+The record of a build reports `tests_judged: 0`.
+In older `Full selection` jobs it lists each target that the build did not finish after its first failure as `ABORTED:INCOMPLETE`.
+
+`test_attempts` identifies each observed attempt by label, configuration, run, shard and attempt, with its Bazel status, cache provenance and the report URIs Bazel emitted.
+Where available, `xml_path` points to the collected XML, and `case_signals` preserves the XML's retry and failure markers and any case file or line it names.
+`case_evidence` distinguishes `framework_retry`, `case_failure`, `all_cases_skipped`, `no_cases`, `missing_xml`, `unreadable_xml` and `reported_cases`.
+When configurations share the same attempt numbers, the collector separates their reports by configuration; use `xml_path` to locate the report.
+An XML file over 16 MiB or one that declares a document type is `unreadable_xml`.
+`reported_cases` does not prove an uncached first-attempt pass; a reporter can omit retry history.
+
+The same reader accepts a gate partition's event file and independently observed Bazel exit:
 
 ```sh
-gh run download <run id> -R cybermonklabs/legion -n bazel-bep-<job>-<leg> -D <directory>
-gh run download <run id> -R cybermonklabs/legion -n go-test-events-<job id> -D <directory>
-jq -c 'select(.Test == "<TestName>" and (.Action == "pass" or .Action == "fail" or .Action == "skip"))' <directory>/*.jsonl
+python3 .github/scripts/ci-failed-targets.py group.bep.json ci-failed-targets.json \
+  --head-sha "$head" --base-sha "$base" --command test --termination exited \
+  --exit-code "$bazel_exit" --producer group-gate --run-id "$partition_run" \
+  --xml-index test-xml-index.json
 ```
 
-A test ran and passed in this job only where its own `pass` event is in the execution-event files: an event with `"Action": "pass"` and that test's `Package` and `Test`.
-A passed BEP result marked `reused-local` or `reused-remote` is a reused pass, not a test that ran in this job.
-A `run` event with no later `pass`, `fail` or `skip` for that test means the test did not finish (`go test`'s `-timeout`, a panic, or the end of the job can stop it), and it reads as unknown, never as a pass.
-A package's own result is the event with its `Package` and no `Test`.
-`gotestsum tool slowest --jsonfile <file> --threshold 1s` lists the tests of one file that took more than one second.
+The optional XML index maps each `test.xml` URI from the event file to the actual collected file, by a path relative to the index.
+Pass `--termination timed_out` or `--termination interrupted`, not `exited`, if the runner stopped the command or did not observe an orderly exit.
+Then `--stopped-at` gives the event file's size at the stop, and without it no event counts.
+For the predecessor, pass its own event file, revision and run identity; never fill these from the candidate's event stream.
 
-Standalone scripts that invoke `go test` directly (`packages/envoy/scripts/backend-count.sh` and `forced-order.sh`) write each run's events to a file of their own under `$RUNNER_TEMP/go-test-events/` when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not.
-`.github/scripts/ci_workflow_rules.py` (rule 18 of `check-workflow-files.sh`) checks the `go test` lines of any job that runs the results action.
-The `gotestsum` and `gotestsum-aarch64` rows of `.github/ci-tools.yaml` pin gotestsum, installed by `.github/actions/install-gotestsum`, which the tool-fallback jobs run (`.github/workflows/tool-fallback.yaml`).
-On a Linux workstation, download the release tarball from `primary` in the row for your architecture: `gotestsum` for x86_64 or `gotestsum-aarch64` for arm64.
-Run `sha256sum` on the entire tarball and compare its output with the row's `digest`.
-Only if the digest matches, extract the `gotestsum` member into a directory on your `PATH`.
+## Cache and reruns
 
-Anyone can download this repository's artifacts for 90 days, its default retention, and GitHub's log masking does not reach them:
-the test logs and events hold every test's output, the `t.Log` lines of a passing test among them.
-So a test target or step gives its tests no secret, whether through the workflow's, the job's or the step's `env`, through `$GITHUB_ENV`, or in a file that an earlier step writes.
+Declared test data affect Bazel's cache key.
+When a test needs only a few rows of `.github/ci-tools.yaml`, it can declare a `ci_tools_excerpt` (`bazel/ci_tools_excerpt.bzl`) instead of the whole file.
+Changing an unrelated row can still make bazel-diff select the test, but Bazel can reuse its result if the excerpt and other inputs are unchanged.
+The fixed system path and `LEGION_PLATFORM` identify permitted host programs for cacheable host tests.
+Declared tools enter the key through their runfiles.
+
+To rerun particular targets from the checked-out commit without using cached test results:
+
+```sh
+events=$(mktemp)
+bazel test --config=ci --nocache_test_results \
+  --build_event_json_file="$events" \
+  //bazel/go:go_name_lists_test //tools/tagged-tests:tagged-tests_test
+```
+
+Build inputs can still come from Bazel's cache.
+The event file has the same records as `bep.json` in the pull-request artifact.
+Separately, the merge bot runs `bazel test //...` and publishes `legion/full-suite` for the exact tree it tested.

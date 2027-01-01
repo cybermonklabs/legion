@@ -4,12 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -31,6 +29,7 @@ type Walk struct {
 	StoppedReason     string
 	HoldReason        record.HoldReason
 	HoldOriginUnknown bool
+	VerifyingOver     bool
 	Wait              record.StepWait
 	WaitSince         *time.Time
 	JoinAttempt       int
@@ -67,19 +66,19 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 	if stored == nil {
 		return []Walk{todaysWalk()}
 	}
-	merging, _ := stored.MergingTask()
 	walks := make([]Walk, len(stored.Tasks))
 	for at, task := range stored.Tasks {
-		walks[at] = walkOfTask(key, stored, task, merging)
+		walks[at] = walkOfTask(key, stored, task)
 	}
 	return walks
 }
 
-func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
+func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask) Walk {
 	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
-		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
-		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, Wait: task.StepWait, WaitSince: task.StepWaitSince,
-		JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations, Roles: stored.Roles}
+		Merges: stored.TaskMerges(task.Task), State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
+		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, VerifyingOver: task.VerifyingOver, Wait: task.StepWait,
+		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations,
+		Roles: stored.Roles}
 	w.walkLine(stored.RetroBesideMerge)
 	return w
 }
@@ -142,7 +141,8 @@ func (w Walk) runPlace(role claim.Role) (record.StepPlace, bool) {
 }
 
 func (w Walk) planTask() record.PlanTask {
-	return record.PlanTask{ID: w.ID, Task: w.Task, State: w.State, Place: w.Place, HoldReason: w.HoldReason, HoldOriginUnknown: w.HoldOriginUnknown}
+	return record.PlanTask{ID: w.ID, Task: w.Task, State: w.State, Place: w.Place, HoldReason: w.HoldReason,
+		HoldOriginUnknown: w.HoldOriginUnknown, VerifyingOver: w.VerifyingOver}
 }
 
 func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
@@ -150,35 +150,6 @@ func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
 		return record.PlanStep{}, false
 	}
 	return record.StepOfPlace(w.Steps, place)
-}
-
-func (w Walk) implementationPlace(place record.TaskPlace) (record.TaskPlace, bool) {
-	reached := len(w.Steps)
-	if place.Kind == record.PlaceStep && place.Position >= 1 && place.Position <= len(w.Steps) {
-		reached = place.Position
-	}
-	last := 0
-	for i := len(w.Steps) - 1; i >= 0; i-- {
-		if w.Steps[i].Type != plan.TypeImplementation {
-			continue
-		}
-		if i < reached {
-			return record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}, true
-		}
-		if last == 0 {
-			last = i + 1
-		}
-	}
-	if last == 0 {
-		return record.TaskPlace{}, false
-	}
-	return record.TaskPlace{Kind: record.PlaceStep, Position: last}, true
-}
-
-func (w Walk) atImplementation(at phase.Phase) bool {
-	place, _ := w.placeIn(at)
-	step, ok := w.implementationPlace(place)
-	return ok && step == place
 }
 
 func (w Walk) steps() []phase.Phase {
@@ -275,25 +246,6 @@ func orderRank(p phase.Phase) int {
 	return slices.Index(phase.Order, p) + 1
 }
 
-func (w Walk) implementationStart() record.TaskPlace {
-	for i, step := range w.Steps {
-		if step.Type == plan.TypeImplementation {
-			return record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}
-		}
-	}
-	return record.TaskPlace{}
-}
-
-func (w Walk) implements(role claim.Role) bool {
-	return slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
-		return step.Type == plan.TypeImplementation && claim.Role(step.Role) == role
-	})
-}
-
-func mergeForwardStands(w Walk, place record.TaskPlace) bool {
-	return classify.MergeForwardStands(w.implementationStart(), place)
-}
-
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
 	own := ownStateOf(to)
@@ -312,19 +264,27 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		return fmt.Errorf("move task %s of %s to %s at %+v: that place of its line %v runs as %q", w.Task, issue.Key, to, place, w.Line, derived)
 	}
 	if place != w.Place || state != w.State {
-		starts := state == record.TaskRunning && (w.State == record.TaskWaiting || w.State == record.TaskStopped)
+		stopped := w.State == record.TaskStopped
+		starts := state == record.TaskRunning && (w.State == record.TaskWaiting || stopped)
 		if err := e.store.MoveTask(ctx, tx, s.taskID, place, state); err != nil {
 			return err
 		}
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		s.run = record.StepRef{}
-		if starts && joinsNeeds(*w, issue.Key) {
-			since := e.now()
-			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
-			if err != nil {
+		if starts {
+			if err := e.snapshotTaskInputs(ctx, tx, s); err != nil {
 				return err
 			}
-			w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
+		}
+		if starts && s.plan.TaskAttestations && !s.plan.Implements(w.Task) {
+			row, _ := s.plan.TaskOf(w.Task)
+			if stopped || row.Counts.Pass > 0 {
+				attempt, err := e.store.AdvanceJoinAttempt(ctx, tx, issue.Key, issue.Generation, w.Task)
+				if err != nil {
+					return err
+				}
+				w.JoinAttempt = attempt
+			}
 		}
 	}
 	if issue.OwnState == record.IssueVerifying && !w.Merges {
@@ -338,6 +298,13 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 			return fmt.Errorf("move task %s of %s to %s: its plan rows are gone", w.Task, issue.Key, to)
 		}
 		own = ownStateAfter(own, walksOf(issue.Key, stored))
+		if own == record.IssueVerifying {
+			over := verifyingOver(stored, w.Task, place)
+			if err := e.store.MarkVerifyingOver(ctx, tx, issue.Key, issue.Generation, over); err != nil {
+				return err
+			}
+			w.VerifyingOver = over == w.Task
+		}
 	}
 	issue.OwnState = own
 	running, err := e.runningAt(ctx, tx, *issue, to, nil)
@@ -346,6 +313,16 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 	}
 	issue.Running = running
 	return nil
+}
+
+func verifyingOver(stored *record.StoredPlan, task string, place record.TaskPlace) string {
+	if place.Kind == record.PlaceMerge {
+		return task
+	}
+	if merging, ok := stored.MergingTask(); ok {
+		return merging
+	}
+	return task
 }
 
 func ownStateOf(to phase.Phase) record.IssueState {
@@ -376,19 +353,6 @@ func ownStateAfter(own record.IssueState, tasks []Walk) record.IssueState {
 
 func (e *Engine) runningAt(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) ([]record.RunningStep, error) {
 	return e.store.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold})
-}
-
-func joinsNeeds(w Walk, key string) bool {
-	return w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0
-}
-
-func (e *Engine) readRunning(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
-	running, err := e.running(ctx, tx, *s)
-	if err != nil {
-		return err
-	}
-	s.issue.Running = running
-	return nil
 }
 
 func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -478,40 +442,13 @@ func (w Walk) returnOf(key string, from phase.Phase, trigger TriggerKind, target
 	}
 	to, found := w.returnTarget(at)
 	if !found {
-		return Row{}, true, nil
+		return Row{From: from, Trigger: trigger, To: from, FromPlace: at, ToPlace: at}, true, nil
 	}
 	returned, ok := w.row(from, trigger, to, snapshot)
 	if !ok {
 		return Row{}, false, fmt.Errorf("return the work of %s from %+v to %+v: its line %v holds no such return", key, at, to, w.Line)
 	}
 	return returned, false, nil
-}
-
-func returnStep(issue record.Issue, w Walk, from stepSite, n int) (record.TaskPlace, string) {
-	if !w.Stored {
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name; send the move again without returnTo; nothing was recorded",
-			n, issue.Key)
-	}
-	at, ok := w.resolveSite(from)
-	step := at.Kind == record.PlaceStep && at.Position >= 1 && at.Position <= len(w.Steps)
-	if !ok || !step && at.Kind != record.PlaceRetro && at.Kind != record.PlaceMerge {
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so this move names no step of the task to return to; send the move again without returnTo; nothing was recorded",
-			n, w.Task, issue.Key, from.at, strings.Join(plan.Words(record.NamedSteps(w.Steps)), " "))
-	}
-	sent := at.Kind
-	if step {
-		sent = fmt.Sprintf("step %d (%s)", at.Position, w.Steps[at.Position-1].Role)
-	}
-	named := record.TaskPlace{Kind: record.PlaceStep, Position: n}
-	switch {
-	case n > len(w.Steps):
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has steps 1 to %d, so it names no step of the task whose %s moves back; send the move again naming an earlier step of that task, or without returnTo; nothing was recorded",
-			n, w.Task, issue.Key, len(w.Steps), sent)
-	case named.Rank() >= at.Rank():
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and step %d (%s) of task %s of %s is not before %s, the step that moves back; send the move again naming an earlier step, or without returnTo; nothing was recorded",
-			n, n, w.Steps[n-1].Role, w.Task, issue.Key, sent)
-	}
-	return named, ""
 }
 
 func (w Walk) table() []Row {

@@ -3,7 +3,7 @@ package refs
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,13 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const (
-	blockRefProbeRestatement = "20261218043224_graph_edges_block_ref_probe_by_source"
-	blockRefProbeKindTest    = "projected.kind = edge.stated and "
-)
+const blockRefProbeKindTest = "projected.kind = edge.stated and "
 
 var edgeReaders = []model.Actor{
-	{},
 	{Kind: "user", ID: "alice"},
 	{Kind: "user", ID: "bob"},
 	{Kind: "user", ID: "carol"},
@@ -28,9 +24,13 @@ var edgeReaders = []model.Actor{
 
 var edgePlantAuthor = model.Actor{Kind: "user", ID: "other-author"}
 
+var edgeHideReaders = []string{"the server", "user alice", "user carol"}
+
+var edgeNoProjectReaders = []string{"user frank"}
+
 func edgeReaderName(who model.Actor) string {
 	if who.Kind == "" {
-		return "no reader"
+		return "the server"
 	}
 	return who.Kind + " " + who.ID
 }
@@ -105,9 +105,8 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 				case when artifact_id = md5('edges-six-citing-reserved')::uuid then '{"kind":"user","id":"other-author"}'::jsonb else '{"kind":"user","id":"bob"}'::jsonb end,
 				0
 			from six_blocks`},
-		{"store the reserved comment's node", `
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('comment', md5('edges-six-reserved-comment')::uuid::text, 'comment', 'author', 'live', now(), '{"kind":"user","id":"other-author"}', 0)`},
+		{"reserve the reserved comment for its author", `
+			update graph_nodes set visibility = 'author' where kind = 'comment' and id = md5('edges-six-reserved-comment')::uuid::text`},
 		{"index the blocks", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
 			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', node_id from six_blocks`},
@@ -144,7 +143,7 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 	}
 }
 
-func edgesAnswer(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, target edgeTarget) []string {
+func edgesAnswer(t *testing.T, ctx context.Context, q BatchQueryer, who model.Actor, target edgeTarget) []string {
 	t.Helper()
 	edges, err := Edges(ctx, q, who, target.query)
 	if err != nil {
@@ -174,25 +173,19 @@ func carries(answer []string, sources []edgeSource) []edgeSource {
 	return carried
 }
 
-func migrationText(t *testing.T, name string) string {
-	t.Helper()
-	text, err := fs.ReadFile(store.Migrations(), "migrations/"+name+".up.sql")
-	if err != nil {
-		t.Fatalf("read migration %s: %v", name, err)
-	}
-	return string(text)
-}
-
 func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	targets := seedEdgeReaders(t, ctx, database.Pool)
-	restatement := migrationText(t, blockRefProbeRestatement)
+	restatement := graphEdgesStatement + viewText(t, kindsRestatement)
 	if count := strings.Count(restatement, blockRefProbeKindTest); count != 1 {
-		t.Fatalf("%s holds %q %d times, not once", blockRefProbeRestatement, blockRefProbeKindTest, count)
+		t.Fatalf("%s holds %q %d times, not once", kindsRestatement, blockRefProbeKindTest, count)
 	}
-	readers := append(append([]model.Actor{}, edgeReaders...), edgePlantAuthor)
+	readers := []model.Actor{model.ServerReader}
+	for _, who := range append(append([]model.Actor{}, edgeReaders...), edgePlantAuthor) {
+		readers = append(readers, recordedReader(t, database.Pool, who))
+	}
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -215,7 +208,7 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 		}
 	}
 	migrated := read()
-	restate("as "+blockRefProbeBefore+" states it", migrationText(t, blockRefProbeBefore))
+	restate("as "+blockRefProbeBefore+" states it", graphEdgesStatement+viewBeforeText(t))
 	before := read()
 	restate("with its probe's test of the kind taken out", strings.Replace(restatement, blockRefProbeKindTest, "", 1))
 	withoutKind := read()
@@ -229,7 +222,11 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 					key, len(now), len(then), blockRefProbeBefore)
 			}
 			for side, answer := range map[string][]string{"the migrated view": now, blockRefProbeBefore: then} {
-				if len(carries(answer, []edgeSource{edgePublicSource})) == 0 {
+				public := carries(answer, []edgeSource{edgePublicSource})
+				switch readsNothing := slices.Contains(edgeNoProjectReaders, edgeReaderName(who)); {
+				case readsNothing && len(public) > 0:
+					t.Errorf("the edges into %s through %s, read by a restricted member on no project's list, carry a link from %s", key, side, edgePublicSource.what)
+				case !readsNothing && len(public) == 0:
 					t.Errorf("the edges into %s through %s carry no link from %s, so the comparison reads no planted link", key, side, edgePublicSource.what)
 				}
 				if carried := carries(answer, []edgeSource{edgeUnheldSource}); len(carried) > 0 {
@@ -245,12 +242,22 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 						t.Errorf("the edges into %s through %s carry a link from %s", key, side, source.what)
 					}
 				}
-				if hidden := carries(answer, edgeHiddenSource); len(hidden) != len(edgeHiddenSource) {
-					t.Errorf("the edges into %s through %s carry %d of the private project's %d sources; today the read holds rows to no project, so every reader reads them",
+				hidden := carries(answer, edgeHiddenSource)
+				switch readsHide := slices.Contains(edgeHideReaders, edgeReaderName(who)); {
+				case readsHide && len(hidden) != len(edgeHiddenSource):
+					t.Errorf("the edges into %s through %s, read by a reader of the private project HIDE, carry %d of its %d sources",
 						key, side, len(hidden), len(edgeHiddenSource))
+				case !readsHide:
+					for _, source := range hidden {
+						t.Errorf("the edges into %s through %s carry a link from %s, which the reader may not read", key, side, source.what)
+					}
 				}
 			}
-			if len(carries(withoutKind[key], []edgeSource{edgeUnheldSource})) == 0 {
+			unheld := carries(withoutKind[key], []edgeSource{edgeUnheldSource})
+			switch readsNothing := slices.Contains(edgeNoProjectReaders, edgeReaderName(who)); {
+			case readsNothing && len(unheld) > 0:
+				t.Errorf("the edges into %s through the view with its probe's test of the kind taken out, read by a restricted member on no project's list, carry a link from %s", key, edgeUnheldSource.what)
+			case !readsNothing && len(unheld) == 0:
 				t.Errorf("the edges into %s through the view with its probe's test of the kind taken out carry no link from %s, so the kind control cannot fail the comparison",
 					key, edgeUnheldSource.what)
 			}

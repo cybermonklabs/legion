@@ -31,6 +31,16 @@ func mentionOf(sessionID string) []model.Mention {
 	return []model.Mention{{Target: "session:" + sessionID, Delivery: "steer", SessionID: new(sessionID)}}
 }
 
+func treeQuestion(author model.Actor, under string, askedOf *string) model.Event {
+	issue := new("T-1")
+	payload := model.NewAskEventPayload(model.Ask{
+		ID: "0b7c2e4a-3f1d-4c55-9a8e-6d2f1b3c4e5f", IssueKey: issue, Author: author, Question: "Why do the reads come first?",
+		State: "open", AskedOf: askedOf,
+	}, model.ReferenceChanges{}, "")
+	payload.Under = under
+	return model.Event{IssueKey: issue, Type: "ask.opened", Actor: author, Payload: payload}
+}
+
 func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -50,9 +60,11 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	)
 	issue := new("T-1")
 	askEvent := func(eventType string, actor model.Actor, askID string) model.Event {
-		return model.Event{IssueKey: issue, Type: eventType, Actor: actor, Payload: model.Ask{
-			ID: askID, IssueKey: issue, Question: "Ship it?", State: "answered",
-		}}
+		ask := answeredPayload(model.Ask{ID: askID, IssueKey: issue, Question: "Ship it?", State: "answered"})
+		if eventType == model.AskAnswered.Type() {
+			return model.AskAnswered.New(model.Event{IssueKey: issue}, actor, ask)
+		}
+		return model.Event{IssueKey: issue, Type: eventType, Actor: actor, Payload: ask.AskEventPayload}
 	}
 	commentEvent := func(eventType string, actor model.Actor, comment model.Comment) model.Event {
 		comment.IssueKey = issue
@@ -112,6 +124,46 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 				return askEvent("ask.resolved", alice, seedAsk(t, database, "T-1", asker, "Ship it?")), ""
 			},
 			want: []string{issueTopic + "ask.resolved", claimantTopic, askerTopic},
+		},
+		{
+			name:  "a person's question written under the issue and asked of nobody reaches the claimant",
+			claim: &claimant,
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				return treeQuestion(alice, "dispatch://T-1", nil), ""
+			},
+			want: []string{issueTopic + "ask.opened", claimantTopic},
+		},
+		{
+			name: "a person's question written under the issue and asked of nobody reaches the spec's writer where no session claims the issue",
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				makePrimary(t, database, seedDocument(t, database, issue, "spec", writer, []model.Actor{writer}))
+				return treeQuestion(alice, "dispatch://T-1", nil), ""
+			},
+			want: []string{issueTopic + "ask.opened", writerTopic},
+		},
+		{
+			name:  "a person's question in no tree does not reach the claimant",
+			claim: &claimant,
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				return treeQuestion(alice, "", nil), ""
+			},
+			want: []string{issueTopic + "ask.opened"},
+		},
+		{
+			name:  "a person's question written under the issue and asked of a person does not reach the claimant",
+			claim: &claimant,
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				return treeQuestion(alice, "dispatch://T-1", new("bob")), ""
+			},
+			want: []string{issueTopic + "ask.opened"},
+		},
+		{
+			name:  "an agent's question written under the issue does not reach the claimant",
+			claim: &claimant,
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				return treeQuestion(other, "dispatch://T-1", nil), ""
+			},
+			want: []string{issueTopic + "ask.opened"},
 		},
 		{
 			name:  "a person's edit of a comment reaches the claimant",
@@ -293,9 +345,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, issue, "spec", claimant, []model.Actor{claimant})
-				return model.Event{IssueKey: issue, Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": commentID, "anchor": anchorOn(doc),
-				}}, ""
+				return model.Event{IssueKey: issue, Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, Anchor: anchorOn(doc)}}}, ""
 			},
 			want: []string{issueTopic + "comment.created", claimantTopic},
 		},
@@ -332,17 +382,6 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			deliveries: map[string]string{claimant.ID: "pending"},
 			want:       []string{issueTopic + "comment.created"},
 			wantErr:    errMentionPending,
-		},
-		{
-			name:  "a person's new comment whose mention of the claimant was abandoned reaches the claimant",
-			claim: &claimant,
-			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
-				return commentEvent("comment.created", alice, model.Comment{
-					Body: "@session-claimant ship it.", Mentions: mentionOf(claimant.ID),
-				}), ""
-			},
-			deliveries: map[string]string{claimant.ID: "abandoned"},
-			want:       []string{issueTopic + "comment.created", claimantTopic},
 		},
 		{
 			name:  "a person's new comment whose mention of the claimant recorded no attempt reaches the claimant",
@@ -464,7 +503,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			name:  "a person's issue update does not reach the claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
-				return model.Event{IssueKey: issue, Type: "issue.updated", Actor: alice, Payload: map[string]any{"title": "Renamed"}}, ""
+				return model.Event{IssueKey: issue, Type: "issue.updated", Actor: alice, Payload: model.IssueEventPayload{Issue: model.Issue{Title: "Renamed"}}}, ""
 			},
 			want: []string{issueTopic + "issue.updated"},
 		},
@@ -472,8 +511,8 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			name:  "a person's named version of the issue's document does not reach the claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
-				return model.Event{IssueKey: issue, Type: "artifact.version", Actor: alice, Payload: map[string]any{
-					"version": map[string]any{"named": true},
+				return model.Event{IssueKey: issue, Type: "artifact.version", Actor: alice, Payload: model.ArtifactVersionEventPayload{
+					Version: model.Version{Named: true},
 				}}, ""
 			},
 			want: []string{issueTopic + "artifact.version"},
@@ -483,9 +522,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, nil, "plan", writer, []model.Actor{writer})
-				return model.Event{ArtifactID: new(doc), Project: "TT", Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": commentID,
-				}}, "plan"
+				return model.Event{ArtifactID: new(doc), Project: "TT", Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID}}}, "plan"
 			},
 			want: []string{"notifications.dispatch.document.TT.plan.comment.created", writerTopic},
 		},
@@ -505,12 +542,15 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode payload: %v", err)
 			}
-			event.Payload = nil
-			if err := json.Unmarshal(raw, &event.Payload); err != nil {
+			if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
 				t.Fatalf("decode payload: %v", err)
 			}
+			comment, _ := commentOf(event)
 			for sessionID, outcome := range tc.deliveries {
-				seedMentionDelivery(t, database, payloadString(event.Payload, "id"), sessionID, outcome)
+				seedMentionDelivery(t, database, comment.ID, sessionID, outcome)
+			}
+			if event.Type == "comment.created" {
+				seedIntents(t, database, event, comment.ID)
 			}
 			var holder string
 			if tc.claim != nil && tc.claim.Kind == "session" {
@@ -546,7 +586,7 @@ func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Ship it?")
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
+		Payload: answeredPayload(model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"}),
 	})
 	publisher := &recordingPublisher{failTopic: askerTopic}
 	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))

@@ -1,5 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import {
+  CancelledError,
   QueryClient,
   QueryClientProvider,
   type QueryKey,
@@ -22,7 +23,6 @@ import { type EventsHandlers, liveSocketFor } from "../api/live-socket";
 import {
   advancesIssuesQuery,
   agentMessagesQuery,
-  architectureSourcesQuery,
   askThreadQuery,
   inboxQuery,
   inboxThreadsQuery,
@@ -30,7 +30,8 @@ import {
   issueResultsQuery,
   issueStepsQuery,
   listingFirstPageQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
+  myRepliesOwnerQuery,
   prioritiesQuery,
   priorityHistoryQuery,
   prioritySummaryQuery,
@@ -40,11 +41,12 @@ import {
   projectsQuery,
   userStateQuery,
 } from "../api/queries";
-import { refreshQueries } from "../api/query-refresh";
+import { ownQuery, refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
+import { knownSessionQuery } from "../features/refs/known-sessions";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
   askQuery,
@@ -98,6 +100,7 @@ const READS = {
   comments: { key: ["comments", "CORE-1"] },
   components: { key: ["components", "CORE"] },
   conversationMessages: { key: ["issue-messages", "CORE-1"] },
+  conversationTree: { key: ["conversation-tree", "CORE-1"] },
   decisions: { key: ["decisions", "CORE-1"] },
   detail: { key: issueQuery("CORE-1").queryKey },
   docAskPanel: {
@@ -187,7 +190,8 @@ const READS = {
     key: ["reference-targets", ["dispatch://CORE-1/comment/comment-1", "dispatch://CORE-1/spec"]],
   },
   referencesTab: { key: ["issue", "CORE-1", "references"] },
-  replies: { key: myRepliesCountQuery().queryKey },
+  inboxCount: { key: myInboxCountQuery().queryKey },
+  replies: { key: myRepliesOwnerQuery({ artifact: "artifact-replies" }).queryKey },
   results: { key: issueResultsQuery("CORE-1").queryKey },
   rootComment: { key: commentQuery("root-1").queryKey },
   rootMessage: { key: messageQuery("CORE-1", "message-0").queryKey },
@@ -272,11 +276,13 @@ const READS = {
     key: askThreadQuery("ask-6").queryKey,
   },
   unrelatedDetail: { key: issueQuery("CORE-9").queryKey },
+  unrelatedFullDetail: { key: issueQuery("CORE-9", true).queryKey },
   unrelatedMap: { key: issueMapQuery("CORE-9").queryKey },
   unrelatedPanel: {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-9"],
   },
+  unrelatedReferencesTab: { key: ["issue", "CORE-9", "references"] },
   userState: { key: userStateQuery().queryKey },
 } satisfies Record<string, { data?: unknown; key: QueryKey }>;
 
@@ -375,6 +381,25 @@ test("a new question can enter the Inbox, but an edit to an unlisted question ca
   expect(edit).not.toContain("inbox");
 });
 
+function event(
+  type: DispatchEvent["type"],
+  payload: Record<string, unknown> = {},
+  overrides: Partial<DispatchEvent> = {}
+): DispatchEvent {
+  return {
+    actor: { id: "planner", kind: "session" },
+    created_at: "2026-10-26T00:00:00Z",
+    id: 12,
+    issue_key: "CORE-1",
+    notify: true,
+    payload,
+    project: "CORE",
+    seq: 4,
+    type,
+    ...overrides,
+  } as DispatchEvent;
+}
+
 test("an ask handed to the viewer can enter an Inbox that did not list it", async () => {
   const viewer = "alice@example.com";
   const entered = issueAsk({ asked_of: viewer, id: "handed-on", waiting_on_person: viewer });
@@ -397,33 +422,14 @@ test("an ask handed to the viewer can enter an Inbox that did not list it", asyn
         viewer
       )
     );
-    expect(read).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(observer.getCurrentResult().data).toEqual([entered]));
+    expect(read).toHaveBeenCalledTimes(1);
   } finally {
     stop();
     client.clear();
     read.mockRestore();
   }
 });
-
-function event(
-  type: DispatchEvent["type"],
-  payload: Record<string, unknown> = {},
-  overrides: Partial<DispatchEvent> = {}
-): DispatchEvent {
-  return {
-    actor: { id: "planner", kind: "session" },
-    created_at: "2026-10-26T00:00:00Z",
-    id: 12,
-    issue_key: "CORE-1",
-    notify: true,
-    payload,
-    project: "CORE",
-    seq: 4,
-    type,
-    ...overrides,
-  } as DispatchEvent;
-}
 
 function issue(fields: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -496,6 +502,7 @@ const rules: Record<string, Rule> = {
         "otherProjectList",
         "projects",
         "replies",
+        "inboxCount",
         "userState",
         "components",
         "message",
@@ -545,6 +552,7 @@ const rules: Record<string, Rule> = {
         "projects",
         "unrelatedDetail",
         "replies",
+        "inboxCount",
         "parentPanel",
         "referencesTab",
         "parentSummary",
@@ -574,6 +582,7 @@ const rules: Record<string, Rule> = {
       "components",
       "architecture",
       "agentsPicker",
+      "inboxCount",
     ],
     spares: ["unrelatedDetail", "replies", "parentPanel", "referencesTab", "parentSummary"],
   },
@@ -589,7 +598,16 @@ const rules: Record<string, Rule> = {
       })
     ),
     page: { inboxHolds: false },
-    refreshes: ["detail", "parent", "summary", "projects", "replies", "agentsPicker", "steps"],
+    refreshes: [
+      "detail",
+      "parent",
+      "summary",
+      "projects",
+      "replies",
+      "inboxCount",
+      "agentsPicker",
+      "steps",
+    ],
     spares: ["inbox", "unrelatedDetail", "otherSteps"],
   },
   "a close that moves someone else's Replies leaves the viewer's alone": {
@@ -603,7 +621,7 @@ const rules: Record<string, Rule> = {
         thread_logins: ["bob"],
       })
     ),
-    refreshes: ["inbox", "projects"],
+    refreshes: ["inbox", "projects", "inboxCount"],
     spares: ["replies"],
   },
   "a reparent refreshes every issue detail and the panels of the old parent and the new": {
@@ -645,6 +663,7 @@ const rules: Record<string, Rule> = {
       "inbox",
       "projects",
       "replies",
+      "inboxCount",
       "inboxThreads",
       "components",
       "architecture",
@@ -719,20 +738,34 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail", "steps"],
     spares: ["otherSteps", "summary"],
   },
-  "an assignee change naming nobody leaves an Inbox that lists no row of the issue alone": {
-    event: event("issue.updated", issue({ ancestors: [], changed: ["assignee"] })),
-    page: { inboxHolds: false },
-    refreshes: ["detail", "replies"],
-    spares: ["inbox", "summary", "pinned"],
-  },
-  "an assignee move naming the viewer leaves an Inbox that lists no row of the issue alone": {
-    event: event(
-      "issue.updated",
-      issue({ ancestors: [], changed: ["assignee"], thread_logins: ["alice"] })
-    ),
-    page: { inboxHolds: false },
-    refreshes: ["detail", "replies"],
-    spares: ["inbox", "summary", "pinned"],
+  "an assignee change naming nobody refreshes the reader's asks though they list no row of the issue":
+    {
+      event: event("issue.updated", issue({ ancestors: [], changed: ["assignee"] })),
+      page: { inboxHolds: false },
+      refreshes: ["detail", "replies", "inboxCount", "inbox"],
+      spares: ["summary", "pinned"],
+    },
+  "an assignee move naming the viewer refreshes the reader's asks though they list no row of the issue":
+    {
+      event: event(
+        "issue.updated",
+        issue({ ancestors: [], changed: ["assignee"], thread_logins: ["alice"] })
+      ),
+      page: { inboxHolds: false },
+      refreshes: ["detail", "replies", "inboxCount", "inbox"],
+      spares: ["summary", "pinned"],
+    },
+  "a board drag refreshes the work lists ordered by rank that hold the issue, and no priority read":
+    {
+      event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["rank"] })),
+      refreshes: ["detail", "pinned", "advancesWork", "parkedWork", "noPriorityWork"],
+      spares: ["priorities", "prioritySummary", "summary", "steps"],
+    },
+  "a board drag leaves a Pinned list without the issue alone": {
+    event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["rank"] })),
+    page: { pinned: false },
+    refreshes: ["detail"],
+    spares: ["pinned"],
   },
   "an assignee move between two other people leaves an Inbox that lists no row of the issue alone":
     {
@@ -742,21 +775,20 @@ const rules: Record<string, Rule> = {
       ),
       page: { inboxHolds: false, threadsHold: false },
       refreshes: ["detail"],
-      spares: ["inbox", "replies", "inboxThreads"],
+      spares: ["inbox", "replies", "inboxCount", "inboxThreads"],
     },
-  "a blocker change refreshes the detail of each blocker it names, whose Referenced by count moved":
-    {
-      event: event(
-        "issue.updated",
-        issue({
-          ancestors: [],
-          changed: ["blocked_by"],
-          references_changed: [{ id: "CORE-9", kind: "issue" }],
-        })
-      ),
-      refreshes: ["detail", "unrelatedDetail"],
-      spares: ["parent", "grandparent", "summary"],
-    },
+  "a blocker change refreshes the references of each blocker it names, and not its detail": {
+    event: event(
+      "issue.updated",
+      issue({
+        ancestors: [],
+        changed: ["blocked_by"],
+        references_changed: [{ id: "CORE-9", kind: "issue" }],
+      })
+    ),
+    refreshes: ["detail", "unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["parent", "grandparent", "summary", "unrelatedDetail", "unrelatedFullDetail"],
+  },
   "an advances change refreshes the priorities body, the summary and the work under a priority, and no backlink panel":
     {
       event: event("issue.updated", issue({ ancestors: [], changed: ["advances"] })),
@@ -779,6 +811,7 @@ const rules: Record<string, Rule> = {
         "inbox",
         "inboxThreads",
         "replies",
+        "inboxCount",
         "unrelatedDetail",
         "otherProjectList",
         "summary",
@@ -810,7 +843,15 @@ const rules: Record<string, Rule> = {
         "projectList",
         "parentPanel",
       ],
-      spares: ["unrelatedDetail", "grandparent", "projects", "pinned", "inbox", "replies"],
+      spares: [
+        "unrelatedDetail",
+        "grandparent",
+        "projects",
+        "pinned",
+        "inbox",
+        "replies",
+        "inboxCount",
+      ],
     },
   "a child's status move refreshes its parent's detail alone": {
     event: event(
@@ -854,7 +895,16 @@ const rules: Record<string, Rule> = {
         "projectList",
         "steps",
       ],
-      spares: ["summary", "pinned", "inbox", "projects", "replies", "userState", "unrelatedMap"],
+      spares: [
+        "summary",
+        "pinned",
+        "inbox",
+        "projects",
+        "replies",
+        "inboxCount",
+        "userState",
+        "unrelatedMap",
+      ],
     },
   "a release refreshes the issue's steps, since a role's run ended": {
     event: event("issue.released", { claim: null, key: "CORE-1" }),
@@ -885,7 +935,7 @@ const rules: Record<string, Rule> = {
         to_version: 7,
       }),
       refreshes: ["detail", "log", "projectList"],
-      spares: ["summary", "pinned", "inbox", "projects", "replies", "userState"],
+      spares: ["summary", "pinned", "inbox", "projects", "replies", "inboxCount", "userState"],
     },
   "a recorded handoff refreshes the issue's handoff list, its steps and its log, and no rollup": {
     event: event("handoff.recorded", { handoff_id: "handoff-1", phase: "implement", version: 2 }),
@@ -902,11 +952,20 @@ const rules: Record<string, Rule> = {
       "inbox",
       "projects",
       "replies",
+      "inboxCount",
     ],
   },
   "a message refreshes the issue's message reads, and the Replies of those in its thread": {
     event: event("message.created", { id: "message-2", thread_logins: ["alice"] }),
-    refreshes: ["detail", "log", "message", "rootMessage", "conversationMessages", "replies"],
+    refreshes: [
+      "detail",
+      "log",
+      "message",
+      "rootMessage",
+      "conversationMessages",
+      "replies",
+      "inboxCount",
+    ],
     spares: ["otherIssueMessage", "inbox", "pinned", "projects", "ask", "summary", "userState"],
   },
   "a withdrawal refreshes the stopped session's conversation even for a role-targeted message": {
@@ -918,12 +977,12 @@ const rules: Record<string, Rule> = {
       turn_id: "turn-1",
     }),
     refreshes: ["agentConversation", "conversationMessages", "message", "rootMessage"],
-    spares: ["otherIssueMessage", "inbox", "pinned", "replies", "userState"],
+    spares: ["otherIssueMessage", "inbox", "pinned", "replies", "inboxCount", "userState"],
   },
   "a message in a thread the viewer has no row in leaves the viewer's Replies alone": {
     event: event("message.created", { id: "message-2", thread_logins: ["bob"] }),
     refreshes: ["message"],
-    spares: ["replies"],
+    spares: ["replies", "inboxCount"],
   },
   "the viewer's own message refreshes the viewer's Replies": {
     event: event(
@@ -931,12 +990,12 @@ const rules: Record<string, Rule> = {
       { id: "message-2", thread_logins: [] },
       { actor: { id: "alice", kind: "user" } }
     ),
-    refreshes: ["replies"],
+    refreshes: ["replies", "inboxCount"],
     spares: [],
   },
   "a message that does not say whose Replies it moves refreshes the viewer's": {
     event: event("message.answered", { id: "message-2", in_reply_to: "message-0" }),
-    refreshes: ["replies", "rootMessage"],
+    refreshes: ["replies", "inboxCount", "rootMessage"],
     spares: ["inbox"],
   },
   "a reply refreshes the comment it replies to, and no Inbox row": {
@@ -948,7 +1007,7 @@ const rules: Record<string, Rule> = {
       thread_logins: [],
     }),
     refreshes: ["comment", "rootComment", "comments"],
-    spares: ["inbox", "ask", "asks", "answers", "replies", "steps"],
+    spares: ["inbox", "ask", "asks", "answers", "replies", "inboxCount", "steps"],
   },
   "a reply on an ask refreshes the ask, its Inbox row and Done's answers read": {
     event: event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" }),
@@ -957,7 +1016,7 @@ const rules: Record<string, Rule> = {
   },
   "an ask opening refreshes the Inbox, the project counts and the pinned row": {
     event: event("ask.opened", { anchor: null, id: "ask-1", thread_logins: [] }),
-    refreshes: ["ask", "inbox", "projects", "pinned", "asks", "referencesTab"],
+    refreshes: ["ask", "inbox", "projects", "pinned", "asks", "referencesTab", "inboxCount"],
     spares: ["summary", "unrelatedDetail", "replies"],
   },
   "an ask edit moves its Inbox row and no count": {
@@ -965,13 +1024,13 @@ const rules: Record<string, Rule> = {
     refreshes: ["ask", "inbox"],
     spares: ["projects", "pinned"],
   },
-  "a citation refreshes the cited issue's count, its references and its panel": {
+  "a citation refreshes the cited issue's references and its panel, and not its detail": {
     event: event("message.created", {
       id: "message-2",
       references_changed: [{ id: "CORE-9", kind: "issue" }],
     }),
-    refreshes: ["unrelatedDetail", "unrelatedPanel"],
-    spares: ["issuePanel", "parentPanel", "inbox"],
+    refreshes: ["unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["unrelatedDetail", "unrelatedFullDetail", "issuePanel", "parentPanel", "inbox"],
   },
   "a citation of an ask refreshes its reads, its Inbox row and its panel": {
     event: event("message.created", {
@@ -1064,12 +1123,12 @@ const rules: Record<string, Rule> = {
     refreshes: ["summary"],
     spares: ["specBlock", "specBlockPinned", "otherSpecBlock"],
   },
-  "an event cut past the server's cap that names no kinds (an older server) refreshes every issue and ask count and panel, and no document's":
+  "an event cut past the server's cap that names no kinds (an older server) refreshes every issue's references, every ask count and every panel of both, and no document's":
     {
       event: event("message.created", { id: "message-2", references_changed_truncated: true }),
       refreshes: [
-        "unrelatedDetail",
-        "parent",
+        "referencesTab",
+        "unrelatedReferencesTab",
         "issuePanel",
         "unrelatedPanel",
         "ask",
@@ -1077,7 +1136,15 @@ const rules: Record<string, Rule> = {
         "askPanel",
         "inbox",
       ],
-      spares: ["projects", "documentPanel", "specBlock", "commentBlock"],
+      spares: [
+        "unrelatedDetail",
+        "unrelatedFullDetail",
+        "parent",
+        "projects",
+        "documentPanel",
+        "specBlock",
+        "commentBlock",
+      ],
     },
   "an event that cut only documents refreshes every document panel and still the issue it names": {
     event: event("message.created", {
@@ -1090,27 +1157,46 @@ const rules: Record<string, Rule> = {
       "documentPanel",
       "specPanel",
       "specPanelBySlug",
-      "unrelatedDetail",
+      "unrelatedReferencesTab",
       "unrelatedPanel",
     ],
-    spares: ["parent", "issuePanel", "inbox", "asks", "askPanel", "docAsks", "specBlock"],
+    spares: [
+      "unrelatedDetail",
+      "unrelatedFullDetail",
+      "parent",
+      "issuePanel",
+      "inbox",
+      "asks",
+      "askPanel",
+      "docAsks",
+      "specBlock",
+    ],
   },
-  "an event that cut only issues refreshes every issue detail and issue panel": {
+  "an event that cut only issues refreshes every issue's references and panel, and no detail": {
     event: event("message.created", {
       id: "message-2",
       references_changed_truncated: true,
       references_changed_truncated_kinds: ["issue"],
     }),
     refreshes: [
-      "unrelatedDetail",
-      "parent",
-      "grandparent",
       "referencesTab",
+      "unrelatedReferencesTab",
       "issuePanel",
       "unrelatedPanel",
       "parentPanel",
     ],
-    spares: ["inbox", "asks", "askPanel", "documentPanel", "specBlock", "docAsks"],
+    spares: [
+      "unrelatedDetail",
+      "unrelatedFullDetail",
+      "parent",
+      "grandparent",
+      "inbox",
+      "asks",
+      "askPanel",
+      "documentPanel",
+      "specBlock",
+      "docAsks",
+    ],
   },
   "an event that cut only asks refreshes every ask read, ask list and panel, and the Inbox": {
     event: event("message.created", {
@@ -1179,7 +1265,7 @@ const rules: Record<string, Rule> = {
       { changed: ["snoozed"], login: "alice" },
       { issue_key: null }
     ),
-    refreshes: ["userState", "inbox"],
+    refreshes: ["userState", "inbox", "inboxCount"],
     spares: ["pinned", "detail", "replies"],
   },
   "the viewer's snooze refreshes the Inbox reads whatever rows they hold": {
@@ -1376,7 +1462,7 @@ const rules: Record<string, Rule> = {
       { id: "message-2", target: "session:planner", thread_logins: ["alice"] },
       { issue_key: null, project: undefined }
     ),
-    refreshes: ["inboxThreads", "replies"],
+    refreshes: ["inboxThreads", "replies", "inboxCount"],
     spares: ["inbox"],
   },
   "an issue-less message.answered naming the viewer refreshes the Inbox's Agent rows": {
@@ -1385,7 +1471,7 @@ const rules: Record<string, Rule> = {
       { id: "message-2", target: "session:planner", thread_logins: ["alice"] },
       { issue_key: null, project: undefined }
     ),
-    refreshes: ["inboxThreads", "replies"],
+    refreshes: ["inboxThreads", "replies", "inboxCount"],
     spares: ["inbox"],
   },
   "an issue-less message naming somebody else leaves the Inbox's thread rows alone": {
@@ -1395,17 +1481,17 @@ const rules: Record<string, Rule> = {
       { actor: { id: "bob", kind: "user" }, issue_key: null, project: undefined }
     ),
     refreshes: [],
-    spares: ["inboxThreads", "replies"],
+    spares: ["inboxThreads", "replies", "inboxCount"],
   },
   "a user_agent_state.updated naming the viewer refreshes the Inbox's thread rows": {
     event: event("user_agent_state.updated", { login: "alice" }, { issue_key: null }),
-    refreshes: ["inboxThreads", "replies"],
+    refreshes: ["inboxThreads", "replies", "inboxCount"],
     spares: ["inbox"],
   },
   "a user_agent_state.updated naming somebody else refreshes nothing of the viewer's": {
     event: event("user_agent_state.updated", { login: "bob" }, { issue_key: null }),
     refreshes: [],
-    spares: ["inboxThreads", "replies"],
+    spares: ["inboxThreads", "replies", "inboxCount"],
   },
   "a user_thread_state.updated naming no thread - a Mark all read - refreshes the Inbox's thread rows":
     {
@@ -1414,7 +1500,7 @@ const rules: Record<string, Rule> = {
         { login: "alice", project: "CORE" },
         { issue_key: null }
       ),
-      refreshes: ["inboxThreads", "replies"],
+      refreshes: ["inboxThreads", "replies", "inboxCount"],
       spares: ["inbox"],
     },
   "an assignee move naming the viewer refreshes the Inbox's thread rows": {
@@ -1422,7 +1508,7 @@ const rules: Record<string, Rule> = {
       "issue.updated",
       issue({ ancestors: ["CORE-0"], changed: ["assignee"], thread_logins: ["alice"] })
     ),
-    refreshes: ["inboxThreads", "replies"],
+    refreshes: ["inboxThreads", "replies", "inboxCount"],
     spares: ["summary"],
   },
   "an assignee move naming somebody else still refreshes a listed Reply row's issue": {
@@ -1431,7 +1517,7 @@ const rules: Record<string, Rule> = {
       issue({ ancestors: ["CORE-0"], changed: ["assignee"], thread_logins: ["bob"] })
     ),
     refreshes: ["inboxThreads", "inbox"],
-    spares: ["replies", "summary"],
+    spares: ["replies", "inboxCount", "summary"],
   },
   "an assignee move naming somebody else leaves a thread read holding no row of that issue alone": {
     event: event(
@@ -1440,7 +1526,7 @@ const rules: Record<string, Rule> = {
     ),
     page: { threadsHold: false },
     refreshes: ["inbox"],
-    spares: ["inboxThreads", "replies"],
+    spares: ["inboxThreads", "replies", "inboxCount"],
   },
   "an assignee move refreshes the Reply-thread reads of the issue's open questions without explicit recipients":
     {
@@ -1464,7 +1550,7 @@ const rules: Record<string, Rule> = {
         { assignee: "alice", project: "CORE", thread_logins: ["alice", "bob"] },
         { issue_key: null }
       ),
-      refreshes: ["projectDefaultAssignees", "inbox", "inboxThreads", "replies"],
+      refreshes: ["projectDefaultAssignees", "inbox", "inboxThreads", "replies", "inboxCount"],
       spares: ["detail", "projects", "projectList", "summary"],
     },
   "a project's default assignee moving refreshes Done's answers read": {
@@ -1508,7 +1594,7 @@ const rules: Record<string, Rule> = {
         ],
       },
       refreshes: ["projectDefaultAssignees", "inbox"],
-      spares: ["inboxThreads", "replies", "detail"],
+      spares: ["inboxThreads", "replies", "inboxCount", "detail"],
     },
   "a project's default assignee moving between two other people refreshes a reader's Inbox holding a question on one of its documents":
     {
@@ -1529,7 +1615,7 @@ const rules: Record<string, Rule> = {
         ],
       },
       refreshes: ["projectDefaultAssignees", "inbox"],
-      spares: ["inboxThreads", "replies", "detail"],
+      spares: ["inboxThreads", "replies", "inboxCount", "detail"],
     },
   "a project's default assignee moving between two other people leaves alone a reader whose lists hold no question it decides":
     {
@@ -1578,7 +1664,7 @@ const rules: Record<string, Rule> = {
         ],
       },
       refreshes: ["projectDefaultAssignees"],
-      spares: ["inbox", "inboxThreads", "replies", "detail"],
+      spares: ["inbox", "inboxThreads", "replies", "inboxCount", "detail"],
     },
   "a project's default assignee moving refreshes the issue and document ask lists holding a question without an explicit recipient":
     {
@@ -1666,7 +1752,7 @@ const rules: Record<string, Rule> = {
     {
       event: event("message.edited", { id: "message-0", target: null, thread_logins: ["bob"] }),
       refreshes: ["conversationMessages", "messageBlock"],
-      spares: ["inboxThreads", "replies"],
+      spares: ["inboxThreads", "replies", "inboxCount"],
     },
   "a correction of a comment in a thread the viewer has no row in leaves the viewer's Inbox thread rows alone":
     {
@@ -1678,7 +1764,7 @@ const rules: Record<string, Rule> = {
         thread_logins: ["bob"],
       }),
       refreshes: ["comment", "rootComment", "comments"],
-      spares: ["inboxThreads", "replies"],
+      spares: ["inboxThreads", "replies", "inboxCount"],
     },
   "a delete of a comment on no ask leaves Done's answers read and every ask read alone": {
     event: event("comment.deleted", { anchor: null, ask_id: null, id: "comment-1" }),
@@ -1781,7 +1867,7 @@ const correctedReads: readonly (readonly [string, readonly Correction[], readonl
   [
     "the Inbox's thread rows and their count",
     [...commentCorrections, ...messageCorrections],
-    ["inboxThreads", "replies"],
+    ["inboxThreads", "replies", "inboxCount"],
   ],
   ["the issue's References tab", [...commentCorrections, ...messageCorrections], ["referencesTab"]],
   [
@@ -1857,7 +1943,6 @@ test("an architecture event refreshes the source lists and the project's model",
     ),
   ]) {
     expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
-      architectureSourcesQuery().queryKey,
       projectArchitectureSourcesQuery("CORE").queryKey,
       ["components", "CORE"],
       ["architecture", "CORE"],
@@ -1889,9 +1974,11 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(own, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
+    ["issues", "board", "CORE"],
   ]);
   const child = event("result.recorded", {
     check_block_id: "k1",
@@ -1903,10 +1990,12 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(child, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
+    ["issues", "board", "CORE"],
   ]);
 });
 
@@ -1920,9 +2009,11 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   });
   expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
+    ["issues", "board", "CORE"],
   ]);
 });
 
@@ -1930,8 +2021,10 @@ test("closing a pull request does not refresh verification results", () => {
   const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
   expect(targets).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "full"] },
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
+    { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
   ]);
 });
 
@@ -1945,10 +2038,12 @@ test("a retracted result refreshes the results of the check's issue and of the r
   });
   expect(eventRefreshTargets(retracted, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
+    ["issues", "board", "CORE"],
   ]);
 });
 
@@ -1957,9 +2052,11 @@ test("a result without a visible recording issue refreshes only the check's resu
     const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" });
     expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
       ["issue", "CORE-1"],
+      ["issue", "CORE-1", "full"],
       ["events", "CORE-1"],
       ["issues", "project", "CORE"],
       ["issue", "CORE-1", "results"],
+      ["issues", "board", "CORE"],
     ]);
   }
 });
@@ -1971,6 +2068,29 @@ test("a document version refreshes the issue's coverage and its recorded results
   );
   expect(keys).toContain(JSON.stringify(["issue", "CORE-1", "coverage"]));
   expect(keys).toContain(JSON.stringify(["issue", "CORE-1", "results"]));
+});
+
+test("a mention's receipt or answer asks again about its session only while the page holds it as unknown", () => {
+  const { queryKey } = knownSessionQuery("s-stopped");
+  const asksAgain = (known: boolean, incoming: DispatchEvent): boolean | undefined => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(queryKey, { known, title: undefined });
+    refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
+    return queryClient.getQueryState(queryKey)?.isInvalidated;
+  };
+  const receipt = (named: string | null) =>
+    event("comment.delivery", { comment_id: "comment-1", session_id: named });
+  const answer = (actor: DispatchEvent["actor"]) =>
+    event("comment.answered", { anchor: null, id: "comment-2" }, { actor });
+  const stopped = { id: "s-stopped", kind: "session" } as const;
+
+  expect(asksAgain(false, receipt("s-stopped"))).toBe(true);
+  expect(asksAgain(true, receipt("s-stopped"))).toBe(false);
+  expect(asksAgain(false, receipt("s-other"))).toBe(false);
+  expect(asksAgain(false, receipt(null))).toBe(false);
+  expect(asksAgain(false, answer(stopped))).toBe(true);
+  expect(asksAgain(true, answer(stopped))).toBe(false);
+  expect(asksAgain(false, answer({ id: "s-stopped", kind: "user" }))).toBe(false);
 });
 
 test("an event that makes a collaborator refreshes the issue's collaborators", () => {
@@ -2095,15 +2215,30 @@ test("a priority.updated of a deleted priority refreshes a listing's first page 
   }).toEqual({ holds: true, spares: false });
 });
 
-test("a project access change refreshes only that project's access panel", () => {
+test("a direct access change refreshes that project's access panel and clears open Finished and Steps reads", () => {
   const queryClient = new QueryClient();
   const changed = ["project-access", "PROJ"];
   const unchanged = ["project-access", "OTHER"];
   queryClient.setQueryData(changed, { owner: "previous@example.com" });
   queryClient.setQueryData(unchanged, { owner: "other@example.com" });
+  const finished = ["project-plans", "PROJ", 50, "page-request"];
+  const otherFinished = ["project-plans", "OTHER", 0, "another-request"];
+  queryClient.setQueryData(finished, { items: [] });
+  queryClient.setQueryData(otherFinished, { items: [] });
+  const otherSteps = ["issue", "OTHER-1", "steps"];
+  queryClient.setQueryData(otherSteps, { issue: "OTHER-1", tasks: [] });
   refreshQueries(queryClient, eventRefreshTargets(eventsByType["project.access_changed"], "alice"));
   expect(queryClient.getQueryState(changed)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(unchanged)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(finished)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(otherFinished)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(otherSteps)?.isInvalidated).toBe(true);
+  for (const key of [finished, otherFinished, otherSteps]) {
+    expect(queryClient.getQueryData(key), JSON.stringify(key)).toBeUndefined();
+  }
+  expect(queryClient.getQueryData<{ owner: string }>(changed)).toEqual({
+    owner: "previous@example.com",
+  });
 });
 
 test("a project.controller_changed refreshes no reads and needs no artifact", () => {
@@ -2121,9 +2256,61 @@ test.each(["merge_bot.group_recorded", "merge_window.stack_lending_changed"] as 
   }
 );
 
-test("an access_group.changed refreshes none of this page's reads and needs no owner", () => {
-  expect(refreshedReads(eventsByType["access_group.changed"])).toEqual([]);
+test("an access group change refreshes Finished reads across projects", () => {
+  const queryClient = new QueryClient();
+  const finished = ["project-plans", "PROJ", 50, "page-request"];
+  const otherFinished = ["project-plans", "OTHER", 0, "another-request"];
+  const access = ["project-access", "PROJ"];
+  queryClient.setQueryData(finished, { items: [] });
+  queryClient.setQueryData(otherFinished, { items: [] });
+  queryClient.setQueryData(access, { owner: "alice" });
+  const issue = ["issue", "OTHER-1"];
+  const steps = [...issue, "steps"];
+  queryClient.setQueryData(issue, { key: "OTHER-1" });
+  queryClient.setQueryData(steps, { issue: "OTHER-1", tasks: [] });
+  refreshQueries(queryClient, eventRefreshTargets(eventsByType["access_group.changed"], "alice"));
+  expect(queryClient.getQueryState(finished)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(otherFinished)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(access)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(issue)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(steps)?.isInvalidated).toBe(true);
+  for (const key of [finished, otherFinished, steps]) {
+    expect(queryClient.getQueryData(key), JSON.stringify(key)).toBeUndefined();
+  }
+  expect(queryClient.getQueryData<{ key: string }>(issue)).toEqual({ key: "OTHER-1" });
 });
+
+test.each(["access_group.changed", "project.access_changed"] as const)(
+  "%s cancels an in-flight Steps answer, keeps it off the cache and notifies its owner",
+  async (type) => {
+    const queryClient = new QueryClient();
+    const queryKey = issueStepsQuery("OTHER-1").queryKey;
+    const answer = Promise.withResolvers<{ tasks: [] }>();
+    let notifications = 0;
+    const owner = ownQuery(queryClient, queryKey, () => {
+      notifications += 1;
+    });
+    const pending = queryClient.fetchQuery({ queryKey, queryFn: () => answer.promise });
+
+    try {
+      expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
+      refreshQueries(queryClient, eventRefreshTargets(eventsByType[type], "alice"));
+      expect(notifications).toBe(1);
+      answer.resolve({ tasks: [] });
+      const outcome = await pending.then(
+        () => "the answer landed",
+        (error: unknown) => error
+      );
+      expect(outcome).toBeInstanceOf(CancelledError);
+      expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+    } finally {
+      owner.stop();
+      answer.resolve({ tasks: [] });
+      await pending.catch(() => undefined);
+      queryClient.clear();
+    }
+  }
+);
 
 test("a github_repository.invalidated refreshes no reads and needs no artifact", () => {
   expect(eventRefreshTargets(eventsByType["github_repository.invalidated"], "alice")).toEqual([]);
@@ -2163,12 +2350,26 @@ test("references.published refreshes nothing and requests no reload", () => {
   expect(reloadsOnLive(incoming)).toEqual([]);
 });
 
+test("a controller feed copy refreshes no reads and requests no reload", () => {
+  const incoming = eventsByType["controller.feed"];
+  expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+  expect(reloadsOnLive(incoming)).toEqual([]);
+});
+
+test("a live accepted run report refreshes its issue without a reload", () => {
+  const incoming = eventsByType["workflow.report.accepted"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  expect(refreshedReads(incoming)).not.toContain("unrelatedDetail");
+});
+
 test.each(["step.recorded", "plan.recorded"] as const)(
-  "a %s refreshes nothing and requests no reload",
+  "a %s refreshes Finished for the issue's project without a reload",
   (type) => {
     const incoming = eventsByType[type];
     expect(reloadsOnLive(incoming)).toEqual([]);
-    expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+    expect(eventRefreshTargets(incoming, "alice")).toEqual([
+      { queryKey: ["project-plans", "CORE"] },
+    ]);
   }
 );
 
@@ -2226,6 +2427,25 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     "check.state_changed",
     { check: "k1", checks: ["k1", "k2"], issue: "CORE-1", state: "no" },
     { actor: { id: "dispatch-check-states", kind: "system" }, notify: false }
+  ),
+  "node.changed": event(
+    "node.changed",
+    {
+      nodes: [
+        {
+          act: "accepted",
+          address: "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10",
+          author: { id: "s1", kind: "session" },
+          kind: "requirement",
+          state_after: "settled",
+          state_before: "proposed",
+          text: "Writes keep their order.",
+          text_cut: false,
+          under: "dispatch://CORE-1/message/m-1",
+        },
+      ],
+    },
+    { actor: { id: "alice", kind: "user" } }
   ),
   "child.added": event("child.added", { child_key: "CORE-2" }),
   "child.removed": event("child.removed", { child_key: "CORE-2" }),
@@ -2312,12 +2532,18 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     },
     { issue_key: null, notify: false, project: "CORE", seq: 0 }
   ),
+  "issue.eligibility_changed": event("issue.eligibility_changed", {
+    eligible: false,
+    key: "CORE-1",
+    unmet_blockers: ["CORE-2"],
+  }),
   "issue.released": event("issue.released", { key: "CORE-1" }),
   "issue.role_holders_changed": event("issue.role_holders_changed", {
     holders: [],
     key: "CORE-1",
     previous_holders: [],
   }),
+  "issue.stopped": event("issue.stopped", { by: "CORE-0", by_seq: 14, cause: "backlog" }),
   "issue.updated": event("issue.updated", issue()),
   "message.accepted": event("message.accepted", { target: "session:planner" }),
   "message.answered": event("message.answered", { id: "message-2" }),
@@ -2329,6 +2555,16 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     target: "session:planner",
     session_id: "planner",
   }),
+  "controller.feed": event(
+    "controller.feed",
+    {
+      project: "PROJ",
+      write: { event_type: "issue.created", event_id: 41, actor: { kind: "user", id: "alice" } },
+      changes: [{ kind: "created", issue: "PROJ-2", title: "First issue" }],
+      text: "Created PROJ-2: First issue",
+    },
+    { issue_key: null, project: "PROJ" }
+  ),
   "plan.recorded": event(
     "plan.recorded",
     { id: "plan-1", issue: "CORE-1", changed: ["issue"] },
@@ -2371,6 +2607,12 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     issue: "CORE-1",
     reason: "The run was against the wrong commit.",
   }),
+  "result.superseded": event("result.superseded", {
+    result_id: "result-2",
+    supersedes: "result-1",
+    check_block_id: "k1",
+    commit_sha: "1111111111111111111111111111111111111111",
+  }),
   "issue.pull_request_attribution_changed": event("issue.pull_request_attribution_changed", {
     repo: "acme/widgets",
     number: 42,
@@ -2388,6 +2630,15 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     since: "2026-10-25T00:00:00Z",
     comment_id: 123,
     comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
+  }),
+  "pull_request.finalized": event("pull_request.finalized", {
+    repository: "acme/widgets",
+    number: 42,
+    head: "1111111111111111111111111111111111111111",
+    merge: "2222222222222222222222222222222222222222",
+    state: "merged",
+    base: "main",
+    protected: true,
   }),
   "role.undelivered": roleUndelivered(),
   "settings.architecture_source.updated": event(
@@ -2430,17 +2681,91 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { login: "alice", thread_id: "c1" },
     { issue_key: null }
   ),
+  "workflow.report.accepted": event("workflow.report.accepted", {
+    run: "run-1",
+    receipt: "receipt-1",
+  }),
+  "workflow.task.changed": event("workflow.task.changed", { task: "review" }),
+  "workflow.task.github_readiness.changed": event("workflow.task.github_readiness.changed", {
+    repository: "example/widgets",
+    number: 7,
+    head: "2222222222222222222222222222222222222222",
+  }),
+  "workflow.wait.acknowledged": event("workflow.wait.acknowledged", {
+    wait_id: "first-wait",
+    answer_event_id: 24,
+    disposition: "received",
+  }),
+  "workflow.wait.declared": event("workflow.wait.declared", {
+    wait_id: "first-wait",
+    ask_id: "ask-1",
+    ask_revision: 7,
+  }),
 };
+
+test.each([
+  ["a closed issue", eventsByType["issue.closed"], true],
+  ["an accepted report", eventsByType["workflow.report.accepted"], true],
+  ["a changed status", event("issue.updated", issue({ changed: ["status"] })), true],
+  ["a changed title", event("issue.updated", issue({ changed: ["title"] })), true],
+  ["a changed priority only", event("issue.updated", issue({ changed: ["priority"] })), false],
+] as const)(
+  "%s invalidates a loaded Finished page only if its records can change",
+  (_name, incoming, changes) => {
+    const client = new QueryClient();
+    const finished = ["project-plans", "CORE", 50, "page-request"];
+    const unrelated = ["project-plans", "OTHER", 0, "another-request"];
+    client.setQueryData(finished, { items: [] });
+    client.setQueryData(unrelated, { items: [] });
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    expect(client.getQueryState(finished)?.isInvalidated).toBe(changes);
+    expect(client.getQueryState(unrelated)?.isInvalidated).toBe(false);
+  }
+);
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "issue.eligibility_changed": ["detail", "labelledProjectList", "log", "projectList"],
+  "issue.stopped": ["detail", "labelledProjectList", "log", "projectList"],
+  "node.changed": ["conversationTree", "detail", "labelledProjectList", "log", "projectList"],
+  "result.superseded": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "workflow.report.accepted": ["detail", "labelledProjectList", "log", "projectList", "steps"],
+  "workflow.task.changed": ["detail", "labelledProjectList", "log", "projectList", "steps"],
+  "workflow.task.github_readiness.changed": ["detail", "labelledProjectList", "log", "projectList"],
+  "workflow.wait.acknowledged": ["detail", "labelledProjectList", "log", "projectList"],
+  "workflow.wait.declared": ["detail", "labelledProjectList", "log", "projectList"],
 };
 
-test.each(
-  Object.entries(eventsByType).filter(
-    ([type, incoming]) => incoming.issue_key !== null && type !== "subscription.remove_requested"
-  )
-)(
+test("node.changed refreshes the issue's conversation tree and the issue read that says whether the tree holds a node", () => {
+  const refreshed = refreshedReads(eventsByType["node.changed"]);
+  expect(refreshed).toContain("conversationTree");
+  expect(refreshed).toContain("detail");
+});
+
+test.each([
+  "node.changed",
+  "ask.opened",
+  "ask.answered",
+  "ask.resolved",
+  "comment.created",
+  "comment.edited",
+  "comment.deleted",
+  "message.created",
+  "message.edited",
+] as const)("%s refreshes the issue's conversation tree", (type) => {
+  expect(refreshedReads(eventsByType[type])).toContain("conversationTree");
+});
+
+test.each([
+  "issue.updated",
+  "check.state_changed",
+  "ask.follower_added",
+  "artifact.version",
+] as const)("%s leaves the issue's conversation tree alone", (type) => {
+  expect(refreshedReads(eventsByType[type])).not.toContain("conversationTree");
+});
+
+test.each(Object.entries(eventsByType).filter(([, incoming]) => incoming.issue_key !== null))(
   "%s refreshes its issue's detail, its log and its project list, no other issue's detail, and no read its whole refresh leaves out",
   (type, incoming) => {
     const refreshed = refreshedReads(incoming);
@@ -2452,6 +2777,41 @@ test.each(
     if (whole !== undefined) {
       expect([...refreshed].sort()).toEqual([...whole].sort());
     }
+  }
+);
+
+test("a project update that moves only its rank order refreshes the projects read and no issue read", () => {
+  const rankOrder = event(
+    "project.updated",
+    {
+      changed: ["rank_order"],
+      created_at: "2026-10-26T00:00:00Z",
+      key: "CORE",
+      name: "Core",
+      proven_sessions: false,
+      rank_order: { keys: ["CORE-1"], revision: 2 },
+      rank_revision: 2,
+    },
+    { issue_key: null }
+  );
+  expect(refreshedReads(rankOrder)).toEqual(["projects"]);
+});
+
+test.each(["subscription.remove_requested", "subscription.removed"] as const)(
+  "%s reads the subscribers of its own issue or document again, which a question's card reads too",
+  (type) => {
+    const refreshed = (owner: Partial<DispatchEvent>) => {
+      const client = new QueryClient();
+      const lists = ["CORE-1", "CORE-2", "artifact-1", "artifact-2"];
+      for (const list of lists) client.setQueryData(["subscribers", list], []);
+      refreshQueries(
+        client,
+        eventRefreshTargets(event(type, { session_id: "s1" }, owner), "alice")
+      );
+      return lists.filter((list) => client.getQueryState(["subscribers", list])?.isInvalidated);
+    };
+    expect(refreshed({})).toEqual(["CORE-1"]);
+    expect(refreshed(documentOwner)).toEqual(["artifact-1"]);
   }
 );
 

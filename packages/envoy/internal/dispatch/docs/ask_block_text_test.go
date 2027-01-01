@@ -2,10 +2,14 @@ package docs
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -35,7 +39,7 @@ func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		var err error
 		stored, err = service.SetAskBlockText(ctx, artifactID, "flip",
-			AskBlockEdit{Question: &rewritten, QuestionMarkdown: true}, model.Actor{Kind: "system", ID: "dispatch-reviewer"})
+			AskBlockEdit{Question: &rewritten, QuestionMarkdown: true}, model.Actor{Kind: "system", ID: "dispatch-reviewer"}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("the rewrite's write: %v", err)
@@ -59,6 +63,51 @@ func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	}
 	if !liveTree(t, service, artifactID).EqualWithBlockIDs(before) {
 		t.Fatal("a refused rewrite changed the document")
+	}
+}
+
+// The address of a badge's link is often the start of its picture's address, and two pictures can
+// share one link, so neither the text nor a list of its links shows that a picture has lost its own.
+func TestARewriteThatTakesTheLinkOffAQuestionsPictureIsRefused(t *testing.T) {
+	t.Parallel()
+	const (
+		runs   = "https://ci.test/workflows/ci.yml"
+		badge  = "![ci](" + runs + "/badge.svg)"
+		linux  = "[![linux](linux.png)](https://ci.test/runs \"Run on Linux\")"
+		mac    = "[![mac](mac.png)](https://ci.test/runs \"Run on a Mac\")"
+		linked = "[" + badge + "](" + runs + ") " + linux + " " + mac
+	)
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, ":::ask{#flip urgency=\"med\" multiple=\"false\"}\n"+linked+" Should the audit run first?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n")
+	rewrite := func(pictures string) error {
+		question := pictures + " Run the audit first?"
+		return sendAskBlockEdit(service, artifactID, "flip", AskBlockEdit{Question: &question, QuestionMarkdown: true})
+	}
+
+	before := liveTree(t, service, artifactID)
+	for _, lost := range []struct{ name, picture, link, was, now string }{
+		{"a badge whose address begins with its link", runs + "/badge.svg", runs, "[" + badge + "](" + runs + ")", badge},
+		{"the second of two pictures with one link", "mac.png", "https://ci.test/runs", mac, "![mac](mac.png)"},
+		{"the title of a picture's link", "mac.png", "https://ci.test/runs", mac, "[![mac](mac.png)](https://ci.test/runs)"},
+	} {
+		t.Run(lost.name, func(t *testing.T) {
+			err := rewrite(strings.Replace(linked, lost.was, lost.now, 1))
+			var unrepresentable *ErrAskBlockUnrepresentable
+			if want := fmt.Sprintf("it drops or changes the link %q or its title on the picture %q", lost.link, lost.picture); !errors.As(err, &unrepresentable) || unrepresentable.Reason != want {
+				t.Errorf("err = %v, want the refusal %s", err, want)
+			}
+			if !liveTree(t, service, artifactID).EqualWithBlockIDs(before) {
+				t.Error("a refused rewrite changed the document")
+			}
+		})
+	}
+
+	if err := rewrite(linked); err != nil {
+		t.Fatalf("a rewrite that keeps each picture and its link: %v", err)
+	}
+	if markdown, kept := liveMarkdownOf(t, service, artifactID), linked+" Run the audit first?"; !strings.Contains(markdown, kept) {
+		t.Errorf("the document after the rewrite holds no %q:\n%s", kept, markdown)
 	}
 }
 
@@ -89,7 +138,7 @@ func TestSetAskBlockTextWritesAPlainQuestionAsText(t *testing.T) {
 	var stored AskBlockText
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		var err error
-		stored, err = service.SetAskBlockText(ctx, artifactID, "flip", AskBlockEdit{Question: &question}, model.Actor{Kind: "user", ID: "alice"})
+		stored, err = service.SetAskBlockText(ctx, artifactID, "flip", AskBlockEdit{Question: &question}, model.Actor{Kind: "user", ID: "alice"}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("the plain edit: %v", err)
@@ -99,5 +148,40 @@ func TestSetAskBlockTextWritesAPlainQuestionAsText(t *testing.T) {
 	}
 	if markdown := liveMarkdownOf(t, service, artifactID); strings.Contains(markdown, "![Flip rate](") {
 		t.Fatalf("a plain edit wrote a picture:\n%s", markdown)
+	}
+}
+
+// A page waits until its own copy holds the snapshot of a rewrite's receipt, so the snapshot of a
+// fork that the unchanged rewrite dropped would keep it waiting for good.
+func TestAnUnchangedRewriteAnswersWithTheStoredDocumentBesideAMisplacedMark(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	d := newOnePlaceDocument(t, service, onePlaceText+"\n"+flipDecision, "blue", onePlaceOpenComment)
+	d.peerEdits(t, copyWords(1, "blue", 2, "Other."))
+	owes, err := service.roomOwesPlaces(context.Background(), d.artifactID, service.srv.GetDoc(d.artifactID))
+	if err != nil || !owes {
+		t.Fatalf("the premise: the document owes a move of its comment's mark: %v, %v", owes, err)
+	}
+	question, err := AskBlockQuestionMarkdown(liveMarkdownOf(t, service, d.artifactID), "flip")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var stored AskBlockText
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		var err error
+		stored, err = service.SetAskBlockText(ctx, d.artifactID, "flip",
+			AskBlockEdit{Question: &question, QuestionMarkdown: true, RewriteStarted: time.Now()},
+			model.Actor{Kind: "system", ID: "dispatch-reviewer"}, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("the unchanged rewrite: %v", err)
+	}
+	if stored.Rewrite == nil || !stored.Rewrite.Receipt.Unchanged || stored.Rewrite.Receipt.Saved != question {
+		t.Fatalf("the rewrite answers %+v, want an unchanged receipt that saved %q", stored.Rewrite, question)
+	}
+	held := base64.StdEncoding.EncodeToString(crdt.EncodeSnapshot(crdt.CaptureSnapshot(service.srv.GetDoc(d.artifactID))))
+	if stored.Rewrite.Receipt.Snapshot != held {
+		t.Fatalf("the receipt's snapshot is %s, want the stored document's %s", stored.Rewrite.Receipt.Snapshot, held)
 	}
 }

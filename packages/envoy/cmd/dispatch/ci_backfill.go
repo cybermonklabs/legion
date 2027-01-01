@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -10,9 +9,10 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -21,6 +21,10 @@ import (
 )
 
 const ciBackfillUserAgent = "envoy-dispatch-ci-backfill"
+
+func ciBackfillClient(environment func(string) (string, bool)) []bus.ConnectOption {
+	return []bus.ConnectOption{bus.WithEnvironment(environment), bus.WithName("dispatch-ci-backfill"), bus.WithPromptReconnect()}
+}
 
 func ciBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
 	return runCIBackfill(ctx, args, env, out, errOut, clock.Real(), nil)
@@ -85,7 +89,12 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		return 1
 	}
 	defer database.Pool.Close()
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-ci-backfill"))
+	credential, err := subcommandBusCredential(env)
+	if err != nil {
+		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
+		return 1
+	}
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, append(ciBackfillClient(env.lookup), credential)...)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: connect NATS: %v\n", err)
 		return 1
@@ -114,8 +123,12 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		pool: database.Pool, github: github, wire: wire, pace: &backfillPace{clock: clk, window: window},
 		readings: readings, statusesOnly: *statusesOnly, calls: calls.Load, out: out, err: errOut,
 		lane: backfillLane{
-			durable: bus.DispatchCIDurable,
-			boundary: func(ctx context.Context) (uint64, int64, error) {
+			durable: bus.DispatchCINotificationsDurable,
+			copyBoundary: func(ctx context.Context) (uint64, int64, error) {
+				stream, err := natsClient.CIStreamInfo(ctx, cievidence.CopiesStream)
+				return stream.LastSeq, stream.Epoch, err
+			},
+			answerBoundary: func(ctx context.Context) (uint64, int64, error) {
 				stream, err := natsClient.NotificationStreamInfo(ctx)
 				return stream.LastSeq, stream.Epoch, err
 			},

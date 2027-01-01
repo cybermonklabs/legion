@@ -3,19 +3,21 @@
 E2E_CLOCK_SPECS = [
     "e2e/agent-workspace-budget.e2e.ts",
     "e2e/agent-workspace-timing.e2e.ts",
+    "e2e/code-highlighting-timing.e2e.ts",
     "e2e/conversation-large.e2e.ts",
     "e2e/deep-documents.e2e.ts",
     "e2e/heavy-bodies.e2e.ts",
     "e2e/model-aid-latency.e2e.ts",
     "e2e/nested-directive.e2e.ts",
     "e2e/textarea-list-newline-timing.e2e.ts",
+    "e2e/threads-large.e2e.ts",
 ]
 
 E2E_OTHER_STEP_SPECS = [
     "e2e/answer-parties.bus.e2e.ts",
     "e2e/deep-layout.e2e.ts",
     "e2e/github-line-snippets.e2e.ts",
-    "e2e/rewrite-instructions-pictures.e2e.ts",
+    "e2e/search-tiers.e2e.ts",
     "e2e/shallow-layout.e2e.ts",
     "e2e/visual.e2e.ts",
 ]

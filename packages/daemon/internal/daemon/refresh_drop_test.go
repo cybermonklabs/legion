@@ -25,7 +25,7 @@ func staleIdleClaims(t *testing.T, n int) []supervise.Claim {
 		claims = append(claims, supervise.Claim{
 			Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateIdle, Session: "ses_" + issue, SessionFile: "/sessions/" + issue + ".jsonl",
-			PluginContract: 1, Locator: pluginTestLocator(token),
+			PluginContract: 1, Locator: pluginTestLocator(token), Pending: owedTask(token),
 		})
 	}
 	return claims
@@ -123,8 +123,8 @@ func TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot(t *te
 		now    func(supervise.Claim) supervise.Claim
 		posted bool
 	}{
-		{name: "suspended since the snapshot", now: func(c supervise.Claim) supervise.Claim {
-			c.State, c.SuspendedBy, c.Locator = supervise.StateSuspended, supervise.SuspendedByOperator, nil
+		{name: "its session ended since the snapshot", now: func(c supervise.Claim) supervise.Claim {
+			c.State, c.Locator = supervise.StateQueued, nil
 			return c
 		}},
 		{name: "in a turn since the snapshot", now: func(c supervise.Claim) supervise.Claim {

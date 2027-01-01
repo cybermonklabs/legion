@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -31,6 +32,55 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestPaneUserProbeUsesTheLauncherLegion(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	legion := filepath.Join(dir, "legion")
+	sudo := filepath.Join(dir, "sudo")
+	if err := execfile.Write(sudo, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.argv\"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	token := filepath.Join(dir, "operator-token")
+	if err := os.WriteFile(token, []byte("operator fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		Project: "PANE", StateDir: testtmp.Dir(t, ""), OperatorTokenFile: token,
+		PostgresDSN: "postgres://127.0.0.1/fixture", Runtime: config.Runtime{Name: "tmux"},
+	}
+	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: dir}
+	cfg, host := standInPaneUser(cfg, account, &paneUserSwitch{})
+	host.sudo = func(func(string) (string, bool), string, string) (string, error) { return sudo, nil }
+	host.deployment = readPaneUser
+	o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+	o.paneUser, o.paneLegion = host, legion
+
+	for _, row := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"config check", func(t *testing.T) {
+			_, _, _ = checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *host, legion)
+		}},
+		{"boot", func(*testing.T) { _, _ = prepare(cfg, quietLogger(), o) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if err := os.Remove(sudo + ".argv"); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			row.run(t)
+			got, err := os.ReadFile(sudo + ".argv")
+			if err != nil {
+				t.Fatalf("read the pane-user probe's sudo arguments: %v", err)
+			}
+			want := []string{"-n", "-E", "-H", "-u", account.Name, "--", legion, "worker-shim", "host", "self-test"}
+			if args := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n"); !slices.Equal(args, want) {
+				t.Fatalf("pane-user probe sudo arguments = %q, want %q", args, want)
+			}
+		})
+	}
+}
 
 type probeSwitch struct {
 	self     paneuser.SelfTestAnswer
@@ -134,7 +184,7 @@ func (h *probedHelper) sent() int {
 
 func probedStandInPaneUser(cfg config.Config, account paneuser.Account, host paneuser.Switch, adjust ...func(*paneUserProbe)) (config.Config, *paneUserHost) {
 	cfg, panes := standInPaneUser(cfg, account, host)
-	panes.deployment = func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error) {
+	panes.deployment = func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo, _ string) (paneUserRead, error) {
 		pane, err := paneuser.NewDeployment(account, host, sudo)
 		if err != nil {
 			return paneUserRead{}, err
@@ -226,6 +276,22 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	}
 	alerts := config.Config{DispatchURL: "https://dispatch.example.test"}
 	const alertTopic = "projects/scratch-project/topics/alerts"
+	const snsTopic = "arn:aws:sns:us-west-2:111122223333:alerts"
+	const snsRole = "arn:aws:iam::111122223333:role/test-alerts"
+	awsWebToken := write("aws-web-token")
+	awsStaleToken := write("aws-stale-token")
+	awsProfile := filepath.Join(dir, "alert-profile.ini")
+	profile := fmt.Sprintf(`[default]
+role_arn = %[1]s
+web_identity_token_file = %[2]s
+
+[profile publisher-identity]
+role_arn = %[1]s
+web_identity_token_file = %[3]s
+`, snsRole, awsStaleToken, awsWebToken)
+	if err := os.WriteFile(awsProfile, []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	googleSubject := write("google-subject-token")
 	external := fmt.Sprintf(`{"type":"external_account","audience":"//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/test/providers/test","subject_token_type":"urn:ietf:params:oauth:token-type:jwt","token_url":"https://sts.googleapis.com/v1/token","credential_source":{"file":%q}}`, googleSubject)
 	adc := func(name, body string) string {
@@ -320,7 +386,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		host     paneuser.Switch
 	}{
 		{name: "the sudo rule does not work", selfErr: errors.New("exit status 1: sudo: a password is required"),
-			says: []string{"could not run `legion worker-shim host` as that user", "sudo: a password is required", "docs/deployment.md"}},
+			says: []string{"could not run `legion worker-shim host` as that user", "sudo: a password is required", paneUserSudoRule}},
 		{name: "the self-test answered no line", host: sayingSwitch{},
 			says: []string{"the self-test of `legion worker-shim host` answered no line, want one", paneUserSudoRule}},
 		{name: "the self-test answered two lines", host: sayingSwitch{lines: []string{mustJSON(t, good), mustJSON(t, good)}},
@@ -332,7 +398,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			host: &probedHelper{selfTest: probeSwitch{self: good}, canRead: sayingSwitch{}},
 			says: []string{"`legion worker-shim host can-read` answered for 0 of the", paneUserSudoRule}},
 		{name: "the helper ran as root", self: func(a *paneuser.SelfTestAnswer) { a.UID = 0 },
-			says: []string{"ran as root (uid 0)", "docs/deployment.md"}},
+			says: []string{"ran as root (uid 0)", paneUserSudoRule}},
 		{name: "the helper ran as the daemon's own user", self: func(a *paneuser.SelfTestAnswer) { a.UID = os.Getuid() },
 			says: []string{"ran as this daemon's own user"}},
 		{name: "the helper ran as a third user", self: func(a *paneuser.SelfTestAnswer) { a.UID = account.UID + 7 },
@@ -406,6 +472,9 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		{name: "with no workflow a readable Google credentials file is unused",
 			environ:  map[string]string{alertline.TopicVariable: alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": google, "HOME": googleHome},
 			readable: []string{google, googleDefault}},
+		{name: "the pane user can read the token of a directly selected SNS profile",
+			cfg: alerts, environ: map[string]string{alertline.SNSTopicVariable: snsTopic, "HOME": dir, "AWS_CONFIG_FILE": awsProfile, "AWS_PROFILE": "publisher-identity"},
+			readable: []string{awsWebToken, awsStaleToken}, says: []string{awsWebToken}, absent: []string{awsStaleToken}},
 		{name: "metadata authentication selects no credential file",
 			cfg: alerts, environ: map[string]string{alertline.TopicVariable: alertTopic, "HOME": filepath.Join(dir, "no-google-home")}},
 		{name: "the selected external-account subject-token file is readable",
@@ -601,7 +670,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			checkEnviron, getenv := tmuxCheckEnviron(checkCfg.StateDir, nil), checkGetenv(t)
 			go func() {
 				defer close(checking)
-				_, warnings, checked = checkStartWith(checkCfg, checkEnviron, getenv, *checkPanes)
+				_, warnings, checked = checkStartWith(checkCfg, checkEnviron, getenv, *checkPanes, "")
 			}()
 			_, booted := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
 			testwait.Receive(t, "legion config check to answer", checking)
@@ -812,7 +881,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 				cfg, account := deployment(t)
 				helper := tc.setup(t, account, cleanFor(t, cfg, account))
 				cfg, panes := probedStandInPaneUser(cfg, account, helper)
-				_, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes)
+				_, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes, "")
 				checkRefusal(t, "legion config check", err)
 			})
 			t.Run("launch", func(t *testing.T) {
@@ -934,6 +1003,41 @@ func TestTheProbeRefusesACanReadLineOfAPathItDidNotAskAboutOrOfOneTwice(t *testi
 				t.Fatalf("the probe whose can-read answered %s = %v, want the boot refused, naming %q", tc.name, err, tc.says)
 			}
 		})
+	}
+}
+
+func TestCodexTmuxGatewayTokenIsProbedAsThePaneUser(t *testing.T) {
+	t.Parallel()
+	tokenFile := filepath.Join(t.TempDir(), "pane-owned-projection")
+	cfg := config.Config{
+		WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex},
+		Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneEnv: map[string]string{
+			runtime.CodexTokenFileVariable: tokenFile,
+		}}},
+	}
+	for _, readable := range []bool{false, true} {
+		var looked bool
+		host := canReadAnswering(func(paths []string) []paneuser.CanReadAnswer {
+			var replies []paneuser.CanReadAnswer
+			for _, path := range paths {
+				switch path {
+				case tokenFile:
+					looked = true
+					replies = append(replies, paneuser.CanReadAnswer{Path: path, Readable: readable, Why: "permission denied"})
+				default:
+					replies = append(replies, paneuser.CanReadAnswer{Path: path})
+				}
+			}
+			return replies
+		})
+		probe := newPaneUserProbe(host, paneuser.Account{Name: "legion-pane"}, cfg, nil, lookup(nil))
+		err := probe.keys(t.Context())
+		if !looked {
+			t.Fatal("the daemon never asked the pane user about its designated token file")
+		}
+		if readable && err != nil || !readable && (err == nil || !strings.Contains(err.Error(), runtime.CodexTokenFileVariable)) {
+			t.Fatalf("pane user readability %t: %v", readable, err)
+		}
 	}
 }
 

@@ -2,19 +2,23 @@ package identity
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
 var ErrNoIdentity = errors.New("no identity")
 
 var ErrCredentialExpired = fmt.Errorf("%w: the credential has expired", ErrNoIdentity)
+
+// ErrSignInReplaced is a membership check that wrote nothing, since the sign-in it judged no longer
+// stands: a newer one may, so it is no evidence that the person's membership ended.
+var ErrSignInReplaced = fmt.Errorf("%w: the sign-in that was judged no longer stands", ErrNoIdentity)
 
 var ErrSignInUnavailable = errors.New("the sign-in issuer cannot be reached")
 
@@ -23,11 +27,12 @@ type Identity interface {
 }
 
 type CookieIdentity struct {
-	SigningKey auth.SigningKeys
-	Sessions   auth.SessionStore
-	Membership *Membership
-	Cache      *Cache
-	Principals auth.PrincipalStore
+	SigningKey    auth.SigningKeys
+	Sessions      auth.SessionStore
+	Membership    *Membership
+	RecordRequest func(context.Context, string) error
+	Cache         *Cache
+	Principals    auth.PrincipalStore
 }
 
 func (i CookieIdentity) Login(r *http.Request) (string, error) {
@@ -78,9 +83,18 @@ func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, r
 		if stands, err = i.Membership.Confirm(ctx, session.Login); err != nil {
 			return err
 		}
+	} else if i.RecordRequest != nil {
+		if err := i.RecordRequest(ctx, session.Login); err != nil {
+			return err
+		}
 	}
 	i.Cache.KeepSession(session.Login, generation, read, stands)
 	return nil
+}
+
+func (i CookieIdentity) SessionMatchesGeneration(r *http.Request, login string, generation int64) bool {
+	session, ok := auth.SessionFromRequest(r, i.SigningKey)
+	return ok && session.Login == login && session.Generation == generation
 }
 
 const UserHeader = "X-Dispatch-User"
@@ -135,9 +149,28 @@ func Refusal(err error) (apicode.Code, string) {
 	return apicode.IdentityError, "identity resolution failed"
 }
 
-func WriteError(w http.ResponseWriter, err error) {
+func WriteError(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error) {
+	WriteErrorWithFields(w, r, form, err, nil)
+}
+
+// ErrorFields includes the former host information in an identity error response.
+type ErrorFields struct {
+	Former  bool     `json:"former"`
+	Origins []string `json:"origins"`
+}
+
+// WriteErrorWithFields includes route-specific fields in the identity error response.
+func WriteErrorWithFields(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error, fields *ErrorFields) {
 	code, message := Refusal(err)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code.V1Status())
-	_ = json.NewEncoder(w).Encode(map[string]string{"code": code.V1Name(), "error": message})
+	apirefusal.WriteBody(w, r, form, code, 0, func(name string) any {
+		return struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+			*ErrorFields
+		}{Code: name, Error: message, ErrorFields: fields}
+	})
+}
+
+func init() {
+	apirefusal.Forwards(WriteError, WriteErrorWithFields)
 }

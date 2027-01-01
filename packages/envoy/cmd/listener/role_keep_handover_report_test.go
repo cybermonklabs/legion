@@ -14,9 +14,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -219,7 +219,7 @@ func (r *reportRig) loseHeldLaneRead(t *testing.T) {
 
 func (r *reportRig) takeDown(t *testing.T) {
 	t.Helper()
-	r.relay.cut()
+	r.relay.sever()
 	testwait.Eventually(t, "the client to find its connection to its server gone", func() bool {
 		return r.harness.client.Connection().Status() == natsgo.RECONNECTING
 	})

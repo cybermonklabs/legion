@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns } from "../../__tests__/fake-clock";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import type {
@@ -17,7 +18,6 @@ import type {
   Ask,
   AskRead,
   Definition,
-  Priorities,
   PriorityRow,
 } from "../../api/types";
 import { PeoplePicker } from "../../components/PeoplePicker";
@@ -31,7 +31,9 @@ import {
   THEME_COLORS,
   THEME_TINTS,
 } from "../../theme/classes";
+import { PAGE_PALETTE, rolesSetBy } from "../../theme/page-palette-fixture";
 import { focusVisibleRing } from "../../theme/shell-classes";
+import { handOnPeople } from "../ask-body/hand-on-people";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { DefinePopover } from "../inbox/DefinePopover";
@@ -210,6 +212,8 @@ function colourOf(utility: string): string | undefined {
   return /^(?:page|icon-rail)(?:-[a-z]+)*$/.test(name) ? name : undefined;
 }
 
+const PALETTE_ROLES: ReadonlySet<string> = new Set(rolesSetBy(PAGE_PALETTE));
+
 export function offPageColours(
   name: string,
   elements: readonly Element[]
@@ -217,6 +221,7 @@ export function offPageColours(
   const offenders: string[] = [];
   let colours = 0;
   for (const element of elements) {
+    const paletted = element.matches(PAGE_PALETTE);
     const testId = element.getAttribute("data-testid");
     const where = `${name}: <${element.tagName.toLowerCase()}${testId === null ? "" : ` data-testid="${testId}"`}>`;
     for (const token of classOf(element)) {
@@ -237,6 +242,7 @@ export function offPageColours(
       const colour = colourOf(utility);
       if (colour === undefined) continue;
       colours += 1;
+      if (paletted && PALETTE_ROLES.has(colour)) continue;
       if (!Object.hasOwn(PAGE_COLORS, colour)) offenders.push(`${where} ${token}: no page colour`);
     }
   }
@@ -283,18 +289,15 @@ function priority(id: string, title: string): PriorityRow {
   };
 }
 
-export const priorities: Priorities = {
-  priorities: [
-    priority("evals-now", "Evals collecting data now"),
-    priority("rocq-lean", "Rocq and Lean speed work restarted"),
-  ],
-  priority_work_parked: { by_priority: {}, count: 0, issues: [] },
-  work_under_no_priority: { by_project: {}, count: 0, issues: [] },
-};
+export const priorities = prioritiesAnswer([
+  priority("evals-now", "Evals collecting data now"),
+  priority("rocq-lean", "Rocq and Lean speed work restarted"),
+]);
 
 export const architecture: ArchitectureTree = {
   components: [
     {
+      dependencies: [],
       depends_on: [],
       done: 0,
       external: false,
@@ -418,7 +421,7 @@ export function proofDocument(): ReactNode {
           owner={{ key: "CORE-1", kind: "issue" }}
           showDiff={false}
           surface="page"
-          user={{ event_head: "0", kind: "user", login: "alice" }}
+          user={{ kind: "user", login: "alice" }}
           version={undefined}
         />
       </MarginProvider>
@@ -427,6 +430,8 @@ export function proofDocument(): ReactNode {
 }
 
 export const idlePriorityWrite: IssuePriorityWrite = {
+  discard: undefined,
+  error: undefined,
   failed: false,
   pending: false,
   retry: () => undefined,
@@ -469,24 +474,17 @@ export function rewriteBadges(): ReactNode {
   );
 }
 
-export function HandOnPickerOpen({
-  assignee,
-  waitingOn,
-}: {
-  assignee: string;
-  waitingOn: string;
-}): ReactNode {
+export function HandOnPickerOpen({ ask, assignee }: { ask: Ask; assignee: string }): ReactNode {
   const anchor = useRef<HTMLSpanElement>(null);
   return (
     <>
       <span ref={anchor} />
       <PeoplePicker
+        {...handOnPeople(ask, assignee)}
         anchorRef={anchor}
-        assignee={assignee}
-        label="Hand this question to"
-        onClose={() => undefined}
+        onOpenChange={() => undefined}
         onPick={() => undefined}
-        waitingOn={waitingOn}
+        open
       />
     </>
   );

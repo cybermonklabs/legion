@@ -12,6 +12,7 @@ go_library(
 go_test(
     name = "stockgit_test",
     srcs = ["stockgit_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/stockgit/stockgit_test.tsv",
     embed = [":stockgit"],
     tags = ["x86_64"],
 )

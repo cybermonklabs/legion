@@ -1,17 +1,12 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
-  "ignore": [
-    "docs/research/**",
-    "**/testdata/**",
-    "**/fixtures/**",
-    "**/__fixtures__/**",
-    "**/__recordings__/**"
-  ],
+  "ignore": ["**/testdata/**", "**/fixtures/**", "**/__fixtures__/**", "**/__recordings__/**"],
   "workspaces": {
     ".": {
       "entry": [
         "packages/daemon/docker/resolve-playwright-core.mjs",
         "packages/daemon/docker/webkit-launch.mjs",
+        "packages/daemon/docker/workspace-manifests.mjs",
         "packages/daemon/docker/omp-plugins/codegraph-text.test.ts",
         "packages/daemon/internal/daemon/probe.mjs",
         "packages/daemon/internal/daemon/agents-probe.mjs",
@@ -20,31 +15,48 @@
         "packages/envoy/scripts/approve/scan.ts",
         "packages/envoy/scripts/approve/session.ts",
         "packages/envoy/scripts/count-filters/run.ts",
-        "packages/envoy/scripts/count-filters/count-filters.ts"
+        "packages/envoy/scripts/count-filters/count-filters.ts",
+        // packages/envoy/scripts/e2e-merge-state.sh runs it.
+        "packages/envoy/scripts/e2e-merge-state.ts"
       ]
     },
     "scripts": {
       "entry": [
         "**/*.test.ts",
         "conflicts/measure.ts",
+        "conflicts/overlap-map.ts",
         "dispatch/comment-delivery/report.ts",
         "e2e/codegraph-text.ts",
         "e2e/completion-head.ts",
         "e2e/dispatch-broker-clients.ts",
-        "e2e/dispatch-claimant-delivery.ts",
-        "e2e/owner-steps-client.ts",
+        // scripts/e2e/owner-steps-client.sh runs it, through TestOwnerStepsClientLive.
+        "e2e/owner-client.ts",
         "e2e/plan-pointer-drive.ts",
         "e2e/verification-results.ts",
+        "e2e/dispatch-delivery-intents.ts",
+        // scripts/e2e/host-records-relay.sh runs it. It starts the five below by their paths.
+        "e2e/host-records-relay.ts",
+        "e2e/lib/host-records-agent.ts",
+        "e2e/lib/host-records-codex-hub.ts",
+        "e2e/lib/host-records-pi-agent.ts",
+        "e2e/lib/host-records-pi-older-build.ts",
+        "e2e/lib/host-records-row-freeze.ts",
         "e2e/claude-bridge-stop.ts",
         "e2e/claude-bridge-stop-probe.ts",
         "e2e/issue-create-receiver.ts",
+        "e2e/session-path-host.ts",
         "e2e/lib/dispatch-session-settings.ts",
+        "e2e/lib/recording-proxy.ts",
         "e2e/lib/dispatch-live-events.ts",
+        // scripts/e2e/dispatch-live-stop.sh runs it.
+        "e2e/lib/dispatch-live-stop.ts",
         "e2e/lib/nats-stream.ts",
         "e2e/lib/dispatch-keyed-comment.ts",
         "e2e/lib/dispatch-thread-pages.ts",
         "e2e/lib/h2-settings.ts",
         "github-apps/create.ts",
+        "plugin-start-memory/plugin-start-memory.ts",
+        "plugin-start-memory/probe.ts",
         "semantic-line-breaks.ts",
         "sessions/message-wait.ts"
       ]
@@ -86,6 +98,7 @@
         "visual-seed.ts",
         "job-token-live.ts",
         "read-token-live.ts",
+        "reaper.ts",
         "served-hosts-proxy.ts",
         "tools/leg-rows.ts",
         "tools/module-timing-preload.cjs",
@@ -102,7 +115,6 @@
         "tools/shard-weights.ts",
         "tools/lane-cost.ts",
         "tools/selection-replay.ts",
-        "witness/report.ts",
         "tools/measure-summary.ts",
         "tools/planted-fault.ts",
         "tools/row-diff.ts",
@@ -118,6 +130,7 @@
         "hooks/session-hook.ts",
         "hooks/session-title-hook.ts",
         "hooks/codex-hook.ts",
+        "hooks/codex-prompt-hook.ts",
         "hooks/codex-tool-hook.ts",
         "bin/envoy-send.ts",
         "tests/delivery-rank-clients.ts"
@@ -138,15 +151,19 @@
         "test/stopping-session.ts"
       ]
     },
+    "plugins/pi-dispatch": {
+      "entry": ["src/extension.ts", "src/**/*.test.ts", "test/**/*.test.ts"],
+      "ignoreDependencies": ["@legion/envoy-client"]
+    },
     "packages/pi-legion": {
       "entry": [
+        "scripts/forward-count/forward-count.ts",
         "scripts/skill-scenarios/worker-pane.ts",
         "scripts/skill-scenarios/gh-standin.ts",
         "scripts/skill-scenarios/daemon-standin.ts",
         "scripts/skill-scenarios/dispatch-proxy.ts",
         "scripts/skill-scenarios/served-parsers.ts",
-        "test/host-stop-pane.ts",
-        "test/register-gate-basis-driver.ts"
+        "test/host-stop-pane.ts"
       ]
     },
     "packages/envoy-client": {
@@ -179,10 +196,12 @@
     "packages/envoy/internal/dispatch/pmdoc/gen": {
       "entry": [
         "differential.ts",
+        "comment-trials.ts",
         "delimiter-corpus.ts",
         "exhaustive-corpus.ts",
         "indented-code-corpus.ts",
         "leaf-marks-corpus.ts",
+        "linked-image-corpus.ts",
         "reference-corpus.ts",
         "url-corpus.ts"
       ]

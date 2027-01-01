@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "memoryguard",
@@ -43,8 +43,10 @@ go_test(
         "wake_linux_test.go",
         "warmup_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/memoryguard/memoryguard_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":memoryguard"],
+    shared_inner = True,
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/shimwire",
@@ -59,4 +61,20 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+go_test_part(
+    name = "memoryguard_real_child_test",
+    size = "small",
+    of = "memoryguard_test",
+    args = [
+        "-test.run",
+        "^TestGuestRaisesARealChild$$",
+    ],
+    deadline = 50,
+    shared = True,
+    tags = [
+        "no-remote",
+        "x86_64",
+    ],
 )

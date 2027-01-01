@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags testhooks
 
 go_library(
     name = "graphstore",
@@ -8,20 +10,27 @@ go_library(
         "ask.go",
         "attribute_values.go",
         "attributes.go",
+        "attributes_testhooks.go",
         "author.go",
         "changed_by_run.go",
         "comment.go",
+        "conversation_nodes.go",
         "graphstore.go",
         "interaction.go",
         "lens_catalogue.go",
         "lens_row.go",
         "moved.go",
+        "node_revision.go",
+        "node_writer.go",
+        "node_writer_sql.go",
         "objects.go",
         "people.go",
         "pointer_check.go",
         "read.go",
         "reasoning.go",
         "scope.go",
+        "sibling_place.go",
+        "sibling_rank.go",
         "supertag_check.go",
         "write.go",
     ],
@@ -31,7 +40,9 @@ go_library(
         "//packages/envoy/going",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/text",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -39,10 +50,12 @@ go_library(
     ],
 )
 
+# keep
+_READS_REST_ON = ["TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit"]
+
 go_test(
     name = "graphstore_test",
     srcs = [
-        "append_only_test.go",
         "append_segments_test.go",
         "attribute_values_test.go",
         "attributes_embedded_null_test.go",
@@ -52,42 +65,76 @@ go_test(
         "base_attribute_log_test.go",
         "caused_base_attributes_test.go",
         "changed_by_run_test.go",
+        "conversation_plan_test.go",
+        "conversation_rules_test.go",
+        "document_block_values_test.go",
         "graphstoretest_copies_test.go",
         "history_test.go",
         "index_plan_test.go",
         "lock_order_test.go",
+        "lock_waits_test.go",
         "node_write_plan_test.go",
+        "node_writer_test.go",
         "parties_test.go",
         "people_aliases_test.go",
         "people_lock_steps_test.go",
         "pointer_rules_test.go",
         "project_check_plan_test.go",
         "project_test.go",
+        "repeat_key_test.go",
+        "requirement_check_in_plan_test.go",
         "restating_write_test.go",
+        "sibling_rank_test.go",
+        "statement_bounds_test.go",
         "supertag_check_test.go",
         "wider_than_parent_test.go",
         "writer_encoder_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_READS_REST_ON),
+    ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphstore/graphstore_test.tsv",
     data = [
-        "//:go_work",  # keep
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-    ],
+        "testdata/sent_by_62_8_0/arms.sql",
+        "testdata/sent_by_62_8_0/frame.sql",
+        "testdata/sent_by_62_8_0/node.sql",
+        "testdata/sent_by_62_8_0/values.sql",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],  # keep
     embed = [":graphstore"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/lint/appendonly",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# keep
+go_test_part(
+    name = "graphstore_reads_rest_on_test",
+    size = "small",
+    timeout = "short",
+    of = "graphstore_test",
+    args = [
+        "-test.run",
+        anchored(_READS_REST_ON),
+    ],
+    deadline = 60,
+    shared = True,
 )

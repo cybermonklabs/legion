@@ -3,14 +3,18 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubbody",
     srcs = [
+        "ci.go",
         "githubbody.go",
+        "project.go",
         "pull_request.go",
         "push.go",
         "review.go",
+        "shapes.go",
     ],
     importpath = "github.com/sjawhar/envoy/githubbody",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/listenerwire",
     ],
@@ -19,9 +23,11 @@ go_library(
 go_test(
     name = "githubbody_test",
     srcs = [
+        "ci_test.go",
         "githubbody_test.go",
         "kinds_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/githubbody/githubbody_test.tsv",
     data = [
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
     ],

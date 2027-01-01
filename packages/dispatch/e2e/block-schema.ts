@@ -3,8 +3,14 @@ import { readFileSync } from "node:fs";
 import type { BlockSchema } from "@legion/contracts";
 
 import { baseUrl } from "./api";
-import { type DispatchProcess, pinnedTo } from "./harness-processes";
+import {
+  type DispatchProcess,
+  dispatchProcesses,
+  harnessProcessCount,
+  pinnedTo,
+} from "./harness-processes";
 import { sql } from "./psql";
+import { processHook } from "./witness/surfaces";
 
 export const ADDED_TYPE = "claim";
 
@@ -138,27 +144,53 @@ export function shippedStagedCreatableSince(): number {
   return since;
 }
 
-async function writeCreatableSince(
-  kind: "supertag" | "attribute",
-  id: string,
-  version: number
-): Promise<void> {
+async function writeStagedCreatableSince(version: number): Promise<void> {
   if (!Number.isSafeInteger(version) || version < 1) {
     throw new Error(`invalid block schema version ${version}`);
   }
   await sql(
     `update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb(${version}::int))
-     where kind = '${kind}' and id = '${id}'
+     where kind = 'supertag' and id = '${STAGED_TYPE}'
        and attributes->>'creatable_since' is distinct from '${version}'`
   );
 }
 
+function throwFailures(results: readonly PromiseSettledResult<unknown>[]): void {
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : []
+  );
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, failures.map(String).join("\n"));
+}
+
+async function setCreateStaged(on: boolean): Promise<void> {
+  const path = "/api/v1/artifacts/_test/create-staged";
+  const processes = harnessProcessCount === 2 ? dispatchProcesses : (["a"] as const);
+  throwFailures(
+    await Promise.allSettled(
+      processes.map(async (process) => {
+        const { body, status } = await processHook(process, "PUT", path, { body: { on } });
+        if (status !== 204) {
+          throw new Error(`PUT ${path} on ${process} answered ${status}: ${JSON.stringify(body)}`);
+        }
+      })
+    )
+  );
+}
+
+export async function whileStagedElementsAreCreated<T>(act: () => Promise<T>): Promise<T> {
+  const acted = setCreateStaged(true).then(act);
+  const switchOff = () => setCreateStaged(false);
+  throwFailures(await Promise.allSettled([acted, acted.then(switchOff, switchOff)]));
+  return acted;
+}
+
 export async function stageType(): Promise<void> {
-  await writeCreatableSince("supertag", STAGED_TYPE, newerSchemaVersion);
+  await writeStagedCreatableSince(newerSchemaVersion);
 }
 
 export async function restoreStagedType(): Promise<void> {
-  await writeCreatableSince("supertag", STAGED_TYPE, shippedStagedCreatableSince());
+  await writeStagedCreatableSince(shippedStagedCreatableSince());
 }
 
 export async function servedStagedCreatableSince(): Promise<number | undefined> {
@@ -174,8 +206,4 @@ export function shippedTaskPullRequest() {
     );
   }
   return { ...attribute, since: attribute.since, creatable_since: attribute.creatable_since };
-}
-
-export async function setTaskPullRequestCreatableSince(version: number): Promise<void> {
-  await writeCreatableSince("attribute", "plan_task/pull_request", version);
 }

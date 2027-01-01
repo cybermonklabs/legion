@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -51,18 +52,6 @@ func (r *fleetRig) askTask(issue string, role claim.Role, secret, carried string
 	return recorder.Code, answer
 }
 
-// The daemon's prompt of a phase worker's first task is acknowledged and no turn takes it, the
-// delivery dropped: the claim sits between turns holding the task (dispatch://INFRA-3570, R42 of
-// its spec). Its plugin asks the daemon for the agent's task, and the daemon answers from its
-// record: the text its prompt carried, with that delivery's id. The worker's turn on it, which its
-// plugin starts and says carries that delivery's text, and which names no prompt, takes the task,
-// completes the phase through the
-// daemon's own route, and ends with the task retired, and the daemon sends no second prompt of it,
-// not even at the sweep's finding of the process alive, which sends a task left waiting.
-//
-// Its control (red-run.sh): the asked basis taken out of supervise (turnByAsk and the hold in
-// sendPending), under which the sweep's finding sends the task a second time and the turn's end
-// leaves the task held for a prompt result that never comes.
 func TestADroppedFirstTaskIsAnsweredToItsPluginAndPromptedOnce(t *testing.T) {
 	t.Parallel()
 	issue, role := fleetIssueB, claim.RolePlanner
@@ -104,11 +93,12 @@ func TestADroppedFirstTaskIsAnsweredToItsPluginAndPromptedOnce(t *testing.T) {
 	if c := rig.claimOf(issue, role); c.Pending == nil || c.Pending.ID != task || c.Pending.ConfirmedAt.IsZero() {
 		t.Fatalf("the turn the plugin started left the planner holding %+v, want %s confirmed by it", c.Pending, task)
 	}
-	if status, body := rig.complete(issue, role, "planned"); status != http.StatusOK {
-		t.Fatalf("the planner's completion in that turn = %d %s, want 200", status, body)
+	status, body := rig.complete(issue, role, "planned")
+	if status != http.StatusConflict || !strings.Contains(body, "HANDOFF_NO_RUN") || !strings.Contains(body, "this claim does not serve an imported launch") {
+		t.Fatalf("the planner's positional completion in that turn = %d %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch", status, body)
 	}
-	if moved := readIssue(t, rig.pool, issue); moved == nil || moved.Phase != phase.Implementing {
-		t.Fatalf("%s after the planner's completion = %+v, want it moved on to implementing", issue, moved)
+	if stood := readIssue(t, rig.pool, issue); stood == nil || stood.Phase != phase.Planning {
+		t.Fatalf("%s after the refused completion = %+v, want it still planning: the refusal records nothing", issue, stood)
 	}
 	rig.handle(issue, role, supervise.StreamTurnEnd{Claim: token})
 	if c := rig.claimOf(issue, role); c.Pending != nil || c.State == supervise.StateWorking {

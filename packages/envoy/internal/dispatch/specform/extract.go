@@ -1,8 +1,10 @@
 package specform
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -79,8 +81,12 @@ func ExtractDocument(document string, version int, markdown string) (Extracted, 
 	if err != nil {
 		return Extracted{}, &UnreadableError{document, version, err}
 	}
+	return extractTree(tree, fmt.Sprintf("%s version %d", document, version)), nil
+}
+
+func extractTree(tree *pmdoc.Node, where string) Extracted {
 	e := &extraction{
-		where:   fmt.Sprintf("%s version %d", document, version),
+		where:   where,
 		out:     Extracted{Counts: map[Kind]int{}},
 		texts:   map[[2]string]int{},
 		kept:    map[[3]string]bool{},
@@ -92,11 +98,26 @@ func ExtractDocument(document string, version int, markdown string) (Extracted, 
 	}
 	e.readFootnotes(tree)
 	e.blocks(tree.Children, "")
-	return e.out, nil
+	return e.out
+}
+
+// SameTermDefinitions compares the definitions of two parsed documents without their locations.
+func SameTermDefinitions(first, second *pmdoc.Node) bool {
+	terms := func(tree *pmdoc.Node) []Term {
+		if tree == nil {
+			return nil
+		}
+		out := extractTree(tree, "").Terms
+		slices.SortStableFunc(out, func(a, b Term) int { return cmp.Compare(a.Name, b.Name) })
+		return out
+	}
+	return slices.EqualFunc(terms(first), terms(second), func(a, b Term) bool {
+		return reflect.DeepEqual(a, b)
+	})
 }
 
 func ExtractStoredDocument(document string, version int, markdown string, declared int) (Extracted, error) {
-	if err := pmdoc.AdmitDeclared(declared); err != nil {
+	if err := pmdoc.AdmitDeclared(declared, markdown); err != nil {
 		return Extracted{}, &UnreadableError{document, version, err}
 	}
 	return ExtractDocument(document, version, markdown)
@@ -430,7 +451,8 @@ func (e *extraction) inline(nodes []*pmdoc.Node) reading {
 		switch node.Type {
 		case "image":
 			attrs, _ := node.Attrs.Core.(pmdoc.ImageAttrs)
-			out.held = out.held.withAddress(attrs.Src.Value()).withTitle(attrs.Title.Value())
+			out.held = out.held.withAddress(attrs.Src.Value()).withTitle(attrs.Title.Value()).
+				withAddress(attrs.Link.Value()).withTitle(attrs.LinkTitle.Value())
 		case "footnote_reference":
 			attrs, _ := node.Attrs.Core.(pmdoc.FootnoteAttrs)
 			label := attrs.Label.Value()

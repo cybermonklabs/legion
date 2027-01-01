@@ -1,11 +1,15 @@
 package consumernames
 
-import natsgo "github.com/nats-io/nats.go"
+import (
+	"context"
 
-// EmptyMemStore lets the external contract run, which must be external because consumernamestest
-// imports this package, open the protocol rows' store.
+	natsgo "github.com/nats-io/nats.go"
+)
+
 func EmptyMemStore() *memStore { return emptyMemStore() }
 
-// NewConnRequester lets the external contract run open KVStore over the test's own connection
-// (connRequester), as this package's rows do.
 func NewConnRequester(conn *natsgo.Conn) Requester { return connRequester{conn} }
+
+func (n *Names) SelectCreating(ctx context.Context, logical string, create CreateFunc) (Selection, error) {
+	return n.selectRecord(ctx, logical, create, nil, 0, createMissing)
+}

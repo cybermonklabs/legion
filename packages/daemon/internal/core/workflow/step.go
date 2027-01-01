@@ -79,6 +79,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		if ti, found := taskIndex(s.Tasks, r.Task); found {
 			return st.servesNoRun(s.Tasks[ti], r)
 		}
+		if r.Role == Merger {
+			t, _ := taskOf(s.Tasks, scopeTask(s, r))
+			return st.servesNoRun(t, r)
+		}
 	} else if r.Serving != s.Generation || r.Generation != s.Generation {
 		reported := r.Serving
 		if reported == s.Generation {
@@ -114,7 +118,17 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, checked.Entry); Superseded(superseding, checked.Entry) {
 		return st.refuse(409, "HANDOFF_RUN_SUPERSEDED", runSupersededWords(s.Issue, r.Role, stands, checked.Entry, superseding))
 	}
-	if r.Entry != 0 && checked.Entry != 0 && r.Entry != checked.Entry {
+	step, hasStep := stepAt(t, place)
+	merging := r.Role == Merger && hasStep && step.Phase == Merging
+	checkStale := r.Entry != 0 && checked.Entry != 0 && r.Entry != checked.Entry
+	if checkStale && merging {
+		checkStale = false
+		if r.Entry < checked.Entry {
+			older, known := runAtEntry(s.Runs, r)
+			checkStale = known && older.Task == t.ID && older.Place == place || !known && len(s.Tasks) == 1
+		}
+	}
+	if checkStale {
 		switch {
 		case !runsAt(s, stands, r.Role):
 			return st.refuse(409, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
@@ -135,6 +149,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			}
 			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, checked.Entry, r.Entry, clause))
 		}
+	}
+	if merging && (r.Entry != 0 && r.Entry != checked.Entry || r.Entry == 0 && !sameMergerRun(s, r, checked)) {
+		return st.refuse(409, "HANDOFF_NOT_CURRENT_STEP", notCurrentStepWords(r.Role, t.ID, s.Issue, t.At, stands))
 	}
 	reported := reportedPhase(s, r, stands)
 	if reported == stands && !reportPlaced(s, t, place, r) {
@@ -160,9 +177,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		if words := returnRefusal(s.Issue, t, site, reported, r.ReturnTo); words != "" {
 			return st.refuseSpent(r, "RETURN_REFUSED", words)
 		}
-	}
-	if words, fenced := mergedForwardRefusal(s, t, r, reported, current); fenced {
-		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
 	}
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
 	endedHere := current && !lateReview && entry.Ended
@@ -202,10 +216,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
 	}
-	deferred := current && len(lateFailed) == 0 && technicalReadOwed(s, t, row)
-	if deferred {
-		row.Decision.Deferred = deferredStuck(s.PullRequest, row)
-	}
 	st.s.Rows = putRow(st.s.Rows, row)
 	st.s.MovedAt = at
 	st.closeOwed(func(o Owed) bool {
@@ -214,17 +224,17 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if len(lateFailed) != 0 {
 		st.recordDefectsOnMain(t, row, lateFailed)
 	} else if current && s.Attests {
-		st.keepAttestations(ti, r, kept)
+		st.keepAttestations(kept)
 	}
 	if !current || endedHere && len(lateFailed) != 0 {
-		if r.Role == Merger && stands == Verifying && s.MergerOwed {
-			st.s.MergerOwed = false
+		if r.Role == Merger && owesMerger(s, t, entry, rowAt(s.Rows, t.ID, place, Merger)) {
 			st.mergerCompleted(r, entry)
 		}
 		st.reportEndedStep(entry, row)
 		if len(lateFailed) == 0 {
 			st.settleAttestations()
 		}
+		st.finishIssueAfterMerge()
 		return st.s, st.effects
 	}
 	if !takes {
@@ -252,10 +262,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	case Planning, Retro:
 		st.moveOn(ti, carried, ended, worked)
 	case Implementing:
-		switch {
-		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
-			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
-		case appliesImplementation(pr):
+		if appliesImplementation(pr) {
 			st.moveOn(ti, carried, ended, worked)
 		}
 	case Testing, StepPhase:
@@ -286,10 +293,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
 			Entry: entry.Entry, Rating: r.Rating, Reason: r.Reason}})
 	}
-	if deferred {
-		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
-	}
 	st.settleAttestations()
+	st.finishIssueAfterMerge()
 	return st.s, st.effects
 }
 
@@ -402,11 +407,8 @@ func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason s
 		}
 	}
 	if st.holdsStart(t, movedBack, carried, reason, ended) {
-		st.rememberHeldRetroAgent(t.ID)
 		return
 	}
-	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	t = st.s.Tasks[ti]
 	step := t.Line[t.At-1]
 	claim := claimOf(st.s, t, t.At)
 	if step.Phase == Accepting {
@@ -464,10 +466,10 @@ const EffectTellCloseHolds EffectKind = "tell_close_holds"
 const EffectAwaitAgent EffectKind = "await_agent"
 
 func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agentIdentity) bool {
-	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
+	if t.ID == "" || claim == "" || step.Owner || step.Phase == Merging && takesMergeAtMove(s, t) {
 		return false
 	}
-	if agentRunning(s, t.ID, identity) {
+	if agentHoldsStep(s, t, step, identity) {
 		return true
 	}
 	if s.RunningAgentsKnown {
@@ -498,18 +500,26 @@ func startBusy(s State, t Task, step LineStep, claim string) bool {
 }
 
 func takesMergeAtMove(s State, t Task) bool {
-	return onMainByOwnPullRequest(t) && !s.CloseHeld
+	return onMainByOwnPullRequest(t) && !holdsTaskMerge(s, t)
+}
+
+func holdsTaskMerge(s State, t Task) bool {
+	return s.CloseHeld && !slices.ContainsFunc(s.Tasks, func(other Task) bool {
+		return other.ID != t.ID && Merges(other)
+	})
 }
 
 func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
-	entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
-	st.s.MergerOwed = ran && entry.Given
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	t.State = TaskVerifying
+	t.State, t.Wait = TaskDone, ""
+	st.mootAgentTask(t.ID, core.RunEnd)
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.forgetRunningAgent(t.ID)
+	st.s.MergerOwed = mergerOwed(st.s)
 	st.tellEnded(ended)
 	st.emit(Effect{Kind: EffectTakeMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim},
-		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
+		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}, MergeEarly: true})
+	st.finishIssueAfterMerge()
 }
 
 func (st *stepping) tellEnded(ended Notice) {
@@ -520,8 +530,8 @@ func (st *stepping) tellEnded(ended Notice) {
 
 func (st *stepping) owe(kind EffectKind, o Owe) {
 	id := st.emit(Effect{Kind: kind, Owe: o})
-	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
-		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.DeliverBound}})
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: SubjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+		Episode: int64(id), Owner: st.s.Owner}})
 	st.s.Owed = append(slices.Clone(st.s.Owed), Owed{Effect: id, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role, Entry: o.Entry})
 }
 
@@ -532,7 +542,7 @@ func (st *stepping) closeOwed(match func(Owed) bool, outcome core.Outcome) {
 			kept = append(kept, o)
 			continue
 		}
-		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: ObligationStep, Subject: SubjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
 			Episode: int64(o.Effect), Outcome: outcome}})
 	}
 	if len(kept) != len(st.s.Owed) {
@@ -547,7 +557,7 @@ func (st *stepping) mootOwed(match func(Owed) bool, by core.Withdrawal) {
 			kept = append(kept, o)
 			continue
 		}
-		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: ObligationStep, Subject: SubjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
 			Episode: int64(o.Effect), By: by}})
 	}
 	if len(kept) != len(st.s.Owed) {
@@ -555,7 +565,7 @@ func (st *stepping) mootOwed(match func(Owed) bool, by core.Withdrawal) {
 	}
 }
 
-func subjectOf(issue, task string, place int64, role string, entry int64) string {
+func SubjectOf(issue, task string, place int64, role string, entry int64) string {
 	return fmt.Sprintf("%s/%s/%d/%s/%d", issue, task, place, role, entry)
 }
 
@@ -597,7 +607,7 @@ func standing(t Task) Phase {
 			return step.Phase
 		}
 		return Admitted
-	case TaskHeldForChildren, TaskHeld:
+	case TaskStopped:
 		return Held
 	case TaskAwaitingChildren:
 		return AwaitingChildren
@@ -605,13 +615,6 @@ func standing(t Task) Phase {
 		return Verifying
 	}
 	return Done
-}
-
-func stoodAt(t Task) Phase {
-	if step, ok := stepAt(t, t.At); ok && t.State == TaskHeldForChildren {
-		return step.Phase
-	}
-	return standing(t)
 }
 
 func runsStep(s State, t Task, place int64, step LineStep) bool {
@@ -631,7 +634,7 @@ func runsAt(s State, p Phase, role string) bool {
 func workingRoles(tasks []Task, p Phase) []string {
 	var roles []string
 	for _, u := range tasks {
-		if step, ok := stepAt(u, u.At); ok && (u.State == TaskRunning || u.State == TaskHeldForChildren) && step.Phase == p {
+		if step, ok := stepAt(u, u.At); ok && u.State == TaskRunning && step.Phase == p {
 			roles = append(roles, step.Role)
 		}
 	}
@@ -738,9 +741,9 @@ func ranUnreported(row Row, entry Run, claim string) bool {
 }
 
 func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
-	at := stoodAt(t)
-	if r.Role == Merger && at == Verifying && s.MergerOwed {
-		return ranUnreported(row, entry, r.Claim)
+	at := standing(t)
+	if r.Role == Merger && (at == Verifying || at == Done) {
+		return owesMerger(s, t, entry, row) && entry.Claim == r.Claim && ranUnreported(row, entry, r.Claim)
 	}
 	if at == Admitted {
 		return false
@@ -921,6 +924,11 @@ func scopeTask(s State, r Report) string {
 	if r.Task != "" {
 		return r.Task
 	}
+	if r.Role == Merger {
+		if run, found := runAtEntry(s.Runs, r); found {
+			return run.Task
+		}
+	}
 	if r.Claim == "" {
 		for _, t := range s.Tasks {
 			if step, ok := stepAt(t, t.At); ok && t.State == TaskRunning && step.Role == r.Role {
@@ -937,11 +945,6 @@ func scopeTask(s State, r Report) string {
 	}
 	if latest != nil {
 		return latest.Task
-	}
-	for _, t := range s.Tasks {
-		if step, ok := stepAt(t, t.At); ok && (t.State == TaskHeld || t.State == TaskHeldForChildren) && step.Role == r.Role {
-			return t.ID
-		}
 	}
 	if r.OwnClaim {
 		for _, t := range s.Tasks {

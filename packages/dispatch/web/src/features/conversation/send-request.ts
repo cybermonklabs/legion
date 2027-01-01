@@ -24,10 +24,11 @@ import { ownWords } from "../threads/quote-reply";
 import {
   keyExpired,
   retriesUnderItsKey,
+  SendAnewError,
   SendExpiredError,
   SendStoppedError,
+  stoppedErrorFor,
   stoppedWriteNote,
-  unkeyedStoppedError,
 } from "../writes/keyed-write";
 import { SAME_ADDRESS_SEND_WORDS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type CarriedBlock, textareaValue } from "./block-spans";
@@ -256,15 +257,13 @@ export function movedSendNote(stopped: CarriedAddress): string {
 }
 
 export function sameAddressSendNote(request: SentRequest, refusal: Error): string {
-  const { expired, recovery, twice, underKey } = SAME_ADDRESS_SEND_WORDS;
+  const { anew, expired, recovery, twice, underKey } = SAME_ADDRESS_SEND_WORDS;
   const kind = sendKind(request);
   const { noun } = SEND_KIND_WORDS[kind];
   const place = request.owner.kind === "session" ? recovery.session : recovery.elsewhere;
-  const resend =
-    refusal instanceof SendExpiredError || keyExpired(request.sendKey, Date.now())
-      ? expired(noun)
-      : underKey(noun);
-  return `${resend} ${twice[kind]} ${recovery.before}${place}.`;
+  const spent = refusal instanceof SendExpiredError || keyExpired(request.sendKey, Date.now());
+  const resend = spent || refusal instanceof SendAnewError ? anew(noun) : underKey(noun);
+  return `${spent ? `${expired} ` : ""}${resend} ${twice[kind]} ${recovery.before}${place}.`;
 }
 
 export class SendMovedError extends SendStoppedError {
@@ -405,7 +404,7 @@ export function editAttempt(
       } catch (error) {
         if (!isPreconditionFailed(error)) throw error;
         const read = await api.getCommentBody(edit.id).catch(() => {
-          throw unkeyedStoppedError();
+          throw stoppedErrorFor(request);
         });
         if (readsAsSent(read.answer.body, sent)) return read.answer;
         throw error;

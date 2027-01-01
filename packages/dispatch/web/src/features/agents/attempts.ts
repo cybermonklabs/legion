@@ -1,3 +1,5 @@
+import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
+
 import type { MessageDelivery, MessageDeliveryMode } from "../../api/types";
 import {
   deliveryMode,
@@ -5,11 +7,9 @@ import {
   keptForRole,
   rowAnsweredWithError,
 } from "../conversation/delivery";
+import type { TargetedMessageAttempt } from "../conversation/delivery-headline";
 import type { ReplyDelivery } from "../conversation/ReplyTurn";
-import type {
-  RetryCapabilities,
-  TargetedMessageAttempt,
-} from "../conversation/TargetedMessageCard";
+import type { RetryCapabilities } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
 export function withdrawnFromSession(
@@ -39,8 +39,11 @@ export function deliveryAttempts(
       delivery: deliveryMode(attempt.delivery) ?? "steer",
       duplicate: attempt.duplicate,
       error: attempt.error,
+      firstTriedAt: attempt.first_tried_at,
+      neverTried: sendNeverTried(attempt),
       keptForRole: state === "queued" && keptForRole(target, attempt.session_id),
       state,
+      stoppedAt: attempt.stopped_at,
       targetName:
         attempt.session_id === ""
           ? targetName

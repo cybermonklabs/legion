@@ -15,11 +15,12 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -257,14 +258,7 @@ func (kv stalledSessionGetKV) Get(key string) (natsgo.KeyValueEntry, error) {
 
 func callPastStalledReads(t *testing.T, rig *edgeRig, fake *clocktest.Fake, began *testwait.Stream[stalledRead], method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := brokerTokenRequest(t, rig.caller, method, path, token, body)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		recorder := httptest.NewRecorder()
-		rig.handler.ServeHTTP(recorder, request)
-		answered <- recorder
-		began.Add(stalledRead{})
-	}()
+	answered := rig.callBesideStall(t, began, method, token, path, body)
 	asked := method + " " + path
 	for {
 		read := testwait.Next(t, "a read of the stalled session under "+asked+" to begin, or the answer to it", began, func(stalledRead) bool { return true })
@@ -433,6 +427,36 @@ func TestAnEdgeRefusedRoleForwardNamesNoHiddenHolder(t *testing.T) {
 	}
 }
 
+// TestAnEdgeRoleHandOffThatFailsNamesNoHiddenHolder holds the edge's answer to a role publish whose
+// hand-off to a Legion daemon fails for a cause other than its size: the answer names no session the
+// caller's token does not reach, and the listener's log does.
+func TestAnEdgeRoleHandOffThatFailsNamesNoHiddenHolder(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRig(t)
+	const reader, agent = "ses_edge_handoff_reader", "ses_edge_handoff_hidden"
+	entry := legionAgentEntry(agent, "PRIV-5", "tester")
+	entry.LegionProject, entry.RoleToken = "priv", "legion-priv-priv-5-tester"
+	agents := withLegionAgent(t, rig.deps, entry)
+	if _, err := agents.PutProject(testwait.Context(t), entry.LegionProject, legionagents.Project{Answering: true, UpdatedAt: time.Now().UTC().Format("2006-01-02T15:04:05Z")}); err != nil {
+		t.Fatalf("state that %s's daemon answers: %v", entry.LegionProject, err)
+	}
+	closed := setupPublishTestClientOn(t, rig.url)
+	closed.Close()
+	rig.deps.handoff.client, rig.deps.delivery.logger = closed, rig.harness.config.logger
+	token := rig.personToken(reader, "PRIV")
+	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the registration of "+reader)
+	body := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"to a stopped agent"}`, contracts.RoleTopicPrefix+"PRIV."+entry.RoleToken, reader)
+	answer := rig.call(t, http.MethodPost, token, "/v1/messages/publish", body)
+	t.Logf("the role publish: status %d %s", answer.Code, strings.TrimSpace(answer.Body.String()))
+	if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), "publish legion hand-off") {
+		t.Errorf("the role publish answered %d %s, want the 503 of a hand-off the bus did not take", answer.Code, answer.Body.String())
+	}
+	requireNamesNone(t, "the role publish", answer.Body.String(), agent)
+	if lines := linesIn(rig.harness.logs.String(), "listener's legion hand-off of a role message failed; its answer names no session", map[string]any{"level": "WARN", "holder_session_id": agent}); len(lines) != 1 {
+		t.Errorf("the listener logged %v, want one WARN line naming %s", lines, agent)
+	}
+}
+
 func TestAnEdgeRoleSendThatEndedInProcessNamesNoHiddenHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -519,7 +543,7 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		sendToRole(ctx, recorder, scope, nil, record, rig.deps, item, sender, listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil, bus.Keep{})
+		sendToRole(ctx, recorder, scope, nil, record, rig.deps, item, sender, listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil, bus.Keep{}, "", nil)
 	}()
 	if movedTo == "" {
 		testwait.Next(t, "the send's third forward, which its third pass makes", forwarded, func(n int32) bool { return n == 3 })

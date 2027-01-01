@@ -19,21 +19,28 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	deps := testServiceDeps(database)
+	deps.Settle = time.Hour
+	deps.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
 	loads := watchRoomLoads(service)
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -176,10 +183,10 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 		return fmt.Sprintf("%d rounds and %d writes", done, landed), done >= 200 && landed >= 50
 	})
 	haveEnough()
-	readers.Wait()
+	testwait.Returns(t, "the four readers to stop", readers.Wait)
 	stopPeerAndWriter()
-	peers.Wait()
-	result := <-written
+	testwait.Returns(t, "the peer that joins and leaves to stop", peers.Wait)
+	result := testwait.Receive(t, "the writer, whose write in flight has no bound of its own, to report", written)
 	if result.err != nil {
 		t.Fatal(result.err)
 	}
@@ -683,9 +690,8 @@ func newRetiringRoomService(t *testing.T, serviceClock clock.Clock) (*Service, *
 		Clock:    serviceClock,
 	})
 	testcleanup.Add(t, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := service.Shutdown(ctx); err != nil {
+		drainToGiveUp(t, service)
+		if err := service.Shutdown(testwait.Context(t)); err != nil {
 			t.Logf("shutdown document service: %v", err)
 		}
 	})
@@ -980,7 +986,7 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 			}
 			if hungTrial >= 0 {
 				t.Errorf("trial %d of %d never returned from its commit once its issue closed as it published, and the loop stopped there (the commit returned within ten more seconds: %t; the close returned: %t; %d goroutine(s) in consumeSuppressedPersistence)",
-					hungTrial, trials, hungCommitReturned, hungCloseReturned, goroutinesIn("consumeSuppressedPersistence"))
+					hungTrial, trials, hungCommitReturned, hungCloseReturned, len(goroutinetest.Running("consumeSuppressedPersistence")))
 			}
 		})
 	}
@@ -999,19 +1005,4 @@ func closeIssueUnderItsOwnerLock(ctx context.Context, conn *pgxpool.Conn, issueK
 		return err
 	}
 	return tx.Commit(ctx)
-}
-
-func goroutinesIn(functions ...string) int {
-	buffer := make([]byte, 1<<24)
-	count := 0
-	for _, stack := range strings.Split(string(buffer[:runtime.Stack(buffer, true)]), "\n\n") {
-		matches := true
-		for _, function := range functions {
-			matches = matches && strings.Contains(stack, function)
-		}
-		if matches {
-			count++
-		}
-	}
-	return count
 }

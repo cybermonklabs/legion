@@ -10,13 +10,17 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type Subscribers interface {
@@ -33,20 +37,37 @@ type Publisher interface {
 	Publish(contracts.Envelope) error
 }
 
+// FormPublisher stores a copy on a subject that its envelope's topic does not name (bus.Client).
+type FormPublisher interface {
+	PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
+}
+
+// Listener records what each subscribed pull request's merge state owes and publishes one copy of
+// each confirmed conflict to each subscribed session. With Forms, it stores each copy on the
+// merge-state form for its session (native.MergeStateSubject). Without it, Publisher publishes the
+// copy on the session's agent subject. With Client, the client that Bucket reads and writes on, Run
+// makes a scan that a planned renewal of Client's login cut once more on the new connection, where
+// that connection is back within the scan's interval (bus.OnceMoreAfterRenewal); the second scan
+// keeps the scan's own bounds.
 type Listener struct {
 	Bucket      Bucket
 	Subscribers Subscribers
 	Publisher   Publisher
+	Forms       FormPublisher
+	Client      *bus.Client
 	Log         *slog.Logger
 	Now         func() time.Time
-	scanned     map[PullRequest]bool
+	scanned     sync.Map
 	retired     map[PullRequest]bool
+	pushes      atomic.Pointer[pushIndex]
 }
 
 const (
 	PublishInterval = 5 * time.Second
 	ScanInterval    = 30 * time.Second
 )
+
+const keysAtOnce = 64
 
 var headActions = map[string]bool{"opened": true, "reopened": true, "synchronize": true, "ready_for_review": true}
 
@@ -100,15 +121,9 @@ func (l *Listener) Observe(ctx context.Context, event string, body map[string]an
 }
 
 func (l *Listener) headPushed(p PullRequest, base string) error {
-	interested := len(l.Subscribers.Sessions(p)) > 0
-	now := l.now()
-	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
 		r.Owe(base)
-		until := now
-		if interested {
-			until = until.Add(3 * ScanInterval)
-		}
-		r.InterestUntil = ms(until)
+		r.InterestUntil = l.leaseEnd(p)
 		r.PullRequest = p
 		r.ClosedAt, r.Merged = 0, false
 		return nil
@@ -117,50 +132,36 @@ func (l *Listener) headPushed(p PullRequest, base string) error {
 }
 
 func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
-	interested := len(l.Subscribers.Sessions(p)) > 0
-	now := l.now()
-	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
 		r.Owe(base)
 		r.PullRequest = p
 		r.Merged = r.Merged || merged
 		if r.ClosedAt == 0 {
-			r.ClosedAt = ms(now)
+			r.ClosedAt = ms(l.now())
 		}
-		until := now
-		if interested {
-			until = until.Add(3 * ScanInterval)
-		}
-		r.InterestUntil = ms(until)
+		r.InterestUntil = l.leaseEnd(p)
 		return nil
 	})
 	return err
 }
 
 func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) error {
-	recs, err := records(ctx, l.Bucket, RepositoryKeys(owner, repo), l.log())
+	filter := RepositoryKeys(owner, repo)
+	index := l.pushes.Load()
+	if pulls, caughtUp := index.pulls(ctx, filter, branch); caughtUp && l.pushes.Load() == index {
+		return l.oweEach(pulls)
+	}
+	recs, err := records(ctx, l.Bucket, filter, l.log())
 	if err != nil {
 		return err
 	}
-	var errs []error
+	var pulls []PullRequest
 	for _, r := range recs {
-		if r.Closed || (r.Base != "" && r.Base != branch) {
-			continue
-		}
-		interested := len(l.Subscribers.Sessions(r.PullRequest)) > 0
-		now := l.now()
-		if _, _, err := update(l.Bucket, r.PullRequest, false, func(r *Record) error {
-			r.Owe("")
-			until := now
-			if interested {
-				until = until.Add(3 * ScanInterval)
-			}
-			r.InterestUntil = ms(until)
-			return nil
-		}); err != nil {
-			errs = append(errs, err)
+		if !r.Closed && (r.Base == "" || r.Base == branch) {
+			pulls = append(pulls, r.PullRequest)
 		}
 	}
-	return errors.Join(errs...)
+	return l.oweEach(pulls)
 }
 
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
@@ -168,21 +169,52 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
+	var pulls []PullRequest
 	for _, r := range recs {
-		if r.TopicOnly || r.MovedTo != nil || len(l.Subscribers.Sessions(r.PullRequest)) == 0 {
-			continue
-		}
-		now := l.now()
-		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
-			current.Owe("")
-			current.InterestUntil = ms(now.Add(3 * ScanInterval))
-			return nil
-		})
-		if err != nil {
-			errs = append(errs, err)
+		if !r.TopicOnly && r.MovedTo == nil && len(l.Subscribers.Sessions(r.PullRequest)) != 0 {
+			pulls = append(pulls, r.PullRequest)
 		}
 	}
+	return l.oweEach(pulls)
+}
+
+func (l *Listener) oweEach(pulls []PullRequest) error {
+	return onEachKey(pulls, func(p PullRequest) error {
+		_, _, err := update(l.Bucket, p, false, func(r *Record) error {
+			r.Owe("")
+			r.InterestUntil = l.leaseEnd(p)
+			return nil
+		})
+		return err
+	})
+}
+
+func (l *Listener) leaseEnd(p PullRequest) int64 {
+	until := l.now()
+	if len(l.Subscribers.Sessions(p)) > 0 {
+		until = until.Add(3 * ScanInterval)
+	}
+	return ms(until)
+}
+
+func onEachKey(pulls []PullRequest, work func(PullRequest) error) error {
+	named := map[string]bool{}
+	pulls = slices.DeleteFunc(pulls, func(p PullRequest) bool {
+		key := Key(p)
+		again := named[key]
+		named[key] = true
+		return again
+	})
+	errs := make([]error, len(pulls))
+	var working errgroup.Group
+	working.SetLimit(keysAtOnce)
+	for i, p := range pulls {
+		working.Go(func() error {
+			errs[i] = work(p)
+			return nil
+		})
+	}
+	_ = working.Wait()
 	return errors.Join(errs...)
 }
 
@@ -212,20 +244,28 @@ func (l *Listener) Scan() error {
 			byTopic[Topic(p)] = append(byTopic[Topic(p)], p)
 		}
 	}
-	var errs []error
+	var pulls []PullRequest
+	sessions := map[string][]string{}
+	add := func(p PullRequest, of []string) {
+		pulls = append(pulls, p)
+		sessions[Key(p)] = slices.Concat(sessions[Key(p)], of)
+	}
 	for _, s := range subscriptions {
-		targets := byTopic[Topic(s.PullRequest)]
+		add(s.PullRequest, s.Sessions)
 		if s.TopicOnly {
-			errs = append(errs, l.scanOne(s.PullRequest))
-		} else {
-			targets = []PullRequest{s.PullRequest}
-		}
-		for _, p := range targets {
-			errs = append(errs, l.scanOne(p), l.copyOne(p, s.Sessions))
+			for _, p := range byTopic[Topic(s.PullRequest)] {
+				add(p, s.Sessions)
+			}
 		}
 	}
-	errs = append(errs, l.pruneRecords(recs))
-	return errors.Join(errs...)
+	err = onEachKey(pulls, func(p PullRequest) error {
+		err := l.scanOne(p)
+		if p.TopicOnly {
+			return err
+		}
+		return errors.Join(err, l.copyOne(p, sessions[Key(p)]))
+	})
+	return errors.Join(err, l.pruneRecords(recs))
 }
 
 func (l *Listener) pruneRecords(recs []Record) error {
@@ -241,8 +281,10 @@ func (l *Listener) pruneRecords(recs []Record) error {
 
 func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 	key := Key(p)
+	read := l.Bucket.Get
 	for range updateAttempts {
-		value, revision, err := l.Bucket.Get(key)
+		value, revision, err := read(key)
+		read = l.Bucket.GetFromLeader
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return nil
 		}
@@ -309,31 +351,34 @@ func (l *Listener) scanOne(p PullRequest) error {
 	if l.retired[p] {
 		return nil
 	}
-	sessions := l.Subscribers.Sessions(p)
-	if len(sessions) == 0 {
-		return nil
-	}
-	if l.scanned == nil {
-		l.scanned = map[PullRequest]bool{}
-	}
-	now := l.now()
-	_, _, err := update(l.Bucket, p, true, func(r *Record) error {
-		fresh := !l.scanned[p]
+	_, renewed, err := update(l.Bucket, p, true, func(r *Record) error {
+		sessions := l.Subscribers.Sessions(p)
+		if len(sessions) == 0 {
+			return ErrUnchanged
+		}
+		_, scanned := l.scanned.Load(p)
+		fresh := !scanned
 		for _, session := range sessions {
 			if !slices.Contains(r.Observed, session) {
 				fresh = true
 				r.Observed = append(r.Observed, session)
 			}
 		}
-		r.InterestUntil = ms(now.Add(3 * ScanInterval))
+		r.InterestUntil = ms(l.now().Add(3 * ScanInterval))
 		if r.OwedSeq == 0 || (fresh && r.Standing == nil) {
+			if p.TopicOnly && r.OwedSeq == 0 {
+				r.Incarnation = id.New()
+			}
 			r.Owe("")
 			r.Resolved = false
+			if p.TopicOnly {
+				r.NextReadAt = 0
+			}
 		}
 		return nil
 	})
-	if err == nil {
-		l.scanned[p] = true
+	if renewed {
+		l.scanned.Store(p, true)
 	}
 	return err
 }
@@ -396,17 +441,47 @@ func (l *Listener) queueCopies(p PullRequest, event Event, sessions []string) (R
 func (l *Listener) publishQueued(r Record) error {
 	for _, delivery := range r.Queued {
 		event, session := delivery.Event, delivery.Session
-		if err := l.Publisher.Publish(Copy(r.PullRequest, event, session)); err != nil {
-			return fmt.Errorf("copy the merge state of %s/%s#%s to %s: %w", r.Owner, r.Repo, r.Number, session, err)
+		subject, unnamed := l.copySubject(r.PullRequest, session)
+		if unnamed == nil {
+			if err := l.publishCopy(subject, Copy(r.PullRequest, event, session)); err != nil {
+				return fmt.Errorf("copy the merge state of %s/%s#%s to %s: %w", r.Owner, r.Repo, r.Number, session, err)
+			}
 		}
-		if _, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
+		removed := false
+		_, changed, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
+			removed = current.queues(event.Head, session)
+			if !removed && slices.Contains(current.Delivered[event.Head], session) {
+				return ErrUnchanged
+			}
 			current.recordDelivery(event.Head, session)
 			return nil
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if unnamed != nil && removed && changed {
+			l.log().Error("merge state copy not stored: its session's merge-state form cannot name it",
+				slog.String("pull_request", r.Owner+"/"+r.Repo+"#"+r.Number), slog.String("session_id", session),
+				slog.String("head", event.Head), slog.String("error", unnamed.Error()))
 		}
 	}
 	return nil
+}
+
+func (l *Listener) copySubject(p PullRequest, session string) (string, error) {
+	if l.Forms == nil {
+		return "", nil
+	}
+	return native.MergeStateSubject(p.Owner, p.Repo, p.Number, session)
+}
+
+func (l *Listener) publishCopy(subject string, item contracts.Envelope) error {
+	if subject == "" {
+		return l.Publisher.Publish(item)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bus.PublishBound)
+	defer cancel()
+	return l.Forms.PublishStoredAs(ctx, subject, item, bus.StoredMsgID(item))
 }
 
 func (l *Listener) Run(ctx context.Context) {
@@ -422,11 +497,18 @@ func (l *Listener) Run(ctx context.Context) {
 				l.log().Warn("merge state publish pass failed", slog.String("error", err.Error()))
 			}
 		case <-scan.C:
-			if err := l.Scan(); err != nil {
+			if err := l.scanAcrossRenewal(ctx); err != nil {
 				l.log().Warn("merge state subscriber scan failed", slog.String("error", err.Error()))
 			}
 		}
 	}
+}
+
+func (l *Listener) scanAcrossRenewal(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, ScanInterval)
+	defer cancel()
+	_, err := bus.OnceMoreAfterRenewal(ctx, l.Client, func() (struct{}, error) { return struct{}{}, l.Scan() })
+	return err
 }
 
 func (l *Listener) log() *slog.Logger {

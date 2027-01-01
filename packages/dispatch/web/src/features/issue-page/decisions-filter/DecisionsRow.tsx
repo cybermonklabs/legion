@@ -120,7 +120,7 @@ export function DecisionsRow({
   return (
     <div
       aria-level={level}
-      className="relative my-0.5 min-w-0 outline-none"
+      className="relative my-1 min-w-0 outline-none"
       data-node-context={entry.kind === "named" ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
@@ -142,7 +142,7 @@ export function DecisionsRow({
         <div className={NODE_ROW_LAYOUT.content} data-node-content="">
           {}
           <div
-            className={`relative text-[15px] leading-6 ${
+            className={`relative text-sm leading-prose ${
               standing?.token === "replaced" ? `line-through ${pageQuietText}` : pageWordsText
             } ${clamped ? "overflow-clip" : ""}`}
             data-node-words=""
@@ -197,7 +197,7 @@ export function DecisionsRow({
           {entry.parent === undefined ? null : <EntryParentLine parent={entry.parent} />}
           {statements.length === 0 ? null : (
             <p
-              className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs leading-5 ${pageQuietText}`}
+              className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs ${pageQuietText}`}
               data-decision-informs=""
             >
               <span className="shrink-0" {...pageChrome}>
@@ -231,7 +231,7 @@ export function DecisionsRow({
           )}
           {}
           <div
-            className="mt-1 mb-0.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 [&>[role=alert]]:order-last [&>[role=alert]]:basis-full [&>form]:order-last [&>form]:basis-full"
+            className="my-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 [&>[role=alert]]:order-last [&>[role=alert]]:basis-full [&>form]:order-last [&>form]:basis-full"
             data-entry-actions=""
             onClickCapture={(event) => {
               if (event.target instanceof Element && event.target.closest(KEEP) !== null)
@@ -248,7 +248,7 @@ export function DecisionsRow({
             ) : null}
             {entry.path === undefined ? null : (
               <Link
-                className={`dispatch-inline-link text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
+                className={`dispatch-inline-link text-xs font-medium underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
                 data-entry-link=""
                 tabIndex={-1}
                 to={entry.path}
@@ -274,7 +274,7 @@ export function DecisionsRow({
           ) : null}
           {report === undefined ? null : (
             <p
-              className={`text-xs leading-5 ${pageMutedText}`}
+              className={`text-xs ${pageMutedText}`}
               data-row-report=""
               role="status"
               {...pageChrome}
@@ -283,15 +283,7 @@ export function DecisionsRow({
             </p>
           )}
         </div>
-        {/* The outline's own margin (`NodeRow.tsx`), given how the entry stands as its node's
-            state: the token of the one reading `entryStanding` gives the row and the panel alike.
-            So a decision shows its standing with the reader, not the tree's state, and "Kept
-            by" with the keeper this list holds. A decision waits on the reader where it is an
-            entry of the review list, which draws its state in the decisions' violet: one rule
-            decides the list, and a second decides the mark on a row. An ask waits as the
-            conversation says. The node an address names stands in no state here and is drawn
-            for its context: in its grey, with no reader's ink on its author, and a child issue
-            by its key, as the outline's row draws one. */}
+        {}
         <RowMargin
           author={author}
           context={tone === "context"}
@@ -339,9 +331,7 @@ function Declined({
       className={`mt-1 flex min-w-0 flex-col ${own ? pageOwnWordsRule : ""}`}
       data-ask-declined=""
     >
-      <p
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
-      >
+      <p className={`flex min-w-0 flex-wrap items-center gap-x-2 text-xs ${pageQuietText}`}>
         <span className="inline-flex items-center gap-1" data-declined-by="">
           <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[by.kind]} />
           <span className={by.reader ? `font-semibold ${pageInkText}` : ""} {...authorText}>
@@ -354,7 +344,7 @@ function Declined({
       </p>
       {note === undefined ? null : (
         <div
-          className={`text-[15px] leading-6 ${own ? pageInkText : pageWordsText}`}
+          className={`text-sm leading-prose ${own ? pageInkText : pageWordsText}`}
           data-declined-note=""
           {...authorText}
         >
@@ -378,7 +368,7 @@ function EntryParentLine({ parent }: { parent: ParentLine }): ReactNode {
   }
   return (
     <p
-      className={`flex min-w-0 items-baseline gap-1 text-xs leading-5 ${pageQuietText}`}
+      className={`flex min-w-0 items-baseline gap-1 text-xs ${pageQuietText}`}
       data-node-parent-line=""
       data-parent-id={parent.id}
       data-parent-type={parent.type}
@@ -407,9 +397,7 @@ function Changed({
       data-change-id={change.id}
       data-decision-change=""
     >
-      <p
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
-      >
+      <p className={`flex min-w-0 flex-wrap items-center gap-x-2 text-xs ${pageQuietText}`}>
         <Link
           className="dispatch-inline-link underline decoration-page-hair underline-offset-[3px]"
           data-change-link=""
@@ -431,7 +419,7 @@ function Changed({
         </span>
       </p>
       <div
-        className={`text-[15px] leading-6 ${by.reader ? pageInkText : pageWordsText}`}
+        className={`text-sm leading-prose ${by.reader ? pageInkText : pageWordsText}`}
         data-change-words=""
         {...authorText}
       >

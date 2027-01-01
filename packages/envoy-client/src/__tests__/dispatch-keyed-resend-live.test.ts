@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import {
   type DispatchStack,
   dispatchStackEnabled,
@@ -100,6 +101,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       stack = await startDispatchStack({
         work: stackDirectory,
         env: {
@@ -107,7 +109,7 @@ describe.skipIf(!dispatchStackEnabled)(
           DISPATCH_OIDC_AUDIENCE: "dispatch-keyed-resend-live",
         },
       });
-      await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: "Keyed resend" });
+      await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: "Keyed resend" });
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();

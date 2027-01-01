@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -75,7 +76,7 @@ func pullRequestOf(fullName, id string) contracts.Envelope {
 func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
-	applied, err := telemetry.MigrateBefore(ctx, store.Client(telemetrytest.Schema), namedRepositoryVersion)
+	applied, err := telemetrytest.MigrateBefore(ctx, store.Client(telemetrytest.Schema), namedRepositoryVersion)
 	if err != nil {
 		t.Fatalf("apply the migrations before %d: %v", namedRepositoryVersion, err)
 	}
@@ -142,5 +143,51 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	}
 	if after, want := seen(), "['public-copy','public-copy-after','public-marker','public-marker-after','public-pr']"; after != want {
 		t.Errorf("after the fix legion_reader reads %s, want the public repository's rows alone, %s", after, want)
+	}
+}
+
+const secondMigration = 20261219034609
+
+// The first snapshot row opens the public views, and their first form shows the CI copies of a
+// private repository.
+func TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	ctx := t.Context()
+	if applied, err := telemetrytest.MigrateBefore(ctx, store.Client(telemetrytest.Schema), secondMigration); err != nil || len(applied) != 1 {
+		t.Fatalf("a new store whose second migration waits applied %v, %v; want the first migration alone", applied, err)
+	}
+	store.GrantReaders(t)
+	if err := store.Client(telemetrytest.Admin).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+githubLaneRows(t,
+		ciCopyOf(t, "check_suite", "Acme/Private", "private-copy", false), ciCopyOf(t, "check_run", "Acme/Private", "private-marker", true),
+		pullRequestOf("Acme/Private", "private-pr"), pullRequestOf("acme/public", "public-pr"))); err != nil {
+		t.Fatalf("insert the rows: %v", err)
+	}
+	snapshot := telemetry.NewSnapshot(telemetry.Config{URL: store.URL, Schema: telemetrytest.Schema})
+	pass := func(when string, open bool, want int) {
+		t.Helper()
+		stored, err := snapshot.Update(ctx, func(context.Context) ([]telemetry.Visibility, error) {
+			return []telemetry.Visibility{{Project: "PV", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"acme/private"}}}, nil
+		}, open)
+		if err != nil || stored != want {
+			t.Fatalf("a pass %s stored %d projects, %v; want %d", when, stored, err, want)
+		}
+	}
+	seen := func() string {
+		t.Helper()
+		return store.Query(t, telemetrytest.Reader, "SELECT arraySort(groupArray(event_id)) FROM events.github_deliveries_public")
+	}
+
+	pass("while the second migration waits", false, 0)
+	if got := seen(); got != "[]" {
+		t.Errorf("after a pass while the second migration waits, legion_reader reads %s, want no row", got)
+	}
+	pass("that opens the views in their first form", true, 1)
+	if got := seen(); !strings.Contains(got, "'private-copy'") || !strings.Contains(got, "'private-marker'") {
+		t.Errorf("control: with the views open in their first form legion_reader reads %s, without the private repository's CI copies, so the check cannot fail", got)
+	}
+	store.Migrate(t)
+	pass("on a store that holds a snapshot", false, 0)
+	if got := seen(); got != "['public-pr']" {
+		t.Errorf("after the migrations legion_reader reads %s, want the public repository's row alone", got)
 	}
 }

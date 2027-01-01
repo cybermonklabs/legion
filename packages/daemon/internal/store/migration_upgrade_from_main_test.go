@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"slices"
 	"strconv"
 	"testing"
@@ -71,15 +72,15 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	ours := thisBranchsMigrations(t, all)
-	applied := 0
+	baseline := make([]migrations.Migration, 0, len(all))
 	for _, migration := range all {
-		if ours[migration.Version] {
-			continue
+		if !ours[migration.Version] {
+			baseline = append(baseline, migration)
 		}
-		if _, err := store.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s as main's own run did: %v", migration.Name, err)
-		}
-		applied++
+	}
+	applied, err := store.migrate(ctx, baseline)
+	if err != nil {
+		t.Fatalf("migrate main's baseline: %v", err)
 	}
 	if applied == 0 {
 		t.Fatalf("main's run applied no migration, so this database is not main's")
@@ -153,15 +154,13 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	for _, migration := range all {
-		if thisBranchsMigrationsMainLacks[migration.Version] || migration.Version > migrations.OutboxKinds {
-			continue
-		}
-		if _, err := store.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s as the baseline's run did: %v", migration.Name, err)
-		}
+	baseline := slices.DeleteFunc(all, func(migration migrations.Migration) bool {
+		return thisBranchsMigrationsMainLacks[migration.Version] || migration.Version > migrations.OutboxKinds
+	})
+	if _, err := store.migrate(ctx, baseline); err != nil {
+		t.Fatalf("migrate the baseline without the branch's migrations: %v", err)
 	}
-	kinds := []string{"step_record", "plan_record", "conflict_confirm", "merge_forward", "design_changes",
+	kinds := []string{"step_record", "plan_record", "merge_forward", "design_changes",
 		"phase_ended", "pending_basis_seed", "reparent_seed"}
 	for _, kind := range kinds {
 		if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -187,16 +186,18 @@ type releaseDatabase struct {
 	name        string
 	newest      int
 	lacks       []int
+	through     int
 	seed, check func(t *testing.T, store *Store)
 }
 
 func upgradeFrom(t *testing.T, release releaseDatabase) {
 	t.Helper()
 	ctx := context.Background()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
+	through := release.through
+	if through == 0 {
+		through = math.MaxInt
 	}
+	all := migrationsThrough(t, through)
 	for _, version := range release.lacks {
 		if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return migration.Version == version }) {
 			t.Fatalf("the embedded set has no migration %d, so the database %s migrated cannot lack it", version, release.name)
@@ -223,7 +224,11 @@ func upgradeFrom(t *testing.T, release releaseDatabase) {
 	}
 	release.seed(t, store)
 
-	applied, err := store.Migrate(ctx)
+	migrate := store.Migrate
+	if release.through != 0 {
+		migrate = func(ctx context.Context) (int, error) { return store.migrate(ctx, all) }
+	}
+	applied, err := migrate(ctx)
 	if err != nil {
 		t.Fatalf("upgrade the database %s migrated: %v", release.name, err)
 	}
@@ -237,7 +242,7 @@ func upgradeFrom(t *testing.T, release releaseDatabase) {
 		}
 	}
 	if version, err := store.SchemaVersion(ctx); err != nil || version != newest {
-		t.Errorf("after the upgrade the store reports version %d (%v), want the newest embedded, %d", version, err, newest)
+		t.Errorf("after the upgrade the store reports version %d (%v), want the newest migration in the upgrade, %d", version, err, newest)
 	}
 	if release.check != nil {
 		release.check(t, store)
@@ -364,8 +369,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			check: func(t *testing.T, store *Store) {
 				const left = `select kind || ' ' || coalesce(payload->>'kind', '-') from outbox
 					where kind in ('merge_holds_changed', 'notice', 'merge_queue_removal') order by id`
-				if got, want := rowsAsText(t, store, left), []string{"notice -", "merge_queue_removal -", "notice child-closed"}; !slices.Equal(got, want) {
-					t.Errorf("the notices and merger's messages after the upgrade = %v, want %v: the merge holds' row and notice gone, every other row kept", got, want)
+				if got, want := rowsAsText(t, store, left), []string{"notice -", "notice child-closed"}; !slices.Equal(got, want) {
+					t.Errorf("the notices and merger's messages after the upgrade = %v, want %v: the merge holds' row and notice gone with the merge-queue removal, every other row kept", got, want)
 				}
 			},
 		},
@@ -413,9 +418,9 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				}
 			},
 			check: func(t *testing.T, store *Store) {
-				const steps = `select row(issue, role, handoff_commit, entry, step_task, step_place)::text from phases order by issue, role`
+				const steps = `select row(issue, role, handoff_commit, entry, step_task, step_place)::text from retained_phases order by issue, role`
 				if got, want := rowsAsText(t, store, steps), []string{`(LEGION-208,implementer,abc123,3,default,2)`}; !slices.Equal(got, want) {
-					t.Errorf("the phases rows after the upgrade (issue, role, handoff_commit, entry, step_task, step_place) = %v, want %v: the row it held, on the implementer's step of the default task", got, want)
+					t.Errorf("the retained_phases rows after the upgrade (issue, role, handoff_commit, entry, step_task, step_place) = %v, want %v: the row it held, on the implementer's step of the default task", got, want)
 				}
 			},
 		},
@@ -495,9 +500,10 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 			}
 			var seeded []string
 			upgradeFrom(t, releaseDatabase{
-				name:   baseline.name,
-				newest: baseline.newest,
-				lacks:  lacks,
+				name:    baseline.name,
+				newest:  baseline.newest,
+				lacks:   lacks,
+				through: dropOutboxKindsVersion,
 				seed: func(t *testing.T, store *Store) {
 					if baseline.dropped {
 						if got := rowsAsText(t, store, `select coalesce(to_regclass('outbox_kinds')::text, 'none')`); !slices.Equal(got, []string{"none"}) {

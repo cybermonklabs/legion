@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -62,7 +61,16 @@ func newObservedRig(t *testing.T) *observedRig {
 		deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 		reports:    func() map[claim.Token]capabilities.Report { return nil }}
 	r.seedObserved(t)
+	r.showClaimsAsOf(t, observedAt)
 	return r
+}
+
+func (r *stateRig) showClaimsAsOf(t *testing.T, at time.Time) {
+	t.Helper()
+	if _, err := r.pool.Exec(context.Background(), `insert into state_publication (project, claims_visible_at) values ('LEGION', $1)
+		on conflict (project) do update set claims_visible_at = excluded.claims_visible_at`, at); err != nil {
+		t.Fatalf("store the instant that the state shows its claims at: %v", err)
+	}
 }
 
 func observedIssue(key, tree, parent, status string, stands phase.Phase) record.Issue {
@@ -101,8 +109,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		Since: record.EventMark{Seq: 5}}
 	held := observedIssue("LEGION-306", "LEGION-300", "LEGION-300", "in_progress", phase.Held)
 	held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
-	heldParent := observedIssue("LEGION-195", "LEGION-195", "", "needs_review", phase.Held)
-	heldParent.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
 	stoppedTask := observedIssue("LEGION-197", "LEGION-197", "", "needs_review", phase.Held)
 	stoppedTask.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
 	waitingParent := observedIssue("LEGION-186", "LEGION-185", "LEGION-185", "in_progress", phase.AwaitingChildren)
@@ -132,8 +138,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		observedIssue("LEGION-180", "LEGION-180", "", "todo", phase.Admitted),
 		observedIssue("LEGION-181", "LEGION-180", "LEGION-180", "todo", phase.Admitted),
 		answeredRoot,
-		heldParent,
-		observedIssue("LEGION-196", "LEGION-195", "LEGION-195", "in_progress", phase.Implementing),
 		stoppedTask,
 		observedIssue("LEGION-185", "LEGION-185", "", "todo", phase.Admitted),
 		waitingParent,
@@ -190,10 +194,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		if _, err := recordtest.SeedEntry(ctx, tx, records, "LEGION-300", claim.RoleImplementer, record.RunEntry{Entry: 4}, opened); err != nil {
 			return err
 		}
-		if queued, err := records.QueueMergeRead(ctx, tx, record.MergeRead{Issue: readingRoot.Key, Generation: readingRoot.Generation,
-			Requester: record.RequesterPerson, Request: "more work"}, observedAt); err != nil || !queued {
-			return fmt.Errorf("queue the merge read of %s: queued %t, %w", readingRoot.Key, queued, err)
-		}
 		for _, slot := range []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: observedAt},
 			{Issue: "LEGION-160", Index: 1, AdmittedAt: observedAt},
@@ -203,7 +203,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			{Issue: "LEGION-190", Index: 5, AdmittedAt: observedAt},
 			{Issue: "LEGION-300", Index: 6, AdmittedAt: observedAt},
 			{Issue: "LEGION-302", Index: 7, AdmittedAt: observedAt},
-			{Issue: "LEGION-196", Index: 8, AdmittedAt: observedAt},
 		} {
 			if err := records.PutSlot(ctx, tx, slot); err != nil {
 				return err
@@ -214,7 +213,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 				return err
 			}
 		}
-		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197", "LEGION-300"} {
+		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-197", "LEGION-300"} {
 			if err := testpg.TakeExclusive(ctx, tx); err != nil {
 				return err
 			}
@@ -225,7 +224,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		shut := record.DesignGate{Issue: "LEGION-160", Step: record.DesignStepSpec, ArtifactID: "artifact-LEGION-160", LatestVersion: 2,
 			ApprovedVersion: &approved, EverOpened: true}
 		for _, gate := range []record.DesignGate{openGate("LEGION-150"), shut, openGate("LEGION-170"), openGate("LEGION-180"),
-			openGate("LEGION-185"), openGate("LEGION-195"), openGate("LEGION-197"), openGate("LEGION-300")} {
+			openGate("LEGION-185"), openGate("LEGION-197"), openGate("LEGION-300")} {
 			if err := records.PutGate(ctx, tx, gate); err != nil {
 				return err
 			}
@@ -262,21 +261,21 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	for _, c := range []supervise.Claim{
 		observedClaim(t, "LEGION-300", "LEGION-300", claim.RoleArchitect, supervise.StateIdle),
 		observedClaim(t, "LEGION-300", "LEGION-300", claim.RoleImplementer, supervise.StateWorking),
-		observedClaim(t, "LEGION-300", "LEGION-300", claim.RolePlanner, supervise.StateRetired),
+		observedClaim(t, "LEGION-300", "LEGION-300", claim.RolePlanner, supervise.StateQueued),
 		observedClaim(t, "LEGION-301", "LEGION-300", claim.RolePlanner, supervise.StateLaunching),
 		observedClaim(t, "LEGION-302", "LEGION-300", claim.RoleTester, supervise.StateWorking),
 		observedClaim(t, "LEGION-303", "LEGION-300", claim.RoleImplementer, supervise.StateIdle),
 		observedClaim(t, "LEGION-303", "LEGION-300", claim.RoleReviewer, supervise.StateReady),
 		observedClaim(t, "LEGION-150", "LEGION-150", claim.RoleArchitect, supervise.StateIdle),
-		observedClaim(t, "LEGION-190", "LEGION-190", claim.RoleArchitect, supervise.StateSuspended),
+		observedClaim(t, "LEGION-190", "LEGION-190", claim.RoleArchitect, supervise.StateQueued),
 		observedClaim(t, "LEGION-175", "LEGION-170", claim.RoleImplementer, supervise.StateWorking),
 		observedClaim(t, "LEGION-175", "LEGION-170", claim.RolePlanner, supervise.StateFailed),
-		observedClaim(t, "LEGION-306", "LEGION-300", claim.RoleImplementer, supervise.StateSuspended),
+		observedClaim(t, "LEGION-306", "LEGION-300", claim.RoleImplementer, supervise.StateQueued),
 		observedClaim(t, "LEGION-7", "LEGION-7", claim.RoleArchitect, supervise.StateLaunching),
 		observedClaim(t, "LEGION-8", "LEGION-8", claim.RoleImplementer, supervise.StateWorking),
 		{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 1, State: supervise.StateReady},
 	} {
-		if err := r.claims.PutClaim(ctx, c); err != nil {
+		if _, err := r.claims.PutClaim(ctx, c); err != nil {
 			t.Fatalf("write the claim %s: %v", c.Token, err)
 		}
 	}
@@ -388,8 +387,8 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 				t.Errorf("AllPhases lists rows of %s, which no issue of the seed is", key)
 			}
 		}
-		if withRows < 6 || withPullRequests != 3 || withGates != 8 {
-			t.Fatalf("the seed compared %d issues with phases rows, %d with a pull request and %d with gates, want 6 or more, 3 and 8", withRows, withPullRequests, withGates)
+		if withRows < 6 || withPullRequests != 3 || withGates != 7 {
+			t.Fatalf("the seed compared %d issues with phases rows, %d with a pull request and %d with gates, want 6 or more, 3 and 7", withRows, withPullRequests, withGates)
 		}
 	})
 }
@@ -419,13 +418,12 @@ func TestTheObservedViewIsTheFullStatesObservedPart(t *testing.T) {
 	r := newObservedRig(t)
 	var full api.State
 	var observed api.State
-	var fullClaims, observedClaims []supervise.Claim
 	r.readOnly(t, func(ctx context.Context, tx pgx.Tx) {
 		var err error
-		if full, fullClaims, err = r.src.State(ctx, tx); err != nil {
+		if full, _, err = r.src.State(ctx, tx); err != nil {
 			t.Fatalf("read the full state: %v", err)
 		}
-		if observed, observedClaims, err = r.src.ObservedState(ctx, tx); err != nil {
+		if observed, err = r.src.ObservedState(ctx, tx); err != nil {
 			t.Fatalf("read the observed view: %v", err)
 		}
 	})
@@ -438,17 +436,6 @@ func TestTheObservedViewIsTheFullStatesObservedPart(t *testing.T) {
 	}
 	fullAdmission.Slots = nil
 	sameJSON(t, "the admission block but its slots", fullAdmission, observed.Admission)
-	tokens := func(claims []supervise.Claim) []claim.Token {
-		listed := make([]claim.Token, len(claims))
-		for i, current := range claims {
-			listed[i] = current.Token
-		}
-		return listed
-	}
-	if got, want := tokens(observedClaims), tokens(fullClaims); len(want) == 0 || !slices.Equal(got, want) {
-		t.Errorf("the observed read answers the claims %v, the full read %v: the route places its caller by the claims of the snapshot it serves", got, want)
-	}
-
 	fullKeys, observedKeys := slices.Sorted(maps.Keys(full.Issues)), slices.Sorted(maps.Keys(observed.Issues))
 	if !slices.Equal(fullKeys, observedKeys) {
 		t.Fatalf("the observed view lists %v, the full state %v", observedKeys, fullKeys)
@@ -538,7 +525,7 @@ func TestTheObservedViewIsOneSnapshot(t *testing.T) {
 
 	read := func(tx pgx.Tx) (phase.Phase, int64) {
 		t.Helper()
-		observed, _, err := r.src.ObservedState(ctx, tx)
+		observed, err := r.src.ObservedState(ctx, tx)
 		if err != nil {
 			t.Fatalf("read the observed view: %v", err)
 		}

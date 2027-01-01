@@ -1,47 +1,58 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processor"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-func prepareStartup() *startupState {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+func setDefaultLogger(w io.Writer) {
+	slog.SetDefault(slog.New(logging.NewCloudHandler(w)))
+}
+
+func prepareStartup(build buildOptions) *startupState {
+	log := &switchedLines{direct: build.holds.diagnostics(os.Stderr)}
+	setDefaultLogger(log)
 	env := processSettings()
-	if len(os.Args) > 1 {
-		os.Exit(runSubcommand(context.Background(), os.Args[1:], env, os.Stdout, os.Stderr))
-	}
+	slog.Info("dispatch: starting", "processor", processor.Name())
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
+	runner, leaseCallers, leases, declaredCallers := reserveLeases(boot)
+	logConnectionBudget(boot.ConnectionBudget)
+
 	if boot.EnvoyGoogleAudience != "" {
 		if err := dispatchenvoy.CheckGoogleIdentity(context.Background()); err != nil {
 			slog.Error("dispatch: Envoy listener identity", "error", err)
 			os.Exit(1)
 		}
 	}
-	if boot.ProcessHeartbeat > 0 {
-		processes.HeartbeatInterval = boot.ProcessHeartbeat
-		processes.LiveWindow = 3 * boot.ProcessHeartbeat
-	}
+	processes.HeartbeatInterval = cmp.Or(boot.ProcessHeartbeat, processes.HeartbeatInterval)
+	processes.LiveWindow = cmp.Or(3*boot.ProcessHeartbeat, processes.LiveWindow)
 
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 	if err != nil {
-		slog.Error("dispatch: load envoy config", "error", err)
+		logEnvoyConfigRefusal(err)
 		os.Exit(1)
 	}
 	serverURL := ""
@@ -62,7 +73,7 @@ func prepareStartup() *startupState {
 		slog.Error("dispatch: load app credentials", "error", err)
 		os.Exit(1)
 	}
-	if err := api.RefuseMixedGitHubCredentials(appCfg, boot.ResultsGitHubTokenSource); err != nil {
+	if err := api.RefuseMixedGitHubCredentials(appCfg, boot.ResultsGitHubTokenSource != nil); err != nil {
 		slog.Error("dispatch: configure GitHub reads", "error", err)
 		os.Exit(1)
 	}
@@ -75,7 +86,7 @@ func prepareStartup() *startupState {
 	} else {
 		slog.Info("dispatch: loaded github app", "slug", appCfg.Slug, "client_id", appCfg.ClientID, "source", appSource.String())
 	}
-	if boot.DevSignIn {
+	if boot.DevSignIn && boot.Roles.Has(dispatchroles.API) {
 		cookies := "cookies are valid on this process only"
 		if boot.DevSignInSharedKey != "" {
 			cookies = "cookies are valid on every process given this DISPATCH_DEV_SIGNIN_SHARED_KEY"
@@ -84,20 +95,37 @@ func prepareStartup() *startupState {
 	}
 
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	ctx, cancel := context.WithCancel(signals)
-	return &startupState{
-		env:         env,
-		boot:        boot,
-		envoyConfig: envoyConfig,
-		serverURL:   serverURL,
-		dataDir:     dataDir,
-		appCfg:      appCfg,
-		signals:     signals,
-		stopSignals: stopSignals,
-		ctx:         ctx,
-		cancel:      cancel,
-		met:         metrics.New(),
+	ctx, cancelWork := context.WithCancelCause(context.Background())
+	state := &startupState{
+		env:                  env,
+		boot:                 boot,
+		envoyConfig:          envoyConfig,
+		serverURL:            serverURL,
+		dataDir:              dataDir,
+		appCfg:               appCfg,
+		signals:              signals,
+		stopSignals:          stopSignals,
+		grace:                build.grace,
+		holds:                build.holds,
+		ctx:                  ctx,
+		cancelWork:           cancelWork,
+		runner:               runner,
+		leaseCallers:         leaseCallers,
+		leases:               leases,
+		declaredCallers:      declaredCallers,
+		intakeLimits:         build.limits,
+		githubRateFirstAfter: build.githubRateFirstAfter,
+		met:                  metrics.New(),
+		log:                  log,
+		stopping:             stopProgress{clock: clock.Real()},
 	}
+	state.lines.Watch(signals, state.killAfter)
+	state.cancel = func() {
+		state.lines.Begin()
+		state.holds.holdForSignal(signals)
+		state.stopWork()
+	}
+	return state
 }
 
 func defaultDataDir() (string, error) {
@@ -120,9 +148,15 @@ func (s appCredentialSource) String() string {
 }
 
 func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, appCredentialSource, error) {
-	if cfg, err := auth.LoadAppFromEnv(env.get); err != nil {
-		return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
-	} else if cfg != nil {
+	if env.get("DISPATCH_APP_CLIENT_ID") != "" {
+		appID, _, err := integerSetting(env, "DISPATCH_APP_ID")
+		if err != nil {
+			return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
+		}
+		cfg, err := auth.LoadAppFromEnv(env.get, appID)
+		if err != nil {
+			return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
+		}
 		return cfg, appCredentialSource{}, nil
 	}
 	path := filepath.Join(dataDir, "app.json")
@@ -146,7 +180,16 @@ func loadEnvoyConfigLogged(lookup func(string) (string, bool), options config.Lo
 		return nil, err
 	}
 	for _, warning := range cfg.Warnings {
-		logger.Warn(warning.Message, "path", warning.Path, "fix", warning.Fix)
+		logger.Warn(warning.Message, "path", warning.Path, "fix", cmp.Or(warning.Command, warning.Fix))
 	}
 	return cfg, nil
+}
+
+func logEnvoyConfigRefusal(err error) {
+	var unread *config.UnreadFileError
+	if errors.As(err, &unread) && unread.Command != "" {
+		slog.Error("dispatch: load envoy config", "error", unread.Notice, "fix", unread.Command)
+		return
+	}
+	slog.Error("dispatch: load envoy config", "error", err)
 }

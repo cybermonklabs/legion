@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func (s *Store) RecordedStagingPull(ctx context.Context, repo string, number int) (mergebot.StagingPullFact, error) {
@@ -38,7 +38,7 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 	for i, f := range facts {
 		numbers[i] = int64(f.Number)
 	}
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadsLock, repo, numbers); err != nil {
+	if _, err := advisorystore.LockPullRequestLinkReads(repo, numbers).Exec(ctx, tx); err != nil {
 		return false, err
 	}
 	for _, f := range facts {

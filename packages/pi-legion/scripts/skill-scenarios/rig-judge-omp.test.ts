@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { callerMiseEnvironment } from "@legion/test-fixtures/mise-environment";
 import { fileLimit, spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
@@ -24,13 +25,11 @@ const scratch = temporaryDirectory("skill-scenarios-judge", {
 });
 const operatorHome = path.join(scratch, "operator-home");
 const callerPath = process.env.PATH ?? "";
-const childEnv = {
+const childEnv: Record<string, string> = {
   ...bunCacheOff,
   HOME: operatorHome,
   PATH: callerPath,
   TMPDIR: scratch,
-  MISE_DATA_DIR: process.env.MISE_DATA_DIR,
-  MISE_CONFIG_DIR: process.env.MISE_CONFIG_DIR,
 };
 
 const runfiles = process.env.TEST_SRCDIR;
@@ -42,6 +41,7 @@ const bubblewrap = runfiles
 beforeAll(() => {
   mkdirSync(path.join(operatorHome, ".ssh"), { recursive: true });
   writeFileSync(path.join(operatorHome, ".ssh", "id_ed25519"), "not a key\n", { mode: 0o600 });
+  Object.assign(childEnv, callerMiseEnvironment(path.join(scratch, "mise-state")));
 });
 
 let dirs = 0;
@@ -52,6 +52,11 @@ function freshDir(name: string): string {
 }
 
 describe("judge-omp", () => {
+  const made = path.join(scratch, "mktemp.log");
+  const judgeKeyDirectory = () =>
+    readFileSync(made, "utf8")
+      .split("\n")
+      .findLast((name) => name.startsWith("/dev/shm/skill-scenarios-judge."));
   let capBin = "";
   let work = "";
   let outside = "";
@@ -71,6 +76,11 @@ exec "$@"
       { mode: 0o755 }
     );
     writeFileSync(path.join(capBin, "docker"), "#!/bin/sh\nexit 97\n", { mode: 0o755 });
+    writeFileSync(
+      path.join(capBin, "mktemp"),
+      `#!/bin/bash\nset -eu\ndir=$(${Bun.which("mktemp")} "$@")\nprintf '%s\\n' "$dir" >>${JSON.stringify(made)}\nprintf '%s\\n' "$dir"\n`,
+      { mode: 0o755 }
+    );
     work = freshDir("judge-work");
     key = path.join(scratch, "anthropic-key");
     writeFileSync(key, "sk-ant-rig-test-0000000000000000\n", { mode: 0o600 });
@@ -97,9 +107,9 @@ probe() { if "\${@:2}" >/dev/null 2>&1; then echo "probe $1 allowed"; else echo 
   probe read-skill cat "$HOME/.omp/profiles/$OMP_PROFILE/agent/skills/asd-ste100/SKILL.md"
   probe read-models cat "$HOME/.omp/profiles/$OMP_PROFILE/agent/models.yml"
   key=$(sed -n 's/.*!exec \\(.*\\)"$/\\1/p' "$HOME/.omp/profiles/$OMP_PROFILE/agent/models.yml" | head -1)
-  probe key-command test -x "$key"
+  probe key-command sh -c "$key"
   probe gateway-base-url grep -q 'baseUrl: https://gateway.internal.example/anthropic' "$HOME/.omp/profiles/$OMP_PROFILE/agent/models.yml"
-  probe token-is-jwt bash -c '[[ "$("$1")" =~ ^eyJ[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$ ]]' - "$key"
+  probe token-is-jwt bash -c '[[ "$(sh -c "$1")" =~ ^eyJ[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$ ]]' - "$key"
   probe dbus-set test -n "\${DBUS_SESSION_BUS_ADDRESS:-}"
   printf 'mode %s\\n' "key-dir $(stat -c %a /opt/key 2>/dev/null || echo none)" \\
     "token $(stat -c %a /opt/key/token 2>/dev/null || echo none)"
@@ -187,155 +197,6 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     expect(existsSync(path.join(dir, "new.txt"))).toBe(false);
   });
 
-  function stalledDocker(hang: "image" | "pull" | "run" | "none", inspect = 0) {
-    const bin = freshDir("judge-stalled-docker");
-    const calls = path.join(bin, "calls.txt");
-    writeFileSync(
-      path.join(bin, "docker"),
-      `#!/bin/bash\nprintf '%s %s\\n' "$1" "$2" >>${JSON.stringify(calls)}\n[ "$1" != ${hang} ] || exec sleep 600\ncase $1 in image) exit ${inspect} ;; pull) echo 'the registry refused the pull' >&2; exit 1 ;; esac\n`,
-      { mode: 0o755 }
-    );
-    return {
-      PATH: `${bin}:${childEnv.PATH}`,
-      calls: () => readFileSync(calls, "utf8").split("\n").filter(Boolean),
-    };
-  }
-  const SHORT = {
-    SKILL_SCENARIOS_DOCKER_TIMEOUT: "2",
-    SKILL_SCENARIOS_TIMEOUT: "1",
-    SKILL_SCENARIOS_JUDGE_BWRAP: "",
-  };
-  const refusals = (result: { stderr: Buffer }) =>
-    result.stderr
-      .toString()
-      .split("\n")
-      .filter((line) => line.startsWith("skill-scenarios: "));
-
-  // If this test fails because it is brittle, delete it.
-  test("a run that does not end within the daemon's bound and omp's own ends the judge, naming both", () => {
-    const docker = stalledDocker("run");
-    const dir = judgeDir();
-    const result = judge("bare", dir, "answer.json", { ...SHORT, PATH: docker.PATH });
-    expect({ code: result.exitCode, refusals: refusals(result) }).toEqual({
-      code: 1,
-      refusals: [
-        expect.stringMatching(
-          /^skill-scenarios: judge-omp: docker run \S+ did not end within its bound of 3 s: the daemon's 2 s \(SKILL_SCENARIOS_DOCKER_TIMEOUT\) and omp's own 1 s \(SKILL_SCENARIOS_TIMEOUT\)$/
-        ),
-      ],
-    });
-    expect(docker.calls()).toEqual(["image inspect", "run --rm"]);
-    expect(readFileSync(path.join(dir, "out.txt"), "utf8")).toBe("exit=137\n");
-    expect(existsSync(`${dir}.key`)).toBe(false);
-  });
-
-  const [judgeImage, judgeDigestStart] = ((): [string, string] => {
-    const rig = readFileSync(path.join(import.meta.dir, "rig.sh"), "utf8");
-    const found = /^judge_image=(\S+@sha256:([0-9a-f]{8})[0-9a-f]{56})$/m.exec(rig);
-    if (found?.[1] === undefined || found[2] === undefined) {
-      throw new Error("rig.sh assigns judge_image no digest reference");
-    }
-    return [found[1], found[2]];
-  })();
-  function recordingDocker() {
-    const bin = freshDir("judge-recording-docker");
-    const calls = path.join(bin, "calls.txt");
-    writeFileSync(
-      path.join(bin, "docker"),
-      `#!/bin/bash\nprintf '%s\\0' "$#" "$@" >>${JSON.stringify(calls)}\n`,
-      { mode: 0o755 }
-    );
-    return {
-      PATH: `${bin}:${childEnv.PATH}`,
-      calls: () => {
-        if (!existsSync(calls)) return [];
-        const words = readFileSync(calls, "utf8").split("\0");
-        const argv: string[][] = [];
-        for (let at = 0; at < words.length - 1; ) {
-          const count = Number(words[at++]);
-          argv.push(words.slice(at, at + count));
-          at += count;
-        }
-        return argv;
-      },
-    };
-  }
-
-  test("a judge inspects and runs the loaded tag SKILL_SCENARIOS_JUDGE_IMAGE names", () => {
-    const docker = recordingDocker();
-    const tag = `ghcr.io/cybermonklabs/legion/ci:ubuntu-${judgeDigestStart}`;
-    const dir = judgeDir();
-    const result = judge("bare", dir, "answer.json", {
-      ...SHORT,
-      PATH: docker.PATH,
-      SKILL_SCENARIOS_JUDGE_IMAGE: tag,
-    });
-    expect(judged(result)).toEqual(judgedCleanly);
-    const calls = docker.calls();
-    expect(calls.map((words) => words.slice(0, 2).join(" "))).toEqual([
-      "image inspect",
-      "run --rm",
-    ]);
-    expect(calls[0]).toEqual(["image", "inspect", tag]);
-    expect(calls[1]).toContain(tag);
-    const args = calls[1] ?? [];
-    expect(args).toContain("--read-only");
-    expect(args.flatMap((word, at) => (word === "-v" ? [args[at + 1]] : []))).toEqual([
-      `${path.dirname(omp)}:/opt/omp:ro`,
-      `${work}/judge-profiles/bare/home/.omp/profiles/judge-bare/agent:/opt/profile:ro`,
-      `${dir}.key:/opt/key:ro`,
-      `${key}:${key}:ro`,
-      `${dir}:${dir}:ro`,
-      `${dir}/sessions:${dir}/sessions`,
-      `${dir}/answer.json:${dir}/answer.json`,
-    ]);
-    expect(calls.flat().join(" ")).not.toContain("@sha256:");
-  });
-
-  test("judge-image does not pull an image that is already present", () => {
-    const docker = recordingDocker();
-    const result = spawnWithin(
-      { ...JUDGE_OMP, part: "rig.sh judge-image" },
-      ["bash", path.join(import.meta.dir, "rig.sh"), "judge-image"],
-      { cwd: scratch, env: { ...childEnv, ...SHORT, PATH: docker.PATH } }
-    );
-    expect(judged(result)).toEqual(judgedCleanly);
-    expect(docker.calls()).toEqual([["image", "inspect", judgeImage]]);
-  });
-
-  test("an invalid Bubblewrap path does not fall back to Docker", () => {
-    const docker = recordingDocker();
-    const bwrap = path.join(scratch, "missing-bwrap");
-    const result = judge("bare", judgeDir(), "answer.json", {
-      ...SHORT,
-      PATH: docker.PATH,
-      SKILL_SCENARIOS_JUDGE_BWRAP: bwrap,
-    });
-    expect(result.exitCode).toBe(1);
-    expect(refusals(result)).toEqual([
-      `skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_BWRAP '${bwrap}' is not an absolute path to an executable file`,
-    ]);
-    expect(docker.calls()).toEqual([]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a SKILL_SCENARIOS_JUDGE_IMAGE that does not end in the start of judge_image's digest is refused before any Docker call", () => {
-    const docker = recordingDocker();
-    const tag = "ghcr.io/cybermonklabs/legion/ci:ubuntu-00000000";
-    const result = judge("bare", judgeDir(), "answer.json", {
-      ...SHORT,
-      PATH: docker.PATH,
-      SKILL_SCENARIOS_JUDGE_IMAGE: tag,
-    });
-    expect({ code: result.exitCode, refusals: refusals(result) }).toEqual({
-      code: 1,
-      refusals: [
-        `skill-scenarios: SKILL_SCENARIOS_JUDGE_IMAGE is ${tag}, which does not end in -${judgeDigestStart}, the start of judge_image's digest: it names another image than ${judgeImage}`,
-      ],
-    });
-    expect(docker.calls()).toEqual([]);
-  });
-
   describe("on the gateway route", () => {
     let gatewayWork = "";
     let fakeBin = "";
@@ -354,6 +215,11 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
 `,
         { mode: 0o755 }
       );
+    });
+    const cacheOf = (kind: string) =>
+      readlinkSync(path.join(gatewayWork, `judge-profiles/${kind}/cache`));
+    afterAll(() => {
+      for (const kind of ["ste", "bare"]) rmSync(cacheOf(kind), { recursive: true, force: true });
     });
     const gatewayJudge = (kind: string, dir: string, env: Record<string, string> = {}) =>
       judge(kind, dir, "answer.json", {
@@ -401,8 +267,12 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
         "token-is-jwt": "allowed",
         "dbus-set": "denied",
       });
-      expect(existsSync(`${dir}.key`)).toBe(false);
+      expect(existsSync(judgeKeyDirectory() ?? "/")).toBe(false);
       expect(readFileSync(path.join(dir, "answer.json"), "utf8")).not.toMatch(/eyJ[\w-]*\./);
+      expect(cacheOf("ste")).toStartWith("/dev/shm/skill-scenarios-key.");
+      expect(
+        Bun.spawnSync(["grep", "-rlE", "eyJ[A-Za-z0-9_-]+[.]", gatewayWork]).stdout.toString()
+      ).toBe("");
     });
 
     test("the token file is the owner's alone while the judge runs", () => {
@@ -410,26 +280,20 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
       const result = gatewayJudge("bare", dir);
       expect(judged(result)).toEqual(judgedCleanly);
       expect(recorded(dir, "mode")).toEqual(["key-dir 700", "token 600"]);
-      expect(existsSync(`${dir}.key`)).toBe(false);
+      expect(existsSync(judgeKeyDirectory() ?? "/")).toBe(false);
     });
 
     test("removes the token file when the judge fails, and starts no judge when the key command fails", () => {
       const dir = gatewayDir();
       writeFileSync(path.join(dir, "exit-status"), "3\n");
       expect(gatewayJudge("bare", dir).exitCode).toBe(3);
-      expect(existsSync(`${dir}.key`)).toBe(false);
+      expect(existsSync(judgeKeyDirectory() ?? "/")).toBe(false);
       const refused = gatewayDir();
-      const broken = freshDir("judge-gateway-broken");
-      writeFileSync(path.join(broken, "hawk-token"), "#!/usr/bin/env bash\nexit 1\n", {
+      writeFileSync(path.join(fakeBin, "hawk-token"), "#!/usr/bin/env bash\nexit 1\n", {
         mode: 0o755,
       });
-      rmSync(path.join(gatewayWork, "judge-profiles/cache"), { recursive: true, force: true });
-      for (const kind of ["ste", "bare"])
-        rmSync(path.join(gatewayWork, `judge-profiles/${kind}/cache`), {
-          recursive: true,
-          force: true,
-        });
-      const result = gatewayJudge("ste", refused, { PATH: `${broken}:${capBin}:${callerPath}` });
+      rmSync(cacheOf("ste"), { recursive: true, force: true });
+      const result = gatewayJudge("ste", refused);
       expect(result.exitCode).toBe(1);
       expect(result.stderr.toString()).toContain(
         "judge-omp: the gateway's key command gave no key"

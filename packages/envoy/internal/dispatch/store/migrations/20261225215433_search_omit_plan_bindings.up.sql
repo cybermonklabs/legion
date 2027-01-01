@@ -1,0 +1,7 @@
+-- replaces: 20261225215433_search_omit_plan_bindings.up.sql sha256:9f883bad60915d86bc281102fd6ba5761eb5a482e88de0c8c3d4419665472d80
+-- This file changes nothing. Its first text took the needs and issue values of a plan's tasks out
+-- of the search index, and search keeps what a plan's author typed.
+--
+-- A database that ran the first text keeps its search_without_plan_bindings, the
+-- search_document_text that calls it, and plans indexed without those values, until
+-- 20261229185600_search_keep_plan_values puts them right.

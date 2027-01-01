@@ -1,6 +1,9 @@
 package claim
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -13,7 +16,7 @@ import (
 type RegisterRequest struct {
 	BootToken      string `json:"bootToken"`
 	SessionID      string `json:"sessionId"`
-	OmpSessionFile string `json:"ompSessionFile"`
+	OmpSessionFile string `json:"ompSessionFile,omitempty"`
 	AgentID        string `json:"agentId"`
 	PluginContract int    `json:"pluginContract"`
 }
@@ -85,6 +88,55 @@ type BootCaller struct {
 	BootToken string `json:"bootToken,omitempty"`
 }
 
+type TaskLaunch struct {
+	Issue   string `json:"issue"`
+	Task    string `json:"task"`
+	Attempt string `json:"attempt"`
+	Launch  uint64 `json:"launch"`
+}
+
+type TaskLaunchProof struct {
+	TeamRun   string `json:"team_run"`
+	BindingID string `json:"binding_id"`
+}
+
+type TaskDeliveryRequest struct {
+	BootCaller
+	Generation uint64     `json:"generation"`
+	DeliveryID string     `json:"deliveryId"`
+	TaskLaunch TaskLaunch `json:"taskLaunch"`
+}
+
+func (r TaskDeliveryRequest) Check(ctx context.Context, client *http.Client, daemonURL string) error {
+	if daemonURL == "" || r.BootToken == "" || r.Generation == 0 || r.DeliveryID == "" {
+		return fmt.Errorf("the daemon's task delivery authority is unavailable")
+	}
+	body, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(daemonURL, "/")+"/legion/v1/claims/task", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("could not make the request for task delivery")
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("the daemon did not answer the task delivery check")
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("the daemon refused task delivery: %s", response.Status)
+	}
+	var answer struct {
+		DeliveryID string `json:"deliveryId"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(nil, response.Body, 8<<10)).Decode(&answer); err != nil || answer.DeliveryID != r.DeliveryID {
+		return fmt.Errorf("the daemon did not authorize this task delivery")
+	}
+	return nil
+}
+
 func (AgentCaller) isTurnOutcomeCaller() {}
 func (BootCaller) isTurnOutcomeCaller()  {}
 
@@ -140,8 +192,6 @@ type BackgroundWork struct {
 	Kinds   []string `json:"kinds"`
 }
 
-// pod-update and idle-release reports name the kinds, so the store keeps only these three
-// (store's PutClaimActivity).
 func (w BackgroundWork) KnownKinds() []string {
 	var known []string
 	for _, kind := range w.Kinds {
@@ -237,5 +287,5 @@ func StalePluginContract(got, want int) Refusal {
 }
 
 func StaleControllerContract(got, want int) Refusal {
-	return staleContract(got, want, "run legion controller start from the release built with this daemon")
+	return staleContract(got, want, "run legion controller start with legion and legiond from this daemon's release")
 }

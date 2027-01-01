@@ -10,7 +10,6 @@ import (
 
 type owedClaimWrite struct {
 	reports    []owedReport
-	stops      []PauseStop
 	retire     string
 	completion PhaseCompletion
 	after      afterRecord
@@ -23,7 +22,7 @@ type owedReport struct {
 
 const owedWriteLine = "supervise: a claim write the database did not take"
 
-const repairedWriteLine = "supervise: a claim write the database did not take was made"
+const repairedWriteLine = "supervise: a claim write landed, so the claim write the database did not take is owed no longer"
 
 const RefusedWriteLine = "supervise: a claim write the store refused"
 
@@ -64,6 +63,10 @@ func (m *Machine) refusedWrite(method string, err error, more ...any) {
 	}
 	sqlstate, constraint := refusalOf(err)
 	m.refusal = &claimRefusal{store: method, err: err}
+	if superseded := supersededBy(err); superseded != nil {
+		m.logSuperseded(superseded)
+		return
+	}
 	attrs := append([]any{"store", method, "stored", m.rowState, "refused", m.claim.State,
 		"generation", m.claim.Generation, "sqlstate", sqlstate, "constraint", constraint, "error", err}, more...)
 	m.log.Error(RefusedWriteLine, attrs...)
@@ -84,7 +87,7 @@ func (m *Machine) repair(ctx context.Context) {
 	if m.owedWrite == nil {
 		return
 	}
-	if m.owedWrite.retire == "" || len(m.owedWrite.stops) > 0 {
+	if m.owedWrite.retire == "" {
 		if !m.repairWrite(ctx) {
 			return
 		}
@@ -117,7 +120,7 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 		c.CompletedPhase = completion
 		c.CompletionWrite = completion
 	}
-	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.RetireDelivery(ctx, c, id) })
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.RetireDelivery(ctx, c, id) })
 	switch {
 	case err == nil:
 		m.confirmWork(c.WorkAdvance)
@@ -146,8 +149,27 @@ func (m *Machine) repairFailed(method string, err error) {
 	m.dropOwedWrite(method, err)
 }
 
+func (m *Machine) armPauseOwedRetry() {
+	if !m.pauseRetryOwed() {
+		return
+	}
+	if a, armed := m.timers[TimerPause]; armed {
+		if fired, ok := m.Deciding().(Timer); !ok || fired.Kind != TimerPause || fired.Seq != a.seq {
+			return
+		}
+	}
+	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+}
+
+func (m *Machine) pauseRetryOwed() bool {
+	if m.owedWrite != nil && m.pauseOwed != 0 {
+		return true
+	}
+	return m.cutShortEnd != nil && m.endCutStartShort(*m.cutShortEnd)
+}
+
 func (m *Machine) dropOwedWrite(method string, err error) {
-	m.refusedWrite(method, err, "droppedReports", len(m.owedWrite.reports), "droppedStops", len(m.owedWrite.stops))
+	m.refusedWrite(method, err, "droppedReports", len(m.owedWrite.reports))
 	m.owedWrite = nil
 }
 
@@ -160,7 +182,7 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 	if retire != "" {
 		m.owedWrite = &owedClaimWrite{retire: retire, completion: completion}
 	}
-	m.log.Info(repairedWriteLine, "store", method)
+	m.log.Info(repairedWriteLine, "store", method, "state", m.claim.State)
 	m.act(ctx, after)
 	m.makeOwedReports(reports)
 }

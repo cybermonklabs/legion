@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -62,35 +63,43 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 	if excludedRepos == nil {
 		excludedRepos = []string{}
 	}
-	return ScanSettings(pool.QueryRow(ctx, `
-		with cleared as (delete from delivery_reconcile_progress)
-		insert into delivery_settings (
-			singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,
-			pr_checks_workflow_path, population_authors, excluded_repos,
-			staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name, updated_by
-		)
-		values (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		on conflict (singleton) do update set
-			deploy_repo = excluded.deploy_repo,
-			deploy_workflow_path = excluded.deploy_workflow_path,
-			production_job_names = excluded.production_job_names,
-			production_apply_step_name = excluded.production_apply_step_name,
-			pr_checks_workflow_path = excluded.pr_checks_workflow_path,
-			population_authors = excluded.population_authors,
-			excluded_repos = excluded.excluded_repos,
-			staging_e2e_job_name = excluded.staging_e2e_job_name,
-			staging_apply_job_name = excluded.staging_apply_job_name,
-			pr_checks_rollup_job_name = excluded.pr_checks_rollup_job_name,
-			last_event_at = null,
-			last_reconcile_at = null,
-			last_error = null,
-			updated_by = excluded.updated_by,
-			updated_at = now()
-		returning `+SettingsColumns,
-		settings.DeployRepo, settings.DeployWorkflowPath, settings.ProductionJobNames, settings.ProductionApplyStepName,
-		settings.PRChecksWorkflowPath, populationAuthors, excludedRepos,
-		settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON,
-	))
+	var stored DeliverySettings
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) (err error) {
+		stored, err = ScanSettings(tx.QueryRow(ctx, `
+			with cleared as (delete from delivery_reconcile_progress)
+			insert into delivery_settings (
+				singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,
+				pr_checks_workflow_path, population_authors, excluded_repos,
+				staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name, updated_by
+			)
+			values (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			on conflict (singleton) do update set
+				deploy_repo = excluded.deploy_repo,
+				deploy_workflow_path = excluded.deploy_workflow_path,
+				production_job_names = excluded.production_job_names,
+				production_apply_step_name = excluded.production_apply_step_name,
+				pr_checks_workflow_path = excluded.pr_checks_workflow_path,
+				population_authors = excluded.population_authors,
+				excluded_repos = excluded.excluded_repos,
+				staging_e2e_job_name = excluded.staging_e2e_job_name,
+				staging_apply_job_name = excluded.staging_apply_job_name,
+				pr_checks_rollup_job_name = excluded.pr_checks_rollup_job_name,
+				last_event_at = null,
+				last_reconcile_at = null,
+				last_error = null,
+				updated_by = excluded.updated_by,
+				updated_at = now()
+			returning `+SettingsColumns,
+			settings.DeployRepo, settings.DeployWorkflowPath, settings.ProductionJobNames, settings.ProductionApplyStepName,
+			settings.PRChecksWorkflowPath, populationAuthors, excludedRepos,
+			settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON,
+		))
+		return err
+	})
+	if err != nil {
+		return DeliverySettings{}, err
+	}
+	return stored, nil
 }
 
 func RecordEventAt(ctx context.Context, pool *store.Pool) error {
@@ -214,18 +223,6 @@ func AdvanceBackfillProgress(ctx context.Context, pool *store.Pool, step, scope 
 	return err
 }
 
-func PruneMergedPullRequestProgress(ctx context.Context, pool *store.Pool, keep []int64) error {
-	steps := make([]string, 0, len(keep))
-	for _, installationID := range keep {
-		steps = append(steps, mergedPullRequestsStep(installationID))
-	}
-	_, err := pool.Exec(ctx, `
-		delete from delivery_reconcile_progress
-		where starts_with(step, $1) and not (step = any($2))
-	`, mergedPullRequestsStepPrefix, steps)
-	return err
-}
-
 const PullRequestColumns = `repo, number, title, url, author, created_at, merged_at, first_commit_at, merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial, unfetchable_at, unfetchable_reason, updated_at, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys`
 
 func ScanPullRequest(row pgx.Row) (DeliveryPullRequest, error) {
@@ -251,13 +248,7 @@ func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 	return pr, nil
 }
 
-func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
-	return appliedOnce(ctx, pool, effectPullRequest, func(q dbWriter) error {
-		return upsertPullRequestRow(ctx, q, pr, false)
-	})
-}
-
-func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullRequest, stale bool) error {
+func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
 	sessions := pr.Sessions
 	if sessions == nil {
 		sessions = []string{}
@@ -269,21 +260,25 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys), nonNil(a.TitleOnlyKeys)}
 		headRepo = a.HeadRepo
 	}
-	_, err := q.Exec(ctx, `
+	if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into delivery_pull_requests (
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
 			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
 			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_inputs_stale,
-			attribution_title_only_keys
+			attribution_title_only_keys, merge_event_at
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
 		on conflict (repo, number) do update set
 			title = excluded.title,
 			url = excluded.url,
 			author = excluded.author,
 			created_at = excluded.created_at,
 			merged_at = excluded.merged_at,
+			merge_event_at = greatest(excluded.merge_event_at, delivery_pull_requests.merge_event_at),
 			first_commit_at = excluded.first_commit_at,
 			merge_commit_sha = excluded.merge_commit_sha,
 			additions = excluded.additions,
@@ -310,8 +305,11 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 	`,
 		pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
 		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
-		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale, inputs[6],
-	)
+		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale, inputs[6], mergeEventAt,
+	); err != nil {
+		return err
+	}
+	_, err := writeAttributions(ctx, tx, deployOfAnotherMergeQuery, pr.Repo, pr.Number)
 	return err
 }
 
@@ -393,7 +391,7 @@ var pullRequestsWaitingAtQuery = `
 		select ` + PullRequestColumns + `, ` + pullRequestShipColumns + `
 		from delivery_pull_requests pr
 		` + pullRequestShipJoin("pr") + `
-		where pr.repo = $1 and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)
+		where lower(pr.repo) = lower($1) and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)
 		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
 		limit $3`
 
@@ -412,9 +410,21 @@ func firstShipCompletion(repo, jobNames, applyStep, created string) string {
 			limit 1`
 }
 
-func DeletePullRequest(ctx context.Context, pool *store.Pool, repo string, number int) error {
-	_, err := pool.Exec(ctx, `delete from delivery_pull_requests where repo = $1 and number = $2`, repo, number)
-	return err
+// DeletePullRequest deletes the delivery row of repo's pull request number, which a read of GitHub
+// begun at readFrom, by the database's clock, judged outside the population of settings. It leaves
+// a row that was written since readFrom, and any row once newer settings are saved: it can hold
+// newer facts than that judgment. It reports whether it left one, for the caller to judge again.
+func DeletePullRequest(ctx context.Context, pool *store.Pool, settings DeliverySettings, repo string, number int, readFrom time.Time) (left bool, err error) {
+	found, err := duty.CollectFenced(ctx, pool, pgx.RowTo[bool], `
+		with deleted as (
+			delete from delivery_pull_requests
+			where repo = $1 and number = $2 and updated_at < $3
+				and not exists (select from delivery_settings where updated_at > $4)
+			returning 1
+		)
+		select exists (select from delivery_pull_requests where repo = $1 and number = $2) and not exists (select from deleted)
+	`, repo, number, readFrom, settings.UpdatedAt)
+	return slices.Contains(found, true), err
 }
 
 func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo string, number int, reason string) error {
@@ -432,13 +442,32 @@ func CountUnfetchablePullRequests(ctx context.Context, pool *store.Pool) (int, e
 	return count, err
 }
 
-func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryPullRequest, error) {
+func ListUnfetchablePullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryPullRequest, error) {
+	return listPullRequests(ctx, pool, `select `+PullRequestColumns+` from delivery_pull_requests where unfetchable_at is not null`)
+}
+
+// ListPartialPullRequests lists the partial rows the repair may read at now: each row that is not
+// unfetchable and whose back-off (backOffPartialPullRequest) has ended.
+func ListPartialPullRequests(ctx context.Context, pool *store.Pool, now time.Time) ([]DeliveryPullRequest, error) {
 	return listPullRequests(ctx, pool, `
 		select `+PullRequestColumns+`
 		from delivery_pull_requests
 		where partial and unfetchable_at is null
+			and (attribution_retry_after is null or attribution_retry_after <= $1)
 		order by repo, number
-	`)
+	`, now)
+}
+
+const partialBackOff = `
+	update delivery_pull_requests
+	set attribution_gone_since = coalesce(attribution_gone_since, $3),
+		attribution_retry_after = $3::timestamptz + least(interval '1 day',
+			greatest(interval '15 minutes', $3::timestamptz - coalesce(attribution_gone_since, $3)))
+	where repo = $1 and number = $2 and partial and unfetchable_at is null`
+
+func backOffPartialPullRequest(ctx context.Context, pool *store.Pool, repo string, number int, now time.Time) error {
+	_, err := pool.Exec(ctx, partialBackOff, repo, number, now)
+	return err
 }
 
 const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_title_only_keys is null or attribution_inputs_stale)`
@@ -499,6 +528,10 @@ func scanRun(row pgx.Row, extra ...any) (DeliveryRun, error) {
 	return run, nil
 }
 
+const runNotOlder = `
+		where (coalesce(excluded.run_attempt, 0), coalesce(excluded.completed_at, '-infinity'))
+			>= (coalesce(delivery_runs.run_attempt, 0), coalesce(delivery_runs.completed_at, '-infinity'))`
+
 func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 	var conclusion *string
 	if run.Conclusion != nil {
@@ -524,10 +557,18 @@ func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 			run_attempt = excluded.run_attempt,
 			jobs_complete = delivery_runs.jobs_complete and delivery_runs.run_attempt is not distinct from excluded.run_attempt,
 			jobs_complete_attempt = case when delivery_runs.run_attempt is not distinct from excluded.run_attempt
-				then delivery_runs.jobs_complete_attempt end
-	`, run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt)
+				then delivery_runs.jobs_complete_attempt end`+runNotOlder,
+			run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt)
 		return err
 	})
+}
+
+func runSuperseded(ctx context.Context, q store.Queryer, repo string, runID int64, attempt *int) (bool, error) {
+	stored, err := StoredRunAttempt(ctx, q, repo, runID)
+	if err != nil {
+		return false, err
+	}
+	return stored != nil && (attempt == nil || *stored > *attempt), nil
 }
 
 const JobColumns = `repo, run_id, name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion`
@@ -562,12 +603,13 @@ type JobsListing struct {
 	attempt  *int
 }
 
-func ListedWhileRunning() JobsListing { return JobsListing{} }
 func ListedAfterEnd(attempt *int) JobsListing {
-	return listedAfterEnd(attempt, true)
+	return JobsListing{afterEnd: true, attempt: attempt}
 }
 func listedAfterEnd(attempt *int, whole bool) JobsListing {
-	return JobsListing{afterEnd: true, short: !whole, attempt: attempt}
+	listing := ListedAfterEnd(attempt)
+	listing.short = !whole
+	return listing
 }
 
 const runJobsDigest = `(select sha256(convert_to(jsonb_agg(jsonb_build_array(
@@ -659,7 +701,7 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		return nil
 	}
 	if !final {
-		return appliedOnce(ctx, pool, effectRunJobs, write)
+		return duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error { return write(tx) })
 	}
 	return appliedInTx(ctx, pool, effectRunJobs, func(q dbWriter) error {
 		if err := write(q); err != nil || !proved {
@@ -694,12 +736,6 @@ func jobsComplete(jobs []DeliveryRunJob) bool {
 
 func jobUnfinished(job DeliveryRunJob) bool {
 	return job.CompletedAt == nil && job.Conclusion == nil
-}
-
-func RunTracked(ctx context.Context, q store.Queryer, repo string, runID int64) (bool, error) {
-	var tracked bool
-	err := q.QueryRow(ctx, `select exists(select 1 from delivery_runs where repo = $1 and run_id = $2)`, repo, runID).Scan(&tracked)
-	return tracked, err
 }
 
 func StoredRunAttempt(ctx context.Context, q store.Queryer, repo string, runID int64) (*int, error) {
@@ -870,20 +906,6 @@ func collectJobsByRun(ctx context.Context, q store.Queryer, runs int, query stri
 
 const maxRunsPerWindow = 50_000
 
-func listRuns(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch string, since time.Time) ([]DeliveryRun, error) {
-	rows, err := q.Query(ctx, `
-		select `+RunColumns+`
-		from delivery_runs r
-		where r.repo = $1 and r.kind = $2 and `+runCreatedAt+` >= $3 and ($4 = '' or r.head_branch = $4)
-		order by `+runCreatedAt+`, r.run_id
-		limit $5
-	`, repo, string(kind), since, branch, maxRunsPerWindow)
-	if err != nil {
-		return nil, err
-	}
-	return collectRuns(rows)
-}
-
 var windowApplyRunsCreated = applyRunsCreated("$2", "$3")
 
 func applyRunsCreated(start, end string) string {
@@ -969,24 +991,6 @@ func listRunsStartedIn(ctx context.Context, q store.Queryer, repo string, kind D
 	return collectRuns(rows)
 }
 
-const deployRunsOnMain = `from delivery_runs where repo = $1 and kind = 'deploy' and head_branch = 'main'`
-
-func listDeployRunsOnMain(ctx context.Context, pool *store.Pool, repo string) ([]DeliveryRun, error) {
-	rows, err := pool.Query(ctx, `select `+RunColumns+` `+deployRunsOnMain+` order by started_at, run_id`, repo)
-	if err != nil {
-		return nil, err
-	}
-	return collectRuns(rows)
-}
-
-func listDeployRunJobsOnMain(ctx context.Context, pool *store.Pool, repo string, names []string) (map[int64][]DeliveryRunJob, error) {
-	if len(names) == 0 {
-		return make(map[int64][]DeliveryRunJob), nil
-	}
-	return collectJobsByRun(ctx, pool, 0, `select `+JobColumns+` from delivery_run_jobs
-		where repo = $1 and name = any($2) and run_id in (select run_id `+deployRunsOnMain+`)`, repo, names)
-}
-
 func collectRuns(rows pgx.Rows) ([]DeliveryRun, error) {
 	defer rows.Close()
 	runs := []DeliveryRun{}
@@ -1051,19 +1055,6 @@ func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to tim
 }
 
 func scanPullRequests(rows pgx.Rows, err error) ([]DeliveryPullRequest, error) {
-	if err != nil {
-		return nil, err
-	}
-	return collectPullRequests(rows)
-}
-
-func listPullRequestsMergedBefore(ctx context.Context, pool *store.Pool, to time.Time) ([]DeliveryPullRequest, error) {
-	rows, err := pool.Query(ctx, `
-		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-		from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
-		where merged_at < $1
-		order by merged_at, (repo || '#' || number) collate "C"
-	`, to)
 	if err != nil {
 		return nil, err
 	}

@@ -42,7 +42,8 @@ func TestTheBinaryRevokesOneOfItsOwnAccessTokens(t *testing.T) {
 	listenerToken := accountToken(t, cluster, clusterKey, listenerAccount)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
 
-	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 
@@ -116,7 +117,8 @@ func TestTheBinaryRevokesAMachineLoginsAccessTokenAndLeavesItsLogin(t *testing.T
 	key := proofKey(t)
 	dispatchToken := accountToken(t, cluster, clusterKey, apiAccount)
 
-	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 
@@ -292,8 +294,9 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 		deadlinePerson:    projectaccess.MemberFull,
 		uncheckablePerson: projectaccess.MemberFull,
 	})
-	env := projectAccessEnv(t, databaseURL, cluster, github, dispatch)
-	broker := startBroker(t, brokerOptions{Env: env})
+	binary, giveUp := brokerGivingUp(t)
+	env := append(projectAccessEnv(t, databaseURL, cluster, github, dispatch), giveUp)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: env})
 	broker.Await(t, "token exchange")
 	key := proofKey(t)
 	live := newLiveBroker(broker.Addr, key)
@@ -309,8 +312,8 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			status, answer, _ := live.scalarAnswer(t, held, apiToken)
-			if status != http.StatusOK || !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 8 {
-				t.Fatalf("scalar introspection = %d %+v, want an active answer with valid_for 8", status, answer)
+			if status != http.StatusOK || !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 6 {
+				t.Fatalf("scalar introspection = %d %+v, want an active answer with valid_for 6", status, answer)
 			}
 			beforeHold[name] = answer
 		})
@@ -351,9 +354,10 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 
 	stopBroker(t, broker)
 	dispatch.SetHeld(heldPerson, true)
-	broker = startBroker(t, brokerOptions{Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
+	broker = startBroker(t, brokerOptions{Binary: binary, Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
 	broker.Await(t, "token exchange")
 	live = newPlainBroker(broker.Addr)
+	live.requireInactiveScalar(t, "issuer-readiness-token-not-issued", apiToken, "serving issuer reads finish before the hold observation")
 	deadline := time.Now().Add(6 * time.Second)
 	dispatch.SetNotHeldUntil(deadlinePerson, deadline)
 	status, answer, _ = live.scalarAnswer(t, deadlineToken, apiToken)
@@ -365,8 +369,8 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	for name, held := range map[string]string{"session": token, "machine": machine} {
 		t.Run("held "+name, func(t *testing.T) {
 			status, answer, _ := live.scalarAnswer(t, held, apiToken)
-			if status != http.StatusOK || !answer.Active || !answer.Held || answer.ValidFor == nil || *answer.ValidFor != 8 {
-				t.Fatalf("the held %s token = %d %+v, want active and held with valid_for 8", name, status, answer)
+			if status != http.StatusOK || !answer.Active || !answer.Held || answer.ValidFor == nil || *answer.ValidFor != 6 {
+				t.Fatalf("the held %s token = %d %+v, want active and held with valid_for 6", name, status, answer)
 			}
 			want := beforeHold[name]
 			want.Held, want.ValidFor = true, answer.ValidFor
@@ -383,7 +387,7 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 
 	stopBroker(t, broker)
 	dispatch.SetNotHeldUntil(deadlinePerson, time.Now().Add(-time.Hour))
-	broker = startBroker(t, brokerOptions{Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
+	broker = startBroker(t, brokerOptions{Binary: binary, Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
 	broker.Await(t, "token exchange")
 	live = newPlainBroker(broker.Addr)
 	status, answer, _ = live.scalarAnswer(t, deadlineToken, apiToken)

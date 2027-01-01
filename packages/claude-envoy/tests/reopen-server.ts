@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -6,9 +6,9 @@ import type { DeliveryRequest } from "@legion/envoy-client/transport"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
+import { processStarted } from "../src/codex/codex-process-reads"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
-import { processStarted } from "../src/session-identity"
-import { waitFor } from "./channel-session-harness"
+import { settledWithState, waitFor } from "./channel-session-harness"
 import { type FakeMod, startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
@@ -23,16 +23,74 @@ const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 export const PROCESS_WAIT_MS = 120_000
 export const ROW_TIMEOUT_MS = 600_000
 
+export async function prepareTranscript(
+  stateDirectory: string,
+  sessionId: string,
+): Promise<string> {
+  const projectDir = join(stateDirectory, ".claude", "projects", "test")
+  await mkdir(projectDir, { recursive: true })
+  return join(projectDir, `${sessionId}.jsonl`)
+}
+
+export function transcriptRow(sessionId: string, uuid: string, text: string): string {
+  return JSON.stringify({
+    sessionId,
+    type: "user",
+    uuid,
+    timestamp: new Date().toISOString(),
+    origin: { kind: "plugin", name: "claude-envoy" },
+    message: { role: "user", content: text },
+    pluginPrompt: { text },
+  })
+}
+
+export interface SessionModResult {
+  readonly mod: FakeMod
+  transcriptWritten(): Promise<void>
+}
+
 export async function startSessionMod(
   run: Pick<ReopenServer, "stateDirectory" | "server" | "stderr">,
   sessionId: string,
-): Promise<FakeMod> {
+  transcriptPath?: string,
+  writeGate?: Promise<void>,
+): Promise<SessionModResult> {
   const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
-  return await startFakeMod(socketPath, {
+  let rowIndex = 0
+  const writes: Promise<void>[] = []
+  const answers =
+    transcriptPath === undefined
+      ? undefined
+      : {
+          "session.message": (args: {
+            readonly eventId?: string
+            readonly message: { readonly text: string }
+          }): { as: "prompt" } => {
+            rowIndex += 1
+            const uuid = `prompt-row-${rowIndex}`
+            const row = `${transcriptRow(sessionId, uuid, args.message.text)}\n`
+            const write =
+              writeGate === undefined
+                ? appendFile(transcriptPath, row)
+                : writeGate.then(() => appendFile(transcriptPath, row))
+            writes.push(write)
+            return { as: "prompt" }
+          },
+        }
+  const mod = await startFakeMod(socketPath, {
     sessionId,
     exited: run.server.exited,
     wrote: run.stderr,
+    ...(answers === undefined
+      ? { transcript: await prepareTranscript(run.stateDirectory, sessionId) }
+      : { answers }),
   })
+  return {
+    mod,
+    async transcriptWritten() {
+      await Promise.all(writes)
+    },
+  }
 }
 
 export function count(text: string, part: string): number {
@@ -54,7 +112,15 @@ export function whileServing(
   }
 }
 
+export function serverExit(
+  run: Pick<ReopenServer, "server" | "stderr">,
+  what: string,
+): Promise<number> {
+  return settledWithState(what, run.server.exited, () => `its stderr: ${run.stderr()}`)
+}
+
 export const CODEX_QUEUED = "queued.log"
+export const CODEX_ROLLOUT = "rollout.jsonl"
 
 export function codexSession(sessionId: string): (stateDirectory: string) => Promise<void> {
   return async (stateDirectory) => {
@@ -66,6 +132,8 @@ export function codexSession(sessionId: string): (stateDirectory: string) => Pro
       `#!/bin/sh\nfor arg in "$@"; do printf '%s\\n' "$arg"; done >> '${join(stateDirectory, CODEX_QUEUED)}'\n`,
     )
     await chmod(codex, 0o755)
+    const rollout = join(stateDirectory, CODEX_ROLLOUT)
+    await writeFile(rollout, "")
     await writeCodexSessionRecord(codexSessionRecordFile(stateDirectory, process.pid), {
       codex_executable: codex,
       codex_home: join(stateDirectory, "codex-home"),
@@ -73,7 +141,7 @@ export function codexSession(sessionId: string): (stateDirectory: string) => Pro
       cwd: stateDirectory,
       session_id: sessionId,
       source: "startup",
-      transcript_path: null,
+      transcript_path: rollout,
     })
   }
 }
@@ -125,11 +193,7 @@ export interface ReopenServerOptions {
   readonly brokerHost?: string
   readonly env: (stateDirectory: string) => Readonly<Record<string, string>>
   readonly prepare?: (stateDirectory: string) => Promise<void>
-  readonly onRequest?: (
-    method: string,
-    path: string,
-    broker: FakeNatsServer,
-  ) => void | Promise<void>
+  readonly onRequest?: (method: string, path: string, broker: FakeNatsServer) => unknown
   readonly awaitRegistration?: boolean
   readonly waitForStart?: (what: string, probe: () => Promise<boolean>) => Promise<unknown>
   readonly gateOpen?: boolean
@@ -144,6 +208,7 @@ export interface ReopenServer {
   readonly requests: readonly string[]
   readonly sessions: readonly string[]
   readonly deliveries: readonly DeliveryRequest[]
+  readonly registrations: readonly Readonly<Record<string, unknown>>[]
   stderr(): string
   readonly stderrEnded: Promise<void>
   relaySubscriptions(): number
@@ -194,6 +259,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
   const requests: string[] = []
   const sessions: string[] = []
   const deliveries: DeliveryRequest[] = []
+  const registrations: Record<string, unknown>[] = []
   const listener = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
@@ -202,13 +268,15 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
       if (read.refusal !== undefined) return read.refusal
       const url = new URL(request.url)
       requests.push(`${request.method} ${url.pathname}`)
-      await options.onRequest?.(request.method, url.pathname, broker)
+      const answered = await options.onRequest?.(request.method, url.pathname, broker)
+      if (answered instanceof Response) return answered
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
         const body = read.body as {
           session_id: string
           topics: string[]
           delivery: DeliveryRequest
         }
+        registrations.push(body)
         sessions.push(body.session_id)
         deliveries.push(body.delivery)
         return Response.json({
@@ -297,6 +365,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     requests,
     sessions,
     deliveries,
+    registrations,
     stderr: stderr.text,
     stderrEnded,
     relaySubscriptions,

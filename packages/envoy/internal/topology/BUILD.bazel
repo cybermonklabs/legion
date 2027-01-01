@@ -8,6 +8,16 @@ _DRIFT_CASES = [
     "TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares",
 ]
 
+_SECOND_PART_CASES = [
+    "TestAConsumerUpdateDoesNotRecreateALostDurable",
+    "TestApplyNamesTheChangeOfAWriteTheHubMayHaveMade",
+    "TestApplyUnderTheTopologyGrantAloneSucceeds",
+    "TestApplyWaitsForAWriteAnsweredAfterTheReadBound",
+    "TestCheckComparesEveryKeyOfAnExistingDurableAndApplyUpdatesItInPlace",
+]
+
+_PARALLEL = "-test.parallel=8"
+
 go_library(
     name = "topology",
     srcs = [
@@ -15,14 +25,18 @@ go_library(
         "check.go",
         "create.go",
         "filestore.go",
+        "identity.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/topology",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/id",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -32,14 +46,19 @@ go_test(
     srcs = [
         "create_test.go",
         "export_test.go",
+        "identity_test.go",
         "isolation_test.go",
+        "presence_row_test.go",
+        "session_records_row_test.go",
         "show_internal_test.go",
         "topology_test.go",
+        "waiting_items_row_test.go",
         "write_wait_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(_DRIFT_CASES),
+        anchored(_DRIFT_CASES + _SECOND_PART_CASES),
+        _PARALLEL,
     ],  # keep
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep
@@ -53,6 +72,8 @@ go_test(
     })},  # keep
     shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
@@ -150,7 +171,20 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_DRIFT_CASES),
+        _PARALLEL,
     ],
     shared = True,
     tags = ["exclusive-if-local"],
+)
+
+go_test_part(
+    name = "topology_second_part_test",
+    size = "small",
+    of = "topology_test",
+    args = [
+        "-test.run",
+        anchored(_SECOND_PART_CASES),
+        _PARALLEL,
+    ],
+    shared = True,
 )

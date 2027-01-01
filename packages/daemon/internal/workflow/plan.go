@@ -6,10 +6,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -17,10 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-var planRecordNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-plan-record"))
-
 func PlanID(issue string, generation uint64) string {
-	return uuid.NewSHA1(planRecordNamespace, []byte(fmt.Sprintf("%s/%d", issue, generation))).String()
+	return plan.PlanID(issue, generation)
 }
 
 func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) record.PlanRecord {
@@ -70,10 +67,6 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 	return experiment.GroupOf(rows[issue]), nil
 }
 
-func takesNoPlan(group record.Assignment) bool {
-	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
-}
-
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	var work issueWork
 	choice, err := e.selectFirstPlan(ctx, tx, &issue, false, &work)
@@ -102,7 +95,7 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 			reasons = append(reasons, reason.Reason)
 		}
 		why := "Legion did not pass over the earlier owner's plan."
-		if takesNoPlan(choice.group) && choice.plan.Version.Source == record.PlanSourceOwner {
+		if experiment.TakesNoPlan(choice.group) && choice.plan.Version.Source == record.PlanSourceOwner {
 			if err := e.store.MarkOwnerPlanSelected(ctx, tx, issue.Key, issue.Generation); err != nil {
 				return err
 			}
@@ -114,7 +107,7 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect,
 			Reason: why + " " + strings.Join(reasons, " ")})
 	}
-	if takesNoPlan(choice.group) {
+	if experiment.TakesNoPlan(choice.group) {
 		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, nil); err != nil {
 			return err
 		}
@@ -128,6 +121,18 @@ func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue re
 		return nil, nil
 	}
 	return record.OwnersNewestPlan(ctx, e.store, tx, issue)
+}
+
+func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.NameClaims, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return nil, fmt.Errorf("the claims of %s: %w", issue.Key, err)
+	}
+	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	return record.NameClaimsOf(claims), nil
 }
 
 func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
@@ -154,8 +159,134 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err := e.store.CarryPlan(ctx, tx, issue.Key, stored.Version.Generation, issue.Generation, false); err != nil {
 			return err
 		}
+		copied, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		for _, task := range copied.Tasks {
+			if _, err := e.addImplementer(ctx, tx, issue, copied, task.Task); err != nil {
+				return err
+			}
+		}
 	}
 	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
+}
+
+func planStepOf(s record.PlanStep) plan.Step {
+	return plan.Step{Role: s.Role, Key: s.AgentKey, Together: s.Together}
+}
+
+func unprepared(stored *record.StoredPlan, task record.PlanTask) bool {
+	if stored.Version.Source != record.PlanSourceOwner {
+		return false
+	}
+	steps := stored.Steps[task.Task]
+	merges := stored.TaskMerges(task.Task)
+	implements := slices.ContainsFunc(steps, func(s record.PlanStep) bool { return s.Type == plan.TypeImplementation })
+	if stored.TaskAttestations && !implements && slices.ContainsFunc(steps, record.AttestingStep) {
+		return false
+	}
+	return needsOwnBranch(merges, len(task.Needs), implements) &&
+		carriedPreparation(task.Task, steps, merges, len(task.Needs), planStepOf) != ""
+}
+
+func needsOwnBranch(merges bool, needs int, implements bool) bool {
+	return merges || needs > 1 || implements
+}
+
+func (e *Engine) addImplementer(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string) (bool, error) {
+	row, ok := stored.TaskOf(task)
+	if !ok {
+		return false, fmt.Errorf("add an implementer to task %s of %s: its plan holds no such task", task, issue.Key)
+	}
+	if !unprepared(stored, row) {
+		return false, nil
+	}
+	if ran, err := e.store.TaskRan(ctx, tx, row.ID); err != nil || ran {
+		return false, err
+	}
+	name, err := e.freeAgentName(ctx, tx, issue, claim.RoleImplementer)
+	if err != nil {
+		return false, err
+	}
+	steps := stored.Steps[task]
+	at := slices.IndexFunc(steps, func(step record.PlanStep) bool {
+		return step.Role == string(claim.RoleTester) || step.Role == string(claim.RoleReviewer) || step.Role == "acceptance"
+	})
+	for at > 0 && steps[at].Together {
+		at--
+	}
+	at = max(at, 0) + 1
+	added := []record.PlanStep{{Issue: row.Issue, Generation: row.Generation, Task: task, Position: at,
+		Role: string(claim.RoleImplementer), Type: plan.TypeImplementation, Agent: name}}
+	for _, step := range steps {
+		if step.Position >= at {
+			step.Position++
+		}
+		added = append(added, step)
+	}
+	slices.SortFunc(added, func(a, b record.PlanStep) int { return a.Position - b.Position })
+	if err := e.store.PutTaskSteps(ctx, tx, row.ID, added); err != nil {
+		return false, err
+	}
+	if err := e.WritePlan(ctx, tx, issue); err != nil {
+		return false, err
+	}
+	e.logOnCommit(ctx, "workflow: an implementer step is added before the first step that reads a task's prepared branch",
+		"issue", issue.Key, "generation", row.Generation, "task", task, "agent", name, "position", at)
+	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+		"Legion added the implementer %s as step %d of task %s of %s and moved the steps from there on down by one. "+
+			"The task reads its pull request or checks its joined inputs, and this release of Legion prepares no branch itself: "+
+			"the implementer prepares the branch and opens the pull request. Keep that step in your next version of the plan.",
+		name, at, task, issue.Key)})
+}
+
+func (e *Engine) freeAgentName(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Agent, error) {
+	steps, err := e.store.PlanStepsOf(ctx, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	held, err := e.store.KeyNames(ctx, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	claims, err := e.nameClaims(ctx, tx, issue)
+	if err != nil {
+		return "", err
+	}
+	taken := func(name claim.Agent) bool {
+		_, claimed := claims[name]
+		return claimed || slices.ContainsFunc(steps, func(s record.PlanStep) bool { return s.AgentName() == name }) ||
+			slices.ContainsFunc(held, func(h record.KeyName) bool { return h.Name == name })
+	}
+	name := claim.RoleAgentName(role)
+	for n := claim.FirstAgentNumber; taken(name); n++ {
+		name = claim.NumberedAgentName(role, n)
+	}
+	return name, nil
+}
+
+func carriedPreparation[S any](task string, steps []S, merges bool, needs int, stepOf func(S) plan.Step) string {
+	const unavailable = " This release of Legion does not carry it out yet."
+	for i, row := range steps {
+		step := stepOf(row)
+		switch step.Role {
+		case string(claim.RoleImplementer):
+			return ""
+		case string(claim.RoleTester), string(claim.RoleReviewer), "acceptance":
+			return fmt.Sprintf("task %s needs an implementer before step %d, %s, to prepare its branch and open its pull request.", task, i+1, plan.Quoted(step.String())) + unavailable
+		}
+	}
+	switch {
+	case len(steps) == 0:
+		return ""
+	case merges:
+		return fmt.Sprintf("task %s needs an implementer to open the pull request that merges the issue's work.", task) + unavailable
+	case needs > 1:
+		return fmt.Sprintf("task %s needs an implementer to join its input commits before they are checked.", task) + unavailable
+	default:
+		return ""
+	}
 }
 
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
@@ -174,6 +305,18 @@ func planSteps(roles map[string]plan.RoleDef, issue string, generation uint64, t
 			Type: roles[step.Role].Type, AgentKey: step.Key, Together: step.Together}
 	}
 	return rows
+}
+
+func SentTask(held, task string, stored *record.StoredPlan) string {
+	if task == "" {
+		key := stored.Version.Issue
+		task, _ = stored.TaskOfBranch(record.Issue{Key: key}, "", claim.IssueBranch(key))
+	}
+	own, ok := stored.TaskOf(task)
+	if !ok {
+		return held
+	}
+	return WithTaskText(held, own.BlockText)
 }
 
 func (e *Engine) tellPassedOver(ctx context.Context, tx pgx.Tx, issue record.Issue, earlier []record.PlanVersion, runs record.PlanVersion) error {
@@ -273,10 +416,10 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 func (e *Engine) writePlanOnWalks(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk, stored *record.StoredPlan) error {
-	if !recordsSteps(issue) {
-		return nil
-	}
-	return e.enqueue(ctx, tx, issue.Key, planNode(issue, walks, stored))
+	// Every issue is task-synchronized: the task workflow selects its plan in Dispatch, and a
+	// positional plan written here would replace it and leave the issue's ready worker with no task
+	// (INFRA-3570 R72).
+	return nil
 }
 
 func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating record.PlanRating) error {
@@ -303,26 +446,7 @@ func (e *Engine) rateRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 }
 
 func planHold(s TaskScope) bool {
-	if !s.walk.Stored {
-		return false
-	}
-	at, hold := s.standing()
-	return record.HeldForOf(at, hold, record.HoldTaskStopped) || record.HeldForOf(at, hold, record.HoldForChildren)
-}
-
-func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
-	issue, w := s.issue, s.walk
-	if !planHold(s) {
-		return nil, nil
-	}
-	if s.heldFor(record.HoldForChildren) {
-		wait, err := e.heldParentWaitOf(ctx, tx, issue, s.placedAt())
-		if err != nil {
-			return nil, err
-		}
-		return wait.refusal(), nil
-	}
-	return intake.RetryOfStoppedTask(issue.Key, w.Task, w.StoppedReason), nil
+	return s.walk.Stored && s.walk.State == record.TaskStopped
 }
 
 func beforeItsWork(issue record.Issue) bool {

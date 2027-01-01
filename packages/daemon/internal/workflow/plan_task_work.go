@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -38,7 +39,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	if choice.plan != nil && slices.ContainsFunc(choice.passed, func(v record.PlanVersion) bool { return v.Generation == choice.plan.Version.Generation }) {
 		choice.plan = nil
 	}
-	defaultGroup := takesNoPlan(choice.group)
+	defaultGroup := experiment.TakesNoPlan(choice.group)
 	if defaultGroup {
 		owners, err := record.PlansOfOwners(ctx, e.store, tx, *issue)
 		if err != nil {
@@ -66,6 +67,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 		}
 	}
 	var retained *record.StoredPlan
+	var keptWork []uint64
 	pass := choice.passed[:0]
 	for _, version := range choice.passed {
 		stored := choice.current
@@ -93,8 +95,11 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 				omitted = append(omitted, reason)
 			}
 		}
-		if !hasWork {
+		if len(omitted) == 0 {
 			pass = append(pass, version)
+			if hasWork {
+				keptWork = append(keptWork, version.Generation)
+			}
 		}
 		if len(omitted) != 0 && (retained == nil || version.Generation > retained.Version.Generation) {
 			retained, choice.kept = stored, omitted
@@ -107,7 +112,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 			choice.plan = choice.current
 		}
 		choice.passed = slices.DeleteFunc(choice.passed, func(version record.PlanVersion) bool {
-			return version.Generation == choice.plan.Version.Generation
+			return version.Generation == choice.plan.Version.Generation || slices.Contains(keptWork, version.Generation)
 		})
 	}
 	return choice, nil
@@ -182,7 +187,7 @@ func (e *Engine) removalRefusal(ctx context.Context, tx pgx.Tx, issue *record.Is
 		return nil, reason, err
 	}
 	if task.State.RunningOrHeld() || task.State == record.TaskPassed {
-		return nil, plan.RunningTaskChanged(task.Task), nil
+		return nil, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf("task %s has started, so a later version cannot remove it.", task.Task)}, nil
 	}
 	return nil, plan.Refusal{}, nil
 }

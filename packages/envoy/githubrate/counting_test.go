@@ -56,11 +56,6 @@ func (r *recorder) wantCalls(t *testing.T, what string, want ...Call) {
 	}
 }
 
-// A call the App's JWT signs (WithApp) is counted under the App, app-<id>, though it carries no
-// registered token, and AppJWT counts each answered one by caller kind for the process's life. It
-// holds no window: no installation's own counts take it, and a GraphQL answer to it costs no
-// points. A 304 under the App is no call, as anywhere. The same request with no mark is counted
-// under installation none, and a registered token's call is its installation's, marked or not.
 func TestAnAppJWTAnswerIsCountedUnderTheApp(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Truncate(time.Second)
 	_, server := newLimitServer(t, byPath(reset))
@@ -84,12 +79,12 @@ func TestAnAppJWTAnswerIsCountedUnderTheApp(t *testing.T) {
 		"Authorization": {"Bearer app-jwt"}, "If-None-Match": {`"abc"`},
 	})
 	calls.wantCalls(t, "the App's calls",
-		Call{Installation: "app-4242", Resource: Core, Caller: "rate_reading", StatusClass: "2xx", Status: http.StatusOK},
-		Call{Installation: "app-4242", Resource: Core, Caller: "webhook_redelivery", StatusClass: "2xx", Status: http.StatusOK},
-		Call{Installation: "app-4242", Resource: Core, Caller: "webhook_redelivery", StatusClass: "2xx", Status: http.StatusOK},
-		Call{Installation: "app-4242", Resource: Core, Caller: Other, StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "app-4242", Resource: Core, Caller: "rate_reading", Method: http.MethodGet, StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "app-4242", Resource: Core, Caller: "webhook_redelivery", Method: http.MethodGet, StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "app-4242", Resource: Core, Caller: "webhook_redelivery", Method: http.MethodGet, StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "app-4242", Resource: Core, Caller: "UNKNOWN", Method: http.MethodGet, StatusClass: "2xx", Status: http.StatusOK},
 	)
-	wantCounts(t, "the App's calls by caller kind", counter.AppJWT(), map[string]int{"rate_reading": 1, "webhook_redelivery": 2, Other: 1})
+	wantCounts(t, "the App's calls by caller kind", counter.AppJWT(), map[string]int{"rate_reading": 1, "webhook_redelivery": 2, "UNKNOWN": 1})
 	for _, installation := range []string{"app-4242", "101"} {
 		core, graphql := counter.Own(installation)
 		wantCounts(t, installation+"'s own core calls", core, map[string]int{})
@@ -100,11 +95,11 @@ func TestAnAppJWTAnswerIsCountedUnderTheApp(t *testing.T) {
 	call(t, client, server.URL+"/app/installations", "Bearer app-jwt", "rate_reading")
 	callIn(t, client, app("api"), server.URL+"/repos/acme/widgets/pulls/1", "Bearer ghs_first")
 	calls.wantCalls(t, "a GraphQL answer to the App, an App call nothing marked, and a token's call in a marked context",
-		Call{Installation: "app-4242", Resource: GraphQL, Caller: "rate_reading", StatusClass: "2xx", Status: http.StatusOK},
-		Call{Installation: None, Resource: Core, Caller: "rate_reading", StatusClass: "2xx", Status: http.StatusOK},
-		Call{Installation: "101", Resource: Core, Caller: "api", StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "app-4242", Resource: GraphQL, Caller: "rate_reading", Method: http.MethodGet, StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: None, Resource: Core, Caller: "rate_reading", Method: http.MethodGet, StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "101", Resource: Core, Caller: "api", Method: http.MethodGet, StatusClass: "2xx", Status: http.StatusOK},
 	)
-	wantCounts(t, "the App's calls after them", counter.AppJWT(), map[string]int{"rate_reading": 2, "webhook_redelivery": 2, Other: 1})
+	wantCounts(t, "the App's calls after them", counter.AppJWT(), map[string]int{"rate_reading": 2, "webhook_redelivery": 2, "UNKNOWN": 1})
 	_, _, appPoints, appBound := counter.OwnWithPoints("app-4242", false)
 	wantCounts(t, "the App's GraphQL points", appPoints, map[string]int{})
 	wantCounts(t, "the App's GraphQL point bound", appBound, map[string]int{})
@@ -112,7 +107,7 @@ func TestAnAppJWTAnswerIsCountedUnderTheApp(t *testing.T) {
 	wantCounts(t, "installation 101's own core calls", core, map[string]int{"api": 1})
 
 	counter.AppJWT()["rate_reading"] = 40
-	wantCounts(t, "the App's calls after a reader wrote its copy", counter.AppJWT(), map[string]int{"rate_reading": 2, "webhook_redelivery": 2, Other: 1})
+	wantCounts(t, "the App's calls after a reader wrote its copy", counter.AppJWT(), map[string]int{"rate_reading": 2, "webhook_redelivery": 2, "UNKNOWN": 1})
 }
 
 func graphQLAnswer(t *testing.T) http.Header {
@@ -136,12 +131,6 @@ func graphQLAnswer(t *testing.T) http.Header {
 	return header
 }
 
-// A GraphQL answer to a registered token costs the points by which its X-RateLimit-Used rose over
-// the largest used count its window held, from the real answer GitHub gave (testdata): the first
-// answer of a window sets that count and costs none, an equal or a lower used count costs none,
-// and the window holds each caller kind's points until a new window starts, whose first answer
-// costs none again. An answer to the App's JWT or to a token nobody registered holds no window and
-// costs none.
 func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 	captured := graphQLAnswer(t)
 	used, err := strconv.Atoi(captured.Get("X-RateLimit-Used"))
@@ -219,9 +208,6 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
-// A client that reads an answer's body between CountingTransport and ReceiptTransport, as
-// githubapp's classifier does, still records the call's Duration to the answer's headers, as Call
-// says, and not through that read.
 func TestACountedCallIsTimedToItsAnswersHeadersOverAReceiptLayer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		counter := NewCounter()
@@ -250,8 +236,6 @@ func TestACountedCallIsTimedToItsAnswersHeadersOverAReceiptLayer(t *testing.T) {
 	})
 }
 
-// A call a closed receipt stream refuses never reaches GitHub, so the counter counts nothing of it
-// and tells its recorder nothing, though the refusal reaches the counting layer as an error.
 func TestACallAClosedReceiptStreamRefusesIsNoCall(t *testing.T) {
 	counter := NewCounter()
 	calls := recording(counter)
@@ -273,12 +257,6 @@ func TestACallAClosedReceiptStreamRefusesIsNoCall(t *testing.T) {
 	calls.wantCalls(t, "a call the closed stream refused")
 }
 
-// Every call is counted under the budget GitHub's X-RateLimit-Resource names, search as much as
-// core, and under none where the answer names none; a call with no registered token under
-// installation none; and a call that got no answer under status class error and resource none.
-// The windows, and so the own counts, still hold the core and GraphQL answers of registered
-// tokens alone. GET /rate_limit, which costs nothing, and a 304, which GitHub charges nothing for,
-// are no call, and nothing records them.
 func TestAnAnswerNamingAnotherResourceIsCountedUnderIt(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Truncate(time.Second)
 	_, server := newLimitServer(t, func(r *http.Request) (string, time.Time) {
@@ -325,13 +303,13 @@ func TestAnAnswerNamingAnotherResourceIsCountedUnderIt(t *testing.T) {
 	}
 
 	calls.wantCalls(t, "every call but GET /rate_limit and the 304",
-		Call{Installation: "101", Resource: "search", Caller: "outbox", StatusClass: "2xx", Status: http.StatusOK},
-		Call{Installation: "101", Resource: None, Caller: "outbox", StatusClass: "2xx", Status: http.StatusOK},
-		Call{Installation: None, Resource: Core, Caller: "api", StatusClass: "2xx", Status: http.StatusOK},
-		Call{Installation: None, Resource: Core, Caller: "api", StatusClass: "2xx", Status: http.StatusOK},
-		Call{Installation: "101", Resource: Core, Caller: "api", StatusClass: "4xx", Status: http.StatusNotFound},
-		Call{Installation: "101", Resource: None, Caller: "api", StatusClass: "5xx", Status: http.StatusBadGateway},
-		Call{Installation: "101", Resource: None, Caller: "ci_reconcile", StatusClass: StatusError},
+		Call{Installation: "101", Resource: "search", Caller: "outbox", Method: http.MethodGet, StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "101", Resource: None, Caller: "outbox", Method: http.MethodGet, StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: None, Resource: Core, Caller: "api", Method: http.MethodGet, StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: None, Resource: Core, Caller: "api", Method: http.MethodGet, StatusClass: "2xx", Status: http.StatusOK},
+		Call{Installation: "101", Resource: Core, Caller: "api", Method: http.MethodGet, StatusClass: "4xx", Status: http.StatusNotFound},
+		Call{Installation: "101", Resource: None, Caller: "api", Method: http.MethodGet, StatusClass: "5xx", Status: http.StatusBadGateway},
+		Call{Installation: "101", Resource: None, Caller: "ci_reconcile", Method: http.MethodGet, StatusClass: StatusError},
 	)
 	core, graphql := counter.Own("101")
 	wantCounts(t, "installation 101's own core calls", core, map[string]int{"api": 1})

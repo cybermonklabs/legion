@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -69,6 +70,10 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
+// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace,
+// PathProblem, PathInstall and ListDiffers are the answer's members of the same names
+// (oauthwire.Introspection), "" and nil from a verifier that does not ask for them and from a broker
+// built before them.
 type Caller struct {
 	Session       string
 	Person        string
@@ -89,16 +94,29 @@ type Caller struct {
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
 	// answers ErrStandingLapsed (Exhausted).
-	NotHeldUntil  time.Time
-	ApproveOnly   bool
-	Delegated     bool
-	ActingSession string
-	Approve       bool
-	Cut           time.Time
-	LegionStatus  bool
-	IssueCreate   bool
+	NotHeldUntil      time.Time
+	ApproveOnly       bool
+	Delegated         bool
+	PriorRegistration *oauthwire.PriorRegistration
+	ActingSession     string
+	DeploysOnly       bool
+	Approve           bool
+	Cut               time.Time
+	LegionStatus      bool
+	IssueCreate       bool
+	StoredPath        string
+	StoredPathPlace   *int64
+	PathProblem       string
+	PathInstall       string
+	ListDiffers       string
+
+	IssuedProjects    []string
+	ProjectsCheckedAt int64
 }
 
+// Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for
+// the stored mail path of the token's session. It holds for the verifier's whole life, since the
+// verifier keeps and shares each answer by its token alone.
 type Options struct {
 	BrokerURL    string
 	Account      Account
@@ -110,12 +128,15 @@ type Options struct {
 	AddressLimit ratelimit.Limit
 	// No deadline is ever an instant the broker wrote: an answer's 'exp' and not_held_until
 	// describe it and time nothing.
-	Now               func() time.Time
-	Logger            *slog.Logger
-	ServesReadOnly    bool
-	ServesResults     bool
-	ServesApproveOnly bool
-	ServesDelegation  bool
+	Now                 func() time.Time
+	Logger              *slog.Logger
+	ServesReadOnly      bool
+	ServesResults       bool
+	ServesApproveOnly   bool
+	ServesDelegation    bool
+	ServesDeploys       bool
+	AsksStoredPath      bool
+	AsksCurrentProjects bool
 }
 
 type Verifier struct {
@@ -135,14 +156,17 @@ type Verifier struct {
 	// as its introspection is sent plus its validity (introspect, known).
 	elapsed func() time.Duration
 	// began is Options.Now's reading as New ran, which turns a deadline back into an instant on
-	// that clock (KeptUntil, LiveKeptUntil) with no second reading that a moving clock could split.
+	// that clock (LiveKeptUntil) with no second reading that a moving clock could split.
 	began time.Time
 	arm   WaitArm
 
-	servesReadOnly    bool
-	servesResults     bool
-	servesApproveOnly bool
-	servesDelegation  bool
+	servesReadOnly      bool
+	servesResults       bool
+	servesApproveOnly   bool
+	servesDelegation    bool
+	servesDeploys       bool
+	asksStoredPath      bool
+	asksCurrentProjects bool
 }
 
 type proofOrigin struct {
@@ -216,10 +240,13 @@ func New(options Options) (*Verifier, error) {
 		elapsed:   func() time.Duration { return now().Sub(began) },
 		began:     began,
 
-		servesReadOnly:    options.ServesReadOnly,
-		servesResults:     options.ServesResults,
-		servesApproveOnly: options.ServesApproveOnly,
-		servesDelegation:  options.ServesDelegation,
+		servesReadOnly:      options.ServesReadOnly,
+		servesResults:       options.ServesResults,
+		servesApproveOnly:   options.ServesApproveOnly,
+		servesDelegation:    options.ServesDelegation,
+		servesDeploys:       options.ServesDeploys,
+		asksStoredPath:      options.AsksStoredPath,
+		asksCurrentProjects: options.AsksCurrentProjects,
 	}, nil
 }
 
@@ -241,7 +268,8 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) 
 
 // Verified is a caller Verify decided with the answer it decided on, which VerifyHeld hands a
 // holder that runs a step of its own before it admits the caller, to hold that step to the
-// answer's deadline (Recheck).
+// answer's deadline (Recheck), or a holder that reads the token's expiry from that answer
+// (Expires) in place of asking the broker again within the request.
 type Verified struct {
 	Caller Caller
 	kept   timedAnswer
@@ -249,10 +277,15 @@ type Verified struct {
 	askedAgain bool
 }
 
-// VerifyHeld is Verify for a holder that runs a step of its own between deciding the caller and
-// admitting it, such as Dispatch's record of the session the caller names
-// (api.recordSessionToken), which can wait on a lock: it answers the caller with the answer it was
-// decided on, so the holder checks that answer's deadline once more after its step (Recheck).
+// Expires is the token's expiry as the answer v was decided on names it, and the zero time where
+// that answer names none: the instant LiveUntil answers for that answer.
+func (v Verified) Expires() time.Time { return expiryOf(v.kept.answer) }
+
+// VerifyHeld is Verify for a holder that needs the answer it decided the caller on. One runs a
+// step of its own between deciding the caller and admitting it, such as Dispatch's record of the
+// session the caller names (api.recordSessionToken), which can wait on a lock, and checks that
+// answer's deadline once more after its step (Recheck). Another reads the token's expiry from that
+// answer (Expires), such as the listener's relay socket upgrade, and asks the broker nothing more.
 func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, error) {
 	token, kept, caller, err := v.live(ctx, r, true)
 	if err != nil {
@@ -299,6 +332,39 @@ func (v *Verifier) Recheck(ctx context.Context, r *http.Request, verified Verifi
 	return caller, v.began.Add(fresh.deadline), nil
 }
 
+// RecheckCurrent asks the broker about the token of an already authenticated request. It
+// checks the bound key without spending the same proof again or reading a cached answer.
+func (v *Verifier) RecheckCurrent(ctx context.Context, r *http.Request, keyThumbprint string) (Caller, error) {
+	token, ok := Presented(r)
+	if !ok {
+		return Caller{}, ErrNotPresented
+	}
+	if keyThumbprint == "" {
+		return Caller{}, ErrKeyMismatch
+	}
+	answer, sent, err := v.introspect(ctx, token)
+	if err != nil {
+		return Caller{}, err
+	}
+	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation, v.servesDeploys)
+	if err != nil {
+		return Caller{}, err
+	}
+	if answer.Thumbprint != keyThumbprint {
+		return Caller{}, ErrKeyMismatch
+	}
+	validFor, err := ValidFor(answer)
+	if err != nil {
+		return Caller{}, err
+	}
+	kept := timedAnswer{answer: answer, deadline: sent + validFor}
+	if err := kept.check(v.elapsed()); err != nil {
+		return Caller{}, err
+	}
+	caller.KeyThumbprint = answer.Thumbprint
+	return caller, nil
+}
+
 func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
 	_, kept, caller, err := v.live(ctx, r, false)
 	if err != nil {
@@ -307,23 +373,12 @@ func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time
 	return caller, expiryOf(kept.answer), nil
 }
 
-func (v *Verifier) KeptUntil(r *http.Request) time.Time {
-	token, ok := Presented(r)
-	if !ok {
-		return time.Time{}
-	}
-	kept, _, ok := v.cached(sha256.Sum256([]byte(token)))
-	if !ok {
-		return time.Time{}
-	}
-	return v.began.Add(kept.deadline)
-}
-
 func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
 	_, kept, caller, err := v.live(ctx, r, false)
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
+	caller.KeyThumbprint = kept.answer.Thumbprint
 	return caller, v.began.Add(kept.deadline), nil
 }
 
@@ -349,7 +404,7 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 	if err != nil {
 		return "", timedAnswer{}, Caller{}, err
 	}
-	caller, err := sessionCaller(kept.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
+	caller, err := sessionCaller(kept.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation, v.servesDeploys)
 	if err != nil {
 		return "", timedAnswer{}, Caller{}, err
 	}
@@ -379,17 +434,27 @@ func (a timedAnswer) check(now time.Duration) error {
 }
 
 func SessionCaller(answer Introspection) (Caller, error) {
-	return sessionCaller(answer, false, false, false, false)
+	return sessionCaller(answer, false, false, false, false, false)
 }
 
-func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation bool) (Caller, error) {
+func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation, servesDeploys bool) (Caller, error) {
 	if !answer.Active {
 		return Caller{}, ErrNotActive
 	}
 	if answer.Thumbprint == "" {
 		return Caller{}, ErrKeyMismatch
 	}
-	shape, run := shapeOf(answer)
+	issued := answer
+	if answer.IssuedProjects != nil {
+		if answer.Projects == nil {
+			return Caller{}, ErrNotASession
+		}
+		if slices.ContainsFunc(answer.Projects, func(project string) bool { return !slices.Contains(answer.IssuedProjects, project) }) {
+			return Caller{}, ErrNotASession
+		}
+		issued.Projects = answer.IssuedProjects
+	}
+	shape, run := shapeOf(issued)
 	named := oauthwire.BaseProjectScope(answer.ProjectScope) == ProjectScopeNamed
 	jobScope := answer.ProjectScope == ProjectScopeNamed || answer.ProjectScope == ProjectScopePublic
 	cut, cutErr := cutOf(answer)
@@ -397,10 +462,11 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 		shape == shapeNotASession || (shape == shapeReadOnly && !servesReadOnly) ||
 		(shape == shapeResults && !servesResults) || (shape == shapeApproveOnly && !servesApproveOnly) ||
 		(shape == shapeDelegated && !servesDelegation) ||
-		(named && len(answer.Projects) > 1) ||
-		(named && answer.Person == "" && len(answer.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
-		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope && shape != shapeDelegated) ||
-		oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
+		(shape == shapeDeploys && !servesDeploys) ||
+		(named && len(issued.Projects) > 1) ||
+		(named && answer.Person == "" && len(issued.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
+		(answer.Person == "" && len(issued.Projects) > 0 && !jobScope && shape != shapeDelegated) ||
+		oauthwire.ValidProjects(issued.Projects) != nil || oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
 		return Caller{}, ErrNotASession
 	}
 	return callerOf(answer, shape, run, cut), nil

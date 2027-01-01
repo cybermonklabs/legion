@@ -143,7 +143,7 @@ test("inbox: an issue closed while the Inbox read is in flight drops its ask fro
     await openLive(page, "/?assignee=everyone");
     await expect(inboxRow(page, staying.id)).toBeVisible();
 
-    const held = await holdNextRead(page, /\/api\/v1\/inbox(\?|$)/);
+    const held = await holdNextRead(page, /\/api\/v2\/me\/inbox(?![^#]*shape=counts)(\?|$)/);
     const ask = await createAsk(closing.key, { question: "An ask whose issue closes" }, bob);
     await held.arrived;
     const projectsRead = page.waitForRequest(
@@ -321,29 +321,23 @@ test("budget: a document in another project citing 25 documents reads no issue d
       .poll(
         async () => {
           const before = gets.length;
-          // The sample's own width: each attempt counts the reads that arrive in 100 ms of real
-          // time, and the poll ends on the first window that holds none, which is what "the
-          // opening reads have stopped" means here.
           await sleep(100);
           return gets.length - before;
         },
         { intervals: [50, 50, 100, 200, 500] }
       )
       .toBe(0);
-    expect(gets, "the page's opening reads").toContain("/api/v1/me/asks/waiting-count");
+    expect(gets, "the page's opening reads").toContain("/api/v2/me/inbox");
     gets.length = 0;
 
     await createProjectDocument("OTHER", { content: `Index: ${index}\n`, name: "Index" }, bob);
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS + 100);
-    // The margin that paragraph names: a read either timer owed leaves the page inside the jump
-    // above, and this window in Node is for it to reach Playwright's counter, which the page's
-    // own clock cannot do. A read that is never made marks nothing else to wait on.
     await sleep(200);
     console.log(`REFETCH-INDEX [${testInfo.project.name}] GETs: ${gets.join(", ")}`);
     const unrelated = gets.filter(
       (path) =>
         path === `/api/v1/issues/${issue.key}` ||
-        path === "/api/v1/me/asks/waiting-count" ||
+        path === "/api/v2/me/inbox" ||
         /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/.test(path)
     );
     expect(unrelated, "reads of what a citation in another project cannot change").toEqual([]);

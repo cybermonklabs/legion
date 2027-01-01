@@ -19,9 +19,9 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 # shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
 . "$root/scripts/e2e/lib/host-tools.sh"
 base=$(git -C "$root" rev-parse --verify --end-of-options "$2^{commit}") || refuse 'the base commit is not in the local Git object store'
-key_file=${CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
+key_file=${CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE:-/var/run/operator/token}
 [[ -f $key_file && -r $key_file && -s $key_file ]] || refuse 'the model key file is missing, unreadable or empty'
-key_file=$(realpath -- "$key_file")
+[[ $key_file = /* ]] || key_file=$PWD/$key_file
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
 work=$(mktemp -d "${TMPDIR%/}/cb.XXXXXXXX")
 printf 'claude-bridge-stop: evidence in %s\n' "$work"
@@ -46,12 +46,12 @@ read -r reported _ <"$work/claude-version.txt" || fail 'pinned Claude Code print
 printf 'head_source=%s\nbase_commit=%s\nbase_archive=%s\nclaude_pin=%s\n' \
   "$root" "$base" "$work/base" "$pin" >"$work/build-inputs.txt"
 printf 'base bridge: %s (git archive into %s)\n' "$base" "$work/base"
-git -C "$root" archive "$base" go.work go.work.sum packages/daemon packages/envoy | tar -x -C "$work/base" ||
-  fail 'could not extract the base Go workspace'
+git -C "$root" archive "$base" | tar -x -C "$work/base" || fail 'could not extract the base checkout'
 
 build() {
-  local arm=$1 tree=$2
-  (cd -- "$tree/packages/daemon" && GOWORK="$tree/go.work" GOFLAGS= timeout 600 go build -buildvcs=false \
+  local arm=$1 tree=$2 workspace=off
+  [ ! -f "$tree/go.work" ] || workspace=$tree/go.work
+  (cd -- "$tree/packages/daemon" && GOWORK="$workspace" GOFLAGS= timeout 600 go build -buildvcs=false \
     -o "$work/bin/legion-$arm" ./cmd/legion) >"$work/build-$arm.log" 2>&1 ||
     fail "could not build $arm legion; see $work/build-$arm.log"
   sha256sum "$work/bin/legion-$arm" "$tree"/packages/daemon/internal/claudebridge/*.go >>"$work/build-inputs.txt"

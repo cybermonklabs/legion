@@ -72,34 +72,46 @@ func TestExtractRejectsMalformedDispatchVersion(t *testing.T) {
 	}
 }
 
-func TestExtractTrimsMarkdownLinkDelimiter(t *testing.T) {
-	got := Extract("[ask](https://dispatch.example/issues/LEGION-1/asks/abc)", NewOrigins("https://dispatch.example"))
-	want := []Ref{{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Extract() = %#v; want %#v", got, want)
-	}
-}
-
-func TestExtractTrimsParenthesizedDispatchReference(t *testing.T) {
-	got := Extract("(dispatch://LEGION-1/spec)", NewOrigins("https://dispatch.example"))
-	want := []Ref{{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Extract() = %#v; want %#v", got, want)
-	}
-}
-
 // Offsets are byte positions of the reference's first character, unmoved by the punctuation and
 // closing delimiters the grammar trims, so a caller can map a mention to the block around it.
 func TestExtractAtReportsByteOffsets(t *testing.T) {
 	body := "# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and https://example.com/docs."
 	got := ExtractAt(body, NewOrigins("https://dispatch.example"))
 	want := []Located{
-		{Ref: Ref{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}, Offset: len("# Café\n\nSee (")},
-		{Ref: Ref{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](")},
-		{Ref: Ref{Kind: "url", ID: "https://example.com/docs"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and ")},
+		{Ref: Ref{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}, Offset: len("# Café\n\nSee ("), Address: true},
+		{Ref: Ref{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask]("), Address: true},
+		{Ref: Ref{Kind: "url", ID: "https://example.com/docs"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and "), Address: true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ExtractAt() = %#v; want %#v", got, want)
+	}
+}
+
+func TestReferenceSpansKeepByteOffsetsAndGreedyCandidates(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		body string
+		want [][]int
+	}{
+		{"", nil},
+		{"ordinary :// prose http:// https:// dispatch://", nil},
+		{"é🙂 https://x dispatch://CORE-1", [][]int{{7, 16}, {17, 34}}},
+		{"http://x/dispatch://CORE-1 https://y", [][]int{{0, 26}, {27, 36}}},
+		{"dispatch://http://x", [][]int{{0, 19}}},
+		{"ftp://http://x", [][]int{{6, 14}}},
+		{"http:// https://x", [][]int{{8, 17}}},
+		{"dispatch://[https://x]", [][]int{{12, 21}}},
+		{"http://[::1]", nil},
+		{"http://[::1]/x", [][]int{{0, 14}}},
+		{"https://[2001:db8::1]:9/x", [][]int{{0, 25}}},
+		{"http://[not-ip]https://x", [][]int{{15, 24}}},
+		{"https://x\u00a0dispatch://CORE-1", [][]int{{0, 9}, {11, 28}}},
+		{"https://x\v\u0085\ufeffz", [][]int{{0, 16}}},
+		{"https://x\xffdispatch://CORE-1", [][]int{{0, 27}}},
+	} {
+		if got := ReferenceSpans(row.body); !reflect.DeepEqual(got, row.want) {
+			t.Errorf("ReferenceSpans(%q) = %v, want %v", row.body, got, row.want)
+		}
 	}
 }
 
@@ -124,14 +136,17 @@ func TestReferenceAtCutsAReferenceAsExtractCutsIt(t *testing.T) {
 			t.Errorf("ReferenceAt(%q, %d) = %q, want %q", test.body, located[0].Offset, got, test.want)
 		}
 	}
-	if got := ReferenceAt("See CORE-1.", 0); got != "" {
-		t.Errorf("ReferenceAt where no reference starts = %q, want none", got)
+	for _, body := range []string{"See CORE-1.", "not https://example.com", "http:// https://example.com"} {
+		if got := ReferenceAt(body, 0); got != "" {
+			t.Errorf("ReferenceAt(%q, 0) = %q, want none", body, got)
+		}
 	}
 }
 
 // At each reference that ExtractAt finds in a body of the shared text table, ReferenceAt is the
 // reference Extract read: a URL's own words, and for any other a text that ExtractAt reads as that
-// one reference alone.
+// one reference alone, at its first byte, outside code and written as an address, which is every
+// reference a span carries (Located.Address).
 func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 	raw, err := os.ReadFile("testdata/dispatch-text-references.json")
 	if err != nil {
@@ -159,7 +174,7 @@ func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 				}
 				continue
 			}
-			if again := ExtractAt(reference, NewOrigins(server)); len(again) != 1 || again[0] != (Located{Ref: located.Ref}) {
+			if again := ExtractAt(reference, NewOrigins(server)); len(again) != 1 || again[0] != (Located{Ref: located.Ref, Address: true}) {
 				t.Errorf("ReferenceAt(%q, %d) = %q, which reads as %#v, want %#v", row.Body, located.Offset, reference, again, located.Ref)
 			}
 		}
@@ -237,6 +252,7 @@ func TestExtractAtClassifiesPersonPickerLinks(t *testing.T) {
 				Ref:           Ref{Kind: "person", ID: login},
 				Offset:        strings.Index(test.body, destination),
 				InCode:        test.inCode,
+				Address:       true,
 				PersonMention: test.personMention,
 			}}
 			if got := ExtractAt(test.body, Origins{}); !reflect.DeepEqual(got, want) {
@@ -269,7 +285,7 @@ func TestExtractAtKeepsAnApostropheInAPickerLogin(t *testing.T) {
 			continue
 		}
 		want := []Located{{
-			Ref: Ref{Kind: "person", ID: login}, Offset: strings.Index(test.body, destination), PersonMention: true,
+			Ref: Ref{Kind: "person", ID: login}, Offset: strings.Index(test.body, destination), Address: true, PersonMention: true,
 		}}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("ExtractAt(%q) = %+v, want %+v", test.body, got, want)
@@ -282,9 +298,9 @@ func TestExtractAtDoesNotChangeAgentAndRoleReferences(t *testing.T) {
 	const role = "dispatch://role/reviewer"
 	body := "[@Agent](" + session + ") `" + role + "` [@Reviewer](" + role + ")"
 	want := []Located{
-		{Ref: Ref{Kind: "session", ID: "agent_1"}, Offset: strings.Index(body, session)},
-		{Ref: Ref{Kind: "role", ID: "reviewer"}, Offset: strings.Index(body, role), InCode: true},
-		{Ref: Ref{Kind: "role", ID: "reviewer"}, Offset: strings.LastIndex(body, role)},
+		{Ref: Ref{Kind: "session", ID: "agent_1"}, Offset: strings.Index(body, session), Address: true},
+		{Ref: Ref{Kind: "role", ID: "reviewer"}, Offset: strings.Index(body, role), InCode: true, Address: true},
+		{Ref: Ref{Kind: "role", ID: "reviewer"}, Offset: strings.LastIndex(body, role), Address: true},
 	}
 	if got := ExtractAt(body, Origins{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("ExtractAt(%q) = %+v, want %+v", body, got, want)
@@ -483,7 +499,6 @@ func TestFormatBlockRefWritesTheCanonicalReference(t *testing.T) {
 			t.Errorf("FormatBlockRef(%#v) = %q, %t; want %q", tc.ref, got, ok, tc.want)
 			continue
 		}
-		// What it writes is the one reference text reads back, and canonical.
 		if read, ok := CanonicalBlockRef(got); !ok || read != tc.ref {
 			t.Errorf("CanonicalBlockRef(%q) = %#v, %t; want %#v", got, read, ok, tc.ref)
 		}
@@ -782,6 +797,8 @@ func TestEveryReferenceIsBoundedByItsTargetID(t *testing.T) {
 		})
 	}
 }
+
+func trimWork() uint64 { return trimmedBytes.Load() }
 
 // A body near the 1 MiB request cap that trails a reference with a run of closing parentheses,
 // alone or between the emphasis delimiters the trim also drops, or with a run of square brackets

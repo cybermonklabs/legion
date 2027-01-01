@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"context"
 	"slices"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -11,6 +12,10 @@ import (
 
 func (e *Evaluator) PassSnapshot(ctx context.Context, repo string, now time.Time) (Snapshot, error) {
 	return e.snapshot(ctx, repo, now)
+}
+
+func (e *Evaluator) Pass(ctx context.Context) time.Time {
+	return e.PassUnder(ctx, e.Pool, 2*time.Second)
 }
 
 var (
@@ -22,6 +27,33 @@ func StackLendingOf(s Snapshot) []deliveryrank.StackLending {
 	return newWindow(s).stackLending()
 }
 
+// AddBotRefusal adds refusal, which holds for each pull request holds answers true, after the
+// merge bot's refusals (BotRefuses) until the test ends, for the tests that show that each caller
+// of BotRefuses asks it. A test that calls it must not run in parallel with others.
+func AddBotRefusal(t testing.TB, refusal BotRefusal, holds func(PullRequest) bool) {
+	kept := botRefusals
+	botRefusals = append(slices.Clone(kept), struct {
+		refusal BotRefusal
+		holds   func(PullRequest) bool
+	}{refusal, holds})
+	t.Cleanup(func() { botRefusals = kept })
+}
+
+// ConfirmedHoldersForTest returns the holders proved beside unread facts in the judgment.
+func ConfirmedHoldersForTest(v PullRequestVerdict) []Holder {
+	return slices.Clone(v.confirmed)
+}
+
+// JournalVerdicts is the verdict the decision journal records for each pull request of e
+// (decisionsOf), by pull request number, for those tests.
+func JournalVerdicts(s Snapshot, e Evaluation) map[int]string {
+	verdicts := map[int]string{}
+	for _, d := range decisionsOf(s, e) {
+		verdicts[d.number] = d.verdict
+	}
+	return verdicts
+}
+
 var StoreStackLending = storeStackLending
 
 const (
@@ -30,13 +62,40 @@ const (
 	CreateHeld  = createHeld
 )
 
+// AskedBySubject is every question a pass asks for each subject of s, those that a reading of its
+// unread facts would bring among them (window.completionIndex), by pull request number.
+func AskedBySubject(s Snapshot) map[int][]conflicts.Question {
+	asked := map[int][]conflicts.Question{}
+	for _, g := range newWindow(s).subjectSets() {
+		asked[g.number] = g.questions
+	}
+	return asked
+}
+
+type PreparedAsk struct {
+	base string
+	sets []subjectQuestions
+}
+
+func PrepareAsk(s Snapshot) PreparedAsk {
+	return PreparedAsk{base: s.BaseSHA, sets: newWindow(s).subjectSets()}
+}
+
+func (p PreparedAsk) Sequence(e *Evaluator, repo string, known Answers) []conflicts.Question {
+	return e.askSequence(repo, p.sets, func(q conflicts.Question) bool {
+		_, ok := known[ConflictKey{Base: p.base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+		return ok
+	})
+}
+
+func (p PreparedAsk) Served(e *Evaluator, repo string, answers Answers, sent []conflicts.Question, planned int) {
+	e.served(repo, p.base, p.sets, answers, sent, len(sent) < planned)
+}
+
 // AskSequence is the questions a pass of repo by e sends for s, in the order it sends them
 // (askSequence), known being the answers the pass already holds at s.BaseSHA, for those tests.
 func AskSequence(e *Evaluator, repo string, s Snapshot, known Answers) []conflicts.Question {
-	return e.askSequence(repo, newWindow(s).subjectSets(), func(q conflicts.Question) bool {
-		_, ok := known[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]
-		return ok
-	})
+	return PrepareAsk(s).Sequence(e, repo, known)
 }
 
 // FirstTier is the numbers of the subjects of s in a pass's first tier (askSequence), in the order
@@ -56,7 +115,7 @@ func FirstTier(s Snapshot) []int {
 // (served), as the pass that sent AskSequence's questions does, for those tests. A pass that sent
 // fewer than it planned is one its send-stop cut, as the deadline cuts a pass (ask).
 func Served(e *Evaluator, repo string, s Snapshot, answers Answers, sent []conflicts.Question, planned int) {
-	e.served(repo, s.BaseSHA, newWindow(s).subjectSets(), answers, sent, len(sent) < planned)
+	PrepareAsk(s).Served(e, repo, answers, sent, planned)
 }
 
 // Ask is a pass of e asking the conflict worker (ask) every question s needs, with token and the
@@ -67,6 +126,22 @@ func Ask(parent context.Context, e *Evaluator, s Snapshot, token string, by time
 	defer cancel()
 	answers, _ := e.ask(ctx, s.Repo, token, by, newWindow(s), &passCost{})
 	return answers
+}
+
+func SeedConflictAnswers(e *Evaluator, repo, base string, answers Answers) {
+	e.memo(repo, base).answers = answers
+}
+
+// PeerReadDeferred is, by pull request number, whether the window gives the pull request a wait
+// for a peer's read (judgement.peerReadOnly), which sets its PeerReadUntil, for those tests.
+func PeerReadDeferred(s Snapshot, a Answers) map[int]bool {
+	deferred := map[int]bool{}
+	for _, h := range Evaluate(s, a).Heads {
+		for _, v := range h.PullRequests {
+			deferred[v.Number] = v.peerReadOnly
+		}
+	}
+	return deferred
 }
 
 // Budget is repo's pass budget at e and whether a pace has set it (askState), for those tests.
@@ -96,4 +171,22 @@ func QuestionsOf(s Snapshot, number int) []conflicts.Question {
 		}
 	}
 	return out
+}
+
+// ReplayedFacts is the name of each fact the replay of the unread facts tries for pull request
+// number of s, alone at its head, read with answers a in a pass that holds every answer
+// (relevantFacts), for those tests: a question answered clean leaves the replay, as in
+// evaluateCompletions.
+func ReplayedFacts(s Snapshot, a Answers, number int) []string {
+	w := newWindow(s)
+	x := w.completionIndex()
+	for i, qs := range x.questions {
+		x.questions[i] = slices.DeleteFunc(qs, func(q question) bool { return a[q.key].Verdict == conflicts.VerdictClean })
+	}
+	inputs, _ := w.relevantFacts(x, []int{w.byNumber(number)}, a, false)
+	var names []string
+	for _, f := range inputs {
+		names = append(names, f.key.name)
+	}
+	return names
 }

@@ -4,6 +4,8 @@ export type ExpectsReply = (typeof EXPECTS_REPLY_VALUES)[number];
 
 export {
   decodeEnvelope,
+  ENVELOPE_SOURCES,
+  ENVELOPE_URGENCIES,
   type Envelope,
   EnvelopeSchema,
   EXPECTS_REPLY_VALUES,
@@ -23,7 +25,7 @@ export function dedupeKeyNamesItsEvent(envelope: {
   readonly dedupe_key?: string | undefined;
 }): boolean {
   const key = envelope.dedupe_key;
-  if (key === undefined) return false;
+  if (key === undefined || envelope.source === "program") return false;
   if (envelope.source === "dispatch" || mintedDedupeKey.test(key)) return true;
   switch (envelope.source) {
     case "github":

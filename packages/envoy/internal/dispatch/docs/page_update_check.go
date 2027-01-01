@@ -18,14 +18,25 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Service) judgedOrigin(origin any) bool {
-	if isGuardedLanding(origin) {
-		return true
-	}
+	return isGuardedLanding(origin) || s.isPageApply(origin)
+}
+
+func (s *Service) isPageApply(origin any) bool {
 	_, page := s.pageApplies.Load(origin)
 	return page
+}
+
+var pageRoots = []string{fragmentName, marksMapName}
+
+func (s *Service) allowedRoots(origin any) []string {
+	if s.isPageApply(origin) {
+		return pageRoots
+	}
+	return nil
 }
 
 func isGuardedLanding(origin any) bool {
@@ -38,7 +49,8 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 	holds := heldSizesOf(doc, fragment)
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, s.pageCheckJudged))
+	doc.SetAllowedRoots(s.allowedRoots)
+	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, &s.serviceSeams))
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
 	return holds
 }
@@ -198,7 +210,7 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 	items = slices.Clone(items)
 	go func() {
 		defer s.refusals.Done()
-		won, err := s.persistence.pgVersioned().RefuseGuarded(context.Background(), room, items, cause)
+		won, refused, err := s.persistence.pgVersioned().RefuseGuarded(context.Background(), room, items, cause)
 		if err != nil {
 			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", LoggedFault(err))
 		}
@@ -208,10 +220,141 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 				"room", room, "client", uint64(id.Client), "clock", id.Clock, "block", block, "type", typ,
 				"inserted", inserted, "rule", rule, "error", LoggedError(cause))
 		}
-		if s.afterGuardedRefusal != nil {
-			s.afterGuardedRefusal(room, won, err)
+		instance := s.liveInstance(room)
+		if load := s.currentLoad(room); instance == nil && load != nil {
+			instance = load.refuse(refused)
 		}
+		if instance != nil {
+			for _, id := range refused {
+				s.refuseSuffix(instance, id.Client, id.Clock)
+			}
+		}
+		s.serviceSeams.runAfterGuardedRefusal(room, won, err)
 	}()
+}
+
+func readRefusedSuffixes(ctx context.Context, q store.Queryer, room string) (map[crdt.ClientID]uint64, error) {
+	rows, err := q.Query(ctx, `select client, from_clock from doc_refused_clients where artifact_id = $1`, room)
+	if err != nil {
+		return nil, fmt.Errorf("read the document's refused clients: %w", err)
+	}
+	defer rows.Close()
+	var refused map[crdt.ClientID]uint64
+	for rows.Next() {
+		var client, from int64
+		if err := rows.Scan(&client, &from); err != nil {
+			return nil, fmt.Errorf("read the document's refused clients: %w", err)
+		}
+		if refused == nil {
+			refused = make(map[crdt.ClientID]uint64)
+		}
+		id := crdt.ClientID(uint64(client))
+		if known, ok := refused[id]; !ok || uint64(from) < known {
+			refused[id] = uint64(from)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the document's refused clients: %w", err)
+	}
+	return refused, nil
+}
+
+type roomClients struct {
+	retired map[crdt.ClientID]struct{}
+	mu      sync.Mutex
+	refused map[crdt.ClientID]uint64
+}
+
+func (c *roomClients) count() int64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return int64(len(c.retired) + len(c.refused))
+}
+
+func (c *roomClients) refuse(client crdt.ClientID, from uint64) (refusedFrom uint64, added bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.refused == nil {
+		c.refused = make(map[crdt.ClientID]uint64)
+	}
+	known, refused := c.refused[client]
+	if !refused || from < known {
+		c.refused[client] = from
+	}
+	return c.refused[client], !refused
+}
+
+func (c *roomClients) refusesNone() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.refused) == 0
+}
+
+func (c *roomClients) refusedIn(ranges []guardedRange) [][2]uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return refusedSuffixesIn(c.refused, ranges)
+}
+
+func (s *Service) refuseSuffix(instance *roomInstance, client crdt.ClientID, from uint64) {
+	if clients := instance.clients.Value(); clients != nil {
+		refusedFrom, added := clients.refuse(client, from)
+		if added {
+			s.raiseCharge(instance.resident, roomHeapPerClient)
+		}
+		from = refusedFrom
+	}
+	instance.refusedSuffix(client, from)
+}
+
+func refusedSuffixesIn(refused map[crdt.ClientID]uint64, ranges []guardedRange) [][2]uint64 {
+	if len(refused) == 0 {
+		return nil
+	}
+	hit := make(map[crdt.ClientID]uint64)
+	for _, r := range ranges {
+		if from, ok := refused[r.client]; ok && r.clock+r.length > from {
+			hit[r.client] = from
+		}
+	}
+	if len(hit) == 0 {
+		return nil
+	}
+	pairs := make([][2]uint64, 0, len(hit))
+	for _, client := range slices.Sorted(maps.Keys(hit)) {
+		pairs = append(pairs, [2]uint64{uint64(client), hit[client]})
+	}
+	return pairs
+}
+
+func (s *Service) refuseRefusedSuffixes(info websocket.PeerUpdateInfo) error {
+	clients := s.clientsOf(info.Doc)
+	if clients == nil || clients.refusesNone() {
+		return nil
+	}
+	ranges, err := insertedRanges(info.Update)
+	if err != nil {
+		return nil
+	}
+	pairs := clients.refusedIn(ranges)
+	if len(pairs) == 0 {
+		return nil
+	}
+	return s.refusedSuffixClose(info.Room, pairs)
+}
+
+func (s *Service) refusedSuffixClose(room string, pairs [][2]uint64) *websocket.PeerClose {
+	payload, _ := json.Marshal(pairs)
+	s.log().Info("dispatch: refused a page's document update of a suffix the document refused",
+		"room", room, "client", pairs[0][0], "from_clock", pairs[0][1])
+	return &websocket.PeerClose{
+		Code:      contracts.DocumentTooLargeCloseCode,
+		Reason:    contracts.DocumentUpdateRefusedCloseReason,
+		Stateless: contracts.DocumentUpdateRefusedMessagePrefix + string(payload),
+	}
 }
 
 type pageUpdateRefusal struct {
@@ -238,7 +381,20 @@ func (r *pageUpdateRefusal) Error() string {
 	return out.String()
 }
 
-func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
+func unknownElementIn(err error) error {
+	var refusal *pageUpdateRefusal
+	if !errors.As(err, &refusal) {
+		return nil
+	}
+	for _, failure := range refusal.failures {
+		if errors.Is(failure.rule, pmdoc.ErrUnknownElement) {
+			return failure.rule
+		}
+	}
+	return nil
+}
+
+func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, hooks *serviceSeams) func(any, *crdt.ApplyView) error {
 	return func(_ any, view *crdt.ApplyView) error {
 		if view.Drained() {
 			return nil
@@ -261,9 +417,7 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 				if arrivesDeleted(view, parent, item) {
 					continue
 				}
-				if judged != nil {
-					judged(item)
-				}
+				hooks.runPageCheckJudged(item)
 				var rule error
 				var inserted string
 				switch node := parent.(type) {
@@ -377,8 +531,8 @@ func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (strin
 	default:
 		return fmt.Sprintf("child %T", item.Content), fmt.Errorf("%w: unexpected yjs child %T", pmdoc.ErrSchema, item.Type)
 	}
-	if !pmdoc.AdmitsChild(parent, child) {
-		return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q never admits child %q", pmdoc.ErrSchema, parent, child)
+	if err := pmdoc.ChildError(parent, child); err != nil {
+		return fmt.Sprintf("child %q", child), err
 	}
 	if err := pmdoc.DepthError(depth + 1); err != nil {
 		return fmt.Sprintf("child %q", child), err

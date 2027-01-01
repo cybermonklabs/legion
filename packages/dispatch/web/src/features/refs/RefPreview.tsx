@@ -11,12 +11,15 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { primarySpec } from "../../api/issue-cache";
-import { issueQuery } from "../../api/queries";
+import { heldIssueQuery, issueQueryToFetch } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
-import { LabelPill, StatusPill } from "../../components/Pill";
+import { floatLayer } from "../../components/float-layer";
+import { LabelsInline } from "../../components/list/labels";
+import { PriorityBadge } from "../../components/list/priority";
+import { StatusPill } from "../../components/list/status";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { priorityBadge, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   card,
   linkText,
@@ -25,8 +28,10 @@ import {
 } from "../../theme/shell-classes";
 import { issuePriority } from "../issue/issue-priority";
 import { statusText } from "../project/board-model";
+import { PANEL_ATTRIBUTE } from "../shell/keymap";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";
+import { focusedCopyOf } from "./focus-copies";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { renderWithEngine } from "./markdown-engine";
 import { PostPreview } from "./PostBody";
@@ -56,7 +61,7 @@ import {
 import { referenceTargetKind } from "./target-id";
 import { targetTextIsWhole } from "./target-text-extent";
 import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
-import { type TextSource, textSourceOf } from "./text-references";
+import { documentSourceOf, type TextSource, textSourceOf } from "./text-references";
 import { textHead, treeHead } from "./tree-fragment";
 import { WorkspaceLink } from "./WorkspaceLink";
 
@@ -73,6 +78,7 @@ interface PreviewState {
 }
 
 let state: PreviewState | undefined;
+const dismissed = new WeakSet<Element>();
 let openTimer = 0;
 let closeTimer = 0;
 const subscribers = new Set<() => void>();
@@ -82,6 +88,7 @@ function setState(next: PreviewState | undefined): void {
     window.clearTimeout(openTimer);
     window.clearTimeout(closeTimer);
   }
+  if (next?.phase === "open") dismissed.delete(next.target.anchor);
   state = next;
   for (const notify of subscribers) {
     notify();
@@ -166,6 +173,18 @@ function attachTriggers(): () => void {
   let anchorWas: { anchor: HTMLElement; left: number; top: number } | undefined;
   let keptUnderAStillPointer = false;
   let pointerWas: { x: number; y: number } | undefined;
+  let broughtUnderAStillPointer: HTMLElement | undefined;
+  const hover = (trigger: HTMLElement) => {
+    if (previewCard.hoverPreviewsOff(trigger)) {
+      return;
+    }
+    const route = routeOf(trigger);
+    if (route !== undefined) {
+      keptUnderAStillPointer = false;
+      anchorWas = { anchor: trigger, ...placeOf(trigger) };
+      refPreview.hoverStart(trigger, route);
+    }
+  };
   const onReaderInput = (event: Event) => {
     lastInputAt = event.timeStamp;
   };
@@ -177,6 +196,18 @@ function attachTriggers(): () => void {
       return;
     }
     lastInputAt = event.timeStamp;
+    const brought = broughtUnderAStillPointer;
+    broughtUnderAStillPointer = undefined;
+    if (
+      brought !== undefined &&
+      brought === triggerOf(event.target) &&
+      event.pointerType !== "touch" &&
+      event.buttons === 0 &&
+      !inHoverZone(event.target)
+    ) {
+      hover(brought);
+      return;
+    }
     if (!keptUnderAStillPointer) {
       return;
     }
@@ -186,6 +217,10 @@ function attachTriggers(): () => void {
     }
   };
   const onPointerOver = (event: PointerEvent) => {
+    const trigger = triggerOf(event.target);
+    if (trigger === null || trigger !== triggerOf(event.relatedTarget)) {
+      broughtUnderAStillPointer = undefined;
+    }
     if (inHoverZone(event.target)) {
       if (!inHoverZone(event.relatedTarget)) {
         keptUnderAStillPointer = false;
@@ -196,19 +231,14 @@ function attachTriggers(): () => void {
     if (event.pointerType === "touch" || event.buttons !== 0) {
       return;
     }
-    const trigger = triggerOf(event.target);
     if (trigger === null || trigger === triggerOf(event.relatedTarget)) {
       return;
     }
-    if (previewCard.hoverPreviewsOff(trigger)) {
+    if (event.clientX === pointerWas?.x && event.clientY === pointerWas.y) {
+      broughtUnderAStillPointer = trigger;
       return;
     }
-    const route = routeOf(trigger);
-    if (route !== undefined) {
-      keptUnderAStillPointer = false;
-      anchorWas = { anchor: trigger, ...placeOf(trigger) };
-      refPreview.hoverStart(trigger, route);
-    }
+    hover(trigger);
   };
   const onPointerOut = (event: PointerEvent) => {
     if (!inHoverZone(event.target) || inHoverZone(event.relatedTarget)) {
@@ -233,6 +263,12 @@ function attachTriggers(): () => void {
   const onFocusIn = (event: FocusEvent) => {
     const trigger = triggerOf(event.target);
     if (trigger === null || !trigger.matches(":focus-visible")) {
+      return;
+    }
+    const copied = focusedCopyOf(trigger);
+    if (copied !== undefined && dismissed.has(copied)) {
+      dismissed.delete(copied);
+      dismissed.add(trigger);
       return;
     }
     const route = routeOf(trigger);
@@ -335,11 +371,18 @@ const SPEC_PREVIEW_BOUND = { maxNodes: 384, wholeWords: true };
 
 function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const key = "key" in route ? route.key : undefined;
-  const { data: issue } = useQuery({
-    ...issueQuery(key),
+  const queryClient = useQueryClient();
+  const read = useMemo(() => issueQueryToFetch(queryClient, key), [queryClient, key]);
+  const { data: received } = useQuery({
+    ...read,
     ...REFERENCE_READ,
     enabled: key !== undefined,
   });
+  const { data: held } = useQuery({
+    ...heldIssueQuery(queryClient, key),
+    enabled: false,
+  });
+  const issue = held ?? received;
   const spec = primarySpec(issue);
   const specText = useReferenceQuery(
     spec?.kind === "doc" ? artifactTextQuery(spec.id, undefined) : undefined
@@ -392,24 +435,9 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <span className={`ml-2 font-normal ${textPrimaryOnSurface}`}>{issue.title}</span>
       </Heading>
       <span className="mt-2 flex flex-wrap items-center gap-2">
-        <StatusPill>{statusText(issue.status)}</StatusPill>
-        {priority.level === null ? null : (
-          <span className="inline-flex flex-wrap items-baseline">
-            <span
-              className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
-            >
-              P{priority.level}
-            </span>
-            {priority.from === null ? null : (
-              <span className={`ml-1 text-xs ${textMutedOnSurface}`}>
-                {` · from ${priority.from}`}
-              </span>
-            )}
-          </span>
-        )}
-        {(issue.labels ?? []).map((label) => (
-          <LabelPill key={label}>{label}</LabelPill>
-        ))}
+        <StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>
+        <PriorityBadge priority={priority} />
+        <LabelsInline labels={issue.labels ?? []} />
         {(issue.open_asks ?? []).length === 0 ? null : (
           <span className={`inline-flex items-center gap-1 text-xs ${textMutedOnSurface}`}>
             <AttentionBadge count={(issue.open_asks ?? []).length} />
@@ -421,7 +449,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <Body
           taskComments={WHOLE_TEXT}
           markdown={excerpt.markdown}
-          source={textSourceOf("artifact", spec?.id, issue.key)}
+          source={documentSourceOf(spec?.id, issue.key)}
           tree={excerpt.tree}
           wholeText
         />
@@ -464,7 +492,7 @@ function DocumentPreview({ route }: { route: DispatchReferenceRoute }): ReactNod
         <Body
           taskComments={WHOLE_TEXT}
           markdown={markdown}
-          source={textSourceOf("artifact", artifact.id, "key" in route ? route.key : undefined)}
+          source={documentSourceOf(artifact.id, "key" in route ? route.key : undefined)}
           tree={markdownTree}
           wholeText
         />
@@ -483,10 +511,9 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const { block, blockDeletion } = useReferenceData(route, { text: false });
   const artifact = useBlockDocument(route);
   const item = itemOfBlock(route);
+  const issue = "key" in route ? route.key : undefined;
   const post =
-    item === undefined
-      ? undefined
-      : textSourceOf(item.kind, item.id, "key" in route ? route.key : undefined);
+    item === undefined ? undefined : textSourceOf(item.kind, item.id, issue, undefined, undefined);
   const holder = item === undefined ? artifact?.name : BLOCK_HOLDER_LABELS[item.kind];
   if (block === undefined && blockDeletion !== null) {
     return (
@@ -515,6 +542,16 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
     return <Heading>{shortForm(route)}</Heading>;
   }
   const { node } = block;
+  const source =
+    item === undefined
+      ? documentSourceOf(artifact?.id, issue)
+      : textSourceOf(
+          item.kind,
+          item.id,
+          issue,
+          node.parent?.question_document,
+          node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
+        );
   const pin = node.pin;
   const text = blockText(node);
   const textTree = blockTextTree(node);
@@ -559,7 +596,7 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <Body
           taskComments={WHOLE_TEXT}
           markdown={text}
-          source={textSourceOf("artifact", artifact?.id, "key" in route ? route.key : undefined)}
+          source={source}
           tree={textTree}
           wholeText={targetTextIsWhole(route)}
         />
@@ -581,7 +618,7 @@ function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           taskComments={WHOLE_TEXT}
           lines={2}
           markdown={ask.ask.question}
-          source={textSourceOf("ask", ask.ask.id, ask.ask.issue_key)}
+          source={textSourceOf("ask", ask.ask.id, ask.ask.issue_key, ask.ask.question_document)}
           surface="reference-hover-card-ask"
           tree={ask.ask.question_tree}
           wholeText
@@ -610,7 +647,12 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         taskComments={WHOLE_TEXT}
         deleted={postDeletion(comment.comment)}
         markdown={comment.comment.body}
-        source={textSourceOf("comment", comment.comment.id, comment.comment.issue_key)}
+        source={textSourceOf(
+          "comment",
+          comment.comment.id,
+          comment.comment.issue_key,
+          comment.comment.question_document
+        )}
         tree={comment.comment.body_tree}
         wholeText
       />
@@ -633,7 +675,13 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         taskComments={WHOLE_TEXT}
         deleted={postDeletion(message.message)}
         markdown={message.message.body}
-        source={textSourceOf("message", message.message.id, message.message.issue_key)}
+        source={textSourceOf(
+          "message",
+          message.message.id,
+          message.message.issue_key,
+          message.message.question_document,
+          message.message.author.kind
+        )}
         tree={message.message.body_tree}
         wholeText
       />
@@ -687,7 +735,7 @@ function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
   });
   return (
     <div
-      className={`fixed top-0 left-0 z-[60] w-80 max-w-[calc(100vw-1rem)] rounded-xl border p-3 text-sm shadow-lg ${card}`}
+      className={`fixed top-0 left-0 ${floatLayer("preview", target.anchor)} w-80 max-w-[calc(100vw-1rem)] rounded-lg border p-3 text-sm shadow-lg ${card}`}
       id={REF_PREVIEW_CARD_ID}
       ref={element}
       role="tooltip"
@@ -715,8 +763,13 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
     const onKeyDown = (event: KeyboardEvent) => {
       if (inputMethodKey(event)) return;
       if (event.key === "Escape" && state?.phase === "open") {
+        const part = document.activeElement?.closest(`[${PANEL_ATTRIBUTE}]`) ?? null;
+        if (part !== null && !part.contains(state.target.anchor)) return;
+        event.preventDefault();
         event.stopPropagation();
+        const anchor = state.target.anchor;
         closeRefPreview();
+        dismissed.add(anchor);
       }
     };
     const onScroll = (event: Event) => {

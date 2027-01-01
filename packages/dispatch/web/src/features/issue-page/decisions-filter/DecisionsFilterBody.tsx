@@ -1,3 +1,4 @@
+import { PaletteScope, TextButton } from "@legion/design/ui";
 import {
   type FocusEvent,
   type KeyboardEvent,
@@ -17,12 +18,7 @@ import type { Artifact, IssueDetails } from "../../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { textMutedOnCanvas } from "../../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-} from "../../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { useCachedAgentText } from "../../refs/AgentName";
 import {
   PublishedReferenceNames,
@@ -31,6 +27,7 @@ import {
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
 import { focusIsLoose, focusOnDocument } from "../../shell/roving";
+import { useLandingLifecycle } from "../address-landing";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
@@ -51,6 +48,7 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { FailedReadLine } from "../slots/failed-read-line";
+import { useFollowing } from "../slots/following";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
@@ -126,7 +124,6 @@ export function DecisionsFilterBody({
   const headings = useId();
 
   const [focused, setFocused] = useState<string | undefined>(undefined);
-  // Where the list's one tab stop rests, which outlives the focus leaving it (R9).
   const [stop, setStop] = useState<string | undefined>(undefined);
   const [pinned, setPinned] = useState<ReadonlySet<string>>(() => new Set());
   const [footShown, setFootShown] = useState(false);
@@ -224,25 +221,63 @@ export function DecisionsFilterBody({
     opening.current = acts;
     return () => acts.abort();
   }, [addressActs]);
-  const taken = useRef<string | undefined>(undefined);
+  // A node of this view is reached through the write-ups it draws, and its focus is left where
+  // the reads leave it rather than scrolled to.
+  const landingActs = addressActs ?? opening;
+  const landingFollowing = useFollowing();
+  const drawnRows = useMemo(() => drawn.map((each) => each.node.id).join(" "), [drawn]);
+  const entryOfAddress = useCallback(
+    (id: string) => {
+      const restated = writeUps?.get(id);
+      const entry =
+        restated === undefined
+          ? drawn.find((each) => each.node.id === id)
+          : drawn.find((each) => restated.has(each.node.id));
+      return { entry, restated };
+    },
+    [drawn, writeUps]
+  );
+  const findRow = useCallback(
+    (id: string): HTMLElement | null => {
+      const { entry } = entryOfAddress(id);
+      if (entry === undefined) return null;
+      if (entry.node.type === "reading" && writeUps === undefined) return null;
+      return rowOf(body.current, entry.node.id);
+    },
+    [entryOfAddress, writeUps]
+  );
+  // The agents' decisions are drawn behind the group the foot opens, so an address that names one
+  // of them opens that group. It is the reader's to close again, and a page drawn again keeps it
+  // as they left it: this reads the address, not the landing.
+  // Each following of an address opens the group its decision is behind once. The reader's own
+  // press on the group is theirs after that, for as long as they stay on that address.
+  const shownFor = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (reveal === undefined || taken.current === reveal) return;
-    const restated = writeUps?.get(reveal);
-    const entry =
-      restated === undefined
-        ? drawn.find((each) => each.node.id === reveal)
-        : drawn.find((each) => restated.has(each.node.id));
-    if (entry === undefined) {
-      if (restated === undefined && partOf.get(reveal) === "agents") setFootShown(true);
+    if (reveal === undefined) {
+      shownFor.current = undefined;
       return;
     }
-    if (entry.node.type === "reading" && writeUps === undefined) return;
-    const row = rowOf(body.current, entry.node.id);
-    if (row === null) return;
-    taken.current = reveal;
-    if ((addressActs ?? opening).current?.signal.aborted !== true)
-      focusForFollowing((addressActs ?? opening).current?.signal, row);
-  }, [addressActs, drawn, partOf, reveal, writeUps]);
+    const visit = `${landingFollowing}:${reveal}`;
+    if (shownFor.current === visit) return;
+    const { entry, restated } = entryOfAddress(reveal);
+    if (entry === undefined && restated === undefined && partOf.get(reveal) !== "agents") return;
+    shownFor.current = visit;
+    if (entry !== undefined || restated !== undefined) return;
+    setFootShown(true);
+  }, [entryOfAddress, landingFollowing, partOf, reveal]);
+  const placeRow = useCallback(
+    (row: HTMLElement) => {
+      focusForFollowing(landingActs.current?.signal, row);
+    },
+    [landingActs]
+  );
+  useLandingLifecycle({
+    acts: landingActs,
+    drawn: drawnRows,
+    find: findRow,
+    id: reveal,
+    place: placeRow,
+  });
   useLayoutEffect(() => {
     if (onRevealDrawn === undefined) return;
     if (reveal === undefined) {
@@ -488,7 +523,7 @@ export function DecisionsFilterBody({
   const drawnBody = (
     <section
       aria-label={PRESET_NAMES.decisions}
-      className="mx-auto mt-3.5 mb-[120px] flex w-full max-w-[960px] min-w-0 flex-col max-[761px]:mt-2.5"
+      className="mx-auto mt-3 mb-8 flex w-full max-w-[960px] min-w-0 flex-col max-[761px]:mt-2"
       data-decisions-body=""
       onBlur={releaseFocus}
       onFocus={(event) => {
@@ -538,18 +573,18 @@ export function DecisionsFilterBody({
             >
               {}
               <div
-                className="mt-[22px] mb-1 flex min-w-0 items-baseline gap-2.5 max-[761px]:mt-[18px]"
+                className="mt-6 mb-1 flex min-w-0 items-baseline gap-2 max-[761px]:mt-4"
                 data-decisions-heading=""
               >
                 <span
-                  className={`text-xs leading-[18px] font-semibold tracking-[0.08em] uppercase ${pageInkText}`}
+                  className={`text-xs font-semibold ${pageInkText}`}
                   id={`${headings}-${part}`}
                   {...pageChrome}
                 >
                   {DECISIONS_WORDS.parts[part]}
                 </span>
                 <span
-                  className={`text-xs leading-[18px] ${pageQuietText}`}
+                  className={`text-xs ${pageQuietText}`}
                   data-decisions-count=""
                   {...authorText}
                 >
@@ -564,32 +599,39 @@ export function DecisionsFilterBody({
       {parts.agents.length === 0 ? null : (
         <div className="flex min-w-0 flex-col" data-decisions-part="agents">
           {}
-          <div className="mt-[22px] mb-1 flex min-w-0 max-[761px]:mt-[18px]" data-decisions-foot="">
-            <button
-              aria-controls={footShown ? footRows : undefined}
-              aria-expanded={footShown}
-              className={`dispatch-inline-link rounded py-1 text-left text-sm leading-5 font-medium hover:text-page-ink ${pageMutedText} ${focusVisibleRing}`}
-              data-decisions-heading=""
-              id={foot}
-              onBlur={footTaken}
-              onClick={(event) => {
-                setFootShown(!footShown);
-                event.currentTarget.focus({ preventScroll: true });
-              }}
-              onFocus={footFocused}
-              onKeyDown={footTaken}
-              onMouseDown={(event) => event.preventDefault()}
-              onPointerDown={footTaken}
-              ref={footRef}
-              type="button"
-              {...pageChrome}
-            >
-              <FoldMark open={footShown} />{" "}
-              <span data-decisions-count="" {...authorText}>
-                {parts.agents.length}
-              </span>{" "}
-              {parts.agents.length === 1 ? DECISIONS_WORDS.agents_one : DECISIONS_WORDS.agents_many}
-            </button>
+          <div
+            className={`mt-6 mb-1 flex min-h-7 w-fit max-w-full min-w-0 text-sm font-medium hover:text-page-ink max-[761px]:mt-4 ${pageMutedText}`}
+            data-decisions-foot=""
+          >
+            <PaletteScope name="page">
+              <TextButton
+                aria-controls={footShown ? footRows : undefined}
+                aria-expanded={footShown}
+                data-decisions-heading=""
+                id={foot}
+                onBlur={footTaken}
+                onClick={(event) => {
+                  setFootShown(!footShown);
+                  event.currentTarget.focus({ preventScroll: true });
+                }}
+                onFocus={footFocused}
+                onKeyDown={footTaken}
+                onMouseDown={(event) => event.preventDefault()}
+                onPointerDown={footTaken}
+                ref={footRef}
+                tone="inherit"
+                wrap
+                {...pageChrome}
+              >
+                <FoldMark open={footShown} />{" "}
+                <span data-decisions-count="" {...authorText}>
+                  {parts.agents.length}
+                </span>{" "}
+                {parts.agents.length === 1
+                  ? DECISIONS_WORDS.agents_one
+                  : DECISIONS_WORDS.agents_many}
+              </TextButton>
+            </PaletteScope>
           </div>
           {footShown ? (
             // biome-ignore lint/a11y/useSemanticElements: a tree owns only its rows and groups of rows; a fieldset is neither.

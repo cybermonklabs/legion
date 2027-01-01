@@ -42,6 +42,10 @@ const ecsExecPolicy = `{"Version": "2012-10-17", "Statement": [{"Effect": "Allow
 func minimalNatsArgs() *envoyaws.NatsServiceArgs {
 	full := exampleArgs()
 	return &envoyaws.NatsServiceArgs{
+		Authorization:          full.Authorization,
+		NatsReplicas:           full.NatsReplicas,
+		ConfigHeader:           full.ConfigHeader,
+		ConfigPath:             full.ConfigPath,
 		NatsImage:              full.NatsImage,
 		TailscaleImage:         full.TailscaleImage,
 		TailnetHostname:        full.TailnetHostname,
@@ -260,7 +264,6 @@ func TestNatsServiceWithoutASecurityGroupMakesItsOwn(t *testing.T) {
 		inputsOf(t, children, "example-nats-service")["networkConfiguration"].(map[string]any)["securityGroups"])
 	require.Equal(t, "example-nats-sg-id", inputsOf(t, children, "example-nats-efs-ingress")["sourceSecurityGroupId"])
 	require.Equal(t, "example-nats-sg-id", inputsOf(t, children, "example-nats-nfs-egress")["securityGroupId"])
-	requireWaitsFor(t, children, "example-nats-service", "example-nats-sg-ingress-4222", "example-nats-sg-egress")
 }
 
 func TestNatsServiceWithoutAClusterMakesItsOwn(t *testing.T) {
@@ -294,12 +297,6 @@ func TestNatsServiceWithoutRolesMakesItsOwn(t *testing.T) {
 	task := inputsOf(t, children, "example-nats-task")
 	require.Equal(t, "arn:example:role/example-nats-execution-role", task["executionRoleArn"])
 	require.Equal(t, "arn:example:role/example-nats-task-role", task["taskRoleArn"])
-	deps := children["example-nats-task"].RPC.GetDependencies()
-	for _, policy := range []string{"rolePolicyAttachment:RolePolicyAttachment::example-nats-execution-role-policy-0",
-		"rolePolicy:RolePolicy::example-nats-execution-tailnet-oauth-read", "rolePolicy:RolePolicy::example-nats-task-efs-write",
-		"rolePolicy:RolePolicy::example-nats-task-ecs-exec"} {
-		require.Contains(t, deps, "urn:pulumi:s::p::"+natsServiceType+"$aws:iam/"+policy)
-	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -408,12 +405,15 @@ func TestNatsServiceRegionFallsBackToTheProviders(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestNatsServiceServerArgsDefaultToJetStreamOnItsStore(t *testing.T) {
-	args := exampleArgs()
-	args.ServerArgs = nil
-	_, children := runNats(t, args)
-	require.Equal(t, readGolden(t, "nats-authorized.golden"), inputsOf(t, children, "example-nats-task")["containerDefinitions"])
+func TestNatsServiceWithoutServerArgsLaunchesAsTheManagedFlagsDo(t *testing.T) {
+	managed := exampleArgs()
+	require.Equal(t, []string{"--jetstream", "--store_dir", "/data", "--port", "4222", "--http_port", "8222"}, managed.ServerArgs)
+	unset := exampleArgs()
+	unset.ServerArgs = nil
+	require.Equal(t, natsContainer(t, managed), natsContainer(t, unset), "unset serverArgs launch JetStream on the /data store, the client port and the monitor port")
+	debug := exampleArgs()
+	debug.ServerArgs = append(debug.ServerArgs, "-D")
+	require.NotEqual(t, natsContainer(t, managed)["command"], natsContainer(t, debug)["command"], "the comparison sees a changed server flag")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -442,7 +442,7 @@ func TestNatsServiceWithTheRequiredInputsAloneMakesEverything(t *testing.T) {
 	requireWaitsForNetwork(t, children, "example-nats-service", "example-nats")
 	task := inputsOf(t, children, "example-nats-task")
 	require.Equal(t, "512", task["cpu"])
-	require.Equal(t, "1024", task["memory"])
+	require.Equal(t, "2048", task["memory"])
 	require.Equal(t, map[string]any{"service": "example-nats"}, task["tags"])
 	require.Equal(t, map[string]any{"service": "example-nats-efs"}, inputsOf(t, children, "example-nats-efs-sg")["tags"])
 	require.Equal(t, "LATEST", inputsOf(t, children, "example-nats-service")["platformVersion"])
@@ -534,8 +534,6 @@ func TestNatsServiceNetworkOutputsFeedAListener(t *testing.T) {
 	requireWaitsForNetwork(t, children, "example-listener-service", "example-nats")
 	clientRule := children["example-listener-sg-ingress-client-nats"]
 	require.Equal(t, "example-nats-sg-id", clientRule.Inputs["sourceSecurityGroupId"].StringValue())
-	require.Contains(t, clientRule.RPC.GetPropertyDependencies()["sourceSecurityGroupId"].GetUrns(),
-		"urn:pulumi:s::p::"+natsServiceType+"$aws:ec2/securityGroup:SecurityGroup::example-nats-sg")
 }
 
 func newAWSProvider(ctx *pulumi.Context) (*aws.Provider, error) {

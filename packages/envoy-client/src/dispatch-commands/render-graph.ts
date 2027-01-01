@@ -9,9 +9,14 @@ import type {
   IssueCoverage,
   IssueReferencesAnswer,
 } from "@legion/contracts";
+import type { ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, editedMark, withEditedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
-import type { DispatchClient, GraphReferencesQuery } from "../dispatch-http";
+import {
+  answeredByOlderBuild,
+  type DispatchClient,
+  type GraphReferencesQuery,
+} from "../dispatch-http";
 import { ITEM_KINDS, type ItemKind, type ParsedDispatchRef } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { LEFT_OUT, type LeftOutPart, type ReadCut } from "./as-of";
@@ -45,7 +50,9 @@ function isItemKind(kind: string | undefined): kind is ItemKind {
 
 export function edgeLine(edge: GraphEdge, direction: EdgeDirection): string {
   const { node } = edge;
-  const words = direction === "out" ? edge.kind : inboundWords([edge.kind]);
+  const relation =
+    edge.dependency_kind === undefined ? edge.kind : `${edge.kind} (${edge.dependency_kind})`;
+  const words = direction === "out" ? relation : inboundWords([relation]);
   const head = edge.excerpt === undefined ? "" : `${textHead(edge.excerpt.text)} · `;
   const excerpt =
     node.deleted_at == null
@@ -95,8 +102,15 @@ export function issueReferencesOrUnavailable(
   client: DispatchClient,
   key: string,
   cut?: ReadCut
-): Promise<IssueReferencesAnswer | string> {
-  return presentOrUnavailable(cut, LEFT_OUT.issueReferences, () => client.getIssueReferences(key));
+): Promise<ReferenceSummaryV2 | IssueReferencesAnswer | string> {
+  return presentOrUnavailable(cut, LEFT_OUT.issueReferences, async () => {
+    try {
+      return await client.getIssueReferenceSummary(key);
+    } catch (error) {
+      if (!answeredByOlderBuild(error)) throw error;
+      return client.getIssueReferences(key);
+    }
+  });
 }
 
 export function issueCoverageOrReason(

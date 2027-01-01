@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -99,7 +100,7 @@ describe.skipIf(!dispatchStackEnabled)(
       ]);
 
     const postNamingRole = (session: string, issue: string, role: string) =>
-      asMachine<RecordedResult>("POST", `/api/v1/issues/${issue}/results`, {
+      asMachine<RecordedResult>("POST", `/api/v2/issues/${issue}/results`, {
         actor: { kind: "session", id: session },
         check: "k1",
         role,
@@ -109,8 +110,9 @@ describe.skipIf(!dispatchStackEnabled)(
       });
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
-      await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
+      await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
       await postNamingRole(NO_ROLE, await issueWithCheck("The count's control"), "tester");
       const named = await rolesNamed();
       if (named !== 1) throw new Error(`one write named a role, and the count reads ${named}`);
@@ -170,7 +172,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
     test("a result that names no role, recorded by a session that holds none, reads as that session's", async () => {
       const issue = await issueWithCheck("Read a result of a session that holds no role");
-      const recorded = await asMachine<RecordedResult>("POST", `/api/v1/issues/${issue}/results`, {
+      const recorded = await asMachine<RecordedResult>("POST", `/api/v2/issues/${issue}/results`, {
         actor: { kind: "session", id: NO_ROLE },
         check: "k1",
         verdict: "pass",

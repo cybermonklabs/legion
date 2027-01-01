@@ -10,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -71,6 +73,7 @@ type eventPlanRead struct {
 func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	pool := database.Pool
 	seedEventPlan(t, pool)
 
@@ -287,7 +290,7 @@ func seedEventPlan(t *testing.T, pool *store.Pool) {
 	`, eventPlanFiller, eventPlanIssues); err != nil {
 		t.Fatalf("record the filler events: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `analyze events, document_blocks, artifacts, comments, issues`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze events, document_blocks, artifacts, comments, issues`); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 }

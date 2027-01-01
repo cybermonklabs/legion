@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -66,7 +67,7 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM, virtual bool) string {
 			where.Metadata = &sandboxMetadataShape{
 				WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider,
 				ServiceAccount: endpoint.ServiceAccount,
-				LauncherEnv: r.appendLauncherMetadataEnv(nil),
+				LauncherEnv:    r.appendLauncherMetadataEnv(nil),
 			}
 		}
 	}
@@ -89,6 +90,8 @@ type podShapeKey struct {
 	kind    podKind
 	sandbox SandboxType
 	virtual bool
+	scoped  bool
+	limited bool
 }
 
 func podShapes(r *Runtime) map[podShapeKey]string {
@@ -99,6 +102,10 @@ func podShapes(r *Runtime) map[podShapeKey]string {
 	if microVM := r.sandboxConfig.MicroVM; microVM != nil {
 		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM}] = podShape(r, issuePod{}, microVM, false)
 		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM, virtual: true}] = podShape(r, issuePod{}, microVM, true)
+		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM, scoped: true}] = podShape(r, issuePod{}, microVM.retainingVolume(), false)
+		if r.limitsKeptVolumes() {
+			shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM, limited: true}] = podShape(r, issuePod{}, microVM.withoutKeptVolume(), false)
+		}
 		if r.sandboxConfig.Controller() == SandboxMicroVM {
 			shapes[podShapeKey{kind: controllerPod{}, sandbox: SandboxMicroVM}] = podShape(r, controllerPod{}, microVM, false)
 		}
@@ -108,7 +115,7 @@ func podShapes(r *Runtime) map[podShapeKey]string {
 
 func (l launch) shapeKey() podShapeKey {
 	if l.microVM != nil {
-		return podShapeKey{kind: l.kind, sandbox: SandboxMicroVM, virtual: l.virtual != nil}
+		return podShapeKey{kind: l.kind, sandbox: SandboxMicroVM, virtual: l.virtual != nil, scoped: l.spec.KeepIssueVolume, limited: l.keptLimited}
 	}
 	return podShapeKey{kind: l.kind, sandbox: SandboxGVisor}
 }
@@ -116,7 +123,12 @@ func (l launch) shapeKey() podShapeKey {
 func (r *Runtime) storedShapeKey(u *unstructured.Unstructured, pod *corev1.Pod) podShapeKey {
 	label, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", labelIssue)
 	where := r.sandboxConfig.ofIssueLabel(label)
-	return podShapeKey{kind: issuePod{}, sandbox: where, virtual: where == SandboxMicroVM && pod.Labels[labelWorkspace] == workspaceVirtual}
+	virtual := where == SandboxMicroVM && pod.Labels[labelWorkspace] == workspaceVirtual
+	return podShapeKey{
+		kind: issuePod{}, sandbox: where, virtual: virtual,
+		scoped:  where == SandboxMicroVM && storedOwnsScopedVolume(u),
+		limited: where == SandboxMicroVM && !virtual && r.limitsKeptVolumes() && storedRefusedKept(u),
+	}
 }
 
 func (c SandboxConfig) ofIssueLabel(label string) SandboxType {
@@ -188,7 +200,12 @@ func templateImageDrift(s *sandbox, image string) runtime.DriftReasons {
 }
 
 func (r *Runtime) shapeDrift(s *sandbox, key podShapeKey) runtime.DriftReasons {
-	return podShapeDrift(s, r.podShapes[key])
+	drifted := podShapeDrift(s, r.podShapes[key])
+	if key.virtual && r.sandboxConfig.Virtual != nil &&
+		s.Spec.PodTemplate.Metadata.Labels[r.sandboxConfig.Virtual.MetadataDenialLabel] != metadataDenied {
+		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftSandbox, Text: "the virtual workspace lacks the configured metadata denial label"})
+	}
+	return drifted
 }
 
 func podImageDrift(s *sandbox, want string) bool {
@@ -234,7 +251,7 @@ func (r *Runtime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftR
 }
 
 func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift of %s: %w", issue, err)
 	}
@@ -263,12 +280,15 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	var drifted runtime.DriftReasons
 	shape := r.storedShapeKey(u, pod)
 	annotations, _, _ := unstructured.NestedStringMap(u.Object, "spec", "podTemplate", "metadata", "annotations")
+	s, err := decodeSandbox(u)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
+	}
 	if annotations[podShapeAnnotation] != r.podShapes[shape] {
-		s, err := decodeSandbox(u)
-		if err != nil {
-			return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
-		}
 		drifted = r.shapeDrift(s, shape)
+	}
+	if len(s.Spec.VolumeClaimTemplates) > 0 && !ownsKeptVolume(s) {
+		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftSupersededDisk, Text: "the issue Sandbox still has the disk template of its previous release"})
 	}
 	built := builtRoles(pod.Spec)
 	lacking := lackedRoles(built, roles)
@@ -279,13 +299,18 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	}
 	contract := templateContract(annotations)
 	narrowed := r.contracts.NarrowedGitHub(contract)
+	repo, _ := fetchRepository(pod)
+	owners := make(map[appauth.AppRole][]string, len(appauth.Roles))
+	for _, app := range appauth.Roles {
+		owners[app] = ghOwnerDirs(r.gitHubDirs(repo, []appauth.AppRole{app}))
+	}
 	var holders map[slotKey]slotHolder
 	readHolders := func() (map[slotKey]slotHolder, error) {
 		if holders != nil {
 			return holders, nil
 		}
 		var issues []string
-		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+		if issue, provisioned := podIssue(pod); provisioned {
 			issues = []string{issue}
 		}
 		read, err := r.slotHolders(ctx, issues)
@@ -295,14 +320,13 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	for _, role := range roles {
 		lacked := slices.Contains(lacking, role)
 		facets := r.driftedFacets(pod, role, lacked)
-		if narrowed && !lacked {
-			dirs, lacks, err := r.narrowedGhOwners(ctx, pod, u.GetUID(), role, readHolders)
+		if !lacked {
+			facet, err := r.slotGhOwnerDrift(ctx, pod, u.GetUID(), role, narrowed, owners, readHolders)
 			if err != nil {
 				return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
 			}
-			if lacks {
-				facets = slices.DeleteFunc(facets, func(f driftedFacet) bool { return f.kind == runtime.DriftGhOwner })
-				facets = append(facets, driftedFacet{runtime.DriftGhNarrowedOwner, dirs})
+			if facet.kind != "" {
+				facets = append(facets, facet)
 			}
 		}
 		for _, facet := range facets {
@@ -346,7 +370,7 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 }
 
 func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: replace the pod of %s: %w", issue, err)
 	}
@@ -354,7 +378,7 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 }
 
 func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
 	}
@@ -438,6 +462,9 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if podTaken(s, v.pod, podUID) {
 		return nil
 	}
+	if err := r.checkScopedDisk(s); err != nil {
+		return fmt.Errorf("replace %s's pod: %w", of, err)
+	}
 	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
 		return err
 	}
@@ -469,7 +496,7 @@ func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 }
 
 func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return nil, err
 	}
@@ -517,6 +544,14 @@ func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim
 	}
 	now := append(slices.Clone(r.issueRoles), slots...)
 	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(now)}}, nil
+}
+
+func (r *Runtime) TaskPodPlacement(_ context.Context, issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack, error) {
+	pod, err := r.livePodOf(issue)
+	if err != nil || pod == nil {
+		return "", runtime.PodLack{}, err
+	}
+	return string(pod.UID), podLack(pod, slot, role), nil
 }
 
 func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {

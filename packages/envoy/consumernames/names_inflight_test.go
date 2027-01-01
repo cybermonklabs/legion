@@ -10,18 +10,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// A retired candidate whose create may still be in flight stays in the record until it can no
-// longer land: Cleanup drops a retired name the server does not hold only once a read finds it
-// absent the create's own bound (Config.CreateBound, recorded in the operation) after it was
-// abandoned. The reviewer's reproduction: a registration's Ensure reserves a candidate and sends its
-// create, which the server holds in flight past the settle age; a second process's Cleanup settles
-// the open create (Step 0 abandons the candidate) and reads the candidate absent; then the create
-// lands, the first process's publish loses its compare-and-set, and its Ensure goes on to a fresh
-// name. The landed consumer is still named in the record's retired names, and the next Cleanup
-// deletes it. Before, the first Cleanup dropped the candidate, and the landed consumer was named by
-// no record and deleted by no cleanup: an orphan holding a slot of the stream. The control is a
-// candidate whose create never lands: a Cleanup within the bound keeps it, and one past the bound
-// drops it.
 func TestARetiredCandidateWhoseCreateIsInFlightStaysNamed(t *testing.T) {
 	const key = "ses-1"
 	ctx := context.Background()
@@ -47,7 +35,7 @@ func TestARetiredCandidateWhoseCreateIsInFlightStaysNamed(t *testing.T) {
 			}()
 			inFlight := <-sent
 			synctest.Sleep(3 * time.Second)
-			if _, err := h.names("p2").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p2").Cleanup(ctx, key); err != nil {
 				t.Fatalf("the Cleanup over the create in flight = %v", err)
 			}
 			close(land)
@@ -61,7 +49,7 @@ func TestARetiredCandidateWhoseCreateIsInFlightStaysNamed(t *testing.T) {
 			if rec := h.store.record(t, key); !slices.Contains(rec.Retired, inFlight) {
 				t.Fatalf("the record once %s landed = %+v; want %s among its retired names: the server holds it and no record names it", inFlight, rec, inFlight)
 			}
-			if _, err := h.names("p3").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p3").Cleanup(ctx, key); err != nil {
 				t.Fatalf("the next Cleanup = %v", err)
 			}
 			if rec := h.store.record(t, key); h.server.holds(inFlight) || slices.Contains(rec.Retired, inFlight) {
@@ -74,14 +62,14 @@ func TestARetiredCandidateWhoseCreateIsInFlightStaysNamed(t *testing.T) {
 			h := newHarness()
 			reservedAt := time.Now().Add(-time.Hour)
 			h.store.put(key, Record{Key: key, Start: 1, Op: &Op{Kind: OpCreate, Owner: "p1", Candidate: "session~X", CreateWithin: testCreateBound, ReservedAt: reservedAt}})
-			if _, err := h.names("p2").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p2").Cleanup(ctx, key); err != nil {
 				t.Fatal(err)
 			}
 			if rec := h.store.record(t, key); rec.Op != nil || !slices.Contains(rec.Retired, "session~X") {
 				t.Fatalf("the record after a Cleanup within the create's bound = %+v; want session~X retired and kept", rec)
 			}
 			synctest.Sleep(testCreateBound + testSettleAge + time.Second)
-			if _, err := h.names("p3").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p3").Cleanup(ctx, key); err != nil {
 				t.Fatal(err)
 			}
 			if rec := h.store.record(t, key); slices.Contains(rec.Retired, "session~X") || len(rec.Abandoned) != 0 {

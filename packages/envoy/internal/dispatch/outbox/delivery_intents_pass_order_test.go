@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -41,7 +41,7 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 	var arms atomic.Int64
 	outbox := New(rig.deps(t))
 	outbox.clock = timers
-	outbox.afterIntentPassArmed = func(time.Duration) { arms.Add(1) }
+	setAfterIntentPassArmed(t, outbox, func(time.Duration) { arms.Add(1) })
 	t.Cleanup(runOn(t, outbox))
 
 	awaitFailedTry(t, rig.database, intents[0].ID, 1)

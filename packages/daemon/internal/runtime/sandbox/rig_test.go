@@ -45,17 +45,19 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/util/flowcontrol"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -290,8 +292,10 @@ type fakeStore struct {
 	closed          map[string]bool
 	running         map[string]runningClaim
 	homes           map[string]string
-	unretired       map[claim.Token]bool
+	live            map[claim.Token]bool
 	claims          []supervise.Claim
+	over            map[claim.Token]bool
+	claimsRead      func(context.Context) error
 	shownTrees      map[string]bool
 	agents          map[string]map[claim.Agent]claim.Role
 	planErr         error
@@ -343,7 +347,7 @@ type runningClaim struct{ tree, claim string }
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		closed: map[string]bool{}, running: map[string]runningClaim{}, homes: map[string]string{},
-		unretired: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
+		live: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
 		gatewayClasses: map[string]runtime.GatewayClass{},
 	}
 }
@@ -418,6 +422,10 @@ func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Ag
 	return maps.Clone(s.agents[issue]), nil
 }
 
+func (*fakeStore) RunningTaskBranches(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
 func (s *fakeStore) planReadCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -436,17 +444,32 @@ func (s *fakeStore) plan(issue string, agents map[claim.Agent]claim.Role) {
 	s.agents[issue] = agents
 }
 
-func (s *fakeStore) ClaimUnretired(_ context.Context, token claim.Token) (bool, error) {
+func (s *fakeStore) ClaimLive(_ context.Context, token claim.Token) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.unretired[token], nil
+	return s.live[token], nil
 }
 
-func (s *fakeStore) IssueClaims(_ context.Context, project, issue string) ([]supervise.Claim, error) {
+func (s *fakeStore) IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.read = append(s.read, fmt.Sprintf("IssueClaims(%s, %s)", project, issue))
+	if s.claimsRead != nil {
+		if err := s.claimsRead(ctx); err != nil {
+			return nil, err
+		}
+	}
 	return issueClaimsOf(s.claims, project, issue), nil
+}
+
+func (s *fakeStore) failIssueClaims(err error) {
+	s.onIssueClaims(func(context.Context) error { return err })
+}
+
+func (s *fakeStore) onIssueClaims(read func(context.Context) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.claimsRead = read
 }
 
 func (s *fakeStore) IssuesClaims(_ context.Context, project string, issues []string) ([]supervise.Claim, error) {
@@ -473,7 +496,7 @@ func (s *fakeStore) LongClaimIssues(_ context.Context, project, dispatchProject 
 	}
 	var keys []string
 	for _, c := range s.claims {
-		shown := c.State != supervise.StateRetired || s.shownTrees[c.Tree]
+		shown := !s.over[c.Token] || s.shownTrees[c.Tree]
 		if c.Project == project && shown && len(c.Issue) >= atLeast && !slices.Contains(keys, c.Issue) {
 			keys = append(keys, c.Issue)
 		}
@@ -485,13 +508,13 @@ func (s *fakeStore) LongClaimIssues(_ context.Context, project, dispatchProject 
 func (s *fakeStore) admit(token claim.Token) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.unretired[token] = true
+	s.live[token] = true
 }
 
-func (s *fakeStore) retire(token claim.Token) {
+func (s *fakeStore) forget(token claim.Token) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.unretired, token)
+	delete(s.live, token)
 }
 
 func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string, error) {
@@ -568,7 +591,7 @@ func claudeWorkerSpec(t *testing.T) runtime.SpawnSpec {
 const claudeTranscriptID = "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
 
 func claudeTranscript(role claim.Role) string {
-	return claudeConfigDir(claim.Agent(role)) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + claudeTranscriptID + ".jsonl"
+	return rolestart.ClaudeConfigDir(claim.Agent(role)) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + claudeTranscriptID + ".jsonl"
 }
 
 func claudeResumeSpec(t *testing.T) runtime.SpawnSpec {
@@ -608,12 +631,13 @@ type rig struct {
 	now       atomic.Pointer[time.Time]
 	store     *fakeStore
 
-	mu      sync.Mutex
-	actions []action
-	feeds   *breakableFeeds
-	uids    atomic.Int64
-	watchMu sync.Mutex
-	watches map[string]int
+	mu          sync.Mutex
+	actions     []action
+	feeds       *breakableFeeds
+	uids        atomic.Int64
+	watchMu     sync.Mutex
+	watches     map[string]int
+	watchOpened chan struct{}
 
 	hold            atomic.Bool
 	autoStart       atomic.Bool
@@ -624,6 +648,8 @@ type rig struct {
 	trackerEdits    sync.Mutex
 	hooks           *sandboxHooks
 	podReads        func(ctx context.Context, name string) error
+	eventWrites     func(ctx context.Context) error
+	podLogs         corev1client.CoreV1Interface
 	limit           flowcontrol.RateLimiter
 	secretGetsAsked map[string]int
 	clients         runtimeClients
@@ -635,6 +661,8 @@ type rig struct {
 	commands              map[claim.Token][]shimwire.Frame
 	wanted                map[claim.Token]bool
 	holdStart             <-chan struct{}
+	adoptions             map[string][]shimwire.LauncherAdopt
+	poolRefuses           atomic.Bool
 	legacyCredentialHello bool
 	leakCheckTag          string
 	leakCheckInstalled    bool
@@ -644,15 +672,20 @@ type rig struct {
 	deafLauncher          bool
 	resumesBySession      bool
 	readsWorkspace        bool
+	nestedFiles           bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
+	launcherStops         func(claim.Token, shimwire.LauncherStop)
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
 	marks                 *markTransport
+	startClock            clock.Clock
 }
 
 type rigOption func(*rig, *Options)
 
 func withOptions(edit func(*Options)) rigOption { return func(_ *rig, o *Options) { edit(o) } }
+
+func withStartClock(c clock.Clock) rigOption { return func(g *rig, _ *Options) { g.startClock = c } }
 
 func withTestBootTimeout() rigOption {
 	return func(g *rig, o *Options) {
@@ -720,6 +753,10 @@ func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWo
 
 func withHeldStops(release <-chan struct{}) rigOption {
 	return func(g *rig, _ *Options) { g.heldStops = release }
+}
+
+func withLauncherStops(stopped func(claim.Token, shimwire.LauncherStop)) rigOption {
+	return func(g *rig, _ *Options) { g.launcherStops = stopped }
 }
 
 func testLaunchers() *launchers { return volumeLaunchers(nil) }
@@ -831,11 +868,6 @@ func sandboxTrackerWatch(g *rig, a k8stesting.Action) (watch.Interface, error) {
 
 func heldDeletion(event watch.Event) bool { return event.Type == watch.Deleted }
 
-func heldReleaseRecord(event watch.Event) bool {
-	u, ok := event.Object.(*unstructured.Unstructured)
-	return ok && event.Type == watch.Modified && recordsRelease(u, u.GetUID())
-}
-
 func withHeldPodEvents(release <-chan struct{}, hold func(watch.Event) bool) rigOption {
 	return func(g *rig, _ *Options) {
 		g.kube.PrependWatchReactor("pods", func(a k8stesting.Action) (bool, watch.Interface, error) {
@@ -921,7 +953,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	g := &rig{
 		t: t, spanWaits: true, conns: fake.NewConns(),
-		dyn: newDynamic(t, dynamicObjects...), kube: kubefake.NewClientset(kubeObjects...),
+		dyn: newDynamic(t, dynamicObjects...), kube: kubefake.NewSimpleClientset(kubeObjects...),
 	}
 	g.autoStart.Store(true)
 	start := rigNow
@@ -963,6 +995,12 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	if g.podReads != nil {
 		kube = hookedKube{kube, g.podReads}
 	}
+	if g.eventWrites != nil {
+		kube = heldEventsKube{kube, g.eventWrites}
+	}
+	if g.podLogs != nil {
+		kube = probeLogKube{kube, g.podLogs}
+	}
 	g.clients = runtimeClients{informers: kubeClients{dyn: g.dyn, kube: g.kube}, requests: kubeClients{dyn: dyn, kube: kube}}
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
 	opened := g.openedWatches()
@@ -981,10 +1019,16 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 		if g.cacheDial != nil {
 			r.cacheDial = g.cacheDial
 		}
+		if g.startClock != nil {
+			r.clock = g.startClock
+		}
 		if err := r.start(ctx, g.clients); err != nil {
 			t.Fatal(err)
 		}
 		g.r = r
+	}
+	if g.startClock == nil {
+		g.r.keptSettledAfter = time.Time{}
 	}
 	g.awaitWatches(opened)
 	if !g.noController {
@@ -996,6 +1040,8 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 var informerResources = []string{"sandboxes", "pods", "services"}
 
 func (g *rig) countWatches(fakes ...*k8stesting.Fake) {
+	g.watches = make(map[string]int)
+	g.watchOpened = make(chan struct{})
 	for _, fake := range fakes {
 		rest := slices.Clone(fake.WatchReactionChain)
 		fake.PrependWatchReactor("*", func(a k8stesting.Action) (bool, watch.Interface, error) {
@@ -1009,9 +1055,8 @@ func (g *rig) countWatches(fakes ...*k8stesting.Fake) {
 				}
 				if err == nil {
 					g.watchMu.Lock()
-					if g.watches == nil {
-						g.watches = map[string]int{}
-					}
+					close(g.watchOpened)
+					g.watchOpened = make(chan struct{})
 					g.watches[a.GetResource().Resource]++
 					g.watchMu.Unlock()
 				}
@@ -1030,10 +1075,18 @@ func (g *rig) openedWatches() map[string]int {
 
 func (g *rig) awaitWatches(before map[string]int) {
 	g.t.Helper()
-	testwait.Eventually(g.t, "the runtime's informers to open their watches", func() bool {
-		now := g.openedWatches()
-		return !slices.ContainsFunc(informerResources, func(resource string) bool { return now[resource] <= before[resource] })
-	})
+	for {
+		g.watchMu.Lock()
+		ready := !slices.ContainsFunc(informerResources, func(resource string) bool {
+			return g.watches[resource] <= before[resource]
+		})
+		opened := g.watchOpened
+		g.watchMu.Unlock()
+		if ready {
+			return
+		}
+		testwait.Receive(g.t, "the runtime's informers to open their watches", opened)
+	}
 }
 
 func (g *rig) startWatched(start func() error) {
@@ -1217,6 +1270,8 @@ func (g *rig) control(changed <-chan struct{}) {
 		select {
 		case <-g.ctx.Done():
 			return
+		case <-changed:
+			settled = false
 		case <-tick.C:
 		}
 		pass := g.started.Add(1)
@@ -1419,6 +1474,9 @@ func (g *rig) createPod(s *sandbox) {
 	}
 	reconnect := g.wantedRolesOf(s.Name)
 	_ = g.kube.Tracker().Add(pod)
+	if pod.Labels[labelPool] == poolGuest {
+		g.connectPool(s.Name, pod.UID)
+	}
 	for _, token := range reconnect {
 		g.connect(token)
 	}
@@ -1426,14 +1484,77 @@ func (g *rig) createPod(s *sandbox) {
 
 func (g *rig) wantedRolesOf(name string) []claim.Token {
 	g.commandsMu.Lock()
-	defer g.commandsMu.Unlock()
+	wanted := slices.Collect(maps.Keys(g.wanted))
+	g.commandsMu.Unlock()
 	var reconnect []claim.Token
-	for token := range g.wanted {
-		if SandboxName(token) == name {
+	for _, token := range wanted {
+		if g.r.sandboxOf(token) == name {
 			reconnect = append(reconnect, token)
 		}
 	}
 	return reconnect
+}
+
+func (g *rig) connectPool(name string, uid types.UID) {
+	server, client := net.Pipe()
+	session := g.r.pool.accept(name, shimwire.LauncherHello{LauncherID: "pool-test-" + name, PodUID: string(uid), Pool: true})
+	g.t.Cleanup(func() { _ = client.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	go func() {
+		writer := shimwire.NewWriter(client)
+		reader := bufio.NewReader(client)
+		adoptedFor := ""
+		for {
+			line, err := reader.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			frame, err := shimwire.Decode(line)
+			if err != nil {
+				return
+			}
+			adopt, ok := frame.(shimwire.LauncherAdopt)
+			if !ok {
+				return
+			}
+			g.mu.Lock()
+			g.actions = append(g.actions, action{verb: "launcher_adopt", resource: "pool", name: name, patch: adopt.Issue})
+			g.mu.Unlock()
+			g.commandsMu.Lock()
+			if g.adoptions == nil {
+				g.adoptions = map[string][]shimwire.LauncherAdopt{}
+			}
+			g.adoptions[name] = append(g.adoptions[name], adopt)
+			g.commandsMu.Unlock()
+			answer := shimwire.LauncherAdoptResult{ID: adopt.ID, Issue: adoptedFor}
+			first := false
+			switch err := adopt.Validate(); {
+			case err != nil:
+				answer.Error = err.Error()
+			case adoptedFor != "" && adoptedFor != adopt.Issue:
+				answer.Error = "adopted for " + adoptedFor
+			case g.poolRefuses.Load():
+				answer.Error = "the workspace could not be provisioned"
+			default:
+				first = adoptedFor == ""
+				adoptedFor, answer.Issue, answer.OK = adopt.Issue, adopt.Issue, true
+			}
+			if first {
+				for _, token := range g.wantedRolesOf(name) {
+					g.connect(token)
+				}
+			}
+			if err := writer.WriteFrame(answer); err != nil {
+				return
+			}
+		}
+	}()
+}
+
+func (g *rig) adoptionsOf(name string) []shimwire.LauncherAdopt {
+	g.commandsMu.Lock()
+	defer g.commandsMu.Unlock()
+	return slices.Clone(g.adoptions[name])
 }
 
 func runningStatus() corev1.PodStatus {
@@ -1457,15 +1578,14 @@ func runningStatusOf(spec corev1.PodSpec) corev1.PodStatus {
 
 func (g *rig) reportLauncher(token claim.Token, state shimwire.LauncherState) {
 	g.t.Helper()
-	pod := g.pod(SandboxName(token))
+	pod := g.pod(g.r.sandboxOf(token))
 	if pod == nil {
 		g.t.Fatal("cannot report launcher state without its pod")
 	}
-	s := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{LauncherID: "test-" + string(token), PodUID: string(pod.UID)})
-	s.mu.Lock()
-	s.state = state
-	close(s.ready)
-	s.mu.Unlock()
+	s := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{LauncherID: "test-" + string(token), PodUID: string(pod.UID)})
+	launcher, _ := serveLauncherPipe(g.t, s)
+	sendFrame(g.t, launcher, state)
+	g.eventually("the launcher's state to be read", s.Ready)
 }
 
 func (g *rig) pod(name string) *corev1.Pod {
@@ -1601,7 +1721,7 @@ func (g *rig) recreatePod(name, bound string) string {
 	})
 	g.eventually(fmt.Sprintf("a ready, open launcher session from the recreated pod %s for each of %v", recreated, reconnect), func() bool {
 		for _, token := range reconnect {
-			if _, ready := g.r.launchers.state(token, recreated); !ready {
+			if _, ready := g.r.launchers.State(token, recreated); !ready {
 				return false
 			}
 		}
@@ -1618,16 +1738,19 @@ func (g *rig) launcher(token claim.Token) {
 	}
 	g.wanted[token] = true
 	g.commandsMu.Unlock()
-	if launcherSessionOf(g, token) != nil || g.pod(SandboxName(token)) == nil {
+	if launcherSessionOf(g, token) != nil || g.pod(g.r.sandboxOf(token)) == nil {
 		return
 	}
 	g.connect(token)
 }
 
-func launcherSessionOf(g *rig, token claim.Token) *launcherSession {
-	g.r.launchers.mu.Lock()
-	defer g.r.launchers.mu.Unlock()
-	return g.r.launchers.sessions[token]
+func launcherSessionOf(g *rig, token claim.Token) *launcherconn.Session {
+	for _, session := range g.r.launchers.Sessions() {
+		if session.Token == token {
+			return session
+		}
+	}
+	return nil
 }
 
 func launcherFirstState(running uint64) shimwire.LauncherState {
@@ -1659,6 +1782,8 @@ func answerGeneration(command shimwire.Frame, running *uint64) (answers []shimwi
 			state.LastExit = &shimwire.LauncherExit{Generation: stopped, Code: 143, Signal: "terminated"}
 		}
 		return []shimwire.Frame{shimwire.LauncherStopResult{ID: command.ID, OK: true}, state}, false
+	case shimwire.LauncherRefreshGitHub:
+		return []shimwire.Frame{shimwire.LauncherRefreshGitHubResult{ID: command.ID, OK: true}}, false
 	}
 	return nil, false
 }
@@ -1667,15 +1792,19 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 
 func (g *rig) connectRunning(token claim.Token, running uint64) {
 	server, client := net.Pipe()
-	pod := g.pod(SandboxName(token))
-	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
+	pod := g.pod(g.r.sandboxOf(token))
+	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		ReadsWorkspace: g.readsWorkspace,
+		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
 		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
-	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	}()
 	go func() {
 		writer := shimwire.NewWriter(client)
 		_ = writer.WriteFrame(launcherFirstState(running))
@@ -1703,7 +1832,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			holdStart := g.holdStart
 			g.commandsMu.Unlock()
 			switch command := frame.(type) {
-			case shimwire.LauncherStart, shimwire.LauncherStop:
+			case shimwire.LauncherStart, shimwire.LauncherStop, shimwire.LauncherRefreshGitHub:
 				if _, start := frame.(shimwire.LauncherStart); start && holdStart != nil {
 					select {
 					case <-holdStart:
@@ -1713,6 +1842,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				if _, stop := frame.(shimwire.LauncherStop); stop && g.heldStops != nil {
 					<-g.heldStops
+				}
+				if stop, ok := frame.(shimwire.LauncherStop); ok && g.launcherStops != nil {
+					g.launcherStops(token, stop)
 				}
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {
@@ -1743,23 +1875,19 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			}
 		}
 	}()
-	for deadline := time.Now().Add(10 * time.Second); ; {
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	for !session.Ready() {
 		select {
-		case <-session.ready:
+		case <-time.After(testwait.Poll):
+		case <-served:
 			return
-		case <-time.After(5 * time.Millisecond):
-		}
-		session.mu.Lock()
-		closed := session.closed
-		session.mu.Unlock()
-		if closed {
-			return
-		}
-		if time.Now().After(deadline) {
+		case <-timer.C:
 			g.t.Errorf("the fake launcher of %s sent its first state, and the runtime had not read it 10s later", token)
 			return
 		}
 	}
+
 }
 
 func (g *rig) keptSince(token claim.Token) time.Time {

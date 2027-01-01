@@ -22,7 +22,7 @@ type paneUserHost struct {
 	account    func(name string) (paneuser.Account, error)
 	sudo       func(lookupEnv func(string) (string, bool), stateDir, paneUser string) (string, error)
 	inGroup    func(account paneuser.Account) error
-	deployment func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error)
+	deployment func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo, legion string) (paneUserRead, error)
 }
 
 func thisHost() paneUserHost {
@@ -34,11 +34,7 @@ type paneUserRead struct {
 	unproven *launchProbe
 }
 
-func readPaneUser(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error) {
-	legion, err := os.Executable()
-	if err != nil {
-		return paneUserRead{}, fmt.Errorf("runtime.tmux.pane_user is %s: resolve this daemon's own binary, which that user's sudo rule names: %w", account.Name, err)
-	}
+func readPaneUser(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo, legion string) (paneUserRead, error) {
 	paneUserEnv, err := paneUserHelperEnvironment(cfg, environ, account)
 	if err != nil {
 		return paneUserRead{}, fmt.Errorf("runtime.tmux.pane_user is %s: %w", account.Name, err)
@@ -109,12 +105,12 @@ func (l *launchProbe) beforeLaunch(ctx context.Context) error {
 }
 
 func (l *launchProbe) warning() string {
-	return "legion daemon: the boot probe of the pane user ended before it answered or finished, or this daemon could not read its self-test helper's /proc entry while that helper ran, either of which a pane can make happen, so it proves no fault and the boot goes on; each launch under that user runs the probe again before its pane starts, and is refused with the probe's reason until a run answers with no fault, finishes and reads that entry (docs/deployment.md, \"Running panes as their own user\"): " + l.why.Error()
+	return "legion daemon: the boot probe of the pane user ended before it answered or finished, or this daemon could not read its self-test helper's /proc entry while that helper ran, either of which a pane can make happen, so it proves no fault and the boot goes on; each launch under that user runs the probe again before its pane starts, and is refused with the probe's reason until a run answers with no fault, finishes and reads that entry: " + l.why.Error()
 }
 
 const defaultPaneProbeBound = 30 * time.Second
 
-const paneUserSudoRule = "give the daemon's own user the sudo rule docs/deployment.md gives in \"The `runtime.tmux` block\" — NOPASSWD and SETENV on `legion worker-shim` as that user, and nothing else"
+const paneUserSudoRule = "give the daemon's own user the sudo rule — NOPASSWD and SETENV on `legion worker-shim` as that user, and nothing else"
 
 type paneUserProbe struct {
 	host     paneuser.Switch
@@ -284,7 +280,7 @@ func (p paneUserProbe) refuseDroppedNames(arrived []string) error {
 	if len(dropped) == 0 {
 		return nil
 	}
-	return fmt.Errorf("runtime.tmux.pane_user is %s, and sudo dropped %s from the environment a pane of this deployment runs under: where an env_delete list dropped them, sudo's built-in one among them, which holds PYTHONPATH, TERMINFO and other names no rule need name, let them through with `Defaults:<daemon user> env_delete -= \"%s\"`, or take them out of the daemon's own environment or runtime.tmux.pane_env, which works whatever dropped them, the dynamic linker's TMPDIR and LD_LIBRARY_PATH among them (docs/deployment.md, \"Running panes as their own user\", names what else drops a name)",
+	return fmt.Errorf("runtime.tmux.pane_user is %s, and sudo dropped %s from the environment a pane of this deployment runs under: where an env_delete list dropped them, sudo's built-in one among them, which holds PYTHONPATH, TERMINFO and other names no rule need name, let them through with `Defaults:<daemon user> env_delete -= \"%s\"`, or take them out of the daemon's own environment or runtime.tmux.pane_env, which works whatever dropped them, the dynamic linker's TMPDIR and LD_LIBRARY_PATH among them",
 		p.account.Name, strings.Join(dropped, ", "), strings.Join(dropped, " "))
 }
 
@@ -298,6 +294,11 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 		}
 		seen[asked.Path] = true
 		paths = append(paths, asked.Path)
+	}
+	tokenFile := codexGatewayTokenFile(p.cfg)
+	if tokenFile != "" && !seen[tokenFile] {
+		seen[tokenFile] = true
+		paths = append(paths, tokenFile)
 	}
 	if len(paths) == 0 {
 		return nil
@@ -333,6 +334,10 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 			return fmt.Errorf("%s names %s, which the pane user %s could not read (%s): a pane's Oh My Pi refuses to start on an overlay it cannot read, and every pane runs as that user",
 				overlay.Setting, overlay.Path, p.account.Name, paneuser.CutText(answer.Why))
 		}
+	}
+	if answer, ok := answers[tokenFile]; ok && !answer.Readable {
+		return fmt.Errorf("%s names %s, which the pane user %s could not read (%s)",
+			codexGatewayTokenSetting, tokenFile, p.account.Name, paneuser.CutText(answer.Why))
 	}
 	if err != nil {
 		if len(answers) == len(paths) {

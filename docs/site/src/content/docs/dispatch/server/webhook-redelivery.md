@@ -3,119 +3,77 @@ title: Webhook redelivery
 ---
 ## Webhook redelivery
 
-GitHub does not redeliver a webhook delivery that failed.
-When NATS is configured and the App's private key (`DISPATCH_APP_PEM_B64`) is present, Dispatch redelivers them itself, following GitHub's documented approach.
-At startup and after each [jittered wait between sweeps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/redeliver/sweep.go), longer than nine tenths of two minutes and at most two minutes, the sweep lists the App webhook's attempts (`GET /app/hook/deliveries`) and judges each delivery by its GUID, as GitHub's own redelivery script does:
-a GUID with an `OK` attempt is delivered, whatever its failures, and it asks GitHub to redeliver each other GUID with an attempt whose status is not `OK` (`POST /app/hook/deliveries/{id}/attempts`).
-Both endpoints accept only an App JWT, which is why Dispatch runs this.
-The webhook the App delivers to is the Envoy listener's `/webhook/github`.
-A redelivery carries the original `X-GitHub-Delivery`, and the listener publishes GitHub envelopes under a JetStream MsgId of it.
-So redelivering a delivery that did reach the stream adds nothing to the stream.
-`DISPATCH_TEST_REDELIVERY_INTERVAL` replaces the sweep's two minutes for an end-to-end test, and a deployment never sets it.
+GitHub does not redeliver a failed webhook delivery by itself.
+Its endpoints that list an App webhook's deliveries and redeliver one accept only the App's JWT, so Dispatch runs the redelivery sweep where it has NATS and the App's private key.
+The App delivers to the Envoy listener's `/webhook/github`.
+A redelivery carries the original `X-GitHub-Delivery`, and the listener makes the JetStream message id of the delivery's envelope from it.
+So redelivering a delivery adds no second copy of an envelope that reached `ENVOY_NOTIFICATIONS` within the stream's duplicate window, but for a CI reference or receipt whose webhook secret has changed since.
 
-- Every failed delivery is asked for again, whatever status code its failed attempts carry:
-  a 5xx, an attempt GitHub could not complete, and a 4xx alike (the listener's 401 for a signature it cannot check, 400 for a body it cannot use, 422 for a publish NATS refused), since what the listener cannot take now it may take later.
-  The first request goes on the next sweep.
-  While no attempt is `OK`, the next request waits a backoff of 2, 4, 8, 16 and 32 minutes after the one before, then 60 minutes each time: one, two, four, eight and sixteen two-minute intervals, then thirty.
-  It is due nine tenths of that backoff after the sweep that made the request before it (`duty.LeasePeriod`), since a sweep comes more than nine tenths of two minutes after the one before: so the sweep that many intervals on makes it at the latest, and the first retry is the next sweep's.
-  A redelivery request GitHub refuses (for example 422) delivers nothing and is asked again on the same schedule, as is an accepted request whose redelivery never appears in GitHub's log.
+A delivery that the listener refused with a 4xx is asked for again too, because what the listener cannot take now it may take later.
+If no attempt is `OK`, the next request becomes due after nine tenths of an interval that doubles from 2 minutes up to 60 minutes.
+The interval doubles up to 12 hours while the listener's last answer is a 422, because the listener then refuses the delivery's content and a repeat seldom helps.
+Near the end of its 72 hours a delivery becomes due sooner, unless it is a CI result (`check_run`, `check_suite` or `workflow_job`) whose last answer was not a 422.
 
-- The sweep stops asking 72 hours after the first failed attempt it saw for the delivery, since GitHub keeps a delivery 72 hours, or when GitHub answers the redelivery request 404 (it no longer has the delivery).
-  It logs `level=ERROR msg="webhook delivery expired undelivered"` once per delivery, with `requests`, `first_delivered_at` and `reason` (`GitHub keeps a delivery 72 hours` or `GitHub no longer has the delivery`).
+A sweep asks for due deliveries in this order:
 
-- A rate-limited answer stops the sweep and does not count against the delivery (`githubrate.ClassifyLimit`).
-  The sweep waits at least as long as GitHub asks, using `Retry-After` in seconds or as an HTTP date, then `X-RateLimit-Reset` when no requests remain, then a default of one minute.
-  The sweep also waits at least one minute of its own backoff, doubling on consecutive limits up to 64 minutes.
-  Both live in `github_rate_limits` (migration `0160`), judged by the database's clock:
-  GitHub's own wait under the App's scope, `app`, which [every process's App calls](/legion/dispatch/server/processes/) obey, and the doubling under the sweep's own, `redelivery`, so a limit met on redelivery requests never holds token mints and installation lookups past GitHub's wait.
-  The sweep's backoff cap does not shorten GitHub's wait, even when `Retry-After` exceeds an hour.
-  Each sweep reads both again right before every request it sends, so one limit stops every sweeper at its next request;
-  a request already sent when another sweeper records a limit is not recalled.
-  A sweep that finishes clear of a passed backoff deletes it, unless another sweep struck it meanwhile.
-  It logs `level=WARN msg="webhook redelivery rate-limited by GitHub"`.
-  Redelivery requests go a second apart, as GitHub asks of a large number of POSTs.
+1. Every event that is not a CI result, because nothing else brings back what such an event changes.
 
-- A delivery GitHub has recorded an `OK` attempt for is never asked for again, even when a request for it was recorded as refused (an accepted request whose answer was lost).
-  When the sweep had made at least one request for it, it logs `level=INFO msg="webhook delivery recovered"` once, with `requests`, the number of requests the delivery took.
+2. The CI results.
 
-- A process killed between claiming a delivery and recording GitHub's answer (a SIGKILL, an OOM kill, a lost node) leaves a claim that stands for one minute, three GitHub request timeouts.
-  Until then a sweep that reads the delivery counts it `claimed_elsewhere` (`claimed-elsewhere` in the command's table, `--dry-run` included):
-  the running sweep while the listing still carries its failed attempt, since the index holds an open delivery back until its claim can be void, and the operator command whether the delivery is listed or not.
-  After the claim ends the delivery is asked for again (`--dry-run` reports `would-redeliver`), even once its failed attempt is older than the sweep's look-back.
-  If GitHub had already taken the dead process's request, its log shows the redelivery by then:
-  an `OK` attempt closes the delivery with no second request, and a failed one is redelivered like any other.
-  A claim whose answer could not be written logs `level=ERROR msg="webhook redelivery outcome not recorded; the delivery is decided again once its claim expires"` with `claim_expires_at`.
+3. Every delivery whose last answer was a 422, whatever its event.
 
-- Every sweep logs an INFO `msg="webhook redelivery sweep"` line:
-  `failed_attempts` (the failed attempts listed), `deliveries` (the deliveries the sweep decided:
-  the GUIDs of the listed failed attempts, less any it left out (below), plus the open deliveries the listing no longer returns that the index says are due, one whose claim was never answered included), `index_entries` (the entries the index read returned, none in the operator command, which reads no index), and one count per outcome, which add up to `deliveries`.
-  `closed` is a delivery an earlier sweep settled (GitHub recorded it `OK`, or it expired):
-  its failed attempt stays listed until it is older than the sweep's look-back, so after a burst of failures is redelivered, the sweeps of the next hour and six minutes count the burst as `closed`.
-  `waiting` is a delivery whose next request is not due yet:
-  in the running sweep one the listing returned, one whose index entry is keyed to the sweep's own minute with its request later in that minute, since the index is keyed by the minute and brings back only the deliveries due by it, or one whose entry the sweep adopts because a build without the sweep's index rewrote its record, which the sweep indexes again before it waits, whatever minute that entry is keyed to;
-  and in the operator command every open delivery it reads that is not due and not claimed, listed or not.
-  `claimed_elsewhere` is a delivery another sweep is asking GitHub for.
-  A delivery the sweep's cap of 300 requests left over is not counted; the next sweep takes it.
+In each group, a delivery that no sweep has asked for comes before one that a sweep has.
+Among equals, the oldest comes first.
+CI results that no sweep has asked for are the exception: those with 24 hours or less left come first, the oldest first, and then the others, the newest first, so that a backlog does not hold back the result of a job that just ended.
 
-- A delivery whose GUID the sweep's bucket cannot key is left out of the sweep:
-  a GUID outside the characters a NATS key may hold (letters, digits, `-`, `/`, `_`, `=` and `.`), one holding a space or an empty token, or one so long that its index entry's key passes the bucket's bound for a write (`bus.KeyValue.RefusesWrite`).
-  No sweep could read or write such a delivery's record or index entry, so it would otherwise fail every sweep, or leave every sweep incomplete with its cursor held, for as long as GitHub lists it.
-  Each sweep that lists it logs `level=WARN msg="webhook redelivery left out a delivery whose GUID the bucket cannot key"` with `guid` and `error` (the bucket's refusal), decides the rest, and stays complete.
+One pass sends at most 300 requests.
+If a request is still due then, the next pass starts at once, and otherwise after about two minutes.
+When a pass finds its NATS connection down, it waits for the next one, for at most two minutes in all, and then goes on.
+A pass that gives up keeps what it has done, and the next pass takes up the rest.
+The line `webhook redelivery sweep` that ends a pass gives the number of due and expired deliveries of each group, in `due_events`, `due_ci_results`, `due_answered_422` and the three `expired_` attributes beside them.
+Its `open_answered_422` is the number of open deliveries whose last answer was a 422 at `open_answered_422_at`, when the same process last read every record.
 
-- A delivery's GUID, event and action are GitHub's text, so every line and error of the sweep shows them, and an index entry's `key`, to a bound (`githubapp.ShownBody`):
-  whole up to 512 characters, and past that the first 512 and `… (<n> bytes)`, where `<n>` is the size of the text.
-  The GitHub App client (`githubapp`) shows a refusal's body in its errors as `githubapp.ShownBody` shows it, and `<n>` is the size of the body.
-  A value of an answer that the client cannot decode, in a time parse error or a JSON type error, is cut alone, and `<n>` is the size of the value.
-  That error still names the time layout, or the field and its Go type.
-  For a valid time with text after it, the time parse error's reason quotes that text (`extra text`).
-  The client cuts that reason alone too, and `<n>` is the size of the reason.
-  An error for a request that GitHub did not answer, or whose answer could not be read or passed the size limit, names the request's URL as `githubapp.ShownBody` shows it, and `<n>` is the size of the URL.
-  A transport error also cuts its cause, so it still names the cause after a long URL, for example `context deadline exceeded`.
-  A line the cause quotes is cut with the cause's text, and `<n>` is the size of the cause's text.
-  `githubapp.ShownErr` cuts whole any other error that quotes GitHub's text, such as an error of the bucket that quotes a key, and `<n>` is the size of the error's text.
-  No error that `githubapp.ShownErr` answers is longer than 4,414 bytes: two texts as `githubapp.ShownBody` shows them, each at most 2,079 bytes, and 256 bytes for the error's own words.
-  A time parse error, a JSON type error or a transport error whose text is still longer after the cuts above is cut whole, and `<n>` is the size of that text.
-  A time value past ASCII can make such a text, since package time writes each of its bytes past ASCII as `\xNN`.
-  The sweep's errors and lines therefore carry that text the same way.
-  The delivery listing keeps its original path and reads each page at the cursor go-github reads from the page before's next-page `Link`; the link a sweep keeps for the next sweep is that request (`githubapp.Client.DeliveryPage`), and a kept link that names another path or origin, or no cursor, is refused before any request (`githubapp.ErrPageLink`).
-  The helper refuses a next target longer than 2,048 bytes, one it cannot parse, or one outside the API origin (`githubapp.checkPageRelation`).
-  These refusals show the target as `githubapp.ShownBody` shows it.
-  It also refuses a next link whose cursor go-github cannot read, so the listing never ends there as if it were whole.
+The sweep skips a delivery whose GUID the bucket cannot hold as a key, because an error there would fail every sweep for as long as GitHub lists the delivery.
+A delivery that waits for its next request can have left the part of the listing that a sweep reads, so the sweep reads its own index of due deliveries too.
+While it owes older pages, the server's sweeps take turns between the newest attempts and those pages, so that neither takes the whole listing budget sweep after sweep.
+A page whose next link has no readable cursor is an error, so that a listing that was cut short does not pass for a whole one.
+Dispatch's redelivery sweep stops asking for a failed delivery 72 hours after the first failed attempt it saw for it, since GitHub.com keeps a delivery 72 hours (GitHub Enterprise Server keeps one 7 days), or when GitHub answers the redelivery request 404 (it no longer has the delivery).
+The redelivery bucket drops a record 72 hours after its last write, because GitHub.com no longer has the delivery by then.
+Each process sends its redelivery requests a second apart, as GitHub asks of a large number of POSTs.
+Rate-limited answers set a wait of the sweep's own, under a scope of its own in `github_rate_limits`, so that token mints and installation lookups wait only as long as GitHub asked.
+Both waits end by the database's clock, so that processes whose own clocks differ agree on when a wait ends.
 
-- The running sweep lists the last hour and six minutes (`redeliver.Lookback`, the longest backoff plus three sweep intervals), long enough that a delivery coming due still sees GitHub's answer to its last request in the listing.
-  To that it adds the open deliveries the listing no longer returns that its index says are due, one still owed a request and one whose claim has run out alike.
-  It reads the index from two minutes before its last sweep's start up to now, and over the last three days when it has no cursor yet.
-  The operator command reads every record in the bucket instead, so it decides every delivery whose record is still open, neither delivered nor expired, even when its attempts are older than its window.
-  After a gap in sweeping (Dispatch down), the running sweep resumes its listing from its cursor, back to GitHub's three days.
-  The first sweep ever made, with no cursor, looks back 72 hours.
-
-The cursor, one record per delivery acted on, one index entry per open delivery, keyed `pending.<YYYYMMDD>.<HH>.<MM>.<GUID>` by the minute that delivery next needs a sweep, and the marker that says when a back-fill last gave every open record an entry live in the JetStream KV bucket `envoy_webhook_redelivery`.
-Its 72-hour TTL matches GitHub's horizon, and an index entry a sweeper died before deleting expires with the records.
-A sweep that meets open records an older build wrote without entries gives each one an entry and then writes the marker, which holds the moment that sweep started, at or before the scan it read the records with.
-Once that moment is further behind than the sweep's look-back, the next sweep reads every record again, so the whole-bucket read costs one sweep an hour at most for as long as those back-fills land:
-a back-fill that leaves a record unindexed writes no marker, so the sweep after it reads every record again;
-a sweep that reads a cursor an older build wrote — one carrying no mark of this build's — back-fills at once rather than waiting out that hour.
-The server opens the bucket on the first sweep that finds NATS connected, not at boot, so a NATS that is down at boot skips the sweeps until it answers, each logged as failed.
-A compare-and-swap claim, written before the request and replaced by GitHub's answer after it, keeps two Dispatch processes from requesting the same attempt twice, and the operator command honours the same rate limits.
-
-The operator command runs the same sweep over a chosen window.
-It does not move the running sweep's cursor.
-`--dry-run` lists every failed delivery and what the sweep would do with it, and requests and writes nothing of its own but the open of the redelivery bucket below;
-a rate limit GitHub answers its listing with is recorded for every process, as any process's is:
+Use the operator command to ask for the failed deliveries of a window that you choose.
+One run asks for a limited number: `complete=false` in its summary line means that it did not finish.
+Run it again after `rate_limited_until` where the line gives one, or after the `until` of the budget warning where it says `budget_stop=true`.
+The summary line goes to standard output, and the budget warning, as each line that the run logs, to standard error.
+A dry run starts over each time.
+A run with `--since` reads its window from the newest attempt before the older part that it owes: if it stops on the App's budget each time, give a `--since` that reaches back only to the last run's start.
+It also considers each delivery whose record is still open, even one from before the window:
 
 ```bash
 envoy-dispatch redeliver-webhooks --since 72h --dry-run   # list what would be redelivered
 envoy-dispatch redeliver-webhooks --since 72h             # redeliver under the sweep's rules
 ```
 
-Its table shows each delivery's GUID, event and action as `githubapp.ShownBody` shows them, as the sweep's lines do.
+To work through a backlog with a process of its own, run the server's own passes until one is complete:
 
-It reads the same App credentials and NATS configuration as the server, and opens the database `DATABASE_URL` names for the rate limits every process shares;
-it migrates nothing, so it runs against a database the server of its release has already migrated.
-Like the server, it neither creates nor updates `ENVOY_NOTIFICATIONS`.
-It refuses a NATS server that is not the machine it runs on unless `ENVOY_ALLOW_REMOTE_NATS=1`, naming the URL by its position in `NATS_URLS`.
-The [`redeliverWebhooks` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/redeliver.go) says how it opens the redelivery bucket, `--dry-run` included: any replica setting that open reads, the value to give it and the values it accepts, and what the command prints when the open fails.
-Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
-It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
-a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.
+```bash
+envoy-dispatch redeliver-webhooks --continuous
+```
 
+It takes no other flag, keeps its state where the server's sweep does, and goes on where that sweep stopped.
+It holds the sweep's lease from its first pass to its last, so no server sweeps meanwhile, and while a server holds the lease it tries again every five seconds.
+Before each request to GitHub it checks that it still holds the lease, and after a loss it asks for nothing until it has the lease again.
+It writes the same line for each pass as the server does, exits 0 after the first complete pass that leaves no claim running, and exits 1 when it is stopped or its NATS connection is closed for good; the next run or the server's sweep then goes on.
+
+A dry run asks for no redelivery, but it is not read-only.
+It opens the redelivery bucket, which can create the bucket or raise its copies, and it records a rate limit that GitHub answers its listing with.
+Where the command's credentials name no App ID (`DISPATCH_APP_ID` where `DISPATCH_APP_CLIENT_ID` is set, else `app.json`), that limit also holds the server's own App calls.
+With `--continuous` it always does, as the limits of the server's sweep do.
+
+Run the command with the server's App credentials, NATS settings, `DATABASE_URL` and, where the server sets them, `DISPATCH_REDELIVERY_HOOK` and `DISPATCH_GITHUB_API_BASE`: without its hook, the command leaves the server's records out and works on, and closes, those of an App whose sweep has no hook.
+It migrates nothing, so its release must have migrated that database first.
+Give it the server's `ENVOY_NATS_REPLICAS`, because opening the bucket never lowers its copies: a bucket that the command raises above that value stays there, and one that it creates below that value stays below until a sweep or a run with that value opens it.
+In the Dispatch container, run it with `ENVOY_ALLOW_REMOTE_NATS=1`, because it otherwise refuses a NATS server on another machine.
+It never uses `envoy.natsSeed`, so a run against a NATS that requires a credential needs `NATS_SERVICE_TOKEN_FILE`, `NATS_SERVICE_GOOGLE_AUDIENCE`, `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, or a credential in its server URL.

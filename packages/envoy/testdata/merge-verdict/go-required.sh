@@ -27,7 +27,7 @@ fi
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 events=$(mktemp)
 trap 'rm -f -- "$events"' EXIT
-go test -json -count=1 -run "$filter" "$package" | tee "$events"
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -json -count=1 -run "$filter" "$package" | tee "$events"
 
 jq -nre --arg parent "$parent" --args '
     (reduce inputs as $event ({};

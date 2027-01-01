@@ -19,9 +19,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testtmp"
@@ -183,11 +183,6 @@ func replyOf(t *testing.T, replies <-chan callAnswer, what string) Response {
 	return reply.resp
 }
 
-// registerWaits accepts the deadlines of a register's own waits on the server's clock, for a
-// register with a wait of wait sent when that clock stood at start, on a fake-clock rig:
-// handle's first connDeadline.set, 5 s on; the register's wait (waitForRegister); and handle's
-// post-register connDeadline.set, the wait and 5 s on. A row fires none of them: the register
-// answers once its session enrolls. The literals keep the production default independently checked.
 func registerWaits(start time.Time, wait time.Duration) func(at time.Time) bool {
 	waits := []time.Time{start.Add(5 * time.Second), start.Add(wait), start.Add(wait + 5*time.Second)}
 	return func(at time.Time) bool { return slices.ContainsFunc(waits, at.Equal) }
@@ -534,15 +529,26 @@ func TestEnrollRetriesUntilTheBrokerAnswers(t *testing.T) {
 	if !reg.OK || reg.State != "enrolling" {
 		t.Fatalf("register returns at once while enrolling: %+v", reg)
 	}
-	signed := r.call(t, Request{Op: "sign", Method: "GET", URL: "https://x/v1/enrollments/self"})
-	if signed.OK || signed.Code != CodeNotEnrolled {
+	sign := Request{Op: "sign", Method: "GET", URL: "https://x/v1/enrollments/self"}
+	signed := r.call(t, sign)
+	if signed.OK || signed.Code != CodeNotEnrolled || signed.SignerBinding != "" {
 		t.Fatalf("before enrollment: %+v", signed)
+	}
+	requestOp := Request{Op: "sign-request", Secrets: []string{"FIXTURE"}}
+	pending := r.call(t, requestOp)
+	if pending.OK || pending.Code != CodeNotEnrolled || pending.SignerBinding != "" {
+		t.Fatal("the pending request reported a signer before there was an enrollment")
 	}
 	for _, wait := range []time.Duration{time.Second, 2 * time.Second} {
 		fireArmedAt(t, r.clock, r.clock.Now().Add(wait), fmt.Sprintf("the enroll retry's wait after a 503, %s from now", wait))
 	}
 	waitUpTo(t, func() bool { return r.srv.Registry.Get(os.Getpid()).snapshot().State == "enrolled" },
 		"two 503s then a 201 must end enrolled (1 s + 2 s backoff)")
+	signedProof := r.call(t, sign)
+	request := r.call(t, requestOp)
+	if !signedProof.OK || !request.OK || signedProof.SignerBinding == "" || request.SignerBinding != signedProof.SignerBinding {
+		t.Fatal("the enrollment did not identify the same signer for both calls")
+	}
 }
 
 func TestRenewRunsAndARefusedRenewReenrolls(t *testing.T) {
@@ -561,7 +567,13 @@ func TestRenewRunsAndARefusedRenewReenrolls(t *testing.T) {
 		id := sess.identity().EnrollmentID
 		return id, id != ""
 	})
-	runtimeID := sess.RuntimeID()
+	original := sess.identity()
+	sign := Request{Op: "sign", Method: "GET", URL: "https://x/v1/enrollments/self"}
+	oldBinding := r.call(t, sign)
+	if !oldBinding.OK || oldBinding.SignerBinding == "" {
+		t.Fatal("the original enrollment did not report a signer")
+	}
+	firstLauncher := r.fake.lastProofSubject(t).LauncherID
 
 	fireRenew := func(what string) {
 		t.Helper()
@@ -580,6 +592,15 @@ func TestRenewRunsAndARefusedRenewReenrolls(t *testing.T) {
 
 	fireRenew("the session's first renew")
 	waitFor(t, func() bool { return renews() == 1 })
+	renewedBinding := r.call(t, sign)
+	if !renewedBinding.OK || renewedBinding.SignerBinding != oldBinding.SignerBinding {
+		t.Fatal("renewing the same enrollment changed its signer binding")
+	}
+
+	if err := os.WriteFile(r.srv.Broker.OperatorFile, []byte("bea@example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.login(t)
 
 	r.fake.mu.Lock()
 	delete(r.fake.enrolled, id)
@@ -590,9 +611,21 @@ func TestRenewRunsAndARefusedRenewReenrolls(t *testing.T) {
 		next := sess.identity().EnrollmentID
 		return next, next != "" && next != id
 	})
-	if renews() != 1 || sess.RuntimeID() != runtimeID {
-		t.Fatalf("after the refused renew: %d renews, runtime id %q, enrollment %q; want the one renew, runtime id %q kept, an enrollment other than %q",
-			renews(), sess.RuntimeID(), next, runtimeID, id)
+	if renews() != 1 || sess.RuntimeID() != original.RuntimeID || sess.identity().Thumbprint != original.Thumbprint {
+		t.Fatal("the refused renew did not keep the runtime and signing key while enrolling again")
+	}
+	posts, _, _ := r.fake.snapshot()
+	if len(posts) != 2 || posts[0]["operator"] != "ada@example.com" || posts[1]["operator"] != "bea@example.com" {
+		t.Fatal("the helper did not enroll under two different operators")
+	}
+	if nextLauncher := r.fake.lastProofSubject(t).LauncherID; nextLauncher == firstLauncher {
+		t.Fatal("the replacement operator did not authenticate with a new launcher credential")
+	}
+	newBinding := r.call(t, sign)
+	request := r.call(t, Request{Op: "sign-request", Secrets: []string{"FIXTURE"}})
+	if !newBinding.OK || newBinding.EnrollmentID != next || newBinding.SignerBinding == "" ||
+		newBinding.SignerBinding == oldBinding.SignerBinding || !request.OK || request.SignerBinding != newBinding.SignerBinding {
+		t.Fatal("both signing operations must identify the replacement enrollment")
 	}
 }
 
@@ -603,6 +636,10 @@ func TestRecoverRepinsLiveSessionsWithFreshKeys(t *testing.T) {
 	child := sleeper(t)
 	r.callerPID.Store(int64(child.Process.Pid))
 	first := r.call(t, Request{Op: "register", WaitSeconds: 5})
+	initialSigner := r.call(t, Request{Op: "sign", Method: "GET", URL: "https://x/v1/enrollments/self"})
+	if !initialSigner.OK || initialSigner.SignerBinding == "" {
+		t.Fatal("the original session did not report its signer")
+	}
 	oldSess := r.srv.Registry.Get(child.Process.Pid)
 	oldTP := oldSess.identity().Thumbprint
 	awaitSaved(t, state, child.Process.Pid, first.EnrollmentID)
@@ -626,6 +663,9 @@ func TestRecoverRepinsLiveSessionsWithFreshKeys(t *testing.T) {
 	})
 	if sess.identity().Thumbprint == oldTP || sess.identity().EnrollmentID == first.EnrollmentID || sess.RuntimeID() != first.RuntimeID {
 		t.Fatalf("recovery uses a fresh key and a new enrollment for the same runtime_id: %+v", sess.Info())
+	}
+	if replacement := srv2.signerBinding(sess.identity()); replacement == "" || replacement == initialSigner.SignerBinding {
+		t.Fatal("the recovered session's fresh key did not change its signer binding")
 	}
 	testwait.Until(t, "the old enrollment must be revoked", func() ([]string, bool) {
 		_, deletes, _ := r.fake.snapshot()

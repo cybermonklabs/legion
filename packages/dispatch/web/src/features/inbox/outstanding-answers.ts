@@ -1,4 +1,4 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import {
   type Context,
   createContext,
@@ -13,7 +13,7 @@ import {
 
 import { api, type WriteBounds, type WriteMethod, type WriteRequest } from "../../api/client";
 import { useKeyedMutationState } from "../../api/pending-writes";
-import { inboxQuery, myAsksKey } from "../../api/queries";
+import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -36,7 +36,9 @@ import {
 
 const OUTSTANDING_ANSWER_KEY = ["outstanding-answer"];
 
-type InboxRowsBefore = { readonly rows: InboxRow[] | undefined; landedAt?: number } | undefined;
+type InboxRowsBefore =
+  | { readonly lists: readonly [QueryKey, InboxRow[] | undefined][]; landedAt?: number }
+  | undefined;
 
 interface AnswerAttempt {
   readonly before: InboxRowsBefore;
@@ -53,15 +55,9 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly subject?: (variables: TVariables) => string;
   readonly keepsRefusal?: boolean;
   readonly removesRow?: (variables: TVariables) => boolean;
-  /** Whether a press takes its ask's row out of the Inbox, at its press (`removesRow`) or by the
-   *  read after it: false for one that leaves the row where it is, as a change of a recorded
-   *  answer does. The Inbox counts such a press of the reader's as their take while its press is
-   *  still theirs (`OutstandingAnswerWrites.pressOf`). Every press does by default. */
   readonly takesRow?: (variables: TVariables) => boolean;
   readonly onPress?: (variables: TVariables) => void;
   readonly refreshesUnanswered?: (variables: TVariables) => boolean;
-  /** Called after the row is back, so a refusal the surface reads is read on the restored list,
-   *  with the press the write began under (`pressOfWrite`), null where it began under none. */
   readonly onError?: (
     error: Error,
     variables: TVariables,
@@ -72,7 +68,6 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly onKeptError?: (error: Error, write: Write) => boolean | void;
   readonly onKeptSuccess?: (data: TData | null, write: Write, body?: unknown) => void;
   readonly onSettled?: () => void;
-  /** Called once Dispatch has taken the press, with the press it began under (`pressOfWrite`). */
   readonly onSuccess?: (data: TData | null, variables: TVariables, focus: WritePress) => void;
 }
 
@@ -97,7 +92,7 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   return {
     holds: (press) => ({
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
-      keys: removes(press) ? [inboxQuery().queryKey] : [],
+      keys: removes(press) ? inboxAsksKeys(queryClient) : [],
     }),
     inline: (press) => surfaceOf(press).keepsRefusal !== true,
     mutationKey: OUTSTANDING_ANSWER_KEY,
@@ -117,23 +112,24 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
       const focus = pressOfWrite();
       surfaceOf(press).onPress?.(press);
       if (!removes(press)) return { before: undefined, focus };
-      await queryClient.cancelQueries({ queryKey: inboxQuery().queryKey });
-      const rows = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
-      queryClient.setQueryData<InboxRow[]>(inboxQuery().queryKey, (current) =>
+      await queryClient.cancelQueries({ queryKey: inboxKey });
+      const lists = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
+      queryClient.setQueriesData<InboxRow[]>({ queryKey: inboxKey }, (current) =>
         current?.filter((row) => row.id !== press.ask.id)
       );
-      return { before: { rows }, focus };
+      return { before: { lists }, focus };
     },
     onError: (error, press, attempt) => {
       const before = attempt?.before;
       if (before !== undefined) {
-        queryClient.setQueryData(inboxQuery().queryKey, before.rows);
-        void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
+        for (const [key, rows] of before.lists) queryClient.setQueryData(key, rows);
+        void queryClient.invalidateQueries({ queryKey: inboxKey });
       }
       surfaceOf(press).onError?.(error, press, before, attempt?.focus ?? null);
     },
     onSettled: (_data, _error, press) => {
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      void queryClient.invalidateQueries({ queryKey: myInboxKey });
       surfaceOf(press).onSettled?.();
     },
     onSuccess: (data, press, attempt) => {
@@ -161,8 +157,6 @@ export interface OutstandingAnswerWrites {
   readonly owns: (key: string) => boolean;
   readonly retries: AskRetryRefusals;
   readonly pressedBy: (askId: string, surface: PressSurface) => boolean;
-  /** The press the reader made the newest press of `askId` under (`pressOfWrite`), out, landed or
-   *  failed, where that press takes the ask's row (`takesRow`); else null. */
   readonly pressOf: (askId: string) => WritePress;
   readonly press: (press: AskPress, surface: PressSurface) => void;
   readonly retry: (askId: string, surface: PressSurface) => void;
@@ -299,6 +293,47 @@ export function useAsksTakenOut(): AskTakenOut {
       return landed === undefined || landed >= listedAt;
     };
   }, [presses]);
+}
+
+export interface AnswerSent {
+  readonly askId: string;
+  readonly at: number;
+  readonly landed: boolean;
+  readonly selected: readonly string[];
+  readonly text: string;
+}
+
+function answerInputOf(press: AskPress): { selected: readonly string[]; text?: string } | null {
+  const input: unknown = (press as AskPress & { readonly input?: unknown }).input;
+  return typeof input === "object" &&
+    input !== null &&
+    "selected" in input &&
+    Array.isArray(input.selected)
+    ? (input as { selected: readonly string[]; text?: string })
+    : null;
+}
+
+export function useAnswersSent(): readonly AnswerSent[] {
+  const sent = useKeyedMutationState({
+    filters: {
+      exact: true,
+      mutationKey: OUTSTANDING_ANSWER_KEY,
+      predicate: ({ state }) => state.status === "pending" || state.status === "success",
+    },
+    select: ({ state }): AnswerSent | undefined => {
+      const press = (state.variables as KeyedPress<AskPress> | undefined)?.variables;
+      const input = press === undefined ? null : answerInputOf(press);
+      if (press === undefined || input === null) return undefined;
+      return {
+        askId: press.ask.id,
+        at: state.submittedAt,
+        landed: state.status === "success",
+        selected: input.selected,
+        text: input.text ?? "",
+      };
+    },
+  });
+  return useMemo(() => sent.filter((answer) => answer !== undefined), [sent]);
 }
 
 export const AskAnswerWritesContext = createContext<OutstandingAnswerWrites | undefined>(undefined);

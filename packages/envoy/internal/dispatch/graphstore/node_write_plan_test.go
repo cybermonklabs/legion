@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -83,12 +85,28 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 		},
 	} {
 		t.Run(writer.name, func(t *testing.T) {
-			queued := queuedBy(t, writer.write)
+			queued := slices.DeleteFunc(queuedBy(t, writer.write), boundsTheAppend)
 			if len(queued) != 4 {
-				t.Fatalf("the writer queued %d statements, want the supertag check, the node write's two and the append", len(queued))
+				t.Fatalf("the writer queued %d statements besides the append's bound, want the supertag check, the node write's two and the append", len(queued))
 			}
 			nodeWrite, appended := queued[:3], queued[3]
-			explaintest.RequireEachRowProbedOnce(t, ctx, pool, keys, storeKeys, "the append", nodeWrite, appended)
+			for _, mode := range explaintest.PlanCacheModes {
+				plan := explaintest.ExplainAfter(t, ctx, pool, nodeWrite, appended, mode, "json")
+				forbidden, _ := explaintest.UnprobedReads(t, keys, plan, storeKeys)
+				if len(forbidden) != 0 {
+					t.Errorf("the append under %s reads its batch or store outside the index probes: %v", mode, forbidden)
+				}
+				var reads float64
+				for _, node := range explaintest.Nodes(t, plan) {
+					if node.Relation == "graph_nodes" && node.Alias != "graph_nodes" {
+						reads += node.Loops
+					}
+				}
+				if reads != float64(len(nodes)) {
+					t.Errorf("the append under %s read the previous cause %.0f times for %d nodes, want one read per node excluding the update target",
+						mode, reads, len(nodes))
+				}
+			}
 			mark := explaintest.Parameter(t, appended.SQL, appendMark)
 			sentinel := explaintest.Parameter(t, appended.SQL, appendSentinel)
 			for _, control := range writer.controls {
@@ -101,9 +119,79 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 	}
 }
 
-func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
+func TestTheNodeInsertReadsEachDocumentOfItsBlocksOnce(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
+	pool := database.Pool
+	at := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	who := model.Actor{Kind: "user", ID: "alice"}
+	documents := []string{"PLAN-1/spec", "PLAN-1/notes-md"}
+	for _, document := range documents {
+		writeNode(t, ctx, database, ArtifactNode(document, "PLAN", "", who, at))
+	}
+	analyzeNearEmpty(t, ctx, pool)
+	keys := explaintest.NewIndexKeys(pool)
+	nodes := make([]Node, planBatchNodes)
+	each := make([]string, planBatchNodes)
+	for index := range nodes {
+		each[index] = documents[index%len(documents)]
+		nodes[index] = Node{
+			Kind: blockKind, ID: fmt.Sprintf("%s#b%05d", each[index], index), Supertag: blockKind,
+			Visibility: VisibilityProject, State: StateLive, Project: "PLAN",
+			MadeAt: at, MadeBy: who, SourceEvent: NoEvent, Restates: true,
+		}
+	}
+	queued := queuedBy(t, func(b *store.WriteBatch) error {
+		QueueNodes(b, PlanUncaused(nodes, nil))
+		return nil
+	})
+	inserted := slices.IndexFunc(queued, func(statement explaintest.Statement) bool {
+		return strings.Contains(statement.SQL, "insert into graph_nodes")
+	})
+	if inserted < 0 {
+		t.Fatalf("the write queued no insert of nodes in its %d statements", len(queued))
+	}
+	insert := queued[inserted]
+	documentsRead := func(statement explaintest.Statement, mode string) float64 {
+		plan := explaintest.ExplainAfter(t, ctx, pool, queued[:inserted], statement, mode, "json")
+		if forbidden, _ := explaintest.UnprobedReads(t, keys, plan, storeKeys); len(forbidden) != 0 {
+			t.Errorf("the insert under %s reads the store outside the index probes: %v", mode, forbidden)
+		}
+		var reads float64
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation == "graph_nodes" && node.Alias == "g" {
+				reads += node.Loops
+			}
+		}
+		return reads
+	}
+	last := len(insert.Args) - 1
+	if named, ok := insert.Args[last].([]string); !ok || !slices.Equal(named, documents) {
+		t.Fatalf("the insert's last argument is %v, want the documents of its blocks, each once", insert.Args[last])
+	}
+	perBlock := explaintest.Statement{SQL: insert.SQL, Args: append(slices.Clone(insert.Args[:last]), each)}
+	for _, mode := range explaintest.PlanCacheModes {
+		if reads := documentsRead(insert, mode); reads != float64(len(documents)) {
+			t.Errorf("the insert under %s reads a document %.0f times for %d blocks of %d documents, want each document once",
+				mode, reads, len(nodes), len(documents))
+		}
+		if reads := documentsRead(perBlock, mode); reads != float64(len(nodes)) {
+			t.Errorf("handed a document for each block, the insert under %s reads %.0f, want %d: this test counts no reads", mode, reads, len(nodes))
+		}
+	}
+}
+
+func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
+	ctx := context.Background()
+	for _, guard := range repeatGuards {
+		t.Run(guard.name, func(t *testing.T) {
+			requireTheClaimArmsProbeEachClaimOnce(t, ctx, guard.open(t, ctx), guard.indexes)
+		})
+	}
+}
+
+func requireTheClaimArmsProbeEachClaimOnce(t *testing.T, ctx context.Context, database *store.Store, repeatIndexes []string) {
+	t.Helper()
 	pool := database.Pool
 	analyzeNearEmpty(t, ctx, pool)
 	keys := explaintest.NewIndexKeys(pool)
@@ -140,13 +228,14 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 	}
 	claimArms := explaintest.Statement{SQL: "with " + arms + "\nselect 1", Args: params}
 	explaintest.RequireEachRowProbedOnce(t, ctx, pool, keys, storeKeys, "the claim arms", prior, claimArms)
+	requireRepeatProbedThrough(t, ctx, database, repeatIndexes, prior, claimArms)
 	explaintest.RequireTheCheckFails(t, ctx, pool, keys, storeKeys, "the claim arms as they stood",
 		explaintest.PlanCacheModes, prior, explaintest.Statement{SQL: "with " + claimArmsBefore(first) + "\nselect 1", Args: params})
 }
 
 func analyzeNearEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `analyze graph_nodes, graph_tuples`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze graph_nodes, graph_tuples`); err != nil {
 		t.Fatalf("analyze the store's tables: %v", err)
 	}
 }
@@ -231,6 +320,6 @@ graph_claims_written as (
 			and once.to_kind <> '` + KindValue + `' and once.source_event <> 0
 		where restated.position = stated.position
 	)
-	order by position, step` + relationRepeatKey + `
+	order by position, step` + repeatKey + `
 )`
 }

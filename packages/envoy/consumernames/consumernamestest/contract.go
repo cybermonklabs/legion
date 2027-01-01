@@ -1,7 +1,3 @@
-// Package consumernamestest is the contract every consumernames.Store keeps, one suite a test runs
-// over each store: KVStore over a real NATS bucket and the Postgres store (consumernames/pgstore)
-// over a real Postgres, and the store in memory that the protocol's own rows run on, which must
-// answer as the real stores do for those rows to prove anything of them.
 package consumernamestest
 
 import (
@@ -17,15 +13,11 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 )
 
-// Store is a store under the contract: a consumernames.Store with the sentinel write every store
-// has, which the operator's create-bucket and convert call.
 type Store interface {
 	consumernames.Store
 	WriteSentinel(ctx context.Context, state consumernames.StoreState, revision uint64) (uint64, error)
 }
 
-// Subject is one store as StoreContract's open makes it for a row: empty, with no sentinel and no
-// record.
 type Subject struct {
 	Store       Store
 	Family      string
@@ -33,16 +25,6 @@ type Subject struct {
 	PutSentinel func(t *testing.T, data []byte)
 }
 
-// StoreContract runs each row of the contract over a store of its own that open makes:
-//
-//   - a record is written only at its revision: a write at revision 0 is refused once the key is
-//     written, and a write at a stale revision is refused as ErrConflict with nothing written;
-//   - a record no reader would read (consumernames.EncodeRecord) is refused as ErrMalformedRecord
-//     with nothing written;
-//   - WriteSentinel writes the store's own family, and refuses a state naming another;
-//   - the store reads only a sentinel that names its own family;
-//   - a sentinel key holding anything but the store's own exact sentinel is ErrMalformedSentinel,
-//     never the missing sentinel (ErrNoSentinel) a fixed-mode creator reads as no marker.
 func StoreContract(t *testing.T, open func(t *testing.T) Subject) {
 	t.Run("a record is written only at its revision", func(t *testing.T) { compareAndSet(t, open(t)) })
 	t.Run("a record no reader would read is not written", func(t *testing.T) { unreadableRecord(t, open(t)) })
@@ -135,7 +117,7 @@ func ownFamilyWritten(t *testing.T, s Subject) {
 
 func ownFamilyRead(t *testing.T, s Subject) {
 	ctx := context.Background()
-	families := []string{consumernames.SessionFamily, consumernames.DispatchFamily, "daemon/legion-go", "daemon/legion-other"}
+	families := []string{consumernames.SessionFamily, consumernames.DispatchFamily}
 	others := append(slices.DeleteFunc(families, func(family string) bool { return family == s.Family }), "")
 	for _, other := range others {
 		s.PutSentinel(t, marshal(t, consumernames.StoreState{Key: s.SentinelKey, Family: other, Cutover: consumernames.CutoverDone, Boundary: 1}))
@@ -161,7 +143,7 @@ func malformedSentinel(t *testing.T, s Subject) {
 	other := anotherFamily(s.Family)
 	for row, data := range map[string]string{
 		"another family's sentinel":        fmt.Sprintf(`{"key":%q,"family":%q,"cutover":"done"}`, s.SentinelKey, other),
-		"a sentinel under another key":     fmt.Sprintf(`{"key":%q,"family":%q,"cutover":"done"}`, consumernames.PGSentinelKey(other), s.Family),
+		"a sentinel under another key":     fmt.Sprintf(`{"key":"another-sentinel","family":%q,"cutover":"done"}`, s.Family),
 		"a field this build does not know": fmt.Sprintf(`{"key":%q,"family":%q,"cutover":"done","epoch":2}`, s.SentinelKey, s.Family),
 		"a STREAM.INFO answer":             `{"type":"io.nats.jetstream.api.v1.stream_info_response","total":0}`,
 	} {

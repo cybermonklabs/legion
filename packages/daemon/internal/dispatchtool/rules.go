@@ -19,14 +19,11 @@ var ReadCommands = []string{
 	"answers", "whoami", "limits", "handoff-read", "steps", "plans", "results", "inbox",
 }
 
-var WriteCommands = []string{"comment", "message", "send-to-agent", "resolve-comment"}
-
-var marked = []string{"comment", "message", "send-to-agent"}
+var WriteCommands = []string{"comment", "resolve-comment"}
 
 type Place struct {
 	Ask      string
 	Comments []string
-	Message  string
 	Session  string
 }
 
@@ -112,22 +109,34 @@ func aimRefusal(argv []string, stdin string, place Place) string {
 }
 
 func (p Place) aimedBy(command, field, value string) string {
-	switch {
-	case command == "comment" && field == "--reply-to-ask" && namesID(itemID(value, "ask"), p.Ask, true):
-		return "on the thread of ask " + p.Ask
-	case command == "comment" && field == "--reply-to":
-		id := itemID(value, "comment")
+	if command != "comment" {
+		return ""
+	}
+	if field == "--session" && p.Session != "" && value == p.Session {
+		return "to session " + p.Session
+	}
+	for _, kind := range placedBy[field] {
+		id := itemID(value, kind)
+		if kind == "ask" {
+			if namesID(id, p.Ask) {
+				return "on the thread of ask " + p.Ask
+			}
+			continue
+		}
 		for _, comment := range p.Comments {
-			if namesID(id, comment, false) {
+			if namesID(id, comment) {
 				return "in the thread of comment " + comment
 			}
 		}
-	case (command == "message" || command == "send-to-agent") && field == "--in-reply-to" && namesID(itemID(value, "message"), p.Message, false):
-		return "under message " + p.Message
-	case command == "send-to-agent" && field == "--session" && p.Session != "" && value == p.Session:
-		return "to session " + p.Session
 	}
 	return ""
+}
+
+var placedBy = map[string][]string{
+	"--reply-to-ask": {"ask"},
+	"--reply-to":     {"comment"},
+	"--under":        {"ask", "comment", "message"},
+	"--responds-to":  {"ask", "comment"},
 }
 
 func itemID(value, kind string) string {
@@ -135,7 +144,9 @@ func itemID(value, kind string) string {
 	if !ok {
 		return value
 	}
-	ref, _, _ = strings.Cut(ref, "#")
+	if hash := strings.IndexByte(ref, '#'); hash >= 0 && strings.HasPrefix(ref[hash+1:], "b-") {
+		ref = ref[:hash]
+	}
 	at := strings.LastIndex(ref, "/"+kind+"/")
 	if at < 0 {
 		return value
@@ -143,7 +154,7 @@ func itemID(value, kind string) string {
 	return ref[at+len(kind)+2:]
 }
 
-func namesID(value, id string, prefixes bool) bool {
+func namesID(value, id string) bool {
 	if value == "" || id == "" {
 		return false
 	}
@@ -158,7 +169,7 @@ func namesID(value, id string, prefixes bool) bool {
 	if got, err := uuid.Parse(whole); err == nil {
 		return got == want
 	}
-	return prefixes && idPrefix.MatchString(value) && strings.HasPrefix(want.String(), strings.ToLower(value))
+	return idPrefix.MatchString(value) && strings.HasPrefix(want.String(), strings.ToLower(value))
 }
 
 var idPrefix = regexp.MustCompile(`^[0-9a-fA-F][0-9a-fA-F-]{7,}$`)
@@ -185,7 +196,7 @@ func Mark(question string, seq int) string {
 }
 
 func withMark(argv []string, stdin, mark string) ([]string, string, int) {
-	if !slices.Contains(marked, argv[0]) {
+	if argv[0] != "comment" {
 		return argv, stdin, 0
 	}
 	run, longest, markUnits := slices.Clone(argv), 0, Units16(mark)

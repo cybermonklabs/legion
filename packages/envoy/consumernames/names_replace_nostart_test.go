@@ -8,16 +8,6 @@ import (
 	"time"
 )
 
-// A replace reserved with no start (Replace at start 0, Dispatch's take-over) has destroyed
-// nothing, so a call that settles it without creating closes it with the record as it was before
-// the reservation: the saved start stands (plan §2's Step 0 row "replace with no start yet").
-// Here the record proved start 7; Replace(sel, 0) reserves and its process stops before it reads
-// the predecessor's floor (Config.Reserved fails). A Cleanup then settles the open replace: the
-// operation closes, the candidate is retired, and the start is still 7, so once the current is gone
-// the next Ensure creates at 7. The control is a replace that a call which creates settles: its
-// start is read from the predecessor's floor, as before. Before, the reservation wrote start 0 and
-// the Cleanup closed the replace at 0, and the next Ensure answered ErrNoSafeStart though the record
-// had proved 7.
 func TestAReplaceReservedWithNoStartKeepsTheSavedStart(t *testing.T) {
 	const key = "ses-1"
 	ctx := context.Background()
@@ -30,7 +20,7 @@ func TestAReplaceReservedWithNoStartKeepsTheSavedStart(t *testing.T) {
 		h.store.put(key, Record{Key: key, Current: "session~A", Start: 7})
 		stopping := h.names("p1")
 		stopped := errors.New("the process stopped after the reservation")
-		stopping.cfg.Reserved = func(context.Context, string, Op) error { return stopped }
+		stopping.cfg.Server = infoFails{h.server, stopped}
 		sel, err := stopping.Resolve(ctx, key)
 		if err != nil {
 			t.Fatal(err)
@@ -46,7 +36,7 @@ func TestAReplaceReservedWithNoStartKeepsTheSavedStart(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := newHarness()
 			reserveAndStop(t, h)
-			if _, err := h.names("p2").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p2").Cleanup(ctx, key); err != nil {
 				t.Fatalf("Cleanup over the open replace = %v", err)
 			}
 			rec := h.store.record(t, key)

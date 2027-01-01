@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -30,14 +29,13 @@ const maxRequestBytes = 1 << 20
 type Supervisor interface {
 	Machine(token claim.Token) (*supervise.Machine, bool)
 	MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error)
-	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error)
+	Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, func(), bool, error)
 	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
 	ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
 	ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error)
 	TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error)
 	GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error)
-	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error)
 }
 
@@ -45,7 +43,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	var req claim.RegisterRequest
 	if !s.readRegisterBody(w, r, &req) || !s.requireFields(w, r,
 		field{"bootToken", req.BootToken}, field{"sessionId", req.SessionID},
-		field{"ompSessionFile", req.OmpSessionFile}, field{"agentId", req.AgentID},
+		field{"agentId", req.AgentID},
 	) {
 		return
 	}
@@ -60,7 +58,18 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 			return
 		}
+		if !s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile}) {
+			return
+		}
 		s.registerController(w, r, req)
+		return
+	}
+	if req.OmpSessionFile == "" && (s.agentRun == nil || !s.agentRun(launch.Claim, launch.Generation)) {
+		if s.agentRun != nil {
+			s.refuse(w, r, http.StatusConflict, fmt.Sprintf("register refused: this registration supplies no transcript, and the daemon does not hold agent run generation %d of %s. A legacy process must supply its native transcript.", launch.Generation, launch.Claim))
+		} else {
+			s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile})
+		}
 		return
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)
@@ -71,7 +80,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not read the claim")
 			return
 		}
-		if found && c.State == supervise.StateRetired {
+		if found && c.State == supervise.StateQueued {
 			if c.Role == claim.RoleController && !s.controllerLaunched {
 				s.refuseOperatorControllerLaunch(w, r, launch, req.SessionID)
 				return
@@ -117,6 +126,9 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := m.Claim()
+	if s.claimRegistered != nil {
+		s.claimRegistered(c)
+	}
 	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
 		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
 	s.writeAnswer(w, r, AnswerRegister, http.StatusOK, claim.RegisterResponse{
@@ -227,44 +239,62 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	) || !s.requireGeneration(w, r, req.Generation) {
 		return
 	}
-	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
+	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
+	if s.refuseOtherGeneration(w, r, "ready", held, req.Generation) || s.refuseIfStaleClaim(w, r, held) {
 		return
 	}
 	ctx, decided := s.decision(r, req.ClaimToken)
 	defer decided()
-	if req.Capabilities == nil && s.roleHoldersChanged != nil {
-		if c := m.Claim(); c.Issue != "" && c.Role != claim.RoleController {
-			if err := s.roleHoldersChanged(ctx, c); err != nil {
-				s.log.Warn("api: refused a ready: the daemon could not queue the publication of its issue's role sessions",
-					"claim", c.Token, "issue", c.Issue, "error", err)
-				s.refuse(w, r, http.StatusServiceUnavailable, "the daemon could not queue the role publication; try the ready again")
-				return
-			}
-		}
-	}
+	var accepted supervise.Claim
 	err := m.Handle(ctx, supervise.RequestReady{
 		Claim: req.ClaimToken, Generation: req.Generation, Session: req.SessionID,
+		Publish: s.readyPublication(req),
+		Accepted: func(ctx context.Context, c supervise.Claim) {
+			accepted = c
+			if req.Capabilities == nil {
+				return
+			}
+			report := s.capabilityReport(c, req)
+			if s.capabilityReported != nil {
+				s.capabilityReported(ctx, c, report)
+			}
+		},
 	})
+	if errors.Is(err, errRolePublication) {
+		s.refuse(w, r, http.StatusServiceUnavailable, "the daemon could not queue the role publication; try the ready again")
+		return
+	}
 	if err != nil {
 		s.claimFailure(w, r, "ready", req.ClaimToken, err)
 		return
 	}
-	c := m.Claim()
-	if req.Capabilities != nil {
-		report := s.capabilityReport(c, req)
-		if s.capabilityReported != nil {
-			s.capabilityReported(ctx, c, report)
-		}
-	}
 	if s.claimReady != nil {
-		s.claimReady(c)
+		s.claimReady(accepted)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+var errRolePublication = errors.New("the daemon could not queue the publication of the issue's role sessions")
+
+func (s *server) readyPublication(req claim.ReadyRequest) func(context.Context, supervise.Claim) error {
+	if req.Capabilities != nil || s.roleHoldersChanged == nil {
+		return nil
+	}
+	return func(ctx context.Context, c supervise.Claim) error {
+		if c.Issue == "" || c.Role == claim.RoleController {
+			return nil
+		}
+		if err := s.roleHoldersChanged(ctx, c); err != nil {
+			s.log.Warn("api: refused a ready: the daemon could not queue the publication of its issue's role sessions",
+				"claim", c.Token, "issue", c.Issue, "error", err)
+			return errRolePublication
+		}
+		return nil
+	}
 }
 
 func (s *server) capabilityReport(c supervise.Claim, req claim.ReadyRequest) capabilities.Report {
@@ -296,12 +326,12 @@ func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 	) || !s.requireGeneration(w, r, req.Generation) {
 		return
 	}
-	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
+	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
+	if s.refuseOtherGeneration(w, r, "exit", held, req.Generation) || s.refuseIfStaleClaim(w, r, held) {
 		return
 	}
 	ctx, decided := s.decision(r, req.ClaimToken)
@@ -353,8 +383,8 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		var refused *supervise.RefusedError
-		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
-			s.refuseRetiredReport(w, r)
+		if errors.As(err, &refused) && refused.State == supervise.StateQueued {
+			s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim's session has ended; the report was not recorded")
 		} else {
 			s.claimFailure(w, r, "turn outcome", token, err)
 		}
@@ -394,13 +424,13 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		if !read {
 			return "", nil, false
 		}
-		if found && c.State == supervise.StateRetired {
+		if found && c.State == supervise.StateQueued {
 			if generation != launch.Generation {
 				s.refuseStaleGeneration(w, r, name, launch, generation)
 				return "", nil, false
 			}
 			if c.Generation == launch.Generation {
-				s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
+				s.writeFailure(w, r, http.StatusConflict, claimRetired, operation.endedRefusal())
 				return "", nil, false
 			}
 		}
@@ -411,9 +441,9 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		s.refuseStaleGeneration(w, r, name, launch, generation)
 		return "", nil, false
 	}
-	if held := m.View(); held.State == supervise.StateRetired {
+	if held := m.View(); held.State == supervise.StateQueued {
 		if held.Generation == launch.Generation {
-			s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
+			s.writeFailure(w, r, http.StatusConflict, claimRetired, operation.endedRefusal())
 		} else {
 			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		}
@@ -426,6 +456,14 @@ func (s *server) refuseStaleGeneration(w http.ResponseWriter, r *http.Request, n
 	s.log.Warn("api: refused a "+name+" reported for another generation", "claim", launch.Claim,
 		"launch", launch.Generation, "reported", generation)
 	s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
+}
+
+func (s *server) refuseOtherGeneration(w http.ResponseWriter, r *http.Request, name string, held supervise.Claim, generation uint64) bool {
+	if generation == held.Generation {
+		return false
+	}
+	s.refuseStaleGeneration(w, r, name, BootToken{Claim: held.Token, Generation: held.Generation}, generation)
+	return true
 }
 
 func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, caller claim.AgentCaller) (claim.Token, *supervise.Machine, bool) {
@@ -490,115 +528,25 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-type ReleaseRecord struct {
-	ID          int64    `json:"id"`
-	Issue       string   `json:"issue"`
-	Generation  uint64   `json:"generation"`
-	Roles       []string `json:"roles"`
-	At          string   `json:"at"`
-	BundleBytes int      `json:"bundleBytes"`
+const claimRetired = "CLAIM_RETIRED"
+
+func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token, secret string) string {
+	c, _, found, read := s.claimWithoutSecret(w, r, token, "a report", "the report", true)
+	if !read {
+		return "could not read the claim of the report"
+	}
+	if found && c.State == supervise.StateQueued && provesTerminalClaim(c, secret) {
+		reason := bootTurnOutcome.endedRefusal()
+		s.writeFailure(w, r, http.StatusConflict, claimRetired, reason)
+		return reason
+	}
+	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+	return claim.InvalidSecret.Message
 }
 
-type ResumeRecord struct {
-	ID          int64  `json:"id"`
-	Release     int64  `json:"release"`
-	Issue       string `json:"issue"`
-	Role        string `json:"role"`
-	Kind        string `json:"kind"`
-	At          string `json:"at"`
-	PodReadyAt  string `json:"podReadyAt,omitempty"`
-	FirstTurnAt string `json:"firstTurnAt,omitempty"`
-	Stuck       bool   `json:"stuck"`
-	Pause       int64  `json:"pause,omitempty"`
-}
-
-type HoldRecord struct {
-	ID      int64  `json:"id"`
-	Issue   string `json:"issue"`
-	Reason  string `json:"reason"`
-	Detail  string `json:"detail,omitempty"`
-	FirstAt string `json:"firstAt"`
-	At      string `json:"at"`
-	Passes  int64  `json:"passes"`
-}
-
-type ReleaseRecordsRequest struct {
-	ClaimToken claim.Token `json:"claimToken"`
-	Secret     string      `json:"secret"`
-	Since      string      `json:"since"`
-}
-
-type ReleaseRecordsResponse struct {
-	Releases []ReleaseRecord `json:"releases"`
-	Resumes  []ResumeRecord  `json:"resumes"`
-	Holds    []HoldRecord    `json:"holds"`
-}
-
-func (s *server) releaseRecords(w http.ResponseWriter, r *http.Request) {
-	var req ReleaseRecordsRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
-		field{"claimToken", string(req.ClaimToken)}, field{"secret", req.Secret}, field{"since", req.Since},
-	) {
-		return
-	}
-	token := req.ClaimToken
-	from, err := time.Parse(time.RFC3339, req.Since)
-	if err != nil {
-		s.refuse(w, r, http.StatusBadRequest, "since must be an RFC 3339 time: "+err.Error())
-		return
-	}
-	m, _, ok := s.authenticated(token, req.Secret)
-	if !ok {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
-		return
-	}
-	if s.releaseRecordStore == nil {
-		s.refuse(w, r, http.StatusInternalServerError, "the daemon keeps no release records")
-		return
-	}
-	records, err := s.releaseRecordStore.PodReleaseRecords(r.Context(), s.project, from.UTC())
-	if err != nil {
-		s.logRequestFailure(r, err, "api: the release records could not be read", "claim", token)
-		s.refuse(w, r, http.StatusInternalServerError, "read the release records: "+err.Error())
-		return
-	}
-	s.writeAnswer(w, r, AnswerReleaseRecords, http.StatusOK, releaseRecordsBody(records))
-}
-
-func releaseRecordsBody(records store.PodReleaseRecords) ReleaseRecordsResponse {
-	body := ReleaseRecordsResponse{
-		Releases: make([]ReleaseRecord, 0, len(records.Releases)),
-		Resumes:  make([]ResumeRecord, 0, len(records.Resumes)),
-		Holds:    make([]HoldRecord, 0, len(records.Holds)),
-	}
-	for _, release := range records.Releases {
-		roles := release.Roles
-		if roles == nil {
-			roles = []string{}
-		}
-		body.Releases = append(body.Releases, ReleaseRecord{ID: release.ID, Issue: release.Issue,
-			Generation: release.Generation, Roles: roles, At: recordedAt(release.At), BundleBytes: release.BundleBytes})
-	}
-	for _, resume := range records.Resumes {
-		body.Resumes = append(body.Resumes, ResumeRecord{ID: resume.ID, Release: resume.Release, Issue: resume.Issue,
-			Role: resume.Role, Kind: resume.Kind, At: recordedAt(resume.At), PodReadyAt: recordedAt(resume.PodReadyAt),
-			FirstTurnAt: recordedAt(resume.FirstTurnAt), Stuck: resume.Stuck, Pause: resume.Pause})
-	}
-	for _, hold := range records.Holds {
-		body.Holds = append(body.Holds, HoldRecord{ID: hold.ID, Issue: hold.Issue, Reason: hold.Reason,
-			Detail: hold.Detail, FirstAt: recordedAt(hold.FirstAt), At: recordedAt(hold.At), Passes: hold.Passes})
-	}
-	return body
-}
-
-func recordedAt(at time.Time) string {
-	if at.IsZero() {
-		return ""
-	}
-	return at.UTC().Format(time.RFC3339)
+func (s *server) removedReleaseRecordsRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED",
+		"This route is removed: the daemon releases no issue pod that a claim holds, so it keeps no release records, and nothing replaces this read.")
 }
 
 func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {

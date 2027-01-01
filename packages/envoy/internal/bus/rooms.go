@@ -19,69 +19,49 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
-// RoomSubjectPrefix starts the document-room subjects. A room subject is
-// dispatch.rooms.<document>.<kind>; the document and kind are nonempty UTF-8
-// NATS tokens without dots, wildcards, whitespace, or control characters.
-// A room subscription can replace either or both tokens with a whole-token *;
-// it cannot use >. A reply adds one NUID token to the request's subject, so
-// four-token room subscriptions do not receive replies. The requester
-// subscribes to its reply subject for the life of the request.
-// No other grant of Envoy's allows these subjects. The prefix is outside
-// notifications. so the notification stream does not store room traffic by
-// default. The room seal rejects other users' JetStream deliveries and keeps
-// the body private if such a user adds the subjects to a stream.
 const RoomSubjectPrefix = "dispatch.rooms."
 
+// RoomSealWindow is how far a room message's seal time can be from its receiver's clock, on either
+// side, for the message to open. A replay can arrive for twice as long, since a sender's clock can be
+// ahead.
+const RoomSealWindow = time.Minute
+
 var (
-	// ErrNotRoomSubject means an operation refused a subject outside the room grammar.
 	ErrNotRoomSubject = errors.New("not a room subject")
-	// ErrRoomsClosed means Close has begun on the rooms connection.
-	ErrRoomsClosed = errors.New("bus: rooms are closed")
-	// ErrNoResponders means the server found no subscriber for the room request.
-	ErrNoResponders = errors.New("no room responders")
-	// ErrNoDeadline means the request's context did not name a deadline.
-	ErrNoDeadline = errors.New("room request requires a deadline")
-	// ErrRepliesDropped accompanies the context error when a request hit a reply bound.
+	ErrRoomsClosed    = errors.New("bus: rooms are closed")
+	ErrNoResponders   = errors.New("no room responders")
+	ErrNoDeadline     = errors.New("room request requires a deadline")
 	ErrRepliesDropped = errors.New("room replies dropped")
 )
 
-// RoomMessage holds a room delivery. Only a request delivery carries an address for Reply.
 type RoomMessage struct {
 	Subject string
 	Data    []byte
+	Sent    time.Time
 	reply   string
 }
 
-// RoomQueueBound limits a subscription's receive channel to Messages and its
-// handler queue to Messages and Bytes. Both limits must be positive.
 type RoomQueueBound struct {
 	Messages, Bytes int
 }
 
-// RoomDrops counts drops at the handler queue, at the receive channel, and
-// during verification (wrong subject, invalid seal or time outside the window).
 type RoomDrops struct {
 	Queue, Channel, Unverified uint64
 }
 
-// RoomRetained counts the messages held in the receive channel and the messages
-// and payload bytes (data and headers) held in the handler queue.
 type RoomRetained struct {
 	ChannelMessages, QueueMessages, QueueBytes int
 }
 
-// RoomReplies counts the replies handed to the request's callback and the drops before it ended.
 type RoomReplies struct {
 	Read    int
 	Dropped RoomDrops
 }
 
-// RoomSubject builds a subject with one literal document token and one literal kind token.
 func RoomSubject(document, kind string) (string, error) {
 	return buildRoomSubject(document, kind, false)
 }
 
-// RoomPattern builds a subscription pattern. Either or both tokens may be "*".
 func RoomPattern(document, kind string) (string, error) {
 	return buildRoomSubject(document, kind, true)
 }
@@ -130,7 +110,6 @@ const (
 	roomStampSize   = 1 + 8
 	roomHeaderSize  = roomStampSize + chacha20poly1305.NonceSizeX
 	roomOverhead    = roomHeaderSize + chacha20poly1305.Overhead
-	roomSealWindow  = time.Minute
 )
 
 type roomSeal []cipher.AEAD
@@ -160,23 +139,23 @@ func (s roomSeal) seal(subject string, data []byte, now time.Time) []byte {
 	return s[0].Seal(wire, nonce, data, aad)
 }
 
-func (s roomSeal) open(subject string, wire []byte, now time.Time) ([]byte, bool) {
+func (s roomSeal) open(subject string, wire []byte, now time.Time) (data []byte, sent time.Time, ok bool) {
 	if len(wire) < roomOverhead || wire[0] != roomSealVersion {
-		return nil, false
+		return nil, time.Time{}, false
 	}
-	sent := time.UnixMilli(int64(binary.BigEndian.Uint64(wire[1:roomStampSize])))
-	if age := now.Sub(sent); age < -roomSealWindow || age > roomSealWindow {
-		return nil, false
+	sent = time.UnixMilli(int64(binary.BigEndian.Uint64(wire[1:roomStampSize])))
+	if age := now.Sub(sent); age < -RoomSealWindow || age > RoomSealWindow {
+		return nil, time.Time{}, false
 	}
 	aad := roomAssociatedData(wire, subject)
 	nonce, ciphertext := wire[roomStampSize:roomHeaderSize], wire[roomHeaderSize:]
 	dst := make([]byte, 0, len(wire)-roomOverhead)
 	for _, key := range s {
 		if data, err := key.Open(dst, nonce, ciphertext, aad); err == nil {
-			return data, true
+			return data, sent, true
 		}
 	}
-	return nil, false
+	return nil, time.Time{}, false
 }
 
 func roomAssociatedData(wire []byte, subject string) []byte {
@@ -185,13 +164,6 @@ func roomAssociatedData(wire []byte, subject string) []byte {
 	return append(aad, subject...)
 }
 
-// Rooms owns a Client dedicated to document rooms. Core NATS echoes a connection's
-// publishes to its own matching subscriptions. One publisher's messages reach
-// a subscription in the order sent; there is no ordering across publishers.
-//
-// The connection is separate from other clients: a channel drop sets the NATS
-// connection's last error (nats.go v1.55.0, nats.go:4142), which could otherwise
-// affect confirmation of another client's core publishes.
 type Rooms struct {
 	client *Client
 	seal   roomSeal
@@ -201,9 +173,6 @@ type Rooms struct {
 	closed atomic.Bool
 }
 
-// NewRooms copies the keys and takes ownership of client on success. Do not
-// share client with other operations or add more reconnect hooks after
-// calling NewRooms. The first key seals; every key can open.
 func NewRooms(client *Client, keys [][]byte) (*Rooms, error) {
 	seal, err := newRoomSeal(keys)
 	if err != nil {
@@ -212,7 +181,6 @@ func NewRooms(client *Client, keys [][]byte) (*Rooms, error) {
 	return newRooms(client, seal), nil
 }
 
-// ConnectRooms validates and copies keys before making the dedicated client.
 func ConnectRooms(urls []string, keys [][]byte, options ...ConnectOption) (*Rooms, error) {
 	seal, err := newRoomSeal(keys)
 	if err != nil {
@@ -225,20 +193,22 @@ func ConnectRooms(urls []string, keys [][]byte, options ...ConnectOption) (*Room
 	return newRooms(client, seal), nil
 }
 
+// CheckRoomKeys returns the error that ConnectRooms gives for keys, before a caller reads the credential to connect with.
+func CheckRoomKeys(keys [][]byte) error {
+	_, err := newRoomSeal(keys)
+	return err
+}
+
 func newRooms(client *Client, seal roomSeal) *Rooms {
 	r := &Rooms{client: client, seal: seal, subs: make(map[*RoomSubscription]struct{})}
 	client.AddReconnectHook(r.rebind)
 	return r
 }
 
-// Connected reports whether the client has a live connection.
 func (r *Rooms) Connected() bool { return r.client.Connected() }
 
-// ConnectionChanged returns a channel that closes at the next connection event.
 func (r *Rooms) ConnectionChanged() <-chan struct{} { return r.client.ConnectionChanged() }
 
-// MaxPayload returns the largest message body that fits the server's payload
-// limit after sealing, or zero before the first connection.
 func (r *Rooms) MaxPayload() int64 {
 	r.client.mu.Lock()
 	conn, awaiting := r.client.Conn, r.client.awaitingConnection
@@ -249,9 +219,6 @@ func (r *Rooms) MaxPayload() int64 {
 	return max(0, conn.MaxPayload()-roomOverhead)
 }
 
-// Close refuses new operations with ErrRoomsClosed, ends the subscriptions and
-// drains the connection if it is up. During an outage it closes the connection
-// without draining. It does not wait for handlers. Later calls return nil.
 func (r *Rooms) Close() error {
 	if !r.closed.CompareAndSwap(false, true) {
 		return nil
@@ -275,9 +242,6 @@ func (r *Rooms) Close() error {
 	return errors.Join(err, drainErr)
 }
 
-// Publish sends one sealed core message. It does not wait for a connection or
-// confirm receipt. An oversized body returns ErrTooLarge; an outage returns ErrReconnecting.
-// Once Close begins, Publish returns ErrRoomsClosed instead.
 func (r *Rooms) Publish(subject string, data []byte) error {
 	if r.closed.Load() {
 		return ErrRoomsClosed
@@ -288,9 +252,6 @@ func (r *Rooms) Publish(subject string, data []byte) error {
 	return r.publish(subject, data)
 }
 
-// Reply seals data and sends it to the reply address of request. It refuses a missing address
-// or one that is not the request's subject followed by one literal UTF-8
-// token. Once Close begins, Reply returns ErrRoomsClosed.
 func (r *Rooms) Reply(request RoomMessage, data []byte) error {
 	if r.closed.Load() {
 		return ErrRoomsClosed
@@ -303,7 +264,7 @@ func (r *Rooms) Reply(request RoomMessage, data []byte) error {
 
 func (r *Rooms) publish(subject string, data []byte) error {
 	conn := r.client.Connection()
-	wire, err := r.prepareSend(conn, subject, "", data)
+	wire, err := r.prepareSend(context.Background(), conn, subject, "", data)
 	if err == nil {
 		err = roomSendError(conn, conn.Publish(subject, wire), len(data))
 	}
@@ -313,14 +274,23 @@ func (r *Rooms) publish(subject string, data []byte) error {
 	return err
 }
 
-func (r *Rooms) prepareSend(conn *nats.Conn, subject, reply string, data []byte) ([]byte, error) {
+func (r *Rooms) prepareSend(ctx context.Context, conn *nats.Conn, subject, reply string, data []byte) ([]byte, error) {
 	if err := checkRoomSubjectSize(len(subject) + len(reply)); err != nil {
 		return nil, err
 	}
-	if conn == nil || !conn.IsConnected() {
+	if conn == nil {
 		return nil, Reconnecting(nats.ErrConnectionReconnecting)
 	}
-	if int64(len(data)) > conn.MaxPayload()-roomOverhead {
+	report, answered := readWithin(ctx, func() connectionReport {
+		return connectionReport{up: conn.IsConnected(), maxPayload: conn.MaxPayload()}
+	})
+	if !answered {
+		return nil, reconnectWaitEnded(ctx)
+	}
+	if !report.up {
+		return nil, Reconnecting(nats.ErrConnectionReconnecting)
+	}
+	if int64(len(data)) > report.maxPayload-roomOverhead {
 		return nil, roomSendError(conn, nats.ErrMaxPayload, len(data))
 	}
 	return r.seal.seal(subject, data, time.Now()), nil
@@ -347,15 +317,6 @@ func roomSendError(conn *nats.Conn, err error, size int) error {
 	}
 }
 
-// Subscribe runs handler on one worker in arrival order. The separate forward
-// goroutine calls dropped, if non-nil, for a message over the queue's bound;
-// dropped must return at once. A channel drop does not carry a message to either
-// function: it increments the channel drop count and signals Lost instead.
-//
-// A subscription made before the first connection is sent when it connects.
-// nats.go resends the subscription on a reconnect in place. On a replacement
-// connection, Rooms binds the open subscription again.
-// Once Close begins, Subscribe returns ErrRoomsClosed.
 func (r *Rooms) Subscribe(pattern string, bound RoomQueueBound, handler func(RoomMessage), dropped func(RoomMessage)) (*RoomSubscription, error) {
 	if r.closed.Load() {
 		return nil, ErrRoomsClosed
@@ -379,30 +340,6 @@ func (r *Rooms) Subscribe(pattern string, bound RoomQueueBound, handler func(Roo
 	return sub, nil
 }
 
-// Request sends a sealed message once and calls each on the calling goroutine
-// until it returns true or the context ends. A callback and a deadline are
-// required. Request unsubscribes from the reply subject before returning.
-//
-// ErrNoResponders means no subscription matched, not that a particular
-// responder is absent. A member's document-wide pattern counts as a match.
-// To probe an owner, use a kind that only the owner subscribes to, by its exact
-// name. An empty sealed reply is still a reply.
-//
-// The message goes out through the client's confirmed publish (publishConfirmed), and an oversized
-// message is still ErrTooLarge. A publish the server refuses under the connection's grant still
-// ends at the request's deadline, as it always has. An outage before the send returns
-// ErrReconnecting. A reconnect in place resends the reply subscription (nats.go v1.55.0,
-// nats.go:3599-3604), so a drop the connection reconnects from in place keeps the wait, and so
-// does a drop that failed the flush of the confirmed publish: a reply sent once the connection is
-// back is taken. A replacement does not resend it, so the request ends with
-// ErrRequestLostWithConnection when the client replaces its connection, and when the connection
-// is closed while the client runs, which comes before the replacement, not with ErrNoResponders
-// and not at its deadline; that error does not match nats.ErrConnectionClosed. A client stopped
-// apart from its Rooms is no such close: a request it cut off waits for its context. A query
-// that the responder's channel drops also goes unanswered; treat that deadline as a refusal. If
-// the receive channel or handler queue dropped replies, the context error also wraps
-// ErrRepliesDropped; the drops end no wait. Close ends an in-flight request with ErrRoomsClosed
-// and refuses new requests with the same error.
 func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound RoomQueueBound, each func(RoomMessage) (done bool)) (replies RoomReplies, err error) {
 	if r.closed.Load() {
 		return replies, ErrRoomsClosed
@@ -427,7 +364,7 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 	changed := r.client.ConnectionChanged()
 	conn := r.client.Connection()
 	reply := subject + "." + nuid.Next()
-	wire, err := r.prepareSend(conn, subject, reply, data)
+	wire, err := r.prepareSend(ctx, conn, subject, reply, data)
 	if err != nil {
 		return replies, err
 	}
@@ -439,14 +376,11 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 		return replies, roomSendError(conn, err, len(data))
 	}
 	defer func() {
-		closeErr := sub.Close()
+		_ = sub.Close()
 		replies.Dropped = sub.Dropped()
 		if (err == context.DeadlineExceeded || err == context.Canceled) &&
 			(replies.Dropped.Queue != 0 || replies.Dropped.Channel != 0) {
 			err = fmt.Errorf("%w: %w", ErrRepliesDropped, err)
-		}
-		if closeErr != nil {
-			err = errors.Join(err, closeErr)
 		}
 	}()
 	if err := ctx.Err(); err != nil {

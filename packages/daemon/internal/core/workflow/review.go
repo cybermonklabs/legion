@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
@@ -14,18 +15,9 @@ type ReviewDecision struct {
 	Body      string
 	Person    bool
 	Refused   string
-	Deferred  DeferredStuck
 	ToldHead  string
 	ToldState string
 	Told      []StuckTold
-}
-
-type DeferredStuck struct {
-	Repo    string
-	Number  int64
-	Head    string
-	Record  string
-	Version int64
 }
 
 type StuckTold struct {
@@ -55,12 +47,14 @@ const (
 	MergeStateUnstable = "unstable"
 	MergeStateHasHooks = "has_hooks"
 	MergeStateBlocked  = "blocked"
+	MergeStateBehind   = "behind"
 	MergeStateUnknown  = "unknown"
 
 	MergeabilityUnknown   = "UNKNOWN"
 	MergeabilityMergeable = "MERGEABLE"
 
-	HeadChecksRunning = "running"
+	HeadChecksRunning   = "running"
+	HeadChecksConcluded = "concluded"
 )
 
 const (
@@ -69,8 +63,6 @@ const (
 	TypeTesting        = "testing"
 	TypeReview         = "review"
 )
-
-const noCommit = "0000000000000000000000000000000000000000"
 
 const (
 	nullMergeableFloor     = 90 * 1000
@@ -220,12 +212,15 @@ func approvalStands(pr PullRequest, reviewed string) bool {
 }
 
 func approvalSetAside(pr PullRequest, reviewed string) bool {
-	return reviewed != "" && !approvalStands(pr, reviewed) && !codeOnItsWay(pr)
+	return reviewed != "" && reviewed != pr.Head && !codeOnItsWay(pr)
 }
 
 func codeOnItsWay(pr PullRequest) bool {
 	return slices.ContainsFunc(pr.Pushes, func(p Push) bool {
-		return p.SHA != noCommit && (p.Before == "" || p.Before == pr.Head)
+		if isHead(p.SHA) && strings.Trim(p.SHA, "0") == "" {
+			return false
+		}
+		return p.Before == "" || p.Before == pr.Head
 	})
 }
 
@@ -240,9 +235,9 @@ func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest) bool {
 
 func mergeOutcomeOf(pr PullRequest, at core.Time) mergeOutcome {
 	switch {
-	case pr.MergeState == MergeStateClean || pr.MergeState == MergeStateUnstable || pr.MergeState == MergeStateHasHooks:
+	case pr.MergeState == MergeStateClean || pr.MergeState == MergeStateUnstable || pr.MergeState == MergeStateHasHooks || pr.MergeState == MergeStateBehind:
 		return mergeEndsRound
-	case pr.MergeState == "", pr.ConflictRead != "" && pr.ConflictRead == pr.Head, pr.Checks == "":
+	case pr.MergeState == "", pr.ConflictRead != "" && pr.ConflictRead == pr.Head, !checkEvidenceOnHead(pr):
 		return mergeWaitsQuietly
 	case pr.MergeState != MergeStateBlocked && pr.MergeState != MergeStateUnknown:
 		return mergeWaitsTold
@@ -264,15 +259,15 @@ func mergeOutcomeOf(pr PullRequest, at core.Time) mergeOutcome {
 	return mergeEndsRound
 }
 
+func checkEvidenceOnHead(pr PullRequest) bool {
+	return pr.Checks != "" || pr.EvidenceReadAt == pr.StateReadAt && pr.HeadChecks == HeadChecksConcluded
+}
+
 func nullOutlived(nulls int64, since, last, at core.Time) bool {
 	if nulls < 1 || since == 0 {
 		return false
 	}
 	return nulls >= 2 && last-since >= nullMergeableFloor || at-since >= nullMergeableTellAfter
-}
-
-func reviewedConflictingHead(row Row, pr PullRequest) bool {
-	return pr.State == PullRequestOpen && conflictRound(pr) && row.Record != "" && row.Commit == pr.Head && row.Decision.State == ""
 }
 
 func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
@@ -297,23 +292,6 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 			st.tellStuckMergeState(t, row, r)
 			st.openRound(ti, worked)
 			return
-		}
-		stuck, has := st.s.PullRequest, st.s.PullRequest.State != ""
-		if r.other > 0 {
-			stuck, has = st.s.Linked[r.other-1], true
-		}
-		if r.cause == stuckUndecided && has {
-			if row.Decision.Deferred != (DeferredStuck{}) {
-				if deferredFor(row, stuck) {
-					st.openRound(ti, worked)
-					return
-				}
-				st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
-			}
-			if reviewedConflictingHead(row, stuck) && owedMergeForward(st.s, stuck, Reviewing) {
-				st.openRound(ti, worked)
-				return
-			}
 		}
 		if r.stuckAs(before) {
 			st.openRound(ti, worked)
@@ -354,18 +332,22 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 	var approvals []Attestation
 	for _, id := range inputs {
 		input, _ := taskOf(st.s.Tasks, id)
+		source, ready := attestedRevision(t, input, false)
+		if !ready {
+			return false
+		}
 		a, read := evidenceOf(st.s.Evidence, id, t.ID, t.At)
 		of := a.Entry == entry.Entry && a.Attempt == t.JoinAttempt
 		if read && of && a.Verdict == VerdictFail {
 			return false
 		}
-		read = read && of && a.SourceHead == input.PassedHead && a.ReadHead == head && a.Verdict == VerdictRead
-		constructed := head == input.PassedHead || t.JoinedHead == head && headOf(t.JoinedInputs, id) == input.PassedHead
-		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) || !constructed && !read {
+		read = read && of && a.SourceHead == source && a.ReadHead == head && a.Verdict == VerdictRead
+		constructed := head == source || t.JoinedHead == head && headOf(t.JoinedInputs, id) == source
+		if !constructed && !read {
 			return false
 		}
 		approvals = append(approvals, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry,
-			Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictPass, Report: row.Record})
+			Attempt: t.JoinAttempt, SourceHead: source, ReadHead: head, Verdict: VerdictPass, Report: row.Record})
 	}
 	for _, a := range approvals {
 		st.s.Evidence = putAttestation(st.s.Evidence, a)
@@ -446,8 +428,11 @@ func (st *stepping) tellRejection(t Task, row Row, other int) {
 		return
 	}
 	st.tellReviewerOnce(t, row, other, kind, func(pull, head string) string {
-		if kind == ToldLinkedUndecided {
+		switch {
+		case kind == ToldLinkedUndecided:
 			return linkedUndecidedWords(pull, head, t.ID)
+		case onMain(t):
+			return ownWorkOnMainWords(pull, head, t.ID)
 		}
 		return failureOnMainWords(pull, head, t.ID, failed)
 	})
@@ -476,22 +461,6 @@ func rejectedPull(s State, t Task, row Row, other int) (string, string) {
 		return prName(pr.Repo, pr.Number), head
 	}
 	return fmt.Sprintf("task %s's pull request", t.ID), row.Decision.Head
-}
-
-func deferredFor(row Row, pr PullRequest) bool {
-	waiting := row.Decision.Deferred
-	return pr.State == PullRequestOpen && waiting.Repo == pr.Repo && waiting.Number == pr.Number && waiting.Head == pr.Head &&
-		waiting.Record == row.Record && waiting.Version == row.Version
-}
-
-func withoutDeferred(row Row) Row {
-	d := row.Decision
-	d.Deferred = DeferredStuck{}
-	if d.Refused == "" && d.State == "" {
-		d = ReviewDecision{}
-	}
-	row.Decision = d
-	return row
 }
 
 func (st *stepping) tellStuckMergeState(t Task, row Row, r round) {
@@ -654,7 +623,7 @@ func (st *stepping) clearRejoinedRound(t Task, place int64, step LineStep) {
 }
 
 func decisionHeld(d ReviewDecision) bool {
-	return d.State != "" || d.Head != "" || d.Body != "" || d.Person || d.Refused != "" || d.Deferred != (DeferredStuck{}) ||
+	return d.State != "" || d.Head != "" || d.Body != "" || d.Person || d.Refused != "" ||
 		d.ToldHead != "" || d.ToldState != "" || len(d.Told) != 0
 }
 

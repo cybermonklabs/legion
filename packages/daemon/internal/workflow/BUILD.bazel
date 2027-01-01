@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_inner", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -7,17 +7,16 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    embedsrcs = ["workspace-after-release.txt"],
     importpath = "github.com/sjawhar/legion/daemon/internal/workflow",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/jjrevset",
         "//packages/daemon/internal/core/workflow",
-        "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/ghrepo",
@@ -35,9 +34,10 @@ go_library(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",
-        "//packages/daemon/internal/timewords",
         "//packages/daemon/internal/wait",
+        "//packages/envoy/cicase",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -48,12 +48,15 @@ go_test(
     name = "workflow_test",
     size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/workflow/workflow_test.tsv",
     data = [
         "handoff_line_extract.txt",  # keep
+        ":go_files",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/internal/admit:admit.go",  # keep
-        "//packages/daemon/internal/corerun/workflowcore:sources_for_close_census",  # keep
-        "//packages/daemon/internal/intake:all_files",  # keep
+        "//packages/daemon/internal/corerun/workflowcore:go_files",  # keep
+        "//packages/daemon/internal/intake:go_files",  # keep
+        "//packages/daemon/internal/intake:workflow_event_fixtures",  # keep
     ],
     deadline = 300,  # keep
     embed = [":workflow"],
@@ -66,6 +69,7 @@ go_test(
     tags = ["cpu:4"],  # keep
     tools = ["jj"],  # keep
     deps = [
+        "//packages/daemon/internal/admit",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
@@ -77,14 +81,12 @@ go_test(
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/dispatch",
-        "//packages/daemon/internal/dispatch/dispatchtest",
+        "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
-        "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/intake",
-        "//packages/daemon/internal/issuelock",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
@@ -107,9 +109,9 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
-        "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workerevent",
-        "//packages/envoy/lockwaittest",
+        "//packages/daemon/internal/workflow/workflowtest",
+        "//packages/envoy/dispatchwire/documents",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -118,12 +120,11 @@ go_test(
     ],
 )
 
-go_tagged_inner(
+# keep
+alias(
     name = "rig_binary",
-    of = "workflow_test",
-    data = [],
-    standalone = True,
-    tag = "e2e",
+    testonly = True,
+    actual = ":workflow_test_inner",
     visibility = ["//packages/daemon:__pkg__"],
 )
 
@@ -133,4 +134,10 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":workflow_test"],
+)
+
+# keep
+exports_files(
+    ["engine_dispatch.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

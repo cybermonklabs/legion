@@ -158,11 +158,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	}
 	alreadyOpen := sameDocument && record.ToldStanding(*stored) &&
 		(stored.LatestVersion == gate.LatestVersion || gate.Verdict != nil && gate.Basis == nil)
-	var before *record.DesignGate
-	if registered {
-		before = &held
-	}
-	if err := e.tellRegisteredBasis(ctx, tx, *issue, before, gate, alreadyOpen && sameBasis(stored.Basis, gate.Basis)); err != nil {
+	if err := e.tellRegisteredBasis(ctx, tx, *issue, gate, alreadyOpen && sameBasis(stored.Basis, gate.Basis)); err != nil {
 		return intake.Result{}, err
 	}
 	switch {
@@ -182,6 +178,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	switch {
 	case issue.AwaitingPerson():
 		e.logOnCommit(ctx, "workflow: a root waiting on a person is told its open gate by its resume", "issue", issue.Key, "version", gate.LatestVersion)
+		return intake.Result{}, e.store.KeepIssue(ctx, tx, *issue)
 	case !alreadyOpen:
 		if err := e.tellOpened(ctx, tx, fact.Issue, gate, reviewer); err != nil {
 			return intake.Result{}, err
@@ -546,9 +543,6 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	if err := e.basisArtifact(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.verificationChanged(ctx, tx, fact); err != nil {
-		return intake.Result{}, err
-	}
 	handover, err := e.personHandover(ctx, tx, fact)
 	if err != nil {
 		return intake.Result{}, err
@@ -582,7 +576,15 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		if err != nil || pending {
 			return intake.Result{}, err
 		}
-		if err := e.enqueue(ctx, tx, fact.Key, record.PersonHandoverStatusWrite("todo", fact.Issue.Status)); err != nil {
+		landed, err := record.OwnWriteLanded(ctx, e.store, tx, fact.Key, "todo", fact.Issue.LastSeq)
+		if err != nil || landed {
+			return intake.Result{}, err
+		}
+		write := record.PersonHandoverStatusWrite("todo", fact.Issue.Status)
+		if handover.root != nil && handover.root.StoppedBy != "" {
+			write.ApprovalSeq = fact.Mark.Seq
+		}
+		if err := e.enqueue(ctx, tx, fact.Key, write); err != nil {
 			return intake.Result{}, err
 		}
 		e.logOnCommit(ctx, "admission: queued a person's handover", "issue", fact.Key, "source", "approval")
@@ -607,17 +609,16 @@ func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 	}
 	e.warnOnCommit(ctx, "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover",
 		"issue", fact.Key, "artifact", fact.ArtifactID, "version", fact.Version, "actor", fact.Actor.Name(),
-		"approval_seq", fact.Mark.Seq, "status_change_seq", fact.StatusChangedSeq, "controller_told", outcome == record.RelaySent)
+		"approval_seq", fact.Mark.Seq, "status_change_seq", fact.StatusChangedSeq,
+		"kept", outcome == record.RelayKeptParked || outcome == record.RelayKept)
 	return nil
 }
 
 func (e *Engine) relayRefusedHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, root record.Issue, ref string) (record.RelayOutcome, error) {
-	reason := fmt.Sprintf("the approval, at Dispatch event %d, came before a change of %s's status: its status changed after the approval, by event %d, "+
-		"so Legion did not queue %s as the person's handover; set %s to todo to bring it back", fact.Mark.Seq, fact.Key, fact.StatusChangedSeq, fact.Key, fact.Key)
 	return record.RelayParkedDecision(ctx, tx, e.store, fact.Key, root, true,
 		record.ParkedDecision{Ref: ref, Decision: record.DecisionDesignApproved, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark),
 			Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version},
-		record.Notice{Version: fact.Version, Reason: reason}, e.cfg.Steps)
+		e.cfg.Steps)
 }
 
 func (e *Engine) recordHandover(ctx context.Context, tx pgx.Tx, gate record.DesignGate, fact intake.DispatchArtifact) error {
@@ -645,6 +646,14 @@ func (e *Engine) artifactIgnored(gate record.DesignGate, fact intake.DispatchArt
 	stale = review && !(fact.Kind == intake.DispatchArtifactApproved && readsVerdict(fact)) &&
 		(fact.Version < gate.LatestVersion || classify.StaleReview(gate, fact.Version, fact.Mark))
 	return ungated, stale
+}
+
+// withdrawsUnderDraft is a changes request on the version a gate holds approved, given after a later
+// version: it withdraws the approval that keeps the published gate open under that draft.
+func withdrawsUnderDraft(gate record.DesignGate, fact intake.DispatchArtifact) bool {
+	return fact.Kind == intake.DispatchArtifactChangesRequested && gate.Verdict == nil && gate.Basis == nil && !gate.Carried &&
+		gate.ApprovedVersion != nil && *gate.ApprovedVersion == fact.Version && fact.Version < gate.LatestVersion &&
+		!classify.StaleReview(gate, fact.Version, fact.Mark) && !gate.ApprovedMark.After(fact.Mark)
 }
 
 func readsVerdict(fact intake.DispatchArtifact) bool {
@@ -720,6 +729,13 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 		if fact.Kind == intake.DispatchArtifactVersion || fact.Kind == intake.DispatchArtifactDigest || carried {
 			return nil
 		}
+		if !ungated && withdrawsUnderDraft(gate, fact) {
+			withdrawn := gate
+			withdrawn.ApprovedVersion, withdrawn.ApprovedMark = nil, record.EventMark{}
+			if err := e.putGatePublished(ctx, tx, key, withdrawn, withdrawn.LatestVersion); err != nil {
+				return err
+			}
+		}
 		if stale && classify.SeedWanted(gate, gateFactOf(fact)) {
 			if err := e.seedOlderReview(ctx, tx, gate, fact); err != nil {
 				return err
@@ -789,6 +805,9 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 		}
 		if issue.AwaitingPerson() {
 			e.logOnCommit(ctx, "workflow: a root waiting on a person is told its gate's opening by its resume", "issue", key, "version", fact.Version)
+			if err := e.store.KeepIssue(ctx, tx, *issue); err != nil {
+				return err
+			}
 		} else if err := e.tellArtifactOpening(ctx, tx, gate, updated, fact, carried, withApproval); err != nil {
 			return err
 		}
@@ -1262,6 +1281,9 @@ func (e *Engine) tellChangesOnce(ctx context.Context, tx pgx.Tx, step record.Des
 	if byResume {
 		e.logOnCommit(ctx, "workflow: a changes request on a root waiting on a person is named by its resume, not by a notice",
 			"issue", fact.Key, "version", fact.Version)
+		if err := e.store.KeepIssue(ctx, tx, *issue); err != nil {
+			return err
+		}
 	}
 	return e.tellChanges(ctx, tx, fact.Key, step, fact.ArtifactID, fact.Version, fact.Reason, fact.Actor.Name(), fact.Mark, !byResume)
 }

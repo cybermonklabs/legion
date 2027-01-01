@@ -17,12 +17,14 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 	t.Run("every event that fails a claim", func(t *testing.T) {
 		for _, row := range []struct {
 			name    string
+			ends    ClaimState
 			drive   func(*testing.T) (*harness, time.Time)
 			cause   FailureCause
 			detail  string
 			budgets Budgets
 		}{{
 			name: "a launch the runtime refuses until the launch budget runs out",
+			ends: StateExhausted,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
 				h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
@@ -37,6 +39,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			budgets: Budgets{LaunchFailures: limit},
 		}, {
 			name: "a process that dies with work outstanding until the deaths run out",
+			ends: StateExhausted,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
 				h.reach(StateReady)
@@ -56,6 +59,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			budgets: Budgets{Deaths: limit},
 		}, {
 			name: "a process reported dead again after its charge, until the launch budget runs out",
+			ends: StateExhausted,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
 				h.launch()
@@ -80,6 +84,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			budgets: Budgets{LaunchFailures: limit},
 		}, {
 			name: "an agent that never registers before its deadline, until the launch budget runs out",
+			ends: StateExhausted,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
 				h.reach(StateRegistered)
@@ -98,6 +103,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			budgets: Budgets{LaunchFailures: limit},
 		}, {
 			name: "a relaunch onto the daemon's own plugin contract that runs out",
+			ends: StateExhausted,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
 				h.launch()
@@ -125,6 +131,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			budgets: Budgets{LaunchFailures: limit},
 		}, {
 			name: "prompt retirements that run out",
+			ends: StateExhausted,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
 				h.reach(StateReady)
@@ -148,6 +155,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			budgets: Budgets{PromptFailures: 3, PromptRetires: 2},
 		}, {
 			name: "a provider error that cannot clear",
+			ends: StateFailed,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := workingClaim(t)
 				at := h.clock.Now()
@@ -161,7 +169,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				h, at := row.drive(t)
 
-				h.wantState(StateFailed)
+				h.wantState(row.ends)
 				h.wantFailure(row.cause, row.detail, at)
 				h.wantBudgets(row.budgets)
 				if stored := h.store.load(h.token); stored.FailureCause != row.cause || stored.PendingCause != "" {
@@ -190,18 +198,18 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			name: "a suspended claim",
 			drive: func(t *testing.T) *harness {
 				h := newHarness(t)
-				h.reach(StateSuspended)
+				h.ended()
 				return h
 			},
 		}, {
-			name: "a claim that failed and was launched again",
+			name: "a claim that was exhausted and was launched again",
 			drive: func(t *testing.T) *harness {
 				h := newHarness(t)
 				h.launch()
 				for range limit {
 					h.observe(runtime.Gone)
 				}
-				h.wantState(StateFailed)
+				h.wantState(StateExhausted)
 				h.wantFailure(CauseDied, "launch failures ran out", epoch)
 				h.must(RequestRetry{Claim: h.token})
 				h.wantState(StateLaunching)
@@ -223,7 +231,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 		}
 	})
 
-	t.Run("an operator's retirement of a failed claim keeps the record", func(t *testing.T) {
+	t.Run("an operator's retirement of an exhausted claim keeps the record", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "the task"})
@@ -235,11 +243,11 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 		}
 		at := h.clock.Now()
 		h.observe(runtime.Gone)
-		h.wantState(StateFailed)
+		h.wantState(StateExhausted)
 
-		h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 		h.wantFailure(CauseDied, "deaths with work outstanding ran out", at)
 		h.wantBudgets(Budgets{Deaths: limit})
 	})
@@ -265,7 +273,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			t.Fatalf("the repoint returned %v, want the runtime's last refusal", err)
 		}
 
-		h.wantState(StateFailed)
+		h.wantState(StateExhausted)
 		h.wantFailure(CauseDied, "launch failures ran out", at)
 		h.wantBudgets(Budgets{LaunchFailures: limit})
 	})

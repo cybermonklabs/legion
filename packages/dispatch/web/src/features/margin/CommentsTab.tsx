@@ -1,8 +1,12 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useMemo } from "react";
 
+import { issueAsksQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
+import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
@@ -15,6 +19,7 @@ import type { AwayDraft } from "../conversation/unsent-drafts";
 import { type OfferedDraft, stoppedOfferOf } from "../conversation/useKeptDrafts";
 import { AskCard } from "../inbox/AskCard";
 import { MarginReadTogether } from "../refs/reference-reads-together";
+import { CardPlacesHeld } from "./card-stack";
 import { DecisionList } from "./DecisionCard";
 import { marginComposeKeptKey, marginComposeSendKey, useMargin } from "./margin-context";
 import { ThreadList } from "./ThreadList";
@@ -36,7 +41,7 @@ export interface MarginComposer {
 }
 
 interface CommentsTabProps {
-  actionFailure: CommentActionFailure | undefined;
+  actionFailures: ReadonlyMap<string, CommentActionFailure>;
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
@@ -59,8 +64,8 @@ interface CommentsTabProps {
   onAction: (id: string, action: MarginItemAction) => void;
   onEdit: SaveCommentEdit;
   onRetryAction: () => void;
-  onRetryAnsweredAsk: (() => void) | undefined;
-  onRetryComments: () => void;
+  onRetryAnsweredAsk: (() => Promise<unknown>) | undefined;
+  onRetryComments: () => Promise<unknown>;
   onSelectCard: (id: string, blockID: string | undefined) => void;
   onToggleThread: (key: string) => void;
   onToggleResolved: () => void;
@@ -84,7 +89,7 @@ export function MarginComposerSlot({
   composer: MarginComposer;
   hidden: boolean;
   isClosed: boolean;
-  onClose: (composer: MarginComposer, byReader: boolean) => void;
+  onClose: (composer: MarginComposer, byReader: boolean, emptyEscape?: boolean) => void;
   onKindChange: (artifact: string, kind: ComposerKind) => string | undefined;
   onScreen: boolean;
 }): ReactNode {
@@ -131,7 +136,7 @@ export function MarginComposerSlot({
         frame="pt-3"
         kind={composer.kind}
         mutationKey={sendKey}
-        onClose={(byReader) => onClose(composer, byReader)}
+        onClose={(byReader, emptyEscape) => onClose(composer, byReader, emptyEscape)}
         onSent={() => {}}
         owner={composer.owner}
         replyTo={null}
@@ -184,9 +189,22 @@ export const MarginAskCard = memo(function MarginAskCard({
   section: "needs-you" | "decided";
   selected: boolean;
 }): ReactNode {
+  const client = useQueryClient();
+  const recordAnswer = useCallback(
+    (id: string) => {
+      if (!(client instanceof DispatchQueryClient)) return;
+      const key =
+        owner.kind === "issue"
+          ? issueAsksQuery(owner.key).queryKey
+          : ["artifact", owner.artifactId, "asks"];
+      client.recordAskAnswer(key, id);
+    },
+    [client, owner]
+  );
   return (
     <div
       aria-current={selected ? "true" : undefined}
+      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: the ring keeps the corner of the question's card, which keeps main's class
       className={selected ? `rounded-xl ${highlightRing}` : undefined}
       data-margin-item={ask.id}
       data-margin-section={section}
@@ -197,7 +215,9 @@ export const MarginAskCard = memo(function MarginAskCard({
           artifactSlug={artifactSlug}
           documentLink={false}
           markRead
+          onAnswered={recordAnswer}
           owner={owner.kind === "document" ? owner : undefined}
+          showHighUrgency={section === "needs-you"}
           variant="compact"
         />
       </MarginReadTogether>
@@ -206,42 +226,46 @@ export const MarginAskCard = memo(function MarginAskCard({
 });
 
 export function CommentsTab({
-  actionFailure,
+  actionFailures,
   answeredAsksPending,
   arriving,
   artifactSlug,
-  commentsError,
   commentsFetching,
   commentsPending,
-  decisions,
   expandedThreadKey,
   editingCommentId,
   savingCommentEditId,
   onEditingChange,
-  historicalAsks,
   hoveredItemId,
   hoveredMarkId,
   isClosed,
   owner,
   blockPlacements,
   markPlacements,
-  needsYou,
   onAction,
   onEdit,
   onRetryAction,
-  onRetryAnsweredAsk,
   onRetryComments,
   onSelectCard,
   onToggleResolved,
   onToggleThread,
   pendingActionIds,
-  resolvedThreads,
-  foldedAskCount,
   selectedItemId,
   showResolved,
-  threads,
   viewerLogin,
+  ...current
 }: CommentsTabProps): ReactNode {
+  const { drawn, held, holdThroughPress } = useHeldThroughPress(current);
+  const {
+    commentsError,
+    decisions,
+    foldedAskCount,
+    historicalAsks,
+    needsYou,
+    onRetryAnsweredAsk,
+    resolvedThreads,
+    threads,
+  } = drawn;
   const decided = commentsError
     ? []
     : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
@@ -279,6 +303,7 @@ export function CommentsTab({
         aria-busy={arriving || undefined}
         aria-label="Margin review items"
         className="space-y-3"
+        onPointerDownCapture={holdThroughPress}
       >
         {askRows}
         {onRetryAnsweredAsk === undefined ? null : (
@@ -295,9 +320,9 @@ export function CommentsTab({
             retrying={commentsFetching}
           />
         ) : (
-          <>
+          <CardPlacesHeld.Provider value={held}>
             <ThreadList
-              actionFailure={actionFailure}
+              actionFailures={actionFailures}
               artifactSlug={artifactSlug}
               expandedThreadKey={expandedThreadKey}
               editingCommentId={editingCommentId}
@@ -347,7 +372,7 @@ export function CommentsTab({
                 message="No comments, asks, or suggestions on this document."
               />
             ) : null}
-          </>
+          </CardPlacesHeld.Provider>
         )}
       </section>
     </div>

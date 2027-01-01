@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -26,6 +27,11 @@ const (
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
 
+// PullRequestEventsHeardWithin is how recent a pull request delivery must be for
+// PullRequestEventsArrive to answer yes, so that an answer naming no pull request headed at its
+// commit may be held up to CommitPullHeldMost: the events that end such a hold are arriving.
+const PullRequestEventsHeardWithin = 24 * time.Hour
+
 func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error) {
 	var arrive bool
 	if err := q.QueryRow(ctx, `
@@ -33,7 +39,7 @@ func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error)
 			select 1 from applied_deliveries
 			where effect = $1 and applied_at > now() - $2::interval
 		)
-	`, effectPullRequestHead, CommitPullHeldMost).Scan(&arrive); err != nil {
+	`, effectPullRequestHead, PullRequestEventsHeardWithin).Scan(&arrive); err != nil {
 		return false, fmt.Errorf("read whether GitHub's pull request deliveries arrive: %w", err)
 	}
 	return arrive, nil
@@ -58,17 +64,25 @@ type dbWriter interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+const claimEffectQuery = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
+		on conflict (delivery_id, effect) do nothing`
+
 func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
 		return true, nil
 	}
-	tag, err := tx.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
-		on conflict (delivery_id, effect) do nothing`, delivery, effect)
+	tag, err := tx.Exec(ctx, claimEffectQuery, delivery, effect)
 	if err != nil {
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+func queueAttributionEffect(ctx context.Context, batch *store.WriteBatch) {
+	if delivery := deliveryIDOf(ctx); delivery != "" {
+		batch.Queue("", claimEffectQuery, delivery, effectAttribution)
+	}
 }
 
 func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error) {
@@ -89,8 +103,15 @@ func appliedOnce(ctx context.Context, db windowDB, effect string, write func(q d
 	return appliedInTx(ctx, db, effect, write)
 }
 
+func beginWindowWrite(ctx context.Context, db windowDB) (pgx.Tx, error) {
+	if pool, ok := db.(duty.Writer); ok {
+		return duty.BeginFenced(ctx, pool, pgx.TxOptions{})
+	}
+	return db.Begin(ctx)
+}
+
 func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q dbWriter) error) error {
-	tx, err := db.Begin(ctx)
+	tx, err := beginWindowWrite(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -109,7 +130,9 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 	receiptBefore := before.Add(AppliedDeliveriesKept - contracts.GitHubCIReceiptTTL)
 	var pruned int64
 	err := pool.QueryRow(ctx, `with removed as (
-			delete from applied_deliveries where applied_at < $1 returning delivery_id, effect
+			delete from applied_deliveries a where a.applied_at < $1 and not exists (
+				select 1 from delivery_owed_envelopes o where o.delivery_guid = a.delivery_id
+			) returning a.delivery_id, a.effect
 		), preserve as (
 			update ci_receipt_debts d set answered_through = d.raw_seq from removed a
 			where d.received_at >= $2 and d.answered_through < d.raw_seq

@@ -224,7 +224,7 @@ func TestGitHubCredentialBundlesEveryOwnerTheAppIsInstalledOn(t *testing.T) {
 	}
 }
 
-func TestABundleReadsEachAppsInstallationsFromGitHubAtEveryBuild(t *testing.T) {
+func TestABundleReadsEachAppsInstallationsAgainOnceTheHeldListIsFiveMinutesOld(t *testing.T) {
 	now := time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
 	var stderr bytes.Buffer
 	github := &keyModeGitHub{owners: []string{"acme", "sjawhar"}, slug: "legion-implementer"}
@@ -260,12 +260,13 @@ func TestABundleReadsEachAppsInstallationsFromGitHubAtEveryBuild(t *testing.T) {
 	}
 
 	github.installOn("thirdlabs")
+	now = now.Add(installationListKept)
 	bundle, err = credential(context.Background(), "", claim.RoleImplementer, issue)
 	if err != nil {
 		t.Fatalf("the bundle after the App was installed on a third account: %v", err)
 	}
 	if want := []string{"acme", "sjawhar", "thirdlabs"}; !slices.Equal(bundle.DirNames(), want) {
-		t.Errorf("the bundle holds %q, want %q: the installations are read at every build", bundle.DirNames(), want)
+		t.Errorf("the bundle holds %q, want %q: the installations are read again once the held list is five minutes old", bundle.DirNames(), want)
 	}
 	if asked := github.exchanges(); len(asked) != 3 {
 		t.Fatalf("exchanges over the two bundles = %v, want one new lease for thirdlabs", asked)
@@ -1105,9 +1106,9 @@ func TestTheBootsReadOfEachAppIsNoSetAPodIsComparedAgainst(t *testing.T) {
 			t.Errorf("Owners(%s) after the boot's proof = %q (read %v), want %q: a launch's addressing names its App's owners from the first launch on",
 				role, owners, read, booted)
 		}
-	}
-	if dirs := AddressingDirs(served, ghrepo.Renames{}, installed, nil, Roles, ghrepo.Repository{}); !slices.Equal(dirs, booted) {
-		t.Errorf("AddressingDirs after the boot's proof = %q, want the boot's owners %q: what a launch's addressing names them against", dirs, booted)
+		if dirs := AddressingDirs(served, ghrepo.Renames{}, installed, nil, role, ghrepo.Repository{}); !slices.Equal(dirs, booted) {
+			t.Errorf("AddressingDirs(%s) after the boot's proof = %q, want %q", role, dirs, booted)
+		}
 	}
 
 	implement := GitHubCredential(sourceOf(ownerTokens{}, installedOnOwners("acme", "sjawhar")), served, ghrepo.Renames{}, installed, nil, RoleApps{}, quietBundleLog())
@@ -1127,8 +1128,10 @@ func TestTheBootsReadOfEachAppIsNoSetAPodIsComparedAgainst(t *testing.T) {
 	if owners, _ := installed.Owners(Review); !slices.Equal(owners, booted) {
 		t.Errorf("Owners(review) = %q, want the boot's %q: no bundle of the review App has been built", owners, booted)
 	}
-	if dirs, want := AddressingDirs(served, ghrepo.Renames{}, installed, nil, Roles, ghrepo.Repository{}), []string{"acme"}; !slices.Equal(dirs, want) {
-		t.Errorf("AddressingDirs for a pod of both Apps = %q, want %q: the implement App's bundle read intersected with the review App's boot read", dirs, want)
+	for app, want := range map[AppRole][]string{Implement: {"acme", "sjawhar"}, Review: booted} {
+		if dirs := AddressingDirs(served, ghrepo.Renames{}, installed, nil, app, ghrepo.Repository{}); !slices.Equal(dirs, want) {
+			t.Errorf("AddressingDirs(%s) after the implement App's bundle = %q, want %q", app, dirs, want)
+		}
 	}
 
 	review := GitHubCredential(sourceOf(ownerTokens{}, installedOnOwners("acme", "sjawhar")), served, ghrepo.Renames{}, installed, nil, RoleApps{}, quietBundleLog())
@@ -1137,8 +1140,8 @@ func TestTheBootsReadOfEachAppIsNoSetAPodIsComparedAgainst(t *testing.T) {
 		t.Fatalf("the reviewer's bundle: %v", err)
 	}
 	for name, dirs := range map[string][]string{
-		"GitHubDirs":     GitHubDirs(served, ghrepo.Renames{}, installed, nil, Roles, ghrepo.Repository{}),
-		"AddressingDirs": AddressingDirs(served, ghrepo.Renames{}, installed, nil, Roles, ghrepo.Repository{}),
+		"GitHubDirs":                GitHubDirs(served, ghrepo.Renames{}, installed, nil, Roles, ghrepo.Repository{}),
+		"AddressingDirs for review": AddressingDirs(served, ghrepo.Renames{}, installed, nil, Review, ghrepo.Repository{}),
 	} {
 		if !slices.Equal(dirs, reviewed.DirNames()) {
 			t.Errorf("%s of the project for a pod of both Apps after both bundles = %q, want what both bundles read %q", name, dirs, reviewed.DirNames())
@@ -1423,4 +1426,32 @@ func TestAMintLeavesADirectoryOutOnlyOverAnAnswerAboutTheInstallation(t *testing
 			}
 		})
 	}
+}
+
+func TestRetroKeepsAReadOnlyLeaseBesideAReviewersWritableLease(t *testing.T) {
+	t.Parallel()
+	const retro claim.Role = "retro"
+	const issue = "ACME-2"
+	repo := ghrepo.MustParse("acme/widgets")
+	apps := RoleApps{Plan: func(context.Context, string, claim.Role) (Planned, error) {
+		return Planned{Defines: true, Type: "review"}, nil
+	}}
+	bundles := GitHubBundles(sourceOf(ownerTokens{}, installedOnOwners("acme")), servesOneOf(repo.String()),
+		ghrepo.Renames{}, NewInstalled(), nil, apps, quietBundleLog())
+	read := func(b *Bundles, role claim.Role, want string) {
+		t.Helper()
+		bundle, err := b.Bundle(t.Context(), issue, role, repo)
+		if err != nil {
+			t.Fatalf("mint the GitHub bundle for %s: %v", role, err)
+		}
+		if got := bundleTokens(t, bundle)[bundle.Default]; got != want {
+			t.Errorf("%s bundle uses %q, want %q", role, got, want)
+		}
+	}
+	first := bundles()
+	read(first, claim.RoleReviewer, "review-token-for-acme")
+	read(first, retro, "review-read-for-acme")
+	refresh := bundles()
+	read(refresh, retro, "review-read-for-acme")
+	read(refresh, claim.RoleReviewer, "review-token-for-acme")
 }

@@ -55,6 +55,27 @@ func TestRegisterIssuesASecretWhoseHashIsStoredBeforeTheResponse(t *testing.T) {
 	}
 }
 
+func TestAnAgentRunRegistersItsConversationWithoutATranscript(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps: config.DesignGateRootIssues.Steps(), Supervisor: h.supervisor, BootTokens: h.tokens,
+		Project: testProject, Controller: h.store,
+		AgentRun: func(got claim.Token, generation uint64) bool { return got == token && generation == 1 },
+	}).Handler
+	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: boot, SessionID: "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f", AgentID: "agent-1",
+		PluginContract: DaemonAPIVersion(),
+	}, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("register = %d, body %s; want the conversation saved without a transcript", recorder.Code, recorder.Body)
+	}
+	if got := h.stored(token); got.Session != "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f" || got.SessionFile != "" {
+		t.Fatalf("stored session = %q, transcript = %q", got.Session, got.SessionFile)
+	}
+}
+
 func TestRegisterRecordsThePluginContractAndTheOperatorViewShowsIt(t *testing.T) {
 	t.Parallel()
 	h := newHarnessUnrelaunchable(t)
@@ -214,17 +235,20 @@ func TestRegisterAnswers500AndNoSecretWhenTheStoreRefusesTheWrite(t *testing.T) 
 	}
 }
 
-func TestRegisterOnARetiredClaimIsRefusedWithTheMachinesReason(t *testing.T) {
+func TestRegisterOnAClosedTreesClaimIsRefusedWithTheMachinesReason(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	m, _ := h.supervisor.Machine(token)
 	if err := m.Handle(h.ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
-		t.Fatalf("stop: %v", err)
+		t.Fatalf("close: %v", err)
+	}
+	if state := h.stored(token).State; state != supervise.StateQueued {
+		t.Fatalf("the closed root is %s, want queued: the case's own premise", state)
 	}
 
 	wantRefusal(t, h.register(boot, "ses_architect"), http.StatusConflict,
-		"register refused: the claim is retired (the claim is retired)")
+		"register refused: the claim is queued (no launch has minted a boot token)")
 }
 
 func TestClaimRoutesRefuseABodyTheyDoNotRead(t *testing.T) {
@@ -538,7 +562,7 @@ func TestAWorkerExitReleasesAndRetiresTheClaim(t *testing.T) {
 	if recorder.Code != http.StatusNoContent {
 		t.Fatalf("exit = %d, want 204; body %s", recorder.Code, recorder.Body)
 	}
-	if stored := h.stored(token); stored.State != supervise.StateRetired || stored.Locator != nil {
+	if stored := h.stored(token); stored.State != supervise.StateQueued || stored.Locator != nil {
 		t.Fatalf("stored %+v, want the claim retired with no process", stored)
 	}
 	if releases := h.runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != token ||

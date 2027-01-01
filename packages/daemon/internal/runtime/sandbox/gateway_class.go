@@ -92,15 +92,7 @@ type markWant struct {
 	boot  int64
 }
 
-func (w markWant) high() bool {
-	switch w.rule {
-	case markByController:
-		return true
-	case markByRecord:
-		return w.class.High
-	}
-	return false
-}
+func (w markWant) high() bool { return w.class.HighFor(w.rule == markByController) }
 
 func (w markWant) counter() int64 {
 	if w.rule == markByController {
@@ -439,7 +431,7 @@ func (r *Runtime) WriteGatewayClass(ctx context.Context, target runtime.GatewayC
 	case target.Controller:
 		name = r.controllerSandboxName()
 	case target.Issue != "":
-		named, err := issueSandboxName(r.project, target.Issue)
+		named, err := r.issueSandbox(target.Issue)
 		if err != nil {
 			return runtime.GatewayClassWrite{}, fmt.Errorf("sandbox runtime: the Sandbox of %s: %w", target.Issue, err)
 		}

@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
+import { apiPath } from "./api-path";
 import type { WalkRoutePath } from "./two-builds-routes";
 
 export interface ReviewSeed {
@@ -10,8 +11,8 @@ export interface ReviewSeed {
   readonly broadcast: string;
   readonly projectDocumentSlug: string;
   readonly issueArtifactSlug: string;
+  readonly issueVideo?: { readonly issue: string; readonly slug: string };
   readonly priority: string;
-  readonly deliveryQuery: string;
   readonly readMarks: SeededReadMarks;
 }
 
@@ -51,10 +52,19 @@ function wideLayout(page: Page): boolean {
   return (page.viewportSize()?.width ?? 0) >= WIDE_LAYOUT_MIN_PX;
 }
 
-export function inboxApprovalDrawn(page: Page): Locator {
+export function inboxAnswerFootDrawn(page: Page): Locator {
   return page
     .getByTestId("inbox-pane")
-    .filter({ has: page.getByTestId("pane-approval-question") })
+    .locator("[data-held-foot]")
+    .filter({ has: page.locator("[data-ask-answer], [data-ask-box-controls]") });
+}
+
+export function inboxApprovalCardDrawn(page: Page): Locator {
+  return page
+    .getByTestId("inbox-pane")
+    .locator("article[data-ask-card]")
+    .filter({ has: page.locator("[data-ask-question]") })
+    .locator("[data-inbox-approval-content]")
     .getByRole("article", { exact: true, name: "Document" })
     .filter({ hasText: /\S/ });
 }
@@ -69,6 +79,18 @@ function documentDrawn(page: Page): readonly Locator[] {
   ];
 }
 
+export const issueFileVideoRoute = {
+  kind: "reviewed",
+  layers: ["scan"],
+  name: "issue-file-video",
+  path: (seed) => {
+    if (seed.issueVideo === undefined) throw new Error("the review corpus has no video issue");
+    return `/issues/${seed.issueVideo.issue}/artifacts/${seed.issueVideo.slug}`;
+  },
+  pattern: "/issues/:key/*",
+  ready: (page) => [page.locator("video[data-file-view-drawn]")],
+} satisfies ReviewRoute;
+
 export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
@@ -80,10 +102,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       const heading = page.getByRole("heading", { level: 1, name: /^Inbox( \d+)?$/ });
       const wideEnoughForPane = wideLayout(page);
       return wideEnoughForPane
-        ? [
-            heading,
-            page.getByRole("button", { name: "Skip to the answer" }).or(inboxApprovalDrawn(page)),
-          ]
+        ? [heading, inboxAnswerFootDrawn(page).first().or(inboxApprovalCardDrawn(page).first())]
         : [
             heading
               .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))
@@ -190,13 +209,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "issue-children",
     path: (seed) => `/issues/${seed.issue}/children`,
     pattern: "/issues/:key/*",
-    ready: (page) => {
-      const panel = page.locator("#issue-children-panel");
-      return [
-        panel.locator(":scope > ul > li").first(),
-        panel.getByTestId("issue-map").locator("[data-map-card]").first(),
-      ];
-    },
+    ready: (page) => [page.locator("#issue-children-panel > ul > li").first()],
   },
   {
     kind: "reviewed",
@@ -206,6 +219,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/issues/:key/*",
     ready: (page) => [page.getByTestId("artifact-spec")],
   },
+  issueFileVideoRoute,
   {
     kind: "reviewed",
     layers: bothLayers,
@@ -324,6 +338,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
     layers: ["scan"],
+    name: "project-finished",
+    path: (seed) => `/projects/${seed.project}/finished`,
+    pattern: "/projects/:key/finished",
+    ready: (page) => [page.getByRole("table", { exact: true, name: "Finished issues" })],
+  },
+  {
+    kind: "reviewed",
+    layers: ["scan"],
     name: "project-access",
     path: (seed) => `/projects/${seed.project}/access`,
     pattern: "/projects/:key/access",
@@ -347,14 +369,6 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       page.getByRole("heading", { level: 1, name: "Settings" }),
       page.getByText("No agent tokens yet.", { exact: true }),
     ],
-  },
-  {
-    kind: "reviewed",
-    layers: bothLayers,
-    name: "delivery",
-    path: (seed) => `/delivery?${seed.deliveryQuery}`,
-    pattern: "/delivery",
-    ready: (page) => [page.getByTestId("delivery-chart").locator("canvas").first()],
   },
   {
     kind: "reviewed",
@@ -398,16 +412,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "project-delivery",
     pattern: "/projects/:key/delivery",
     reason:
-      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
-      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
+      "It redirects to /projects/:key/issues, which the project-issues entry already reviews " +
+      "(e2e/pipeline.e2e.ts).",
   },
   {
     kind: "excluded",
     name: "project-pipeline",
     pattern: "/projects/:key/pipeline",
     reason:
-      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
-      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
+      "It redirects to /projects/:key/issues, which the project-issues entry already reviews " +
+      "(e2e/pipeline.e2e.ts).",
   },
   {
     kind: "excluded",
@@ -481,6 +495,13 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       "It opens the Inbox with Threads selected (ROUTES in web/src/route-data.ts), which the `inbox` entry reviews.",
   },
   {
+    kind: "excluded",
+    name: "delivery-redirect",
+    pattern: "/delivery",
+    reason:
+      "It opens the Inbox (ROUTES in web/src/route-data.ts), which the `inbox` entry reviews (e2e/pipeline.e2e.ts).",
+  },
+  {
     kind: "reviewed",
     layers: ["scan"],
     name: "credentials-machine",
@@ -530,23 +551,31 @@ export function routeRows(perRow: number): ReviewedRoute[][] {
   return rows;
 }
 
+const settleBound = { timeout: 0 } as const;
+
 export async function waitForRouteSettled(
   page: Page,
-  route: Pick<ReviewedRoute, "ready">,
+  route: Pick<ReviewedRoute, "name" | "ready">,
   requests: PageRequests
 ): Promise<void> {
   await waitForRouteDrawn(page, route);
   switch (requests.answers) {
     case "routes":
-      await waitForInboxCountUnmarked(page, requests.inFlight);
+      await waitForInboxCountUnmarked(page, route, requests.inFlight);
       return;
     case "server":
-      await expect(page.locator('[data-testid="artifact-header"].ring-2')).toHaveCount(0);
-      await waitForInboxCountQuiet(page, requests.inFlight);
+      await expect(
+        page.locator('[data-testid="artifact-header"].ring-2'),
+        `${route.name} kept an artifact header's landing ring`
+      ).toHaveCount(0, settleBound);
+      await waitForInboxCountQuiet(page, route, requests.inFlight);
       return;
     case "server, read only":
-      await expect(page.locator('[data-testid="artifact-header"].ring-2')).toHaveCount(0);
-      await waitForInboxCountUnmarked(page, requests.inFlight);
+      await expect(
+        page.locator('[data-testid="artifact-header"].ring-2'),
+        `${route.name} kept an artifact header's landing ring`
+      ).toHaveCount(0, settleBound);
+      await waitForInboxCountUnmarked(page, route, requests.inFlight);
       return;
     default:
       throw new Error(
@@ -557,12 +586,15 @@ export async function waitForRouteSettled(
 
 export async function waitForRouteDrawn(
   page: Page,
-  route: Pick<ReviewedRoute, "ready">
+  route: Pick<ReviewedRoute, "name" | "ready">
 ): Promise<void> {
   for (const locator of route.ready(page)) {
-    await expect(locator).toBeVisible();
+    await expect(locator, `${route.name} did not draw its ready fact`).toBeVisible(settleBound);
   }
-  await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
+  await expect(
+    page.locator("[data-markdown-pending]"),
+    `${route.name} kept a body that waits for its formatting`
+  ).toHaveCount(0, settleBound);
 }
 
 const INBOX_COUNT_QUIET_MS = 500;
@@ -571,11 +603,8 @@ const INBOX_COUNT_PENDING = "[data-inbox-count-pending]";
 
 function feedsInboxCount(url: string): boolean {
   const { pathname } = new URL(url);
-  return (
-    pathname === "/api/v1/credential-requests" ||
-    pathname === "/auth/whoami" ||
-    pathname.startsWith("/api/v1/me/")
-  );
+  const path = apiPath(pathname) ?? "";
+  return path === "credential-requests" || path.startsWith("me/") || pathname === "/auth/whoami";
 }
 
 type InFlightRequests = () => Promise<readonly string[]>;
@@ -647,7 +676,11 @@ export function topBarInboxBadge(page: Page): Locator {
     .getByText(/^Inbox( \d+)?$/);
 }
 
-async function waitForInboxCountQuiet(page: Page, inFlight: InFlightRequests): Promise<void> {
+async function waitForInboxCountQuiet(
+  page: Page,
+  route: Pick<ReviewedRoute, "name">,
+  inFlight: InFlightRequests
+): Promise<void> {
   const count = wideLayout(page) ? railInboxLink(page) : topBarInboxBadge(page);
   let held: string | undefined;
   let heldSince = Date.now();
@@ -663,14 +696,19 @@ async function waitForInboxCountQuiet(page: Page, inFlight: InFlightRequests): P
         return Date.now() - heldSince;
       },
       {
+        ...settleBound,
         intervals: [100],
-        message: `the Inbox number did not hold one value for ${INBOX_COUNT_QUIET_MS}ms with none of its requests in flight`,
+        message: `${route.name}: the Inbox number did not hold one value for ${INBOX_COUNT_QUIET_MS}ms with none of its requests in flight`,
       }
     )
     .toBeGreaterThanOrEqual(INBOX_COUNT_QUIET_MS);
 }
 
-async function waitForInboxCountUnmarked(page: Page, inFlight: InFlightRequests): Promise<void> {
+async function waitForInboxCountUnmarked(
+  page: Page,
+  route: Pick<ReviewedRoute, "name">,
+  inFlight: InFlightRequests
+): Promise<void> {
   const marked = page.locator(INBOX_COUNT_PENDING);
   let finalBefore = false;
   await expect
@@ -693,8 +731,9 @@ async function waitForInboxCountUnmarked(page: Page, inFlight: InFlightRequests)
         return "final";
       },
       {
+        ...settleBound,
         intervals: [20, 50, 100],
-        message: `the Inbox number stayed marked ${INBOX_COUNT_PENDING}, or a request that feeds it stayed in flight`,
+        message: `${route.name}: the Inbox number stayed marked ${INBOX_COUNT_PENDING}, or a request that feeds it stayed in flight`,
       }
     )
     .toBe("final");

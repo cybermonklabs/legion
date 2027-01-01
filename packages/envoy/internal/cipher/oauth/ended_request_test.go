@@ -166,7 +166,7 @@ func TestAnOAuthRequestThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 func TestAnExchangeThatEndedDuringItsKeyWaitWritesNoFailureLine(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, func(*oauth.Config) {}, keptCold("the exchange's caller leaves while its first read of the cluster's key set is held"))
 	registry := metrics.New()
 	answers := answer.NewAnswers(registry)
 	server := httptest.NewServer(answer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -237,15 +237,15 @@ const oauthRevocationFailedLine = "broker: OAuth revocation failed"
 
 var revocationForm = url.Values{"token": {"not-a-live-token"}, "token_type_hint": {"access_token"}, "client_id": {oauthwire.ClientID}}.Encode()
 
-func holdAccessTokens(t *testing.T, f *fixture) (pgx.Tx, uint32) {
+func holdTable(t *testing.T, f *fixture, table string) (pgx.Tx, uint32) {
 	t.Helper()
 	holder, err := f.pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(context.Background(), `lock table oauth_access_tokens in access exclusive mode`); err != nil {
-		t.Fatalf("hold oauth_access_tokens: %v", err)
+	if _, err := holder.Exec(context.Background(), `lock table `+table+` in access exclusive mode`); err != nil {
+		t.Fatalf("hold %s: %v", table, err)
 	}
 	return holder, holder.Conn().PgConn().PID()
 }
@@ -271,7 +271,7 @@ func TestAnOAuthRevocationThatEndedWritesNoFailureLine(t *testing.T) {
 	answers := answer.NewAnswers(registry)
 	server := httptest.NewServer(answer.Middleware(http.HandlerFunc(f.provider.Revoke), answers))
 	t.Cleanup(server.Close)
-	holder, pid := holdAccessTokens(t, f)
+	holder, pid := holdTable(t, f, "oauth_access_tokens")
 
 	ctx, cut := context.WithCancel(testwait.Context(t))
 	defer cut()
@@ -342,7 +342,7 @@ func TestAnOAuthRevocationThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 	f := newFixture(t)
 	registry := metrics.New()
 	answers := answer.NewAnswers(registry)
-	holdAccessTokens(t, f)
+	holdTable(t, f, "oauth_access_tokens")
 	server := httptest.NewServer(answer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bound, cancel := context.WithTimeout(r.Context(), 100*time.Millisecond)
 		defer cancel()

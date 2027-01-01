@@ -5,13 +5,17 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"testing"
+	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 type processPair struct {
@@ -22,6 +26,12 @@ type processPair struct {
 	taskB      *Service
 	serverB    *httptest.Server
 	gateB      *gatedAppends
+
+	roomsA, roomsB       *envoybus.Rooms
+	traceB               *storetest.StatementRecorder
+	busServer            *testnats.Server
+	catchUpsA, catchUpsB catchUpNotes
+	appendReleasesA      chan string
 }
 
 func newProcessPair(t *testing.T) processPair {
@@ -37,13 +47,6 @@ func newProcessPairTo(t *testing.T, logger *slog.Logger) processPair {
 func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock.Clock) processPair {
 	t.Helper()
 	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", logger, serviceClock)
-	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
-	return pair
-}
-
-func newResidentProcessPair(t *testing.T) processPair {
-	t.Helper()
-	pair := seededProcessPair(t, "First.\n\nSecond.\n", nil, nil, true)
 	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
 	return pair
 }
@@ -67,18 +70,33 @@ func seededProcessPair(t *testing.T, markdown string, logger *slog.Logger, servi
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	taskA, serverA := newTestServiceInstanceOnClock(t, database, logger, serviceClock)
+	deps := testServiceDeps(database)
+	deps.TestHooks, deps.Settle, deps.Logger, deps.Clock = testHooksOn, time.Hour, logger, serviceClock
+	taskA := newSeamService(t, deps)
 	if residentA {
 		holdRoomsResident(t, taskA)
 	}
-	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), logger, serviceClock)
-	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
-	serverB := newTestServer(t, taskB)
+	databaseB := storetest.SecondProcess(t, database)
+	gateB := newGatedAppends(databaseB, logger)
+	deps = testServiceDeps(databaseB)
+	deps.Persistence = gateB
+	deps.TestHooks, deps.Settle, deps.Logger, deps.Clock = testHooksOn, time.Hour, logger, serviceClock
+	taskB := newSeamService(t, deps)
+	testcleanup.Add(t, gateB.release)
+	waitForAnswers(t, taskA, taskB)
 	seedServiceText(t, taskA, artifactID, markdown)
 	return processPair{
 		database: database, artifactID: artifactID,
-		taskA: taskA, serverA: serverA,
-		taskB: taskB, serverB: serverB, gateB: gateB,
+		taskA: taskA, serverA: newTestServer(t, taskA),
+		taskB: taskB, serverB: newTestServer(t, taskB), gateB: gateB,
+	}
+}
+
+func waitForAnswers(t *testing.T, tasks ...*Service) {
+	t.Helper()
+	wait := roomWait(t)
+	for _, task := range tasks {
+		task.roomAnswerWait = func() time.Duration { return wait }
 	}
 }
 
@@ -91,7 +109,7 @@ func (pair processPair) runRoomSync(t *testing.T) {
 func (pair processPair) openReader(t *testing.T, server *httptest.Server, login string) *docstest.Peer {
 	t.Helper()
 	reader := connectWriter(t, server.URL, pair.artifactID, login)
-	if err := reader.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), roomWait(t)); err != nil {
+	if err := reader.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
 		t.Fatalf("%s's reader never received the document: %v", login, err)
 	}
 	return reader

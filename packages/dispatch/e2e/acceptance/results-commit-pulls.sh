@@ -7,7 +7,7 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/results_commit_pulls?sslmode=disable \
-         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/envoy-dispatch] [DEV_SIGNIN_LOGIN=alice] \
+         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] [DEV_SIGNIN_LOGIN=alice] \
          [RESULTS_COMMIT_PULLS_EVIDENCE_DIR=$TMPDIR/results-commit-pulls] results-commit-pulls.sh
        (DATABASE_URL names an empty database on this machine, which the server migrates)
 USAGE
@@ -31,7 +31,7 @@ readonly stamp
 readonly session="results-commit-pulls-$stamp"
 readonly repo=acme/widgets fork_repo=acme/forked
 readonly fixture="$e2e_dir/../../envoy/scripts/fixtures/github/recorded/pull_request-opened.json"
-readonly held_least=$((11 * 3600 + 50 * 60)) held_most=$((24 * 3600))
+readonly held_least=$((35 * 3600 + 50 * 60)) held_most=$((72 * 3600))
 
 declare -A sha
 for name in X1 X2 X3 X4 X5 N1 G1 P1 Y Y6 F1 F2 F9 D1 D2; do
@@ -41,7 +41,6 @@ readonly -A sha
 readonly key_commits=(X1 X2 X3 X4 X5 N1 G1 P1) fork_commits=(F1 F2)
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 [[ -z "$evidence" ]] || mkdir -p "$evidence"
 baseline_signin_key="$(openssl rand -hex 32)"
 
@@ -105,17 +104,25 @@ wait_value() {
 
 uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 
+pull_request_id() {
+  bun -e '
+    const { pullRequestIdOf } = await import(process.argv[1]);
+    console.log(pullRequestIdOf(Number(process.argv[2]), Number(process.argv[3])));
+  ' "$e2e_dir/fake-github-ids.ts" "$widgets_id" "$1"
+}
+
 pull_request_event() {
   jq -c --arg action "$1" --argjson number "$2" --arg sha "$3" --arg state "$4" --arg body "$5" \
-    --arg repo "$repo" --argjson id "$widgets_id" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-    def here: .full_name = $repo | .name = ($repo | split("/") | .[1]) | .owner.login = ($repo | split("/") | .[0]);
-    .action = $action | .number = $number | .installation.id = 1 | .repository |= (here | .id = $id)
-    | .pull_request |= (.number = $number | .state = $state | .merged = false | .merged_at = null
+    --arg repo "$repo" --argjson id "$widgets_id" --argjson pull_id "$(pull_request_id "$2")" \
+    --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    def here: .id = $id | .full_name = $repo | .name = ($repo | split("/") | .[1]) | .owner.login = ($repo | split("/") | .[0]);
+    .action = $action | .number = $number | .installation.id = 1 | .repository |= here
+    | .pull_request |= (.id = $pull_id | .number = $number | .state = $state | .merged = false | .merged_at = null
         | .merge_commit_sha = null | .closed_at = (if $state == "closed" then $at else null end)
         | .title = "the held commits driver, pull request \($number)" | .body = $body
         | .updated_at = $at | .html_url = "https://github.com/\($repo)/pull/\($number)"
         | .head.sha = $sha | .head.ref = "topic-\($number)" | .head.repo |= here
-        | .base.ref = "main" | .base.repo |= (here | .id = $id))' "$fixture"
+        | .base.ref = "main" | .base.repo |= here)' "$fixture"
 }
 
 deliver() {
@@ -292,14 +299,12 @@ for pair in "RCP $repo" "RCF $fork_repo"; do
   on a POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
     '{key: $k, name: "The held commits driver, \($k)", default_assignee: $l, actor: $a}')"
   want_status 201 setup "create the project $project"
-  # The default repository is a setting, which needs the settings scope: the signed-in person
-  # holds it, and the agent bearer does not.
-  person_send PUT "/api/v1/projects/$project/default-repository" "$(jq -cn --arg r "$project_repo" '{repo: $r}')"
+  person_send PATCH "/api/v2/projects/$project" "$(jq -cn --arg r "$project_repo" '{default_repository: $r}')"
   want_status 200 setup "set $project_repo as $project's default repository"
   pass setup "created the project $project, whose default repository is $project_repo"
 done
 checked() {
-  on a POST /api/v1/issues "$(jq -cn --arg p "$1" --argjson a "$(actor)" \
+  on a POST /api/v2/issues "$(jq -cn --arg p "$1" --argjson a "$(actor)" \
     '{project: $p, title: "The held commits driver", spec: "Results whose commits GitHub is asked about.", force: true, actor: $a}')"
   want_status 201 setup "create an issue in $1"
   checked="$(jq -er '.key' "$work/body")" || fail setup "create an issue in $1" "no key: $(body)"
@@ -325,8 +330,8 @@ for name in "${key_commits[@]}"; do record "$key" "$name"; done
 for name in "${fork_commits[@]}"; do record "$fork_key" "$name"; done
 pass setup "recorded a pass of k1 on $key at ${key_commits[*]} and on $fork_key at ${fork_commits[*]}"
 
-await_line setup "process A's intake binds its durable" "${pid_of[a]}" "$work/process-a.log" \
-  'msg="dispatch delivery: NATS consumer bound".* name=delivery-events( |$)'
+await_entry setup "process A's intake binds its durable" "${pid_of[a]}" "$work/process-a.log" \
+  '.message == "dispatch delivery: NATS consumer bound" and .name == "delivery-events"'
 deliver opened 97 "${sha[Y]}" open "Dispatch: $key"
 wait_value 30 "select ($(head_of 97)) || ' ' || (select (count(*) >= 1)::text from applied_deliveries where effect = 'pull_request_head')" \
   "open|${sha[Y]}|$key true" ||

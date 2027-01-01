@@ -12,7 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -48,7 +49,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	}
 	stream.FirstSeq, stream.LastSeq = 3, 3
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, err := cievents.CaptureCILoss(t.Context(), tx, bus.DispatchCIDurable, stream.Epoch, 1, stream.Now.Add(-time.Minute), stream)
+		_, err := cievents.CaptureCILoss(t.Context(), tx, envoybustest.DispatchCIDurable, stream.Epoch, 1, stream.Now.Add(-time.Minute), stream)
 		return err
 	}); err != nil {
 		t.Fatalf("record the lost CI prefix: %v", err)
@@ -76,7 +77,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		default:
 		}
 		waiting := traceOf(goroutinetest.Traces(), pass)
-		return waiting, strings.Contains(waiting, "bus.(*Client).NotificationStreamInfo")
+		return waiting, strings.Contains(waiting, "bus.(*Client).CIStreamInfo")
 	})
 	testnats.RequireLockHeld(t, publisher.Connection())
 	if held, err := duty.LeaseHeld(t.Context(), database.Pool, deliveryReconcileLeaseName); err != nil || !held {
@@ -100,8 +101,11 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	signal()
 	go func() {
 		ids <- goroutinetest.ID()
-		deadline, err := serveUntilStopped(ctx, signal, server, startServing(signal, server, listener), service, database.Pool,
-			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+		deadline, err := serveUntilStopped(ctx, signal, startServing(t.Context(), signal, server, listener), nil, func(time.Time) {}, shutdownPlan{
+			progress: stopProgressOn(t, clock.Real()),
+			server:   server, documents: service, pool: database.Pool, stopAdmission: func() {},
+			running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		})
 		returned <- stopped{deadline, err, time.Now()}
 	}()
 	shutdown := testwait.Receive(t, "the shutdown to start", ids)

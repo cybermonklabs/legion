@@ -1,10 +1,4 @@
-/** These rows read the snippet a GitHub line link draws, through the real server's snippet route,
- * its access read and its cache, the GitHub App client against the fake GitHub, the document room
- * and the agent stream. A stub cannot prove what the route answers each reader or asks GitHub.
- * They run in the verified OIDC two-process profile (`verifiedGithubSpecs`, e2e/configurations.ts),
- * where alice and bob sign in through the dev OIDC issuer with subjects of their own, link GitHub
- * accounts through the fake GitHub's web flow, and read through both API versions.
- * @stack real the snippet route's access read and its GitHub reads, counted at the fake GitHub, on
+/** @stack real the snippet route's access read and its GitHub reads, counted at the fake GitHub, on
  * a comment, an ask, a message, a document and an agent's live turn, for readers whose project,
  * linked GitHub account and machine credential decide what the route answers them */
 import { createHash, randomBytes } from "node:crypto";
@@ -21,7 +15,6 @@ import {
   getIssue,
   mintAgentToken,
   patchIssue,
-  publishAgentStreamFrame,
   putProjectDefaultRepository,
 } from "./api";
 import { documentEditor, openSpec } from "./editor";
@@ -56,6 +49,7 @@ import {
   referenceSession,
   SESSION_ID,
 } from "./reference-surfaces";
+import { answerAgentStream } from "./stack-bus";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 import { dispatchOrigin, verifiedPeople } from "./verified-identity";
@@ -171,6 +165,8 @@ function linkKey(href: string): string {
   return queryKey(decodeURIComponent(url.pathname.split("/blob/")[1] ?? ""), from, to);
 }
 
+let stopAgentStream: (() => Promise<void>) | undefined;
+
 type Surface = "comment" | "ask" | "message" | "document" | "agent";
 
 interface Written {
@@ -180,8 +176,17 @@ interface Written {
   readonly message: string;
 }
 
+async function showSessionBesideAPrivateProject(sessionID: string, project: string): Promise<void> {
+  await sql("insert into session_projects_filled default values on conflict do nothing");
+  await sql(
+    `insert into session_projects (session_id, project_key) values ('${sessionID}', '${project}')`
+  );
+  await sql(`insert into session_owners (session_id, login) values ('${sessionID}', 'carol')`);
+}
+
 async function writeEverywhere(text: string, project = "SNIP"): Promise<Written> {
   await setLiveSessions([referenceSession]);
+  await showSessionBesideAPrivateProject(SESSION_ID, project);
   const issue = await createIssue({ project, spec: text, title: "Snippets" });
   const written = {
     ask: (await createAsk(issue.key, { question: text })).id,
@@ -189,9 +194,10 @@ async function writeEverywhere(text: string, project = "SNIP"): Promise<Written>
     issue: issue.key,
     message: (await createMessage(issue.key, { body: text })).id,
   };
-  await publishAgentStreamFrame(
-    SESSION_ID,
-    {
+  await stopAgentStream?.();
+  stopAgentStream = await answerAgentStream(SESSION_ID, {
+    history: {},
+    replay: {
       frames: [
         {
           kind: "message",
@@ -209,8 +215,7 @@ async function writeEverywhere(text: string, project = "SNIP"): Promise<Written>
       session_id: SESSION_ID,
       v: 1,
     },
-    "replay"
-  );
+  });
   return written;
 }
 
@@ -278,6 +283,11 @@ async function checkPlainForBob(
 
 test.beforeEach(async ({ page }) => {
   await watchSnippetAnswers(page.context());
+});
+
+test.afterEach(async () => {
+  await stopAgentStream?.();
+  stopAgentStream = undefined;
 });
 
 for (const surface of ["comment", "ask", "message", "document", "agent"] as const) {

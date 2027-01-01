@@ -21,10 +21,13 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -39,6 +42,7 @@ var hostOps = map[string]func(*hostSession, context.Context, paneuser.Request) e
 	paneuser.OpGate:                (*hostSession).gate,
 	paneuser.OpWarmCodegraph:       (*hostSession).warmCodegraph,
 	paneuser.OpFindSession:         (*hostSession).findSession,
+	paneuser.OpVerifyCodexThread:   (*hostSession).verifyCodexThread,
 	paneuser.OpCarrySession:        (*hostSession).carrySession,
 	paneuser.OpEnd:                 (*hostSession).end,
 }
@@ -56,9 +60,9 @@ func newWorkerShimHostCommand(stdout, stderr io.Writer) *cobra.Command {
 		Hidden: true,
 		Args:   hostWords,
 	}
-	cmd.RunE = runs(func(ctx context.Context, args []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		if err := hostOp(ctx, args, os.Stdin, stdout); err != nil {
-			printRefusal(stderr, "legion worker-shim host "+args[0], err)
+			redact.PrintRefusal(stderr, "legion worker-shim host "+args[0], err)
 			return 1
 		}
 		return 0
@@ -73,11 +77,11 @@ func hostWords(_ *cobra.Command, args []string) error {
 	case len(args) == 2 && args[0] == shimwire.OpWarmCodegraphPodRun:
 		return nil
 	case len(args) != 1:
-		return usageError{fmt.Errorf("name one op: %s", strings.Join(hostOpNames(), ", "))}
+		return clicmd.UsageError{Err: fmt.Errorf("name one op: %s", strings.Join(hostOpNames(), ", "))}
 	case args[0] == paneuser.OpWarmCodegraphRun:
-		return usageError{fmt.Errorf("name the workspace to build an index of: %s <workspace> [<daemon>]", paneuser.OpWarmCodegraphRun)}
+		return clicmd.UsageError{Err: fmt.Errorf("name the workspace to build an index of: %s <workspace> [<daemon>]", paneuser.OpWarmCodegraphRun)}
 	case args[0] == shimwire.OpWarmCodegraphPodRun:
-		return usageError{fmt.Errorf("name the working copy to build an index of: %s <workspace>", shimwire.OpWarmCodegraphPodRun)}
+		return clicmd.UsageError{Err: fmt.Errorf("name the working copy to build an index of: %s <workspace>", shimwire.OpWarmCodegraphPodRun)}
 	}
 	return nil
 }
@@ -307,10 +311,18 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 				done.Workspace, err = daemon.WorkspaceAt(made), shareWithTheDaemon(made)
 			}
 		}
-	case paneuser.ActRemove:
+	case paneuser.ActProvisionTask:
 		var located workspace.Workspace
 		if located, err = workspaceOf(wanted.Workspace); err == nil {
-			err = workspace.Remove(ctx, run, located, storeAndCloneLockOf(daemons, located.Clone))
+			store := storeAndCloneLockOf(daemons, located.Clone)
+			var fetch workspace.ReviewOrigin
+			if wanted.OriginURL != "" {
+				fetch = workspace.OriginWithToken(wanted.OriginURL, daemons.token, wanted.CredentialDir).Trusting(origin)
+			}
+			var made workspace.Workspace
+			if made, err = workspace.ProvisionTaskAt(ctx, run, located, wanted.TaskWorkspace, wanted.Head, daemons.log, store, fetch); err == nil {
+				done.Workspace, err = daemon.WorkspaceAt(made), shareWithTheDaemon(made)
+			}
 		}
 	case paneuser.ActRemoveIssue:
 		var located workspace.Workspace
@@ -328,9 +340,14 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 			err = prepareReview(ctx, run, wanted, located, origin, daemons)
 		}
 	default:
-		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove, remove-issue, state and prepare-review", wanted.Act)
+		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, provision-task, remove-issue, state and prepare-review", wanted.Act)
 	}
-	return s.finish(done, daemons.broke(), err)
+	broke := daemons.broke()
+	var mismatch runtime.MissingCheckout
+	if broke == nil && ctx.Err() == nil && errors.As(err, &mismatch) {
+		done.MissingHead = new(mismatch.CheckoutMismatchRevision())
+	}
+	return s.finish(done, broke, err)
 }
 
 func (s *hostSession) configureCredential(ctx context.Context, asked paneuser.Request) error {
@@ -471,6 +488,14 @@ func (s *hostSession) findSession(_ context.Context, asked paneuser.Request) err
 	return s.say(tmux.FindSession(wanted))
 }
 
+func (s *hostSession) verifyCodexThread(_ context.Context, asked paneuser.Request) error {
+	var wanted paneuser.VerifyCodexThreadRequest
+	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
+		return fmt.Errorf("read the verify-codex-thread request: %w", err)
+	}
+	return s.finish(paneuser.ActLine{Kind: paneuser.LineDone}, nil, tmux.VerifyCodexThread(wanted))
+}
+
 func (s *hostSession) carrySession(ctx context.Context, asked paneuser.Request) error {
 	var wanted paneuser.CarrySessionRequest
 	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
@@ -583,7 +608,7 @@ func prepareReview(ctx context.Context, run workspace.Runner, wanted paneuser.Wo
 	if wanted.OriginURL != "" {
 		origin = workspace.OriginWithToken(wanted.OriginURL, daemons.token, wanted.CredentialDir).Trusting(gitOrigin)
 	}
-	return workspace.PrepareReviewObjects(ctx, run, located.Dir, wanted.Base, wanted.Head, origin)
+	return workspace.PrepareReviewSnapshots(ctx, run, located.Dir, wanted.Base, wanted.Head, origin)
 }
 
 func workspaceOf(at paneuser.WorkspaceAt) (workspace.Workspace, error) {

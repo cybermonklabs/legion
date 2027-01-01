@@ -15,13 +15,6 @@ import (
 
 var testEpoch = time.Unix(1_700_000_000, 0)
 
-// A record names only its own family's consumers: its current, each retired name and an open
-// operation's candidate are <prefix>~<random> names of its key's prefix, and an operation's old name
-// one of those or the key's fixed name. Any other name, another family's consumer (a daemon's
-// durable, the listener's durable for a session key, a session's for a durable key), is refused as a
-// malformed record, and the protocol neither reads, creates, deletes nor binds it. The control for
-// each row is today's reader, the store's strict decode, which takes the record, since every name
-// in it is a name a consumer can carry; the rows that name the family's own names are served.
 func TestARecordNamesOnlyItsOwnFamilysConsumers(t *testing.T) {
 	const key = "ses-1"
 	for _, tc := range []struct {
@@ -67,7 +60,7 @@ func TestARecordNamesOnlyItsOwnFamilysConsumers(t *testing.T) {
 				creates := len(h.server.creates)
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
-				_, err = names.Select(ctx, key, h.server.create(key))
+				_, err = names.SelectCreating(ctx, key, h.server.create(key))
 				if tc.served {
 					if err != nil {
 						t.Fatalf("Select of %+v = %v, want it served", record, err)
@@ -77,7 +70,7 @@ func TestARecordNamesOnlyItsOwnFamilysConsumers(t *testing.T) {
 				if !errors.Is(err, ErrMalformedRecord) {
 					t.Fatalf("Select of %+v = %v, want ErrMalformedRecord", record, err)
 				}
-				if _, err := names.Cleanup(ctx, key); !errors.Is(err, ErrMalformedRecord) {
+				if _, _, err := names.Cleanup(ctx, key); !errors.Is(err, ErrMalformedRecord) {
 					t.Fatalf("Cleanup of %+v = %v, want ErrMalformedRecord", record, err)
 				}
 				if _, err := names.Delete(ctx, key, nil); !errors.Is(err, ErrMalformedRecord) {
@@ -91,11 +84,6 @@ func TestARecordNamesOnlyItsOwnFamilysConsumers(t *testing.T) {
 	}
 }
 
-// A record takes a consumer it names only when that consumer's own metadata names the record's
-// key: a session~ consumer of ses-2 named by ses-1's record, as its current, a retired name, an
-// open candidate or a listed current, is refused as a malformed record, and the protocol never
-// adopts, deletes or hands it out for ses-1. The control is the same record naming ses-1's own
-// consumer, which is served.
 func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 	const key, other = "ses-1", "ses-2"
 	for _, tc := range []struct {
@@ -111,7 +99,7 @@ func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 		}},
 		{name: "a candidate Step 0 would adopt", owner: other, record: Record{Start: 3, Op: &Op{Kind: OpCreate, Candidate: "session~X", ReservedAt: testEpoch}}, call: selectCall},
 		{name: "a retired name", owner: other, record: Record{Retired: []string{"session~X"}}, call: func(ctx context.Context, names *Names, _ *harness) error {
-			_, err := names.Cleanup(ctx, key)
+			_, _, err := names.Cleanup(ctx, key)
 			return err
 		}},
 		{name: "a listed current on Delete", owner: other, record: Record{Current: "session~X", Start: 3}, call: func(ctx context.Context, names *Names, h *harness) error {
@@ -124,7 +112,7 @@ func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 		}},
 		{name: "control: its own current", owner: key, record: Record{Current: "session~X", Start: 3}, call: selectCall},
 		{name: "control: its own retired name", owner: key, record: Record{Retired: []string{"session~X"}}, call: func(ctx context.Context, names *Names, _ *harness) error {
-			_, err := names.Cleanup(ctx, key)
+			_, _, err := names.Cleanup(ctx, key)
 			return err
 		}},
 	} {
@@ -163,17 +151,10 @@ func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 }
 
 func selectCall(ctx context.Context, names *Names, h *harness) error {
-	_, err := names.Select(ctx, "ses-1", h.server.create("ses-1"))
+	_, err := names.SelectCreating(ctx, "ses-1", h.server.create("ses-1"))
 	return err
 }
 
-// Step 0 adopts a candidate the server holds only when it is as the operation reserved it: a start
-// by sequence no later than the saved start (a clamp to an earlier sequence can only deliver
-// again), and what the family's own check requires (Config.Adopt). Any other is refused as
-// ErrUnexpectedConsumer naming it, left on the server and never published. A family check that
-// cannot read the candidate refuses nothing: the call fails with the read's own error, the
-// operation left open, where today's adoption called that read a refused candidate. The controls
-// are a candidate at the saved start and one clamped earlier, each adopted.
 func TestStep0AdoptsOnlyACandidateAsItsOperationReservedIt(t *testing.T) {
 	const key = "ses-1"
 	errRead := errors.New("the family's read of the candidate timed out")
@@ -201,7 +182,7 @@ func TestStep0AdoptsOnlyACandidateAsItsOperationReservedIt(t *testing.T) {
 				names.cfg.Adopt = func(context.Context, string, *jetstream.ConsumerInfo) error { return tc.family }
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
-				sel, err := names.Select(ctx, key, h.server.create(key))
+				sel, err := names.SelectCreating(ctx, key, h.server.create(key))
 				switch {
 				case tc.adopted:
 					if err != nil || sel.Record.Current != "session~N" {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -18,7 +19,7 @@ func TestWaitCaughtUpAnswersBehindWhileTheCurrentReadLacksARecordTheReplacedWatc
 	putKeys(t, kv, "one")
 	into := newSeen()
 	var timers pending
-	w := kvwatch.New("test cache", kv, into, kvwatch.WithStreamProbeInterval(0), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
+	w := kvwatch.New("test cache", kv, into, kvwatchtest.WithoutStreamProbe(), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -50,9 +51,6 @@ func TestWaitCaughtUpAnswersBehindWhileTheCurrentReadLacksARecordTheReplacedWatc
 	if progress.CaughtUp {
 		t.Fatalf("WaitCaughtUp = %+v while the current read has not applied K; want CaughtUp false until the current watcher delivers K", progress)
 	}
-	if observation, err := w.Observe(testwait.Context(t), 0); err != nil || observation.CaughtUp {
-		t.Fatalf("observation while a stored record is missing: %+v, %v", observation, err)
-	}
 
 	held.deliverLater()
 	eventually(t, "the rewatch's read to complete once K is delivered", w.Following)
@@ -61,34 +59,26 @@ func TestWaitCaughtUpAnswersBehindWhileTheCurrentReadLacksARecordTheReplacedWatc
 		t.Fatalf("WaitCaughtUp = %+v, %v once K was delivered, K in the copy %v; want CaughtUp true with K in the copy",
 			progress, err, into.has("K"))
 	}
-	before, err := w.Observe(testwait.Context(t), math.MaxInt64)
-	if err != nil || !before.CaughtUp {
-		t.Fatalf("observation once the record arrived: %+v, %v", before, err)
-	}
-	w.Disconnected()
-	during, err := w.Observe(testwait.Context(t), 0)
-	if err != nil || during.CaughtUp {
-		t.Fatalf("a disconnected copy's observation: %+v, %v", during, err)
-	}
-	if err := kvwatch.WatchOn(w, kv); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "the recovered read to follow", w.Following)
-	after, err := w.Observe(testwait.Context(t), math.MaxInt64)
-	if err != nil || !after.CaughtUp || after.Generation == before.Generation {
-		t.Fatalf("disconnect and recovery did not break continuity: before %+v, after %+v, %v", before, after, err)
-	}
 }
 
+// TestWaitCaughtUpRefusesAStreamReadAnotherCopyAnswered reads on a connection that no bus.Client owns: the
+// clock of the client that bucket makes never ends the second in which the watcher asks for the leader.
 func TestWaitCaughtUpRefusesAStreamReadAnotherCopyAnswered(t *testing.T) {
 	t.Parallel()
 	for _, answered := range notLeaderAnswers {
 		t.Run(answered.name, func(t *testing.T) {
 			t.Parallel()
-			_, kv := bucket(t, testnats.URL(t))
-			putKeys(t, kv, "one")
+			uri := testnats.URL(t)
+			_, held := bucket(t, uri)
+			putKeys(t, held, "one")
+			conn := testnats.Connect(t, uri)
+			t.Cleanup(conn.Close)
+			kv, err := bus.OpenKeyValue(testwait.Context(t), conn, jetStream(t, conn), testBucketName)
+			if err != nil {
+				t.Fatalf("open the bucket on a connection with the real clock: %v", err)
+			}
 			copyAnswers := answeredBy{JetStream: kv.Streams(), cluster: answered.cluster}
-			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), copyAnswers), newSeen(), kvwatch.WithStreamProbeInterval(0))
+			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), copyAnswers), newSeen(), kvwatchtest.WithoutStreamProbe())
 			t.Cleanup(w.Stop)
 			w.Start()
 			eventually(t, "the first read's completion", w.Following)

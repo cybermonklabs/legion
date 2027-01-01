@@ -19,7 +19,7 @@ with held as (
   select a.pid from pg_stat_activity a
   where a.datname = current_database() and a.state is distinct from 'idle' and a.query ilike '%doc\_updates%')
 select count(*)::int,
-       (count(*) filter (where regexp_replace(coalesce(a.application_name, ''), '^.*/', '') not in ('dispatch-room-appends', 'dispatch-rooms', 'dispatch-compaction')))::int
+       (count(*) filter (where regexp_replace(coalesce(a.application_name, ''), '^.*/| [0-9a-f-]{36}$', '', 'g') not in ('dispatch-room-appends', 'dispatch-rooms', 'dispatch-document-checks', 'dispatch-compaction')))::int
 from held h left join pg_stat_activity a on a.pid = h.pid
 where coalesce(a.application_name, '') not like 'loadgen-%'`
 
@@ -62,10 +62,11 @@ func connectAs(ctx context.Context, url, name string) (*pgx.Conn, error) {
 }
 
 type dispatchRooms struct {
-	AppendBatches    uint64            `json:"append_batches"`
-	AppendedUpdates  uint64            `json:"appended_updates"`
-	AppendRoundTrips uint64            `json:"append_round_trips"`
-	BatchSizes       map[string]uint64 `json:"batch_sizes"`
+	AppendBatches    uint64                       `json:"append_batches"`
+	AppendedUpdates  uint64                       `json:"appended_updates"`
+	AppendRoundTrips uint64                       `json:"append_round_trips"`
+	BatchSizes       map[string]uint64            `json:"batch_sizes"`
+	HoldMs           map[string]map[string]uint64 `json:"hold_ms,omitempty"`
 }
 
 type windowReading struct {
@@ -226,6 +227,15 @@ func summarizeRooms(start, end windowReading, sampler *roomSampler, sent int) *r
 			AppendRoundTrips: b.AppendRoundTrips - a.AppendRoundTrips, BatchSizes: map[string]uint64{}}
 		for k, v := range b.BatchSizes {
 			rb.BatchSizes[k] = v - a.BatchSizes[k]
+		}
+		if b.HoldMs != nil {
+			rb.HoldMs = map[string]map[string]uint64{}
+			for part, buckets := range b.HoldMs {
+				rb.HoldMs[part] = map[string]uint64{}
+				for k, v := range buckets {
+					rb.HoldMs[part][k] = v - a.HoldMs[part][k]
+				}
+			}
 		}
 		out.Batches = rb
 	}

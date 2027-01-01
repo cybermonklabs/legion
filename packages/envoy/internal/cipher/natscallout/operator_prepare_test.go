@@ -64,11 +64,8 @@ func TestThePrepareOperatorReadsEveryProtectedStream(t *testing.T) {
 		operator.reconnect(t)
 		requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), phase)
 		for _, bucket := range otherProtected {
-			msg, err := operator.Request("$JS.API.STREAM.INFO."+kvBucket(bucket), nil, 5*time.Second)
-			require.NoError(t, err, "the %s operator's info of %s got no answer", phase, kvBucket(bucket))
-			var answer apiAnswer
-			require.NoError(t, json.Unmarshal(msg.Data, &answer))
-			require.Nil(t, answer.Error, "the %s operator's info of %s: %s", phase, kvBucket(bucket), msg.Data)
+			answer := answered(t, operator.Conn, "$JS.API.STREAM.INFO."+kvBucket(bucket), nil)
+			require.Nil(t, answer.Error, "the %s operator's info of %s: %s", phase, kvBucket(bucket), answer.raw)
 		}
 	}
 }

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { CommentRead } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -25,7 +26,7 @@ describe.skipIf(!dispatchStackEnabled)(
   () => {
     let stack: DispatchStack | undefined;
 
-    const { asPerson, createIssue } = dispatchCliLive({
+    const { asPerson, createIssue, runAs } = dispatchCliLive({
       stack: () => stack,
       session: SESSION,
       person: PERSON,
@@ -64,8 +65,9 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
-      await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
+      await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();
@@ -85,5 +87,60 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(attempts).toHaveLength(1);
       expect(attempts[0]).toMatchObject({ comment_id: id, target: TARGET, attempt: 1 });
     }, 120_000);
+
+    test("a bare --reply-to to an issue's comment is stored as its reply on that issue", async () => {
+      const issue = await createIssue(PROJECT, "Choose the branch that ships");
+      const root = await comment(issue.key, "Which branch ships?", TARGET);
+
+      const run = await runAs(SESSION, "comment", ["--reply-to", root, "--body", "main."]);
+
+      expect(run.code, run.stdout + run.stderr).toBe(0);
+      const { replies } = await asPerson<CommentRead>("GET", `/api/v1/comments/${root}`);
+      expect(replies).toMatchObject([
+        {
+          issue_key: issue.key,
+          reply_to: root,
+          body: "main.",
+          author: { kind: "session", id: SESSION },
+        },
+      ]);
+    });
+
+    test("dispatch read --comment prints an issue comment's thread", async () => {
+      const issue = await createIssue(PROJECT, "Say when the deploy is done");
+      const root = await comment(issue.key, "Is the deploy done?", TARGET);
+      const answered = await runAs(SESSION, "comment", [
+        "--issue",
+        issue.key,
+        "--reply-to",
+        root,
+        "--body",
+        "Done at noon.",
+      ]);
+      expect(answered.code, answered.stdout + answered.stderr).toBe(0);
+
+      const read = await runAs(SESSION, "read", ["--comment", root]);
+
+      expect(read.code, read.stdout + read.stderr).toBe(0);
+      expect(read.stdout).toContain("Body: Is the deploy done?");
+      expect(read.stdout).toContain(`· session ${SESSION}`);
+      expect(read.stdout).toContain("Body: Done at noon.");
+    });
+
+    test("a message's id names no comment, to a bare --reply-to or to read --comment", async () => {
+      const issue = await createIssue(PROJECT, "Keep a message a message");
+      const posted = await runAs(SESSION, "message", ["--issue", issue.key, "--body", "Shipped."]);
+      const message = /^Posted message ([0-9a-f-]{36})/.exec(posted.stdout)?.[1];
+      if (message === undefined) throw new Error(`dispatch message printed: ${posted.stdout}`);
+
+      const reply = await runAs(SESSION, "comment", ["--reply-to", message, "--body", "Seen."]);
+      const read = await runAs(SESSION, "read", ["--comment", message]);
+
+      for (const refused of [reply, read]) {
+        expect(refused.code, refused.stdout).toBe(1);
+        expect(refused.stdout).toContain(`this Dispatch holds no comment ${message}`);
+      }
+      expect(await asPerson<unknown[]>("GET", `/api/v1/issues/${issue.key}/comments`)).toEqual([]);
+    });
   }
 );

@@ -49,11 +49,7 @@ func (c MetadataConfig) listenAddress() string { return cmp.Or(c.address, Metada
 
 func (c Config) servedMetadata() MetadataConfig {
 	metadata := *c.Metadata
-	dir := c.RolesDir
-	if dir == "" {
-		dir = FixedRoot
-	}
-	metadata.tokenFile = cmp.Or(metadata.tokenFile, filepath.Join(dir, WorkloadIdentityDirName, WorkloadIdentityTokenFile))
+	metadata.tokenFile = cmp.Or(metadata.tokenFile, filepath.Join(c.RolesDir, WorkloadIdentityDirName, WorkloadIdentityTokenFile))
 	metadata.projectNumber = numericMetadata(os.Getenv(MetadataProjectNumberVariable))
 	metadata.instanceID = numericMetadata(os.Getenv(MetadataInstanceIDVariable))
 	metadata.instanceZone = os.Getenv(MetadataInstanceZoneVariable)
@@ -413,7 +409,6 @@ func (s *metadataServer) exchangeFailed(scopes []string, err error) {
 		return
 	}
 	if s.impersonationURL != "" {
-		// A token service may echo credential material in a failure response.
 		s.logf("launcher: metadata: could not obtain a Google service account token")
 		return
 	}

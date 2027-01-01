@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"reflect"
@@ -13,139 +14,63 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-func TestReconcileCatchesAMissedPullRequest(t *testing.T) {
+func TestDeliveryReconcileReportsProjectRepositoriesWithoutTheApp(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
-
+	seedProjectRepository(t, ctx, pool, "PRESENT", "Present", "acme/widgets")
+	seedProjectRepository(t, ctx, pool, "MISSING", "Missing", "acme/gone")
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		node := searchNodeJSON(50, "feat: a missed merge", "octocat", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")
-		node["labels"] = map[string]any{"nodes": []any{map[string]any{"name": "non-task"}}}
-		mustEncode(t, w, searchResponseJSON(1, []map[string]any{node}, false, ""))
-	})
-	fake.handle("GET /repos/acme/widgets/pulls/50", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"number": 50, "title": "feat: a missed merge", "html_url": "https://github.com/acme/widgets/pull/50",
-			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
-			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
-			"merge_commit_sha": "deadbeef", "additions": 5, "deletions": 1, "body": "",
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/pulls/50/commits", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, []any{
-			map[string]any{"commit": map[string]any{"message": "feat: a missed merge", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	})
-	client := fake.newTestClient()
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	records := &logtest.Recorder{}
+	reconcile.log = slog.New(records)
+	now := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	reconcile.clock = now
 
-	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
+	warnings := func() []string {
+		var missing []string
+		for _, record := range records.Records() {
+			if record.Level != slog.LevelWarn {
+				continue
+			}
+			record.Attrs(func(attr slog.Attr) bool {
+				if attr.Key == "repositories_without_app" {
+					missing = append(missing, attr.Value.String())
+				}
+				return true
+			})
+		}
+		return missing
+	}
+
 	reconcile.runOnce(ctx)
-
-	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 50))
-	if err != nil {
-		t.Fatalf("scan reconciled pull request: %v", err)
+	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone"}) {
+		t.Fatalf("first pass reported %v, want acme/gone alone", got)
 	}
-	if pr.Title != "feat: a missed merge" || pr.Author != "octocat" {
-		t.Fatalf("reconciled pull request = %+v", pr)
-	}
-	if pr.Partial {
-		t.Error("pr.Partial = true after reconcile's own partial-completion pass, want false")
-	}
-	if pr.Additions == nil || *pr.Additions != 5 {
-		t.Errorf("pr.Additions = %v, want 5", pr.Additions)
-	}
-	if pr.FirstCommitAt == nil {
-		t.Error("pr.FirstCommitAt is nil, want the completing fetch to have filled it in")
-	}
-
-	got, err := GetSettings(ctx, pool)
-	if err != nil || got.LastReconcileAt == nil || got.LastError != nil {
-		t.Errorf("settings freshness after a healthy reconcile pass: %+v, %v", got, err)
-	}
-	_ = settings
-}
-
-func TestReconcileCatchesAMissedDeployRun(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
-	settings.ProductionApplyStepName = new("Run ./.github/actions/apply")
-	if _, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("set apply step: %v", err)
-	}
-	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"total_count": 1,
-			"workflow_runs": []map[string]any{
-				{
-					"id": 900, "head_sha": "cafef00d", "html_url": "https://github.com/acme/widgets/actions/runs/900",
-					"status": "completed", "conclusion": "success",
-					"run_started_at": "2024-01-01T02:30:00Z", "created_at": "2024-01-01T02:00:00Z",
-					"updated_at":    "2024-01-01T02:10:00Z",
-					"head_commit":   map[string]any{"timestamp": "2024-01-01T01:55:00Z"},
-					"pull_requests": []any{},
-				},
-			},
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	})
-	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"jobs": []map[string]any{
-				{"name": "widgets-release / widgets-release", "started_at": "2024-01-01T02:00:00Z", "completed_at": "2024-01-01T02:10:00Z", "conclusion": "success", "steps": []map[string]any{{"name": "Run ./.github/actions/apply", "conclusion": "skipped"}}},
-			},
-		})
-	})
-	client := fake.newTestClient()
-
-	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
+	now.Advance(time.Hour - time.Second)
 	reconcile.runOnce(ctx)
-
-	run, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = $1 and run_id = $2`, "acme/widgets", int64(900)))
-	if err != nil {
-		t.Fatalf("scan reconciled run: %v", err)
+	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone"}) {
+		t.Fatalf("pass within the hour reported again: %v", got)
 	}
-	if run.Kind != DeliveryRunKindDeploy || run.Conclusion == nil || *run.Conclusion != DeliveryRunConclusionSuccess {
-		t.Fatalf("reconciled run = %+v", run)
-	}
-	if run.CreatedAt == nil || !run.CreatedAt.Equal(time.Date(2024, 1, 1, 2, 0, 0, 0, time.UTC)) || !run.StartedAt.Equal(time.Date(2024, 1, 1, 2, 30, 0, 0, time.UTC)) {
-		t.Fatalf("reconciled run created_at %v, started_at %v, want GitHub's created_at 02:00 and run_started_at 02:30", run.CreatedAt, run.StartedAt)
-	}
-	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 900)
-	if err != nil || len(jobs) != 1 || jobs[0].Name != "widgets-release / widgets-release" {
-		t.Fatalf("reconciled run jobs = %+v, %v", jobs, err)
-	}
-	if jobs[0].ApplyStep == nil || *jobs[0].ApplyStep != "Run ./.github/actions/apply" ||
-		jobs[0].ApplyStepConclusion == nil || *jobs[0].ApplyStepConclusion != DeliveryJobConclusionSkipped {
-		t.Fatalf("reconciled apply step = %+v, want the skipped configured step", jobs[0])
+	now.Advance(time.Second)
+	reconcile.runOnce(ctx)
+	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone", "acme/gone"}) {
+		t.Fatalf("pass after an hour reported %v, want both hourly reports", got)
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// TestReconcileRecordsAMissingPermissionByNameAndDoesNotAdvanceLastReconcileAt proves LEGION-567's
+// acceptance bar: a missing GitHub App permission (Actions here) is reported by name in
+// delivery_settings.last_error, and last_reconcile_at is left exactly as it was -- never advanced
+// as if the pass had actually done something. Blocking per the acceptance gate.
 func TestReconcileRecordsAMissingPermissionByNameAndDoesNotAdvanceLastReconcileAt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -174,48 +99,10 @@ func TestReconcileRecordsAMissingPermissionByNameAndDoesNotAdvanceLastReconcileA
 	}
 }
 
-func TestReconcileNeverWipesACompletePullRequestsAttribution(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-
-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: "acme/widgets", Number: 60, Title: "feat: already complete", URL: "https://github.com/acme/widgets/pull/60",
-		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Sessions: []string{"01a1-real-session"}, Partial: false,
-	}); err != nil {
-		t.Fatalf("seed complete pull request: %v", err)
-	}
-
-	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		node := searchNodeJSON(60, "feat: already complete", "octocat", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")
-		node["labels"] = map[string]any{"nodes": []any{map[string]any{"name": "non-task"}}}
-		mustEncode(t, w, searchResponseJSON(1, []map[string]any{node}, false, ""))
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	})
-	client := fake.newTestClient()
-
-	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
-	reconcile.runOnce(ctx)
-
-	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 60))
-	if err != nil {
-		t.Fatalf("scan pull request: %v", err)
-	}
-	if pr.Partial {
-		t.Error("pr.Partial = true after a reconcile pass that re-found an already-complete PR, want false (never regressed)")
-	}
-	if len(pr.Sessions) != 1 || pr.Sessions[0] != "01a1-real-session" {
-		t.Fatalf("pr.Sessions = %v, want [01a1-real-session] (attribution wiped by reconcile's re-discovery)", pr.Sessions)
-	}
-}
-
+// TestReconcileClearsLastErrorOnceItSucceedsAgain proves the freshness row recovers: a prior
+// failing pass's named error must not linger once a later pass actually succeeds --
+// RecordReconcileSuccess's own "last_error = null" is exercised here through the real reconcile
+// path, not just the bare SQL statement.
 func TestReconcileClearsLastErrorOnceItSucceedsAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -225,12 +112,6 @@ func TestReconcileClearsLastErrorOnceItSucceedsAgain(t *testing.T) {
 	}
 
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	})
 	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
@@ -271,12 +152,6 @@ func TestReconcileMarksA404PullRequestUnfetchableAndSkipsItUntilItRecovers(t *te
 		requests++
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"message":"Not Found"}`))
-	})
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
 	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
@@ -330,10 +205,7 @@ func TestReconcileWorkflowFailureStopsThePassFromReportingSuccess(t *testing.T) 
 	}
 
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
+	fake.handle(prChecksRunsRoute, func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"total_count": 1,
 			"workflow_runs": []map[string]any{
@@ -347,9 +219,6 @@ func TestReconcileWorkflowFailureStopsThePassFromReportingSuccess(t *testing.T) 
 				},
 			},
 		})
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
 	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -389,10 +258,7 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 	seedDeliverySettings(t, ctx, pool)
 
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
+	fake.handle(prChecksRunsRoute, func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"total_count": 1,
 			"workflow_runs": []map[string]any{
@@ -406,9 +272,6 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 				},
 			},
 		})
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
 	var jobsCalls atomic.Int32
 	fake.handle("GET /repos/acme/widgets/actions/runs/901/jobs", func(w http.ResponseWriter, r *http.Request) {
@@ -494,12 +357,6 @@ func TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConc
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
 	})
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	})
 	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
@@ -532,10 +389,10 @@ func TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConc
 func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	configured := seedDeliverySettings(t, ctx, pool)
 
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
+	fake.handle(prChecksRunsRoute, func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"total_count": 3,
 			"workflow_runs": []map[string]any{
@@ -586,9 +443,9 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 
 	until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
-	err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", ".github/workflows/deploy.yml", DeliveryRunKindDeploy, Production{}, until, nil)
+	err := reconcile.reconcileChecksWorkflow(ctx, "acme", "widgets", configured, until)
 	if err == nil {
-		t.Fatal("reconcileWorkflow: err = nil, want the second run's rate limit to fail the pass")
+		t.Fatal("reconcileChecksWorkflow: err = nil, want the second run's rate limit to fail the pass")
 	}
 	var limited *githubapp.RateLimitError
 	if !errors.As(err, &limited) {
@@ -733,21 +590,25 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	foreign := seedHeadIssue(t, ctx, pool, 61)
 	seedProjectRepository(t, ctx, pool, "GDGT", "Gadgets", gadgetsRepo)
+	if _, err := pool.Exec(ctx, `update project_repository_ids set recorded_at = now() - interval '1 day'`); err != nil {
+		t.Fatalf("date the repositories' ids before the read: %v", err)
+	}
 	const sha = "6161616161616161616161616161616161616161"
 	title := foreign + ": the other repository's issue, and no issue of this one"
 
 	var pullReads atomic.Int32
+	repository := map[string]any{"id": testRepositoryID(gadgetsRepo), "full_name": gadgetsRepo}
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/gadgets/pulls/61", func(w http.ResponseWriter, _ *http.Request) {
 		pullReads.Add(1)
 		mustEncode(t, w, map[string]any{
-			"number": 61, "title": title, "body": "", "html_url": "https://github.com/acme/gadgets/pull/61",
-			"state": "closed", "merged": true, "updated_at": "2026-02-07T00:00:00Z",
+			"id": testPullRequestID(gadgetsRepo, 61), "number": 61, "title": title, "body": "", "html_url": "https://github.com/acme/gadgets/pull/61",
+			"state": "closed", "merged": true, "merge_commit_sha": "6262626262626262626262626262626262626262", "updated_at": "2026-02-07T00:00:00Z",
 			"head": map[string]any{
 				"ref": "topic", "sha": sha,
-				"repo": map[string]any{"full_name": "acme/gadgets"},
+				"repo": repository,
 			},
-			"base": map[string]any{"ref": "main"},
+			"base": map[string]any{"ref": "main", "repo": repository},
 		})
 	})
 	fake.handle("GET /repos/acme/gadgets/pulls/61/commits", func(w http.ResponseWriter, _ *http.Request) {
@@ -771,14 +632,14 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 		t.Fatalf("the merged head after the first pass = %v, want nobody: %s resolves to acme/widgets, and the title names no issue of acme/gadgets",
 			head.IssueKey, foreign)
 	}
-	if head.attributionRule != AttributionRuleVersion {
-		t.Fatalf("the merged head's attribution_rule after the first pass = %d, want %d: the read stamps the rule that judged it",
-			head.attributionRule, AttributionRuleVersion)
+	if head.attributionRule != attributionRuleUncredited {
+		t.Fatalf("the merged head's attribution_rule after the first pass = %d, want %d: it names an issue that an id recorded later could credit",
+			head.attributionRule, attributionRuleUncredited)
 	}
 
 	reconcile.runOnce(ctx)
 	if reads := pullReads.Load(); reads != 1 {
-		t.Fatalf("the two passes read the merged pull request from GitHub %d times, want once: the rule that judged the row is the current one now",
+		t.Fatalf("the two passes read the merged pull request from GitHub %d times, want once: no id was recorded after the first read",
 			reads)
 	}
 	stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
@@ -786,7 +647,7 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 		t.Fatalf("list the stale heads: %v", err)
 	}
 	if len(stale) != 0 {
-		t.Fatalf("a third pass would read %+v, want nothing: this rule has judged every merged row", stale)
+		t.Fatalf("a third pass would read %+v, want nothing: no id was recorded after the first read", stale)
 	}
 	if again := readHead(t, ctx, pool, "acme/gadgets", 61); again.IssueKey != nil {
 		t.Fatalf("the merged head after the second pass = %v, want nobody still", again.IssueKey)
@@ -801,13 +662,13 @@ type readRecorder struct {
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
-	cause     string
+	failure   githubreads.Failure
 }
 
-func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, cause string) error {
+func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, failure githubreads.Failure) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, cause: cause})
+	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, failure: failure})
 	return nil
 }
 
@@ -819,10 +680,7 @@ func (r *readRecorder) take() []recordedRead {
 	return taken
 }
 
-const (
-	deployRunsRoute   = "GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs"
-	prChecksRunsRoute = "GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs"
-)
+const prChecksRunsRoute = "GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs"
 
 func answerGitHub(t *testing.T, fake *fakeGitHub, handlers map[string]http.HandlerFunc) {
 	t.Helper()
@@ -830,10 +688,6 @@ func answerGitHub(t *testing.T, fake *fakeGitHub, handlers map[string]http.Handl
 		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	}
 	answers := map[string]http.HandlerFunc{
-		"POST /graphql": func(w http.ResponseWriter, _ *http.Request) {
-			mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-		},
-		deployRunsRoute:   noRuns,
 		prChecksRunsRoute: noRuns,
 	}
 	maps.Copy(answers, handlers)
@@ -925,7 +779,7 @@ func TestAReconcilePassRunsTheCloseAfterTheHeadRefresh(t *testing.T) {
 			}
 			got := reads.take()
 			if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile ||
-				got[0].succeeded != wantSucceeded || got[0].cause != wantCause {
+				got[0].succeeded != wantSucceeded || got[0].failure.Cause != wantCause {
 				t.Fatalf("the pass recorded %+v, want one %s attempt with succeeded = %v, cause = %q",
 					got, githubreads.DeliveryReconcile, wantSucceeded, wantCause)
 			}
@@ -975,13 +829,13 @@ func TestEachLeasedReconcilePassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	installation := "/repos/acme/widgets/installation"
 	got := reads.take()
 	if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || got[0].succeeded ||
-		!strings.Contains(got[0].cause, installation) || !strings.Contains(got[0].cause, "status 503") {
+		!strings.Contains(got[0].failure.Cause, installation) || !strings.Contains(got[0].failure.Cause, "status 503") {
 		t.Fatalf("the pass GitHub answered 503 recorded %+v, want one failed %s attempt whose cause is that 503", got, githubreads.DeliveryReconcile)
 	}
 
 	fake.answerInstallation("acme/widgets", 0)
 	pass()
-	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded || got[0].cause != "" {
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 		t.Fatalf("the pass GitHub answered recorded %+v, want one succeeded %s attempt with no cause", got, githubreads.DeliveryReconcile)
 	}
 	settings, err := GetSettings(ctx, pool)
@@ -1000,13 +854,13 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		}
 	}
 	for _, row := range []struct {
-		name           string
-		arrange        func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc
-		graphQLLimited bool
-		succeeded      bool
-		causeHas       []string
-		causeStarts    string
-		after          func(t *testing.T, ctx context.Context, pool *store.Pool)
+		name        string
+		arrange     func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc
+		succeeded   bool
+		causeHas    []string
+		causeStarts string
+		kind        githubreads.Kind
+		after       func(t *testing.T, ctx context.Context, pool *store.Pool)
 	}{{
 		name: "a deploy repository the App is not installed on",
 		arrange: func(_ *testing.T, _ context.Context, _ *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc {
@@ -1014,6 +868,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			return nil
 		},
 		causeHas: []string{"not installed", "acme/widgets"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "an installation lacking Actions read",
 		arrange: func(_ *testing.T, _ context.Context, _ *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc {
@@ -1021,6 +876,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			return nil
 		},
 		causeHas: []string{"lacks Actions: read", "acme/widgets"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "an installation lacking Pull requests read",
 		arrange: func(_ *testing.T, _ context.Context, _ *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc {
@@ -1028,26 +884,14 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			return nil
 		},
 		causeHas: []string{"lacks Pull requests: read", "acme/widgets"},
+		kind:     githubreads.Refused,
 	}, {
-		name: "a deploy workflow path GitHub answers 404 for",
+		name: "a PR-checks workflow path GitHub answers 404 for",
 		arrange: func(*testing.T, context.Context, *store.Pool, *fakeGitHub) map[string]http.HandlerFunc {
-			return map[string]http.HandlerFunc{deployRunsRoute: answer(http.StatusNotFound, "Not Found")}
+			return map[string]http.HandlerFunc{prChecksRunsRoute: answer(http.StatusNotFound, "Not Found")}
 		},
-		causeHas: []string{"reconcile deploy workflow runs", "status 404"},
-	}, {
-		name: "a merged pull request search whose GraphQL answer carries errors",
-		arrange: func(t *testing.T, _ context.Context, _ *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
-			return map[string]http.HandlerFunc{"POST /graphql": func(w http.ResponseWriter, _ *http.Request) {
-				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{
-					map[string]any{"message": "Something went wrong while executing your query."},
-				}})
-			}}
-		},
-		causeHas: []string{"reconcile merged pull requests", "Something went wrong"},
-	}, {
-		name:           "a merged pull request search a recorded GraphQL limit holds",
-		graphQLLimited: true,
-		causeStarts:    "GitHub rate limit on " + githubapp.GraphQLScope,
+		causeHas: []string{"reconcile PR-checks workflow runs", "status 404"},
+		kind:     githubreads.NotFound,
 	}, {
 		name: "a partial pull request GitHub answers 403 with no limit",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -1063,6 +907,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"complete partial pull request acme/widgets #7"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a merged partial pull request whose commit messages GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -1093,6 +938,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"complete partial pull request acme/widgets #11", "422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a pull request head whose re-read GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -1102,9 +948,11 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"re-read the head of acme/widgets PR #8", "422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a pull request head whose commit messages GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
+			seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
 			seedUnreadHead(t, ctx, pool, 9)
 			return map[string]http.HandlerFunc{
 				"GET /repos/acme/widgets/pulls/9": func(w http.ResponseWriter, _ *http.Request) {
@@ -1122,6 +970,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"attribute the head of acme/widgets PR #9 without its commit messages", "422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a stored pull request whose attribution read GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -1137,26 +986,21 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"read attribution inputs of acme/widgets PR #10", "422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a page GitHub answers 502 on every try",
 		arrange: func(*testing.T, context.Context, *store.Pool, *fakeGitHub) map[string]http.HandlerFunc {
-			return map[string]http.HandlerFunc{deployRunsRoute: answer(http.StatusBadGateway, "Server Error")}
+			return map[string]http.HandlerFunc{prChecksRunsRoute: answer(http.StatusBadGateway, "Server Error")}
 		},
 		causeStarts: "GET ",
-		causeHas:    []string{"deploy.yml", "status 502"},
+		causeHas:    []string{"pr-checks.yml", "status 502"},
+		kind:        githubreads.NoAnswer,
 	}, {
 		name: "a page GitHub answers 502 once and then reads",
 		arrange: func(t *testing.T, _ context.Context, _ *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
-			var queries, listings atomic.Int32
+			var listings atomic.Int32
 			return map[string]http.HandlerFunc{
-				"POST /graphql": func(w http.ResponseWriter, _ *http.Request) {
-					if queries.Add(1) == 1 {
-						answer(http.StatusBadGateway, "Server Error")(w, nil)
-						return
-					}
-					mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-				},
-				deployRunsRoute: func(w http.ResponseWriter, _ *http.Request) {
+				prChecksRunsRoute: func(w http.ResponseWriter, _ *http.Request) {
 					if listings.Add(1) == 1 {
 						answer(http.StatusBadGateway, "Server Error")(w, nil)
 						return
@@ -1205,15 +1049,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 				handlers = row.arrange(t, ctx, pool, fake)
 			}
 			answerGitHub(t, fake, handlers)
-			var options []githubapp.Option
-			if row.graphQLLimited {
-				limits := ratelimit.New(pool)
-				if _, err := limits.Record(ctx, githubapp.GraphQLScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
-					t.Fatalf("record a limit on GitHub's GraphQL budget: %v", err)
-				}
-				options = append(options, githubapp.WithLimits(limits))
-			}
-			reconcile := NewReconcile(pool, fake.newTestClient(options...), events.NewBroker(), NewAttributor())
+			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 			waits := clocktest.New(time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC))
 			reconcile.clock = waits
 			pass, reads := leasedReconciles(t, ctx, pool, reconcile)
@@ -1228,7 +1064,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 				row.after(t, ctx, pool)
 			}
 			if row.succeeded {
-				if !got[0].succeeded || got[0].cause != "" {
+				if !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 					t.Fatalf("the pass recorded %+v, want succeeded with no cause", got[0])
 				}
 				return
@@ -1236,12 +1072,15 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			if got[0].succeeded {
 				t.Fatal("the pass recorded succeeded, want failed")
 			}
-			if !strings.HasPrefix(got[0].cause, row.causeStarts) {
-				t.Fatalf("the recorded cause %q does not begin with %q", got[0].cause, row.causeStarts)
+			if !strings.HasPrefix(got[0].failure.Cause, row.causeStarts) {
+				t.Fatalf("the recorded cause %q does not begin with %q", got[0].failure.Cause, row.causeStarts)
+			}
+			if got[0].failure.Kind != row.kind {
+				t.Errorf("the failure %q is recorded as %q, want %q", got[0].failure.Cause, got[0].failure.Kind, row.kind)
 			}
 			for _, text := range row.causeHas {
-				if !strings.Contains(got[0].cause, text) {
-					t.Fatalf("the recorded cause %q does not name %q", got[0].cause, text)
+				if !strings.Contains(got[0].failure.Cause, text) {
+					t.Fatalf("the recorded cause %q does not name %q", got[0].failure.Cause, text)
 				}
 			}
 		})
@@ -1274,7 +1113,7 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 
 	pass()
 
-	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded || got[0].cause != "" {
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 		t.Fatalf("the pass recorded %+v, want one succeeded %s attempt with no cause", got, githubreads.DeliveryReconcile)
 	}
 	pr := readStoredPullRequest(t, ctx, pool, 20)
@@ -1310,8 +1149,8 @@ func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *
 		t.Fatalf("the pass recorded %+v, want one failed %s attempt", got, githubreads.DeliveryReconcile)
 	}
 	for _, text := range []string{"/repos/acme/widgets/pulls/22/commits", fmt.Sprintf("exceeds the %d-byte limit", commitPageLimit)} {
-		if !strings.Contains(got[0].cause, text) {
-			t.Fatalf("the recorded cause %q does not name %q", got[0].cause, text)
+		if !strings.Contains(got[0].failure.Cause, text) {
+			t.Fatalf("the recorded cause %q does not name %q", got[0].failure.Cause, text)
 		}
 	}
 	if large := readStoredPullRequest(t, ctx, pool, 22); large.Attribution != nil {
@@ -1374,4 +1213,189 @@ func seedUnreadHead(t *testing.T, ctx context.Context, pool *store.Pool, number 
 	}); err != nil {
 		t.Fatalf("store the head of #%d: %v", number, err)
 	}
+}
+
+// TestThePartialRepairsRequestsOverADayOfPasses counts the requests that the repair of partial pull
+// requests sends over a day of passes, one each ReconcileInterval, on each path: no partial row, a
+// row GitHub answers, a row GitHub answers 404, and rows GitHub refuses all day. A refused row is
+// still completed once GitHub answers it.
+func TestThePartialRepairsRequestsOverADayOfPasses(t *testing.T) {
+	t.Parallel()
+	const number = 701
+	pullRoute := fmt.Sprintf("GET /repos/acme/widgets/pulls/%d", number)
+	commitsRoute := pullRoute + "/commits"
+	refuse := func(status int, message string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			fmt.Fprintf(w, `{"message":%q}`, message)
+		}
+	}
+	commits := func(t *testing.T, refused http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Query().Get("per_page") == "1":
+				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "x", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+			case refused != nil:
+				refused(w, r)
+			default:
+				encodeCommitPage(t, w, []string{"fix ATTR-701: the work"})
+			}
+		}
+	}
+	pull := func(t *testing.T, mergedAt any) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, map[string]any{
+				"number": number, "title": "feat: unread", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+				"user": map[string]any{"login": "octocat"}, "labels": []any{},
+				"created_at": "2024-01-01T00:00:00Z", "merged_at": mergedAt,
+				"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
+				"head": map[string]any{"ref": "feature", "repo": map[string]any{"full_name": "acme/widgets"}},
+			})
+		}
+	}
+	for _, path := range []struct {
+		name              string
+		partial           bool
+		refusals          func(t *testing.T) map[string]http.HandlerFunc
+		installation, app int
+		unfetchable       bool
+	}{
+		{name: "no partial row"},
+		{name: "a partial row GitHub answers", partial: true, installation: 3, app: 2},
+		{
+			name: "a partial row GitHub answers 404", partial: true, installation: 1, app: 2, unfetchable: true,
+			refusals: func(*testing.T) map[string]http.HandlerFunc {
+				return map[string]http.HandlerFunc{pullRoute: refuse(http.StatusNotFound, "Not Found")}
+			},
+		},
+		{
+			name: "a partial row GitHub answers 403 all day", partial: true, installation: 8, app: 2,
+			refusals: func(*testing.T) map[string]http.HandlerFunc {
+				return map[string]http.HandlerFunc{pullRoute: refuse(http.StatusForbidden, "Resource not accessible by integration")}
+			},
+		},
+		{
+			name: "a partial row whose commits GitHub answers 422 all day", partial: true, installation: 24, app: 2,
+			refusals: func(t *testing.T) map[string]http.HandlerFunc {
+				return map[string]http.HandlerFunc{commitsRoute: commits(t, refuse(http.StatusUnprocessableEntity, "Validation Failed"))}
+			},
+		},
+		{
+			name: "a partial row GitHub reports unmerged all day", partial: true, installation: 16, app: 2,
+			refusals: func(t *testing.T) map[string]http.HandlerFunc {
+				return map[string]http.HandlerFunc{pullRoute: pull(t, nil)}
+			},
+		},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedAttributionIssues(t, ctx, pool, []string{"ATTR-701"}, nil)
+			if path.partial {
+				merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+				if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+					Repo: "acme/widgets", Number: number, Title: "feat: unread", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+					Author: "octocat", CreatedAt: &merged, Partial: true,
+				}); err != nil {
+					t.Fatalf("seed partial #%d: %v", number, err)
+				}
+				seedHeadRowIDs(t, ctx, pool, "acme/widgets", number, "")
+			}
+			var refusals map[string]http.HandlerFunc
+			if path.refusals != nil {
+				refusals = path.refusals(t)
+			}
+			var refusing atomic.Bool
+			refusing.Store(refusals != nil)
+			fake := newFakeGitHub(t)
+			for route, answer := range map[string]http.HandlerFunc{pullRoute: pull(t, "2024-01-01T01:00:00Z"), commitsRoute: commits(t, nil)} {
+				fake.handle(route, func(w http.ResponseWriter, r *http.Request) {
+					if refused, ok := refusals[route]; ok && refusing.Load() {
+						refused(w, r)
+						return
+					}
+					answer(w, r)
+				})
+			}
+			var tally partialRepairTally
+			reconcile := NewReconcile(pool, newAppClient(t, githubtest.Spec{Handle: tally.count(fake.mux.ServeHTTP)}), events.NewBroker(), NewAttributor())
+			start := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+			passes := clocktest.New(start)
+			reconcile.clock = passes
+			for range int(24 * time.Hour / ReconcileInterval) {
+				if err := reconcile.reconcilePartialPullRequests(ctx); err != nil {
+					t.Fatalf("a pass of the partial repair at %s: %v", passes.Now().Format(time.RFC3339), err)
+				}
+				passes.Advance(ReconcileInterval)
+			}
+			day := tally.snapshot()
+			t.Logf("PARTIAL-REPAIR-REQUESTS %q over %d passes: installation %d (charged %d), App %d (charged %d)",
+				path.name, int(24*time.Hour/ReconcileInterval), day.installation, day.installationCharged, day.app, day.appCharged)
+			if day.installation > path.installation || day.installationCharged > path.installation || day.app > path.app || day.appCharged > path.app {
+				t.Errorf("%s: a day of passes sent %d installation requests (%d charged) and %d App requests (%d charged), want at most %d and %d",
+					path.name, day.installation, day.installationCharged, day.app, day.appCharged, path.installation, path.app)
+			}
+			if !path.partial {
+				return
+			}
+			if row := readStoredPullRequest(t, ctx, pool, number); (row.UnfetchableAt != nil) != path.unfetchable {
+				t.Fatalf("%s: after the day the row is unfetchable at %v, want unfetchable %v", path.name, row.UnfetchableAt, path.unfetchable)
+			}
+			if path.unfetchable {
+				return
+			}
+			refusing.Store(false)
+			passes.Set(start.Add(48 * time.Hour))
+			if err := reconcile.reconcilePartialPullRequests(ctx); err != nil {
+				t.Fatalf("the pass after GitHub answers: %v", err)
+			}
+			if row := readStoredPullRequest(t, ctx, pool, number); row.Partial || row.Attribution == nil || !reflect.DeepEqual(row.Attribution.CommitKeys, []string{"ATTR-701"}) {
+				t.Fatalf("%s: once GitHub answers, the row is partial %v with inputs %+v, unfetchable at %v; want it complete with commit keys [ATTR-701]",
+					path.name, row.Partial, row.Attribution, row.UnfetchableAt)
+			}
+		})
+	}
+}
+
+type partialRepairTally struct {
+	mu     sync.Mutex
+	counts partialRepairCounts
+}
+
+type partialRepairCounts struct {
+	installation, installationCharged, app, appCharged int
+}
+
+func (c *partialRepairTally) count(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		answered := &tallyWriter{ResponseWriter: w, status: http.StatusOK}
+		next(answered, r)
+		charged := 0
+		if answered.status != http.StatusNotModified {
+			charged = 1
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if strings.HasPrefix(r.URL.Path, "/app/") || strings.HasSuffix(r.URL.Path, "/installation") {
+			c.counts.app, c.counts.appCharged = c.counts.app+1, c.counts.appCharged+charged
+			return
+		}
+		c.counts.installation, c.counts.installationCharged = c.counts.installation+1, c.counts.installationCharged+charged
+	}
+}
+
+func (c *partialRepairTally) snapshot() partialRepairCounts {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.counts
+}
+
+type tallyWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *tallyWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
 }

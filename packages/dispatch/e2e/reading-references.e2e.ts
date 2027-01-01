@@ -1,24 +1,4 @@
-/**
- * The reading list's walk (`e2e/reading-rows.ts`) over the surfaces that show a
- * record through another record's reference to it, and over the search palette: the card under
- * a body that is one reference and nothing else, the two lines a Dispatch card draws of its target, the
- * hover card over a reference to a comment and to an ask, the palette's hits, and the excerpt a
- * backlink panel lists a citing record by. Each is a stored record drawn by the one renderer
- * (R6), so every form a text names a node by draws in it as its node's current name, the party
- * as `@` and the session's name, and none is left as the characters written.
- *
- * Where each reference is a link is the host's to say. A body in the Conversation is a record
- * a reader reads, so its references and the card after it are links, and so is a backlink's
- * excerpt, which the panel draws beside the link to its source rather than inside it. A card,
- * the hover card and a palette row are each one link or one button already, so what they draw
- * of a record links nothing of its own: the references there are inert names.
- *
- * Each row writes `readingText` through the API into the record its surface shows - a message,
- * a comment or an ask's question as an agent, the ask's answer as alice - and reaches the surface
- * the way its row of `DISPATCH_READING_SURFACES` says. The card row writes bodies of references
- * alone, since only a body of one reference has a card, and says so where it does.
- *
- * @stack real each row writes a record through the API and reads it on another record's surface: a
+/** @stack real each row writes a record through the API and reads it on another record's surface: a
  * card and the hover card read their target as the server stores it, and the palette's hits are the
  * server's ranking and its ts_headline snippet
  */
@@ -37,6 +17,7 @@ import {
 import { conversationTurn, RENDERED_BODY, referenceAgent } from "./reference-surfaces";
 import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
 
 async function searchPalette(page: Page): Promise<Locator> {
   await page.goto("/");
@@ -102,32 +83,96 @@ test("body-reference-cards: a body of nothing but references draws each form inl
 
 // SLOW(>=2s): the reading world, two messages, and the host's Conversation drawn with the card
 test("dispatch-reference-card: a card's two lines draw every form of its target's stored references as names that link nothing", async ({
-  page,
+  browser,
 }) => {
   const world = await seedReadingWorld();
-  const target = await createMessage(world.host.key, { body: readingText(world) }, referenceAgent);
-  const referring = await createMessage(
+  const target = await createMessage(
     world.host.key,
-    { body: `dispatch://${world.host.key}/message/${target.id}` },
+    { body: `The window opens at 2026-03-08T06:30:00Z. ${readingText(world)}` },
     referenceAgent
   );
+  const referring = await createMessage(world.host.key, {
+    body: `dispatch://${world.host.key}/message/${target.id}`,
+  });
+  const prefix = "x".repeat(39);
+  const longTarget = await createMessage(
+    world.host.key,
+    { body: `${prefix} 2026-03-08T06:30:00Z (UTC)` },
+    referenceAgent
+  );
+  const longReferring = await createMessage(world.host.key, {
+    body: `dispatch://${world.host.key}/message/${longTarget.id}`,
+  });
 
-  await page.goto(`/issues/${world.host.key}/conversation`);
-  const card = conversationTurn(page, "message", referring.id)
-    .getByRole("region", { name: "References" })
-    .getByRole("link");
-  await expect(card).toHaveCount(1);
-  await expectReadsReferences(card.locator("[data-markdown-preview]"), world, "inert");
+  const reader = await asUser(browser, "alice", {
+    locale: "en-US",
+    timezoneId: "America/New_York",
+  });
+  try {
+    const page = await reader.newPage();
+    await page.goto(`/issues/${world.host.key}/conversation`);
+    const card = conversationTurn(page, "message", referring.id)
+      .getByRole("region", { name: "References" })
+      .getByRole("link");
+    await expect(card).toHaveCount(1);
+    const stamp = 'time[datetime="2026-03-08T06:30:00Z"]';
+    const preview = card.locator("[data-markdown-preview]");
+    await expectReadsReferences(preview, world, "inert");
+    await expect(card.locator("[data-reference-card-heading]").locator(stamp)).toHaveText(
+      "3/8/2026, 1:30:00 AM EST"
+    );
+    await expect(preview.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+
+    const longCard = conversationTurn(page, "message", longReferring.id).getByRole("region", {
+      name: "References",
+    });
+    await expect(longCard.locator("[data-reference-card-heading]")).toHaveText(`${prefix}…`);
+    await expect(longCard.locator("[data-markdown-preview]").locator(stamp)).toHaveText(
+      "3/8/2026, 1:30:00 AM EST"
+    );
+  } finally {
+    await reader.close();
+  }
 });
 
 // SLOW(>=2s): the reading world, a comment and a message, and the host's Conversation drawn
 test("reference-hover-card: the hover card over a reference to a comment draws every form of its stored references as names that link nothing", async ({
+  browser,
   page,
 }) => {
   const world = await seedReadingWorld();
-  const comment = await createComment(world.host.key, { body: readingText(world) }, referenceAgent);
+  const comment = await createComment(
+    world.host.key,
+    { body: `The window opens at 2026-03-08T06:30:00Z. ${readingText(world)}` },
+    referenceAgent
+  );
   const card = await hoverCard(page, world, `dispatch://${world.host.key}/comment/${comment.id}`);
   await expectReadsReferences(card, world, "inert");
+  await expect(card).toContainText("2026-03-08T06:30:00Z");
+  await expect(card.locator('time[datetime="2026-03-08T06:30:00Z"]')).toHaveCount(0);
+
+  const message = await createMessage(
+    world.host.key,
+    { body: "The window opens at 2026-03-08T06:30:00Z." },
+    referenceAgent
+  );
+  const context = await asUser(browser, "alice", {
+    locale: "en-US",
+    timezoneId: "America/New_York",
+  });
+  try {
+    const reader = await context.newPage();
+    const messageCard = await hoverCard(
+      reader,
+      world,
+      `dispatch://${world.host.key}/message/${message.id}`
+    );
+    const stamp = messageCard.locator('time[datetime="2026-03-08T06:30:00Z"]');
+    await expect(stamp).toBeVisible();
+    await expect(stamp).toHaveText("3/8/2026, 1:30:00 AM EST");
+  } finally {
+    await context.close();
+  }
 });
 
 // SLOW(>=2s): the reading world, an ask and a message, and the host's Conversation drawn before
@@ -183,18 +228,33 @@ test("search-ask-chosen-options: an ask hit's chosen option draws every form of 
   await expectReadsReferences(hit.locator(RENDERED_BODY), world, "inert");
 });
 
-// SLOW(>=2s): the reading world, a comment, and the palette's search answered by Postgres's
+// SLOW(>=2s): the reading world, three posts, and the palette's search answered by Postgres
 test("search-result: a result row's snippet draws every form of a stored reference as a name that links nothing", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
   const comment = await createComment(world.host.key, { body: readingText(world) }, referenceAgent);
+  const agent = await createMessage(
+    world.host.key,
+    { body: `${READING_LEAD} The agent opens at 2026-03-08T06:30:00Z.` },
+    referenceAgent
+  );
+  const human = await createMessage(world.host.key, {
+    body: `${READING_LEAD} The human opens at 2026-03-08T06:30:00Z.`,
+  });
   await searchable(READING_LEAD, "comment", comment.id);
+  await searchable(READING_LEAD, "message", agent.id);
+  await searchable(READING_LEAD, "message", human.id);
 
   const dialog = await searchPalette(page);
   const hit = dialog.locator(`#search-option-comment-${comment.id}`);
   await expect(hit).toBeVisible();
   await expectReadsReferences(hit.locator("[data-markdown-preview]"), world, "inert");
+  const stamp = 'time[datetime="2026-03-08T06:30:00Z"]';
+  await expect(dialog.locator(`#search-option-message-${agent.id}`).locator(stamp)).toBeVisible();
+  const humanHit = dialog.locator(`#search-option-message-${human.id}`);
+  await expect(humanHit).toContainText("2026-03-08T06:30:00Z");
+  await expect(humanHit.locator(stamp)).toHaveCount(0);
 });
 
 // SLOW(>=2s): the reading world, a comment, and the cited issue's page drawn with its header's
@@ -203,6 +263,14 @@ test("referenced-by-excerpt: a backlink's excerpt draws every form of a stored r
 }) => {
   const world = await seedReadingWorld();
   await createComment(world.host.key, { body: readingText(world) }, referenceAgent);
+  await createMessage(
+    world.host.key,
+    { body: `The backlog opens at 2026-03-08T06:30:00Z. See ${world.addressed.key}.` },
+    referenceAgent
+  );
+  await createMessage(world.host.key, {
+    body: `The dashboard opens at 2026-03-08T06:30:00Z. See ${world.addressed.key}.`,
+  });
 
   await page.goto(`/issues/${world.addressed.key}`);
   await openIssueDetails(page);
@@ -210,5 +278,12 @@ test("referenced-by-excerpt: a backlink's excerpt draws every form of a stored r
   await header.getByRole("button", { name: /^Referenced by/ }).click();
   const panel = header.getByRole("region", { name: "Referenced by" });
   await expect(panel).toContainText(`Comment · ${world.host.key}`);
-  await expectReadsReferences(panel.locator(".dispatch-markdown"), world, "link");
+  const commentExcerpt = panel.locator(".dispatch-markdown").filter({ hasText: READING_LEAD });
+  await expectReadsReferences(commentExcerpt, world, "link");
+  const bodies = panel.locator(".dispatch-markdown, [data-markdown-preview]");
+  const agentExcerpt = bodies.filter({ hasText: "The backlog opens at" });
+  await expect(agentExcerpt.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
+  const humanExcerpt = bodies.filter({ hasText: "The dashboard opens at" });
+  await expect(humanExcerpt).toContainText("2026-03-08T06:30:00Z");
+  await expect(humanExcerpt.locator('time[datetime="2026-03-08T06:30:00Z"]')).toHaveCount(0);
 });

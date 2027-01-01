@@ -4,11 +4,11 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func TestAnApprovalRequestKeepsItsTurnOverAVersionOfTheTextThePersonWasAskedAbout(t *testing.T) {
@@ -66,19 +66,11 @@ func TestAnApprovalRequestKeepsItsTurnOverAVersionOfTheTextThePersonWasAskedAbou
 func openStoredApprovalAsk(t *testing.T, database *store.Store, artifactID string, version int) string {
 	t.Helper()
 	documents := []model.AskApprovalDocument{{ArtifactID: artifactID, Name: "document.md", Version: version, RequestedVersion: version}}
-	approval, err := EncodeApproval(&model.AskApproval{Documents: documents})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var id string
-	if err := database.Pool.QueryRow(context.Background(), `
-		insert into asks (issue_key, author, question, options, urgency, kind, approval)
-		values ('DOC-1', '{"kind":"session","id":"asker"}', $1, '[{"label":"Approve"},{"label":"Request changes"}]', 'high', 'approval', $2)
-		returning id::text
-	`, ApprovalQuestion(documents, "Ships it."), approval).Scan(&id); err != nil {
-		t.Fatalf("store the approval request: %v", err)
-	}
-	return id
+	return openIssueAsk(t, database, "DOC-1", asks.New{
+		Author: model.Actor{Kind: "session", ID: "asker"}, Kind: "approval", Question: asks.ApprovalQuestion(documents, "Ships it."),
+		Options: []model.AskOption{{Label: "Approve"}, {Label: "Request changes"}}, Urgency: "high",
+		Approval: &model.AskApproval{Documents: documents},
+	})
 }
 
 func moveStoredApprovalAsk(t *testing.T, database *store.Store, artifactID string, number int, markdown string) []model.Event {
@@ -97,10 +89,10 @@ func moveStoredApprovalAsk(t *testing.T, database *store.Store, artifactID strin
 	}
 	queued, ledger := queueWrites(ctx, tx)
 	if err := MoveApprovalAsk(queued, tx, events.NewBroker(), artifactID, model.Version{Number: number}, markdown,
-		model.Actor{Kind: "user", ID: "alice"}, true, text.Origins{}); err != nil {
+		model.Actor{Kind: "user", ID: "alice"}, true); err != nil {
 		t.Fatalf("move the request to version %d: %v", number, err)
 	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
+	if err := ledger.writes.Send(ctx); err != nil {
 		t.Fatalf("write the move to version %d: %v", number, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

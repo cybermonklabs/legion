@@ -78,6 +78,11 @@
       "bun": "./src/pending-edits.ts",
       "default": "./src/pending-edits.ts"
     },
+    "./pending-rows": {
+      "types": "./src/pending-rows.ts",
+      "bun": "./src/pending-rows.ts",
+      "default": "./src/pending-rows.ts"
+    },
     "./indexed-db": {
       "types": "./src/indexed-db.ts",
       "bun": "./src/indexed-db.ts",
@@ -87,6 +92,16 @@
       "types": "./src/transport.ts",
       "bun": "./src/transport.ts",
       "default": "./src/transport.ts"
+    },
+    "./editing-session": {
+      "types": "./src/editing-session.ts",
+      "bun": "./src/editing-session.ts",
+      "default": "./src/editing-session.ts"
+    },
+    "./unload-fallback": {
+      "types": "./src/unload-fallback.ts",
+      "bun": "./src/unload-fallback.ts",
+      "default": "./src/unload-fallback.ts"
     },
     "./block-nesting": "./src/block-nesting.ts",
     "./list-tab-exit": "./src/list-tab-exit.ts",
@@ -102,7 +117,7 @@
     "test: Ordinary rows and hooks use the 47-second timeout. The parser cost tests use the ceiling in tests/cpu-time.ts."
   ],
   "scripts": {
-    "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
+    "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
     "build-upstream-tarball": "bun scripts/build-upstream-tarball.ts",
     "parity-fuzz": "bun scripts/parity-fuzz.ts",
     "test": "bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline src/tests tests",
@@ -111,6 +126,7 @@
   "dependencies": {
     "@hocuspocus/provider": "^2.15.2",
     "@legion/contracts": "workspace:*",
+    "@legion/design": "workspace:*",
     "@milkdown/core": "catalog:",
     "@milkdown/ctx": "catalog:",
     "@milkdown/kit": "catalog:",
@@ -157,7 +173,7 @@
     "@legion/test-fixtures": "workspace:*",
     "@types/bun": "1.4.2",
     "fake-indexeddb": "^6.2.5",
-    "happy-dom": "^20.14.0",
+    "happy-dom": "^20.14.6",
     "typescript": "^5.3.0"
   }
 }

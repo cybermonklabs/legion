@@ -6,8 +6,8 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -33,7 +33,7 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 		return status
 	}
 	gitArgs := args[3:]
-	sub := gitSubcommand(gitArgs)
+	sub := workspace.GitSubcommand(gitArgs)
 	commit := sub >= 0 && gitArgs[sub] == "commit"
 	env := os.Environ()
 	if args[0] == "--real" {
@@ -76,7 +76,7 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 }
 
 func runCommit(path string, route stashRoute, reader gitReader, args, env []string, stderr io.Writer) int {
-	commit, err := commitWithTrailers(reader, route, args, processEnvironment())
+	commit, err := commitWithTrailers(reader, route, args, clicmd.ProcessEnvironment())
 	if err == nil && commit.stdin != nil {
 		if err = ontoStandardInput(commit.stdin); err != nil {
 			err = fmt.Errorf("hand git the standard input kept for it: %w", err)
@@ -87,22 +87,4 @@ func runCommit(path string, route stashRoute, reader gitReader, args, env []stri
 		return 1
 	}
 	return execWrapped("legion git", path, commit.args, env, commit.keep, stderr)
-}
-
-func gitSubcommand(args []string) int {
-	value := false
-	for i, arg := range args {
-		switch {
-		case value:
-			value = false
-		case slices.Contains([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--shallow-file"}, arg):
-			value = true
-		case slices.Contains([]string{"--help", "-h", "--version", "-v", "--html-path", "--man-path", "--info-path"}, arg),
-			strings.HasPrefix(arg, "--exec-path") && !strings.HasPrefix(arg, "--exec-path="):
-			return -1
-		case !strings.HasPrefix(arg, "-"):
-			return i
-		}
-	}
-	return -1
 }

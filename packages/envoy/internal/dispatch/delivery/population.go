@@ -1,19 +1,12 @@
 package delivery
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 )
-
-type TimeWindow struct {
-	Start, End time.Time
-}
-
-func (w TimeWindow) Contains(t time.Time) bool {
-	return !t.Before(w.Start) && t.Before(w.End)
-}
 
 type RawPullRequest struct {
 	Repo     string
@@ -26,9 +19,12 @@ type RawPullRequest struct {
 
 var fixTitle = regexp.MustCompile(`(?i)^(fix|revert|hotfix)\b`)
 
-var revertTitle = regexp.MustCompile(`(?i)^revert\b`)
-
-func IsPopulationPR(pr RawPullRequest, settings DeliverySettings, window TimeWindow) (bool, error) {
+// IsPopulationPR reports whether pr belongs to LEGION-294's population: pr.Repo is not one of
+// settings.ExcludedRepos, pr.Author is one of settings.PopulationAuthors (exact string match --
+// the caller is responsible for passing author strings in GitHub's own form, [bot] suffix
+// included where GitHub adds one, matching settings.PopulationAuthors entries exactly), and pr is
+// not a task PR per IsTaskPR for the configured deploy repo.
+func IsPopulationPR(pr RawPullRequest, settings DeliverySettings) (bool, error) {
 	for _, excluded := range settings.ExcludedRepos {
 		if pr.Repo == excluded {
 			return false, nil
@@ -46,10 +42,6 @@ func IsPopulationPR(pr RawPullRequest, settings DeliverySettings, window TimeWin
 		return false, nil
 	}
 
-	if !window.Contains(pr.MergedAt) {
-		return false, nil
-	}
-
 	isTask, err := IsTaskPR(pr.Repo, pr.Number, pr.Labels, settings)
 	if err != nil {
 		return false, err
@@ -57,8 +49,10 @@ func IsPopulationPR(pr RawPullRequest, settings DeliverySettings, window TimeWin
 	return !isTask, nil
 }
 
+var errUnclassifiedPullRequest = errors.New("has neither task nor non-task label")
+
 func IsTaskPR(repo string, number int, labels []string, settings DeliverySettings) (bool, error) {
-	if repo != settings.DeployRepo {
+	if !strings.EqualFold(repo, settings.DeployRepo) {
 		return false, nil
 	}
 
@@ -80,16 +74,9 @@ func IsTaskPR(repo string, number int, labels []string, settings DeliverySetting
 		return false, nil
 	}
 
-	return false, fmt.Errorf("delivery: unclassified pull request %s#%d has neither task nor non-task label", repo, number)
+	return false, fmt.Errorf("delivery: unclassified pull request %s#%d %w", repo, number, errUnclassifiedPullRequest)
 }
 
 func IsRework(title string) bool {
 	return fixTitle.MatchString(strings.TrimSpace(title))
-}
-
-func RevertKind(title string) string {
-	if revertTitle.MatchString(strings.TrimSpace(title)) {
-		return "revert"
-	}
-	return "fix"
 }

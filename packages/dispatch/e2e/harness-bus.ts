@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import {
+  announceWait,
   Interrupted,
   Supervisor,
   startCheck,
@@ -19,8 +20,6 @@ const busBinDirVariable = "DISPATCH_E2E_BROKER_BIN_DIR";
 const envoyDir = fileURLToPath(new URL("../../envoy", import.meta.url));
 
 const builtDir = join(envoyDir, "out", "dispatch-e2e-bus");
-
-const readyMs = 30_000;
 
 const readyLine = "natsd: provisioned ENVOY_NOTIFICATIONS";
 
@@ -47,7 +46,7 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
         `The Dispatch e2e harness cannot start a bus: ${busBinDirVariable}=${given} holds no ` +
           "executable natsd. That variable names the directory of " +
           "//packages/envoy:dispatch_e2e_binaries, which " +
-          ".github/scripts/dispatch-browser-built-inputs.sh hands a Bazel browser target; unset " +
+          "packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh hands a Bazel browser target; unset " +
           "it to build natsd here."
       );
     }
@@ -56,9 +55,24 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
   mkdirSync(builtDir, { recursive: true });
   const binary = join(builtDir, "natsd");
   try {
+    const { stdout: stamp } = await execFileAsync(
+      join(envoyDir, "scripts", "nats-server-stamp.sh"),
+      [],
+      {
+        signal,
+      }
+    );
     await execFileAsync(
       "flock",
-      [join(builtDir, ".build.lock"), "go", "build", "-o", binary, "./internal/testnats/cmd/natsd"],
+      [
+        join(builtDir, ".build.lock"),
+        "go",
+        "build",
+        ...stamp.trim().split("\n"),
+        "-o",
+        binary,
+        "./internal/testnats/cmd/natsd",
+      ],
       { cwd: envoyDir, env, maxBuffer: 16 * 1024 * 1024, signal }
     );
   } catch (error) {
@@ -75,7 +89,6 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
 export function stackBus(options: {
   readonly dir: string;
   readonly env?: NodeJS.ProcessEnv;
-  readonly readyMs?: number;
 }): StackBusProvider {
   const env = options.env ?? process.env;
   const given = (env[busBinDirVariable] ?? "").trim();
@@ -95,7 +108,16 @@ export function stackBus(options: {
       if (signal?.aborted === true) interrupt();
       const running = supervisor.startPiped(
         "natsd",
-        [natsd, "-envoy-stream", "-private-projects", "-p", "-1", "-store_dir", store],
+        [
+          natsd,
+          "-envoy-stream",
+          "-clickhouse-durable",
+          "-private-projects",
+          "-p",
+          "-1",
+          "-store_dir",
+          store,
+        ],
         stackDir,
         process.env
       );
@@ -114,13 +136,20 @@ export function stackBus(options: {
         await output.drained;
       };
       try {
-        const check = startCheck(output, supervisor, options.readyMs ?? readyMs, (reason) =>
+        const check = startCheck(output, supervisor, what, (reason) =>
           startRefusal(output, `${what} ${reason}`)
         );
         let address = reported();
-        while (address === undefined) {
-          await check(`before it could say "${readyLine}"`, `say "${readyLine}"`);
-          address = reported();
+        if (address === undefined) {
+          const waited = announceWait("e2e/harness-bus.ts", `${what} says "${readyLine}"`);
+          try {
+            while (address === undefined) {
+              await check(`said "${readyLine}"`);
+              address = reported();
+            }
+          } finally {
+            waited();
+          }
         }
         return { stop, url: `nats://${address}` };
       } catch (error) {

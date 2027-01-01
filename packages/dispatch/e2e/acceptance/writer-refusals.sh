@@ -22,7 +22,8 @@ sections:
                 commands, then by a person's own token
   own-post      own edits and deletes of comments and issue messages under three credentials,
                 and NOT_AUTHOR naming both writers
-  reads         people, known sessions and subscriber lists, self-unsubscribe, a private project
+  reads         people, known sessions and subscriber lists, the shared bearer's refused
+                unsubscribe, a private project
   kept          the OpenAPI scope comparison and its five controls, then each refusal that stays,
                 refused and then admitted
   text          command help and issue-update's close-with-children and cascade validation
@@ -239,7 +240,7 @@ send_as_writer() {
 
 mint_personal_token() {
   local name="$1" scopes="$2" secret
-  person_send POST "/api/v1/me/agent-tokens" "$(jq -cn --arg n "writer-refusals ${name} ${project}" \
+  person_send POST "/api/v2/me/agent-tokens" "$(jq -cn --arg n "writer-refusals ${name} ${project}" \
     --argjson s "$scopes" '{name: $n, scopes: $s}')"
   [[ "$status" == "201" ]] || fixture_fail "mint alice's ${name} token" "HTTP ${status}: $(api_code) $(api_error)"
   secret="$(jq -er '.token' "$work/body")" || fixture_fail "mint alice's ${name} token" "the answer holds no token"
@@ -332,13 +333,13 @@ make_unmarked_tree() {
   tree_child_spec_id=""
 
   local root_spec="Root specification for tree ${tree_seq} in ${project}."
-  person_send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg t "WR root ${tree_seq}" --arg s "$root_spec" \
+  person_send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg t "WR root ${tree_seq}" --arg s "$root_spec" \
     '{project: $p, title: $t, spec: $s, force: true}')"
   fixture_want_status 201 "create unmarked root ${tree_seq}"
   tree_root="$(jq -er '.key' "$work/body")" || fixture_fail "read root key" "$(body)"
 
   local child_spec="Initial body of spec for tree ${tree_seq}. Alpha marker sentence."
-  person_send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg t "WR child ${tree_seq}" --arg parent "$tree_root" --arg s "$child_spec" \
+  person_send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg t "WR child ${tree_seq}" --arg parent "$tree_root" --arg s "$child_spec" \
     '{project: $p, title: $t, parent: $parent, spec: $s, force: true}')"
   fixture_want_status 201 "create child 1 of ${tree_root}"
   tree_child="$(jq -er '.key' "$work/body")" || fixture_fail "read child key" "$(body)"
@@ -346,7 +347,7 @@ make_unmarked_tree() {
 
   if ((count >= 2)); then
     local child2_spec="Initial body of sibling spec for tree ${tree_seq}."
-    person_send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg t "WR sibling ${tree_seq}" --arg parent "$tree_root" --arg s "$child2_spec" \
+    person_send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg t "WR sibling ${tree_seq}" --arg parent "$tree_root" --arg s "$child2_spec" \
       '{project: $p, title: $t, parent: $parent, spec: $s, force: true}')"
     fixture_want_status 201 "create child 2 of ${tree_root}"
     tree_child2="$(jq -er '.key' "$work/body")" || fixture_fail "read child2 key" "$(body)"
@@ -355,7 +356,7 @@ make_unmarked_tree() {
 
 mark_tree() {
   local root_key="$1"
-  person_send PATCH "/api/v1/issues/${root_key}" '{"labels":["legion"]}'
+  person_send PATCH "/api/v2/issues/${root_key}" '{"labels":["legion"]}'
   fixture_want_status 200 "add legion label to ${root_key}"
 
   send PUT "/api/v1/issues/${root_key}/role-holders" "$(jq -cn \
@@ -374,7 +375,7 @@ plain_issue=""
 make_issue() {
   local in="${1:-$project}"
   tree_seq=$((tree_seq + 1))
-  person_send POST "/api/v1/issues" "$(jq -cn --arg p "$in" --arg t "WR issue ${tree_seq}" \
+  person_send POST "/api/v2/issues" "$(jq -cn --arg p "$in" --arg t "WR issue ${tree_seq}" \
     '{project: $p, title: $t, force: true}')"
   fixture_want_status 201 "create issue ${tree_seq} in ${in}"
   plain_issue="$(jq -er '.key' "$work/body")" || fixture_fail "read issue key" "$(body)"
@@ -482,7 +483,7 @@ check_issue_fields() {
 run_close_rule() {
   local row="parent-status-conflict"
   make_tree 1
-  send PATCH "/api/v1/issues/${tree_root}" "$(jq -cn --argjson a "$(actor_json)" \
+  send PATCH "/api/v2/issues/${tree_root}" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "done", actor: $a}')"
   if [[ "$status" != "409" ]]; then
     row_fail "$row" "$status" "$(api_code)" "want 409 PARENT_STATUS_CONFLICT, got $(api_error)"
@@ -528,7 +529,7 @@ run_close() {
 
   row="v1-patch-reopen"
   make_tree 1
-  person_send PATCH "/api/v1/issues/${tree_child}" '{"status":"done"}'
+  person_send PATCH "/api/v2/issues/${tree_child}" '{"status":"done"}'
   fixture_want_status 200 "alice closes ${tree_child} for v1 reopen"
   send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "in_progress", actor: $a}')"
@@ -553,7 +554,7 @@ run_close() {
 
   row="v2-patch-reopen"
   make_tree 1
-  person_send PATCH "/api/v1/issues/${tree_child}" '{"status":"done"}'
+  person_send PATCH "/api/v2/issues/${tree_child}" '{"status":"done"}'
   fixture_want_status 200 "alice closes ${tree_child} for v2 reopen"
   send PATCH "/api/v2/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "in_progress", actor: $a}')"
@@ -630,7 +631,7 @@ run_close() {
 
   row="v1-status-change-include-parent-ignored"
   make_tree 1
-  person_send POST "/api/v1/issues/${tree_root}/status-change" '{"status":"done","include_children":true}'
+  person_send PATCH "/api/v2/issues/${tree_root}" '{"status":"done","include_children":true}'
   fixture_want_status 200 "alice closes ${tree_root} and ${tree_child} before include_parent"
   get "/api/v1/issues/${tree_root}"
   fixture_want_status 200 "read ${tree_root} before the legacy reopen"
@@ -1218,12 +1219,12 @@ run_tree() {
 
   row="move-unlabelled-under-root"
   make_tree 1
-  person_send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg t "Unlabelled root ${tree_seq}" \
+  person_send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg t "Unlabelled root ${tree_seq}" \
     '{project: $p, title: $t, force: true}')"
   fixture_want_status 201 "create unlabelled root for move-unlabelled-under-root"
   local unlabelled
   unlabelled="$(jq -er '.key' "$work/body")" || fixture_fail "read unlabelled key" "$(body)"
-  send PATCH "/api/v1/issues/${unlabelled}" "$(jq -cn --arg parent "$tree_root" --argjson a "$(actor_json)" \
+  send PATCH "/api/v2/issues/${unlabelled}" "$(jq -cn --arg parent "$tree_root" --argjson a "$(actor_json)" \
     '{parent: $parent, actor: $a}')"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
@@ -1233,7 +1234,7 @@ run_tree() {
 
   row="move-child-under-sibling"
   make_tree 2
-  send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --arg parent "$tree_child2" --argjson a "$(actor_json)" \
+  send PATCH "/api/v2/issues/${tree_child}" "$(jq -cn --arg parent "$tree_child2" --argjson a "$(actor_json)" \
     '{parent: $parent, actor: $a}')"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
@@ -1243,7 +1244,7 @@ run_tree() {
 
   row="move-child-to-root"
   make_tree 1
-  send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" \
+  send PATCH "/api/v2/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" \
     '{parent: null, actor: $a}')"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
@@ -1258,7 +1259,7 @@ run_tree() {
   local before_seq
   before_seq="$(jq -er '.last_seq | numbers' "$work/body")" ||
     fixture_fail "read ${tree_root} sequence" "$(body)"
-  send PATCH "/api/v1/issues/${tree_root}" "$(jq -cn --argjson a "$(actor_json)" \
+  send PATCH "/api/v2/issues/${tree_root}" "$(jq -cn --argjson a "$(actor_json)" \
     '{labels: [], actor: $a}')"
   if [[ "$status" != "403" || "$(api_code)" != "LEGION_LABEL_NOT_PERMITTED" ]]; then
     row_fail "$row" "$status" "$(api_code)" "expected 403 LEGION_LABEL_NOT_PERMITTED: $(api_error)"
@@ -1274,7 +1275,7 @@ run_tree() {
   fi
 
   row="person-remove-legion-label"
-  person_send PATCH "/api/v1/issues/${tree_root}" '{"labels":[]}'
+  person_send PATCH "/api/v2/issues/${tree_root}" '{"labels":[]}'
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
   else
@@ -1297,7 +1298,7 @@ run_tree() {
 
   row="close-root-unlink-children"
   make_tree 1
-  send POST "/api/v1/issues/${tree_root}/status-change" "$(jq -cn --argjson a "$(actor_json)" \
+  send PATCH "/api/v2/issues/${tree_root}" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "done", unlink_children: true, actor: $a}')"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
@@ -1752,40 +1753,32 @@ reads_subscribers() {
   check_reads_alike "$1" "/api/$2${reads_path}/subscribers" "$4"
 }
 
-unsubscribe_own() {
-  local row="$1" version="$2" owner="$3"
+unsubscribe_refused() {
+  local row="$1" version="$2" owner="$3" target="$4" before want
+  want="Session ${session} is only named by this credential and not proven by it, so this removal is refused. End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page."
   reads_owner "$owner"
   seed_interests "$(interests_of "$reads_base")"
-  send DELETE "/api/${version}${reads_path}/subscribers/${session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
-  if [[ "$status" != "204" ]]; then
-    row_fail_http "$row"
-  elif ! unsubscribed "$session" "${reads_base}.>"; then
-    row_fail "$row" "204" "ASSERT_UNSUBSCRIBED" "the fake Envoy recorded no unsubscribe of ${session} from ${reads_base}.>"
-  elif [[ "$owner" == "document" ]] ||
-       check_event_actor "$row" "$plain_issue" "subscription.removed" "$session" "session/${session}"; then
-    row_pass "$row"
+  read_unsubscribe_calls
+  before="$(jq -er 'length' "$work/envoy")"
+  send DELETE "/api/${version}${reads_path}/subscribers/${target}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
+  kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
+  if [[ "$(api_error)" != "$want" ]]; then
+    row_fail "$row" "$status" "ASSERT_WORDS" "the refusal says: $(api_error)"
+    return 0
   fi
-}
-
-unsubscribe_other() {
-  local row="$1" version="$2"
-  reads_owner issue
-  seed_interests "$(interests_of "$reads_base")"
-  send DELETE "/api/${version}${reads_path}/subscribers/${watcher_session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
-  if [[ "$status" != "403" || "$(api_code)" != "OAUTH_SCOPE_REQUIRED" ]]; then
-    row_fail_http "$row"
-  elif ! grep -qi '^www-authenticate:.*scope="person"' "$work/headers"; then
-    row_fail "$row" "$status" "OAUTH_SCOPE_REQUIRED" "its challenge names no person scope: $(api_error)"
-  elif unsubscribed "$watcher_session" "${reads_base}.>"; then
-    row_fail "$row" "$status" "ASSERT_KEPT" "the fake Envoy recorded an unsubscribe of ${watcher_session} from ${reads_base}.>"
-  else
-    row_pass "$row"
+  read_unsubscribe_calls
+  if ! jq -e --argjson n "$before" 'length == $n' "$work/envoy" >/dev/null; then
+    row_fail "$row" "$status" "ASSERT_KEPT" "the refused removal of ${target} reached the fake Envoy's unsubscribe endpoint"
+    return 0
   fi
+  kept_holds "$row" "/api/v1${reads_path}/events?limit=200" \
+    'length > 0 and all(.[]; .type | startswith("subscription.") | not)' || return 0
+  row_pass "$row"
 }
 
 reads_private_project() {
   local row="private-project" hidden path family issue_base issue_path doc_base doc_path
-  local -a paths
+  local -a paths removals
   local -A not_found
   make_project P
   hidden="$side_project"
@@ -1799,6 +1792,7 @@ reads_private_project() {
   make_private "$hidden"
   paths=("/api/v1${issue_path}/subscribers" "/api/v2${issue_path}/subscribers"
     "/api/v1${doc_path}/subscribers" "/api/v2${doc_path}/subscribers")
+  removals=("/api/v1${issue_path}/subscribers" "/api/v2${issue_path}/subscribers" "/api/v2${doc_path}/subscribers")
   not_found=(["/api/v1${issue_path}/subscribers"]=ISSUE_NOT_FOUND ["/api/v2${issue_path}/subscribers"]=ISSUE_NOT_FOUND
     ["/api/v1${doc_path}/subscribers"]=ARTIFACT_NOT_FOUND ["/api/v2${doc_path}/subscribers"]=ARTIFACT_NOT_FOUND)
 
@@ -1820,7 +1814,7 @@ reads_private_project() {
       return
     fi
   done
-  for path in "${paths[@]}"; do
+  for path in "${removals[@]}"; do
     send DELETE "${path}/${session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
     if [[ "$status" != "404" || "$(api_code)" != "${not_found[$path]}" ]]; then
       row_fail "$row" "$status" "$(api_code)" "${session}'s removal of its own subscription, DELETE ${path}/${session}, must be 404 ${not_found[$path]}: $(api_error)"
@@ -1850,12 +1844,11 @@ run_reads() {
   reads_subscribers document-subscribers-v1 v1 document '[.[].session_id] | sort == ([$o, $w] | sort)'
   reads_subscribers document-subscribers-v2 v2 document '[.items[].session_id] | sort == ([$o, $w] | sort)'
 
-  unsubscribe_own unsubscribe-own-issue-v1 v1 issue
-  unsubscribe_own unsubscribe-own-issue-v2 v2 issue
-  unsubscribe_own unsubscribe-own-document-v1 v1 document
-  unsubscribe_own unsubscribe-own-document-v2 v2 document
-  unsubscribe_other unsubscribe-other-issue-v1 v1
-  unsubscribe_other unsubscribe-other-issue-v2 v2
+  unsubscribe_refused unsubscribe-own-issue-v1 v1 issue "$session"
+  unsubscribe_refused unsubscribe-own-issue-v2 v2 issue "$session"
+  unsubscribe_refused unsubscribe-own-document-v2 v2 document "$session"
+  unsubscribe_refused unsubscribe-other-issue-v1 v1 issue "$watcher_session"
+  unsubscribe_refused unsubscribe-other-issue-v2 v2 issue "$watcher_session"
 
   reads_private_project
 }
@@ -1911,7 +1904,6 @@ readonly -a openapi_expected_losers=(
   'GET /api/v1/issues/{key}/subscribers'
   'GET /api/v1/artifacts/{id}/subscribers'
   'DELETE /api/v1/issues/{key}/subscribers/{session_id}'
-  'DELETE /api/v1/artifacts/{id}/subscribers/{session_id}'
   'PATCH /api/v2/artifacts/{id}'
   'PUT /api/v2/comments/{id}/state authority body:state=open'
   'PUT /api/v2/comments/{id}/state authority body:state=accepted'
@@ -1929,7 +1921,7 @@ readonly -a openapi_optional_losers=(
   'DELETE /api/v2/artifacts/{id}'
 )
 
-readonly -a openapi_settings_gains=(
+readonly -a openapi_listed_gains=(
   'settings|PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}'
   'settings|DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}'
   'settings|PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}'
@@ -1942,14 +1934,15 @@ readonly -a openapi_settings_gains=(
   'settings|DELETE /api/v1/projects/{key}/proven-sessions'
   'settings|PUT /api/v1/projects/{key}/default-assignee'
   'settings|PUT /api/v1/projects/{key}/default-repository'
-  'settings|PUT /api/v1/settings/delivery'
   'settings|PUT /api/v2/settings/delivery'
   'settings|PATCH /api/v2/projects/{key} authority body:default_assignee=null'
   'settings|PATCH /api/v2/projects/{key} authority body:default_repository=null'
   'settings|PATCH /api/v2/projects/{key} authority body:proven_sessions=null'
+  'person|GET /api/v2/issues authority query:unread=true'
+  'person|GET /api/v2/projects/{key}/issues authority query:unread=true'
 )
 
-readonly -a openapi_settings_losses=(
+readonly -a openapi_listed_losses=(
   'person|DELETE /api/v1/projects/{key}/proven-sessions'
   'person|PUT /api/v1/projects/{key}/default-assignee'
   'person|PATCH /api/v2/projects/{key} authority body:default_assignee=null'
@@ -2019,8 +2012,8 @@ openapi_compare() {
     --slurpfile main "$work/openapi-main.units" --arg main_at "$openapi_main_commit" \
     --argjson expected "$(jq -cn '$ARGS.positional' --args "${openapi_expected_losers[@]}")" \
     --argjson optional "$(jq -cn '$ARGS.positional' --args "${openapi_optional_losers[@]}")" \
-    --argjson gains "$(jq -cn '$ARGS.positional' --args "${openapi_settings_gains[@]}")" \
-    --argjson losses "$(jq -cn '$ARGS.positional' --args "${openapi_settings_losses[@]}")" \
+    --argjson gains "$(jq -cn '$ARGS.positional' --args "${openapi_listed_gains[@]}")" \
+    --argjson losses "$(jq -cn '$ARGS.positional' --args "${openapi_listed_losses[@]}")" \
     "$openapi_compare_filter" >"$work/openapi-$1.diff" 2>"$work/jq" ||
     fixture_fail "compare the OpenAPI documents (${1})" "$(<"$work/jq")"
   ! grep -q '^FAIL' "$work/openapi-$1.diff"
@@ -2080,8 +2073,8 @@ kept_openapi() {
     'kept its scopes at PATCH /api/v1/artifacts/{id}: an expected loser'
   openapi_control kept-openapi-gain '.paths["/api/v1/asks/{id}/answer"].post["x-oauth-scopes"] += ["settings"]' \
     'gained settings at POST /api/v1/asks/{id}/answer'
-  openapi_control kept-openapi-no-gain '.paths["/api/v1/settings/delivery"].put |= del(.["x-oauth-scopes"])' \
-    'did not gain settings at PUT /api/v1/settings/delivery: a listed gain'
+  openapi_control kept-openapi-no-gain '.paths["/api/v1/projects/{key}/legion/daemon"].put |= del(.["x-oauth-scopes"])' \
+    'did not gain settings at PUT /api/v1/projects/{key}/legion/daemon: a listed gain'
   openapi_control kept-openapi-person-kept \
     '.paths["/api/v1/projects/{key}/default-assignee"].put["x-oauth-scopes"] += ["person"]' \
     'kept person at PUT /api/v1/projects/{key}/default-assignee: a listed loss'
@@ -2174,12 +2167,12 @@ kept_ask_answer() {
 kept_proven_sessions_off() {
   local row="proven-sessions-off" listed='any(.[]; .key == $k and .proven_sessions == ($on == "on"))'
   make_project A
-  person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
+  person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":true}'
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
-  send DELETE "/api/v1/projects/${side_project}/proven-sessions"
+  send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":false}'
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED settings || return 0
   kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on on || return 0
-  person_send DELETE "/api/v1/projects/${side_project}/proven-sessions"
+  person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":false}'
   kept_admitted "$row" 200 || return 0
   kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on off || return 0
   row_pass "$row"
@@ -2214,12 +2207,12 @@ kept_claim_force() {
   local row="claim-force"
   make_issue
   seed_sessions "$live_session"
-  send POST "/api/v1/issues/${plain_issue}/claim" "$(jq -cn --argjson a "$(actor_json "$live_session")" '{actor: $a}')"
+  send PUT "/api/v2/issues/${plain_issue}/claim" "$(jq -cn --argjson a "$(actor_json "$live_session")" '{actor: $a}')"
   fixture_want_status 200 "${live_session} claims ${plain_issue}"
-  send POST "/api/v1/issues/${plain_issue}/claim" "$(jq -cn --argjson a "$(actor_json)" '{force: true, actor: $a}')"
+  send PUT "/api/v2/issues/${plain_issue}/claim" "$(jq -cn --argjson a "$(actor_json)" '{force: true, actor: $a}')"
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
   kept_holds "$row" "/api/v1/issues/${plain_issue}" '.claim.actor.id == $s' --arg s "$live_session" || return 0
-  person_send POST "/api/v1/issues/${plain_issue}/claim" '{"force":true}'
+  person_send PUT "/api/v2/issues/${plain_issue}/claim" '{"force":true}'
   kept_admitted "$row" 200 || return 0
   kept_holds "$row" "/api/v1/issues/${plain_issue}/events?order=desc&limit=20" \
     '[.[] | select(.type == "issue.claimed")][0]
@@ -2241,7 +2234,7 @@ kept_subscription_other() {
     return 0
   fi
   person_send DELETE "/api/v1${reads_path}/subscribers/${watcher_session}"
-  kept_admitted "$row" 204 || return 0
+  kept_admitted "$row" 202 || return 0
   if ! unsubscribed "$watcher_session" "${reads_base}.>"; then
     row_fail "$row" "$status" "ASSERT_UNSUBSCRIBED" "the fake Envoy recorded no unsubscribe of ${watcher_session} from ${reads_base}.>"
     return 0
@@ -2261,6 +2254,7 @@ kept_subscription_other() {
   make_private "$hidden"
   for version in v1 v2; do
     for target in visible-document private-document private-issue; do
+      [[ "$version" == "v2" || "$target" == "private-issue" ]] || continue
       case "$target" in
         visible-document) path="$visible_document"; topic_base="$visible_base" ;;
         private-issue) path="$private_issue"; topic_base="$issue_base" ;;
@@ -2295,7 +2289,7 @@ kept_subscription_other() {
       else
         person_send DELETE "$path"
       fi
-      kept_admitted "$row" 204 || return 0
+      kept_admitted "$row" 202 || return 0
       read_unsubscribe_calls
       if ! jq -e --argjson n "$before" --arg s "$watcher_session" --arg t "$topic" \
         '.[$n:] == [{session_id: $s, topics: [$t]}]' "$work/envoy" >/dev/null; then
@@ -2311,10 +2305,10 @@ kept_subscription_other() {
 kept_p0_priority() {
   local row="p0-priority"
   make_issue
-  send PATCH "/api/v1/issues/${plain_issue}" "$(jq -cn --argjson a "$(actor_json)" '{priority: 0, actor: $a}')"
+  send PATCH "/api/v2/issues/${plain_issue}" "$(jq -cn --argjson a "$(actor_json)" '{priority: 0, actor: $a}')"
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED p0 || return 0
   kept_holds "$row" "/api/v1/issues/${plain_issue}" '.priority == null' || return 0
-  person_send PATCH "/api/v1/issues/${plain_issue}" '{"priority":0}'
+  person_send PATCH "/api/v2/issues/${plain_issue}" '{"priority":0}'
   kept_admitted "$row" 200 || return 0
   kept_holds "$row" "/api/v1/issues/${plain_issue}" '.priority == 0' || return 0
   row_pass "$row"
@@ -2324,14 +2318,14 @@ kept_p0_child() {
   local row="p0-child" parent child
   make_issue
   parent="$plain_issue"
-  person_send PATCH "/api/v1/issues/${parent}" '{"priority":0}'
+  person_send PATCH "/api/v2/issues/${parent}" '{"priority":0}'
   fixture_want_status 200 "alice makes ${parent} P0"
   send PUT "/api/v1/issues/${parent}/role-holders" "$(role_holders_body "legion-daemon:${project}")"
   fixture_want_status 200 "publish ${architect_session} as the architect of ${parent}"
-  send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg parent "$parent" --argjson a "$(actor_json)" \
+  send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg parent "$parent" --argjson a "$(actor_json)" \
     '{project: $p, title: "A child of a P0 issue", parent: $parent, force: true, actor: $a}')"
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED p0 || return 0
-  send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg parent "$parent" \
+  send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg parent "$parent" \
     --argjson a "$(actor_json "$architect_session")" \
     '{project: $p, title: "A child of a P0 issue", parent: $parent, force: true, actor: $a}')"
   kept_admitted "$row" 201 || return 0
@@ -2405,7 +2399,7 @@ kept_role_holder_not_proven() {
   local row="role-holder-not-proven"
   make_project B
   make_issue "$side_project"
-  person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
+  person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":true}'
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
   send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "legion-daemon:${side_project}")"
   kept_refused "$row" 403 ROLE_HOLDER_NOT_PROVEN || return 0

@@ -36,16 +36,32 @@ interface CheckRun {
 interface WorkflowRun {
   check_suite_id: number;
   event: string;
-  name: string;
+  path: string;
 }
 
 const pageSize = 100;
 
-async function readEveryPage<T>(path: string, field: string): Promise<T[]> {
+// The GitHub proxy answers a head's lists from Dispatch's stored CI record or from GitHub, and says
+// which in this header. A read whose answers came from both is read again with every request
+// pinned to GitHub by the same header, since the two sources may list the head at different
+// moments.
+const SOURCE_HEADER = "X-Dispatch-Source";
+const GITHUB_SOURCE = "github";
+
+async function readEveryPage<T>(
+  path: string,
+  field: string,
+  sources: Set<string>,
+  pinned: boolean
+): Promise<T[]> {
   const items: T[] = [];
   for (let page = 1; ; page += 1) {
     const separator = path.includes("?") ? "&" : "?";
-    const response = await api.githubRest(`${path}${separator}per_page=${pageSize}&page=${page}`);
+    const response = await api.githubRest(
+      `${path}${separator}per_page=${pageSize}&page=${page}`,
+      pinned ? { headers: { [SOURCE_HEADER]: GITHUB_SOURCE } } : {}
+    );
+    sources.add(response.headers.get(SOURCE_HEADER) ?? "");
     const pageItems = ((await response.json()) as Record<string, unknown>)[field];
     if (!Array.isArray(pageItems)) {
       throw new Error(`GitHub answered ${path} with no ${field} list`);
@@ -53,6 +69,38 @@ async function readEveryPage<T>(path: string, field: string): Promise<T[]> {
     items.push(...(pageItems as T[]));
     if (pageItems.length < pageSize) return items;
   }
+}
+
+interface HeadLists {
+  readonly checkRuns: CheckRun[];
+  readonly mixed: boolean;
+  readonly workflowRuns: WorkflowRun[];
+}
+
+async function readHeadLists(
+  repositoryPath: string,
+  headSHA: string,
+  pinned: boolean
+): Promise<HeadLists> {
+  const sources = new Set<string>();
+  const checkRuns = await readEveryPage<CheckRun>(
+    `${repositoryPath}/commits/${headSHA}/check-runs`,
+    "check_runs",
+    sources,
+    pinned
+  );
+  const workflowRuns = await readEveryPage<WorkflowRun>(
+    `${repositoryPath}/actions/runs?head_sha=${headSHA}`,
+    "workflow_runs",
+    sources,
+    pinned
+  );
+  return { checkRuns, mixed: sources.size > 1, workflowRuns };
+}
+
+async function readHeadChecks(repositoryPath: string, headSHA: string): Promise<HeadLists> {
+  const head = await readHeadLists(repositoryPath, headSHA, false);
+  return head.mixed ? readHeadLists(repositoryPath, headSHA, true) : head;
 }
 
 const evaluatedEvents: Record<string, true> = {
@@ -68,7 +116,7 @@ const GITHUB_ACTIONS_APP_ID = 15368;
 
 function checkKey(checkRun: CheckRun, workflow: WorkflowRun | undefined): string {
   if (workflow !== undefined) {
-    return JSON.stringify(["workflow", checkRun.name, workflow.name, workflow.event]);
+    return JSON.stringify(["workflow", checkRun.name, workflow.path, workflow.event]);
   }
   const appId = checkRun.app?.id ?? null;
   const mayBeGitHubActions = appId === null || appId === GITHUB_ACTIONS_APP_ID;
@@ -121,16 +169,8 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     enabled: headSHA !== undefined,
     queryKey: ["github-link-checks", link.url, headSHA],
     queryFn: async () => {
-      const repositoryPath = `repos/${address?.owner}/${address?.name}`;
-      const allCheckRuns = await readEveryPage<CheckRun>(
-        `${repositoryPath}/commits/${headSHA}/check-runs`,
-        "check_runs"
-      );
-      const workflowRuns = await readEveryPage<WorkflowRun>(
-        `${repositoryPath}/actions/runs?head_sha=${headSHA}`,
-        "workflow_runs"
-      );
-      const checkRuns = newestCheckRuns(allCheckRuns, workflowRuns);
+      const head = await readHeadChecks(`repos/${address?.owner}/${address?.name}`, headSHA ?? "");
+      const checkRuns = newestCheckRuns(head.checkRuns, head.workflowRuns);
       if (
         checkRuns.some(({ conclusion }) =>
           ["action_required", "cancelled", "failure", "timed_out"].includes(conclusion ?? "")
@@ -199,6 +239,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     : reference === undefined
       ? link.url
       : `${repository}${number}: ${reference.title}`;
+  const chip = `inline-flex min-h-5 items-center ${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`;
   return (
     <a
       className={`inline-flex max-w-full ${page === null ? `items-center gap-2 text-sm underline ${linkText} ${linkHoverText}` : `flex-wrap items-center gap-2 text-sm underline ${pageInkText}`}`}
@@ -234,28 +275,22 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       )}
       {}
       {state === undefined ? null : (
-        <span
-          className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
-          {...page?.authorText}
-        >
+        <span className={chip} {...page?.authorText}>
           {state}
         </span>
       )}
       {}
       {isPullRequest && (checks.isError || checks.data !== undefined) ? (
-        <span
-          className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
-          {...page?.pageChrome}
-        >
+        <span className={chip} {...page?.pageChrome}>
           {page === null ? (
-            <>checks: {checks.isError ? "unavailable" : checks.data}</>
+            `checks: ${checks.isError ? "unavailable" : checks.data}`
           ) : (
-            <>
+            <span className="min-w-0">
               {page.CONTROL_LABELS.github_checks}:{" "}
               <span className="max-w-full [overflow-wrap:anywhere]" {...page.authorText}>
                 {checks.isError ? "unavailable" : checks.data}
               </span>
-            </>
+            </span>
           )}
         </span>
       ) : null}

@@ -20,6 +20,7 @@ import {
   listIssueMessages,
   putIssueRoleHolders,
 } from "@legion/dispatch-e2e/api";
+import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { captureControllerP0, seedControllerP0 } from "./controller-p0-seed";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
@@ -48,9 +49,6 @@ const TesterFixture = z.object({
     })
     .optional(),
 });
-
-const BLOCK_ASKS_WAIT_MS = 30_000;
-const BLOCK_ASKS_POLL_MS = 250;
 
 const ENTRY = new RegExp(ENTRY_HEADER.source, "gm");
 const SourceAsk = z.object({
@@ -106,23 +104,17 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
 }
 
 async function specBlockAsks(issue: string, spec: string): Promise<Ask[]> {
-  const blocks = (
-    await agentGet<ArtifactBlock[]>(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`)
-  ).filter((block) => block.type === "ask");
+  const document = await agentGet<{ blocks: ArtifactBlock[] }>(
+    `/api/v2/artifacts/${encodeURIComponent(spec)}?include=blocks`
+  );
+  const blocks = document.blocks.filter((block) => block.type === "ask");
   if (blocks.length === 0) return [];
-  const deadline = Date.now() + BLOCK_ASKS_WAIT_MS;
-  for (;;) {
+  const ids = blocks.map((block) => block.id).join(", ");
+  return await until(`Dispatch's ask for each ask block of ${issue}'s spec: ${ids}`, async () => {
     const asks = await listIssueAsks(issue, { as: "agent" });
     const opened = blocks.map((block) => asks.find((ask) => ask.block_id === block.id));
-    if (opened.every((ask) => ask !== undefined)) return opened as Ask[];
-    if (Date.now() > deadline) {
-      const missing = blocks.filter((_, index) => opened[index] === undefined);
-      throw new Error(
-        `${issue}'s spec holds ask blocks ${missing.map((block) => block.id).join(", ")} that Dispatch opened no ask for within ${BLOCK_ASKS_WAIT_MS / 1000} s`
-      );
-    }
-    await Bun.sleep(BLOCK_ASKS_POLL_MS);
-  }
+    return opened.every((ask) => ask !== undefined) ? (opened as Ask[]) : undefined;
+  });
 }
 
 async function seedSpecIssue(file: string, source: string, spec?: string): Promise<void> {
@@ -510,7 +502,7 @@ export async function implementHandoff(
     throw new Error(`${bodyFile} holds no JSON object, which a handoff body is`);
   const recorded = await createHandoff(issue, "implement", body, IMPLEMENTER);
   await putIssueRoleHolders(issue, [{ role: "implementer", session: IMPLEMENTER.id }]);
-  await agentPost(`/api/v1/issues/${encodeURIComponent(issue)}/results`, {
+  await agentPost(`/api/v2/issues/${encodeURIComponent(issue)}/results`, {
     check: "k1",
     role: "implementer",
     verdict: "pass",

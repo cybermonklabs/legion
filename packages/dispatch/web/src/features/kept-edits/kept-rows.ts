@@ -1,4 +1,9 @@
-import { type KeptRow, rowBelowDeleteCount, rowParks } from "@legion/proof-editor/pending-store";
+import {
+  type KeptRow,
+  type RowDocument,
+  rowBelowDeleteCount,
+  rowParks,
+} from "@legion/proof-editor/pending-rows";
 import type { KeptEntry } from "@legion/proof-editor/transport";
 
 import { api, isArtifactDeleted, isDocumentRemoved } from "../../api/client";
@@ -41,8 +46,24 @@ export function keptEditsPath(artifactId: string, { readOnly = false } = {}): st
   return addressPath(`${KEPT_EDITS_PATH}/${encodeURIComponent(artifactId)}`, query);
 }
 
-export function loadKeptStore() {
-  return importWhenOnline(() => import("@legion/proof-editor/pending-store"));
+export async function keptInputSettled(login: string | undefined): Promise<void> {
+  try {
+    const { keptInputMoved } = await importWhenOnline(
+      () => import("@legion/proof-editor/unload-fallback")
+    );
+    const unrecorded = await keptInputMoved();
+    if (unrecorded.length > 0) (await loadKeptTransport()).showKeptInputNotSaved(unrecorded, login);
+  } catch (error) {
+    console.error("Could not move the input a page kept as it went into the store", error);
+  }
+}
+
+export async function loadKeptStore(login: string | undefined) {
+  const [store] = await Promise.all([
+    importWhenOnline(() => import("@legion/proof-editor/pending-store")),
+    keptInputSettled(login),
+  ]);
+  return store;
 }
 
 export function loadKeptTransport() {
@@ -101,12 +122,33 @@ export function keptGroups(
     .map((reason) => ({ reason, rows: groups[reason] }));
 }
 
-export function recordedName(rows: readonly KeptRow[]): string | undefined {
-  return rows.find((row) => row.document !== undefined)?.document?.name;
+export function recordedDocument(rows: readonly KeptRow[]): RowDocument | undefined {
+  return rows.find((row) => row.document !== undefined)?.document;
 }
 
-export function entryText(entry: KeptEntry): string | undefined {
-  return entry.runs.length === 0 ? undefined : entry.runs.join("\n");
+export function entryChanges({ summary, wholeCopy }: KeptEntry): string {
+  if (wholeCopy) {
+    return "This entry may hold the whole text of the document as it was. Copy only what is missing here.";
+  }
+  const { alreadyHeld, changesFormatting, deletesText, exact, insertsText } = summary;
+  if (alreadyHeld) {
+    return "The document already holds every edit of this entry.";
+  }
+  const changes = [
+    ...(insertsText ? ["inserts text"] : []),
+    ...(deletesText ? ["deletes text"] : []),
+    ...(changesFormatting ? ["changes formatting"] : []),
+  ];
+  const last = changes.pop();
+  const what =
+    last === undefined
+      ? "changes no text and no formatting; it may hold content of another kind, an image among them"
+      : changes.length === 0
+        ? last
+        : `${changes.join(", ")} and ${last}`;
+  return exact
+    ? `This entry ${what}.`
+    : `As far as its saved edits show, this entry ${what}. The exact effect shows only against the live document.`;
 }
 
 const shownAtAddress = new Map<string, string>();
@@ -129,4 +171,4 @@ export function documentShownAt(owner: DocumentAddressOwner, slug: string): stri
   return shownAtAddress.get(addressKey(owner, slug));
 }
 
-export type { KeptEntry, KeptRow };
+export type { KeptEntry, KeptRow, RowDocument };

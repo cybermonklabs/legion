@@ -1,0 +1,11 @@
+["TestADaemonHandOffCarriesItsStepSessionAndCheckStatesSerial"]	300
+["TestADeletedPostsWordsAreInNoLine"]	300
+["TestAHandOffIsPrintedWholeBetweenTheEventsAndTheSteps"]	300
+["TestAPrivateProjectIsReadOnlyWhenNamed"]	300
+["TestASecondReadWritesTheSameBytes"]	300
+["TestAnEditedPostsEventsCarryItsLastEdit"]	300
+["TestAnUnknownProjectIsRefused"]	300
+["TestEachRecordOfANamedProjectIsOneLine"]	300
+["TestSinceKeepsAnIssueWithARunOrAHandOffSinceIt"]	300
+["TestSinceKeepsTheEventsOfAKeptIssueFromBeforeIt"]	300
+["TestSinceKeepsTheIssuesUpdatedSinceAndAllTheirEvents"]	300

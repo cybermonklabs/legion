@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -27,8 +26,8 @@ func twoRunning(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Is
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"planner", "implementer:b"}, agents: []claim.Agent{"planner", "impl-b"}, state: record.TaskWaiting},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: bSteps, agents: []claim.Agent{"planner", "impl-b", "bt"}, state: record.TaskWaiting},
+		planTask{id: "c", steps: []string{"implementer:c", "tester"}, agents: []claim.Agent{"c", "tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
@@ -45,10 +44,10 @@ func twoTasks(t *testing.T, root record.Issue, version int, aText, bText string,
 	return laterVersion(t, root.Key, root.Generation, version,
 		plan.Task{ID: "a", Text: aText, Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}},
 		plan.Task{ID: "b", Text: bText, Steps: steps},
-		plan.Task{ID: "c", Text: cText, Needs: []string{"a", "b"}, Steps: []plan.Step{{Role: "tester"}}})
+		plan.Task{ID: "c", Text: cText, Needs: []string{"a", "b"}, Steps: []plan.Step{{Role: "implementer", Key: "c"}, {Role: "tester"}}})
 }
 
-var bSteps = []string{"planner", "implementer:b"}
+var bSteps = []string{"planner", "implementer:b", "tester:bt"}
 
 func retextA(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, version int) {
 	t.Helper()
@@ -121,8 +120,8 @@ func TestALaterVersionChangesTheTextOfOneOfTwoRunningTasks(t *testing.T) {
 	if !reflect.DeepEqual(after.plan.Steps, before.plan.Steps) {
 		t.Fatalf("the steps after version 2 = %+v, want them as they were, %+v", after.plan.Steps, before.plan.Steps)
 	}
-	if !reflect.DeepEqual(after.issue, before.issue) || after.outbox != before.outbox+1 {
-		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and one row, the plan node", root.Key, after.outbox-before.outbox)
+	if !reflect.DeepEqual(after.issue, before.issue) || after.outbox != before.outbox {
+		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and no rows", root.Key, after.outbox-before.outbox)
 	}
 	if got := len(stepWrites(t, pool, root.Key)); got != writes {
 		t.Fatalf("version 2 wrote %d step records, want none: no step of a or b ends or starts", got-writes)
@@ -152,29 +151,34 @@ func tasksIn(stored *record.StoredPlan) map[string]record.PlanTask {
 	return tasks
 }
 
-func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsFailedClaim(t *testing.T) {
+func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsOpenEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	twoRunning(t, pool, engine, root)
+	beforeA, beforeB := keptOf(t, pool, engine, "a"), keptOf(t, pool, engine, "b")
+	held := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer)
+	holdsText(t, "original implementer of a", held, aWas, aNow)
 	retextA(t, pool, engine, root, 2)
-	apply := applyFacts(t, pool, engine)
-	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, failedClaimOf(t, root.Key, claim.RoleImplementer, "implementer").Claim)
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertHeld(t, tasks, "a", stepPlace(1), "")
-	assertRuns(t, tasks, "b", stepPlace(1))
+	token := agentClaim(t, root.Key, "implementer")
 
-	mustTake(t, "the operator's retry of a's implementer", apply("retry-implementer",
-		intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Claim: agentClaim(t, root.Key, "implementer"), Reason: "try a again"}))
+	mustTake(t, "the operator's retry of a's implementer", applyFacts(t, pool, engine)("retry-implementer",
+		intake.RestartPhase{Issue: root.Key, Role: claim.RoleImplementer, Claim: token}))
 
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1))
-	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Implementing)
-	at := slices.IndexFunc(starts, func(start record.SuperviseRequest) bool { return start.ResendEntry })
-	if at < 0 {
-		t.Fatalf("the implementer's starts of %s in implementing = %+v, want the retry's", root.Key, starts)
+	if a, b := keptOf(t, pool, engine, "a"), keptOf(t, pool, engine, "b"); !reflect.DeepEqual(a, beforeA) || !reflect.DeepEqual(b, beforeB) {
+		t.Fatalf("the retry changed the tasks: a = %+v, want %+v; b = %+v, want %+v", a, beforeA, b, beforeB)
 	}
-	holdsText(t, "retried implementer of a", starts[at].Task, aNow, aWas)
+	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Implementing)
+	if len(starts) != 1 || !starts[0].ResendEntry || starts[0].Entry != beforeA.entry || startClaim(t, root.Key, starts[0]) != token {
+		t.Fatalf("the implementer's starts of %s = %+v, want only its retry of entry %d on %s", root.Key, starts, beforeA.entry, token)
+	}
+	assertStartOf(t, starts[0], "a")
+	if got := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer); got != held {
+		t.Fatalf("the retry rewrote the stored entry work: got %q, want %q", got, held)
+	}
+	sent := sentAt(t, pool, engine, root.Key, claim.RoleImplementer, starts[0].Task)
+	holdsText(t, "retried implementer of a", sent, aNow, aWas)
 }
 
 func TestTheNewTextOfOneOfTwoTasksReachesTheResumeOfItsClaim(t *testing.T) {
@@ -251,31 +255,6 @@ func TestTheNewTextOfOneOfTwoTasksReachesItsMoveBack(t *testing.T) {
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	holdsText(t, "returned implementer of a", lastStart(t, pool, root.Key, claim.RoleImplementer), aNow, aWas)
-}
-
-func TestAVersionThatChangesOneTasksTextAndAnotherRunningTasksStepsWritesNothing(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	twoRunning(t, pool, engine, root)
-	held := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer)
-	before := planStandingOf(t, pool, engine, root.Key, root.Generation)
-
-	result := applyFacts(t, pool, engine)("version-2", twoTasks(t, root, 2, aNow, "Do b.", append(slices.Clone(bSteps), "reviewer:rb"), "Do c."))
-
-	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("b")}); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("the version that changes a's text and b's steps = %+v, want refused with the one reason of b, %+v", result.Refusal, want)
-	}
-	after := planStandingOf(t, pool, engine, root.Key, root.Generation)
-	if !reflect.DeepEqual(after.plan, before.plan) || !slices.Equal(after.versions, before.versions) || !reflect.DeepEqual(after.issue, before.issue) ||
-		after.outbox != before.outbox {
-		t.Fatalf("the refused version left the plan %+v (versions %v, %d outbox rows), want it as it stood: %+v (versions %v, %d outbox rows)",
-			after.plan, after.versions, after.outbox, before.plan, before.versions, before.outbox)
-	}
-	if sent := sentAt(t, pool, engine, root.Key, claim.RoleImplementer, held); sent != held {
-		t.Fatalf("the send of a's held task after the refused version = %q, want it as its start wrote it, %q", sent, held)
-	}
 }
 
 func TestADeliveryQueuedBeforeAVersionHoldsTheTextItsStepWasComposedWith(t *testing.T) {

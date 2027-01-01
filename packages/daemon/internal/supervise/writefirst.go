@@ -14,6 +14,7 @@ type afterRecord struct {
 	forgetProcess bool
 	lost          *lostSession
 	told          *providerErrorNotice
+	failing       *Claim
 }
 
 type lostSession struct {
@@ -33,11 +34,15 @@ func (a afterRecord) join(b afterRecord) afterRecord {
 	if b.told != nil {
 		a.told = b.told
 	}
+	if b.failing != nil {
+		a.failing = b.failing
+	}
 	return a
 }
 
 func (a afterRecord) empty() bool {
-	return len(a.stops) == 0 && !a.stopPrevious && len(a.revoke) == 0 && !a.forgetProcess && a.lost == nil && a.told == nil
+	return len(a.stops) == 0 && !a.stopPrevious && len(a.revoke) == 0 && !a.forgetProcess && a.lost == nil && a.told == nil &&
+		a.failing == nil
 }
 
 type processStop struct {
@@ -115,6 +120,9 @@ func (m *Machine) act(ctx context.Context, a afterRecord) {
 	if n := a.told; n != nil {
 		m.tellProviderErrorRun(*n)
 	}
+	if c := a.failing; c != nil {
+		m.deps.ArchitectLaunchesFailing(*c)
+	}
 }
 
 func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
@@ -138,7 +146,7 @@ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	if s.release {
 		err = m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)})
 	} else {
-		err = m.deps.Runtime.Suspend(ctx, *s.loc)
+		err = m.deps.Runtime.Stop(ctx, *s.loc)
 	}
 	if err != nil {
 		return err

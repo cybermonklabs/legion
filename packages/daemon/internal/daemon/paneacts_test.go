@@ -171,13 +171,6 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		rig.held(t, "warm-codegraph")
 	})
 
-	t.Run("the outbox removes a workspace", func(t *testing.T) {
-		t.Parallel()
-		rig := newPaneUserRig(t)
-		_ = rig.outbox(t).acts.Remove(ctx, rig.workspace, &sync.Mutex{}, paneuser.Lines{})
-		rig.held(t, "workspace")
-	})
-
 	t.Run("the outbox removes an issue and its task copies", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
@@ -230,11 +223,11 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
 		cfg := config.Config{StateDir: rig.stateDir, Runtime: config.Runtime{Tmux: &config.Tmux{PaneUser: rigPaneUser.Name}}}
-		opts := tmuxOptions(cfg, "legion", nil, "", "", tmuxReads{pane: rig.pane}, quietLogger())
+		opts := tmuxOptions(cfg, "legion", nil, "", "", tmuxReads{pane: rig.pane}, quietLogger(), "/test/legion")
 		if opts.PaneUser.Account() != rigPaneUser || opts.PaneUser.Switch() == nil {
 			t.Errorf("the runtime is told pane user %+v and switch %v, want %+v and the daemon's switch", opts.PaneUser.Account(), opts.PaneUser.Switch(), rigPaneUser)
 		}
-		none := tmuxOptions(config.Config{StateDir: rig.stateDir}, "legion", nil, "", "", tmuxReads{}, quietLogger())
+		none := tmuxOptions(config.Config{StateDir: rig.stateDir}, "legion", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion")
 		if none.PaneUser != nil {
 			t.Errorf("a deployment with no pane user gives the runtime a pane user: %v", none.PaneUser)
 		}
@@ -300,11 +293,81 @@ func TestPaneUserActsSendTheConfiguredOriginsBundleNotItsPath(t *testing.T) {
 	}
 }
 
-// A launch reads the class of a failed mint off its error (appauth.LaunchFailure): GitHub's
-// refusal holds it and GitHub's trouble makes it wait, each charging nothing. An act as the pane
-// user hands its helper the token callback's error as text, so where the helper then answers an
-// error, the act's error, which reads as the helper's answer alone, carries the callback's error
-// too; an ordinary failure of the callback carries neither class.
+func TestACloneAsTheDaemonsOwnUserKeepsItsTokenInTheSecretsDirectory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		linked bool
+	}{
+		{"an empty state directory", false},
+		{"a secrets directory that is a link, as in a run that keeps its sign-ins in memory", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			state, seen := t.TempDir(), t.TempDir()
+			secrets := runtime.SecretsDir(state)
+			if tc.linked {
+				memory := filepath.Join(t.TempDir(), "memory")
+				if err := errors.Join(os.Mkdir(memory, 0o700), os.Symlink(memory, secrets)); err != nil {
+					t.Fatal(err)
+				}
+				secrets = memory
+			}
+			script := `#!/bin/sh
+[ -n "$LEGION_PROVISIONING_TOKEN_FILE" ] || exit 0
+chmod 0600 "$(dirname "$LEGION_PROVISIONING_TOKEN_FILE")/helper"
+n=0
+while [ "$n" -lt "$GIT_CONFIG_COUNT" ]; do
+  eval "key=\$GIT_CONFIG_KEY_$n value=\$GIT_CONFIG_VALUE_$n"
+  [ "$key" != credential.https://github.com.helper ] || helper=$value
+  n=$((n + 1))
+done
+sh -c "${helper#!} get" >'` + seen + `/answer'
+grep -rl clone-token '` + state + `' >'` + seen + `/state'
+grep -rl clone-token '` + secrets + `' >'` + seen + `/secrets'
+exit 1
+`
+			tools := map[string]string{}
+			for _, name := range []string{"git", "jj"} {
+				tools[name] = filepath.Join(t.TempDir(), name)
+				if err := execfile.Write(tools[name], []byte(script), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			request := workspace.Request{StateDir: state, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main", CredentialHelper: workspace.GitHubCredentialHelper}
+			token := func(context.Context) (string, error) { return "clone-token", nil }
+			if _, err := newPaneActs(nil, tools, "").Provision(t.Context(), request, token, paneuser.Lines{}); err == nil {
+				t.Fatal("the provision passed on a git that fails")
+			}
+			read := func(name string) string {
+				t.Helper()
+				content, err := os.ReadFile(filepath.Join(seen, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(content)
+			}
+			if answer := read("answer"); !strings.Contains(answer, "password=clone-token\n") {
+				t.Errorf("the clone's credential helper answered %q, want the token", answer)
+			}
+			if read("secrets") == "" {
+				t.Errorf("during the clone the secrets directory held no token")
+			}
+			for _, file := range strings.Fields(read("state")) {
+				if !strings.HasPrefix(file, runtime.SecretsDir(state)+"/") {
+					t.Errorf("during the clone %s held the token, want it below %s alone", file, runtime.SecretsDir(state))
+				}
+			}
+			if made, err := os.Stat(secrets); err != nil || made.Mode().Perm() != 0o700 {
+				t.Errorf("the secrets directory after the clone: %v (%v), want mode 0700", made, err)
+			}
+			if left, err := os.ReadDir(secrets); err != nil || len(left) != 0 {
+				t.Errorf("the clone left %v (%v) in the secrets directory", left, err)
+			}
+		})
+	}
+}
+
 func TestAnActAsThePaneUserKeepsTheClassOfItsFailedMint(t *testing.T) {
 	t.Parallel()
 	const answer = "git fetch could not authenticate"

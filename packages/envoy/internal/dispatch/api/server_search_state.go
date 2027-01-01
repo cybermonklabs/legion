@@ -1,44 +1,25 @@
 package api
 
 import (
-	"context"
-	"sync"
-	"sync/atomic"
-	"time"
+	"crypto/rand"
 
-	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/singleflight"
-
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
-type serverSearchState struct {
-	searchLogKey           []byte
-	searchPipeline         string
-	searchRecordFailures   *metrics.Counter
-	beforeSearchAskStates  func(ctx context.Context) error
-	searchScanned          func(displaymodel.SearchResponse)
-	meaningSlots           meaningSlots
-	meaningSlotsOnce       sync.Once
-	adviceQueryHook        func(context.Context, pgx.Tx, string) error
-	suggestionTimeout      time.Duration
-	beforeCrossProjectRead func(ctx context.Context) error
-	betweenPersonPageReads func()
-	crossProjectWait       time.Duration
-	meaningBound           time.Duration
-	keepLosingKeywordRead  bool
-	duplicateBound         time.Duration
-	beforeDuplicateRead    func(ctx context.Context) error
-	nearCopyRowID          func() string
-	referencesBound        time.Duration
-	searchFallbackBudget   time.Duration
-	slotWait               time.Duration
-	searchBound            time.Duration
-	searchCutKeywordBudget time.Duration
-	cutStatementBound      time.Duration
-	termStats              singleflight.Group
-	readWorkers            *duty.Work
-	relatedRecordRetrying  atomic.Int32
+func registerSearchState(s *server, deps core.Deps) {
+	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
+	// ends the process when the system's source fails.
+	s.SearchLogKey = make([]byte, 32)
+	_, _ = rand.Read(s.SearchLogKey)
+	// Every input of the search pipeline's version is fixed for the process's life, so it is
+	// computed once here; it reads the build's commit, the identities of the embedder and of the
+	// hedge deployment, and the keep-warm's interval and the identity of the deployment it calls,
+	// and nothing else of Deps (searchPipelineInputsOf).
+	s.SearchPipeline = search.SearchPipelineVersion(search.SearchPipelineInputsOf(deps))
+}
+
+func registerSearchMetrics(s *server, deps core.Deps) {
+	s.SearchRecordFailures = search.RegisterSearchRecordFailures(deps.Metrics)
+	s.SearchDegraded = search.RegisterSearchDegraded(deps.Metrics)
 }

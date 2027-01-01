@@ -19,14 +19,34 @@ import (
 )
 
 func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+	return p.introspectAs(ctx, token, reader, func(error) {}, noPath)
+}
+
+// IntrospectReading is IntrospectAs that says how the read of the token's record ended: read is
+// called with its error, before the hold of the token's person is asked for. For a record that does
+// not read that is ErrStoredClaimMalformed, also where the answer is another error or not live. It is
+// not called for a token that no record can match.
+func (p *Provider) IntrospectReading(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
+	return p.introspectAs(ctx, token, reader, read, noPath)
+}
+
+func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, read func(error), asks pathAsked) (oauthwire.Introspection, error) {
+	asked := p.validityNow()
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
+		read(err)
 		return oauthwire.Introspection{}, err
 	}
-	answer, err := p.introspect(ctx, token, reader)
+	answer, authorizedAt, err := p.introspect(ctx, token, reader, read)
 	if err != nil || !answer.Active {
 		return answer, err
 	}
+	if asks != noPath {
+		answer = p.withStoredPath(ctx, answer, asks, asked)
+	}
+	answers := []IntrospectionResult{{Answer: answer, authorizedAt: authorizedAt}}
+	p.mailProjects(ctx, answers)
+	answer = answers[0].Answer
 	return withValidity(answer, p.validityNow()), nil
 }
 
@@ -43,7 +63,7 @@ func (p *Provider) validityNow() time.Time {
 // unchanged where it is not. now is a reading of the provider's clock (validityNow) taken after
 // every check of the token and of its person's hold: IntrospectAs takes one for its one answer, and
 // IntrospectBatch one for every position of its call. A reading taken after the checks keeps the
-// answer within MaxValidFor, the token's expiry less validForSkew and the not-held deadline from
+// answer within oauthwire.MaxValidFor, the token's expiry less ValidForSkew and the not-held deadline from
 // that reading, and the holder counts it from its own send, which came before any of them.
 func withValidity(answer oauthwire.Introspection, now time.Time) oauthwire.Introspection {
 	if !answer.Active {
@@ -53,13 +73,11 @@ func withValidity(answer oauthwire.Introspection, now time.Time) oauthwire.Intro
 	return answer
 }
 
-const validForSkew = time.Second
-
 func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	if answer.ExpiresAt == 0 || answer.NotHeldUntil == oauthwire.NotHeldUntilPassed {
 		return 0
 	}
-	left := min(oauthwire.MaxValidFor, time.Unix(answer.ExpiresAt, 0).Add(-validForSkew).Sub(now))
+	left := min(oauthwire.MaxValidFor, time.Unix(answer.ExpiresAt, 0).Add(-oauthwire.ValidForSkew).Sub(now))
 	if answer.NotHeldUntil != 0 {
 		left = min(left, time.Unix(answer.NotHeldUntil, 0).Sub(now))
 	}
@@ -69,28 +87,42 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	return int64(left / time.Second)
 }
 
-func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, time.Time, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
-		return oauthwire.Introspection{}, nil
+		return oauthwire.Introspection{}, time.Time{}, nil
 	}
 	kind, request, err := p.oauth.IntrospectToken(ctx, token, oauth2.AccessToken, oauthstore.NewExchangeSession())
 	if err != nil {
 		if notLive(err) {
-			return oauthwire.Introspection{}, nil
+			read(nil)
+			return oauthwire.Introspection{}, time.Time{}, nil
 		}
-		return oauthwire.Introspection{}, brokerFailure(err)
+		err = brokerFailure(err)
+		if errors.Is(err, oauthstore.ErrStoredRequestMalformed) {
+			read(fmt.Errorf("%w: %w", ErrStoredClaimMalformed, err))
+		} else {
+			read(err)
+		}
+		return oauthwire.Introspection{}, time.Time{}, err
 	}
 	if kind != oauth2.AccessToken {
-		return oauthwire.Introspection{}, nil
+		read(nil)
+		return oauthwire.Introspection{}, time.Time{}, nil
 	}
-	answer, person, elsewhere, err := introspectionAnswer(request, reader)
+	answer, person, elsewhere, err := introspectionAnswer(request, reader, p.exchange.SessionMoveLegacyAccount)
+	unread := err
 	if elsewhere != nil {
 		elsewhere.log(1)
+		if elsewhere.unread {
+			unread = ErrStoredClaimMalformed
+		}
 	}
+	read(unread)
 	if err != nil || !answer.Active {
-		return answer, err
+		return answer, time.Time{}, err
 	}
-	return p.withHold(ctx, answer, person)
+	answer, err = p.withHold(ctx, answer, person)
+	return answer, request.GetRequestedAt(), err
 }
 
 // boundElsewhere is a token introspectionAnswer answered not live to reader, because its entry
@@ -98,9 +130,11 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 // one, which names no reader: the reader's account, the accounts the token is bound to and
 // its session, never the token. malformed is why the binding claim did not read, empty where it
 // did: the introspectors entry of the claims error alone, which names the type the claim holds and
-// never its value, since the other claims' entries can quote a stored value.
+// never its value, since the other claims' entries can quote a stored value. unread says that a claim
+// of the token did not read, whichever it is.
 type boundElsewhere struct {
 	reader, bound, session, malformed string
+	unread                            bool
 }
 
 // log writes the one WARN line of a call that answered positions such tokens not live: the
@@ -136,8 +170,9 @@ func unreadBindingCause(bad *oauthwire.ClaimsError) string {
 // the NATS auth service's reader, a token whose entry is bound to other readers
 // (oauthwire.Claims.Introspectors), or whose binding claim does not read as one, is answered not
 // live before any of that, and the refusal is answered beside it for the caller to log
-// (boundElsewhere).
-func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oauthwire.Introspection, string, *boundElsewhere, error) {
+// (boundElsewhere). A prior registration is answered only on an attested pod's person token,
+// and only while it still names legacyAccount, BROKER_SESSION_MOVE_LEGACY_ACCOUNT.
+func introspectionAnswer(request oauth2.Requester, reader identity.Account, legacyAccount string) (oauthwire.Introspection, string, *boundElsewhere, error) {
 	answer := oauthwire.Introspection{Active: true, Scope: strings.Join(request.GetGrantedScopes(), " ")}
 	if client := request.GetClient(); client != nil {
 		answer.ClientID = client.GetID()
@@ -150,7 +185,7 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	var malformed *oauthwire.ClaimsError
 	unreadBinding := errors.As(err, &malformed) && malformed.Names(oauthwire.ClaimIntrospectors)
 	if unreadBinding || claims.Introspectors != nil && !slices.Contains(claims.Introspectors, introspectorName(reader)) {
-		refused := &boundElsewhere{reader: introspectorName(reader), bound: strings.Join(claims.Introspectors, " "), session: claims.Session}
+		refused := &boundElsewhere{reader: introspectorName(reader), bound: strings.Join(claims.Introspectors, " "), session: claims.Session, unread: err != nil}
 		if unreadBinding {
 			refused.malformed = unreadBindingCause(malformed)
 		}
@@ -171,11 +206,18 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 		answer.Act = claims.Act
 	}
 	answer.Session, answer.Person, answer.Service, answer.Machine = claims.Session, claims.Person, claims.Service, claims.Machine
+	answer.ActorUID, answer.Owner, answer.BindingGeneration = claims.ActorUID, claims.Owner, claims.BindingGeneration
 	answer.PersonPod = claims.PersonPod
 	if claims.PersonPod {
 		answer.SandboxUID = claims.SandboxUID
 	}
 	answer.ProjectScope, answer.CI, answer.AsOf = claims.ProjectScope, claims.CI, claims.AsOf
+	if prior := claims.PriorRegistration; prior != nil && legacyAccount != "" &&
+		answer.ClientID == oauthwire.ExchangeClientID && answer.ProjectScope == oauthwire.ProjectScopePerson &&
+		answer.PersonPod && answer.Person != "" && answer.Service == "" && answer.SandboxUID != "" && answer.Session != "" &&
+		prior.Principal == "service:"+legacyAccount && prior.KeyThumbprint != "" {
+		answer.PriorRegistration = &oauthwire.PriorRegistration{Principal: prior.Principal, KeyThumbprint: prior.KeyThumbprint}
+	}
 	if answer.ProjectScope == oauthwire.ProjectScopeConsented {
 		answer.SignIn = claims.CredentialID
 	}
@@ -184,6 +226,14 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 			answer.AccountIssuer, answer.AccountSubject = claims.AccountIssuer, claims.AccountSubject
 		}
 		answer.CredentialCreatedAt = claims.CredentialCreatedAt
+	}
+	answer.Path = oauthwire.SessionPath{Path: claims.Path, Problem: claims.PathProblem, Programs: claims.Programs}
+	answer.Records = oauthwire.TokenRecords{
+		Request: request.GetID(), Credential: claims.CredentialID, SignIn: claims.PersonSignInID,
+		Registration: claims.Registration, Binding: claims.BindingID,
+	}
+	if authority, err := oauthwire.Authority(claims, request.GetGrantedScopes()); err == nil {
+		answer.Authority = authority
 	}
 	person := answer.Person
 	if person == "" {

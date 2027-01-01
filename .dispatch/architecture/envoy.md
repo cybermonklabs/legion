@@ -1,6 +1,44 @@
 ---
 title: Envoy
 parent: legion
-depends_on: [contracts, broker-client, claude-envoy-bridge, clock, daemon, daemon-api, dispatch-app, dispatch-delivery, dispatch-graph, dispatch-lib, dispatch-platform, dispatch-pmdoc, dispatch-store, dispatch-web, envoy-client, envoy-listener, pgmigrate, pi-envoy, pi-legion, pi-shared, release-engineering, weborigin]
+depends_on:
+  broker-client: build
+  claude-envoy-bridge: runtime
+  clock: build
+  contracts: build
+  daemon: build
+  daemon-api: runtime
+  daemon-identity: runtime
+  design: runtime
+  dispatch-api: runtime
+  dispatch-app: runtime
+  dispatch-auth: runtime
+  dispatch-broadcast: build
+  dispatch-delivery: build
+  dispatch-events: runtime
+  dispatch-github: build
+  dispatch-graph: build
+  dispatch-lib: runtime
+  dispatch-loadtest: runtime
+  dispatch-model: runtime
+  dispatch-platform: build
+  dispatch-store: runtime
+  dispatch-telemetry: build
+  dispatch-web: runtime
+  envoy-ci-evidence: build
+  envoy-client: runtime
+  envoy-eventline: build
+  envoy-infra: runtime
+  envoy-intake: build
+  envoy-listener: build
+  envoy-read-service: build
+  envoy-role-service: build
+  pgmigrate: build
+  pi-envoy: runtime
+  pi-legion: runtime
+  proof-editor: runtime
+  release-engineering: runtime
+  test-fixtures: build
+  weborigin: build
 paths: [packages/envoy]
 ---

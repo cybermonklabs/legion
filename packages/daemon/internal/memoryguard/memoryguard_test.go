@@ -1,6 +1,7 @@
 package memoryguard
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -104,18 +105,17 @@ type fakeProcess struct {
 	threads         int
 }
 
+const fakeSelf = 1 << 22
+
 func (p *fakePod) add(fps ...fakeProcess) {
 	p.t.Helper()
 	for _, fp := range fps {
-		if fp.pid == os.Getpid() {
-			p.t.Skipf("the test process's own pid %d is one this test fakes", fp.pid)
-		}
 		p.write(fp)
 	}
 }
 
 func (p *fakePod) addSelf(fp fakeProcess) {
-	fp.pid = os.Getpid()
+	fp.pid = fakeSelf
 	p.write(fp)
 }
 
@@ -424,7 +424,7 @@ func (s *fakeSignal) Open(pid int) (Handle, error) {
 		return nil, s.openErr
 	}
 	s.open++
-	if s.onOpen != nil && pid != os.Getpid() {
+	if s.onOpen != nil && pid != fakeSelf {
 		s.onOpen(pid)
 	}
 	h := &fakeHandle{s: s, pid: pid, exited: s.exited[pid]}
@@ -476,7 +476,7 @@ func (s *fakeSignal) exit(pid int) {
 	}
 }
 
-func (h *fakeHandle) Kill() error {
+func (h *fakeHandle) Signal(_ syscall.Signal) error {
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
 	h.s.tried = append(h.s.tried, h.pid)
@@ -561,6 +561,12 @@ func newHarness(t *testing.T, pod *fakePod, classify Classifier) *harness {
 }
 
 func newHarnessWith(t *testing.T, pod *fakePod, classify Classifier, cfg Config) *harness {
+	t.Helper()
+	cfg.Self = fakeSelf
+	return newHarnessKeepingSelf(t, pod, classify, cfg)
+}
+
+func newHarnessKeepingSelf(t *testing.T, pod *fakePod, classify Classifier, cfg Config) *harness {
 	t.Helper()
 	h := &harness{t: t, pod: pod, clock: newFakeClock(), signal: &fakeSignal{}, log: &lineLog{}}
 	cfg.Proc, cfg.Cgroup, cfg.Classify, cfg.Logf = pod.proc, pod.cgroup, classify, h.log.logf
@@ -2899,6 +2905,218 @@ func TestMemoryGuardEndsAGrowerAtTheSecondKillWhileARoleStartsSmallNewCommands(t
 		grower, at, strings.Join(decisions, "\n"), strings.Join(h.log.all(), "\n"))
 }
 
+func TestMemoryGuardEndsAGrowerAtTheFirstKillBeforeASmallNewCommandHoweverFarApartItsReadingsCome(t *testing.T) {
+	t.Parallel()
+	const (
+		compile      = 7088
+		command      = 8485
+		commandSize  = 36773888
+		compileAtEnd = 2713825280
+		lastReading  = 12933398528
+	)
+	band := []struct{ reading, compile uint64 }{
+		{12539916288, 2264526848}, {12682919936, 2398826496}, {12857696256, 2638123008},
+	}
+	for _, tc := range []struct {
+		name  string
+		gap   time.Duration
+		sizes string
+		size  uint64
+	}{
+		{"within the window", Defaults().Interval, sizesBand, band[2].compile},
+		{"wider apart than the window", 900 * time.Millisecond, sizesReread, compileAtEnd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pod := newFakePod(t)
+			pod.setLimit(strconv.FormatUint(16*gib, 10))
+			agents := []int{1046, 817, 10842, 43627}
+			for i, size := range []uint64{4213440512, 2880610304, 1615441920, 1521295360} {
+				pod.add(fakeProcess{pid: agents[i], ppid: 1, name: "omp", args: []string{"omp", "--mode", "rpc"}, anon: size})
+			}
+			grower := fakeProcess{pid: compile, ppid: agents[1], args: []string{"compile"}, anon: band[0].compile}
+			pod.add(grower,
+				fakeProcess{pid: 55761, ppid: agents[0], args: []string{"python3.13"}, anon: 2303156224},
+				fakeProcess{pid: 14244, ppid: agents[2], args: []string{"python3.13"}, anon: 511733760},
+				fakeProcess{pid: 1924, ppid: agents[1], args: []string{"python3.13"}, anon: 439255040})
+			pod.setAnon(band[0].reading)
+			h := newHarnessWith(t, pod, protect("implementer", agents...), Config{Start: Defaults(), IssuePod: true})
+			h.signal.onKill = exitFreeing(pod, 0)
+			h.run()
+			for i, r := range band[1:] {
+				if i == len(band)-2 {
+					pod.add(fakeProcess{pid: command, ppid: agents[0], args: []string{"legion"}, anon: commandSize})
+				}
+				pod.resize(&grower, r.compile)
+				pod.setAnon(r.reading)
+				h.tickAfter(tc.gap - Defaults().Interval)
+			}
+			h.requireKilled()
+			pod.resize(&grower, compileAtEnd)
+			pod.setAnon(lastReading)
+			h.tickAfter(tc.gap - Defaults().Interval)
+			h.requireKilled(compile)
+			requireChosenBy(h, compile, ruleGrew, tc.sizes)
+			requireEndedWith(h, compile, fmt.Sprintf(" size=%d reading=%d ", tc.size, uint64(lastReading)))
+		})
+	}
+}
+
+func TestMemoryGuardTakesNoGrowthAtTheMarkFromAReadOfAnEarlierStay(t *testing.T) {
+	t.Parallel()
+	const gap = 900 * time.Millisecond
+	pod := newFakePod(t)
+	flat := fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "build.py"}, anon: 400 * mib}
+	pod.add(agent(2*gib), flat)
+	pod.setAnon(3100 * mib)
+	h := newHarness(t, pod, protect("tester", 100)).run()
+	pod.resize(&flat, 450*mib)
+	h.tickAfter(gap)
+	pod.resize(&flat, 500*mib)
+	pod.setAnon(3000 * mib)
+	h.tickAfter(gap)
+	pod.add(fakeProcess{pid: 900, ppid: 100, args: []string{"legion"}, anon: 37 * mib})
+	pod.setAnon(3300 * mib)
+	h.tickAfter(gap)
+	h.requireKilled()
+	pod.setAnon(3500 * mib)
+	h.tickAfter(gap)
+	h.requireKilled(300)
+	requireChosenBy(h, 300, ruleNew, sizesReread)
+}
+
+func TestMemoryGuardMeasuresEveryProcessFromTheBandsLastReadingWhereTheReadingAtTheMarkComesLate(t *testing.T) {
+	t.Parallel()
+	const late = 900 * time.Millisecond
+	build := func(anon uint64) fakeProcess {
+		return fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "build.py"}, anon: anon * mib}
+	}
+	pool := func(pid, ppid int, anon uint64) fakeProcess {
+		return fakeProcess{pid: pid, ppid: ppid, args: []string{"python3", "pool.py"}, anon: anon * mib}
+	}
+	command := func(pid int, anon uint64) fakeProcess {
+		return fakeProcess{pid: pid, ppid: 100, args: []string{"command", strconv.Itoa(pid)}, anon: anon * mib}
+	}
+	builds := [][]fakeProcess{{build(600), command(303, 700)}, {build(602)}, {build(604)}}
+	unread := command(303, 900)
+	unread.unreadableSmaps = true
+	type lateCase struct {
+		name             string
+		bandGap          time.Duration
+		band             [][]fakeProcess
+		mark             []fakeProcess
+		meminfo, perRead time.Duration
+		reading          uint64
+		want             []int
+		rule, sizes      string
+		lessParent       uint64
+	}
+	cases := []lateCase{
+		{name: "a command started since beside a build that grew 2 MiB", bandGap: late, band: builds,
+			mark: []fakeProcess{build(606), command(900, 500)}, want: []int{900}, rule: ruleGrew, sizes: sizesSearch},
+		{name: "a command started since beside a build that grew 2 MiB in the band's last window", bandGap: 100 * time.Millisecond, band: builds,
+			mark: []fakeProcess{build(604), command(900, 500)}, want: []int{900}, rule: ruleGrew, sizes: sizesSearch},
+		{name: "a fork that grew over its parent beside a build that grew 2 MiB", bandGap: late,
+			band: [][]fakeProcess{{build(600), pool(700, 100, 900)}, {build(602)}, {build(604), pool(701, 700, 900)}},
+			mark: []fakeProcess{build(606), pool(701, 700, 1500)}, want: []int{701}, rule: ruleGrew, sizes: sizesReread, lessParent: 900 * mib},
+		{name: "a fork that has run a program of its own since beside a build that grew 2 MiB", bandGap: late,
+			band: [][]fakeProcess{{build(600), pool(700, 100, 900)}, {build(602)}, {build(604), pool(701, 700, 900)}},
+			mark: []fakeProcess{build(606), {pid: 701, ppid: 700, args: []string{"python3", "own.py"}, anon: 500 * mib}}, want: []int{701}, rule: ruleGrew, sizes: sizesReread},
+		{name: "a fork started since whose parent shrank and is read after it beside a build that grew 300 MiB", bandGap: late,
+			band: [][]fakeProcess{{build(600), pool(700, 100, 900)}, {build(602)}, {build(604)}},
+			mark: []fakeProcess{build(904), pool(700, 100, 500), pool(701, 700, 1000)}, want: []int{701}, rule: ruleGrew, sizes: sizesSearch, lessParent: 500 * mib},
+		{name: "a process flat in the band that grew from 100 to 700 MiB since beside a build that grew 2 MiB", bandGap: late,
+			band: [][]fakeProcess{{build(600), command(303, 100)}, {build(602)}, {build(604)}},
+			mark: []fakeProcess{build(606), command(303, 700)}, want: []int{303}, rule: ruleGrew, sizes: sizesReread},
+		{name: "a process that grew since where the band's sizes are under the floor", bandGap: late,
+			band: [][]fakeProcess{{build(100)}, nil, nil},
+			mark: []fakeProcess{build(700), command(900, 37)}, want: []int{300}, rule: ruleGrew, sizes: sizesReading},
+		{name: "a process the band listed and could not read is not one started since", bandGap: late,
+			band: [][]fakeProcess{{build(100), unread}, nil, nil},
+			mark: []fakeProcess{build(700), command(303, 900)}, want: []int{300}, rule: ruleGrew, sizes: sizesReading},
+		{name: "slow reads that find 2 MiB of a rise of 400 MiB leave the order without them", bandGap: late, band: builds, perRead: 60 * time.Millisecond,
+			mark: []fakeProcess{build(606), command(303, 1300)}, want: []int{303}, rule: ruleLargest, sizes: sizesReread},
+		{name: "a build that grew 2 MiB while a protected process grew stays", bandGap: late,
+			band: [][]fakeProcess{{build(600)}, {build(602)}, {build(604), command(303, 37)}},
+			mark: []fakeProcess{build(606)}, want: []int{303}, rule: ruleNew, sizes: sizesReread},
+		{name: "at the urgent share every process so grown and no flat one", bandGap: late,
+			band: [][]fakeProcess{{build(600), command(303, 37)}},
+			mark: []fakeProcess{build(606), command(900, 500)}, reading: 3800, want: []int{300, 900}, rule: ruleGrew, sizes: sizesSearch},
+		{name: "at the urgent share a build that grew by the floor and a process flat in the band that grew more", bandGap: late, band: builds,
+			mark: []fakeProcess{build(1104), command(303, 1300)}, reading: 3800, want: []int{300, 303}, rule: ruleGrew, sizes: sizesReread},
+		{name: "at the urgent share every command started since where the band held protected processes alone", bandGap: late, band: [][]fakeProcess{nil, nil},
+			mark: []fakeProcess{command(900, 500), command(901, 500)}, reading: 3800, want: []int{901, 900}, rule: ruleGrew, sizes: sizesReading},
+	}
+	for _, meminfo := range []time.Duration{0, 40 * time.Millisecond, 60 * time.Millisecond, 120 * time.Millisecond, 200 * time.Millisecond} {
+		cases = append(cases, lateCase{name: fmt.Sprintf("a process flat in the band that grew since beside a build that grew 2 MiB, the read of meminfo taking %v", meminfo),
+			bandGap: late, band: builds, meminfo: meminfo, mark: []fakeProcess{build(606), command(303, 1300)}, want: []int{303}, rule: ruleGrew, sizes: sizesReread})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pod := newFakePod(t)
+			pod.add(agent(2 * gib))
+			h := newHarness(t, pod, protect("tester", 100))
+			h.signal.onKill = exitFreeing(pod, 0)
+			atMark, perRead := slowMark(h)
+			for i, changed := range tc.band {
+				pod.add(changed...)
+				pod.setAnon(3100 * mib)
+				if i == 0 {
+					h.run()
+					continue
+				}
+				h.tickAfter(tc.bandGap - Defaults().Interval)
+			}
+			h.requireKilled()
+			pod.add(tc.mark...)
+			pod.setAnon(cmp.Or(tc.reading, 3500) * mib)
+			atMark.Store(int64(tc.meminfo))
+			perRead.Store(int64(tc.perRead))
+			h.tickAfter(late - Defaults().Interval)
+			h.requireKilled(tc.want...)
+			requireRankedBy(h, tc.want[0], tc.rule, tc.sizes, tc.lessParent)
+		})
+	}
+}
+
+func TestMemoryGuardWaitsForNoSearchAtALateMarkWhereAProcessItHoldsGrewByTheFloor(t *testing.T) {
+	t.Parallel()
+	const search = 2 * time.Second
+	floor := share(podLimit, harnessStart.FloorPercent)/kib*kib + kib
+	for _, tc := range []struct {
+		name  string
+		grown uint64
+		waits time.Duration
+	}{
+		{"grown by the floor", floor, 0},
+		{"grown by less", floor - mib, search},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pod := newFakePod(t)
+			grower := fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "build.py"}, anon: 600 * mib}
+			pod.add(agent(2*gib), grower)
+			pod.setAnon(3100 * mib)
+			h := newHarness(t, pod, protect("tester", 100)).run()
+			for range 2 {
+				pod.resize(&grower, grower.anon+2*mib)
+				h.tickAfter(900*time.Millisecond - Defaults().Interval)
+			}
+			identities := slowIdentities(h, search)
+			pod.resize(&grower, grower.anon+tc.grown)
+			pod.add(fakeProcess{pid: 900, ppid: 100, args: []string{"legion"}, anon: 37 * mib})
+			pod.setAnon(3500 * mib)
+			markAt := h.clock.Now().Add(900 * time.Millisecond)
+			h.tickAfter(900*time.Millisecond - Defaults().Interval)
+			h.requireKilled(300)
+			if waited := h.killed()[0].At.Sub(markAt); waited != tc.waits || len(identities()) != int(tc.waits/search) {
+				t.Fatalf("the kill came %v after the reading at the mark and the search read %v, want %v", waited, identities(), tc.waits)
+			}
+		})
+	}
+}
+
 func TestMemoryGuardEndsAFreshGrowerAtTheMarkBeforeASleepingForkOfASharedBlock(t *testing.T) {
 	block := podLimit / 100 * 56
 	pod := newFakePod(t)
@@ -4639,7 +4857,7 @@ func TestMemoryGuardEndsOneKernelForAProtectedRiseThoughItDecidesAtEachReadingAf
 	)
 	pod.setAnon(3100 * mib)
 	h := newHarness(t, pod, protect("tester", 100))
-	settings := ControllerDefaults()
+	settings := ControllerStart()
 	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{
 		ActPercent: settings.ActPercent, FloorPercent: settings.FloorPercent,
 		WaitSeconds: int(settings.Wait / time.Second), IntervalMilliseconds: int(settings.Interval / time.Millisecond),
@@ -4701,7 +4919,7 @@ func TestMemoryGuardMeasuresGrowthSinceAKillAllocatingNothingForAProcessReadBefo
 	}
 }
 
-func TestMemoryGuardEndsTheLargestFirstAtAnIntervalAboveTheWindow(t *testing.T) {
+func TestMemoryGuardEndsTheGrowerFirstAtAnIntervalAboveTheWindow(t *testing.T) {
 	pod := newFakePod(t)
 	grower := fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "grow.py"}, anon: 400 * mib}
 	pod.add(agent(2*gib), grower, fakeProcess{pid: 301, ppid: 100, args: []string{"python3", "idle.py"}, anon: 800 * mib})
@@ -4712,12 +4930,13 @@ func TestMemoryGuardEndsTheLargestFirstAtAnIntervalAboveTheWindow(t *testing.T) 
 	if h.pending.d != 500*time.Millisecond {
 		t.Fatalf("the guard waits %v between readings, want 500ms", h.pending.d)
 	}
-	for _, reading := range []uint64{3300, 3500} {
+	for _, reading := range []uint64{3450, 3500} {
 		pod.resize(&grower, grower.anon+50*mib)
 		pod.setAnon(reading * mib)
 		h.tick()
 	}
-	h.requireKilled(301)
+	h.requireKilled(300)
+	requireChosenBy(h, 300, ruleGrew, sizesReread)
 }
 
 func underTheFloor(t *testing.T) *fakePod {
@@ -5229,6 +5448,159 @@ func TestMemoryGuardTakesSettingsInPlace(t *testing.T) {
 	}
 }
 
+func TestMemoryGuardWaitsLongerThanItsIntervalOnlyWhereItIsCalmFarBelowTheBand(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	bandAt16, bandAt4 := bandStart(16*gib, 75), bandStart(4*gib, 75)
+	for _, tc := range []struct {
+		name           string
+		limit, reading uint64
+		interval       time.Duration
+		phase          phase
+		off            bool
+		want           time.Duration
+	}{
+		{name: "far below at 32 GiB", limit: 32 * gib, reading: 6 * gib, interval: 100 * ms, want: 1000 * ms},
+		{name: "1 GiB of 16", limit: 16 * gib, reading: gib, interval: 100 * ms, want: 755 * ms},
+		{name: "2 GiB of 16", limit: 16 * gib, reading: 2 * gib, interval: 100 * ms, want: 664 * ms},
+		{name: "6 GiB of 16", limit: 16 * gib, reading: 6 * gib, interval: 100 * ms, want: 300 * ms},
+		{name: "9 GiB of 16, near the band", limit: 16 * gib, reading: 9 * gib, interval: 100 * ms, want: 100 * ms},
+		{name: "10 GiB of 16, near the band", limit: 16 * gib, reading: 10 * gib, interval: 100 * ms, want: 100 * ms},
+		{name: "a byte below the band at 16 GiB", limit: 16 * gib, reading: bandAt16 - 1, interval: 100 * ms, want: 100 * ms},
+		{name: "at the band's start at 16 GiB", limit: 16 * gib, reading: bandAt16, interval: 100 * ms, want: 100 * ms},
+		{name: "in the band at 16 GiB", limit: 16 * gib, reading: 11 * gib, interval: 100 * ms, want: 100 * ms},
+		{name: "above the mark at 16 GiB", limit: 16 * gib, reading: 13 * gib, interval: 100 * ms, want: 100 * ms},
+
+		{name: "nothing in use at 4 GiB", limit: 4 * gib, interval: 100 * ms, want: 136 * ms},
+		{name: "256 MiB of 4 GiB", limit: 4 * gib, reading: 256 * mib, interval: 100 * ms, want: 114 * ms},
+		{name: "1 GiB of 4, near the band", limit: 4 * gib, reading: gib, interval: 100 * ms, want: 100 * ms},
+		{name: "a byte below the band at 4 GiB", limit: 4 * gib, reading: bandAt4 - 1, interval: 100 * ms, want: 100 * ms},
+		{name: "at the band's start at 4 GiB", limit: 4 * gib, reading: bandAt4, interval: 100 * ms, want: 100 * ms},
+		{name: "in the band at 4 GiB", limit: 4 * gib, reading: 2800 * mib, interval: 100 * ms, want: 100 * ms},
+		{name: "above the mark at 4 GiB", limit: 4 * gib, reading: 3200 * mib, interval: 100 * ms, want: 100 * ms},
+
+		{name: "far below at an interval of 50 ms", limit: 16 * gib, reading: 3 * gib, interval: 50 * ms, want: 623 * ms},
+		{name: "far below at an interval of 300 ms", limit: 16 * gib, reading: 3 * gib, interval: 300 * ms, want: 373 * ms},
+		{name: "near the band at an interval of 300 ms", limit: 16 * gib, reading: 6 * gib, interval: 300 * ms, want: 300 * ms},
+		{name: "far below at an interval of 2 s", limit: 16 * gib, reading: gib, interval: 2000 * ms, want: 2000 * ms},
+		{name: "far below 4 GiB at an interval of 50 ms", limit: 4 * gib, reading: 256 * mib, interval: 50 * ms, want: 164 * ms},
+		{name: "far below 4 GiB at an interval of 300 ms", limit: 4 * gib, reading: 256 * mib, interval: 300 * ms, want: 300 * ms},
+		{name: "far below 4 GiB at an interval of 2 s", limit: 4 * gib, reading: 256 * mib, interval: 2000 * ms, want: 2000 * ms},
+		{name: "in the band at an interval of 50 ms", limit: 16 * gib, reading: 11 * gib, interval: 50 * ms, want: 50 * ms},
+		{name: "in the band at an interval of 2 s", limit: 16 * gib, reading: 11 * gib, interval: 2000 * ms, want: 2000 * ms},
+
+		{name: "waiting on a kill", limit: 16 * gib, reading: gib, interval: 100 * ms, phase: waiting, want: 100 * ms},
+		{name: "stopped for the rise", limit: 16 * gib, reading: gib, interval: 100 * ms, phase: stopped, want: 100 * ms},
+		{name: "off", limit: 16 * gib, reading: gib, interval: 100 * ms, off: true, want: 100 * ms},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := New(Config{Start: Settings{ActPercent: 75, FloorPercent: 10, Wait: 5 * time.Second, Interval: tc.interval}})
+			g.lastLimit, g.lastReading, g.phase, g.on = tc.limit, tc.reading, tc.phase, !tc.off
+			if got := g.nextWait().Round(ms); got != tc.want {
+				t.Fatalf("after a reading of %d MiB at a limit of %d MiB the guard waits %s, want %s", tc.reading/mib, tc.limit/mib, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMemoryGuardComesToTheBandInTimeForARiseFromFarBelowIt(t *testing.T) {
+	t.Parallel()
+	const growers, phases = 6, 16
+	settings := Defaults()
+	for _, tc := range []struct {
+		name              string
+		limit, from, rise uint64
+		readings          int
+	}{
+		{"1.5 GiB a second in a pod of 4 GiB", 4 * gib, 512 * mib, 1536 * mib, 2},
+		{"1.5 GiB a second in a pod of 16 GiB", 16 * gib, 2 * gib, 1536 * mib, 2},
+		{"6 GiB a second in a pod of 16 GiB", 16 * gib, 2 * gib, 6 * gib, 2},
+		{"10.5 GiB a second in a pod of 16 GiB", 16 * gib, 2 * gib, 10752 * mib, 1},
+	} {
+		band, mark := bandStart(tc.limit, settings.ActPercent), share(tc.limit, settings.ActPercent)
+		anInterval := tc.rise/uint64(time.Second/settings.Interval) + kib
+		for phase := range uint64(phases) {
+			from := tc.from + phase*min(tc.rise, band-tc.from)/phases
+			t.Run(fmt.Sprintf("%s from %d MiB", tc.name, from/mib), func(t *testing.T) {
+				t.Parallel()
+				pod := newFakePod(t)
+				pod.setLimit(strconv.FormatUint(tc.limit, 10))
+				pod.add(agent(from/20), fakeProcess{pid: 200, ppid: 100, args: []string{"python3", "idle.py"}, anon: from - from/20})
+				rise := make([]fakeProcess, growers)
+				for i := range rise {
+					rise[i] = fakeProcess{pid: 300 + i, ppid: 100, args: []string{"python3", "grow.py"}}
+					pod.add(rise[i])
+				}
+				pod.setAnon(from)
+				h := newHarnessWith(t, pod, protect("tester", 100), Config{Start: settings, IssuePod: true})
+				var inTheBand []uint64
+				h.g.observe = func(_ time.Time, reading, _ uint64) {
+					if reading >= band && reading < mark {
+						inTheBand = append(inTheBand, reading)
+					}
+				}
+				h.run()
+				for len(h.signal.kills()) == 0 && pod.anon < tc.limit {
+					after := h.clock.Now().Add(h.pending.d).Sub(testStart)
+					grown := uint64(after.Seconds() * float64(tc.rise))
+					for i := range rise {
+						pod.resize(&rise[i], grown/growers)
+					}
+					pod.setAnon(from + grown)
+					h.tick()
+				}
+				if len(inTheBand) < tc.readings || inTheBand[0] > band+anInterval {
+					t.Errorf("before the mark, %d MiB, the guard read %d in the band, want %d or more readings there, the first at most an interval's rise, %d MiB, above its start, %d MiB",
+						mark/mib, inTheBand, tc.readings, anInterval/mib, band/mib)
+				}
+				h.requireKilled(300 + growers - 1)
+				if k := h.killed()[0]; k.ReadingBytes < mark || k.ReadingBytes > mark+anInterval {
+					t.Errorf("the guard ended the grower at a reading of %d MiB, want one at most an interval's rise, %d MiB, above the mark, %d MiB",
+						k.ReadingBytes/mib, anInterval/mib, mark/mib)
+				}
+			})
+		}
+	}
+}
+
+func TestMemoryGuardReadsAQuietPodLessOftenThanEachInterval(t *testing.T) {
+	t.Parallel()
+	pod := newFakePod(t)
+	pod.setLimit(strconv.FormatUint(16*gib, 10))
+	pod.add(agent(gib))
+	pod.setAnon(gib)
+	h := newHarnessWith(t, pod, protect("tester", 100), Config{Start: Defaults(), IssuePod: true})
+	readings := 0
+	h.g.observe = func(time.Time, uint64, uint64) { readings++ }
+	h.run()
+	for h.clock.Now().Sub(testStart) < time.Minute {
+		h.tick()
+	}
+	if want := 81; readings != want {
+		t.Fatalf("in a quiet minute at 1 GiB of 16 GiB the guard read /proc/meminfo %d times, want %d: at the start and then each 755 ms", readings, want)
+	}
+}
+
+func TestMemoryGuardTakesSettingsThatArriveInALongWaitAtTheWaitsEnd(t *testing.T) {
+	t.Parallel()
+	pod := newFakePod(t)
+	pod.setLimit(strconv.FormatUint(16*gib, 10))
+	pod.add(agent(2*gib), fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "grow.py"}, anon: 6 * gib})
+	pod.setAnon(8200 * mib)
+	settings := Defaults()
+	h := newHarnessWith(t, pod, protect("tester", 100), Config{Start: settings, IssuePod: true}).run()
+	h.requireKilled()
+	if h.pending.d <= settings.Interval || h.pending.d > time.Second {
+		t.Fatalf("at 8200 MiB of 16 GiB the guard waits %s, want more than its interval, %s, and at most 1s", h.pending.d, settings.Interval)
+	}
+	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 50, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 200}, false)
+	h.tick()
+	h.requireKilled(300)
+	if h.pending.d != 200*time.Millisecond {
+		t.Fatalf("after the kill the guard waits %s, want the new interval, 200ms", h.pending.d)
+	}
+}
+
 func TestMemoryGuardRefusesSettingsOutsideTheirRanges(t *testing.T) {
 	pod := newFakePod(t)
 	h := newHarness(t, pod, nil)
@@ -5248,8 +5620,7 @@ func TestMemoryGuardDefaultsActAtSeventyFivePercentAndTheControllersAtEightyFive
 		got, want Settings
 	}{
 		{"Defaults", Defaults(), Settings{ActPercent: 75, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}},
-		{"ControllerDefaults", ControllerDefaults(), Settings{ActPercent: 85, FloorPercent: 10, Wait: time.Second, Interval: 100 * time.Millisecond}},
-		{"ControllerRolesDirStart", ControllerRolesDirStart(), Settings{ActPercent: 85, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}},
+		{"ControllerStart", ControllerStart(), Settings{ActPercent: 85, FloorPercent: 10, Wait: time.Second, Interval: 100 * time.Millisecond}},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%s() = %+v, want %+v", tc.name, tc.got, tc.want)
@@ -5640,6 +6011,22 @@ func TestMemoryGuardNamesInItsStoppedLineEachProcessItCouldNotReadAndEndsNone(t 
 	}
 }
 
+func TestMemoryGuardNeverEndsItsOwnProcessWhereNothingSetsItsSelf(t *testing.T) {
+	self := os.Getpid()
+	pod := newFakePod(t)
+	pod.add(fakeProcess{pid: self, ppid: 1, args: []string{"legion", "launcher"}, anon: 3 * gib})
+	pod.setAnon(3500 * mib)
+	h := newHarnessKeepingSelf(t, pod, protect("tester"), Config{Start: harnessStart})
+	h.run()
+	h.tick()
+	if tried := h.signal.attempts(); len(tried) != 0 {
+		t.Fatalf("with its own process %d unprotected by the classifier and no Self set, the guard tried to kill %v, want none", self, tried)
+	}
+	if got := h.log.with("stopped for this rise reason=nothing to end"); len(got) != 1 {
+		t.Fatalf("the guard's lines of a rise it stopped with nothing to end are %q, want one", got)
+	}
+}
+
 func TestMemoryGuardCountsUnreadAndNeverEndsALiveProcessWhoseExeIsMissing(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(
@@ -5934,7 +6321,7 @@ func TestMemoryGuardPidfdKillEndsTheProcessItHolds(t *testing.T) {
 	if h.Exited() {
 		t.Fatal("a running process reads as exited")
 	}
-	if err := h.Kill(); err != nil {
+	if err := h.Signal(syscall.SIGKILL); err != nil {
 		t.Fatalf("pidfd_send_signal: %v", err)
 	}
 	testwait.Eventually(t, "the pidfd to read as exited", h.Exited)

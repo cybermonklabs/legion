@@ -70,7 +70,7 @@ dispatch_task_form_no_go_skips() { ! grep -E '^\s*--- SKIP: ' "$1"; }
 dispatch_task_form_go_rows() {
   local name=$1 package=$2 run_pattern; shift 2
   run_pattern=$(IFS='|'; printf '%s' "$*")
-  dispatch_task_form_check "$name" dispatch_driver_in_dir "$root/packages/envoy" go test "$package" -count=1 -v -run "^($run_pattern)\$"
+  dispatch_task_form_check "$name" dispatch_driver_in_dir "$root/packages/envoy" go test $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags testhooks "$package" -count=1 -v -run "^($run_pattern)\$"
   dispatch_task_form_check "$name-passed" go_tests_passed "$out/$name.log" "$@"
   dispatch_task_form_check "$name-no-skips" dispatch_task_form_no_go_skips "$out/$name.log"
 }
@@ -170,13 +170,13 @@ if dispatch_task_form_selected task-form || dispatch_task_form_selected go-excer
       TestTaskProgressTransactionEndsBeforeFiveSeconds \
       TestTaskProgressLargeVersionsUseBoundedTransactions \
       TestAnOwedIssueAWriterHoldsIsCountedOnceItsLockFrees
-    dispatch_task_form_go_rows progress-cut ./internal/dispatch/api \
+    dispatch_task_form_go_rows progress-cut ./internal/dispatch/api/tests/issues \
       TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays
     dispatch_task_form_go_rows progress-seed ./cmd/dispatch-seed \
       TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable
   fi
   if dispatch_task_form_selected go-excerpts; then
-    dispatch_task_form_go_rows go-excerpts ./internal/dispatch/api \
+    dispatch_task_form_go_rows go-excerpts ./internal/dispatch/api/tests/graph \
       TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut \
       TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText \
       TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides \

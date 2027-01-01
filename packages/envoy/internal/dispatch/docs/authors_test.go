@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -62,16 +63,7 @@ func TestSettlementCreditsNoAuthorOfAnEditMadeAfterItsRead(t *testing.T) {
 
 func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", alice); err != nil {
-		t.Fatalf("alice's edit: %v", err)
-	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	service.addConnection(artifactID, 1, bob)
+	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 
 	var release func()
 	service.afterSettleAuthorsTake = func(room string) {
@@ -89,6 +81,12 @@ func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.
 	if authors := latestVersionAuthors(t, service, artifactID); !slices.Equal(authors, []model.Actor{alice, bob}) {
 		t.Fatalf("version %d authors = %#v, want alice and bob: the settlement stored bob's edit with his credit", versioned, authors)
 	}
+	if actor := versionEventActor(t, service.store, artifactID, versioned); actor != bob {
+		t.Errorf("version %d names %+v on its artifact.version event, want bob, whose edit it stored last", versioned, actor)
+	}
+	if notice, named := readEditNotice(t, service, artifactID); !named || notice.lastEditor != bob {
+		t.Errorf("version %d's edit notice names %+v as its last editor (named %t), want bob, whose edit it stored last", versioned, notice.lastEditor, named)
+	}
 
 	service.afterSettleAuthorsTake = nil
 	release()
@@ -104,6 +102,15 @@ func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.
 	if authors := latestVersionAuthors(t, service, artifactID); slices.Contains(authors, bob) {
 		t.Fatalf("version %d authors = %#v, want no bob, whom version %d listed", latestVersionNumber(t, service, artifactID), authors, versioned)
 	}
+
+	t.Run("an indexed ask's changed question", func(t *testing.T) {
+		t.Parallel()
+		requireAskEditNamesBob(t, settleObserverCredited)
+	})
+	t.Run("a check block with ci_check and no negative_control", func(t *testing.T) {
+		t.Parallel()
+		requireCheckRefusalNamesBob(t, settleObserverCredited)
+	})
 }
 
 func TestSettlementKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testing.T) {
@@ -147,16 +154,7 @@ func TestSettlementKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testin
 
 func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", alice); err != nil {
-		t.Fatalf("alice's edit: %v", err)
-	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	service.addConnection(artifactID, 1, bob)
+	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 	release := holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, replaceRun("Second.", "Second, bob."))
 
 	settleCurrentGeneration(t, service, artifactID)
@@ -165,6 +163,12 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 	versioned := latestVersionNumber(t, service, artifactID)
 	if authors := latestVersionAuthors(t, service, artifactID); !slices.Equal(authors, []model.Actor{alice, bob}) {
 		t.Fatalf("version %d authors = %#v, want alice and bob: the settlement stored bob's edit with his credit", versioned, authors)
+	}
+	if actor := versionEventActor(t, service.store, artifactID, versioned); actor != bob {
+		t.Errorf("version %d names %+v on its artifact.version event, want bob, whose edit it stored last", versioned, actor)
+	}
+	if notice, named := readEditNotice(t, service, artifactID); !named || notice.lastEditor != bob {
+		t.Errorf("version %d's edit notice names %+v as its last editor (named %t), want bob, whose edit it stored last", versioned, notice.lastEditor, named)
 	}
 
 	release()
@@ -183,6 +187,15 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 		t.Fatalf("version %d authors = %#v, want no bob, whom version %d listed",
 			latestVersionNumber(t, service, artifactID), authors, versioned)
 	}
+
+	t.Run("an indexed ask's changed question", func(t *testing.T) {
+		t.Parallel()
+		requireAskEditNamesBob(t, settleReadCredited)
+	})
+	t.Run("a check block with ci_check and no negative_control", func(t *testing.T) {
+		t.Parallel()
+		requireCheckRefusalNamesBob(t, settleReadCredited)
+	})
 }
 
 func TestANewAskIsAttributedToTheUpdateThatIntroducedIt(t *testing.T) {
@@ -302,19 +315,6 @@ func TestAnAskInTheRoomBeforeASettlementsTakeKeepsItsAuthor(t *testing.T) {
 	}
 }
 
-func currentLiveMarkdown(t *testing.T, service *Service, artifactID string) string {
-	t.Helper()
-	tree, err := service.liveTree(service.srv.GetDoc(artifactID))
-	if err != nil {
-		t.Fatalf("read live tree: %v", err)
-	}
-	markdown, err := documentMarkdown(tree)
-	if err != nil {
-		t.Fatalf("render live tree: %v", err)
-	}
-	return markdown
-}
-
 func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(room string), write func() error) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
@@ -421,35 +421,6 @@ func TestAPublishedAgentWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAutho
 	if !blockAskFollows(t, service, artifactID, "agent-ask", session.ID) {
 		t.Errorf("session does not follow its own ask")
 	}
-}
-
-func appendBlockWithCraftedID(t *testing.T, markdown, id string) func(*pmdoc.Node) *pmdoc.Node {
-	t.Helper()
-	parsed, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatalf("parse appended block: %v", err)
-	}
-	pmdoc.EnsureBlockIDs(parsed)
-	parsed.Children[len(parsed.Children)-1].Attrs.BlockID = pmdoc.Some(id)
-	return func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children = append(tree.Children, parsed.Children...)
-		return tree
-	}
-}
-
-func askAuthorByQuestion(t *testing.T, service *Service, artifactID, question string) model.Actor {
-	t.Helper()
-	var raw []byte
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select author from asks where block_artifact_id = $1 and question = $2
-	`, artifactID, question).Scan(&raw); err != nil {
-		t.Fatalf("read ask %q author: %v", question, err)
-	}
-	var author model.Actor
-	if err := json.Unmarshal(raw, &author); err != nil {
-		t.Fatalf("decode ask author: %v", err)
-	}
-	return author
 }
 
 func TestApplyOpsOwnBlockIDRepairCarriesForwardTheRenamedBlocksAuthor(t *testing.T) {
@@ -619,53 +590,6 @@ func TestARefusedGrowthDoesNotLeaveACarriedAskAuthorPending(t *testing.T) {
 	}
 }
 
-func TestASettlementThatAbandonsAfterWritingItsVersionReleasesWhatItRemembered(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
-	waitForLandedAppends(t, service, artifactID)
-	owed := pendingAuthorRows(t, service.store, artifactID)
-	if !slices.Equal(owed, []model.Actor{alice}) {
-		t.Fatalf("pending authors before the settlement = %+v, want alice", owed)
-	}
-
-	injected := false
-	service.afterSettleVersionWrite = func(room string) error {
-		if room == artifactID && !injected {
-			injected = true
-			return errors.New("injected failure after the version write")
-		}
-		return nil
-	}
-	settleCurrentGeneration(t, service, artifactID)
-	if !injected {
-		t.Fatal("settlement never reached the window after its version write")
-	}
-
-	if after := pendingAuthorRows(t, service.store, artifactID); !slices.Equal(after, owed) {
-		t.Errorf("pending authors after an abandoned settlement = %+v, want %+v unchanged", after, owed)
-	}
-	state := service.room(artifactID)
-	state.mu.Lock()
-	for seq, record := range state.inflight {
-		if record.consumed {
-			t.Errorf("in-flight credit %d is consumed after an abandoned settlement, want none", seq)
-		}
-	}
-	state.mu.Unlock()
-
-	service.afterSettleVersionWrite = nil
-	settleCurrentGeneration(t, service, artifactID)
-	requireLatestVersionMarkdown(t, service, artifactID, "First, edited.\n\nSecond.\n")
-	if authors := latestVersionAuthors(t, service, artifactID); !slices.Contains(authors, alice) {
-		t.Fatalf("the settlement's version lists %+v, want alice", authors)
-	}
-}
-
 func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t *testing.T) {
 	t.Parallel()
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -708,23 +632,18 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 	})
 	settleCurrentGeneration(t, service, original)
 	requireOneOpenAskOn(t, service, "shared", copied)
-	waitFor(t, 10*time.Second, "the copy's settlement that opened its ask to end", func() bool {
-		state.mu.Lock()
-		defer state.mu.Unlock()
-		return state.settling == 0
-	})
+	state.mu.Lock()
+	_, still := state.askAuthors["shared"]
+	state.mu.Unlock()
+	if still {
+		t.Errorf("the copy's room still owes the block's author after its ask opened")
+	}
 	if author := blockAskAuthor(t, service, copied, "shared"); author != session {
 		t.Errorf("the copy's own ask names %#v, want the session that wrote the block", author)
 	}
 	if opener := blockAskOpenedActor(t, service, copied, "shared"); opener != session {
 		t.Errorf("the copy's ask.opened names %#v, want the session", opener)
 	}
-	waitFor(t, 10*time.Second, "the copy's room to forget the block's author once its ask has opened", func() bool {
-		state.mu.Lock()
-		defer state.mu.Unlock()
-		_, still := state.askAuthors["shared"]
-		return !still
-	})
 	if author := blockAskAuthor(t, service, original, "shared"); author != sourceAuthor {
 		t.Errorf("the source's ask names %#v, want its own author %#v", author, sourceAuthor)
 	}

@@ -4,11 +4,11 @@ body: |-
   contracts of Envoy's native delivery for every service, Dispatch and the daemon: the native
   subject builders, `ContextID`, the agent-input family's builder and parser with `ReadOrigin`,
   the codecs, keys and key subjects of presence (`envoy_presence`), session positions
-  (`envoy_session_positions`) and transfer states and their topic keys (`envoy_transfers`)
+  (`envoy_session_positions`) and transfer records (`envoy_transfers`)
   (`PresenceKeySubject`, `LegacyPositionKeySubject`, `NativePositionKeySubject`,
-  `NativePositionDirectGetSubject`, `PredecessorProgressKeySubject`, `TransferKeySubject`,
-  `TransferTopicKeySubject`), the publication
-  digest over a kinded publication id (a `Nats-Msg-Id` or a stream position), the gap digests and
+  `NativePositionDirectGetSubject`, `PredecessorProgressKeySubject`, `TransferKeySubject`),
+  the publication
+  digest over a kinded publication id (a `Nats-Msg-Id` or a stream position),
   the copy id, the copy header builders with the `Envoy-Session-Contexts` header's builder and
   parser, the header builder of fan-out's registration, rebuild_complete and gap markers with the
   marker's id (`BuildFanoutMarkerHeader`, `FanoutMarkerID`), the copy header's and the service
@@ -18,8 +18,7 @@ body: |-
   87,197 bytes, the service-frame builder and decoder, which reads a registration
   marker's registration record (`MarkerSource`) and gives a session catch-up frame's retention
   gap, `Envoy-Gap-Kind: retention` with `Envoy-Gap-First-Seq` at the copy's own sequence, before
-  its copy (`Frame.GapBefore`, which `ServiceFrame.RetentionGap` writes), the role-receipt
-  answer, the keys of a context's
+  its copy (`Frame.GapBefore`, which `ServiceFrame.RetentionGap` writes), the keys of a context's
   records in `envoy_context_records` and their subjects (`ContextHeadKey`, `ContextSyncKey`,
   `ContextTopicKey`, `ContextAuthorityKey`, `ContextStagedKey`, `ContextCkey`, `TopicDigest`),
   `RetirementRequestSubject` and `ContextSyncSubject`, and the codecs of the context operation
@@ -27,12 +26,10 @@ body: |-
   `EncodeContextPartAnswer`, `EncodeContextRefusal` and their decoders), a refusal answer naming
   one of nine words, `ContextRefusalRetired` and `ContextRefusalUnknown` among them.
   `catchup.go` adds `ProgressReport` and `PredecessorSeq`, the `PredecessorMail` tail-answer
-  piece, inherited-read requests and answers, and ordered role catch-up requests and answers,
+  piece, and inherited-read requests and answers,
   each with its encoder and decoder. `BuildInheritedReadAnswer` pages by the stored-read byte
   budget. `AcceptFrameMailbox` accepts a foreign session mailbox only for the pending inherited
   read that covered it, and `DecodeFrame` exposes its `MailboxSession` and `MailboxContext`.
-  `RoleCatchupSubject` is the role service's request subject. Role answers retain gaps below the requested
-  position and distinguish scalar gaps from range descriptors through the existing digest codecs.
   `DecodeRestoredThrough` and `EncodeRestoredThrough` carry the tail answer's optional restore
   boundary and refuse one above its tail. Neither whole tail request nor whole tail answer is
   declared here. A session id
@@ -58,17 +55,16 @@ body: |-
   `accounted` (`OutcomeAccounted`): it advances `read_seq`, and `mailbox_seq` with it after
   activation, past copies the merged view excludes or past a marker that carries nothing for the
   host, or moves only the watermark (`accounted_seq`, `accounted_at`), keeps the source, and counts
-  as neither a receipt nor a refusal. A transfer state (`EncodeTransfer`, `DecodeTransfer`) is JSON
-  in the context records' rules, `v` first: it names the source stream's identity and the target
-  profile's version (`TransferProfileLegacy` or `TransferProfileNative`) by their SHA-256
-  (`TransferDigest`), a committed, open or activated state names its start, with `floor_unknown`
-  its `FloorUnknownReason`, the topic digests of at most `TransferMaxTopics` followed subjects and
-  the Cipher transition's place, link and time, and an open or activated state the role-side cut;
-  each followed subject is the value of its topic key `t.<tkey>.<topic>` (`TransferTopicKey`,
-  `TransferTkey`, `DecodeTransferTopic`), 151 bytes as a subject whatever the session id's length.
-  The encoded maxima `PresenceMaxBytes`, `PositionMaxBytes` and `TransferMaxBytes`, the largest of
-  `TransferCommittedMaxBytes` (41,880), `TransferOpenMaxBytes` (42,401) and
-  `TransferActivatedMaxBytes` (42,406), and the `envoy_presence` sizing formula
+  as neither a receipt nor a refusal. A transfer record (`EncodeTransfer`, `DecodeTransfer`) is
+  JSON in the context records' rules, `v` first: a session's last move between the two paths, `open`,
+  `closed` or `unknown`. It names the sign-in's change of path with its place and link and, once the
+  old consumer may be deleted, the last number of the log that the old path settled, after which the
+  native path starts, where that number was read (`StartSource`), the `FloorUnknownReason` where no
+  read gives it, and the followed subjects, of at most `ListedTopicsMaxBytes`, 64,000 bytes as
+  `ListedTopicsSize` counts them. A state that a build
+  does not know reads as `unknown`. `FollowRefusal` says whether the native path takes a topic, and
+  why not. The encoded maxima `PresenceMaxBytes`, `PositionMaxBytes` and `TransferMaxBytes` (98,304)
+  and the `envoy_presence` sizing formula
   `PresenceBucketBytes` give the provisioning table its inputs. Every decoder refuses a number that
   is not written as a whole number, `null` where a value is required, and an escaped lone surrogate.
   The new `presence` package gives the presence write and the daemon's `ReadSession` and `StopIf`,

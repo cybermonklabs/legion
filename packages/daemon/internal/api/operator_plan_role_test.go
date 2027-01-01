@@ -33,15 +33,15 @@ func failedChecker(t *testing.T, handler intake.Handler) (*harness, claim.Token)
 	}
 	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209", Role: "checker", State: supervise.StateQueued,
-	}, "role prompt")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
 	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token, Exempt: true}); err == nil {
 		t.Fatalf("the launch of a checker whose every launch the runtime refused succeeded")
 	}
-	if failed := h.stored(token); failed.State != supervise.StateFailed {
-		t.Fatalf("the checker whose every launch the runtime refused is %s, want failed", failed.State)
+	if exhausted := h.stored(token); exhausted.State != supervise.StateExhausted {
+		t.Fatalf("the checker whose every launch the runtime refused is %s, want exhausted", exhausted.State)
 	}
 	seedCheckerStep(t, h, "LEGION-209")
 	workingIssue(t, h, phase.Step)
@@ -49,6 +49,7 @@ func failedChecker(t *testing.T, handler intake.Handler) (*harness, claim.Token)
 }
 
 func TestTheOperatorRetriesAPlanRolesClaim(t *testing.T) {
+	t.Parallel()
 	facts := &phaseRestarter{}
 	h, token := failedChecker(t, facts)
 	calls := len(h.runtime.Calls())
@@ -68,6 +69,7 @@ func TestTheOperatorRetriesAPlanRolesClaim(t *testing.T) {
 }
 
 func TestAFreshSessionOfAPlanRolesClaimRestartsItsStep(t *testing.T) {
+	t.Parallel()
 	facts := &phaseRestarter{}
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{

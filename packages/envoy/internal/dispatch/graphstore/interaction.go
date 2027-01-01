@@ -167,9 +167,12 @@ const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 fo
 // answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun)
 // and the backfill's passes over frames and runs whose rows are gone (graphcensus' writeRunFrames
 // and writeGoneRun) try to take that row first. The backfill of a run that has no node
-// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun).
+// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun). The wait
+// lifts the session's default statement_timeout for that statement alone and keeps any bound the
+// transaction set of its own (store.ExecLockWaitTag), since a writer of the run ahead holds the
+// row through its whole transaction.
 func LockInteraction(ctx context.Context, tx pgx.Tx, run string) (bool, error) {
-	tag, err := tx.Exec(ctx, NodeRowLockSQL, KindInteraction, run)
+	tag, err := store.ExecLockWaitTag(ctx, tx, NodeRowLockSQL, KindInteraction, run)
 	if err != nil {
 		return false, fmt.Errorf("lock the interaction node of run %s: %w", run, err)
 	}
@@ -215,7 +218,7 @@ func QueueFrameTuple(batch *pgx.Batch, tuple Tuple) error {
 	if err != nil {
 		return err
 	}
-	batch.Queue(tupleInsert(1, "")+valueRepeatKey, args...)
+	batch.Queue(tupleInsert(1, "")+repeatKey, args...)
 	return nil
 }
 
@@ -262,11 +265,11 @@ func RunNextSequenceSQL(run string) string {
 
 // RunWithdrawnSQL is true of the run whose uuid is the SQL expression run once a comment or an
 // issue message whose text it gave its model no longer stands: a going_request_posts row of the
-// run (api's recordGoingPosts) that no comments or messages row answers with deleted_at unset,
+// run (api's recordGoingSources) that no comments or messages row answers with deleted_at unset,
 // which is a deleted post and a post whose row is gone alike. It is the one test of a withdrawn
-// run (api's goingWithdrawal): the stream reads it on every poll (api's goingRunStateOf), and the
-// graph read of the run's own address reads it to answer what the stream answers (refs'
-// interactionFrames). It reads no verdict of a run whose going_requests row is gone
+// run (api's goingWithdrawal): the stream reads it on every poll (api's goingRunStateOf) and again
+// with the run's sources (refs' ShortCardSourcesReadable), and the graph read of the run's own
+// address reads it to answer what the stream answers (refs' interactionFrames). It reads no verdict of a run whose going_requests row is gone
 // (RunRowGoneSQL): the run's going_request_posts rows went with the row. The graph read answers
 // no frame of such a run, and reads this only of a run whose row is there.
 func RunWithdrawnSQL(run string) string {

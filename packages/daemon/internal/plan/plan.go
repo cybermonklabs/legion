@@ -8,11 +8,17 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
+
+var planRecordNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-plan-record"))
+
+func PlanID(issue string, generation uint64) string {
+	return uuid.NewSHA1(planRecordNamespace, []byte(fmt.Sprintf("%s/%d", issue, generation))).String()
+}
 
 type Type string
 
@@ -80,6 +86,7 @@ const DefaultTask = "default"
 
 type Task struct {
 	ID, BlockID   string
+	Authored      *AuthoredTask
 	Needs         []string
 	ElementNeeds  []string
 	Unresolved    []string
@@ -89,6 +96,7 @@ type Task struct {
 	IssueRef      string
 	MissingParent string
 	Merges        bool
+	DoesNotMerge  bool
 	Steps         []Step
 	Text          string
 }
@@ -140,6 +148,25 @@ type Plan struct {
 	Tasks      []Task
 	Elements   []Element
 	Roles      []PlanRole
+}
+
+type AuthoredTask struct {
+	Role        string
+	Agent       string
+	Model       string
+	Attests     []string
+	Workspace   *string
+	Merge       *bool
+	PullRequest string
+}
+
+func (p Plan) TaskForm() bool {
+	for _, task := range p.Tasks {
+		if task.Authored != nil {
+			return true
+		}
+	}
+	return false
 }
 
 type Deployment struct {
@@ -250,8 +277,6 @@ func (c RoleCommits) ReviewsRecordedHead(ctx context.Context, issue string, role
 }
 
 type Refusal struct{ Task, Reason string }
-
-type Giver string
 
 type Element struct {
 	ID, Of, Under string
@@ -370,13 +395,6 @@ func StepsOf(t Task, defaults []Step) []Step {
 	return nil
 }
 
-func (p Plan) WriterOf(task string) Giver {
-	if at := slices.IndexFunc(p.Tasks, func(t Task) bool { return t.ID == task }); at >= 0 {
-		return Giver(p.Tasks[at].PartOf)
-	}
-	return ""
-}
-
 func Line(steps []Step, merges bool) []phase.Phase {
 	line := make([]phase.Phase, 0, len(steps)+2)
 	for _, step := range steps {
@@ -388,8 +406,25 @@ func Line(steps []Step, merges bool) []phase.Phase {
 	return append(line, phase.Retro, phase.Merging)
 }
 
+// Stored hook selectors still use the phase pairs from the legacy plan lines.
 func CanMoveBack(from, to phase.Phase) bool {
-	return movesBack()[phase.Pair(from, to)]
+	switch to {
+	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step:
+	case phase.Retro:
+		return from == phase.Merging
+	default:
+		return false
+	}
+	switch from {
+	case phase.Implementing:
+		return to == phase.Planning || to == phase.Implementing || to == phase.Step
+	case phase.Planning, phase.Testing, phase.Reviewing, phase.Accepting:
+		return from != to || phase.IsMovePair(from, to)
+	case phase.Step, phase.Retro, phase.Merging:
+		return true
+	default:
+		return false
+	}
 }
 
 func MoveBackRefusal(from, to phase.Phase) string {
@@ -398,40 +433,3 @@ func MoveBackRefusal(from, to phase.Phase) string {
 	}
 	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
 }
-
-var movesBack = sync.OnceValue(func() map[string]bool {
-	own := []PlanRole{{Name: "own-a", Type: TypeTesting}, {Name: "own-b", Type: TypeTesting}}
-	names := make([]string, 0, len(builtinRoles)+len(own))
-	for _, role := range builtinRoles {
-		names = append(names, role.Name)
-	}
-	for _, role := range own {
-		names = append(names, role.Name)
-	}
-	d := Deployment{Roles: BuiltinRoles()}
-	found := map[string]bool{}
-	var choose func(steps []Step)
-	choose = func(steps []Step) {
-		p := Plan{Roles: own, Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
-		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
-			line := Line(steps, true)
-			for at, from := range line {
-				for _, to := range line[:at] {
-					found[phase.Pair(from, to)] = true
-				}
-			}
-		}
-		for _, name := range names {
-			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == name }) {
-				continue
-			}
-			step := Step{Role: name}
-			if name == "acceptance" {
-				step.Key = "owner"
-			}
-			choose(append(slices.Clone(steps), step))
-		}
-	}
-	choose(nil)
-	return found
-})

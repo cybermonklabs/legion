@@ -22,13 +22,12 @@ import {
   type ColumnFilterRenderer,
   DataTable,
   DataTableCells,
-  DataTableGroupRow,
   type DataTableNames,
   type DataTableProps,
-  HAND_OFF_CONTAINER_ATTRIBUTE,
   type RowNoun,
   useDataTable,
 } from "./DataTable";
+import { HAND_OFF_CONTAINER_ATTRIBUTE, ListGroupRow } from "./list/ListFrame";
 import type { PagerOptions } from "./Pager";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
@@ -205,42 +204,46 @@ function Deploys({
         openFilter={openFilter}
         pager={pager ?? undefined}
         renderFilter={renderFilter}
-        renderGroup={({ entry: { row }, index, measure }) => (
-          <DataTableGroupRow
-            columns={model.table.getVisibleLeafColumns().length}
-            expanded={row.getIsExpanded()}
-            heading={<em>{String(row.groupingValue)}</em>}
-            index={index}
-            label={`${row.getIsExpanded() ? "Collapse" : "Expand"} ${String(row.groupingValue)}`}
-            measure={measure}
-            onToggle={row.getToggleExpandedHandler()}
-            slot={groupSlot ?? <span>{row.getLeafRows().length} deploys</span>}
-            width={300}
-          />
-        )}
-        renderRow={({ row, index, measure }) => (
-          <tr data-deploy-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
-            <DataTableCells
-              highlight={row.id === highlighted ? selectedCardBg : undefined}
-              row={row}
-              trailing={
-                trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
+        scrollTestId={`${layoutKey}-scroll`}
+        size={size}
+        stackColumn={stackColumn}
+        trailingWidth={trailingWidth}
+      >
+        {({ group, index, measure, row }) =>
+          row === undefined ? (
+            <ListGroupRow
+              columns={model.table.getVisibleLeafColumns().length}
+              continued={false}
+              expanded={group.row.getIsExpanded()}
+              form="table"
+              index={index}
+              label={`${group.row.getIsExpanded() ? "Collapse" : "Expand"} ${String(group.row.groupingValue)}`}
+              measure={measure}
+              onToggle={group.row.getToggleExpandedHandler()}
+              title={String(group.row.groupingValue)}
+              width={300}
+            >
+              {groupSlot ?? <span>{group.row.getLeafRows().length} deploys</span>}
+            </ListGroupRow>
+          ) : (
+            <tr data-deploy-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
+              <DataTableCells
+                highlight={row.id === highlighted ? selectedCardBg : undefined}
+                row={row}
+              >
+                {trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
                   <button
                     onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
                     type="button"
                   >
                     Roll back {row.id}
                   </button>
-                )
-              }
-            />
-          </tr>
-        )}
-        scrollTestId={`${layoutKey}-scroll`}
-        size={size}
-        stackColumn={stackColumn}
-        trailingWidth={trailingWidth}
-      />
+                )}
+              </DataTableCells>
+            </tr>
+          )
+        }
+      </DataTable>
     </section>
   );
 }
@@ -308,6 +311,26 @@ test("sorts by a column's value when its header is pressed", async () => {
     "aria-sort",
     "ascending"
   );
+});
+
+test("a press with Shift on a second header sorts the rows that the first leaves equal", async () => {
+  const user = userEvent.setup();
+  draw(<Deploys />);
+
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  await user.click(within(table).getByRole("button", { name: "State" }));
+  expect(listed(table)).toEqual(["d1", "d2", "d3"]);
+  await user.keyboard("{Shift>}");
+  await user.click(within(table).getByRole("button", { name: "Minutes" }));
+  await user.keyboard("{/Shift}");
+
+  expect(listed(table)).toEqual(["d2", "d1", "d3"]);
+  for (const name of [/State/, /Minutes/]) {
+    expect(within(table).getByRole("columnheader", { name })).toHaveAttribute(
+      "aria-sort",
+      "ascending"
+    );
+  }
 });
 
 test("hovering a sortable header's name shows its name and the sort and drag hint", async () => {
@@ -434,12 +457,16 @@ test("a group's heading row folds its rows away and opens them again, with the c
   const table = await screen.findByRole("table", { name: "Deploys deploys" });
   const eu = within(table).getByRole("button", { name: "Collapse eu" });
   expect(eu).toHaveAttribute("aria-expanded", "true");
+  expect(eu).toHaveTextContent(/^eu$/);
+  expect(eu.querySelector("svg")).toHaveClass("rotate-90");
   expect(eu.closest("td")).toHaveAttribute("colspan", "5");
   expect(within(table).getByText("2 deploys")).toBeInTheDocument();
   await user.click(eu);
   expect(listed(table)).toEqual(["d2"]);
   const folded = within(table).getByRole("button", { name: "Expand eu" });
   expect(folded).toHaveAttribute("aria-expanded", "false");
+  expect(folded).toHaveTextContent(/^eu$/);
+  expect(folded.querySelector("svg")).not.toHaveClass("rotate-90");
   await user.click(folded);
   expect(listed(table)).toEqual(["d1", "d3", "d2"]);
 });
@@ -709,7 +736,7 @@ test("a painted row is painted to its left edge, pinned cells included", async (
   expect(cells("d1")[0]).not.toHaveClass(...selectedCardBg.split(" "));
 });
 
-test("a group's heading is the caller's node, with the caller's slot beside it", async () => {
+test("a group's heading names the caller's title, with the caller's slot beside it", async () => {
   const user = userEvent.setup();
   draw(
     <Deploys
@@ -721,13 +748,26 @@ test("a group's heading is the caller's node, with the caller's slot beside it",
 
   const table = await screen.findByRole("table", { name: "Deploys deploys" });
   const toggle = within(table).getByRole("button", { name: "Collapse eu" });
-  expect(toggle.querySelector("em")?.textContent).toBe("eu");
+  expect(toggle).toHaveTextContent("eu");
   const slot = within(table).getAllByRole("button", { name: "Roll back the group" })[0];
   expect(toggle.contains(slot as Node)).toBe(false);
   expect(listed(table)).toEqual(["d1", "d3", "d2"]);
 
   await user.click(toggle);
   expect(listed(table)).toEqual(["d2"]);
+});
+
+test("a group's heading toggle is the shared disclosure, with its triangle before the title", async () => {
+  draw(<Deploys groupOrder={(_column, a, b) => a.localeCompare(b)} grouping={["region"]} />);
+
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  const toggle = within(table).getByRole("button", { name: "Collapse eu" });
+  expect(toggle).toHaveAttribute("data-design-focus", "");
+  expect(toggle).toHaveAttribute("data-list-group-toggle", "");
+  expect(toggle.className).not.toContain("bar-control");
+  expect(toggle.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+  expect(toggle.firstElementChild?.classList.contains("rotate-90")).toBe(true);
+  expect(toggle.textContent).toBe("eu");
 });
 
 test("the pager counts in the caller's nouns and offers the caller's page sizes", async () => {
@@ -844,14 +884,16 @@ function Priorities({ layoutKey = "priorities" }: { layoutKey?: string }): React
         }}
         onOpenFilterChange={() => undefined}
         openFilter={undefined}
-        renderGroup={() => null}
-        renderRow={({ row, index, measure }) => (
-          <tr data-priority-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
-            <DataTableCells row={row} />
-          </tr>
-        )}
         scrollTestId={`${layoutKey}-scroll`}
-      />
+      >
+        {({ row, index, measure }) =>
+          row === undefined ? null : (
+            <tr data-priority-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
+              <DataTableCells row={row} />
+            </tr>
+          )
+        }
+      </DataTable>
     </section>
   );
 }

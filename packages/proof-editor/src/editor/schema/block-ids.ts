@@ -1,31 +1,11 @@
-import type { Ctx } from "@milkdown/kit/ctx";
-import type {
-  DOMOutputSpec,
-  Node as ProseMirrorNode,
-  TagParseRule,
+import {
+  type DOMOutputSpec,
+  Fragment,
+  type NodeType,
+  type Node as ProseMirrorNode,
+  type TagParseRule,
 } from "@milkdown/kit/prose/model";
 import type { NodeSchema } from "@milkdown/kit/transformer";
-import type { $NodeSchema } from "@milkdown/kit/utils";
-import {
-  blockquoteSchema,
-  bulletListSchema,
-  headingSchema,
-  hrSchema,
-  htmlSchema,
-  orderedListSchema,
-  paragraphSchema,
-} from "@milkdown/preset-commonmark";
-import {
-  extendListItemSchemaForTask,
-  footnoteDefinitionSchema,
-  tableCellSchema,
-  tableHeaderRowSchema,
-  tableHeaderSchema,
-  tableRowSchema,
-  tableSchema,
-} from "@milkdown/preset-gfm";
-import { codeBlockSchemaExt } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
-import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import { withDomAttributes } from "./dom-attributes";
 import { uuidV4 } from "./uuid";
 
@@ -45,13 +25,53 @@ export function mintBlockId(): string {
   return generator();
 }
 
+export function isIdentifiedBlockType(type: NodeType): boolean {
+  const { attrs } = type.spec;
+  return type.isBlock && type.name !== "doc" && attrs !== undefined && BLOCK_ID_ATTR in attrs;
+}
+
 export function isIdentifiedBlock(node: ProseMirrorNode): boolean {
-  return node.isBlock && node.type.name !== "doc" && BLOCK_ID_ATTR in node.type.spec.attrs!;
+  return isIdentifiedBlockType(node.type);
+}
+
+export function blockIdOfAttrs(
+  type: NodeType,
+  attrs: Readonly<Record<string, unknown>> | undefined
+): string | null {
+  if (!isIdentifiedBlockType(type)) return null;
+  const value = attrs?.[BLOCK_ID_ATTR];
+  return typeof value === "string" && value !== "" ? value : null;
 }
 
 export function blockIdOf(node: ProseMirrorNode): string | null {
+  return blockIdOfAttrs(node.type, node.attrs);
+}
+
+export function holdsStrayBlockId(node: ProseMirrorNode): boolean {
+  if (isIdentifiedBlock(node)) return false;
   const value = node.attrs[BLOCK_ID_ATTR];
-  return typeof value === "string" && value !== "" ? value : null;
+  return typeof value === "string" && value !== "";
+}
+
+export function withKeptIds(fragment: Fragment, keeps: (id: string) => boolean): Fragment {
+  let changed = false;
+  const nodes: ProseMirrorNode[] = [];
+  fragment.forEach((node) => {
+    const id = blockIdOf(node);
+    const lost = holdsStrayBlockId(node) || (id !== null && !keeps(id));
+    const content = withKeptIds(node.content, keeps);
+    if (!lost && content === node.content) {
+      nodes.push(node);
+      return;
+    }
+    changed = true;
+    nodes.push(
+      lost
+        ? node.type.create({ ...node.attrs, [BLOCK_ID_ATTR]: null }, content, node.marks)
+        : node.copy(content)
+    );
+  });
+  return changed ? Fragment.from(nodes) : fragment;
 }
 
 function readBlockId(dom: unknown): string | null {
@@ -89,33 +109,29 @@ export function withBlockIdSpec(spec: NodeSchema): NodeSchema {
   return {
     ...spec,
     attrs: { ...(spec.attrs ?? {}), [BLOCK_ID_ATTR]: { default: null } },
-    parseDOM: spec.parseDOM?.map(withParsedBlockId),
+    parseDOM: spec.inline === true ? spec.parseDOM : spec.parseDOM?.map(withParsedBlockId),
     toDOM: toDOM ? (node) => withDomBlockId(toDOM(node), blockIdOf(node)) : undefined,
   };
 }
 
-function extend<T extends string>(schema: $NodeSchema<T>): $NodeSchema<T> {
-  return schema.extendSchema((prev) => (ctx: Ctx) => withBlockIdSpec(prev(ctx)));
-}
-
-export const blockIdSchemas = [
-  codeBlockSchemaExt,
-  frontmatterSchema,
-  paragraphSchema,
-  headingSchema,
-  blockquoteSchema,
-  bulletListSchema,
-  orderedListSchema,
-  extendListItemSchemaForTask,
-  hrSchema,
-  htmlSchema,
-  tableSchema,
-  tableHeaderRowSchema,
-  tableRowSchema,
-  tableCellSchema,
-  tableHeaderSchema,
-  footnoteDefinitionSchema,
-].map(extend);
+export const BLOCK_ID_NODES = [
+  "code_block",
+  "frontmatter",
+  "paragraph",
+  "heading",
+  "blockquote",
+  "bullet_list",
+  "ordered_list",
+  "list_item",
+  "hr",
+  "html",
+  "table",
+  "table_header_row",
+  "table_row",
+  "table_cell",
+  "table_header",
+  "footnote_definition",
+] as const;
 
 export function withBlockIds(
   doc: ProseMirrorNode,

@@ -222,7 +222,7 @@ func TestProvisionStartsAtALocalBookmarkTrackedBeforeItsFirstPush(t *testing.T) 
 	runSetup(t, first.Dir, "jj", "bookmark", "create", first.Bookmark, "-r", "@")
 	local := commitOf(t, first.Dir, first.Bookmark)
 	runSetup(t, first.Clone, "jj", "bookmark", "track", first.Bookmark+"@origin", "-R", first.Clone)
-	rows := runSetup(t, first.Clone, "jj", "bookmark", "list", "--all-remotes", "exact:"+first.Bookmark, "-T", bookmarkRowTemplate, "--ignore-working-copy", "-R", first.Clone)
+	rows := runSetup(t, first.Clone, "jj", "bookmark", "list", "--all-remotes", "exact:"+first.Bookmark, "-T", bookmarkRowTemplates[0], "--ignore-working-copy", "-R", first.Clone)
 	if !strings.Contains(rows, "local|1|0|0|"+local+"|\n") || !strings.Contains(rows, "origin|0|0|1||\n") {
 		t.Fatalf("the rows are not a local bookmark tracked before its first push:\n%s", rows)
 	}
@@ -411,8 +411,11 @@ type lostWorkspace struct {
 
 func pushedThenLost(t *testing.T, file string) lostWorkspace {
 	t.Helper()
-	run := newLocalRunner(t)
-	req := provisionRequest(t)
+	return pushedThenLostOn(t, file, newLocalRunner(t), provisionRequest(t))
+}
+
+func pushedThenLostOn(t *testing.T, file string, run *recordingRunner, req Request) lostWorkspace {
+	t.Helper()
 	first, err := Provision(context.Background(), run, req)
 	if err != nil {
 		t.Fatalf("initial provision: %v", err)
@@ -424,7 +427,7 @@ func pushedThenLost(t *testing.T, file string) lostWorkspace {
 	runSetup(t, first.Dir, "jj", "describe", "-m", "pushed work")
 	runSetup(t, first.Dir, "jj", "bookmark", "create", first.Bookmark, "-r", "@")
 	pushed := commitOf(t, first.Dir, first.Bookmark)
-	runSetup(t, clone, "jj", "git", "push", "--remote", "origin", "--bookmark", first.Bookmark)
+	fromOrigin(t, run, clone, "jj", "git", "push", "--remote", "origin", "--bookmark", first.Bookmark)
 	runSetup(t, clone, "jj", "workspace", "forget", strings.ToLower(req.Issue), "-R", clone)
 	if err := os.RemoveAll(first.Dir); err != nil {
 		t.Fatal(err)
@@ -814,22 +817,49 @@ func TestProvisionRefusesAWorkspaceWithNoBranchWhenTheDefaultBranchDoesNotResolv
 
 func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *testing.T) {
 	t.Parallel()
+	for _, mode := range provisionModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			for _, format := range objectFormats {
+				t.Run(format, func(t *testing.T) {
+					t.Parallel()
+					checkUndescribedMergeMove(t, format, mode.issuePod)
+				})
+			}
+		})
+	}
+}
+
+func checkUndescribedMergeMove(t *testing.T, format string, issuePod bool) {
+	t.Helper()
+	childName := "an undescribed child adding only an empty file"
+	if issuePod {
+		childName = "an undescribed child"
+	}
 	for _, tc := range []struct {
 		name        string
 		described   []bool
 		setAside    bool
 		mainDeleted bool
+		tmuxOnly    bool
 	}{
-		{"an undescribed child adding only an empty file", []bool{false}, true, false},
-		{"a described child", []bool{true}, false, false},
-		{"an undescribed child on a described one", []bool{true, false}, false, false},
-		{"an undescribed child, with main deleted in the shared clone", []bool{false}, true, true},
-		{"two undescribed children", []bool{false, false}, true, false},
-		{"a move backwards, adding no commit", nil, false, false},
+		{childName, []bool{false}, true, false, false},
+		{"a described child", []bool{true}, false, false, true},
+		{"an undescribed child on a described one", []bool{true, false}, false, false, false},
+		{"an undescribed child, with main deleted in the shared clone", []bool{false}, true, true, true},
+		{"two undescribed children", []bool{false, false}, true, false, false},
+		{"a move backwards, adding no commit", nil, false, false, true},
 	} {
+		if issuePod && tc.tmuxOnly {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			l := pushedThenLost(t, "pushed.txt")
+			origin := newFormatOrigin(t, format)
+			req := provisionRequest(t)
+			req.Source = provisionSource(t, req, issuePod)
+			l := pushedThenLostOn(t, "pushed.txt", origin.runner(), req)
+			origin.requireCloneOf(l.clone)
 			var logged []string
 			l.req.Log = func(line string) { logged = append(logged, line) }
 			var moved []string
@@ -839,11 +869,13 @@ func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *t
 					parent = moved[len(moved)-1]
 				}
 				runSetup(t, l.clone, "jj", "new", parent, "-R", l.clone)
-				if err := os.MkdirAll(filepath.Join(l.clone, ".omp"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(l.clone, ".omp", fmt.Sprintf("config-%d.yml", i)), nil, 0o644); err != nil {
-					t.Fatal(err)
+				if !issuePod {
+					if err := os.MkdirAll(filepath.Join(l.clone, ".omp"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(l.clone, ".omp", fmt.Sprintf("config-%d.yml", i)), nil, 0o644); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if described {
 					runSetup(t, l.clone, "jj", "describe", "-m", "implement: record handoff", "-R", l.clone)
@@ -860,9 +892,15 @@ func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *t
 			runSetup(t, l.req.StateDir, "git", "--git-dir="+l.run.remote, "update-ref", "-d", "refs/heads/"+l.first.Bookmark)
 
 			if !tc.setAside {
-				refusal := l.refusedBeforeAnything(t, 1)
-				if !strings.HasPrefix(refusal, "Bookmark "+l.first.Bookmark+" is conflicted (adds "+added+"; removes "+l.pushed+"), one side a deletion") {
-					t.Fatalf("refusal: %s", refusal)
+				before := len(l.run.Calls())
+				_, err := Provision(context.Background(), l.run, l.req)
+				if err == nil || !strings.HasPrefix(err.Error(), "Bookmark "+l.first.Bookmark+" is conflicted (adds "+added+"; removes "+l.pushed+"), one side a deletion") {
+					t.Fatalf("provision of a move holding described work or moving backwards: %v, want the conflict's refusal", err)
+				}
+				if issuePod {
+					nothingProvisioned(t, l.run, before, l.first, "the refused provision", "jj", "bookmark", "track", originRow(l.first.Bookmark))
+				} else {
+					nothingProvisioned(t, l.run, before, l.first, "the refused provision", "jj", "bookmark", "track")
 				}
 				if len(logged) != 0 {
 					t.Errorf("logged %q", logged)
@@ -895,7 +933,9 @@ func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *t
 				t.Errorf("logged %q, want %q", logged, want)
 			}
 			for _, commit := range moved {
-				runSetup(t, l.clone, "jj", "log", "-r", commit, "--no-graph", "--ignore-working-copy", "-R", l.clone)
+				if visible := commitOf(t, l.clone, "::visible_heads() & "+byCommitID(commit)); visible != commit {
+					t.Errorf("the set-aside commit %s is not visible in the shared clone", commit)
+				}
 			}
 
 			before := len(l.run.Calls())
@@ -904,7 +944,11 @@ func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *t
 				t.Fatalf("second provision = %+v, %v; want %+v", again, err, working)
 			}
 			for _, call := range l.run.Calls()[before:] {
-				if commandWith(call.Argv, "jj", "bookmark") || commandWith(call.Argv, "jj", "workspace", "add") {
+				touched := commandWith(call.Argv, "jj", "bookmark")
+				if issuePod && commandWith(call.Argv, "jj", "bookmark", "track", originRow("main")) {
+					touched = false
+				}
+				if touched || commandWith(call.Argv, "jj", "workspace", "add") {
 					t.Errorf("the second provision ran %q", call.Argv)
 				}
 			}

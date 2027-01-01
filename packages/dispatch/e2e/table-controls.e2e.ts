@@ -1,12 +1,5 @@
-/** The shared search, sort and filter controls where proving them needs a server: seeded counts,
- *  writes, reloads, the keyboard, and the two pages a recording cannot answer - the Agents page,
- *  whose groups are a session's last-seen time against the clock, and the Delivery page, whose
- *  window is a range of dates. The rows that read only what a page draws over one fixed answer
- *  are in `table-controls.stub.e2e.ts`. The interaction rows added alongside these are in
- *  `table-controls-interactions.e2e.ts`.
- *
- *  @stack real the Agents page folds a session by its last_seen against the clock and the
- *  Delivery page reads a window of dates, both of which a recording freezes; the rest count
+/** @stack real the Agents page folds a session by its last_seen against the clock, which a
+ *  recording freezes; the rest count
  *  seeded rows against each other - a filter's count beside each of its values, the number
  *  waiting on the reader, the pager's total - and write before they read: a column resize, a
  *  reorder and a visibility kept for the reader, a Board disclosure and an Artifacts narrowing
@@ -56,13 +49,9 @@ import {
   putAgentState,
   replyToMessageDelivery,
 } from "./api";
-import { openAskRecipients } from "./ask-card";
+import { openCardRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
-import {
-  seedDeliveryFixture,
-  seedSessionGroupsFixture,
-  TIMELINE_FIXTURE_QUERY,
-} from "./delivery-seed";
+import { CONTROL_HEIGHT, designFindings } from "./design-audits";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -80,7 +69,6 @@ import {
   pickFromList,
   shutDisplayMenu,
 } from "./filters";
-import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
@@ -115,8 +103,10 @@ import {
   valuesOf,
 } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
-import { isLiveSocketUrl } from "./live-socket-watch";
-import { sql } from "./psql";
+import { keptWrites } from "./keyed-writes";
+import { besideTouchTest, onHover, pressedOf44 } from "./mouse-beside-touch";
+import { inboxRead } from "./pick-writes";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
@@ -136,17 +126,11 @@ import {
   seedSurfaces,
   topOf,
 } from "./table-controls";
-import {
-  chipNames,
-  DELIVERY_WINDOW,
-  focusedRowOf,
-  focusOutcome,
-  focusPlace,
-  WHEEL_STILL_FRAMES,
-} from "./table-controls-real";
+import { focusedRowOf, focusOutcome, focusPlace, WHEEL_STILL_FRAMES } from "./table-controls-real";
 import { expect, type Page, test } from "./test";
 import { watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
+import { asUser } from "./users";
 
 // SLOW(>=2s): a list longer than two screens, then a question opened, marked and focused.
 // If this test fails because it is brittle, delete it.
@@ -226,14 +210,13 @@ test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in 
   }
 });
 
-// SLOW(>=2s): three pages' own controls, each pressed from the keyboard at two widths.
+// SLOW(>=2s): two pages' own controls, each pressed from the keyboard at two widths.
 // If this test fails because it is brittle, delete it.
-test("the Agents page, the Delivery page and the project List keep the keyboard focus when a press takes its own control away, at 1440 and 390", async ({
+test("the Agents page and the project List keep the keyboard focus when a press takes its own control away, at 1440 and 390", async ({
   page,
 }) => {
   await seedAgents();
   await setLiveSessions([plannerSession, reviewerSession]);
-  await seedDeliveryFixture();
   const first = await createIssue({ project: "CORE", title: "Preserve the caller identity" });
   const second = await createIssue({ project: "CORE", title: "Document release verification" });
   const adopted = await createIssue({ project: "CORE", title: "Adopt the interrupted member" });
@@ -246,7 +229,6 @@ test("the Agents page, the Delivery page and the project List keep the keyboard 
       .poll(async () => (await focusOutcome(page)).lost, { timeout: 2_000 })
       .toBe(false)
       .catch(() => undefined);
-    // The poll above waited up to two seconds for the focus to land, so this is where it settled.
     const outcome = await focusOutcome(page);
     if (outcome.lost) lost.push(`${where}: after ${press} the focus is on ${outcome.label}`);
     else if (!outcome.inView) {
@@ -270,24 +252,6 @@ test("the Agents page, the Delivery page and the project List keep the keyboard 
     await page.keyboard.press("Enter");
     await expect(clear).toHaveCount(0);
     await after(`Agents page at ${at}`, "Enter on Clear selection");
-
-    await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
-    const windowList = listTrigger(main, "Window");
-    await windowList.focus();
-    await page.keyboard.press("ArrowUp");
-    await page.keyboard.press("ArrowUp");
-    await page.keyboard.press("Enter");
-    await expect(page).not.toHaveURL(/from=2024-06-01/);
-    await after(`Delivery page at ${at}`, "Enter on the Window list's last preset");
-
-    await page.goto(
-      `/delivery?${DELIVERY_WINDOW}&mode=list&ws=2024-06-01T06%3A00%3A00Z&we=2024-06-01T18%3A00%3A00Z`
-    );
-    const brush = main.getByRole("button", { exact: true, name: "clear brush window" });
-    await brush.focus();
-    await page.keyboard.press("Enter");
-    await expect(brush).toHaveCount(0);
-    await after(`Delivery page at ${at}`, "Enter on clear brush window");
 
     const tableRecord = "dispatch.project-table.CORE";
     const interruptedNotice = async (id: string) => {
@@ -372,22 +336,12 @@ const LIST_COLUMN_FILTERS: Record<string, "picks" | "text"> = {
   Title: "text",
 };
 
-const DELIVERY_COLUMN_FILTERS: Record<string, "picks" | "text"> = {
-  Author: "picks",
-  Deployed: "picks",
-  Issue: "picks",
-  "Parent agent": "picks",
-  Rework: "picks",
-};
-
 async function readColumnFilters(
   page: Page,
   table: string,
   expected: Record<string, "picks" | "text">
 ): Promise<void> {
   const headers = page.getByRole("columnheader");
-  // Each caller waited for the table's first row, so its header row is drawn, and the assertion
-  // below fails a read that missed a filter.
   const named = await headers.evaluateAll((cells) =>
     cells.map((cell) => ({
       control: cell.querySelector('[data-control="column-filter"]') !== null,
@@ -459,7 +413,7 @@ async function readColumnFilters(
   expect(stray, `${table}: ${stray.join(", ")} is drawn outside a column header`).toEqual([]);
 }
 
-// SLOW(>=2s): two tables, every narrowable column of each opened and read.
+// SLOW(>=2s): one table, every narrowable column of it opened and read.
 // If this test fails because it is brittle, delete it.
 test("every column that narrows does it from its own header, and no page draws a filter field under one", async ({
   page,
@@ -481,14 +435,6 @@ test("every column that narrows does it from its own header, and no page draws a
   );
   await expect(options.first()).toHaveAccessibleName(/^Todo/);
   await status.click();
-
-  await seedDeliveryFixture();
-  const delivery = await openSurface(page, "Delivery page", {
-    ...scene,
-    deliveryQuery: DELIVERY_WINDOW,
-  });
-  await expect(delivery.firstRow).toBeVisible();
-  await readColumnFilters(page, "the Delivery list", DELIVERY_COLUMN_FILTERS);
 });
 
 // SLOW(>=2s): eleven seeded rows read through each of the Inbox's own parameters.
@@ -575,47 +521,62 @@ test("the project List, the Board and the Agents page open the rows their parame
 }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
   await seedSurfaces();
-  const listed = async (address: string): Promise<string[]> => {
-    await page.goto(address);
-    await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
-    return page
-      .locator("[data-issue-row]")
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-issue-row") ?? ""));
-  };
+  const expectRowsOf =
+    (ready: Locator, attribute: string, readyWithin?: { timeout: number }) =>
+    async (address: string, expected: readonly string[], why: string) => {
+      await page.goto(address);
+      await expect(ready).toBeVisible(readyWithin);
+      await expect
+        .poll(
+          () =>
+            page
+              .locator(`[${attribute}]`)
+              .evaluateAll(
+                (nodes, name) => nodes.map((node) => node.getAttribute(name) ?? ""),
+                attribute
+              ),
+          { message: why }
+        )
+        .toEqual(expected);
+    };
+  const expectListed = expectRowsOf(
+    page.getByRole("table", { name: "Project issues table" }),
+    "data-issue-row"
+  );
   const every = ["CORE-1", "CORE-2", "CORE-3", "CORE-4", "CORE-5", "CORE-6"];
-  expect(await listed("/projects/CORE/issues?sort=-key"), "?sort= orders by a column").toEqual(
-    [...every].reverse()
+  await expectListed(
+    "/projects/CORE/issues?sort=-key",
+    [...every].reverse(),
+    "?sort= orders by a column"
   );
-  expect(await listed("/projects/CORE/issues?q=Rollout"), "?q= searches the rows").toEqual([
-    "CORE-1",
-    "CORE-2",
-  ]);
-  expect(await listed("/projects/CORE/issues?label=frontend"), "?label= picks a label").toEqual([
-    "CORE-1",
-    "CORE-3",
-    "CORE-5",
-  ]);
-  expect(await listed("/projects/CORE/issues?status=todo"), "?status= picks a status").toEqual(
-    every
+  await expectListed(
+    "/projects/CORE/issues?q=Rollout",
+    ["CORE-1", "CORE-2"],
+    "?q= searches the rows"
   );
-  expect(
-    await listed("/projects/CORE/issues?f.assignee=alice"),
+  await expectListed(
+    "/projects/CORE/issues?label=frontend",
+    ["CORE-1", "CORE-3", "CORE-5"],
+    "?label= picks a label"
+  );
+  await expectListed("/projects/CORE/issues?status=todo", every, "?status= picks a status");
+  await expectListed(
+    "/projects/CORE/issues?f.assignee=alice",
+    every,
     "?f.<column>= picks another column's value"
-  ).toEqual(every);
-  expect(await listed("/projects/CORE/issues?needs-you=1"), "?needs-you=1 keeps the asked").toEqual(
-    every
   );
-  expect(await listed("/projects/CORE/issues?unread=1"), "?unread=1 keeps the unread").toEqual(
-    every
-  );
-  expect(
-    await listed("/projects/CORE/issues?unclaimed=1"),
+  await expectListed("/projects/CORE/issues?needs-you=1", every, "?needs-you=1 keeps the asked");
+  await expectListed("/projects/CORE/issues?unread=1", every, "?unread=1 keeps the unread");
+  await expectListed(
+    "/projects/CORE/issues?unclaimed=1",
+    every,
     "?unclaimed=1 keeps the unclaimed"
-  ).toEqual(every);
-  expect(
-    await listed("/projects/CORE/issues?nofilter=1&size=10&page=1"),
+  );
+  await expectListed(
+    "/projects/CORE/issues?nofilter=1&size=10&page=1",
+    every,
     "?nofilter=, ?size= and ?page= page the whole list"
-  ).toEqual(every);
+  );
   await page.goto("/projects/CORE/issues?group=status");
   await expect(
     page
@@ -625,27 +586,21 @@ test("the project List, the Board and the Agents page open the rows their parame
     "?group= bands the table"
   ).toBeVisible();
 
-  const carded = async (address: string): Promise<string[]> => {
-    await page.goto(address);
-    await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
-    return page
-      .locator("[data-board-card]")
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? ""));
-  };
+  const expectCarded = expectRowsOf(
+    page.getByRole("region", { exact: true, name: "Project board" }),
+    "data-board-card",
+    { timeout: 0 }
+  );
   await openIssuesTab(page, "CORE", "Board");
-  expect(await carded("/projects/CORE/issues?label=backend"), "the Board's ?label=").toEqual([
-    "CORE-2",
-    "CORE-4",
-    "CORE-6",
-  ]);
-  expect(await carded("/projects/CORE/issues?q=Ledger"), "the Board's ?q=").toEqual(["CORE-3"]);
-  expect(await carded("/projects/CORE/issues?needs-you=1"), "the Board's ?needs-you=").toEqual(
-    every
+  await expectCarded(
+    "/projects/CORE/issues?label=backend",
+    ["CORE-2", "CORE-4", "CORE-6"],
+    "the Board's ?label="
   );
-  expect(await carded("/projects/CORE/issues?unread=1"), "the Board's ?unread=").toEqual(every);
-  expect(await carded("/projects/CORE/issues?unclaimed=1"), "the Board's ?unclaimed=").toEqual(
-    every
-  );
+  await expectCarded("/projects/CORE/issues?q=Ledger", ["CORE-3"], "the Board's ?q=");
+  await expectCarded("/projects/CORE/issues?needs-you=1", every, "the Board's ?needs-you=");
+  await expectCarded("/projects/CORE/issues?unread=1", every, "the Board's ?unread=");
+  await expectCarded("/projects/CORE/issues?unclaimed=1", every, "the Board's ?unclaimed=");
 
   await setLiveSessions([plannerSession, reviewerSession]);
   await page.goto("/agents?q=Reviewer");
@@ -658,64 +613,14 @@ test("the project List, the Board and the Agents page open the rows their parame
   await expect(page.locator("[data-agent-row]")).toHaveCount(0);
 });
 
+// SLOW(>=2s): three parameters, each set, read in the address and found again after a reload.
 // If this test fails because it is brittle, delete it.
-test("the Delivery page's facet parameters open the pull requests they name", async ({ page }) => {
-  await page.setViewportSize({ height: 900, width: 1600 });
-  await seedDeliveryFixture();
-  const listed = async (query: string): Promise<string[]> => {
-    await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list&${query}`);
-    await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-    await expect(page.locator("table")).not.toHaveCount(0);
-    return page
-      .locator("[data-pr-row]")
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-pr-row") ?? ""));
-  };
-  const both = ["acme/widgets#2", "acme/widgets#1"];
-  expect(await listed("repo=acme%2Fwidgets"), "?repo=").toEqual(both);
-  expect(await listed("author=octocat"), "?author=").toEqual(both);
-  expect(await listed("issue=ACME-1"), "?issue=").toEqual(["acme/widgets#1"]);
-  expect(await listed("rework=rework"), "?rework=").toEqual(["acme/widgets#2"]);
-  expect(await listed("deployed=deployed"), "?deployed=").toEqual(["acme/widgets#1"]);
-  expect(await listed("parentAgent=__no_session__"), "?parentAgent=").toEqual(both);
-  expect(await listed("session=__no_session__"), "?session=").toEqual([]);
-  expect(await listed("priority=0"), "?priority=").toEqual(["acme/widgets#1"]);
-  const knownChips = await chipNames(page.locator("main"));
-  expect(knownChips, "?priority=: the known value's chip").not.toEqual([]);
-  expect(await listed("priority=P9&priority=0"), "?priority= beside an unknown value").toEqual([
-    "acme/widgets#1",
-  ]);
-  expect(
-    await chipNames(page.locator("main")),
-    "?priority= beside an unknown value: the control row's chips"
-  ).toEqual(["Remove Priority: P9 filter", ...knownChips]);
-  for (const [query, chip] of [
-    ["priority=P9", "Remove Priority: P9 filter"],
-    ["rework=constructor", "Remove Rework: constructor filter"],
-    ["deployed=bogus", "Remove Deployed: bogus filter"],
-  ] as const) {
-    await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list&${query}`);
-    await expect(page.getByText("0 PRs in current filter/window"), `?${query} alone`).toBeVisible();
-    await expect(page.locator("[data-pr-row]"), `?${query} alone`).toHaveCount(0);
-    expect(await chipNames(page.locator("main")), `?${query} alone: its chip`).toEqual([chip]);
-  }
-  expect(await listed("component=__no_component__"), "?component=").toEqual(["acme/widgets#1"]);
-  await page.goto(`/delivery?window=7d&mode=list`);
-  await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-  await expect(page.locator("[data-pr-row]")).toHaveCount(0);
-  await page.goto(`/delivery?${DELIVERY_WINDOW}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-  await expect(page.locator("[data-pr-row]")).toHaveCount(0);
-});
-
-// SLOW(>=2s): four parameters, each set, read in the address and found again after a reload.
-// If this test fails because it is brittle, delete it.
-test("the four parameters this change adds ride in the address and survive a reload, and the drawer writes none", async ({
+test("the three parameters this change adds ride in the address and survive a reload, and the drawer writes none", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   await seedAgents();
   const scene = await seedSurfaces();
-  await seedDeliveryFixture();
 
   await page.goto("/agents");
   await expect(page).not.toHaveURL(/[?&]group=/);
@@ -752,16 +657,6 @@ test("the four parameters this change adds ride in the address and survive a rel
   );
   await expect(control(controlRow(tab), CONTROL.searchBox)).toHaveValue("plan");
   await expect(page.locator('[data-testid^="artifact-"]')).toHaveCount(1);
-
-  await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
-  await expect(page.locator("[data-pr-row]").first()).toBeVisible();
-  await expect(page).not.toHaveURL(/[?&]sort=/);
-  await page.getByRole("button", { exact: true, name: "Author" }).click();
-  await expect(page).toHaveURL(/[?&]sort=author/);
-  await page.reload();
-  await expect(page, "the Delivery page's sort is gone after a reload").toHaveURL(
-    /[?&]sort=author/
-  );
 
   await openIssuesTab(page, scene.project, "List");
   await expect(page.locator("[data-issue-row]").first()).toBeVisible();
@@ -929,7 +824,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.goto("/?assignee=everyone&group=none");
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
     const menu = await openDisplayMenu(page, "View", main);
-    await menu.getByRole("group", { name: "Sort by" }).locator(`input[value="${sort}"]`).click();
+    await displayChoice(menu, "Sort by", sort).click();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     expect(await drawnIds(page), `the ${sort} sort`).toEqual(sortedIds(rows, sort, at));
   }
@@ -944,7 +839,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     "none",
   ] as const) {
     const menu = await openDisplayMenu(page, "View", main);
-    await menu.getByRole("group", { name: "Group by" }).locator(`input[value="${group}"]`).click();
+    await displayChoice(menu, "Group by", group).click();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     const expected =
       group === "none"
@@ -963,10 +858,12 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await pressDone(page, "inbox");
   await expect(page).not.toHaveURL(/[?&]show=/);
   const menu = await openDisplayMenu(page, "View", main);
-  await menu.getByRole("group", { name: "Thread order" }).locator("input").last().click();
-  await expect(
-    menu.getByRole("group", { name: "Thread order" }).locator("input").last()
-  ).toBeChecked();
+  const lastOrder = menu
+    .getByRole("radiogroup", { name: "Thread order" })
+    .getByRole("radio")
+    .last();
+  await lastOrder.click();
+  await expect(lastOrder).toBeChecked();
   await page.keyboard.press("Escape");
 
   await page.goto("/?assignee=everyone&group=type");
@@ -1011,7 +908,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(page, "Clear filters took the section off").toHaveURL(/[?&]section=needs-you(&|$)/);
 
   const copied = await recordClipboard(page);
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto("/?assignee=everyone&group=none");
   const listed = main.locator("[data-inbox-row]");
   await expect(listed).toHaveCount(rows.length);
@@ -1048,11 +945,6 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("Enter");
   await expect(readingViewOf(page, ledger.id), "the Enter key, which opens the row").toBeVisible();
   await expect(
-    paneScroller(page),
-    "the Enter key, which leaves the focus on the view"
-  ).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(
     view.locator("[data-ask-answer]"),
     "the Enter key, into the answer box"
   ).toBeFocused();
@@ -1062,8 +954,15 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
     "the h key"
   ).toBeFocused();
+  const readingMore = readingViewOf(page, ledger.id).locator(
+    "[data-ask-card-head] [data-ask-more]"
+  );
+  await expect(readingMore, "the card head draws Snooze itself: h opens no More").toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
   await page.keyboard.press("Escape");
-  await expect(ask).toBeFocused();
+  await expect(ask, "Escape on the head's closed Snooze goes back to the row").toBeFocused();
   await page.keyboard.press("y");
   await expect
     .poll(async () => (await copied()).join(" "), { message: "the y key" })
@@ -1096,7 +995,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.locator("body").focus();
   await page.keyboard.press("g");
   await page.keyboard.press("i");
-  await expect(page, "the g i keys").toHaveURL(/\/$/);
+  await expect(page, "the g i keys").toHaveURL(/\/\?sort=assignee&group=none$/);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/?assignee=everyone&group=none");
   await rowOf(order[0] ?? "")
@@ -1158,7 +1057,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await expect(page).toHaveURL(/[?&]size=100/);
 
   const menu = await openDisplayMenu(page, "View", main);
-  await menu.getByRole("group", { name: "Group by" }).locator('input[value="status"]').click();
+  await displayChoice(menu, "Group by", "status").click();
   await expect(page).toHaveURL(/[?&]group=status/);
   await page.keyboard.press("Escape");
 
@@ -1176,8 +1075,6 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   const header = page
     .getByRole("columnheader")
     .filter({ has: page.getByRole("button", { exact: true, name: /^Epic/ }) });
-  // The Updated header was waited for above, and the Epic header stands in that same header
-  // row, so its box is drawn.
   const before = await header.boundingBox();
   if (before === null) throw new Error("the Epic column has no box");
   await page.mouse.move(before.x + before.width - 2, before.y + before.height / 2);
@@ -1203,8 +1100,6 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
       element.scrollIntoView({ block: "nearest", inline: "center" })
     );
     await grip.hover();
-    // The hover above waited until the Epic sort button stood visible and still in its
-    // header, so the box read here is the one the drag starts from.
     const start = await grip.boundingBox();
     if (start === null) throw new Error("the Epic sort button has no drag origin");
     await page.mouse.down();
@@ -1262,7 +1157,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
 
   const board = page.getByRole("button", { exact: true, name: "Board" });
   await board.click();
-  await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+  await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
   await page.goto("/projects/CORE/issues?needs-you=1&unread=1");
   const boardChips = control(controlRow(main), CONTROL.chip);
   const boardTrigger = control(controlRow(main), CONTROL.panelTrigger);
@@ -1344,7 +1239,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await expect(rows).toHaveCount(3);
 
   const menu = await openDisplayMenu(page, "View", table);
-  await menu.getByRole("group", { name: "Group by" }).locator('input[value="owner"]').click();
+  await displayChoice(menu, "Group by", "owner").click();
   await expect(page).toHaveURL(/[?&]p\.group=owner/);
   await page.keyboard.press("Escape");
   await expect(
@@ -1393,7 +1288,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await expect(statusChip).toHaveCount(0);
   await expect(workChips, "the Status filter's chip stayed in the bar").toHaveCount(0);
   const workMenu = await openDisplayMenu(page, "View", main);
-  await workMenu.getByRole("group", { name: "Group by" }).locator('input[value="status"]').click();
+  await displayChoice(workMenu, "Group by", "status").click();
   await expect(page).toHaveURL(/[?&]w\.group=status/);
   await page.keyboard.press("Escape");
   await control(work, CONTROL.columnsMenu).click();
@@ -1417,57 +1312,8 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
 });
 
 // If this test fails because it is brittle, delete it.
-test("k-keep: the Delivery list still answers the keyboard and stays windowed, and each page's own bindings still run", async ({
-  page,
-}) => {
+test("k-keep: each page's own bindings still run", async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
-  await seedDeliveryFixture();
-  const extra = 120;
-  const seeded = extra + 2;
-  await sql(
-    `INSERT INTO delivery_pull_requests (
-       repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
-     )
-     SELECT 'acme/widgets', 100 + n, 'feat: windowed widget ' || n,
-            'https://github.com/acme/widgets/pull/' || (100 + n), 'octocat',
-            timestamptz '2024-06-01T04:00:00Z' + n * interval '1 minute',
-            timestamptz '2024-06-01T06:00:00Z' + n * interval '1 minute',
-            1, 1, false, null, ARRAY[]::text[], false
-       FROM generate_series(1, ${extra}) AS n`
-  );
-  await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
-  const box = control(page.getByTestId("main-content"), CONTROL.dataTable);
-  const prs = box.locator("tbody tr[data-pr-row]");
-  const first = prs.and(box.locator('[data-index="0"]'));
-  const last = prs.and(box.locator(`[data-index="${seeded - 1}"]`));
-  await expect(first).toBeVisible();
-  expect(await prs.count(), "the Delivery list draws all seeded pull requests").toBeLessThan(
-    seeded
-  );
-  await expect(last, "the last pull request is drawn before scrolling").toHaveCount(0);
-  await box.evaluate((node) => {
-    node.scrollTop = node.scrollHeight;
-  });
-  await expect(
-    last,
-    "scrolling the Delivery list does not draw its last pull request"
-  ).toBeVisible();
-  await box.evaluate((node) => {
-    node.scrollTop = 0;
-  });
-  await first.focus();
-  await page.keyboard.press("ArrowDown");
-  await expect(prs.nth(1)).toBeFocused();
-  await page.keyboard.press("ArrowUp");
-  await expect(first).toBeFocused();
-  await page.keyboard.press("End");
-  await expect(last, "End did not focus the last pull request").toBeFocused();
-  await page.keyboard.press("Home");
-  await expect(first, "Home did not focus the first pull request").toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("dialog", { name: "Details" })).toBeVisible();
-  await page.keyboard.press("Escape");
-
   await seedAgents();
   await seedSurfaces();
   await page.goto("/");
@@ -1479,8 +1325,12 @@ test("k-keep: the Delivery list still answers the keyboard and stays windowed, a
   await page.keyboard.press("g");
   await page.keyboard.press("i");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+  const selected = page.locator("[data-inbox-selected]");
+  await expect(selected).toHaveCount(1);
+  const first = (await selected.getAttribute("data-inbox-row")) ?? "";
   await page.locator("body").focus();
   await page.keyboard.press("j");
+  await expect(selected).not.toHaveAttribute("data-inbox-row", first);
   await page.keyboard.press("x");
   await expect(control(page.getByTestId("main-content"), CONTROL.selectionBar)).toBeVisible();
   await page.goto("/projects/CORE/issues");
@@ -2009,11 +1859,11 @@ test("the Artifacts tab's words round-trip through ?q=, a reload, a link and Bac
 
   await filter.fill("lan");
   await expect(rows, "lan narrows to the plan").toHaveCount(1);
-  expect(q(), "the typed words in ?q=").toBe("lan");
+  await expect.poll(q, "the typed words in ?q=").toBe("lan");
   await filter.press("Home");
   await filter.pressSequentially("p");
   await expect(filter, "a key typed at the caret").toHaveValue("plan");
-  expect(q()).toBe("plan");
+  await expect.poll(q, "the longer words in ?q=").toBe("plan");
   await filter.pressSequentially("x");
   await expect(filter, "the caret after the typed key").toHaveValue("pxlan");
   await filter.press("Backspace");
@@ -2026,13 +1876,13 @@ test("the Artifacts tab's words round-trip through ?q=, a reload, a link and Bac
 
   const odd = "a&b #c%25+d";
   await filter.fill(odd);
-  expect(q(), "encoded words").toBe(odd);
+  await expect.poll(q, "encoded words").toBe(odd);
   await page.reload();
   await expect(filter, "encoded words after a reload").toHaveValue(odd);
   await expect(main.getByText("No artifacts match this filter.", { exact: true })).toBeVisible();
 
   await filter.fill("");
-  expect(q(), "an empty box leaves the address").toBeNull();
+  await expect.poll(q, "an empty box leaves the address").toBeNull();
   await expect(rows).toHaveCount(all);
 
   await page.goto(`/issues/${issue.key}/artifacts?q=NOTES`);
@@ -2155,11 +2005,8 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
     ],
     [
       "Author",
-      filters.getByRole("searchbox", { name: "Author" }),
-      async () => {
-        await filters.getByRole("searchbox", { name: "Author" }).fill("bob");
-        await page.keyboard.press("Enter");
-      },
+      filters.getByRole("button", { exact: true, name: "Author" }),
+      () => pick("Author", "bob"),
       ["CORE-3: Harbour pilot", "OPS-1: Harbour crane"],
     ],
     [
@@ -2263,8 +2110,6 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
 
 async function shutDisplay(root: Locator): Promise<void> {
   const trigger = control(controlRow(root), CONTROL.displayMenu);
-  // Every caller opened the display menu with `openDisplayMenu` just before this, which waited for
-  // it, so the bar has drawn its trigger in its line or among More's items, as its width gives.
   if ((await trigger.count()) === 0) {
     await shutDisplayMenu(root.page(), root);
     return;
@@ -2273,12 +2118,7 @@ async function shutDisplay(root: Locator): Promise<void> {
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
 }
 
-// SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping, key and bulk action.
-// If this test fails because it is brittle, delete it.
-test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone", async ({
-  page,
-}, testInfo) => {
-  const phone = isPhoneProject(testInfo);
+async function openSeededDrawer(page: Page, phone: boolean) {
   if (!phone) await page.setViewportSize({ height: 900, width: 1440 });
   const copied = await recordClipboard(page);
   const { rows, at } = await test.step("Inbox drawer seed", async () => ({
@@ -2290,7 +2130,6 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   const chips = page
     .getByRole("dialog", { name: "Filter" })
     .getByRole("button", { name: REMOVE_CHIP });
-  const lineChips = control(controlRow(peek), CONTROL.chip);
   const drawerTrigger = control(controlRow(peek), CONTROL.panelTrigger);
   const rowOf = (id: string) => peek.locator(`[data-inbox-row="${id}"]`);
   const idsOf = (match: (row: ViewRow) => boolean) =>
@@ -2304,6 +2143,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     return found;
   };
   const alices = idsOf((row) => row.assignee === "alice");
+  const bar = control(peek, CONTROL.selectionBar);
+  const search = peek.getByRole("searchbox", { name: "Search asks" });
 
   await holdReadMarks(page);
 
@@ -2327,18 +2168,45 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await assignee.click();
   const people = assigneeOptions(page);
   await expect(
-    people.getByRole("option", { exact: true, name: "bob, 1 rows" }),
-    "the count beside a person"
+    people.getByRole("option", { exact: true, name: "bob" }),
+    "no count beside a person the reader's own list does not hold"
   ).toHaveCount(1);
   await people
     .getByRole("option", { exact: true, name: `alice, you, ${alices.length} rows` })
     .click();
+  await expect(
+    people.getByRole("option", { exact: true, name: "bob, 1 rows" }),
+    "the count beside a person"
+  ).toHaveCount(1);
   await assignee.click();
   await closeControlPanel(peek);
   await expect(listed, "the assignee control").toHaveCount(rows.length);
   await openFilterPanel(page, peek);
   await expect(chips.filter({ hasText: "Assignee: everyone" })).toHaveCount(1);
   await closeControlPanel(peek);
+  return {
+    at,
+    bar,
+    chips,
+    copied,
+    drawerTrigger,
+    idsOf,
+    listed,
+    peek,
+    rowOf,
+    rows,
+    search,
+    seeded,
+  };
+}
+
+// SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping and key.
+// If this test fails because it is brittle, delete it.
+test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key it had @phone", async ({
+  page,
+}, testInfo) => {
+  const { at, bar, chips, copied, idsOf, listed, peek, rowOf, rows, search, seeded } =
+    await openSeededDrawer(page, isPhoneProject(testInfo));
 
   for (const [field, value, chip, matches] of [
     ["type", /^Question,/, "Type: Question", (row: ViewRow) => row.type === "question"],
@@ -2414,7 +2282,6 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.mouse.move(0, 0);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   const order = sortedIds(rows, "newest", at);
-  const search = peek.getByRole("searchbox", { name: "Search asks" });
   await page.keyboard.press("f");
   await expect(search, "the f key").toBeFocused();
   await page.keyboard.press("Escape");
@@ -2451,7 +2318,6 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.keyboard.press("1");
   await expect(decision.locator("[data-ask-option]").first(), "the 1 key").toBeChecked();
 
-  const bar = control(peek, CONTROL.selectionBar);
   await ask.focus();
   await page.keyboard.press("x");
   await expect(bar, "the x key").toContainText("1 selected");
@@ -2475,6 +2341,20 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.keyboard.press("Escape");
   await expect(compose).toHaveCount(0);
   await expect(peek).toBeVisible();
+});
+
+// SLOW(>=2s): eleven seeded rows worked through every bulk action, view and stored choice.
+// If this test fails because it is brittle, delete it.
+test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Clear filters and stored choice it had, and its e and o keys @phone", async ({
+  page,
+}, testInfo) => {
+  const { bar, chips, drawerTrigger, listed, peek, rowOf, search, seeded } = await openSeededDrawer(
+    page,
+    isPhoneProject(testInfo)
+  );
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
+  await shutDisplay(peek);
 
   const more = controlRow(peek).getByRole("button", { exact: true, name: "More" });
   const markAll = page
@@ -2560,8 +2440,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.setViewportSize({ height: 900, width: 720 });
   await expect(
     control(controlRow(peek), CONTROL.displayMenu),
-    "View in the bar's line"
-  ).toBeVisible();
+    "View in More where the drawer is 720 px wide"
+  ).toHaveCount(0);
   await search.fill("rule");
   const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
@@ -2571,8 +2451,17 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     await displayChoice(menu, section, value).click();
   }
   await shutDisplay(peek);
-  await controlRow(peek).getByRole("button", { exact: true, name: "Clear filters" }).click();
-  await expect(lineChips, "Clear filters left a narrowing on").toHaveCount(0);
+  await openFilterPanel(page, peek);
+  await expect(chips, "the narrowing Clear filters is to take off").toHaveText([/Type: Question/]);
+  await closeControlPanel(peek);
+  await more.click();
+  await page
+    .getByRole("menu", { name: "More" })
+    .getByRole("menuitem", { exact: true, name: "Clear filters" })
+    .click();
+  await openFilterPanel(page, peek);
+  await expect(chips, "Clear filters left a narrowing on").toHaveCount(0);
+  await closeControlPanel(peek);
   await expect(drawerTrigger, "Clear filters left a narrowing on").toHaveAccessibleName("Filter");
   await expect(search, "Clear filters took the words").toHaveValue("rule");
   await expect(blocked, "Clear filters took Blocked on you off").toHaveAttribute(
@@ -2630,6 +2519,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
+  await holdReadMarks(page);
   await createProject({ key: "CORE", name: "Core" });
   const mine: { id: string; issue: string }[] = [];
   for (const title of ["Ledger rollout", "Mirror retries", "Clock drift"]) {
@@ -2700,8 +2590,6 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
     name: /^Inbox/,
   });
   await expect(sidebar, "the sidebar's Inbox entry draws no number").toHaveText(/\d/);
-  // The number was waited for above, and the entry draws it only once both counts it adds up
-  // have answered, so the number read is the whole sum.
   const sidebarCount = Number((await sidebar.textContent())?.replace(/\D+/g, "") ?? "0");
   expect(sidebarCount, "the sidebar's number does not add the unread thread").toBeGreaterThan(4);
 
@@ -2710,8 +2598,10 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   );
   await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
   await blocked.click();
-  await expect(page, "Blocked on you changed the Inbox view").not.toHaveURL(/[?&]show=/);
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
+  await expect(page, "Blocked on you changed the explicit Inbox view").toHaveURL(
+    /[?&]show=inbox(&|$)/
+  );
   for (const param of ["assignee", "type", "priority", "urgency", "project", "q"]) {
     await expect(page, `Blocked on you left ?${param}= on`).not.toHaveURL(
       new RegExp(`[?&]${param}=`)
@@ -2746,6 +2636,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
 
   await all.click();
   await expect(page).not.toHaveURL(/section=/);
+  await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
   await expect(page).toHaveURL(/[?&]sort=urgency(&|$)/);
   await expect(all).toHaveAttribute("aria-pressed", "true");
   await expect(rows).toHaveCount(mine.length + 2);
@@ -2801,7 +2692,7 @@ declare global {
   }
 }
 
-// SLOW(>=2s): 120 issues and 120 pull requests seeded, and two tables each scrolled by 25 wheel
+// SLOW(>=2s): 120 issues seeded, and their table scrolled by 25 wheel steps.
 // If this test fails because it is brittle, delete it.
 test("a table that holds the keyboard focus scrolls freely, and the focus moves to no row the reader did not pick @firefox @webkit", async ({
   page,
@@ -2811,7 +2702,6 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
 
   const wheelOver = async (box: Locator, rowAttribute: string, picked: string) => {
     await box.scrollIntoViewIfNeeded();
-    // `scrollIntoViewIfNeeded` waited above for the box to be visible and stable, so it has a box.
     const area = await box.boundingBox();
     if (area === null) throw new Error("the table's box is not on screen");
     await page.mouse.move(area.x + 4, area.y + area.height / 2);
@@ -2836,7 +2726,6 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
     }, rowAttribute);
     for (let step = 1; step <= 25; step++) await page.mouse.wheel(0, 100);
     const end = await settledScrollTop(box, WHEEL_STILL_FRAMES);
-    // The box held still above, so the page's record already holds every step and focus entry.
     const { entered, places } = await page.evaluate(() => {
       const kept = window.__wheelRecord;
       if (kept === undefined) throw new Error("the page kept no record of the wheel steps");
@@ -2857,7 +2746,6 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
         wrong.push(`after wheel step ${steps} the focus went into ${row}`);
       }
     }
-    // The box held still for three frames above, so the focus no longer moves on its own.
     const focused = await focusedRowOf(page, rowAttribute);
     if (focused !== null && focused !== picked) wrong.push(`the focus ends in ${focused}`);
     const moved = end - start;
@@ -2882,8 +2770,6 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
   await expect(page).toHaveURL(/[?&]size=250/);
   const listBox = control(main, CONTROL.dataTable);
   const listRows = listBox.locator("[data-issue-row]");
-  // `getAttribute` waits for the third row to attach, and a row carries its key from its first
-  // render, so the key read is that row's own.
   const picked = (await listRows.nth(2).getAttribute("data-issue-row")) ?? "";
   const pickedBox = listBox.getByRole("checkbox", { exact: true, name: `Select ${picked}` });
   await pickedBox.click();
@@ -2903,30 +2789,6 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
   });
   await expect(pickedBox).toBeChecked();
   await expect(bar).toContainText("1 selected");
-
-  await seedDeliveryFixture();
-  await sql(
-    `INSERT INTO delivery_pull_requests (
-       repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
-     )
-     SELECT 'acme/widgets', 100 + n, 'feat: scrolled widget ' || n,
-            'https://github.com/acme/widgets/pull/' || (100 + n), 'octocat',
-            timestamptz '2024-06-01T04:00:00Z' + n * interval '1 minute',
-            timestamptz '2024-06-01T06:00:00Z' + n * interval '1 minute',
-            1, 1, false, null, ARRAY[]::text[], false
-       FROM generate_series(1, 120) AS n`
-  );
-  await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
-  const prBox = control(main, CONTROL.dataTable);
-  const pickedRow = prBox.locator("tbody tr[data-pr-row]").nth(2);
-  await expect(pickedRow).toBeVisible();
-  const pickedPR = (await pickedRow.getAttribute("data-pr-row")) ?? "";
-  await pickedRow.focus();
-  const delivery = await wheelOver(prBox, "data-pr-row", pickedPR);
-  console.log(
-    `Delivery list, ${pickedPR} focused: ${delivery.readings.join(" ")}; the focus ends on ${delivery.ended}`
-  );
-  expect(delivery.wrong, `Delivery list: ${delivery.wrong.join("; ")}`).toEqual([]);
 });
 
 // If this test fails because it is brittle, delete it.
@@ -3024,205 +2886,6 @@ test("a row a live update removes while it holds the focus hands the focus to no
   await expect(bar).toHaveCount(0);
 });
 
-// SLOW(>=2s): the Session groups dialog opened at two widths, a group made and renamed in each.
-// If this test fails because it is brittle, delete it.
-test("a group card's Rename by Enter keeps the keyboard focus once its write lands, in the Session groups dialog @webkit", async ({
-  page,
-}) => {
-  await seedSessionGroupsFixture();
-  for (const [height, width, session] of [
-    [900, 1440, "Planner, first run"],
-    [664, 390, "Planner, second run"],
-  ] as const) {
-    const name = `Crew at ${width}`;
-    await page.setViewportSize({ height, width });
-    await page.goto("/delivery?mode=list");
-    await expect(page.getByText("3 PRs in current filter/window")).toBeVisible();
-    await openFilterPanel(page);
-    await page.getByRole("button", { name: "Edit groups" }).click();
-    const editor = page.getByRole("dialog", { name: "Session groups" });
-    await editor.getByRole("checkbox", { exact: true, name: session }).check();
-    await editor.getByLabel("New group name").fill(name);
-    await editor.getByRole("button", { name: "Create group" }).click();
-    const card = editor.getByRole("group", { name });
-    await expect(card.getByRole("button", { name: "Delete group" })).toBeEnabled();
-    const renamed = `${name}, renamed`;
-    await card.getByLabel("Name", { exact: true }).fill(renamed);
-    await card.getByRole("button", { exact: true, name: "Rename" }).focus();
-    await page.keyboard.press("Enter");
-    const drawn = editor.getByRole("group", { name: renamed });
-    await expect(
-      drawn.getByRole("button", { name: "Delete group" }),
-      `${width} px: the rename was never drawn`
-    ).toBeEnabled();
-    await expect(
-      drawn.getByRole("button", { exact: true, name: "Rename" }),
-      `${width} px: Rename lost the keyboard focus once its write landed`
-    ).toBeFocused();
-  }
-});
-
-// SLOW(>=2s): the Delivery page opened eight times, at two widths, by two presses, with its Window
-// If this test fails because it is brittle, delete it.
-test("clear brush window pressed with the Window control scrolled out of sight scrolls the Delivery page nothing and hands the focus to no control out of sight @webkit", async ({
-  page,
-}) => {
-  await seedDeliveryFixture();
-  const brushed = `/delivery?${TIMELINE_FIXTURE_QUERY}&ws=2024-06-01T06%3A00%3A00Z&we=2024-06-01T18%3A00%3A00Z`;
-  const wrong: string[] = [];
-  for (const size of [
-    { height: 560, width: 1440 },
-    { height: 664, width: 390 },
-  ]) {
-    await page.setViewportSize(size);
-    for (const placed of ["out of sight", "in sight"] as const) {
-      for (const press of ["Enter", "click"] as const) {
-        const at = `${size.width}x${size.height}, the Window control ${placed}, by ${press}`;
-        await page.goto(brushed);
-        const header = page.locator("header", {
-          has: page.getByRole("heading", { level: 1, name: "Delivery timeline" }),
-        });
-        const clear = header.getByRole("button", { exact: true, name: "clear brush window" });
-        const windowSelect = listTrigger(header, "Window");
-        await expect(clear, `${at}: the brush drew no clear brush window`).toBeVisible();
-        await expect(page.getByTestId("delivery-chart")).toBeVisible();
-        const markScrollBox = () =>
-          windowSelect.evaluate((node) => {
-            for (const marked of document.querySelectorAll("[data-case-scroller]")) {
-              marked.removeAttribute("data-case-scroller");
-            }
-            let scroller: Element = document.scrollingElement ?? document.documentElement;
-            for (let box = node.parentElement; box !== null; box = box.parentElement) {
-              const { overflowY } = getComputedStyle(box);
-              if (
-                (overflowY === "auto" || overflowY === "scroll") &&
-                box.scrollHeight > box.clientHeight
-              ) {
-                scroller = box;
-                break;
-              }
-            }
-            scroller.setAttribute("data-case-scroller", "");
-            return {
-              document: scroller === document.scrollingElement,
-              height: scroller.scrollHeight,
-            };
-          });
-        await expect
-          .poll(async () => {
-            const was = await markScrollBox();
-            await nextFrames(page);
-            const now = await markScrollBox();
-            return was.document === now.document && was.height === now.height;
-          })
-          .toBe(true);
-        // The reader's own scroll, of that box: the select's foot 2 px above the box's visible
-        // top, the button on the line under it wholly in sight; or the select's top 24 px under
-        // that top. Read with the window's own scroll, so that a hand-off that scrolls either one
-        // is caught at every width, as the row read the page before main's #4631.
-        const before = await windowSelect.evaluate((node, out) => {
-          const scroller =
-            document.querySelector("[data-case-scroller]") ??
-            document.scrollingElement ??
-            document.documentElement;
-          const sightTop =
-            scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
-          const box = node.getBoundingClientRect();
-          scroller.scrollTop += out ? box.bottom - sightTop + 2 : box.top - sightTop - 24;
-          return {
-            box: Math.round(scroller.scrollTop),
-            document: scroller === document.scrollingElement,
-            window: Math.round(window.scrollY),
-          };
-        }, placed === "out of sight");
-        /** The top of what the reader sees of the page: the marked scroll box's, or the window's. */
-        const sightTop = await page.evaluate(() => {
-          const scroller = document.querySelector("[data-case-scroller]");
-          return scroller === null || scroller === document.scrollingElement
-            ? 0
-            : Math.round(scroller.getBoundingClientRect().top);
-        });
-        const select = await windowSelect.evaluate((node) => {
-          const box = node.getBoundingClientRect();
-          return { bottom: Math.round(box.bottom), top: Math.round(box.top) };
-        });
-        // One read places the case: the reader's scroll above is synchronous, and nothing else draws.
-        const button = await clear.evaluate((node) => {
-          const box = node.getBoundingClientRect();
-          return { bottom: Math.round(box.bottom), top: Math.round(box.top) };
-        });
-        const selectAsPlaced =
-          placed === "out of sight"
-            ? select.bottom < sightTop
-            : select.top >= sightTop && select.bottom <= size.height;
-        if (!selectAsPlaced || button.top < sightTop || button.bottom > size.height) {
-          wrong.push(
-            `${at}: the page could not be scrolled to the case (scroll box ${before.box}, scrollY ${before.window}, select ${select.top}..${select.bottom} px, button ${button.top}..${button.bottom} px)`
-          );
-          continue;
-        }
-        if (press === "Enter") {
-          await clear.evaluate((node) => {
-            if (node instanceof HTMLElement) node.focus({ preventScroll: true });
-          });
-          await page.keyboard.press("Enter");
-        } else {
-          await clear.click();
-        }
-        await expect(clear, `${at}: clear brush window stayed drawn`).toHaveCount(0);
-        await expect(page, `${at}: the brush stayed in the address`).not.toHaveURL(/[?&]ws=/);
-        await nextFrames(page);
-        await nextFrames(page);
-        const holder = await focusHolder(page);
-        // Read after the same hand-offs as the read above, so where the focus is is settled.
-        const landed = await page.evaluate((sightTop) => {
-          const active = document.activeElement;
-          const box = active?.getBoundingClientRect();
-          const scroller =
-            document.querySelector("[data-case-scroller]") ??
-            document.scrollingElement ??
-            document.documentElement;
-          return {
-            body: active === null || active === document.body,
-            bottom: Math.round(box?.bottom ?? 0),
-            meets:
-              box !== undefined &&
-              box.bottom > sightTop &&
-              box.top < window.innerHeight &&
-              box.right > 0 &&
-              box.left < window.innerWidth,
-            ownStop:
-              active instanceof HTMLElement && active.matches('main, [data-testid="main-content"]'),
-            scrolled: { box: Math.round(scroller.scrollTop), window: Math.round(window.scrollY) },
-            top: Math.round(box?.top ?? 0),
-          };
-        }, sightTop);
-        // Read after the same hand-offs as the reads above, so where the focus is is settled.
-        const onSelect = await windowSelect.evaluate((node) => node === document.activeElement);
-        const where = `${holder.name} at ${landed.top}..${landed.bottom} px, scroll box ${before.box} -> ${landed.scrolled.box}, scrollY ${before.window} -> ${landed.scrolled.window}`;
-        if (!before.document && landed.scrolled.box !== before.box) {
-          wrong.push(
-            `${at}: the page's scroll box scrolled ${landed.scrolled.box - before.box} px, to ${where}`
-          );
-        }
-        if (landed.scrolled.window !== before.window) {
-          wrong.push(
-            `${at}: the window scrolled ${landed.scrolled.window - before.window} px, to ${where}`
-          );
-        }
-        if (landed.body) {
-          wrong.push(`${at}: the focus is on the body, ${where}`);
-        } else if (placed === "in sight" && !onSelect) {
-          wrong.push(`${at}: the focus is on ${where}, not on the Window control`);
-        } else if (!landed.ownStop && !landed.meets) {
-          wrong.push(`${at}: the focus is on ${where}, out of sight`);
-        }
-      }
-    }
-  }
-  expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
 // SLOW(>=2s): an epic of 44 issues seeded, and at two widths two of them taken out of it from the
 // If this test fails because it is brittle, delete it.
 test("a bulk action that takes the marked rows out of the project List's view hands the focus to the row now at their place, never the body or the pager @webkit", async ({
@@ -3250,7 +2913,7 @@ test("a bulk action that takes the marked rows out of the project List's view ha
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         const above = Math.max(0, frame.top);
@@ -3330,14 +2993,12 @@ test("a bulk action that takes the marked rows out of the project List's view ha
     await expect(bar).toContainText("2 selected");
     await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
     await nextFrames(page);
-    // One instant is the point: where the table and the window stand just before the press.
     const before = await landing();
     await page.keyboard.press("Enter");
     await expect(bar).toHaveCount(0);
     for (const key of taken) await expect(markOf(key)).toHaveCount(0);
     await nextFrames(page);
     await nextFrames(page);
-    // One read is the answer: every hand-off of the press has run, and nothing else moves.
     const now = await landing();
     const numbers = `window.scrollY ${before.scrollY} -> ${now.scrollY}, table scrollTop ${before.scrollTop} -> ${now.scrollTop}`;
     if (now.row === null || taken.includes(now.row)) {
@@ -3422,7 +3083,6 @@ test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on
     ).toBeVisible();
     await unpin.focus();
     await nextFrames(page);
-    // One instant is the point: where the window stands just before the press.
     const before = await landing();
     await page.keyboard.press("Enter");
     await expect(
@@ -3433,7 +3093,6 @@ test("Unpin on a pinned agent keeps the keyboard focus on a control in sight, on
       .toBe(true)
       .catch(() => undefined);
     await settledScrollTop(page);
-    // One read is the answer: every hand-off of the press has run, and the window holds still.
     const now = await landing();
     const rowTitle = agents.find((agent) => agent.session_id === now.row)?.title ?? now.row;
     const what = now.row === null ? now.name : `${now.name} in ${rowTitle}'s row`;
@@ -3505,7 +3164,6 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
     await expect.poll(() => reads.held.length, `${where}: Retry sent no read`).toBe(1);
     await nextFrames(page);
     await nextFrames(page);
-    // One read is the answer: Retry's read is held, and its press's renders have all run.
     const holding = await focusPlace(page);
     if (holding.body) {
       wrong.push(`${where}: with the read Retry sent held the focus is on the body`);
@@ -3601,7 +3259,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         const above = Math.max(0, frame.top);
@@ -3618,7 +3276,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
   const landing = (marked: string) =>
     page.evaluate((key) => {
       const frame = document.querySelector<HTMLElement>('[data-testid="issues-table-scroll"]');
-      const mark = document.querySelector(`[data-issue-row="${key}"] input[type="checkbox"]`);
+      const mark = document.querySelector(`[data-issue-row="${key}"] [role="checkbox"]`);
       const markTop = mark === null ? null : Math.round(mark.getBoundingClientRect().top);
       const scrollTop = Math.round(frame?.scrollTop ?? 0);
       const scrollY = Math.round(window.scrollY);
@@ -3630,8 +3288,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
       const clip = frame?.getBoundingClientRect();
       const top = Math.max(0, clip?.top ?? 0);
       const bottom = Math.min(window.innerHeight, clip?.bottom ?? window.innerHeight);
-      const kind =
-        focused instanceof HTMLInputElement ? focused.type : focused.tagName.toLowerCase();
+      const kind = focused.getAttribute("role") ?? focused.tagName.toLowerCase();
       const label =
         focused.getAttribute("aria-label") ||
         (focused as HTMLInputElement).labels?.[0]?.textContent?.trim() ||
@@ -3652,8 +3309,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
     page.evaluate(() => {
       const named = (element: Element | null) => {
         if (element === null || element === document.body) return "the body";
-        const kind =
-          element instanceof HTMLInputElement ? element.type : element.tagName.toLowerCase();
+        const kind = element.getAttribute("role") ?? element.tagName.toLowerCase();
         const label =
           element.getAttribute("aria-label") ||
           (element as HTMLInputElement).labels?.[0]?.textContent?.trim() ||
@@ -3767,10 +3423,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         });
         watcher.observe(document.body, { childList: true, subtree: true });
       });
-      // One instant is the point: where the table, the window and the marked row stand just
-      // before the press.
       const before = await landing(last);
-      // The press's time on the page's clock, against which the bar's going is timed.
       const pressed = await page.evaluate(() => Date.now());
       await page.keyboard.press("Enter");
       await expect
@@ -3780,7 +3433,6 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         page.getByRole("status").filter({ hasText: "Took 2 issues out of their epics." }),
         `${where}: the List never said what Take out of epic did`
       ).toBeVisible();
-      // One instant on purpose: a bar already gone went when the List's read settled, owing no deadline.
       const barStands = (await bar.count()) > 0;
       if (barStands) await page.clock.fastForward(REQUEST_DEADLINE_MS);
       await expect(bar)
@@ -3792,10 +3444,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         const going = window.__offlineTakeOut?.going;
         return going == null || going.nextFrameSeen;
       });
-      // One read once every hand-off has run and the frame after the bar's going was drawn:
-      // nothing else moves the focus or scrolls the page while the browser stays offline.
       const log = await barRecord();
-      // One read of where the focus rests, taken after the record and in the same still page.
       const now = await landing(last);
       const expected = `checkbox "Select ${last}"`;
       const numbers = `window.scrollY ${before.scrollY} -> ${now.scrollY}, table scrollTop ${before.scrollTop} -> ${now.scrollTop}, the checkbox of ${last} at ${before.markTop} -> ${now.markTop} px`;
@@ -3845,53 +3494,6 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): the Delivery page opened three times in a fixture, with its live socket held, closed and open.
-// If this test fails because it is brittle, delete it.
-test("the Delivery page's Filter panel draws no count beside a verdict before the timeline answers, nor after its socket fails", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await seedDeliveryFixture();
-  const main = page.getByTestId("main-content");
-  const verdicts = async (facet: "Rework" | "Deployed", count: number): Promise<string[]> => {
-    const panel = await openFilterPanel(page, main);
-    await panel.getByRole("button", { name: new RegExp(`^${facet}: `) }).click();
-    const options = page.getByRole("listbox", { name: `${facet} options` }).getByRole("option");
-    await expect(options).toHaveCount(count);
-    const names = await options.evaluateAll((elements) =>
-      elements.map((element) => element.getAttribute("aria-label") ?? element.textContent ?? "")
-    );
-    await page.keyboard.press("Escape");
-    await closeControlPanel(main);
-    return names;
-  };
-  const wrong: string[] = [];
-  let mode: "open" | "held" | "closed" = "open";
-  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
-    if (mode === "open") socket.connectToServer();
-    if (mode === "closed") void socket.close({ code: 1011, reason: "test network drop" });
-  });
-  await page.goto(`/delivery?${DELIVERY_WINDOW}`);
-  await expect(main.getByRole("img", { name: /^Delivery timeline/ })).toBeVisible();
-  expect(await verdicts("Rework", 2)).toEqual(["value, 1 PR", "rework, 1 PR"]);
-  for (const how of ["held", "closed"] as const) {
-    mode = how;
-    await page.goto(`/delivery?${DELIVERY_WINDOW}`);
-    for (const [facet, count] of [
-      ["Rework", 2],
-      ["Deployed", 3],
-    ] as const) {
-      const counted = (await verdicts(facet, count)).filter((name) => /\d+ PRs?$/u.test(name));
-      wrong.push(
-        ...counted.map(
-          (name) => `socket ${how}: ${facet} offers "${name}" before the timeline answered`
-        )
-      );
-    }
-  }
-  expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
 // SLOW(>=2s): the Inbox and its Dismissed view opened six times over two asks and four threads, with the one read held, refused and answered.
 // If this test fails because it is brittle, delete it.
 test("the Inbox's Type list draws no count for any type while the thread read is out or refused", async ({
@@ -3927,12 +3529,15 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await closeControlPanel(main);
     return names;
   };
-  const threadRead = (url: URL) =>
-    url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "inbox";
   const wrong: string[] = [];
   try {
     for (const how of ["held", "refused"] as const) {
-      await page.route(threadRead, async (route) => {
+      const asksRead = page.waitForResponse(
+        (response) => inboxRead(new URL(response.url())) && response.ok()
+      );
+      await page.goto("/?show=dismissed");
+      await asksRead;
+      await page.route(inboxRead, async (route) => {
         if (how === "refused") {
           await route.fulfill({
             body: '{"error":{"code":"TEST_REFUSED","message":"test refusal"}}',
@@ -3941,7 +3546,7 @@ test("the Inbox's Type list draws no count for any type while the thread read is
           });
         }
       });
-      await page.goto("/");
+      await navigateInApp(page, "/");
       await expect(rows).toHaveCount(2);
       const names = await typeOptions();
       wrong.push(
@@ -4049,8 +3654,6 @@ test("a Move with only closed issues marked keeps no press live: a live update t
     await expect(move).toBeFocused();
     await nextFrames(page);
     await emptyTheBar(refused, "done");
-    // One read is the answer: the bar went two frames back, its hand-off ran with that commit,
-    // and nothing else moves the focus now.
     const afterRefused = await landing();
 
     await test.step(`${where}: load the closed Move fixture`, async () => {
@@ -4068,8 +3671,6 @@ test("a Move with only closed issues marked keeps no press live: a live update t
     await expect(move).toBeFocused();
     await nextFrames(page);
     await emptyTheBar(closed, "todo");
-    // One read is the answer: the bar went two frames back, its hand-off ran with that commit,
-    // and nothing else moves the focus now.
     const afterClosed = await landing();
 
     if (afterClosed.name !== afterRefused.name || afterClosed.inRow !== afterRefused.inRow) {
@@ -4081,27 +3682,17 @@ test("a Move with only closed issues marked keeps no press live: a live update t
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): twenty labelled issues and fifteen repositories' pull requests seeded, and at each of
+// SLOW(>=2s): twenty labelled issues seeded, and the Labels filter opened at each of two widths.
 // If this test fails because it is brittle, delete it.
-test("Enter on a value of the shared multi-select keeps the option the list marks active wholly inside its box once the list has redrawn, in the project List's Labels filter and the Delivery page's Repository list, at 1440 and 390 @firefox @webkit", async ({
+test("Enter on a value of the shared multi-select keeps the option the list marks active wholly inside its box once the list has redrawn, in the project List's Labels filter, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  for (let label = 1; label <= 20; label += 1) {
+  const labelCount = 20;
+  for (let label = 1; label <= labelCount; label += 1) {
     const labelled = await createIssue({ project: "CORE", title: `Labelled ${label}` });
     await patchIssue(labelled.key, { labels: [`lab-${String(label).padStart(2, "0")}`] });
   }
-  await seedDeliveryFixture();
-  const pullRequests = Array.from({ length: 14 }, (_, index) => {
-    const repo = `acme/r${String(index + 1).padStart(2, "0")}`;
-    const number = 100 + index;
-    return `('${repo}', ${number}, 'feat: a change in ${repo}', 'https://github.com/${repo}/pull/${number}', 'octocat', '2024-06-01T04:00:00Z', '2024-06-01T05:00:00Z', 1, 1, false, null, ARRAY[]::text[], false)`;
-  });
-  await sql(
-    `INSERT INTO delivery_pull_requests (
-       repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
-     ) VALUES ${pullRequests.join(", ")}`
-  );
   const activeOptionSight = () =>
     page.evaluate(() => {
       const id = document.activeElement?.getAttribute("aria-activedescendant") ?? "";
@@ -4151,150 +3742,68 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
         top: content(own.top),
       };
     });
-  const lists = [
-    {
-      name: "the project List's Labels filter",
-      listbox: "Labels options",
-      options: 20,
-      clear: "Clear labels",
-      counted: /, \d+ issues?$/,
-      enters: [{ change: "ticks it, the first value ticked", selected: "true", foot: 1 }],
-      reach: async () => {
-        await openIssuesTab(page, "CORE", "List");
-        await expect(page.locator("[data-issue-row]").first()).toBeVisible();
-        return filterPicker(page, "Labels");
-      },
-    },
-    {
-      name: "the Delivery page's Repository list",
-      listbox: "Repository options",
-      options: 15,
-      clear: "Clear repository",
-      counted: /, \d+ PRs?$/,
-      enters: [
-        { change: "ticks it, which lists it first", selected: "true", foot: 1 },
-        { change: "unticks it, which lists it at its own place", selected: "false", foot: 0 },
-      ],
-      reach: async () => {
-        await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}&mode=list`);
-        await expect(page.locator("[data-pr-row]").first()).toBeVisible();
-        const panel = await openFilterPanel(page);
-        return panel.getByRole("button", { name: /^Repository:/ });
-      },
-    },
-  ];
   const wrong: string[] = [];
   for (const size of [
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
   ]) {
     await page.setViewportSize(size);
-    for (const list of lists) {
-      const where = `${list.name} at ${size.width}x${size.height}`;
-      const trigger = await list.reach();
-      await expect(trigger).toBeVisible();
-      await trigger.focus();
-      await page.keyboard.press("Enter");
-      const listbox = page.getByRole("listbox", { name: list.listbox });
-      await expect(listbox.getByRole("option")).toHaveCount(list.options);
-      for (let step = 0; step < 6; step += 1) {
-        await page.keyboard.press("ArrowDown");
-        await nextFrames(page);
-      }
-      await expect
-        .poll(
-          () =>
-            activeOptionSight().then((sight) => Math.abs(sight.shownBottom - sight.bottom) <= 1),
-          { message: `${where}: six ArrowDown left the active option off the bottom of its box` }
-        )
-        .toBe(true);
-      const marked = await activeOptionSight();
-      const option = page.locator(`[id="${marked.id}"]`);
-      const foot = listbox.locator("xpath=..").getByRole("button", { name: list.clear });
-      for (const enter of list.enters) {
-        await page.keyboard.press("Enter");
-        await expect(option).toHaveAttribute("aria-selected", enter.selected);
-        await expect(foot).toHaveCount(enter.foot);
-        await expect(option).toHaveAttribute("aria-label", list.counted);
-        await nextFrames(page);
-        // One read is the answer: the list has redrawn, and nothing else scrolls the box.
-        const sight = await activeOptionSight();
-        if (!sight.inside) {
-          wrong.push(
-            `${where}: after ArrowDown to ${marked.name} and Enter that ${enter.change}, the list marks ${sight.name} active at ${sight.top}-${sight.bottom} px of its content, and its box shows ${sight.shownTop}-${sight.shownBottom} px of it (scrollTop ${sight.scrollTop}, height ${sight.height}): the active option is out of sight`
-          );
-        }
-      }
-      await page.keyboard.press("Escape");
-      await expect(listbox).toHaveCount(0);
-    }
-  }
-  expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
-// SLOW(>=2s): the Delivery page opened over the session-groups fixture, and its window changed while the live socket holds the new window's answer.
-// If this test fails because it is brittle, delete it.
-test("the Delivery page's session-groups editor draws no count from the previous window while a new window's answer is held", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await seedSessionGroupsFixture();
-  const main = page.getByTestId("main-content");
-  const timelineSubscribe = (message: string | Buffer): boolean => {
-    try {
-      const frame = JSON.parse(String(message)) as { type?: string; view?: { kind?: string } };
-      return frame.type === "subscribe" && frame.view?.kind === "timeline";
-    } catch {
-      return false;
-    }
-  };
-  let holding = false;
-  const held: (() => void)[] = [];
-  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
-    const server = socket.connectToServer();
-    socket.onMessage((message) => {
-      if (holding && timelineSubscribe(message)) {
-        held.push(() => server.send(message));
-        return;
-      }
-      server.send(message);
-    });
-  });
-  const sessions = async (count: number): Promise<string[]> => {
-    await openFilterPanel(page, main);
-    await page.getByRole("button", { name: "Edit groups" }).click();
-    const editor = page.getByRole("dialog", { name: "Session groups" });
-    const rows = editor
-      .getByRole("list", { name: "Sessions in this window" })
-      .getByRole("listitem");
-    await expect(rows).toHaveCount(count);
-    const names = await rows.evaluateAll((elements) =>
-      elements.map((element) => (element.textContent ?? "").replace(/\s+/g, " ").trim())
+    const where = `the project List's Labels filter at ${size.width}x${size.height}`;
+    await openIssuesTab(page, "CORE", "List");
+    await expect(page.locator("[data-issue-row]").first()).toBeVisible();
+    const trigger = filterPicker(page, "Labels");
+    await expect(trigger).toBeVisible();
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    const listbox = page.getByRole("listbox", { name: "Labels options" });
+    const options = listbox.getByRole("option");
+    await expect(options).toHaveCount(labelCount);
+    const rowHeight = await page.evaluate(
+      ({ coarse, fine }) => (matchMedia("(pointer: coarse)").matches ? coarse : fine),
+      CONTROL_HEIGHT
     );
-    await editor.getByRole("button", { name: "Close session groups" }).click();
-    await expect(editor).toHaveCount(0);
-    await closeControlPanel(main);
-    return names;
-  };
-  await page.goto("/delivery");
-  await expect(main.getByText("3 PRs in current filter/window")).toBeVisible();
-  const answered = await sessions(3);
-  expect(answered.filter((name) => /\b1 PR$/u.test(name))).toHaveLength(3);
-  holding = true;
-  await pickFromList(listTrigger(page, "Window"), "Last 7 days");
-  await expect(page).toHaveURL(/[?&]window=7d/u);
-  await expect.poll(() => held.length).toBeGreaterThan(0);
-  await expect(main.getByText("Counting PRs in current filter/window…")).toBeVisible();
-  const wrong = (await sessions(3))
-    .filter((name) => /\b\d+ PRs?\b/u.test(name))
-    .map((name) => `window held: the editor offers "${name}" before the new window answered`);
-  holding = false;
-  for (const send of held.splice(0)) send();
-  await expect(main.getByText("2 PRs in current filter/window")).toBeVisible();
-  const sevenDays = await sessions(2);
-  expect(
-    sevenDays.filter((name) => /^Planner, (first|second) run\b.*\b1 PR$/u.test(name))
-  ).toHaveLength(2);
+    expect(
+      await options.evaluateAll((rows) => [
+        ...new Set(rows.map((row) => Math.round(row.getBoundingClientRect().height))),
+      ]),
+      `${where}: its options are not each one row of the control height`
+    ).toEqual([rowHeight]);
+    const atTheBottom = async () => {
+      const sight = await activeOptionSight();
+      return sight.name !== "no option" && Math.abs(sight.shownBottom - sight.bottom) <= 1;
+    };
+    let presses = 0;
+    while (presses < labelCount && !(await atTheBottom())) {
+      await page.keyboard.press("ArrowDown");
+      await nextFrames(page);
+      presses += 1;
+    }
+    expect(
+      await atTheBottom(),
+      `${where}: ${presses} ArrowDown left the active option off the bottom of its box`
+    ).toBe(true);
+    expect(
+      presses,
+      `${where}: the active option stood at the box's bottom before any ArrowDown`
+    ).toBeGreaterThan(0);
+    expect(presses, `${where}: the box showed every option`).toBeLessThan(labelCount);
+    const marked = await activeOptionSight();
+    const option = page.locator(`[id="${marked.id}"]`);
+    const foot = listbox.locator("xpath=..").getByRole("button", { name: "Clear labels" });
+    await page.keyboard.press("Enter");
+    await expect(option).toHaveAttribute("aria-selected", "true");
+    await expect(foot).toHaveCount(1);
+    await expect(option).toHaveAttribute("aria-label", /, \d+ issues?$/);
+    await nextFrames(page);
+    const sight = await activeOptionSight();
+    if (!sight.inside) {
+      wrong.push(
+        `${where}: after ArrowDown to ${marked.name} and Enter that ticks it, the first value ticked, the list marks ${sight.name} active at ${sight.top}-${sight.bottom} px of its content, and its box shows ${sight.shownTop}-${sight.shownBottom} px of it (scrollTop ${sight.scrollTop}, height ${sight.height}): the active option is out of sight`
+      );
+    }
+    await page.keyboard.press("Escape");
+    await expect(listbox).toHaveCount(0);
+  }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
@@ -4479,12 +3988,12 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     await page.goto("/");
     await expect(inboxRow(page, ask.id)).toBeVisible();
     const card = await askCard(page, ask.id);
-    const heading = (await openAskRecipients(card)).getByRole("heading", {
+    const reaches = (await openCardRecipients(card)).getByRole("button", {
       name: /^(?:Reaches|Recipients)\b/u,
     });
-    await expect(heading).toBeVisible();
+    await expect(reaches).toBeVisible();
     await expect.poll(() => held.length).toBeGreaterThan(0);
-    const whileOut = (await heading.textContent()) ?? "";
+    const whileOut = (await reaches.textContent()) ?? "";
     wrong.push(
       ...[whileOut]
         .filter((label) => /^Reaches \d/u.test(label))
@@ -4495,7 +4004,7 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     );
     holding = false;
     for (const route of held.splice(0)) await route.continue();
-    await expect(heading).toHaveText(/^Reaches 3\b/u);
+    await expect(reaches).toHaveText(/^Reaches 3\b/u);
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
@@ -4611,7 +4120,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         .slice(0, 40);
       const row = focused.closest("[data-issue-row]")?.getAttribute("data-issue-row");
       const control = row == null ? words : words.replace(row, "").trim();
-      const name = `${focused.tagName.toLowerCase()} "${control}"`;
+      const name = `${focused.getAttribute("role") ?? focused.tagName.toLowerCase()} "${control}"`;
       if (row === undefined || row === null) return `${name} in no row`;
       return `${name} in ${slots[row] ?? `row ${row}`}`;
     }, slots);
@@ -4711,19 +4220,20 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         holding = false;
         for (const route of held.splice(0)) await route.continue();
       }
+      await expect
+        .poll(() => keptWrites(page), { message: `${where}: a held save has no answer yet` })
+        .toBe(0);
       await expect(bar).toHaveCount(0);
       await expect(page.locator(`[data-issue-row="${upper}"]`)).toHaveCount(0);
       await expect(page.locator(`[data-issue-row="${lower}"]`)).toHaveCount(0);
       await nextFrames(page);
       await nextFrames(page);
-      // One read is the answer: the writes have landed, the bar has gone and every hand-off of
-      // the press has run, so nothing moves the focus after this.
       const landing = await landingOf(slots);
       await test.info().attach(`${where}: focus after the held writes land`, {
         body: JSON.stringify({ size, press, above, upper, lower, after, landing }),
         contentType: "application/json",
       });
-      if (landing !== 'input "Select" in the row after the marked two') {
+      if (landing !== 'checkbox "Select" in the row after the marked two') {
         wrongSuccessors.push(`${where}: focus did not land on the successor ${after} (${landing})`);
       }
       expect(capturedWrites(), `${where}: the held press later sent another write`).toEqual(
@@ -4768,7 +4278,7 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         const above = Math.max(0, frame.top);
@@ -4787,7 +4297,7 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
       const element =
         key === null
           ? document.activeElement
-          : document.querySelector(`[data-issue-row="${CSS.escape(key)}"] input[type="checkbox"]`);
+          : document.querySelector(`[data-issue-row="${CSS.escape(key)}"] [role="checkbox"]`);
       if (!(element instanceof HTMLElement) || element === document.body) {
         return { text: "the body", whole: false };
       }
@@ -5404,7 +4914,7 @@ test("Take out of epic with the row now at the place of the row marked last cut 
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         return (
@@ -5616,8 +5126,122 @@ test("with the agent list refused, the project List's header filters keep each c
   expect(whileOut, whileOut.join("; ")).toEqual([]);
 });
 
+besideTouchTest(
+  "beside a touch screen a filter's chip in the bar takes a press over 44 px of height, and a mouse on its words gets their tooltip",
+  async ({ baseURL, besideTouch }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const context = await asUser(besideTouch, "alice", {
+      baseURL,
+      viewport: { height: 900, width: 1440 },
+    });
+    const page = await context.newPage();
+    try {
+      await page.goto("/projects/CORE/issues?label=customer-request");
+      const chip = controlRow(page).getByRole("button", { name: REMOVE_CHIP });
+      await expect(chip).toBeVisible();
+      const { title } = await onHover(chip);
+      expect({ pressed: await pressedOf44(chip), title }).toEqual({
+        pressed: 44,
+        title: "Label: customer-request",
+      });
+    } finally {
+      await context.close();
+    }
+  }
+);
+
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
+
+  // SLOW(>=2s): an issue seeded, then the project page loaded twice, and a panel of filters opened on each.
+  test("at 1440 a press on a control of the open Issues filter panel, or of the panel of the filters its bar has no room for, lands on that control and on no neighbour", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "Unclaimed issue" });
+    await page.goto("/projects/CORE/issues");
+    const panel = await openFilterPanel(page);
+    for (const name of ["Unread", "Unclaimed"]) {
+      await panel.getByRole("button", { exact: true, name }).click();
+    }
+    await expect(panel.getByRole("button", { name: REMOVE_CHIP })).toHaveCount(2);
+    expect
+      .soft(await designFindings(page, '[role="dialog"][aria-label="Filter"]', "presses"))
+      .toEqual([]);
+
+    const labels = Array.from({ length: 6 }, (_, index) => `label=customer-request-${index}`);
+    await page.goto(`/projects/CORE/issues?${labels.join("&")}`);
+    await page.getByRole("button", { name: MORE_CHIPS }).click();
+    const rest = page.getByRole("dialog", { name: MORE_CHIPS });
+    await expect(rest.getByRole("button", { name: REMOVE_CHIP }).nth(1)).toBeVisible();
+    expect
+      .soft(await designFindings(page, '[role="dialog"][aria-label$=" more filters"]', "presses"))
+      .toEqual([]);
+  });
+
+  // SLOW(>=2s): a View menu opened by touch, each of its rows measured and one tapped.
+  test("at 390 px each choice of a View menu is 44 px high with a 16 px mark, and a tap at its far end chooses it", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 664, width: 390 });
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "One issue" });
+    await page.goto("/projects/CORE/issues");
+    const menu = await openDisplayMenu(page, "View");
+    const choices = menu.getByRole("radio");
+    await expect(choices.first()).toBeVisible();
+    const sizes = await choices.evaluateAll((marks) =>
+      marks.map((mark) => {
+        const box = mark.getBoundingClientRect();
+        return `${box.width}x${box.height} in ${mark.closest("label")?.getBoundingClientRect().height}`;
+      })
+    );
+    expect(new Set(sizes)).toEqual(new Set(["16x16 in 44"]));
+    const other = menu
+      .locator("label")
+      .filter({ has: page.getByRole("radio", { checked: false }) });
+    const row = other.first();
+    const name = (await row.textContent()) ?? "";
+    const box = await row.boundingBox();
+    if (box === null) throw new Error(`the choice ${name} is not drawn`);
+    await page.touchscreen.tap(box.x + box.width - 4, box.y + 2);
+    await expect(menu.getByRole("radio", { exact: true, name })).toBeChecked();
+  });
+
+  // SLOW(>=2s): the project List opened twice, its View menu opened in a tall and a short window.
+  test("a View menu whose chosen option lies below its edge opens with that option wholly in sight and focused", async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "One issue" });
+    const cut: string[] = [];
+    for (const height of [900, 360]) {
+      await page.setViewportSize({ height, width: 1440 });
+      await page.goto("/projects/CORE/issues?group=updated");
+      const menu = await openDisplayMenu(page, "View");
+      const chosen = displayChoice(menu, "Group by", "updated");
+      await expect(chosen).toBeChecked();
+      await expect(chosen).toBeFocused();
+      const { below, panel, row } = await chosen.evaluate((mark) => {
+        const box = mark.closest("[role='dialog']");
+        if (box === null) throw new Error("the option is in no menu");
+        const panel = box.getBoundingClientRect();
+        const row = mark.getBoundingClientRect();
+        return {
+          below: box.scrollHeight - box.clientHeight,
+          panel: { bottom: panel.bottom, top: panel.top },
+          row: { bottom: row.bottom, top: row.top },
+        };
+      });
+      expect(below, "UNKNOWN: the menu holds every option without a scroll").toBeGreaterThan(0);
+      if (row.top < panel.top || row.bottom > panel.bottom)
+        cut.push(
+          `${height} px high: the option at ${row.top} to ${row.bottom}, the menu at ${panel.top} to ${panel.bottom}`
+        );
+    }
+    expect(cut).toEqual([]);
+  });
 
   // SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read once the box settles.
   // If this test fails because it is brittle, delete it.
@@ -5674,7 +5298,7 @@ test.describe("with touch on, as on a phone", () => {
         const head = node?.querySelector("thead")?.getBoundingClientRect();
         const marks: Record<string, { bottom: number; top: number }> = {};
         for (const row of document.querySelectorAll<HTMLElement>("[data-issue-row]")) {
-          const own = row.querySelector('input[type="checkbox"]')?.getBoundingClientRect();
+          const own = row.querySelector('[role="checkbox"]')?.getBoundingClientRect();
           if (own !== undefined)
             marks[row.getAttribute("data-issue-row") ?? ""] = { bottom: own.bottom, top: own.top };
         }
@@ -5682,10 +5306,9 @@ test.describe("with touch on, as on a phone", () => {
         return {
           bottom: Math.min(window.innerHeight, frame?.bottom ?? 0),
           boxScroll: node?.scrollTop ?? 0,
-          focusedRow:
-            focused instanceof HTMLInputElement && focused.type === "checkbox"
-              ? (focused.closest("[data-issue-row]")?.getAttribute("data-issue-row") ?? null)
-              : null,
+          focusedRow: focused?.matches('[role="checkbox"]')
+            ? (focused.closest("[data-issue-row]")?.getAttribute("data-issue-row") ?? null)
+            : null,
           onTable: focused !== null && focused === node?.querySelector("table"),
           focusedName: focused?.getAttribute("aria-label") ?? focused?.tagName ?? "nothing",
           marks,
@@ -5700,8 +5323,6 @@ test.describe("with touch on, as on a phone", () => {
     await settledScrollTop(box);
     await settledScrollTop(page);
     await nextFrames(page);
-    // One read is the answer: the bar has gone and the box and the window have held still, so
-    // nothing moves the focus or the rows after this.
     const now = await takeOutView();
     const scrolled =
       Math.abs(now.boxScroll - before.boxScroll) + Math.abs(now.windowScroll - before.windowScroll);
@@ -5769,8 +5390,6 @@ test("with the agent list refilling from the start, the project List still says 
     await page.keyboard.press("Escape");
     await expect(assignee).toHaveAttribute("aria-expanded", "false");
     await page.clock.runFor(1);
-    // Read once the reader's open and close have rendered, with the poll still held, so the
-    // notice is what the page says while that poll is out.
     const said = (await notice.count()) === 0 ? "no notice" : ((await notice.textContent()) ?? "");
     holding = false;
     for (const route of held.splice(0)) await route.fulfill(refilling).catch(() => undefined);
@@ -5862,8 +5481,7 @@ test("after Take out of epic with the rows marked last far above the view lands,
       if (
         record.landed === null &&
         barGone &&
-        active instanceof HTMLInputElement &&
-        active.type === "checkbox" &&
+        active?.matches('[role="checkbox"]') === true &&
         node.contains(active)
       ) {
         record.landed = active;
@@ -5901,8 +5519,6 @@ test("after Take out of epic with the rows marked last far above the view lands,
       }
     )
     .toBe(true);
-  // One read is the answer: nothing the press started is out and the box has stood still since
-  // the landing, so the record's first and last frames after the landing are final.
   const seen = await page.evaluate(() => {
     const w = window as unknown as {
       __afterLanding?: { first: number[] | null; last: number[] | null; on: boolean };
@@ -5999,8 +5615,6 @@ test("with Take out of epic's writes held and both marks then unticked, the proj
     await expect(page.locator(`[data-issue-row="${lower}"]`)).toHaveCount(0, { timeout: 15_000 });
     await settledScrollTop(box);
     await nextFrames(page);
-    // One read is the answer: both rows have left the list and the box holds still, so nothing moves
-    // the focus after this.
     const focus = await box.evaluate((node) => {
       const active = document.activeElement;
       return {
@@ -6017,6 +5631,9 @@ test("with Take out of epic's writes held and both marks then unticked, the proj
         `${where}: once the rows left the focus is on ${focus.body ? "the page body" : focus.name}`
       );
     }
+    await expect
+      .poll(() => keptWrites(page), { message: `${where}: a held save has no answer yet` })
+      .toBe(0);
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });

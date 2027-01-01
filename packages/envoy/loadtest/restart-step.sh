@@ -1,22 +1,29 @@
 #!/usr/bin/env bash
 # restart-step.sh: one load step, on the stack's own processes, whose listener is killed in the
-# middle of the window and started again, and the report of what the sessions then got (README.md,
-# "The listener restart").
+# middle of the window and started again, and the report of what the sessions then got.
 #
+#   restart-step.sh -h | --help
+#     print this help; it reads and writes nothing of LOADTEST_ROOT.
 #   restart-step.sh <name> [--events 40] [--sessions 1000] [--requests 600] [--duration 300s]
 #     [--out <dir>] [--warm-at 60] [--kill-at 120] [--down 30] [--backlog-per 3]
-#     [--backlog-over 25s] [--warm-over 10s] [other run-step.sh flags]
+#     [--backlog-over 25s] [--warm-over 10s] [other run-step.sh flags, each with a value]
 #
-# --warm-at, --kill-at and --down are whole seconds; --duration, --backlog-over and --warm-over are
-# durations as Go reads them ("25s", "1m30s").
+# The step name comes first, as run-step.sh takes it. --events (writes per second), --sessions
+# (simulated sessions), --requests (GET requests per second) and --duration (the measured window)
+# go to the step's run-step.sh with these defaults, and --out names its step directory (default
+# $LOADTEST_ROOT/runs/<name>). Every other flag goes to run-step.sh as given, with the value after
+# it (`run-step.sh --help`). So the flags of run-step.sh that take no value, --replay, --heap-samples
+# and --probe, cannot be passed: each takes the next word as its value, or stops the script as the
+# last one. --warm-at, --kill-at and --down are whole seconds; --duration, --backlog-over and
+# --warm-over are durations as Go reads them ("25s", "1m30s").
 #
 # The step is a run-step.sh step under consumer delivery, as every step is: every session asks for
 # a consumer of its own. Counted from the window start:
 #
-#   --warm-at   one envelope per session (`loadgen backlog -per 1`), so every session has answered
-#               a frame done and holds a resume point, as a session running for a while does. With
-#               LOADTEST_NO_RESUME=1 this step is left out: no session holds a resume point, and
-#               its registrations carry none.
+#   --warm-at   one envelope per session over --warm-over (`loadgen backlog -per 1`), so every
+#               session has answered a frame done and holds a resume point, as a session running
+#               for a while does. With LOADTEST_NO_RESUME=1 this step is left out: no session
+#               holds a resume point, and its registrations carry none.
 #   --kill-at   the listener is SIGKILLed.
 #   +2 s        the backlog: --backlog-per envelopes to each session over --backlog-over, so every
 #               session has a backlog while the listener is down.
@@ -52,6 +59,9 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 stack=$here/stack.sh
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
+case ${1:-} in
+  -h | --help) help_text ;;
+esac
 resolve_paths
 
 [ $# -ge 1 ] || usage
@@ -153,10 +163,10 @@ kill_and_restart() {
 }
 
 end_step() {
-  local rc=$?
+  local rc=$? pid
   if ((rc != 0)) && [ -n "${step:-}" ] && kill -0 "$step" 2>/dev/null; then
     note "ending the step: this script failed with $rc"
-    pkill -TERM -f "loadgen run -name $name -out $out" || true
+    for pid in $(pgrep -f "loadgen run -name $name -out $out" | sort -un); do kill -TERM "$pid" 2>/dev/null || true; done
     wait "$step" || true
   fi
 }

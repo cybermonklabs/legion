@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func writeGoingRunInteraction(ctx context.Context, tx pgx.Tx, id, login, project, conversation string, at time.Time) error {
@@ -73,6 +74,8 @@ func Sweep(ctx context.Context, pool *store.Pool) error {
 	return errors.Join(failed...)
 }
 
+const interactionNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
+
 // Take the person lock, then existing graph nodes, then run rows. Skip the whole conversation
 // rather than wait for a writer that needs one of the locks the sweep already holds.
 func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation, login string) error {
@@ -81,8 +84,8 @@ func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation,
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var locked bool
-	if err := tx.QueryRow(ctx, tryPersonLock, login).Scan(&locked); err != nil || !locked {
+	locked, err := advisorystore.TryGoingRuns(login).Try(ctx, tx)
+	if err != nil || !locked {
 		return err
 	}
 	const conversationRows = `select id::text from going_runs where coalesce(conversation_id, id) = $1::uuid order by id`
@@ -95,7 +98,7 @@ func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation,
 		return err
 	}
 	for _, id := range ids {
-		taken, err := tx.Exec(ctx, graphstore.NodeRowLockSQL+` skip locked`, graphstore.KindInteraction, id)
+		taken, err := tx.Exec(ctx, interactionNodeTaken, graphstore.KindInteraction, id)
 		if err != nil {
 			return err
 		}

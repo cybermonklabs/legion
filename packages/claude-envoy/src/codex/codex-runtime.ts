@@ -11,11 +11,12 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
-import { processStarted } from "../session-identity"
+import { processStarted } from "./codex-process-reads"
 
-const COPIED = ["dist", "package.json"] as const
+const REQUIRED = ["dist", "package.json"] as const
+const RELEASE = /^\d+\.\d+\.\d+/
 const LEASE_RENEW_MS = 60 * 60 * 1000
 const LEASE_EXPIRY_MS = 3 * 24 * 60 * 60 * 1000
 const USERS = "users"
@@ -25,17 +26,10 @@ export function codexRuntimesDirectory(stateDirectory: string): string {
 }
 
 async function digestOf(root: string): Promise<string> {
-  const files: string[] = []
-  for (const entry of COPIED) {
-    if ((await lstat(join(root, entry))).isFile()) files.push(entry)
-    else {
-      for (const name of (await readdir(join(root, entry), { recursive: true })).sort()) {
-        if ((await lstat(join(root, entry, name))).isFile()) files.push(join(entry, name))
-      }
-    }
-  }
+  for (const entry of REQUIRED) await lstat(join(root, entry))
   const hash = createHash("sha256")
-  for (const file of files) {
+  for (const file of (await readdir(root, { recursive: true })).sort()) {
+    if (!(await lstat(join(root, file))).isFile()) continue
     const bytes = await readFile(join(root, file))
     hash.update(`${file}\0${bytes.length}\0`)
     hash.update(bytes)
@@ -74,14 +68,36 @@ async function place(
 ): Promise<void> {
   const staging = await mkdtemp(join(runtimes, ".copy-"))
   try {
-    for (const entry of COPIED) {
-      await cp(join(installRoot, entry), join(staging, entry), { recursive: true })
-    }
+    await cp(installRoot, staging, { recursive: true })
     if ((await digestOf(staging)) !== digest) {
       throw new Error(`${installRoot} changed while it was copied`)
     }
     await rename(staging, root).catch(async (error: unknown) => {
       if (!(await isDirectory(join(root, "dist")))) throw error
+    })
+  } finally {
+    await rm(staging, { force: true, recursive: true })
+  }
+}
+
+async function newerInstalled(installRoot: string): Promise<boolean> {
+  const version = basename(installRoot)
+  const beside = await readdir(dirname(installRoot)).catch(() => [])
+  return (
+    RELEASE.test(version) &&
+    beside.some((other) => RELEASE.test(other) && Bun.semver.order(other, version) > 0)
+  )
+}
+
+export async function putBackInstall(copy: string, installRoot: string): Promise<void> {
+  if ((await isDirectory(installRoot)) || !(await newerInstalled(installRoot))) return
+  const staging = await mkdtemp(join(dirname(copy), ".copy-"))
+  try {
+    const whole = join(staging, "install")
+    await cp(copy, whole, { filter: (from) => from !== join(copy, USERS), recursive: true })
+    if (!(await newerInstalled(installRoot))) return
+    await rename(whole, installRoot).catch(async (error: unknown) => {
+      if (!(await isDirectory(installRoot))) throw error
     })
   } finally {
     await rm(staging, { force: true, recursive: true })

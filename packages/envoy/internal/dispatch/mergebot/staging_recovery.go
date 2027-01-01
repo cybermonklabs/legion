@@ -20,11 +20,6 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	var setupWorks []string
 	for _, job := range jobs {
-		// The run's private-names is no recovery evidence: a failure of it is the members' own
-		// text, which a restart cannot erase, so the run stays red as the staging step reads it.
-		if job.Name == PrivateNamesCheck {
-			continue
-		}
 		if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
 			// A known job timeout is failed test work even when fail-fast
 			// cancelled its siblings. It cannot be erased by a restart.
@@ -67,9 +62,6 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	}
 	works := setupWorks
 	for _, job := range jobs {
-		if job.Name == PrivateNamesCheck {
-			continue
-		}
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||
 			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && !aggregateFailureJob(job.Name)) {
 			works = append(works, job.Name)
@@ -113,6 +105,8 @@ var stagingSetupSteps = [...]string{
 	"Fetch HEAD's and main's history, without their files",
 	"Resolve the earlier Dispatch builds",
 	"Download this run's selection",
+	"Give Bazel the staged change base",
+	"Stage the base files used by sandboxed tests",
 	"Read what this leg's part needs",
 	"Read whether this leg runs a test that reads the build graph",
 	"Write the build graph for this leg's tests that read it",
@@ -126,7 +120,6 @@ var stagingSetupSteps = [...]string{
 	"Run ./.github/actions/install-tmux",
 	"Run ./.github/actions/install-uv",
 	"Run ./.github/actions/install-zsh",
-	"Run docker/setup-buildx-action",
 	"Hand the live tests the docker provider plugin",
 	"Generate en_US.UTF-8 where the runner lacks it",
 	"Install the prepush strace recorder",

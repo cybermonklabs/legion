@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import { expectView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
@@ -148,7 +149,9 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    if (url.pathname === "/api/v1/me/asks/waiting-count") countReads += 1;
+    if (url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") === "counts") {
+      countReads += 1;
+    }
     if (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true") {
       pinnedReads += 1;
     }
@@ -164,20 +167,14 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
     const viewedHeader = page.getByTestId("issue-header").getByRole("heading", { level: 1 });
     await renameUntilShown(viewedHeader, viewedIssue.key, "Viewed issue", () => viewedReads);
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS);
-    // The margin that paragraph names: a read the jump above set going leaves the page at once,
-    // and this window in Node is for it to reach Playwright's counter before the counters are
-    // cleared, since the page's own clock cannot carry a request across the wire.
     await sleep(100);
-    expect(countReads, "waiting-count reads at the page's load").toBeGreaterThan(0);
+    expect(countReads, "Inbox count reads at the page's load").toBeGreaterThan(0);
     countReads = 0;
     pinnedReads = 0;
 
     await createMessage(otherIssue.key, { body: "Unviewed issue update" }, bob);
     await renameUntilShown(viewedHeader, viewedIssue.key, "Viewed issue", () => viewedReads);
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 100);
-    // The margin that paragraph names: a read either timer owed leaves the page in the jump
-    // above, and this window in Node is for it to reach Playwright's counter, which the page's
-    // own clock cannot move it to. A read that never happens marks nothing else to wait on.
     await sleep(100);
 
     expect([countReads, pinnedReads]).toEqual([0, 0]);
@@ -257,7 +254,7 @@ test("live: resolving an ask updates its pinned issue's open-ask count", async (
   try {
     await page.clock.install();
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Pinned" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toBeVisible();
     const pinned = page
       .getByRole("navigation", { name: "Navigation" })
       .getByRole("link", { name: new RegExp(`${issue.key}.*Pinned ask`) });
@@ -304,10 +301,7 @@ test("live: new events on the open issue appear in Conversation and mark it read
   const page = await alice.newPage();
   await page.clock.install();
   await page.goto(`/issues/${issue.key}/conversation`);
-  await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
+  await expectView(page, "All");
 
   await createMessage(issue.key, { body: "Live message from bob" }, bob);
 
@@ -358,9 +352,6 @@ test("live: the stream recovers after the connection drops", async ({ browser },
     { options: [{ label: "Yes" }, { label: "No" }], question: "Missed while offline?" },
     bob
   );
-  // Nothing can arrive: the context is offline. The window is the margin a stray delivery would
-  // need, not an outage long enough to be worth waiting out - what the row proves is that the ask
-  // written during the outage arrives on the reconnect below.
   await sleep(250);
   await expect(page.getByText("Missed while offline?")).toHaveCount(0);
 
@@ -571,9 +562,7 @@ test("live: the Reconnecting pill never covers the phone margin sheet toggle @ph
   const pill = page.getByTestId("connection-pill");
   await expect(pill).toBeVisible();
 
-  // The waits above drew the toggle and the pill, and a drawn element has a box, so it is there.
   const toggleBox = await toggle.boundingBox();
-  // The pill was waited for above as well, so its box is there as the toggle's is.
   const pillBox = await pill.boundingBox();
   expect(toggleBox).not.toBeNull();
   expect(pillBox).not.toBeNull();
@@ -663,9 +652,6 @@ test("live: an event during a project list's first load fetches it again once th
       0
     );
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 100);
-    // The margin that paragraph names: a third request would leave the page inside the jump
-    // above, and this window in Node is for it to reach Playwright's counter; a request that is
-    // never made marks nothing else the row could wait on.
     await sleep(100);
     expect([listRequests, mostInFlight]).toEqual([2, 1]);
   } finally {

@@ -39,6 +39,20 @@
     "issue": {
       "$ref": "#/components/schemas/OpenAskIssue"
     },
+    "issue_status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
+      "type": "string"
+    },
     "kind": {
       "type": "string"
     },
@@ -53,6 +67,12 @@
     },
     "project": {
       "type": "string"
+    },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "read_through": {
       "format": "date-time",

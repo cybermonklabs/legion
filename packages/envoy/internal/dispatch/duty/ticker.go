@@ -6,7 +6,7 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 var jitterN = func(n time.Duration) time.Duration {
@@ -59,6 +59,11 @@ func RunLeased(ctx context.Context, leases Leases, name string, interval time.Du
 	RunLeasedOn(ctx, clock.Real(), nil, leases, name, interval, first, pass)
 }
 
+// RunLeasedFenced is RunLeased with each pass under ExclusiveFenced.
+func RunLeasedFenced(ctx context.Context, leases Leases, name string, interval time.Duration, first FirstTick, pass func(context.Context)) {
+	runLeased(ctx, clock.Real(), nil, leases, name, interval, first, ExclusiveFenced, pass)
+}
+
 func RunLeasedTo(ctx context.Context, logger *slog.Logger, leases Leases, name string, interval time.Duration, first FirstTick, pass func(context.Context)) {
 	RunLeasedOn(ctx, clock.Real(), logger, leases, name, interval, first, pass)
 }
@@ -91,10 +96,6 @@ func runLeased(ctx context.Context, c clock.Clock, logger *slog.Logger, leases L
 			ticks.Next()
 		}
 	}
-}
-
-func RunLeasedAfterEachPass(ctx context.Context, leases Leases, name string, interval time.Duration, pass func(context.Context, time.Duration) time.Duration) {
-	RunLeasedAfterEachPassOn(ctx, clock.Real(), nil, leases, name, interval, pass)
 }
 
 func RunLeasedAfterEachPassTo(ctx context.Context, logger *slog.Logger, leases Leases, name string, interval time.Duration, pass func(context.Context, time.Duration) time.Duration) {

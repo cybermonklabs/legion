@@ -37,7 +37,6 @@ func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key s
 		}
 		return engine.ReturnFromChildren(ctx, tx, *issue)
 	})
-	joinsEnd(t, pool, engine, key)
 }
 
 func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
@@ -144,7 +143,7 @@ func TestAStopOfAWaitingParentsTaskIsRefused(t *testing.T) {
 	for _, want := range []string{
 		"It stands in no phase that stop_task acts on, so this stop_task changed nothing",
 		"goes back to testing, the start it holds, by itself",
-		record.StatusNotTakenYet + " " + record.EndChildRule,
+		record.EndChildRule + " " + record.StatusNotTakenYet,
 	} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("the refusal %q does not say %q", message, want)

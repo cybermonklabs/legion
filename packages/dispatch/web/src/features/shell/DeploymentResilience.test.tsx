@@ -1,31 +1,45 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { frameAndTasks } from "../../__tests__/frames";
+import { heldSession } from "../../__tests__/held-session";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
-import { REQUEST_DEADLINE_MS } from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
 import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { draftStoresSignedIn, unsentDraftsOf } from "../conversation/unsent-drafts";
+import { UnsavedInput } from "../doc/UnsavedInput";
 import { setAnswerDraft } from "../inbox/answer-drafts";
 import { STORE_NAMES, type StoreName } from "../inbox/draft-store";
+import { InboxDrawer } from "../inbox/InboxDrawer";
+import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
+import { mockIssueReads } from "../inbox/inbox-page-fixture";
 import { setReplyDraft } from "../inbox/reply-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { entryNames } from "../writes/tab-storage";
 import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
+import { AppDialog } from "./AppDialog";
 import {
   DeploymentResilience,
   importWhenOnline,
   installChunkFailureRecovery,
   spendChunkReload,
 } from "./DeploymentResilience";
+import { KeptPanel } from "./KeptPanel";
+import { KeymapProvider } from "./KeymapProvider";
+import { ShortcutHelp } from "./ShortcutHelp";
+import { DOCUMENT_PLACE, holdKeysOfALostText } from "./typing-hold";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -143,6 +157,39 @@ test("a stored value that does not parse as a list of times reads as no reloads 
   ]);
 });
 
+test("a chunk failure's reload keeps the hold of a person who had the cursor in a document", () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const stop = holdKeysOfALostText();
+  const place = document.createElement("section");
+  place.setAttribute(DOCUMENT_PLACE, "artifact-1");
+  const text = document.createElement("div");
+  text.className = "ProseMirror";
+  text.contentEditable = "true";
+  text.tabIndex = 0;
+  place.append(text);
+  document.body.append(place);
+  try {
+    text.focus();
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    expect(reload).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event("pagehide"));
+    place.remove();
+    stop();
+    const stopAfterTheLoad = holdKeysOfALostText();
+    const key = new KeyboardEvent("keydown", { cancelable: true, key: "a" });
+    window.dispatchEvent(key);
+    stopAfterTheLoad();
+    expect(key.defaultPrevented).toBe(true);
+  } finally {
+    stop();
+    place.remove();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
 test("a chunk that fails while the page is being left does not reload over the navigation", () => {
   window.sessionStorage.clear();
   installChunkFailureRecoveryForTest();
@@ -184,6 +231,7 @@ test("a reload the reader cancels at the leave prompt spends nothing of the tab'
     window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
     expect(reload).toHaveBeenCalledTimes(1);
 
+    window.dispatchEvent(new Event("beforeunload"));
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
     window.dispatchEvent(new Event("pagehide"));
     expect(storedChunkReloads()).toBeNull();
@@ -406,12 +454,17 @@ test("a chunk that fails while online is a real failure, not a network blip", as
   });
 });
 
+function buildsServed(serving: string, ...others: string[]): PageOfDashboardBuildV2 {
+  const items = [serving, ...others].sort().map((entry) => ({ entry, serving: entry === serving }));
+  return { items, limit: 50, offset: 0, total: items.length };
+}
+
 function serverAnswering(
   builds: { status: number; body: unknown } | "network failure",
   pageEntry = "/assets/index-new.js"
 ) {
   function respond(input: RequestInfo | URL): Promise<Response> {
-    if (input === "/api/v1/dashboard/builds") {
+    if (input === "/api/v2/dashboard-builds") {
       if (builds === "network failure") {
         return Promise.reject(new TypeError("Failed to fetch"));
       }
@@ -438,7 +491,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      body: buildsServed("/assets/index-new.js"),
     })
   );
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
@@ -451,7 +504,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
     const notice = await screen.findByRole("status", { name: "A new version is available" });
     expect(notice).toHaveTextContent("A new version is available - Reload");
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
       headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
       signal: expect.any(AbortSignal),
@@ -491,6 +544,386 @@ test("an unknown event offers Reload without a build check or automatic reload",
   }
 });
 
+test("a chunk failure's reload waits for the open document's save", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-reload");
+  try {
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+
+    expect(save.asked(), "the failure asked the document's save").toBe(1);
+    expect(reload).not.toHaveBeenCalled();
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("a key press while a chunk failure's reload waits for the save spends the reload all the same", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-keypress");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked(), "the failure asked the document's save").toBe(1);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    expect(reload, "a key press stops no reload").not.toHaveBeenCalled();
+
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(storedChunkReloads()).toHaveLength(1);
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("a second chunk failure while the reload waits for the save asks for no second reload", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-second-failure");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    window.__dispatchChunkFailed?.();
+    expect(save.asked(), "the later failures asked no second save").toBe(1);
+
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(reload, "the page reloaded once").toHaveBeenCalledTimes(1);
+    expect(storedChunkReloads(), "one reload of the tab's three is spent").toHaveLength(1);
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("a link followed while the reload waits for the save is not replaced by the reload", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-navigating");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    window.dispatchEvent(new Event("beforeunload"));
+
+    save.answer({ unsaved: [] });
+    await frameAndTasks();
+    expect(reload, "the reader's navigation stands").not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(storedChunkReloads(), "no reload was taken, so none is spent").toBeNull();
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("a page left before the reload's wait for the save settles spends none of the tab's budget", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-left-waiting");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    window.dispatchEvent(new Event("beforeunload"));
+    window.dispatchEvent(new Event("pagehide"));
+    expect(storedChunkReloads(), "no reload was taken, so none is spent").toBeNull();
+
+    save.answer({ unsaved: [] });
+    await frameAndTasks();
+    expect(reload, "the reader's navigation stands").not.toHaveBeenCalled();
+    expect(storedChunkReloads()).toBeNull();
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("the notice's Reload reloads only once the open document's save has settled", async () => {
+  const user = userEvent.setup();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-notice-reload");
+  const view = render(<DeploymentResilience />);
+  try {
+    act(() => requireEventReload());
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+
+    expect(save.asked(), "the press asked the document's save").toBe(1);
+    expect(reload).not.toHaveBeenCalled();
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    view.unmount();
+    save.close();
+    reload.mockRestore();
+  }
+});
+
+test("a notice that comes while a dialog of the design package is open is not hidden with the page", () => {
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <main>The page</main>
+      <Dialog open>
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  try {
+    expect(screen.getByText("The page").closest('[aria-hidden="true"]')).not.toBeNull();
+    act(() => requireEventReload());
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+interface DialogUnderNotice {
+  readonly name: string;
+  readonly dialog: ReactNode;
+  readonly reads?: () => readonly { mockRestore(): void }[];
+  readonly open?: (user: UserEvent) => Promise<void>;
+}
+
+const DECLINABLE = [issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] })];
+
+const DIALOGS: readonly DialogUnderNotice[] = [
+  {
+    dialog: (
+      <Dialog open>
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    ),
+    name: "Rename",
+  },
+  {
+    dialog: (
+      <MemoryRouter>
+        <ShortcutHelp onClose={() => undefined} snapshot={[]} />
+      </MemoryRouter>
+    ),
+    name: "Keyboard shortcuts",
+  },
+  {
+    dialog: (
+      <MemoryRouter>
+        <QueryClientProvider
+          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        >
+          <KeymapProvider>
+            <InboxDrawer onClose={() => undefined} open />
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    ),
+    name: "Decline to answer",
+    open: async (user) => {
+      const card = await screen.findByTestId("ask-ask-a");
+      act(() => within(card).getByRole("radio", { name: "Ship" }).focus());
+      await user.keyboard("n");
+      await screen.findByRole("dialog", { name: "Decline to answer" });
+    },
+    reads: () => [
+      spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+      spyOn(api, "getInbox").mockResolvedValue(DECLINABLE),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+      mockAskReads(DECLINABLE),
+      mockIssueReads(),
+    ],
+  },
+];
+
+for (const { dialog, name, open, reads } of DIALOGS) {
+  test(`Dismiss pressed in the notice over the dialog ${name} gives the focus to that dialog`, async () => {
+    const user = userEvent.setup();
+    const spies = reads?.() ?? [];
+    const view = render(
+      <>
+        <DeploymentResilience />
+        {dialog}
+      </>
+    );
+    try {
+      await open?.(user);
+      const opened = screen.getByRole("dialog", { name });
+      await waitFor(() => expect(opened.contains(document.activeElement)).toBe(true));
+      act(() => requireEventReload());
+      const dismiss = screen.getByRole("button", { name: "Dismiss update notice" });
+      act(() => dismiss.focus());
+      expect(document.activeElement, "the setup did not reach Dismiss").toBe(dismiss);
+      await user.keyboard("{Enter}");
+      expect(screen.queryByRole("status", { name: "A new version is available" })).toBeNull();
+      expect(document.activeElement).toBe(opened);
+    } finally {
+      view.unmount();
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+}
+
+test("Dismiss pressed as Safari presses it, which leaves the focus on the page, gives the focus to the open dialog", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <Dialog open>
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  try {
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveFocus());
+    act(() => requireEventReload());
+    const dismiss = screen.getByRole("button", { name: "Dismiss update notice" });
+    dismiss.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      save.blur();
+    });
+    await user.click(dismiss);
+    expect(screen.queryByRole("status", { name: "A new version is available" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Rename" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the notice's Reload keeps a page whose save reports input not saved, and a second press reloads", async () => {
+  const user = userEvent.setup();
+  const artifactId = "artifact-notice-refused";
+  const save = heldSession(artifactId);
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <UnsavedInput artifactId={artifactId} />
+    </>
+  );
+  let ended = false;
+  const reload = spyOn(window.location, "reload").mockImplementation(() => {
+    if (ended) return;
+    ended = true;
+    view.unmount();
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  try {
+    act(() => requireEventReload());
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await act(async () =>
+      save.answer({ unsaved: [{ from: 1, text: "refused by the store", to: 1 }] })
+    );
+
+    const unsaved = await screen.findByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("refused by the store")).not.toBeNull();
+    expect(within(unsaved).getByRole("button", { name: "Copy text" })).not.toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("status", { name: "A new version is available" })).toHaveTextContent(
+        "not saved"
+      )
+    );
+    expect(reload).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await act(async () =>
+      save.answer({ unsaved: [{ from: 1, text: "refused by the store", to: 1 }] })
+    );
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    if (!ended) view.unmount();
+    window.dispatchEvent(new Event("pageshow"));
+    save.close();
+    reload.mockRestore();
+  }
+});
+
+test("the notice's Reload holds while a closed connection's input shows as not saved", async () => {
+  const user = userEvent.setup();
+  const artifactId = "artifact-closed-refused";
+  const save = heldSession(artifactId);
+  save.close();
+  await act(async () =>
+    save.answer({ unsaved: [{ from: 1, text: "refused before the close", to: 1 }] })
+  );
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <UnsavedInput artifactId={artifactId} />
+    </>
+  );
+  let ended = false;
+  const reload = spyOn(window.location, "reload").mockImplementation(() => {
+    if (ended) return;
+    ended = true;
+    view.unmount();
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  try {
+    act(() => requireEventReload());
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("status", { name: "A new version is available" })).toHaveTextContent(
+        "not saved"
+      )
+    );
+    expect(reload.mock.calls.length, "the first press reloads nothing").toBe(0);
+    const unsaved = screen.getByRole("region", { name: "Edits not saved" });
+    expect(within(unsaved).getByText("refused before the close")).not.toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    if (!ended) view.unmount();
+    window.dispatchEvent(new Event("pageshow"));
+    reload.mockRestore();
+  }
+});
+
+test("a retired build's reload of a hidden page waits for the open document's save", async () => {
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-retired-reload");
+  window.sessionStorage.clear();
+  const view = render(<DeploymentResilience />);
+  try {
+    setPageHidden(true);
+    act(() => requireBuildReload());
+
+    expect(save.asked()).toBe(1);
+    expect(reload).not.toHaveBeenCalled();
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    restorePageVisibility();
+    view.unmount();
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
 function onThePage(element: HTMLElement): () => void {
   document.body.append(element);
   return () => element.remove();
@@ -502,33 +935,34 @@ function typedField(tag: "input" | "textarea", value: string): HTMLElement {
   return field;
 }
 
-test("a retired build reloads a hidden page that holds nothing the reader would lose", () => {
+test("a retired build reloads a hidden page that holds nothing the reader would lose", async () => {
   const pages: [string, () => () => void][] = [
     ["a page with no field", () => () => undefined],
     ["a page whose only field is empty", () => onThePage(typedField("input", ""))],
   ];
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   try {
-    const seen = pages.map(([name, arrange]) => {
+    const seen: { name: string; reloads: number; spent: number }[] = [];
+    for (const [name, arrange] of pages) {
       window.sessionStorage.clear();
       reload.mockClear();
       const undo = arrange();
       const view = render(<DeploymentResilience />);
       try {
         setPageHidden(true);
-        act(() => requireBuildReload());
+        await act(async () => requireBuildReload());
         const spent = storedChunkReloads();
-        return {
+        seen.push({
           name,
           reloads: reload.mock.calls.length,
           spent: Array.isArray(spent) ? spent.length : 0,
-        };
+        });
       } finally {
         restorePageVisibility();
         view.unmount();
         undo();
       }
-    });
+    }
     expect(seen).toEqual(pages.map(([name]) => ({ name, reloads: 1, spent: 1 })));
   } finally {
     reload.mockRestore();
@@ -607,6 +1041,35 @@ test("a retired build offers Reload on a visible page, or on a hidden one holdin
   }
 });
 
+test("a retired build offers Reload on a hidden page with a dialog open in one of its hidden tabs", async () => {
+  const page = (shown: boolean) => (
+    <KeymapProvider>
+      <DeploymentResilience />
+      <KeptPanel shown={shown}>
+        <AppDialog label="Name this version" onClose={() => undefined}>
+          <input aria-label="What changed?" />
+        </AppDialog>
+      </KeptPanel>
+    </KeymapProvider>
+  );
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(page(true));
+  try {
+    view.rerender(page(false));
+    await act(frameAndTasks);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    setPageHidden(true);
+    act(() => requireBuildReload());
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+  } finally {
+    restorePageVisibility();
+    view.unmount();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
 test("a retired build offers Reload on a page whose reader dismissed the notice", async () => {
   const user = userEvent.setup();
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
@@ -652,6 +1115,41 @@ test("a hidden retired page whose storage refuses the write offers Reload and re
   } finally {
     restorePageVisibility();
     view.unmount();
+    reload.mockRestore();
+    if (own === undefined) Reflect.deleteProperty(window, "sessionStorage");
+    else Object.defineProperty(window, "sessionStorage", own);
+    real.clear();
+  }
+});
+
+test("a chunk failure in a tab whose storage refuses the write reloads nothing, however often it fails", () => {
+  const real = window.sessionStorage;
+  real.clear();
+  const refusing: Storage = {
+    clear: () => real.clear(),
+    getItem: (name) => real.getItem(name),
+    key: (index) => real.key(index),
+    get length() {
+      return real.length;
+    },
+    removeItem: (name) => real.removeItem(name),
+    setItem: () => {
+      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    },
+  };
+  const own = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  Object.defineProperty(window, "sessionStorage", { configurable: true, value: refusing });
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  try {
+    for (let failure = 0; failure < 5; failure += 1) {
+      window.__dispatchChunkFailed?.();
+      window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+      window.dispatchEvent(new Event("pagehide"));
+      window.dispatchEvent(new Event("pageshow"));
+    }
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
     reload.mockRestore();
     if (own === undefined) Reflect.deleteProperty(window, "sessionStorage");
     else Object.defineProperty(window, "sessionStorage", own);
@@ -899,7 +1397,7 @@ for (const row of KEPT_ROWS) {
       }
       const before = keptEntries();
       if (row.hidden) setPageHidden(true);
-      act(() => requireBuildReload());
+      await act(async () => requireBuildReload());
       const reloads = reload.mock.calls.length;
       if (reloads > 0) {
         act(() => {
@@ -936,17 +1434,36 @@ const noNotice: [string, { status: number; body: unknown } | "network failure"][
     "two builds are live, one newer, while / names the newer one",
     {
       status: 200,
-      body: {
-        serving: "/assets/index-new.js",
-        live: ["/assets/index-current.js", "/assets/index-new.js"],
-      },
+      body: buildsServed("/assets/index-new.js", "/assets/index-current.js"),
     },
+  ],
+  [
+    "two builds are live, the other one first in the list",
+    {
+      status: 200,
+      body: buildsServed("/assets/index-another.js", "/assets/index-current.js"),
+    },
+  ],
+  [
+    "the answer has the form of /api/v1",
+    { status: 200, body: { live: ["/assets/index-new.js"], serving: "/assets/index-new.js" } },
+  ],
+  [
+    "no build is live",
+    {
+      status: 200,
+      body: { items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2,
+    },
+  ],
+  [
+    "the one live build has no name",
+    { status: 200, body: { items: [{ entry: null }], limit: 50, offset: 0, total: 1 } },
   ],
   [
     "the one live build is the tab's own",
     {
       status: 200,
-      body: { serving: "/assets/index-current.js", live: ["/assets/index-current.js"] },
+      body: buildsServed("/assets/index-current.js"),
     },
   ],
   [
@@ -975,7 +1492,7 @@ for (const [when, builds] of noNotice) {
         screen.queryByRole("status", { name: "A new version is available" })
       ).not.toBeInTheDocument();
       expect(fetch).toHaveBeenCalledTimes(1);
-      expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+      expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
         cache: "no-store",
         headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
         signal: expect.any(AbortSignal),
@@ -997,7 +1514,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      body: buildsServed("/assets/index-new.js"),
     })
   );
   const view = render(<DeploymentResilience />);
@@ -1011,7 +1528,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     expect(
       screen.queryByRole("status", { name: "A new version is available" })
     ).not.toBeInTheDocument();
-    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
       headers: { "Dispatch-Web-Build": "dev-build" },
       signal: expect.any(AbortSignal),
@@ -1025,6 +1542,33 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   }
 });
 
+test("the check of a page with no build names no build and no capability", async () => {
+  jest.useFakeTimers();
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    serverAnswering({
+      status: 200,
+      body: buildsServed("/assets/index-new.js"),
+    })
+  );
+  const view = render(<DeploymentResilience />);
+
+  try {
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await settleCheck();
+
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
+      cache: "no-store",
+      signal: expect.any(AbortSignal),
+    });
+  } finally {
+    realClock();
+    fetch.mockRestore();
+    view.unmount();
+  }
+});
+
 test("waits one minute before checking for another deployment on focus", async () => {
   const currentScript = runningPage("/assets/index-current.js");
   let now = 100_000;
@@ -1033,7 +1577,7 @@ test("waits one minute before checking for another deployment on focus", async (
     serverAnswering(
       {
         status: 200,
-        body: { serving: "/assets/index-current.js", live: ["/assets/index-current.js"] },
+        body: buildsServed("/assets/index-current.js"),
       },
       "/assets/index-current.js"
     )
@@ -1061,6 +1605,264 @@ test("waits one minute before checking for another deployment on focus", async (
   }
 });
 
+const endedRoute = { code: "API_V1_ENDED", error: "Dispatch was updated." };
+
+function pageRefusedWith(
+  refusal: { status: number; body: unknown },
+  live: readonly (readonly string[] | Promise<string[]> | "fails" | 503)[]
+) {
+  let checks = 0;
+  const respond = (input: RequestInfo | URL): Promise<Response> => {
+    if (input !== "/api/v2/dashboard-builds") {
+      return Promise.resolve(Response.json(refusal.body, { status: refusal.status }));
+    }
+    const answered = live[Math.min(checks, live.length - 1)];
+    checks += 1;
+    if (answered === "fails") return Promise.reject(new TypeError("Failed to fetch"));
+    if (answered === 503) return Promise.resolve(new Response(null, { status: 503 }));
+    return Promise.resolve(answered).then(([serving, ...others]) =>
+      Response.json(
+        serving === undefined
+          ? ({ items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2)
+          : buildsServed(serving, ...others)
+      )
+    );
+  };
+  respond.preconnect = () => {};
+  const page = runningPage("/assets/index-current.js");
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(respond);
+  const view = render(<DeploymentResilience />);
+  return {
+    checks: () => checks,
+    close: () => {
+      view.unmount();
+      fetch.mockRestore();
+      page.remove();
+    },
+  };
+}
+
+async function refusedWrite(): Promise<void> {
+  await act(async () => {
+    await expect(api.handAskTo("ask-1", "bob", { key: "write-1" })).rejects.toBeInstanceOf(
+      ApiError
+    );
+  });
+}
+
+test("a write refused because its route ended brings the update notice with no focus of the tab", async () => {
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [["/assets/index-new.js"]]);
+  try {
+    await refusedWrite();
+    expect(await screen.findByRole("status", { name: "A new version is available" })).toBeVisible();
+  } finally {
+    page.close();
+  }
+});
+
+test("ten refusals of ended routes in a row check for a new version once", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [["/assets/index-current.js"]]);
+  try {
+    for (let refused = 0; refused < 10; refused += 1) await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a 410 of another code does not check for a new version", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: { code: "ARTIFACT_DELETED", error: "gone" } }, [
+    ["/assets/index-new.js"],
+  ]);
+  try {
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(0);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+const rolling = ["/assets/index-current.js", "/assets/index-new.js"];
+
+test("a page refused during an update checks again each minute, and the notice comes when one build is left", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [
+    rolling,
+    rolling,
+    ["/assets/index-new.js"],
+  ]);
+  const notice = () => screen.queryByRole("status", { name: "A new version is available" });
+  try {
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    await jump(minute);
+    expect(page.checks()).toBe(2);
+    expect(notice()).not.toBeInTheDocument();
+    await jump(minute);
+    expect(page.checks()).toBe(3);
+    expect(notice()).toBeVisible();
+    await jump(minute);
+    expect(page.checks()).toBe(3);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a check that tells nothing after a refusal is made again each minute, until one tells", async () => {
+  jest.useFakeTimers();
+  const answers = [rolling, 503, "fails", [], ["/assets/index-new.js"]] as const;
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, answers);
+  const notice = () => screen.queryByRole("status", { name: "A new version is available" });
+  try {
+    await refusedWrite();
+    await settleCheck();
+    for (let made = 1; made < answers.length; made += 1) {
+      expect(page.checks()).toBe(made);
+      expect(notice()).not.toBeInTheDocument();
+      await jump(minute);
+    }
+    expect(page.checks()).toBe(answers.length);
+    expect(notice()).toBeVisible();
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("once the notice came, a refusal starts no check, nor after Dismiss", async () => {
+  jest.useFakeTimers();
+  const user = userEvent.setup({ delay: null });
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [["/assets/index-new.js"]]);
+  try {
+    await refusedWrite();
+    await settleCheck();
+    const dismiss = screen.getByRole("button", { name: "Dismiss update notice" });
+    await jump(minute);
+    await refusedWrite();
+    await jump(minute);
+    expect(page.checks()).toBe(1);
+    await user.click(dismiss);
+    await refusedWrite();
+    await jump(minute);
+    expect(page.checks()).toBe(1);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a computer's clock that is set back holds up no check, and starts no row of them", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [["/assets/index-current.js"]]);
+  try {
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    jest.setSystemTime(Date.now() - 30 * 24 * 60 * minute);
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(2);
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(2);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a page refused during an update that does not end stops checking", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [rolling]);
+  try {
+    await refusedWrite();
+    for (let waited = 0; waited < 30; waited += 1) await jump(minute);
+    expect(page.checks()).toBe(11);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a refusal within a minute of a check waits for the minute", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [
+    ["/assets/index-current.js"],
+    ["/assets/index-new.js"],
+  ]);
+  try {
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await settleCheck();
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    await jump(minute);
+    expect(page.checks()).toBe(2);
+    expect(screen.getByRole("status", { name: "A new version is available" })).toBeVisible();
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("the late answer of a check made before the refusal does not end the checks that the refusal started", async () => {
+  jest.useFakeTimers();
+  const early = Promise.withResolvers<string[]>();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [
+    early.promise,
+    rolling,
+    ["/assets/index-new.js"],
+  ]);
+  try {
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await refusedWrite();
+    early.resolve(["/assets/index-current.js"]);
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    await jump(minute);
+    expect(page.checks()).toBe(2);
+    await jump(minute);
+    expect(page.checks()).toBe(3);
+    expect(screen.getByRole("status", { name: "A new version is available" })).toBeVisible();
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a check at a focus takes the place of the one that is due", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [
+    rolling,
+    ["/assets/index-current.js"],
+  ]);
+  try {
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    jest.setSystemTime(Date.now() + minute);
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await settleCheck();
+    expect(page.checks()).toBe(2);
+    for (let waited = 0; waited < 5; waited += 1) await jump(minute);
+    expect(page.checks()).toBe(2);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
 test("a deployment check Dispatch does not answer is given up at the read deadline", async () => {
   jest.useFakeTimers();
   const currentScript = runningPage("/assets/index-current.js");
@@ -1084,7 +1886,7 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
             start(body) {
               buildsBody = body;
               body.enqueue(
-                new TextEncoder().encode('{"serving":"/assets/index-new.js","live":["/')
+                new TextEncoder().encode('{"total":1,"items":[{"serving":true,"entry":"/')
               );
               signal?.addEventListener("abort", () => body.error(signal.reason), { once: true });
             },
@@ -1120,7 +1922,7 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
     deadlines[1]?.controller.abort(new DOMException("timed out", "TimeoutError"));
     await settleCheck();
     try {
-      buildsBody?.enqueue(new TextEncoder().encode('assets/index-new.js"]}'));
+      buildsBody?.enqueue(new TextEncoder().encode('assets/index-new.js"}]}'));
       buildsBody?.close();
     } catch {}
     await settleCheck();
@@ -1134,5 +1936,53 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
     dateNow.mockRestore();
     currentScript.remove();
     view.unmount();
+  }
+});
+
+test("a reload taken after a navigation began and a key was pressed during the wait is spent", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-navigation-stopped");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    window.dispatchEvent(new Event("beforeunload"));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(storedChunkReloads(), "the reload taken is spent").toHaveLength(1);
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("a reload given up for a navigation that did not happen is asked again once the page is still the reader's", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-navigation-dropped");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    window.dispatchEvent(new Event("beforeunload"));
+    save.answer({ unsaved: [] });
+    await frameAndTasks();
+    expect(reload, "the reader's navigation stands").not.toHaveBeenCalled();
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(storedChunkReloads(), "the reload it took is spent").toHaveLength(1);
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
   }
 });

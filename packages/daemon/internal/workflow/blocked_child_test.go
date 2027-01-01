@@ -63,7 +63,7 @@ func seedAdmittedChild(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: key, Parent: new("LEGION-208"), Phase: phase.Admitted,
-		Generation: 4, Status: "todo", Rank: "V", LastDispatchSeq: 1})
+		Generation: 4, Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
 }
 
 func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
@@ -97,7 +97,7 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the unblocked child = %s once the line reached it, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "supervise"})
 }
 
 func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
@@ -123,13 +123,10 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 		t.Fatalf("the child = %s once every issue it waited on is done, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
-	assertBranchRow(t, pool, "LEGION-209", 4)
-	assertPlannerStart(t, pool, "LEGION-209")
-	want := "LEGION-209 starts planning under LEGION-208: it no longer waits on LEGION-300, LEGION-301: " +
-		"each is done or has its required merges on the default branch" + childStartedOwnership
-	if got := childStatusNotices(t, pool); len(got) != 1 || got[0] != want {
-		t.Fatalf("child-status notices = %#v, want one reading %q", got, want)
+	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "supervise"})
+	assertPlannerStart(t, pool, "LEGION-209", 4)
+	if got := childStatusNotices(t, pool); len(got) != 0 {
+		t.Fatalf("child-status notices = %#v, want none: the start asks nothing of the architect above", got)
 	}
 }
 
@@ -161,11 +158,9 @@ func TestAHeldChildWhoseLinksAreTakenOffStarts(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 		t.Fatalf("the child = %s once it names no blocker, want planning", got)
 	}
-	assertBranchRow(t, pool, "LEGION-209", 4)
-	assertPlannerStart(t, pool, "LEGION-209")
-	want := "LEGION-209 starts planning under LEGION-208: it reached the front of the waiting line and took an admission slot" + childStartedOwnership
-	if got := childStatusNotices(t, pool); len(got) != 1 || got[0] != want {
-		t.Fatalf("child-status notices = %#v, want one reading %q", got, want)
+	assertPlannerStart(t, pool, "LEGION-209", 4)
+	if got := childStatusNotices(t, pool); len(got) != 0 {
+		t.Fatalf("child-status notices = %#v, want none: the start asks nothing of the architect above", got)
 	}
 }
 
@@ -208,7 +203,7 @@ func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the child that waits on nothing = %s once the line reached it, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "supervise", "dispatch_status", "supervise"})
 }
 
 func TestAnUnblockedChildWaitsForItsTreesGate(t *testing.T) {
@@ -341,85 +336,6 @@ func TestALingerHandsOverTheAdmittedChildThatStillWaits(t *testing.T) {
 	}
 }
 
-func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 4, Status: "in_progress", Rank: "U",
-		HandedOver: true, LastDispatchSeq: 1})
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
-	seedTreeLifecycle(t, pool, "LEGION-208")
-	seedAdmittedChild(t, pool, "LEGION-209")
-	seedAdmittedChild(t, pool, "LEGION-210")
-	seedMirror(t, pool, "LEGION-210", "todo", "LEGION-300")
-	seedMirror(t, pool, "LEGION-300", "in_progress")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	marked := func(key string) bool {
-		t.Helper()
-		var got bool
-		if err := pool.QueryRow(t.Context(), "select taken_back from issues where key = $1", key).Scan(&got); err != nil {
-			t.Fatalf("read the mark of %s: %v", key, err)
-		}
-		return got
-	}
-	for _, key := range []string{"LEGION-208", "LEGION-209", "LEGION-210"} {
-		if marked(key) {
-			t.Fatalf("%s is marked before any phase of it started", key)
-		}
-	}
-
-	applyMirrored(t, pool, engine, "approved", intake.DispatchArtifact{
-		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: askPerson})
-	startUnblockedChildren(t, pool, engine)
-	for key, want := range map[string]struct {
-		at     phase.Phase
-		marked bool
-	}{
-		"LEGION-208": {phase.Planning, true}, "LEGION-209": {phase.Planning, true}, "LEGION-210": {phase.Admitted, false},
-	} {
-		if got := phaseOf(t, pool, key); got != want.at || marked(key) != want.marked {
-			t.Fatalf("%s = %s marked %t once the gate opened, want %s marked %t", key, got, marked(key), want.at, want.marked)
-		}
-	}
-
-	if _, err := pool.Exec(t.Context(), "update issues set status = 'in_progress', dispatch_status = 'in_progress' where key = 'LEGION-209'"); err != nil {
-		t.Fatalf("record the running child in_progress: %v", err)
-	}
-	seedMirror(t, pool, "LEGION-301", "in_progress")
-	applyMirrored(t, pool, engine, "child-set-back", intake.DispatchIssue{
-		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: "LEGION-209", Parent: "LEGION-208", Rank: "V", Blockers: []string{"LEGION-301"}})
-	var generation int
-	if err := pool.QueryRow(t.Context(), "select generation from issues where key = 'LEGION-209'").Scan(&generation); err != nil {
-		t.Fatalf("read the re-entered child's generation: %v", err)
-	}
-	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted || generation != 5 || marked("LEGION-209") {
-		t.Fatalf("the re-entered child = %s at generation %d marked %t, want held at admitted in generation 5 and unmarked: its new run has not run",
-			got, generation, marked("LEGION-209"))
-	}
-
-	applyMirrored(t, pool, engine, "root-backlog", intake.DispatchIssue{
-		Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "backlog",
-		Title: "root", Rank: "U", HandedOver: true})
-	var root *record.Issue
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		root, err = record.NewStore().Issue(t.Context(), tx, "LEGION-208")
-		return err
-	})
-	if root.Phase != phase.Done || !root.Lingers() || !root.TakenBack {
-		t.Fatalf("the root that left = %#v, want it done, lingering and still marked", *root)
-	}
-	taken := *root
-	taken.Phase, taken.Generation, taken.LingerUntil = phase.Admitted, root.Generation+1, nil
-	if taken.CarriesRun() || !blockers.Exempt(taken) {
-		t.Fatalf("the root taken back = %#v, want it exempt by its mark alone", taken)
-	}
-	if waits := blockers.WaitsOn(map[string]blockers.Row{"LEGION-208": {Status: "todo", Blockers: []string{"LEGION-300"}}}, taken); len(waits) != 0 {
-		t.Fatalf("the root taken back waits on %v, want nothing: it ran", waits)
-	}
-}
-
 func handoverFences(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select issue from handovers order by issue")
@@ -450,33 +366,18 @@ func phaseOf(t *testing.T, pool *pgxpool.Pool, key string) phase.Phase {
 	return phase.Phase(got)
 }
 
-func assertBranchRow(t *testing.T, pool *pgxpool.Pool, issue string, generation int) {
-	t.Helper()
-	var gotIssue string
-	var gotGeneration int
-	if err := pool.QueryRow(t.Context(), "select issue, (payload->>'generation')::int from outbox where kind = 'issue_branch'").Scan(&gotIssue, &gotGeneration); err != nil {
-		t.Fatalf("read the branch row: %v", err)
-	}
-	if gotIssue != issue || gotGeneration != generation {
-		t.Fatalf("branch row = %s at generation %d, want %s at %d", gotIssue, gotGeneration, issue, generation)
-	}
-}
-
-func assertPlannerStart(t *testing.T, pool *pgxpool.Pool, issue string) {
+func assertPlannerStart(t *testing.T, pool *pgxpool.Pool, issue string, generation int) {
 	t.Helper()
 	var gotIssue, op, role string
-	if err := pool.QueryRow(t.Context(), "select issue, payload->>'op', payload->>'role' from outbox where kind = 'supervise' and coalesce(payload->>'task', '') <> ''").Scan(&gotIssue, &op, &role); err != nil {
+	var gotGeneration int
+	if err := pool.QueryRow(t.Context(), `select issue, payload->>'op', payload->>'role', (payload->>'generation')::int
+		from outbox where kind = 'supervise' and coalesce(payload->>'task', '') <> ''`).Scan(&gotIssue, &op, &role, &gotGeneration); err != nil {
 		t.Fatalf("read the supervise row: %v", err)
 	}
-	if gotIssue != issue || op != "start" || role != "planner" {
-		t.Fatalf("supervise row = %s %s %s, want a planner start for %s", gotIssue, op, role, issue)
+	if gotIssue != issue || op != "start" || role != "planner" || gotGeneration != generation {
+		t.Fatalf("supervise row = %s %s %s at generation %d, want a planner start for %s at generation %d", gotIssue, op, role, gotGeneration, issue, generation)
 	}
 }
-
-const childStartedOwnership = ". Its own architect starts with it and owns it while that architect holds its role: its " +
-	"decomposition, its children and its acceptance. You hear its child-status and child-closed notices, a worker-died or " +
-	"worker-stalled of its architect, and its other notices while its architect does not hold its role, which the daemon's " +
-	"holdsRole decides"
 
 func childStatusNotices(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()

@@ -1,5 +1,6 @@
 import { DragOverlay, useDndContext, useDndMonitor } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type MouseEvent,
@@ -72,7 +73,7 @@ export function WorkspaceEmptyLine({
     <p
       className={
         inColumn
-          ? `rounded px-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing}`
+          ? `rounded-md px-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing}`
           : "text-sm"
       }
       ref={ref}
@@ -94,9 +95,6 @@ export function WorkspaceEmptyLine({
   );
 }
 
-/** The row in hand while a reader drags one, portalled to `body` so no box of the list clips it.
- *  It stands above the Open agents sheet it may be dragged in (`z-50`), in the layer a
- *  reference's hover card takes (`z-[60]`), which no drag brings up. */
 function OpenAgentDragOverlay(): ReactNode {
   const { active } = useDndContext();
   const sessionId = active?.data.current?.sessionId;
@@ -104,7 +102,7 @@ function OpenAgentDragOverlay(): ReactNode {
     <DragOverlay dropAnimation={null} zIndex={60}>
       {typeof sessionId === "string" ? (
         <div
-          className={`pointer-events-none max-w-60 rounded border p-2 text-sm shadow-lg ${railBorder} ${railBg} ${railText}`}
+          className={`pointer-events-none max-w-60 rounded-md border p-2 text-sm shadow-lg ${railBorder} ${railBg} ${railText}`}
           data-testid="open-agent-drag-overlay"
         >
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
@@ -115,7 +113,6 @@ function OpenAgentDragOverlay(): ReactNode {
   );
 }
 
-/** Groups: agent and unread count, controls, then view state and pane on a second line. */
 function OpenAgentRow({
   compact,
   onClose,
@@ -151,7 +148,7 @@ function OpenAgentRow({
   return (
     <li
       aria-current={active ? "true" : undefined}
-      className={`flex min-w-0 flex-col rounded px-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${active ? railActiveBg : ""} ${isDragging ? "opacity-50" : ""}`}
+      className={`flex min-w-0 flex-col rounded-md px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${active ? railActiveBg : ""} ${isDragging ? "opacity-50" : ""}`}
       {...{ [OPEN_AGENT_ATTRIBUTE]: sessionId }}
       data-pane-assignment={pane}
       data-testid="open-agent-row"
@@ -184,7 +181,7 @@ function OpenAgentRow({
           </span>
           {unread > 0 ? (
             <span
-              className={`shrink-0 rounded-full px-1.5 text-xs ${railBadgeBg} ${railBadgeText}`}
+              className={`inline-flex min-h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1 text-xs ${railBadgeBg} ${railBadgeText}`}
               title={unreadRepliesLabel(unread)}
             >
               {unread}
@@ -199,7 +196,7 @@ function OpenAgentRow({
             type="button"
             {...listeners}
           >
-            <span aria-hidden="true">⠿</span>
+            <Icon name="grip" />
           </button>
           {compact ? null : (
             <button
@@ -211,7 +208,7 @@ function OpenAgentRow({
               title={unavailable}
               type="button"
             >
-              <span aria-hidden="true">⊞</span>
+              <Icon name="square-plus" />
             </button>
           )}
           <button
@@ -277,7 +274,6 @@ export function OpenAgentsColumn({
     if (!split || panes === null) return MAX_COLUMN_WIDTH;
     const box = rowsShown ? column.current : null;
     const paneWidth = panes.getBoundingClientRect().width;
-    // Tailwind spacing steps are quarter-rem.
     const room =
       box === null
         ? railInsetRoom(parseFloat(getComputedStyle(document.documentElement).fontSize) / 4)
@@ -297,7 +293,6 @@ export function OpenAgentsColumn({
     return () => observer.disconnect();
   }, [area, compact, measureLimit, shown, split]);
   const resize = (next: number) => {
-    // Read both boxes at the write, not the previous observer delivery during a drag.
     const max = measureLimit();
     if (max >= MIN_COLUMN_WIDTH) onWidthChange(Math.min(next, max));
   };
@@ -469,7 +464,7 @@ export function OpenAgentsColumn({
     body = (
       <aside
         aria-label="Collapsed open agents"
-        className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
+        className={`fixed inset-y-0 right-0 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
         data-testid="open-agents-rail"
       >
         <button
@@ -528,10 +523,7 @@ export function OpenAgentsColumn({
     );
     body = compact ? (
       <>
-        {/* A modal sheet stands with its backdrop over the page, so nothing of the page can be
-            pressed while it is open: `z-50` is above the selection bar (`z-30`) and the chord
-            indicator (`z-40`), and the status corner, which takes `z-50` too, comes before the
-            sheet in the document, so the sheet is drawn over it. */}
+        {}
         <div
           aria-hidden="true"
           className={`fixed inset-0 z-50 xl:hidden ${backdrop50}`}
@@ -558,7 +550,7 @@ export function OpenAgentsColumn({
         style={{ width, maxWidth: split ? splitColumnMaxWidth : undefined }}
       >
         <WorkspaceSeparator
-          className="absolute top-0 -left-1 z-10 h-full w-2"
+          className="absolute top-0 -left-1 h-full w-2"
           controls={OPEN_AGENTS_ID}
           id="open-agents-resizer"
           label="Resize open agents"

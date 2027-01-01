@@ -11,6 +11,7 @@ import {
   type Query,
   type QueryCacheNotifyEvent,
   QueryClient,
+  type QueryClientConfig,
   type QueryFunction,
   type QueryKey,
   type QueryObserverOptions,
@@ -18,13 +19,17 @@ import {
   type RefetchOptions,
   type RefetchQueryFilters,
   type Updater,
+  useQueryClient,
 } from "@tanstack/react-query";
+import { useCallback, useSyncExternalStore } from "react";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import {
   ApiError,
   isEventHeadUnavailable,
+  isMissingOrForbidden,
   isNotOfferedYet,
+  isReadRefusal,
   isRetryableQueryError,
   isSearchTimeout,
 } from "./client";
@@ -116,10 +121,78 @@ function unlessHeldAfterSearchTimeout<Q extends Parameters<typeof heldAfterSearc
   };
 }
 
+function isAskListKey(key: QueryKey): boolean {
+  return key[0] === "asks" || (key.length === 3 && key[0] === "artifact" && key[2] === "asks");
+}
+
+interface AskListReadStart {
+  readonly startedAt: number;
+  readonly startedOrder: number;
+}
+
+interface AskListReadTime extends AskListReadStart {
+  readonly landedAt: number;
+  readonly landedOrder: number;
+}
+
 export class DispatchQueryClient extends QueryClient {
   readonly #attempts = new Set<(queryHash: string) => void>();
   readonly #followUps = new Map<string, Promise<boolean>>();
   readonly #told = new WeakSet<object>();
+  #askEventOrder = 0;
+  readonly #askReads = new WeakMap<Query, AskListReadStart>();
+  readonly #askDataReads = new WeakMap<Query, AskListReadTime>();
+  readonly #askAnswerOrders = new WeakMap<Query, ReadonlyMap<string, number>>();
+
+  constructor(config?: QueryClientConfig) {
+    super(config);
+    this.getQueryCache().subscribe((event) => {
+      noteRead(event);
+      if (event.type !== "updated" || event.action.type !== "success") return;
+      if (!isAskListKey(event.query.queryKey)) return;
+      if (event.action.manual === true) return;
+      const started = this.#askReads.get(event.query);
+      if (started === undefined) {
+        this.#askDataReads.delete(event.query);
+        return;
+      }
+      this.#askDataReads.set(event.query, {
+        ...started,
+        landedAt: event.query.state.dataUpdatedAt,
+        landedOrder: ++this.#askEventOrder,
+      });
+      const answers = this.#askAnswerOrders.get(event.query);
+      if (answers !== undefined) {
+        const stillStale = new Map(
+          [...answers].filter(([, order]) => order > started.startedOrder)
+        );
+        if (stillStale.size === 0) this.#askAnswerOrders.delete(event.query);
+        else this.#askAnswerOrders.set(event.query, stillStale);
+      }
+    });
+  }
+
+  askListReadTime(queryKey: QueryKey): AskListReadTime | undefined {
+    const query = this.getQueryCache().find({ exact: true, queryKey });
+    return query === undefined ? undefined : this.#askDataReads.get(query);
+  }
+
+  askListAnswers(queryKey: QueryKey): ReadonlyMap<string, number> | undefined {
+    const query = this.getQueryCache().find({ exact: true, queryKey });
+    return query === undefined ? undefined : this.#askAnswerOrders.get(query);
+  }
+
+  recordAskAnswer(queryKey: QueryKey, askId: string): void {
+    const order = ++this.#askEventOrder;
+    for (const query of this.getQueryCache().findAll({
+      queryKey,
+      predicate: (candidate) => isAskListKey(candidate.queryKey),
+    })) {
+      const answers = new Map(this.#askAnswerOrders.get(query));
+      answers.set(askId, order);
+      this.#askAnswerOrders.set(query, answers);
+    }
+  }
 
   readonly onAttempt = (listener: (queryHash: string) => void): (() => void) => {
     this.#attempts.add(listener);
@@ -160,10 +233,17 @@ export class DispatchQueryClient extends QueryClient {
           });
         }
       }
-      const run = firstAttemptFunction(this.getQueryCache().get(queryHash), queryFn);
+      const query = this.getQueryCache().get(queryHash);
+      const run = firstAttemptFunction(query, queryFn);
+      const send = () => {
+        if (query !== undefined && isAskListKey(query.queryKey)) {
+          this.#askReads.set(query, { startedAt: Date.now(), startedOrder: ++this.#askEventOrder });
+        }
+        return run(context);
+      };
       const holds = readHolds.get(this);
-      if (holds === undefined || !holdsRead(holds, context.queryKey)) return run(context);
-      return holdEnded(holds, context).then(() => run(context));
+      if (holds === undefined || !holdsRead(holds, context.queryKey)) return send();
+      return holdEnded(holds, context).then(send);
     };
     this.#told.add(telling);
     if (defaulted === options) return { ...defaulted, queryFn: telling };
@@ -184,12 +264,24 @@ export class DispatchQueryClient extends QueryClient {
         )
         .map((query) => {
           const ended = this.#refetch(query, options);
+          this.#note(query, this.#followUps.get(query.queryHash) ?? ended);
           return bounded
             ? ended.then((cancelled) => (cancelled ? this.#answerAfter(query) : undefined))
             : ended;
         })
     );
     return Promise.all(promises).then(() => undefined);
+  }
+
+  #note(query: Query, own: Promise<boolean>): void {
+    notes.get(this)?.push(
+      own.then(
+        async (cancelled) => {
+          await (cancelled ? nextAnswer(this, query) : untilAnswered(this, query.queryHash));
+        },
+        () => undefined
+      )
+    );
   }
 
   #refetch(query: Query, options: RefetchOptions): Promise<boolean> {
@@ -270,6 +362,47 @@ export class DispatchQueryClient extends QueryClient {
   }
 }
 
+interface FailedRead {
+  readonly error: Error;
+  readonly gone: boolean;
+  readonly nextPage: boolean;
+}
+
+const failedReads = new WeakMap<Query, FailedRead>();
+
+function noteRead(event: QueryCacheNotifyEvent): void {
+  if (event.type !== "updated" || !answersAFetch(event)) return;
+  const { action, query } = event;
+  const nextPage = query.state.fetchMeta?.fetchMore !== undefined;
+  const before = failedReads.get(query);
+  if (nextPage && before?.nextPage === false) return;
+  if (action.type !== "error") {
+    failedReads.delete(query);
+    return;
+  }
+  const { error } = action;
+  const gone = before?.gone === true || isMissingOrForbidden(error);
+  failedReads.set(query, { error, gone, nextPage });
+}
+
+function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  return query === undefined ? undefined : failedReads.get(query);
+}
+
+export function useFailedRead(queryKey: QueryKey): FailedRead | undefined {
+  const client = useQueryClient();
+  const queryHash = hashKey(queryKey);
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      client.getQueryCache().subscribe((event) => {
+        if (event.query.queryHash === queryHash && answersAFetch(event)) onChange();
+      }),
+    [client, queryHash]
+  );
+  return useSyncExternalStore(subscribe, () => failedRead(client, queryKey));
+}
+
 const waitingForPaused = new WeakSet<QueryClient>();
 
 export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T {
@@ -279,6 +412,68 @@ export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T 
   } finally {
     waitingForPaused.delete(client);
   }
+}
+
+const notes = new WeakMap<QueryClient, Promise<void>[]>();
+
+/**
+ * Runs `read`, and adds to `reads` one promise for each query that it reads again before its first
+ * `await`. The promise resolves when Dispatch has answered that read, also where it is queued behind
+ * an earlier one, or a later read of the same query when that one got no answer.
+ */
+export function notingReads<T>(client: QueryClient, reads: Promise<void>[], read: () => T): T {
+  const outer = notes.get(client);
+  notes.set(client, reads);
+  try {
+    return read();
+  } finally {
+    if (outer === undefined) notes.delete(client);
+    else notes.set(client, outer);
+  }
+}
+
+function nextAnswer(client: QueryClient, query: Query): Promise<boolean> {
+  const cache = client.getQueryCache();
+  const drawn = () => cache.get(query.queryHash) === query && query.isActive();
+  if (!drawn()) return Promise.resolve(false);
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  const stop = cache.subscribe((event) => {
+    if (event.query !== query) return;
+    const action = event.type === "updated" ? event.action : undefined;
+    const isRead = action?.type === "success" && action.manual !== true;
+    const isRefused = action?.type === "error" && isReadRefusal(action.error);
+    if (!isRead && !isRefused && drawn()) return;
+    stop();
+    resolve(isRead);
+  });
+  return promise;
+}
+
+/**
+ * Resolves at once, but where the last read of a drawn query ended with no answer: then at the next
+ * answer. A refusal is an answer; a value that a write puts into the query is none.
+ */
+export async function untilAnswered(client: QueryClient, queryHash: string): Promise<void> {
+  const query = client.getQueryCache().get(queryHash);
+  if (query?.state.status === "error" && !isReadRefusal(query.state.error)) {
+    await nextAnswer(client, query);
+  }
+}
+
+/**
+ * Reads a drawn query again and resolves at the answer of a read that started after this call: true
+ * when it brought data, false when Dispatch refused it or nothing draws the query any more.
+ */
+export async function readAfresh(client: QueryClient, queryKey: QueryKey): Promise<boolean> {
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  if (query === undefined) return false;
+  await fetchOut(query)?.then(
+    () => undefined,
+    () => undefined
+  );
+  const answer = nextAnswer(client, query);
+  void client.invalidateQueries({ exact: true, queryKey });
+  return answer;
 }
 
 export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryKey): Promise<void> {
@@ -294,6 +489,18 @@ export async function askSignInAgain(client: QueryClient): Promise<void> {
     if (out === undefined) return;
     await out.catch(() => undefined);
   }
+}
+
+const readerReadRemovers = new Set<(client: QueryClient) => void>();
+
+/** Adds a step removeReaderReads takes after it removes the reader's queries, for read state a module keeps beside the query cache. */
+export function onRemoveReaderReads(remove: (client: QueryClient) => void): void {
+  readerReadRemovers.add(remove);
+}
+
+export function removeReaderReads(client: QueryClient): void {
+  client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+  for (const remove of readerReadRemovers) remove(client);
 }
 
 export function replaceQueryData<T>(

@@ -1,23 +1,18 @@
 package record
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
-	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type NoticeKind string
 
-const (
-	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
-	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
-	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
-)
-
-func ObligationAlert(text string, ref ObligationRef) (MessagePost, ControllerNotice) {
-	return MessagePost{Body: text}, ControllerNotice{Kind: CoreObligationAlertNotice, Reason: text, Obligation: &ref}
-}
+const CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
 
 type ObligationRef struct {
 	Kind    string `json:"kind"`
@@ -40,28 +35,21 @@ func (n ControllerNotice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if (n.Kind == CoreObligationControllerNotice || n.Kind == CoreObligationAlertNotice) && n.Obligation == nil {
+	if n.Kind == CoreObligationControllerNotice && n.Obligation == nil {
 		return fmt.Errorf("a core obligation %s notice requires its obligation", n.Kind)
 	}
 	return nil
 }
 
 const (
-	TriageNotice              NoticeKind = "triage"
-	SlotFreeNotice            NoticeKind = "slot-free"
-	TodoNotice                NoticeKind = "todo"
 	TickNotice                NoticeKind = "tick"
-	ParkedDecisionNotice      NoticeKind = "parked-decision"
 	UpdateStalledNotice       NoticeKind = "update-stalled"
 	AgentQuestionNotice       NoticeKind = "agent-question"
 	ProviderErrorsNotice      NoticeKind = "provider-errors"
-	TreeStalledNotice         NoticeKind = "tree-stalled"
 	ArchitectStalledNotice    NoticeKind = "architect-stalled"
+	TreeStalledNotice         NoticeKind = "tree-stalled"
 	PodWaitHeldNotice         NoticeKind = "pod-wait-held"
 	MemoryGuardKillNotice     NoticeKind = "memory-guard-kill"
-	ProjectPausedNotice       NoticeKind = "project-paused"
-	ProjectResumedNotice      NoticeKind = "project-resumed"
-	IntakeGaveUpNotice        NoticeKind = "intake-gave-up"
 	ClosedCheckFailedNotice   NoticeKind = "closed-check-failed"
 	MergeUnreadNotice         NoticeKind = "merge-unread"
 	ClaimWriteRefusedNotice   NoticeKind = "claim-write-refused"
@@ -71,41 +59,7 @@ const (
 
 const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 
-type ArchitectStallArm string
-
-const (
-	ArchitectTookNothing      ArchitectStallArm = "took-nothing"
-	ArchitectClaimUnreachable ArchitectStallArm = "claim-unreachable"
-	ArchitectSlowBeforeGate   ArchitectStallArm = "slow-before-gate"
-)
-
-func (a ArchitectStallArm) Words() string {
-	switch a {
-	case ArchitectTookNothing:
-		return "the architect took nothing"
-	case ArchitectClaimUnreachable:
-		return "the architect's claim cannot be reached"
-	case ArchitectSlowBeforeGate:
-		return "the root is slow before its gate"
-	}
-	return string(a)
-}
-
-type ArchitectStall struct {
-	Issue      string
-	Tree       string
-	Generation uint64
-	Arm        ArchitectStallArm
-	At         time.Time
-}
-
 const AgentDecisionNotice NoticeKind = "agent-decision"
-
-func NoticePerClaim(kind NoticeKind) bool {
-	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
-}
-
-const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 
 const OwnerStepNotice NoticeKind = "owner-step"
 
@@ -113,19 +67,11 @@ const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
 
 const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 
-const BaseMergedNotice NoticeKind = "base-merged"
-
-const TaskJoinFailedNotice NoticeKind = "task-join-failed"
-
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
-
-const BranchRefusedNotice NoticeKind = "branch-refused"
 
 const VolumeNearFullNotice NoticeKind = "volume-near-full"
 
-const WorkspaceKeptNotice NoticeKind = "workspace-kept"
-
-const WorkspaceTakenNotice NoticeKind = "workspace-taken"
+const MessageRefusedNotice NoticeKind = "message-refused"
 
 func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)
@@ -146,4 +92,42 @@ const (
 func ControllerNoticeClass(kind NoticeKind) (NoticeClass, bool) {
 	class, classed := controllerNoticeClasses[kind]
 	return class, classed
+}
+
+// retiredControllerNoticeKinds are the controller notices an earlier release queued and this one
+// no longer sends.
+var retiredControllerNoticeKinds = []NoticeKind{
+	"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
+	PodWaitHeldNotice, UpdateStalledNotice, MemoryGuardKillNotice, ProductionCheckHeldNotice, CoreObligationControllerNotice,
+	TreeStalledNotice,
+}
+
+// RetiredControllerNotice names the kind of a queued controller notice that an earlier release
+// wrote and this one settles unsent.
+func RetiredControllerNotice(row OutboxRow) (NoticeKind, bool) {
+	if row.Kind != OutboxKindControllerNotice {
+		return "", false
+	}
+	var notice struct {
+		Kind NoticeKind `json:"kind"`
+	}
+	if err := json.Unmarshal(row.Payload, &notice); err != nil {
+		return "", false
+	}
+	return notice.Kind, slices.Contains(retiredControllerNoticeKinds, notice.Kind)
+}
+
+// SettleRetiredControllerNotice clears what a queued controller notice of a retired kind held, in the
+// transaction that deletes the notice. A tree-stalled notice held its root's quiet-tree marker, which keeps
+// back a second notice of the same stall: once the marker is clear, the next admission pass tells the root's
+// architect if the tree is still quiet.
+func SettleRetiredControllerNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	if kind, retired := RetiredControllerNotice(row); !retired || kind != TreeStalledNotice {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `update issues i set tree_stalled_told_at = null
+		from outbox o where o.id = $1 and i.project = o.project and i.key = o.issue and i.tree = i.key`, row.ID); err != nil {
+		return fmt.Errorf("clear the quiet-tree marker of %s: %w", row.Issue, err)
+	}
+	return nil
 }

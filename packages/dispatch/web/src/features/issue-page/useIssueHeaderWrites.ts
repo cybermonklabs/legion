@@ -50,6 +50,7 @@ export interface IssueHeaderWrites {
   readonly labels: KeyedWriteResult<Issue, IssueLabelsSave, unknown>;
   readonly pin: KeyedWriteResult<UserIssueState, IssuePinSave, PinRollback>;
   readonly pinGuard: SubmitGuard;
+  readonly togglePin: () => void;
   readonly releaseClaim: KeyedWriteResult<Issue, string, unknown>;
   readonly pendingStatus: string | undefined;
   readonly statusSaving: boolean;
@@ -146,8 +147,6 @@ export function useIssueHeaderWrites(
     onSettled: () => {
       pinGuard.release();
       void queryClient.invalidateQueries({ queryKey: userStateQuery().queryKey });
-      // The sidebar lists the pinned issues from their own read, which follows the pin however
-      // its write settled: with an answer, landed with none (`null`), or refused.
       void queryClient.invalidateQueries({ exact: true, queryKey: ["issues", "pinned"] });
     },
     onMutate: async ({ issueKey, pinned }) => {
@@ -211,6 +210,8 @@ export function useIssueHeaderWrites(
     requestStatus,
     statusMove,
     statusSaving,
+    togglePin: () =>
+      pinGuard.guard(() => pin.mutate({ issueKey: issue.key, pinned: !state.pinned })),
     titleRefusal:
       updateIssue.isError &&
       updateIssue.variables?.input.title !== undefined &&

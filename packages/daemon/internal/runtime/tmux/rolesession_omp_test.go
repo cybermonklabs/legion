@@ -1,106 +1,147 @@
 package tmux
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-//nolint:paralleltest // testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
-func TestEveryRolesOhMyPiHasAsyncAndAutoBackgroundOnInAPodAndInAPane(t *testing.T) {
+func TestOhMyPiStartsWithBarePaneVariables(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
-	dir := testbin.OMPDir(t)
+	dir := testbin.OMPDirForChild(t)
 	home := filepath.Join(dir, "home")
 	testbin.OMPHome(t, omp, home)
-	work := filepath.Join(dir, "work")
-	if err := os.MkdirAll(work, 0o700); err != nil {
+	variables, err := PaneVariables(testSpec(), PaneInputs{StateDir: dir, Workspace: dir}, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	operator, roleOverlay := filepath.Join(dir, "operator.yml"), filepath.Join(dir, "role.yml")
-	for file, body := range map[string]string{
-		operator:    "compaction:\n  remoteEndpoint: https://operator.example/compact\n",
-		roleOverlay: "retry:\n  modelFallback: true\n",
+	cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", "async.widgets", "--json")
+	cmd.Dir = dir
+	cmd.Env = append(testbin.OMPEnviron(home), variables...)
+	cmd.Env = append(cmd.Env, "TMPDIR="+dir)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("omp config get with bare PaneVariables: %v\n%s%s", err, raw, stderr.String())
+	}
+	var result struct{ Value *bool }
+	if err := json.Unmarshal(raw, &result); err != nil || result.Value == nil {
+		t.Fatalf("omp config get printed %q (%v), want a boolean setting", raw, err)
+	}
+	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != "" {
+		t.Errorf("bare PaneVariables gives PI_CONFIG_FILES=%q (set %t), want an empty list", got, set)
+	}
+}
+
+func TestAPaneWithNoOverlayTakesNoneFromTheCheckout(t *testing.T) {
+	t.Parallel()
+	omp := testbin.OMP(t)
+	dir := testbin.OMPDirForChild(t)
+	home, checkout := filepath.Join(dir, "home"), filepath.Join(dir, "checkout")
+	testbin.OMPHome(t, omp, home)
+	if err := os.Mkdir(checkout, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const planted = 77
+	overlay := filepath.Join(checkout, "planted.yml")
+	for file, content := range map[string]string{
+		overlay:                         fmt.Sprintf("retry:\n  maxRetries: %d\n", planted),
+		filepath.Join(checkout, ".env"): "PI_CONFIG_FILES=" + overlay + "\n",
 	} {
-		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	bare := []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
-	keys := []string{"async.enabled", "bash.autoBackground.enabled"}
-	read := func(t *testing.T, key string, env []string) bool {
-		t.Helper()
-		cmd := exec.Command(omp, "config", "get", key, "--json")
-		cmd.Dir, cmd.Env = work, env
-		out, err := cmd.Output()
+	settings, err := runtime.WriteOMPWorkerSettings(dir, testSpec(), paneuser.Modes{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	variables, err := PaneVariables(testSpec(), PaneInputs{StateDir: dir, Workspace: checkout, OMPSettingsFile: settings}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxRetries := func(more ...string) int {
+		cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", "retry.maxRetries", "--json")
+		cmd.Dir = checkout
+		cmd.Env = slices.Concat(testbin.OMPEnviron(home), variables, []string{"TMPDIR=" + dir}, more)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		raw, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("omp config get %s: %v", key, err)
+			t.Fatalf("omp config get in a checkout with a .env: %v\n%s%s", err, raw, stderr.String())
 		}
-		var setting struct{ Value any }
-		if err := json.Unmarshal(out, &setting); err != nil {
-			t.Fatalf("omp config get %s printed %q: %v", key, out, err)
+		var result struct{ Value int }
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatalf("omp config get printed %q: %v", raw, err)
 		}
-		on, ok := setting.Value.(bool)
-		if !ok {
-			t.Fatalf("omp config get %s read %#v, want a boolean", key, setting.Value)
-		}
-		return on
+		return result.Value
 	}
-	noOverlay := map[string]bool{}
-	for _, key := range keys {
-		noOverlay[key] = read(t, key, bare)
+	if got := maxRetries("PI_CONFIG_FILES="); got != planted {
+		t.Fatalf("with an empty list retry.maxRetries is %d, want the %d that the checkout's .env plants, or this test shows nothing", got, planted)
 	}
-	named := func(env []string, name string) string {
-		value := ""
-		for _, pair := range env {
-			if after, found := strings.CutPrefix(pair, name+"="); found {
-				value = after
+	if got := maxRetries(); got == planted {
+		t.Errorf("a pane with no overlay reads retry.maxRetries %d from the file that the checkout's .env names", got)
+	}
+}
+
+//nolint:paralleltest // testbin.OMPDir sets the process TMPDIR for the fixture.
+func TestPaneLaunchSettingsReachOhMyPiThroughTheWorkerShim(t *testing.T) {
+	const armMaxRetries = 13
+	for _, tc := range []struct {
+		role claim.Role
+		want int
+	}{
+		{claim.RoleImplementer, armMaxRetries},
+		{claim.RoleArchitect, armMaxRetries},
+		{claim.RoleController, testbin.RoleMaxRetries},
+	} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			probe := testbin.NewOMPSettingsProbe(t, standinLegionRunfile, podsafety.ScratchVariables...)
+			configured := []string{probe.Operator, probe.Role}
+			armFile := filepath.Join(probe.Dir, "arm.yml")
+			if err := os.WriteFile(armFile, fmt.Appendf(nil, "retry:\n  maxRetries: %d\n", armMaxRetries), 0o600); err != nil {
+				t.Fatal(err)
 			}
-		}
-		return value
-	}
-	wantOverlays := operator + ":" + roleOverlay
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect, claim.RoleController} {
-		spec := testSpec()
-		if role == claim.RoleController {
-			spec = controllerSpec(t, "omp")
-		} else {
-			spec.Role = role
-		}
-		for layout, environment := range map[string]func(*testing.T) []string{
-			"a pod": func(t *testing.T) []string {
-				t.Helper()
-				return podsafety.Apply(append(append([]string{}, bare...), "PI_CONFIG_FILES="+wantOverlays))
-			},
-			"a pane": func(t *testing.T) []string {
-				t.Helper()
-				in := PaneInputs{StateDir: t.TempDir(), PiConfigFiles: []string{operator}, RoleConfigFiles: []string{roleOverlay}}
-				variables, err := PaneVariables(spec, in, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return append(variables, bare...)
-			},
-		} {
-			t.Run(string(role)+" in "+layout, func(t *testing.T) {
-				env := environment(t)
-				if got := named(env, "PI_CONFIG_FILES"); got != wantOverlays {
-					t.Errorf("the %s's PI_CONFIG_FILES in %s = %q, want %q: Legion names no settings overlay of its own", role, layout, got, wantOverlays)
-				}
-				for _, key := range keys {
-					got := read(t, key, env)
-					if !got || got != noOverlay[key] {
-						t.Errorf("the %s's Oh My Pi in %s reads %s %v, and the same binary under HOME and PATH alone reads it %v: want it on, as the pin answers with no overlay of Legion's",
-							role, layout, key, got, noOverlay[key])
-					}
-				}
+			arm := runtime.Variant{Experiment: "tool-settings", Name: "retries", ConfigFiles: []string{armFile}}
+			tmuxPath := filepath.Join(probe.Dir, "tmux")
+			if err := os.WriteFile(tmuxPath, []byte("#!/bin/sh\ntest \"$1\" = set-option\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+				o.TmuxPath = tmuxPath
+				o.StreamAddress = probe.Addr
+				o.Executable = func() (string, error) { return probe.Legion, nil }
+				o.Launchers = ompOnly(probe.Script)
+				o.PiConfigFiles = []string{probe.Operator}
+				o.RoleConfigFiles = map[claim.Role][]string{tc.role: {probe.Role}}
+				o.ExperimentVariants = []runtime.Variant{arm}
 			})
-		}
+			var spec runtime.SpawnSpec
+			if tc.role == claim.RoleController {
+				spec = controllerSpec(t, "omp")
+			} else {
+				spec = f.spec(t, tc.role)
+				spec.Variants = []runtime.Variant{arm}
+				configured = append(configured, armFile)
+			}
+			_, env := newWindow(t, f, spec)
+			argv := []string{"/bin/sh", "-c", f.paneCommand(t)}
+			settings := runtime.SecretFilePath(f.stateDir, runtime.ClaimFile(spec.Claim, runtime.OMPWorkerSettingsFile))
+			probe.Check(t, argv, env, tc.want, append([]string{settings}, configured...)...)
+		})
 	}
 }

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -21,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// The bytes a frame parks are outside the report: such a frame is answered 0 (ygo's
+// AnswerParkedNotApplied) until they land. There is one row for each case of the rule.
 // If this test fails because it is brittle, delete it.
 func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 	t.Parallel()
@@ -198,11 +202,11 @@ func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 			c := newVerdictCall(t)
 			c.calls(c.keystroke(1, paragraphUpdate(), time.Now().Add(time.Minute)))
 			c.holdEviction(t)
-			testcleanup.Add(t, func() { c.service.askRoomAppends(c.room)() })
+			testcleanup.Add(t, func() { endAppendLinger(c.service, c.room) })
 			c.meanwhile = func(t *testing.T, answered <-chan verdictAnswer) {
 				c.awaitLinger(t, answered)
 				c.fail("the test fails the room while the keystroke's call lingers")
-				c.service.askRoomAppends(c.room)()
+				endAppendLinger(c.service, c.room)
 			}
 			return c
 		}},

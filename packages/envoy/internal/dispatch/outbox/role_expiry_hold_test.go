@@ -10,9 +10,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,13 +25,13 @@ import (
 func armTakeover(t *testing.T, database *store.Store, deps *Deps) *atomic.Bool {
 	t.Helper()
 	armed := new(atomic.Bool)
-	deps.holdRead = func() {
+	setAfterHoldRead(t, deps, func() {
 		if armed.CompareAndSwap(true, false) {
 			if err := writePublisherHold(context.Background(), database, uuid.New()); err != nil {
 				t.Errorf("take the publisher hold over: %v", err)
 			}
 		}
-	}
+	})
 	return armed
 }
 
@@ -48,10 +47,10 @@ func TestATakeoverOfThePublisherHoldWaitsForAnOpenExpiryRecord(t *testing.T) {
 	database := tracedStore(t, rig.database, backendPIDTrace{record, taker})
 	deps := rig.deps()
 	deps.Store = database
-	deps.holdLocked = func() {
+	setAfterHoldLocked(t, &deps, func() {
 		close(locked)
 		<-release
-	}
+	})
 	outbox := holding(t, deps)
 	event := expiredOnce(t, rig, outbox, role)
 	passed := make(chan struct{})
@@ -100,7 +99,7 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		const role = "expiry-takeover-notice"
 		rig.silent(t, contracts.RoleTopicPrefix+role)
 		event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-		deps := rig.deps()
+		deps := rig.withIssueMessages(t, rig.deps())
 		armed := armTakeover(t, rig.database, &deps)
 		outbox := holding(t, deps)
 		outbox.scan(ctx, unfenced{})
@@ -122,8 +121,8 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		if after := expiryCursor(t, rig.database); after != before {
 			t.Fatalf("the expiry cursor moved from %d to %d after the takeover, want it where it was", before, after)
 		}
-		if records := undeliveredCount(t, rig.database, event.ID); records != 0 {
-			t.Fatalf("event %d has %d role.undelivered records after the takeover, want none", event.ID, records)
+		if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
+			t.Fatalf("event %d has %d undelivered comments after the takeover, want none", event.ID, comments)
 		}
 	})
 
@@ -133,7 +132,7 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		const role = "expiry-takeover-cannot-keep"
 		rig.silent(t, contracts.RoleTopicPrefix+role)
 		event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-		deps := rig.deps()
+		deps := rig.withIssueMessages(t, rig.publisherOn(failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrRefused}))
 		armed := armTakeover(t, rig.database, &deps)
 		outbox := holding(t, deps)
 		owedExpiry(t, rig.database, event.ID, role, 1, 999991, nil)
@@ -147,8 +146,8 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].settled {
 			t.Fatalf("event %d's expiries are %+v after the takeover, want its one row unsettled", event.ID, rows)
 		}
-		if records := undeliveredCount(t, rig.database, event.ID); records != 0 {
-			t.Fatalf("event %d has %d role.undelivered records after the takeover, want none", event.ID, records)
+		if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
+			t.Fatalf("event %d has %d undelivered comments after the takeover, want none", event.ID, comments)
 		}
 	})
 }
@@ -158,12 +157,12 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	ctx := testwait.Context(t)
 	fake := clocktest.New(time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url}, bus.WithWindowClock(fake))
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(fake))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	rig := newRoleRigOn(t, url, client, testnats.Connect(t, url))
 	database, move := databaseMoment(t, rig.database, fake)
 	record := &backendPID{matches: func(sql string) bool {
@@ -175,9 +174,9 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	const role = "expiry-record-waits"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	deps := rig.deps()
+	deps := rig.withIssueMessages(t, rig.deps())
 	var finalLock atomic.Bool
-	deps.holdLocked = func() { finalLock.Store(true) }
+	setAfterHoldLocked(t, &deps, func() { finalLock.Store(true) })
 	outbox := New(deps)
 	outbox.holdClock = fake
 	hold, _ := outbox.tryHold(ctx)
@@ -239,8 +238,8 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 		})
 	}
 	requireHoldLive(t, hold, "while the expiry record waited on the owner lock")
-	if records := undeliveredCount(t, rig.database, event.ID); records != 0 {
-		t.Fatalf("event %d has %d role.undelivered records while T-1's row was held, want the record still waiting", event.ID, records)
+	if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
+		t.Fatalf("event %d has %d undelivered comments while T-1's row was held, want the record still waiting", event.ID, comments)
 	}
 	if err := blocker.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -254,7 +253,7 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 		t.Fatalf("after the record: hold row live=%t (%v), final lock=%t; want both", live, err, finalLock.Load())
 	}
 	outbox.passKeptExpiries(ctx, hold)
-	if records := undeliveredCount(t, rig.database, event.ID); records != 1 {
-		t.Fatalf("event %d has %d role.undelivered records once the owner lock was free, want one", event.ID, records)
+	if comments := undeliveredCount(t, rig.database, event.ID); comments != 1 {
+		t.Fatalf("event %d has %d undelivered comments once the owner lock was free, want one", event.ID, comments)
 	}
 }

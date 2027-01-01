@@ -30,6 +30,8 @@ func at(minute int) time.Time {
 	return time.Date(2026, 9, 22, 18, minute, 7, 123456000, time.UTC)
 }
 
+func claimWritten(_ bool, err error) error { return err }
+
 func tmuxClaim(token claim.Token) supervise.Claim {
 	return supervise.Claim{
 		Token:       token,
@@ -147,7 +149,7 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 		MarkedBy:    "delivery-0",
 	}
 
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if err := store.PutDelivery(ctx, want.Token, *want.Pending); err != nil {
@@ -173,7 +175,7 @@ func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T
 		DeliveredAt: at(2),
 	}
 
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if err := store.PutDelivery(ctx, want.Token, *want.Pending); err != nil {
@@ -183,14 +185,12 @@ func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-func TestAClaimRoundTripsItsStepSuspensionAndItsDeliverysAgent(t *testing.T) {
+func TestAQueuedClaimRoundTripsItsSessionAgentAndItsDeliverysAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-implementer")
-	want.State = supervise.StateSuspended
-	want.SuspendedBy = supervise.SuspendedByDaemon
-	want.StepSuspended = true
+	want.State = supervise.StateQueued
 	want.SessionAgent = "step:2:b"
 	want.Pending = &supervise.Delivery{
 		ID:         "delivery-1",
@@ -201,7 +201,7 @@ func TestAClaimRoundTripsItsStepSuspensionAndItsDeliverysAgent(t *testing.T) {
 		QueuedAt:   at(1),
 		Agent:      "step:1:a",
 	}
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if err := store.PutDelivery(ctx, want.Token, *want.Pending); err != nil {
@@ -217,7 +217,7 @@ func TestADeliveryRoundTripsThePlanTaskItsStartNamed(t *testing.T) {
 	want := tmuxClaim("legion-LEGION-209-implementer")
 	want.Pending = &supervise.Delivery{ID: "delivery-1", Task: "Continue the issue. Issue: LEGION-209. Phase: implementing.",
 		Phase: phase.Implementing, Generation: 4, Entry: 2, PlanTask: "b", QueuedAt: at(1)}
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if err := store.PutDelivery(ctx, want.Token, *want.Pending); err != nil {
@@ -241,7 +241,7 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	failing := supervise.Delivery{
@@ -282,7 +282,7 @@ func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testi
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	const raw = "worker-stream: legion-LEGION-209-implementer refused adopt-working-copy: " +
@@ -303,12 +303,98 @@ func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testi
 	}
 }
 
+func TestADeliverysAnsweredFailuresRoundTripAndItsNoticeIsMarkedOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-implementer")
+	if _, err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	answered := func() (int, bool) {
+		t.Helper()
+		got := onlyClaim(t, store).Pending
+		if got == nil {
+			t.Fatal("the claim holds no pending delivery")
+		}
+		return got.AnsweredFailures, got.AnsweredTold
+	}
+	told := 0
+	tell := func(context.Context) error { told++; return nil }
+	sends := []supervise.IssuedSend{{Request: "delivery-1.send-1", Generation: 4, Answered: true}, {Request: "delivery-1.send-2", Generation: 4}}
+	d := supervise.Delivery{ID: "delivery-1", Task: "implement the plan", Phase: phase.Implementing, Generation: 4, QueuedAt: at(1),
+		AnsweredFailures: 2, IssuedSends: sends}
+	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+		t.Fatalf("put the delivery: %v", err)
+	}
+	if failures, marked := answered(); failures != 2 || marked {
+		t.Fatalf("the delivery reads %d answered failures, told %t; want 2, not told", failures, marked)
+	}
+	wantSends := func(want []supervise.IssuedSend) {
+		t.Helper()
+		if got := onlyClaim(t, store).Pending.IssuedSends; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the delivery reads its issued sends as %+v, want %+v", got, want)
+		}
+	}
+	wantSends(sends)
+
+	d.AnsweredFailures = 3
+	d.IssuedSends = append(slices.Clone(sends), supervise.IssuedSend{Request: "delivery-1.send-3", Generation: 5})
+	refused := errors.New("the notice's row was refused")
+	if marked, err := store.TellAnsweredFailures(ctx, c.Token, d, func(context.Context) error { return refused }); !errors.Is(err, refused) || marked {
+		t.Fatalf("a tell whose row was refused = %t, %v; want the refusal and no mark", marked, err)
+	}
+	if failures, marked := answered(); failures != 2 || marked {
+		t.Fatalf("after the refused tell the delivery reads %d answered failures, told %t; want the row as it stood", failures, marked)
+	}
+	wantSends(sends)
+	if marked, err := store.TellAnsweredFailures(ctx, c.Token, d, tell); err != nil || !marked || told != 1 {
+		t.Fatalf("the tell = %t, %v with %d notices told; want the mark set and one notice", marked, err, told)
+	}
+	if marked, err := store.TellAnsweredFailures(ctx, c.Token, d, tell); err != nil || marked || told != 1 {
+		t.Fatalf("a second tell of the delivery = %t, %v with %d notices told; want no mark and no second notice", marked, err, told)
+	}
+	if failures, marked := answered(); failures != 3 || !marked {
+		t.Fatalf("after the tell the delivery reads %d answered failures, told %t; want 3, told", failures, marked)
+	}
+	wantSends(d.IssuedSends)
+
+	d.AnsweredFailures = 4
+	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+		t.Fatalf("put the delivery over its mark: %v", err)
+	}
+	if failures, marked := answered(); failures != 4 || !marked {
+		t.Fatalf("a write of the delivery that does not know of its mark reads %d answered failures, told %t; want 4, still told", failures, marked)
+	}
+	wantSends(d.IssuedSends)
+
+	if _, err := store.Pool().Exec(ctx, `update pending_task_deliveries set delivery_id = 'delivery-2' where claim_token = $1`, string(c.Token)); err != nil {
+		t.Fatal(err)
+	}
+	if failures, marked := answered(); failures != 0 || marked {
+		t.Fatalf("a delivery an older daemon put in the row reads %d answered failures, told %t, of another delivery; want none", failures, marked)
+	}
+	wantSends(nil)
+	if _, err := store.TellAnsweredFailures(ctx, c.Token, d, tell); !errors.Is(err, supervise.ErrOtherDelivery) || told != 1 {
+		t.Fatalf("a tell of a delivery the row no longer holds = %v with %d notices told, want ErrOtherDelivery and none", err, told)
+	}
+
+	next := supervise.Delivery{ID: "delivery-3", Task: "the next task", Phase: phase.Implementing, Generation: 5, QueuedAt: at(2)}
+	if err := store.PutDelivery(ctx, c.Token, next); err != nil {
+		t.Fatalf("put the next delivery: %v", err)
+	}
+	if failures, marked := answered(); failures != 0 || marked {
+		t.Fatalf("the delivery that replaces the task reads %d answered failures, told %t; want it to start at none", failures, marked)
+	}
+	wantSends(nil)
+}
+
 func TestARePutDeliveryCarriesItsInterruption(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	queued := supervise.Delivery{ID: "delivery-1", Task: "implement the plan", Phase: phase.Implementing, Generation: 4, QueuedAt: at(1)}
@@ -331,7 +417,7 @@ func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-212-reviewer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	named := supervise.Delivery{ID: "outbox:7", Task: "Continue. Phase: reviewing. Last reviewed commit: none. Review entry: 1.", Phase: phase.Reviewing, QueuedAt: at(1), RoundNamed: true}
@@ -360,7 +446,7 @@ func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-213-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	branch := supervise.StartAt{Bookmark: "legion/LEGION-213", Base: "main", MergedHead: strings.Repeat("c", 40)}
@@ -396,7 +482,7 @@ func TestADeliveryCarriesTheLookIDItsTaskGives(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-213-tester")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	look := supervise.Delivery{ID: "outbox:7", Task: "Production check of LEGION-213: look 2.", CheckLook: supervise.CheckLook{Look: 2, OpenedAt: at(3)},
@@ -427,7 +513,7 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-211-implementer")
 	queued := supervise.Delivery{ID: "outbox:42", Task: "Continue. Phase: implementing.", Phase: phase.Implementing, QueuedAt: at(1)}
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if err := store.PutDelivery(ctx, c.Token, queued); err != nil {
@@ -454,7 +540,7 @@ func TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-213-reviewer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	d := supervise.Delivery{ID: "outbox:43", Task: "Review it.", Phase: phase.Reviewing, QueuedAt: at(1), Prompted: true}
@@ -492,7 +578,7 @@ func TestADeliveryKeepsOnlyItsOwnMinimumPluginContract(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-213-reviewer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	marked := supervise.Delivery{
@@ -525,16 +611,12 @@ func TestADeliveryKeepsOnlyItsOwnMinimumPluginContract(t *testing.T) {
 	check("outbox:45", 0)
 }
 
-// A delivery keeps the run of the acceptance whose owner step it carries
-// (supervise.Delivery.OwnerStep) under its own id: a daemon of an older release that replaces the
-// claim's delivery without naming the column leaves a delivery with no run, and a delivery that
-// carries none writes none.
 func TestADeliveryKeepsOnlyItsOwnOwnerStepRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-213-architect")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	run := supervise.OwnerStepRun{Task: "default", Kind: "step", Place: 5, Starts: 2}
@@ -573,7 +655,7 @@ func TestAProviderErrorsLadderAndItsRunRoundTrip(t *testing.T) {
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-212-implementer")
 	c.ProviderErrorRun = 4
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	note := "Your previous turn on this task stopped because of a provider error (HTTP 529)."
@@ -613,7 +695,7 @@ func TestAClaimWithNothingOptionalRoundTripsAsNothing(t *testing.T) {
 		State:   supervise.StateQueued,
 	}
 
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 
@@ -625,17 +707,17 @@ func TestPutClaimOverwritesTheClaimItNames(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	first := tmuxClaim("legion-LEGION-209-tester")
-	if err := store.PutClaim(ctx, first); err != nil {
+	if _, err := store.PutClaim(ctx, first); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 
 	second := first
 	second.Generation = 5
-	second.State = supervise.StateSuspended
+	second.State = supervise.StateQueued
 	second.Locator = nil
 	second.Budgets = supervise.Budgets{}
 	second.UncertainStreak = 0
-	if err := store.PutClaim(ctx, second); err != nil {
+	if _, err := store.PutClaim(ctx, second); err != nil {
 		t.Fatalf("put claim again: %v", err)
 	}
 
@@ -648,14 +730,14 @@ func TestAClaimsWakePlaceSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testin
 	st := migratedStore(t)
 	place := wakepace.SavedPlace{Boot: 7, Sequence: 3, Queue: wakepace.Second, JoinedAt: at(2), Joined: 1}
 	want := tmuxClaim("legion-LEGION-209-implementer")
-	want.State = supervise.StateRetired
+	want.State = supervise.StateQueued
 	want.WakePlace = &place
-	if err := st.PutClaim(ctx, want); err != nil {
+	if _, err := st.PutClaim(ctx, want); err != nil {
 		t.Fatal(err)
 	}
 	sameClaim(t, onlyClaim(t, st), want)
-	want.State, want.Generation = supervise.StateQueued, want.Generation+1
-	if err := st.PutClaim(ctx, want); err != nil {
+	want.State, want.Generation = supervise.StateLaunching, want.Generation+1
+	if _, err := st.PutClaim(ctx, want); err != nil {
 		t.Fatal(err)
 	}
 	sameClaim(t, onlyClaim(t, st), want)
@@ -676,10 +758,10 @@ func TestAClaimsWakePlaceSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testin
 		}
 		sameClaim(t, onlyClaim(t, restarted), want)
 	}
-	want.State, want.WakePlace = supervise.StateRetired, nil
-	stale("the old release's state write", "update claims set state = 'retired' where token = $1")
-	want.State, want.WakePlace = supervise.StateQueued, &place
-	if err := st.PutClaim(ctx, want); err != nil {
+	want.State, want.WakePlace = supervise.StateQueued, nil
+	stale("the old release's state write", "update claims set state = 'queued' where token = $1")
+	want.State, want.WakePlace = supervise.StateLaunching, &place
+	if _, err := st.PutClaim(ctx, want); err != nil {
 		t.Fatal(err)
 	}
 	sameClaim(t, onlyClaim(t, restarted), want)
@@ -693,7 +775,7 @@ func TestWakePlaceMigrationRollsBackAndForwards(t *testing.T) {
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
 	c.WakePlace = &wakepace.SavedPlace{Boot: 7, Sequence: 3, Queue: wakepace.Second, JoinedAt: at(2)}
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	back, err := migrations.WayBack(claimWakePlaceVersion)
@@ -710,14 +792,14 @@ func TestWakePlaceMigrationRollsBackAndForwards(t *testing.T) {
 	sameClaim(t, onlyClaim(t, st), c)
 }
 
-func TestARetiredClaimsAnsweredModelSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testing.T) {
+func TestAQueuedClaimsAnsweredModelSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-tester")
-	want.State, want.Locator, want.AnsweredModel = supervise.StateRetired, nil, "second/tester-model"
+	want.State, want.Locator, want.AnsweredModel = supervise.StateQueued, nil, "second/tester-model"
 	answered := want
-	if err := st.PutClaim(ctx, want); err != nil {
+	if _, err := st.PutClaim(ctx, want); err != nil {
 		t.Fatal(err)
 	}
 	sameClaim(t, onlyClaim(t, st), want)
@@ -737,16 +819,18 @@ func TestARetiredClaimsAnsweredModelSurvivesItsWritesAndAnOldReleasesWriteDropsI
 			t.Fatalf("%s cleared answered_model; the case needs the stale model still stored", name)
 		}
 		sameClaim(t, onlyClaim(t, restarted), want)
-		want = answered
-		if err := st.PutClaim(ctx, want); err != nil {
+		restored := answered
+		restored.Generation = want.Generation
+		want = restored
+		if _, err := st.PutClaim(ctx, want); err != nil {
 			t.Fatal(err)
 		}
 		sameClaim(t, onlyClaim(t, restarted), want)
 	}
 	want.Session, want.AnsweredModel = "old-release-session", ""
 	stale("the old release's session write", "update claims set session = 'old-release-session' where token = $1")
-	want.State, want.AnsweredModel = supervise.StateSuspended, ""
-	stale("the old release's state write", "update claims set state = 'suspended' where token = $1")
+	want.State, want.AnsweredModel = supervise.StateFailed, ""
+	stale("the old release's state write", "update claims set state = 'failed' where token = $1")
 	want.Generation, want.AnsweredModel = want.Generation+1, ""
 	stale("the old release's launch write", "update claims set generation = generation + 1 where token = $1")
 }
@@ -756,8 +840,8 @@ func TestAnsweredModelMigrationRollsBackAndForwards(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-tester")
-	c.State, c.Locator, c.AnsweredModel = supervise.StateRetired, nil, "second/tester-model"
-	if err := st.PutClaim(ctx, c); err != nil {
+	c.State, c.Locator, c.AnsweredModel = supervise.StateQueued, nil, "second/tester-model"
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	back, err := migrations.WayBack(claimAnsweredModelVersion)
@@ -780,14 +864,14 @@ func TestAClaimsPluginContractRoundTrips(t *testing.T) {
 	want := tmuxClaim("legion-LEGION-209-pluginholder")
 	want.PluginContract = 23
 	want.PluginRelaunchFor = 24
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
 	want.PluginContract = 24
 	want.PluginRelaunchFor = 0
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim again: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
@@ -799,13 +883,13 @@ func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-implementer")
 	want.Generation, want.SessionFile, want.AgentResumeGeneration = 7, "", 7
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
 	want.SessionFile, want.AgentResumeGeneration = "/state/sessions/implementer.jsonl", 0
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim again: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
@@ -816,14 +900,14 @@ func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-implementer")
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
 	for _, agent := range []plan.AgentID{"step:1:a", "key:b"} {
 		want.SessionAgent = agent
-		if err := store.PutClaim(ctx, want); err != nil {
+		if _, err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put claim of agent %s: %v", agent, err)
 		}
 		sameClaim(t, onlyClaim(t, store), want)
@@ -838,7 +922,7 @@ func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 	want.State, want.Locator = supervise.StateLaunching, nil
 	want.LaunchFailureTimes = []time.Time{at(4), at(17)}
 	want.Readmissions = supervise.Readmissions{"LEGION-209": 12, "LEGION-208": 17}
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	got := onlyClaim(t, store)
@@ -852,7 +936,7 @@ func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 	sameClaim(t, got, want)
 
 	want.Readmissions = nil
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim with no failed launches: %v", err)
 	}
 	if stored := rowsAsText(t, store, `select concat(launch_failure_times::text, ' ', readmissions::text) from claims where token = $1`,
@@ -872,14 +956,14 @@ func TestAReviewersLaunchHeadRoundTrips(t *testing.T) {
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-reviewer")
 	want.Role = claim.RoleReviewer
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if got := onlyClaim(t, store); got.ReviewLaunchHead != "" || got.ReviewLaunchGeneration != 0 {
 		t.Fatalf("a claim no launch head was written for reads back %q at %d, want neither", got.ReviewLaunchHead, got.ReviewLaunchGeneration)
 	}
 	want.Generation, want.ReviewLaunchHead, want.ReviewLaunchGeneration = 4, "5e7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f90", 4
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim again: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
@@ -892,7 +976,7 @@ func TestAClaimsStartWorkRoundTrips(t *testing.T) {
 	want := tmuxClaim("legion-LEGION-209-implementer")
 	want.State, want.Generation, want.Locator = supervise.StateLaunching, 3, nil
 	want.Start = supervise.StartWork{Phase: phase.Testing, Generation: 3}
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if got := onlyClaim(t, store); got.Start != want.Start {
@@ -901,7 +985,7 @@ func TestAClaimsStartWorkRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 
 	want.Start = supervise.StartWork{}
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim again: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
@@ -918,7 +1002,7 @@ func TestAClaimRowFromBeforeTheReviewLaunchColumnsReadsAsNoRecordedLaunch(t *tes
 	}
 	want := tmuxClaim("legion-LEGION-209-reviewer")
 	want.Role, want.Generation, want.ReviewLaunchHead, want.ReviewLaunchGeneration = claim.RoleReviewer, 4, "5e7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f90", 4
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if _, err := store.pool.Exec(ctx, `update claims set review_launch_head = null, review_launch_generation = null where token = $1`,
@@ -935,7 +1019,7 @@ func TestAClaimsTurnTimesRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if got := onlyClaim(t, store); !got.LastTurnStart.IsZero() || !got.LastTurnEnd.IsZero() {
@@ -943,7 +1027,7 @@ func TestAClaimsTurnTimesRoundTrip(t *testing.T) {
 	}
 
 	c.LastTurnStart, c.LastTurnEnd = at(3), at(9)
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the worked claim: %v", err)
 	}
 	got := onlyClaim(t, store)
@@ -959,7 +1043,7 @@ func TestClaimCauseTimesSurviveAReload(t *testing.T) {
 	c := tmuxClaim("legion-LEGION-209-implementer")
 	put := func(what string) supervise.Claim {
 		t.Helper()
-		if err := store.PutClaim(ctx, c); err != nil {
+		if _, err := store.PutClaim(ctx, c); err != nil {
 			t.Fatalf("put the claim %s: %v", what, err)
 		}
 		return onlyClaim(t, store)
@@ -1002,7 +1086,7 @@ func TestAStartFailureTimeBeforeTheReadyIsReadAsNone(t *testing.T) {
 	c.LastDeathCause, c.LastDeathAt = "gone: pod legion-legion-209 ended: OOMKilled", at(2)
 	c.LastStartFailure, c.LastStartFailureAt = "the launcher refused the start: the pod was not ready", at(5)
 	c.LastReady = at(10)
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the rolled-back claim: %v", err)
 	}
 
@@ -1066,7 +1150,7 @@ func TestACauseAnEarlierReleaseWroteIsReadWithNoTime(t *testing.T) {
 
 func putAndRead(t *testing.T, store *Store, c supervise.Claim) supervise.Claim {
 	t.Helper()
-	if err := store.PutClaim(context.Background(), c); err != nil {
+	if _, err := store.PutClaim(context.Background(), c); err != nil {
 		t.Fatalf("put claim %s: %v", c.Token, err)
 	}
 	return onlyClaim(t, store)
@@ -1104,13 +1188,13 @@ func TestWhatAClaimsDeathWasChargedRoundTrips(t *testing.T) {
 	want := tmuxClaim("legion-LEGION-209-deathcharged")
 	want.State = supervise.StateWorking
 	want.DeathCharged = true
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
 	want.DeathCharged = false
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim again: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
@@ -1123,14 +1207,14 @@ func TestTheRoundAClaimLeftRoundTrips(t *testing.T) {
 	want := tmuxClaim("legion-LEGION-209-leftaround")
 	want.UpdateRound = supervise.PodRound("9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22")
 	want.UpdateLeftRound = want.UpdateRound
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
 	want.UpdateRound = ""
 	want.UpdateLeftRound = ""
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim again: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
@@ -1143,13 +1227,13 @@ func TestTheRepositoryARoundsPodWasBuiltFromRoundTrips(t *testing.T) {
 	want := tmuxClaim("legion-LEGION-209-repositoryround")
 	want.UpdateRound = supervise.PodRound("9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22")
 	want.UpdateRepository = ghrepo.MustParse("acme/widgets")
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
 	want.UpdateRound, want.UpdateRepository = "", ghrepo.Repository{}
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim again: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
@@ -1162,7 +1246,7 @@ func TestClaimsReadARoundsRepositoryForTheRoundItWasWrittenWithAlone(t *testing.
 	want := tmuxClaim("legion-LEGION-209-earlierround")
 	want.UpdateRound = supervise.PodRound("9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22")
 	want.UpdateRepository = ghrepo.MustParse("acme/widgets")
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	const next = "pod:4b8e1d60-3c92-4f7a-ae15-8d0c2b5f6a34"
@@ -1185,7 +1269,7 @@ func TestClaimsRefusesAStoredRoundRepositoryThatIsNoRepository(t *testing.T) {
 	stored := tmuxClaim("legion-LEGION-209-badrepository")
 	stored.UpdateRound = supervise.PodRound("9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22")
 	stored.UpdateRepository = ghrepo.MustParse("acme/widgets")
-	if err := store.PutClaim(ctx, stored); err != nil {
+	if _, err := store.PutClaim(ctx, stored); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if _, err := store.pool.Exec(ctx, `update claims set update_repository = 'acme widgets' where token = $1`,
@@ -1211,14 +1295,14 @@ func TestTheRepositoryAClaimsProcessWorksRoundTrips(t *testing.T) {
 	want := tmuxClaim("legion-LEGION-209-workingrepository")
 	for _, working := range []ghrepo.Repository{ghrepo.MustParse("acme/widgets"), {}} {
 		want.WorkingRepository = &working
-		if err := store.PutClaim(ctx, want); err != nil {
+		if _, err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put claim working %q: %v", working, err)
 		}
 		sameClaim(t, onlyClaim(t, store), want)
 	}
 
 	want.Locator, want.WorkingRepository = nil, nil
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim with no process: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
@@ -1231,7 +1315,7 @@ func TestClaimsReadTheRepositoryAProcessWorksForTheIncarnationItWasRecordedForAl
 	stored := tmuxClaim("legion-LEGION-209-earlierrelaunch")
 	working := ghrepo.MustParse("acme/widgets")
 	stored.WorkingRepository = &working
-	if err := store.PutClaim(ctx, stored); err != nil {
+	if _, err := store.PutClaim(ctx, stored); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if got := onlyClaim(t, store); got.WorkingRepository == nil || *got.WorkingRepository != working {
@@ -1251,12 +1335,12 @@ func TestClaimsReadTheRepositoryAProcessWorksForTheIncarnationItWasRecordedForAl
 			got.Locator, got.WorkingRepository, relaunched)
 	}
 
-	if _, err := store.pool.Exec(ctx, `update claims set locator = null, state = 'suspended' where token = $1`,
+	if _, err := store.pool.Exec(ctx, `update claims set locator = null, state = 'queued' where token = $1`,
 		string(stored.Token)); err != nil {
-		t.Fatalf("write the suspension as the earlier release writes it: %v", err)
+		t.Fatalf("write the end of the session as the earlier release writes it: %v", err)
 	}
 	if got := onlyClaim(t, store); got.Locator != nil || got.WorkingRepository != nil {
-		t.Fatalf("the suspended claim reads the process %+v working %v, want neither", got.Locator, got.WorkingRepository)
+		t.Fatalf("the queued claim reads the process %+v working %v, want neither", got.Locator, got.WorkingRepository)
 	}
 }
 
@@ -1267,7 +1351,7 @@ func TestClaimsRefusesAStoredWorkingRepositoryThatIsNoRepository(t *testing.T) {
 	stored := tmuxClaim("legion-LEGION-209-badworking")
 	working := ghrepo.MustParse("acme/widgets")
 	stored.WorkingRepository = &working
-	if err := store.PutClaim(ctx, stored); err != nil {
+	if _, err := store.PutClaim(ctx, stored); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if _, err := store.pool.Exec(ctx, `update claims set working_repository = 'acme widgets' where token = $1`,
@@ -1291,7 +1375,7 @@ func TestClaimsRefusesAStoredLocatorThatDoesNotValidate(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	stored := tmuxClaim("legion-LEGION-209-reviewer")
-	if err := store.PutClaim(ctx, stored); err != nil {
+	if _, err := store.PutClaim(ctx, stored); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	if _, err := store.pool.Exec(ctx,
@@ -1319,7 +1403,7 @@ func TestClaimByBootTokenHashFindsTheClaimCarryingIt(t *testing.T) {
 	implementer := tmuxClaim("legion-LEGION-209-implementer")
 	tester := tmuxClaim("legion-LEGION-209-tester")
 	for _, c := range []supervise.Claim{implementer, tester} {
-		if err := store.PutClaim(ctx, c); err != nil {
+		if _, err := store.PutClaim(ctx, c); err != nil {
 			t.Fatalf("put claim %s: %v", c.Token, err)
 		}
 	}
@@ -1351,7 +1435,7 @@ func TestReadClaimAnswersTheRowAndItsDelivery(t *testing.T) {
 		Generation: 4, QueuedAt: at(1), DeliveredAt: at(2)}
 	alone := tmuxClaim("legion-LEGION-209-tester")
 	for _, c := range []supervise.Claim{pending, alone} {
-		if err := store.PutClaim(ctx, c); err != nil {
+		if _, err := store.PutClaim(ctx, c); err != nil {
 			t.Fatalf("put claim %s: %v", c.Token, err)
 		}
 	}
@@ -1388,7 +1472,7 @@ func TestADeliveryIsPutConfirmedAndRetired(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-merger")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	delivery := supervise.Delivery{ID: "delivery-7", Task: "merge-ready check", QueuedAt: at(3)}
@@ -1407,7 +1491,7 @@ func TestADeliveryIsPutConfirmedAndRetired(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), c)
 
 	c.Pending = nil
-	if err := store.RetireDelivery(ctx, c, delivery.ID); err != nil {
+	if _, err := store.RetireDelivery(ctx, c, delivery.ID); err != nil {
 		t.Fatalf("retire delivery: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), c)
@@ -1418,7 +1502,7 @@ func TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-planner")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	delivery := supervise.Delivery{ID: "delivery-new", Task: "plan it", QueuedAt: at(6)}
@@ -1428,7 +1512,7 @@ func TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold(t *testing.T) {
 
 	stale := c
 	stale.ServingGeneration = 99
-	err := store.RetireDelivery(ctx, stale, "delivery-old")
+	_, err := store.RetireDelivery(ctx, stale, "delivery-old")
 	if err == nil {
 		t.Fatal("retired a delivery the claim does not hold")
 	}
@@ -1444,11 +1528,11 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-reviewer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 
-	err := store.RetireDelivery(ctx, c, "delivery-retired")
+	_, err := store.RetireDelivery(ctx, c, "delivery-retired")
 	if !errors.Is(err, supervise.ErrNoSuchDelivery) {
 		t.Fatalf("retiring against a row with no delivery = %v, want supervise.ErrNoSuchDelivery", err)
 	}
@@ -1461,7 +1545,7 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 		t.Fatalf("put the other delivery: %v", err)
 	}
 
-	err = store.RetireDelivery(ctx, c, "delivery-old")
+	_, err = store.RetireDelivery(ctx, c, "delivery-old")
 	if !errors.Is(err, supervise.ErrOtherDelivery) {
 		t.Fatalf("retiring against a row holding another delivery = %v, want supervise.ErrOtherDelivery", err)
 	}
@@ -1494,7 +1578,7 @@ func TestPutClaimAndDeliveryWritesBothOrNeither(t *testing.T) {
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-212-tester")
 	c.State = supervise.StateIdle
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 
@@ -1502,7 +1586,7 @@ func TestPutClaimAndDeliveryWritesBothOrNeither(t *testing.T) {
 	working.State = supervise.StateWorking
 	confirmed := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1),
 		DeliveredAt: at(2), ConfirmedAt: at(3), Generation: math.MaxUint64}
-	if err := store.PutClaimAndDelivery(ctx, working, confirmed); err == nil {
+	if _, err := store.PutClaimAndDelivery(ctx, working, confirmed); err == nil {
 		t.Fatal("wrote a delivery whose generation no bigint holds")
 	}
 
@@ -1524,7 +1608,7 @@ func TestAClaimsEnrollmentRoundTrips(t *testing.T) {
 			Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: "pod-uid-3", Container: "roles", Generation: 3}},
 		Enrollment: &supervise.Enrollment{ID: "enr-1", Incarnation: "pod-uid-3/3"},
 	}
-	if err := s.PutClaim(ctx, c); err != nil {
+	if _, err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	claims, err := everyStoredClaim(ctx, s)
@@ -1535,7 +1619,7 @@ func TestAClaimsEnrollmentRoundTrips(t *testing.T) {
 		t.Fatalf("read back %+v", claims)
 	}
 	c.Enrollment = nil
-	if err := s.PutClaim(ctx, c); err != nil {
+	if _, err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	claims, _ = everyStoredClaim(ctx, s)
@@ -1552,12 +1636,12 @@ func TestAClaimsPodSessionRegistrationRoundTripsIndependentlyOfEnrollment(t *tes
 	for _, marker := range []string{"", c.Locator.Incarnation, "an-older-incarnation", ""} {
 		c.PodSessionRegistered = marker
 		c.Enrollment = &supervise.Enrollment{ID: "enr-1", Incarnation: c.Locator.Incarnation}
-		if err := s.PutClaim(ctx, c); err != nil {
+		if _, err := s.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		sameClaim(t, onlyClaim(t, s), c)
 		supervise.ClearEnrollment(&c)
-		if err := s.PutClaim(ctx, c); err != nil {
+		if _, err := s.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		sameClaim(t, onlyClaim(t, s), c)
@@ -1576,34 +1660,8 @@ func TestAnEnrollmentWithoutAnIncarnationIsRefusedByTheSchema(t *testing.T) {
 	s := migratedStore(t)
 	c := supervise.Claim{Token: "legion-LEGION-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
 		Role: claim.RoleTester, State: supervise.StateQueued, Enrollment: &supervise.Enrollment{ID: "enr-1"}}
-	if err := s.PutClaim(context.Background(), c); err == nil {
+	if _, err := s.PutClaim(context.Background(), c); err == nil {
 		t.Fatal("an enrollment naming no incarnation was stored")
-	}
-}
-
-func TestASuspendedClaimsSourceRoundTripsAndTheSchemaRefusesAnUnknownOne(t *testing.T) {
-	t.Parallel()
-	s := migratedStore(t)
-	ctx := context.Background()
-	for _, by := range []supervise.SuspendSource{supervise.SuspendedByOperator, supervise.SuspendedByController,
-		supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased, ""} {
-		c := supervise.Claim{Token: "legion-LEGION-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
-			Role: claim.RoleTester, Generation: 2, State: supervise.StateSuspended, Session: "ses_tester", SuspendedBy: by}
-		if err := s.PutClaim(ctx, c); err != nil {
-			t.Fatalf("put a claim suspended by %q: %v", by, err)
-		}
-		claims, err := everyStoredClaim(ctx, s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(claims) != 1 || claims[0].SuspendedBy != by {
-			t.Fatalf("a claim suspended by %q read back as %+v", by, claims)
-		}
-	}
-	c := supervise.Claim{Token: "legion-LEGION-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
-		Role: claim.RoleTester, State: supervise.StateSuspended, SuspendedBy: "someone"}
-	if err := s.PutClaim(ctx, c); err == nil {
-		t.Fatal("a claim suspended by an unknown source was stored")
 	}
 }
 
@@ -1619,7 +1677,7 @@ func TestTheControllersClaimRoundTripsWithNoIssueAndNoTree(t *testing.T) {
 		State:         supervise.StateLaunching,
 		BootTokenHash: []byte("boot-token-hash"),
 	}
-	if err := store.PutClaim(ctx, want); err != nil {
+	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put the controller's claim: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
@@ -1636,7 +1694,7 @@ func TestTheSchemaRefusesAControllerClaimOnAnIssueAndAWorkflowClaimOnNone(t *tes
 		{Token: "legion-legion-controller", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleController, State: supervise.StateQueued},
 		{Token: "legion-legion-architect", Project: "legion", Role: claim.RoleArchitect, State: supervise.StateQueued},
 	} {
-		if err := s.PutClaim(context.Background(), c); err == nil {
+		if _, err := s.PutClaim(context.Background(), c); err == nil {
 			t.Errorf("stored %s on role %s with issue %q and tree %q", c.Token, c.Role, c.Issue, c.Tree)
 		}
 	}
@@ -1662,7 +1720,7 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 		if withLocator {
 			implementer.Locator = locator
 		}
-		if err := store.PutClaim(ctx, implementer); err != nil {
+		if _, err := store.PutClaim(ctx, implementer); err != nil {
 			t.Fatalf("put %s %s: %v", implementer.Token, state, err)
 		}
 	}
@@ -1678,8 +1736,8 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 		state       supervise.ClaimState
 		withLocator bool
 	}{
-		{"a launch whose outcome is uncertain", supervise.StateLaunchUncertain, false},
-		{"a suspended claim that still records a locator", supervise.StateSuspended, true},
+		{"a launch whose outcome is uncertain", supervise.StateLaunching, false},
+		{"a queued claim that still records a locator", supervise.StateQueued, true},
 		{"an idle claim with its locator", supervise.StateIdle, true},
 	} {
 		put(tc.state, tc.withLocator)
@@ -1692,8 +1750,8 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 	}
 	other := tmuxClaim("legion-LEGION-210-implementer")
 	other.Issue = "LEGION-210"
-	put(supervise.StateSuspended, false)
-	if err := store.PutClaim(ctx, other); err != nil {
+	put(supervise.StateQueued, false)
+	if _, err := store.PutClaim(ctx, other); err != nil {
 		t.Fatalf("put %s: %v", other.Token, err)
 	}
 	if got := elsewhere("LEGION-209"); got != "" {
@@ -1701,30 +1759,57 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 	}
 }
 
-func TestClaimUnretiredIsEveryStoredStateButRetired(t *testing.T) {
+func TestClaimLiveIsEveryClaimTheDesiredStateCanStillWant(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
-	controller := tmuxClaim(claim.ControllerToken("legion"))
-	controller.Tree, controller.Issue, controller.Role, controller.Locator = "", "", claim.RoleController, nil
-	unretired := func() bool {
+	live := func(token claim.Token) bool {
 		t.Helper()
-		got, err := store.ClaimUnretired(ctx, controller.Token)
+		got, err := store.ClaimLive(ctx, token)
 		if err != nil {
-			t.Fatalf("ClaimUnretired(%s): %v", controller.Token, err)
+			t.Fatalf("ClaimLive(%s): %v", token, err)
 		}
 		return got
 	}
-	if unretired() {
-		t.Fatalf("ClaimUnretired(%s) with no claim stored = true, want false", controller.Token)
+	controller := tmuxClaim(claim.ControllerToken("legion"))
+	controller.Tree, controller.Issue, controller.Role, controller.Locator = "", "", claim.RoleController, nil
+	if live(controller.Token) {
+		t.Fatalf("ClaimLive(%s) with no claim stored = true, want false", controller.Token)
 	}
 	for _, state := range supervise.States() {
 		controller.State = state
-		if err := store.PutClaim(ctx, controller); err != nil {
+		if _, err := store.PutClaim(ctx, controller); err != nil {
 			t.Fatalf("put %s %s: %v", controller.Token, state, err)
 		}
-		if got, want := unretired(), state != supervise.StateRetired; got != want {
-			t.Errorf("ClaimUnretired of a %s claim = %t, want %t", state, got, want)
+		if !live(controller.Token) {
+			t.Errorf("ClaimLive of a %s controller claim = false, want true", state)
+		}
+	}
+
+	execAll(t, store, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1)`)
+	worker := tmuxClaim("legion-legion-legion-208-implementer")
+	worker.Locator, worker.Issue, worker.Tree = nil, "LEGION-208", "LEGION-208"
+	for _, tc := range []struct {
+		status string
+		state  supervise.ClaimState
+		want   bool
+	}{
+		{"in_progress", supervise.StateQueued, true},
+		{"backlog", supervise.StateQueued, true},
+		{"done", supervise.StateQueued, false},
+		{"icebox", supervise.StateQueued, false},
+		{"triage", supervise.StateQueued, false},
+		{"done", supervise.StateFailed, true},
+		{"done", supervise.StateIdle, true},
+	} {
+		execAll(t, store, `update issues set status = '`+tc.status+`' where key = 'LEGION-208'`)
+		worker.State = tc.state
+		if _, err := store.PutClaim(ctx, worker); err != nil {
+			t.Fatalf("put %s %s: %v", worker.Token, tc.state, err)
+		}
+		if got := live(worker.Token); got != tc.want {
+			t.Errorf("ClaimLive of a %s claim of an issue %s = %t, want %t", tc.state, tc.status, got, tc.want)
 		}
 	}
 }
@@ -1745,7 +1830,7 @@ func TestAnActivityReportNeverOverwritesANewerOne(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 
@@ -1792,7 +1877,7 @@ func TestAnActivityReportDatedAheadOfTheDaemonIsBoundedToItsReceipt(t *testing.T
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-210-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 
@@ -1848,7 +1933,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	worker := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 4, ServingGeneration: 1,
 		State: supervise.StateReady, Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}
-	if err := st.PutClaim(ctx, worker); err != nil {
+	if _, err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatalf("record the worker's claim: %v", err)
 	}
 	dead := activityReport{at: time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond), background: true,
@@ -1862,12 +1947,13 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	}
 
 	readers := []struct {
-		name  string
-		kinds bool
-		read  func(*testing.T) activityReport
+		name     string
+		kinds    bool
+		reminder bool
+		read     func(*testing.T) activityReport
 	}{
 		{
-			name: "the sweep's claim read", kinds: true,
+			name: "the sweep's claim read", kinds: true, reminder: true,
 			read: func(t *testing.T) activityReport {
 				t.Helper()
 				held, err := everyStoredClaim(ctx, st)
@@ -1882,26 +1968,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 			},
 		},
 		{
-			name: "the rules' role-claim read",
-			read: func(t *testing.T) activityReport {
-				t.Helper()
-				var held *record.RoleClaim
-				if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-					claims, err := record.NewStore().RoleClaims(ctx, tx, []claim.Token{token})
-					held = claims[token]
-					return err
-				}); err != nil {
-					t.Fatalf("read the role claim of %s: %v", token, err)
-				}
-				if held == nil {
-					t.Fatalf("the record holds no claim of %s", token)
-				}
-				return activityReport{at: held.ActivityAt, background: held.ActivityBackground,
-					reminder: held.ActivityNextReminderAt}
-			},
-		},
-		{
-			name: "the idle release's claim read", kinds: true,
+			name: "the pod pass's claim read", kinds: true,
 			read: func(t *testing.T) activityReport {
 				t.Helper()
 				view := idleViewOf(t, st, rootIssue)
@@ -1909,8 +1976,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 					t.Fatalf("the idle view's claims = %+v, want the one worker's", view.Claims)
 				}
 				got := view.Claims[0]
-				return activityReport{at: got.ActivityAt, background: got.ActivityBackground,
-					kinds: got.ActivityKinds, reminder: got.ActivityNextReminderAt}
+				return activityReport{at: got.ActivityAt, background: got.ActivityBackground, kinds: got.ActivityKinds}
 			},
 		},
 	}
@@ -1918,7 +1984,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 		t.Helper()
 		for _, reader := range readers {
 			got := reader.read(t)
-			if !got.at.Equal(want.at) || got.background != want.background || !got.reminder.Equal(want.reminder) {
+			if !got.at.Equal(want.at) || got.background != want.background || (reader.reminder && !got.reminder.Equal(want.reminder)) {
 				t.Errorf("%s reads %+v %s, want the whole report made at %s, background %t, with its reminder due at %s",
 					reader.name, got, when, want.at, want.background, want.reminder)
 			}
@@ -1941,14 +2007,14 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	whole(t, dead, "while the process that made it is the one running")
 
 	worker.State = supervise.StateIdle
-	if err := st.PutClaim(ctx, worker); err != nil {
+	if _, err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatalf("record the worker gone idle: %v", err)
 	}
 	whole(t, dead, "after a write that kept the generation")
 
 	worker.Generation++
 	worker.State = supervise.StateLaunching
-	if err := st.PutClaim(ctx, worker); err != nil {
+	if _, err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatalf("record the launch that replaced the worker's process: %v", err)
 	}
 	none(t, "after the launch that replaced the process that made it")
@@ -1969,13 +2035,13 @@ func TestAnActivityReportOfALaunchThatIsGoneIsRefused(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-212-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	old := c.Generation
 	c.Generation++
 	c.State = supervise.StateLaunching
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("record the launch that replaced the process: %v", err)
 	}
 
@@ -2007,7 +2073,7 @@ func TestAnActivityReportKeepsOnlyTheKnownKinds(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-211-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 
@@ -2086,7 +2152,7 @@ func TestAStepRecordRoundTripsThroughAReopenedStore(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 
@@ -2118,7 +2184,7 @@ func TestPutClaimLeavesTheStepRecordAlone(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-210-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	step := aBashStep()
@@ -2128,7 +2194,7 @@ func TestPutClaimLeavesTheStepRecordAlone(t *testing.T) {
 	}
 
 	c.State = supervise.StateWorking
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the claim again: %v", err)
 	}
 
@@ -2141,7 +2207,7 @@ func TestAStepOlderThanTheRecordedStepDoesNotMoveItBack(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-211-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	newest := aBashStep()
@@ -2177,7 +2243,7 @@ func TestAStepWithNoTimeOfItsOwnRecordsItsCallAndLeavesTheLastStep(t *testing.T)
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-212-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	live := aBashStep()
@@ -2202,7 +2268,7 @@ func TestATurnsStartMovesTheTurnAndKeepsTheCallTheRecordNames(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-213-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	hung := aBashStep()
@@ -2226,7 +2292,7 @@ func TestALaterCallOverwritesEveryFieldOfTheStepRecord(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-214-implementer")
-	if err := store.PutClaim(ctx, c); err != nil {
+	if _, err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	first := aBashStep()
@@ -2275,7 +2341,7 @@ func TestAClaimWriteWithAProcessRecordsItsLaunchOnce(t *testing.T) {
 		if withLocator {
 			c.Locator = locator
 		}
-		if err := store.PutClaim(ctx, c); err != nil {
+		if _, err := store.PutClaim(ctx, c); err != nil {
 			t.Fatalf("%s: put the claim: %v", what, err)
 		}
 		if got := launches(); !slices.Equal(got, want) {
@@ -2295,7 +2361,7 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	ctx := t.Context()
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	mark := func(at, stands time.Time) {
@@ -2322,12 +2388,12 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	mark(at.Add(time.Minute), at.Add(time.Minute))
 	mark(at, at)
 	mark(at.Add(time.Hour), at)
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	read(at, true)
 	c.LastTurnStart = at
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	read(at, false)
@@ -2336,13 +2402,26 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	mark(at.Add(-time.Minute), next)
 	read(next, true)
 
-	c.State = supervise.StateRetired
-	if err := st.PutClaim(ctx, c); err != nil {
+	c.State, c.Locator = supervise.StateQueued, nil
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	read(time.Time{}, false)
-	mark(next.Add(time.Minute), time.Time{})
+	woken := next.Add(time.Minute)
+	mark(woken, woken)
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	read(woken, true)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-209', 'LEGION-209', 'LEGION', 'a closed issue', 'done', 1, 'done', 'A', 1)`)
 	read(time.Time{}, false)
+	retro := next.Add(time.Hour)
+	mark(retro, retro)
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	read(retro, true)
 }
 
 func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
@@ -2355,19 +2434,19 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		want  string
 	}{
 		{supervise.StateIdle, "none"},
-		{supervise.StateQueued, "this write"},
+		{supervise.StateQueued, "none"},
+		{supervise.StateLaunching, "this write"},
 		{supervise.StateLaunching, "the first start"},
-		{supervise.StateLaunchUncertain, "the first start"},
 		{supervise.StateShimConnected, "the first start"},
 		{supervise.StateRegistered, "the first start"},
 		{supervise.StateReady, "none"},
 		{supervise.StateWorking, "none"},
-		{supervise.StateSuspended, "none"},
+		{supervise.StateQueued, "none"},
 		{supervise.StateLaunching, "this write"},
-		{supervise.StateQueued, "the first start"},
+		{supervise.StateQueued, "none"},
 		{supervise.StateFailed, "none"},
 		{supervise.StateShimConnected, "this write"},
-		{supervise.StateRetired, "none"},
+		{supervise.StateQueued, "none"},
 	} {
 		read, written := putSlotsReadingClaim(t, st, claim.RoleArchitect, step.state, nil)
 		var want time.Time
@@ -2384,7 +2463,7 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 
 	since := func(read record.HolderClaim) *time.Time {
 		facts := record.HolderFacts{Issue: record.Issue{Key: "ACME-1"}}
-		record.HolderClaimFacts(&facts, []record.HolderClaim{read}, nil)
+		record.HolderClaimFacts(&facts, []record.HolderClaim{read})
 		_, at := record.HolderStateOf(facts)
 		return at
 	}

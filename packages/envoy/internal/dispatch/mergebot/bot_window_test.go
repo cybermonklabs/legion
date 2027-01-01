@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -18,15 +18,17 @@ import (
 )
 
 type botWindow struct {
-	h       *mergewindowtest.Harness
-	bot     *mergebot.Bot
-	store   *mergebotstore.Store
-	gh      *fakeReads
-	head    string
-	hooked  atomic.Int32
-	mu      sync.Mutex
-	failing bool
-	asked   int
+	h         *mergewindowtest.Harness
+	bot       *mergebot.Bot
+	store     *mergebotstore.Store
+	gh        *fakeReads
+	head      string
+	hooked    atomic.Int32
+	mu        sync.Mutex
+	failing   bool
+	undecided bool
+	records   []string
+	asked     int
 }
 
 func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
@@ -41,7 +43,7 @@ func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 	h.OpenLinked(1, "ACME-1", w.head, "b1", "main")
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
 	h.Approve(1, w.head)
-	h.CI.Failed(w.head, "pr-title", "private-names")
+	h.CI.Failed(w.head, "pr-title")
 	if len(lacks) > 0 {
 		h.CI.Lacks(w.head, lacks...)
 		h.SettleAsRecorded(1, w.head)
@@ -54,10 +56,13 @@ func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.asked++
-			if w.failing {
-				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}}, nil
+			if w.undecided {
+				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}, RecordUndecided: []string{"c-ready"}, RecordKeys: w.records}, nil
 			}
-			return mergebot.IssueResults{Read: true}, nil
+			if w.failing {
+				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}, RecordKeys: w.records}, nil
+			}
+			return mergebot.IssueResults{Read: true, RecordKeys: w.records}, nil
 		}}
 	h.Evaluator.OnPass = w.bot.OnPass
 	h.Evaluator.WantsJudgement = w.bot.WantsJudgement

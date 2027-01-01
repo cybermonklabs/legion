@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -45,7 +46,7 @@ func TestPodUpdateAskTheEarlierReleaseQueuedAndMarkedIsDeliveredOnceAfterTheCuto
 	}
 	if written, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{
 		Role: claim.RoleImplementer, Round: podUpdateRound, Pod: podUpdatePod,
-		Text: supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound),
+		Text: supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound, false),
 	}); err != nil || !written {
 		t.Fatalf("queue the earlier release's ask = %t, %v; want it written", written, err)
 	}
@@ -220,7 +221,7 @@ func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *test
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-			text := supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound)
+			text := supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound, false)
 			for range 2 {
 				if written, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{
 					Role: claim.RoleImplementer, Round: podUpdateRound, Pod: podUpdatePod, Text: text,
@@ -281,7 +282,7 @@ func TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued(t *testing.
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			rig.awaitRound(claim.RoleTester, podUpdateRound)
-			text := supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound)
+			text := supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound, false)
 			if written, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{
 				Role: tc.role, Claim: tc.queued, Round: podUpdateRound, Pod: podUpdatePod, Text: text,
 			}); err != nil || !written {
@@ -364,20 +365,20 @@ func TestPodUpdateAskWaitsWhileItsClaimsLockIsHeldAndIsDeliveredOnce(t *testing.
 }
 
 type stoppingPublisher struct {
-	outboxNotices
+	notify.Roles
 	cancel context.CancelFunc
 }
 
-func (p stoppingPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
-	holder, err := p.outboxNotices.Publish(ctx, topic, message, payload, key)
+func (p stoppingPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	published, err := p.Roles.Publish(ctx, topic, message, payload, key)
 	p.cancel()
-	return holder, err
+	return published, err
 }
 
-func (p stoppingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
-	kept, holder, err := p.outboxNotices.PublishKept(ctx, topic, message, payload, key)
+func (p stoppingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	published, err := p.Roles.PublishKept(ctx, topic, message, payload, key)
 	p.cancel()
-	return kept, holder, err
+	return published, err
 }
 
 func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
@@ -391,7 +392,7 @@ func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 
 	stopping, stop := context.WithCancel(rig.ctx)
 	defer stop()
-	rig.lane.notices = stoppingPublisher{outboxNotices: rig.listener, cancel: stop}
+	rig.lane.notices = stoppingPublisher{Roles: rig.listener, cancel: stop}
 	testwait.Eventually(t, "the ask delivered as the daemon stopped to finish", func() bool {
 		err := rig.lane.execute(stopping, row)
 		if errors.Is(err, supervise.ErrMachineBusy) {

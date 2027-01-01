@@ -2,23 +2,27 @@
 title: CI backfill
 ---
 
-`envoy-dispatch ci-backfill` reads from GitHub the CI of each head whose CI record holds no row or is not whole, and publishes each object it reads on the CI lane, where the [CI intake](/legion/dispatch/server/ci-intake/) applies it.
+`envoy-dispatch ci-backfill` reads from GitHub the CI of each head whose CI record holds no row or is not whole, and publishes what it reads for the [CI intake](/legion/dispatch/server/ci-intake/) to apply.
 It reads the head and the former heads of each open pull request, and the head of each pull request merged in the last 30 days.
 It lists those heads once, when it starts, and skips a head that has become whole by the time it reaches it (`ci-backfill: head whole before read`).
-It writes no table of the record, and keeps nothing between runs.
+It writes no table of the record.
 The server never runs it: run it as a Kubernetes Job, as [Starting a run](#starting-a-run) says.
 
 Run it:
 
 - once, at the deploy of the release that brings the CI record's repair step;
 
-- again in full after an outage of the CI lane, a rollback of the webhook listener, a rollback of the listener's CI copies, or a roll forward after Dispatch's pin moved back past the release that brings the CI-lane intake;
+- again in full after a recorded lane gap whose loss the repair could not name, which it logs with the reason `receipt_window_incomplete` or as `dispatch ci loss recovery: unknown`, an outage of the CI lane, a rollback of the webhook listener, or a rollback of the listener's CI copies; where the [CI lane](/legion/dispatch/server/ci-lane/) asks for a new activation, run it after that activation;
 
-- with `--statuses-only` after a recorded lane gap, as the gap's alert says: it then reads only the status list of each open pull request's current head whose record holds a row and is not whole. A head whose record holds no row is left to the full run: a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
+- with `--statuses-only` after a recorded lane gap whose loss the repair could name:
+  it then reads only the status list of each open pull request's current head whose record holds a row and is not whole.
+  A head whose record holds no row is left to the full run:
+  a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
 
 Run one backfill at a time, and start none within 60 minutes of the previous run's last call, which its last line names (`last call`).
 
-The command refuses to start, full or `--statuses-only`, before the CI lane's first activation, while the lane is suspended, and until the database's clock is more than 10 minutes past the latest activation's time ([CI lane](/legion/dispatch/server/ci-lane/)), so its listing includes the heads pushed within the activation's 5-minute margin. It exits 2 and names the time after which it starts.
+The command refuses to start, full or `--statuses-only`, before the CI lane's first activation, while the lane is suspended, and until the database's clock is more than 10 minutes past the latest activation's time ([CI lane](/legion/dispatch/server/ci-lane/)), so its listing includes the heads pushed within the activation's 5-minute margin.
+It exits 2 and names the time after which it starts.
 
 ## Starting a run
 
@@ -31,12 +35,13 @@ The command refuses to start, full or `--statuses-only`, before the CI lane's fi
 - the command runs on the app's image, with each setting it reads that the app's container sets, such as `DATABASE_URL`, `NATS_URLS`, `ENVOY_ALLOW_REMOTE_NATS`, the NATS credential's file, `DISPATCH_APP_CLIENT_ID` and `DISPATCH_APP_PEM_B64`, each set as the app sets it: a value from a Secret stays a reference to that Secret, so the Job holds no secret;
 
 - the pod mounts the app's volume of the NATS credential, the projected token or the seed, where the app mounts it.
+  If the app sets `ENVOY_MESSAGE_ID_KEY_FILE`, it also mounts that file's volume at the app's path.
 
 The Job takes nothing else of the app.
 Its `backoffLimit: 0` and `restartPolicy: Never` keep Kubernetes from starting it again.
 
-Run the commands below from a checkout of the release that is deployed, with a login that may read the Deployment and create Jobs in Dispatch's namespace.
-Where a deployment gives that only through a cluster-admin entitlement, take the entitlement first, as the deployment's own runbook says; the one-off pod of the infra README's [The pods](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#the-pods) needs the same login.
+Run the commands below from a checkout of the release that is deployed, with a login that may read the Deployment, create Jobs and read their logs in Dispatch's namespace.
+Where a deployment gives that only through a cluster-admin entitlement, take the entitlement first, as the deployment's own runbook says; the one-off pod needs the same login.
 
 ```sh
 kubectl -n <namespace> get deployment <hostname> -o json |
@@ -51,7 +56,7 @@ What follows `--args --` is the run's own arguments, the only values to fill in:
 
 - `--hours <HH-HH>`, or nothing to send in every hour ([The window](#the-window));
 
-- `--statuses-only` after a recorded lane gap.
+- `--statuses-only` after a recorded lane gap whose loss the repair could name.
 
 `kubectl create` prints the Job's name, `job.batch/dispatch-ci-backfill-<suffix>`.
 Read the run's output, its last line among it, with `kubectl -n <namespace> logs job/dispatch-ci-backfill-<suffix> -c ci-backfill`.
@@ -69,39 +74,58 @@ Choose the hours in which the installations' own steady use is lowest, so the re
 ## The readings and the allowance
 
 `--steady-hour <owner>=<core_used>` is required once for each installation whose heads the run reads.
-Its value is the largest `core_used` of the installation's last rate reading before each reset, among those whose reset falls between the window's start and 60 minutes after its end, on any of the last 7 days.
-Read those readings in Cloud Logging, over the last 7 days, with this query:
+Its value is the largest `core_used` of the installation's last rate reading before each reset, among those whose reset falls between the window's start and 60 minutes after its end, on any of the 7 latest days on which no backfill ran.
+Read those readings in Cloud Logging, over those days, with this query.
+It names the message under two keys, because the lines that an older build of Dispatch wrote on those days hold it in `msg` and not in `message`:
 
 ```
-jsonPayload.msg="github_rate_reading" AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.before_reset=true
+(jsonPayload.message="github_rate_reading" OR jsonPayload.msg="github_rate_reading") AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.before_reset=true
 ```
 
-Take the largest `jsonPayload.core_used` among the lines whose `jsonPayload.core_reset` falls between the window's start and 60 minutes after its end, on any day; without `--hours`, the largest of all of them.
+Take the largest `jsonPayload.core_used` among the lines whose `jsonPayload.core_reset` falls between the window's start and 60 minutes after its end, on any of those days; without `--hours`, the largest of all of them.
+Leave out the days on which a backfill ran, and each reset within 60 minutes after a run's last call.
+Count the `core_used` of the lines of this second query, which names both keys for the same reason, by the same rule:
+
+```
+(jsonPayload.message="github_rate_conflict" OR jsonPayload.msg="github_rate_conflict") AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.counter="core"
+```
 
 At its start the command reads each installation's limit, the `X-RateLimit-Limit` of `GET /rate_limit`, and computes the installation's allowance: 40 % of the limit less the reading.
 It refuses an installation whose allowance is zero or less, naming the reading and the limit, and reads the others.
 It keeps its own calls of each installation within the allowance in any 60 minutes, at most one a second.
 It waits for the reset while GitHub's remaining count is at or under 60 % of the limit.
 It stops an installation whose answer carries no `X-RateLimit-Limit` or `X-RateLimit-Remaining`, with `ci-backfill: <owner>: GitHub's answer carried no X-RateLimit-<name>`.
-Every request it sends carries `User-Agent: envoy-dispatch-ci-backfill`, and Dispatch's rate counter counts its calls under the caller kind `ci_backfill`.
+Every request it sends carries `User-Agent: envoy-dispatch-ci-backfill`.
 
 ## The last line
 
 Once the CI intake has applied every answer the run published, the command reads each head again and prints its last line:
 
 ```
-ci-backfill: started <RFC 3339>, last call <RFC 3339>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: reading <core_used>, limit <limit>, allowance <allowance>
+ci-backfill: started <RFC 3339>, last call <RFC 3339 or none>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: reading <core_used>, limit <limit>, allowance <allowance>
 ```
 
-`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them the run read: the others read whole when the run listed them, or by the time it reached them (`<s>`).
+`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them whose read the run began; `<s>` counts those that it skipped because they had come to read whole since the listing.
 `<c>` leaves out `GET /rate_limit`, which GitHub does not count.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
 The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
 
-After an activation of the CI lane, the record holds what it cannot prove was made after the activation (INFRA-7179 spec v26). A stored fact counts as made after only when GitHub's time for it is more than 5 minutes past the activation's time: a status's `created_at`, a check run's suite's `created_at` (never the run's `started_at`, which its App sets), a suite's `created_at`, and a workflow run or job's own attempt's `run_started_at`; a fact with no such time counts as before.
+After an activation of the CI lane, the record holds what it cannot prove was made after the activation.
+A stored fact counts as made after only when GitHub's time for it is more than 5 minutes past the activation's time:
+a status's `created_at`, a check run's suite's `created_at` (never the run's `started_at`, which its App sets), a suite's `created_at`, and a workflow run or job's own attempt's `run_started_at`;
+a fact with no such time counts as before.
 
 - A name or context whose newest stored fact was made before reads `before_activation` until a newer fact of it made after arrives, or a full run covers its head.
-- The head of such a fact, or of a status a newer one replaced, is held as a whole (`head_before_activation`, which touches every name) until a full run made after the activation covers it: the run reads the head's check runs, suites and workflow runs, and its status list to the list's end (no next page; a last page of exactly 100 statuses with no next page is the end) within 10 pages, whatever contexts the record holds, and then publishes one `lane_start_cover` answer, after every other answer of the head, naming each of them. The CI intake records the cover once each of those answers is applied. A list cut at 10 pages, a failed page or a failed read publishes no cover, and the head stays held; `--statuses-only` covers none. `<v>` counts the heads covered.
-- `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads: each reads `unread`, with the rule named, until a later run reads it or a newer fact clears it. Run the backfill again while `<h>` is not 0.
-Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
-An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.
+
+- The head of such a fact, or of a status a newer one replaced, is held as a whole (`head_before_activation`, which touches every name) until a full run made after the activation covers it:
+  the run reads the head's check runs, suites and workflow runs, and its status list to the list's end (no next page;
+  a last page of exactly 100 statuses with no next page is the end) within 10 pages, whatever contexts the record holds, and then publishes one `lane_start_cover` answer, after every other answer of the head, naming each of them.
+  The CI intake records the cover once each of those answers is applied.
+  A list cut at 10 pages, a failed page or a failed read publishes no cover, and the head stays held; `--statuses-only` covers none.
+  `<v>` counts the heads covered.
+
+- `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads.
+  An exit code of 0 does not mean that the record is complete.
+  Run the backfill again while `<h>` is not 0, until a run that was neither refused nor stopped early no longer lowers it, and fails only heads that the run before failed too: a head whose status list is cut stays held on every run.
+  Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
+  An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.

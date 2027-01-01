@@ -108,6 +108,12 @@
         "null"
       ]
     },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "reply_block": {
       "anyOf": [
         {
@@ -146,7 +152,7 @@
     "suggestion": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/Suggestion"
+          "$ref": "#/components/schemas/SuggestionWithTrees"
         },
         {
           "type": "null"

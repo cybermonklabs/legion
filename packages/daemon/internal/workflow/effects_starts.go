@@ -16,21 +16,25 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 }
 
 func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks) error {
-	if begun.StartFirst {
-		return e.startWith(ctx, tx, s, role, begun, marks, firstStartPull)
-	}
-	pull, err := e.savedPull(ctx, tx, s, begun.StartPull)
+	pull, err := e.waitedPull(ctx, tx, s, begun)
 	if err != nil {
 		return err
 	}
 	return e.startWith(ctx, tx, s, role, begun, marks, pull)
 }
 
+func (e *Engine) waitedPull(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart) (taskPull, error) {
+	if begun.StartFirst {
+		return firstStartPull, nil
+	}
+	return e.savedPull(ctx, tx, s, begun.StartPull)
+}
+
 func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks, pull taskPull) error {
 	if begun.Readmission == nil {
 		begun.Readmission = readmissionIn(ctx, s.issue.Key)
 	}
-	if role == "" && s.walk.Wait != record.StepWaitJoin {
+	if role == "" || s.walk.Wait == record.StepWaitJoin {
 		return nil
 	}
 	var err error
@@ -49,9 +53,6 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		begun.StartPull = pull.snapshot()
 	}
 	begun.StartFirst = pull.first
-	if s.walk.Wait == record.StepWaitJoin {
-		return e.waitForJoin(ctx, tx, s, role, begun)
-	}
 	if err := e.reviveArchitect(ctx, tx, s.issue, s.workPhase()); err != nil {
 		return err
 	}
@@ -114,19 +115,6 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 	return e.started(ctx, tx, s, role, sent, entry, marks)
 }
 
-func (e *Engine) waitForJoin(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
-	issue, w := s.issue, s.walk
-	if err := e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: w.Task, Attempt: w.JoinAttempt}); err != nil {
-		return err
-	}
-	if err := e.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, w.Task, begun); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: a step waits for the join of its task's needs", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
-		"place", placeWords(w.Place), "role", role, "needs", w.Needs, "attempt", w.JoinAttempt)
-	return nil
-}
-
 type stepAgents struct{ claim, planned claim.Agent }
 
 func stepAgentsAt(w Walk) (stepAgents, bool) {
@@ -167,7 +155,7 @@ func (e *Engine) reviveArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || !child {
 		return err
 	}
-	if run.Claim == nil || run.Claim.State != supervise.StateFailed {
+	if run.Claim == nil || !supervise.IsGone(run.Claim.State) {
 		return nil
 	}
 	if architectStartQueued(run, at) {
@@ -204,15 +192,40 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 	return queuedStartActs(run, 0, "") || queuedStartActs(run, 0, current)
 }
 
-func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.SuperviseRequest, error) {
-	requested, err := changeCarriesRequest(ctx, tx, e.store, issue)
+func (e *Engine) StartAdmittedChildArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	start, err := e.childArchitectStart(ctx, tx, issue)
 	if err != nil {
-		return record.SuperviseRequest{}, err
+		return err
 	}
+	return e.enqueue(ctx, tx, issue.Key, start)
+}
+
+func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.SuperviseRequest, error) {
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.GenerationOf("start", claim.RoleArchitect),
 		Readmission: issue.Readmitted()}
-	if requested {
-		start.Task = requestedTask(issue)
+	if start.Readmission != nil && !record.OnNextChange(issue) {
+		open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+		if err != nil {
+			return record.SuperviseRequest{}, err
+		}
+		brief := ArchitectStart{Root: issue}
+		for _, defect := range open {
+			if defect.CarriedBy != issue.Generation {
+				continue
+			}
+			switch defect.Kind {
+			case record.DefectKindCheck:
+				if defect.Generation < issue.Generation && defect.Result != "" {
+					brief.RetainedChecks = append(brief.RetainedChecks, defect)
+				}
+			case record.DefectKindRequest:
+				brief.CarriedRequests = append(brief.CarriedRequests, defect)
+			}
+		}
+		if len(brief.RetainedChecks) != 0 {
+			start.Task = ArchitectStartTask(brief)
+			return start, nil
+		}
 	}
 	return start, nil
 }

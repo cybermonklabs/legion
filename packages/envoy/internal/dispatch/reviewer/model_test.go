@@ -17,7 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -348,7 +348,9 @@ func TestATryRefusedAfterItWaitedRecordsItsQueue(t *testing.T) {
 		rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}, "", nil)
 		done <- outcome{rewritten, err}
 	}()
-	fake.AwaitArmed(t, "the try's wait for the minute's quota", 1)
+	// The call's own deadline is armed on the fake before the pacer's wait, so wait for the pacer's
+	// timer by its moment: one charge at a quota of one charge a minute waits a minute.
+	fake.AwaitArmedAt(t, "the try's wait for the minute's quota", fake.Now().Add(time.Minute))
 	fake.Advance(10 * time.Second)
 	spent.Settle(2 * charge)
 	got := testwait.Receive(t, "the rewrite's end", done)

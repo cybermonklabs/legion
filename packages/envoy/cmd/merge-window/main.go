@@ -10,7 +10,9 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,14 +38,26 @@ func run() error {
 		}
 	}
 	addr := cmp.Or(os.Getenv("MERGE_WINDOW_LISTEN"), ":8780")
-	gitDir := cmp.Or(os.Getenv("MERGE_WINDOW_GIT_DIR"), "/var/lib/merge-window")
+	gitDir, err := filepath.Abs(cmp.Or(os.Getenv("MERGE_WINDOW_GIT_DIR"), "/var/lib/merge-window"))
+	if err != nil {
+		return errors.New("read MERGE_WINDOW_GIT_DIR: " + err.Error())
+	}
+	if strings.Contains(gitDir, ":") {
+		return errors.New("MERGE_WINDOW_GIT_DIR must name a directory whose absolute path holds no colon, where git splits a list of directories, got " + strconv.Quote(gitDir))
+	}
 	origin := cmp.Or(os.Getenv("MERGE_WINDOW_ORIGIN"), "https://github.com")
 	if parsed, err := url.Parse(origin); err == nil && parsed.Scheme == "http" {
 		if ip := net.ParseIP(parsed.Hostname()); parsed.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
 			return errors.New("MERGE_WINDOW_ORIGIN may use plain http only on a loopback host, got " + strconv.Quote(origin))
 		}
 	}
-	server := &http.Server{Addr: addr, Handler: conflicts.NewHandler(gitDir, origin, parallel), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	handler := conflicts.NewDiskGuardedHandler(gitDir, origin, parallel)
+	stopRelay, relayStopped, err := conflicts.ReachOriginThroughRelay(handler)
+	if err != nil {
+		return err
+	}
+	defer stopRelay()
+	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -51,6 +65,12 @@ func run() error {
 	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	slog.Info("merge window: the worker serves", "address", listener.Addr().String(), "git_dir", gitDir, "origin", origin, "parallel", parallel)
+	return serve(ctx, server, listener, relayStopped)
+}
+
+func serve(ctx context.Context, server *http.Server, listener net.Listener, relayStopped <-chan error) error {
+	defer endMaintenance(server.Handler)
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -61,10 +81,30 @@ func run() error {
 			slog.Warn("merge window: requests were still in flight when the drain's time was up", "error", err)
 		}
 	}()
-	slog.Info("merge window: the worker serves", "address", listener.Addr().String(), "git_dir", gitDir, "origin", origin, "parallel", parallel)
-	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	select {
+	case err := <-relayStopped:
 		return err
+	case err := <-served:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
 	}
 	<-drained
 	return nil
+}
+
+func endMaintenance(handler http.Handler) {
+	conflicts.EndMaintenance(handler)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		conflicts.WaitMaintenance(handler)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		slog.Warn("merge window: a maintenance pass had not ended 5 seconds after the worker ended it")
+	}
 }

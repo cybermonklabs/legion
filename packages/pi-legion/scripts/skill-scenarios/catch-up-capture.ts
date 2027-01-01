@@ -20,7 +20,7 @@ import {
 } from "./rebuild-case";
 import { registerGateForm } from "./register-gate-forms";
 import { WorldGate, type WorldIssue } from "./scored-runs-contracts";
-import { contentText, entriesUpTo, TextContent } from "./transcript";
+import { contentText, entriesUpTo, TextContent, toolCommands } from "./transcript";
 
 export type PresentRead = (route: string) => Promise<PresentAnswer>;
 
@@ -227,7 +227,7 @@ export function readCatchUpCard(card: string): {
   const reason = memberOf(read?.structured, "reason");
   if (typeof reason === "string" && reason.includes(RESTING_CLAUSE))
     throw new CatchUpRefusal(
-      "the catch-up's reason names a root resting on the approval of an issue the owner owns (restingClause), and the world seeds no other root"
+      "the catch-up's reason names a root resting on the approval of an issue the owner owns, a rule of the daemon before the obsolete-holds migration that the head daemon does not have, and the world seeds no other root"
     );
   return { summary: read?.summary, generation, gates: catchUpGates(memberOf(catchUp, "gates")) };
 }
@@ -272,7 +272,8 @@ async function sessionMarks(
         if (part.type !== "toolCall") continue;
         calls.push({ ...time, name: part.name, args: part.arguments });
       }
-    }
+    } else if (entry.type === "message")
+      for (const command of toolCommands(entry.message)) calls.push({ ...time, ...command });
   }
   return { catchUp, calls, resting };
 }

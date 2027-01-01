@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/blockref"
@@ -61,7 +63,7 @@ func (s *server) refuseBasisInput(w http.ResponseWriter, r *http.Request, req Ga
 	}
 	if over := dispatchbody.Check(req.Reason); dispatchbody.IsDecisionBlock(over) {
 		s.writeFailure(w, r, http.StatusBadRequest, "REASON_HOLDS_DECISION_BLOCK", fmt.Sprintf(
-			"the reason holds a decision block, and the daemon posts the reason on the issue as a message, where nobody can answer one: %s; nothing was recorded, so register again with a reason that states the decision rather than asking for it",
+			"the reason holds a decision block, and the daemon posts the reason on the issue as a comment, where nobody can answer one: %s; nothing was recorded, so register again with a reason that states the decision rather than asking for it",
 			over))
 		return true
 	}
@@ -69,8 +71,10 @@ func (s *server) refuseBasisInput(w http.ResponseWriter, r *http.Request, req Ga
 }
 
 type readFailure struct {
-	what string
-	err  error
+	what     string
+	err      error
+	artifact string
+	version  int
 }
 
 func (f *readFailure) Error() string { return "read " + f.what + ": " + f.err.Error() }
@@ -78,9 +82,13 @@ func (f *readFailure) Unwrap() error { return f.err }
 
 func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err error) {
 	what, cause := "Dispatch", err
+	var fields []slog.Attr
 	var failure *readFailure
 	if errors.As(err, &failure) {
 		what, cause = failure.what, failure.err
+		if failure.artifact != "" {
+			fields = artifactVersionFields(failure.artifact, failure.version)
+		}
 	}
 	if errors.Is(cause, dispatch.ErrStoredFile) {
 		s.writeFailure(w, r, http.StatusConflict, "VERSION_STORED_FILE", fmt.Sprintf(
@@ -94,11 +102,21 @@ func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err er
 			what, answer))
 		return
 	}
-	s.refuseDispatchRead(w, r, what, "register_gate")
+	s.refuseDispatchRead(w, r, what, "register_gate", cause, fields...)
 }
 
-func (s *server) refuseDispatchRead(w http.ResponseWriter, r *http.Request, what, operation string) {
-	s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed; retry %s", what, operation))
+func artifactVersionFields(artifact string, version int) []slog.Attr {
+	return []slog.Attr{slog.String("artifact", artifact), slog.Int("version", version)}
+}
+
+func (s *server) refuseDispatchRead(w http.ResponseWriter, r *http.Request, what, operation string, err error, fields ...slog.Attr) {
+	s.refuseDispatchReadDetail(w, r, what, operation, dispatch.ReadFailureDetail(err), fields...)
+}
+
+func (s *server) refuseDispatchReadDetail(w http.ResponseWriter, r *http.Request, what, operation, detail string, fields ...slog.Attr) {
+	s.log.LogAttrs(r.Context(), slog.LevelWarn, "api: Dispatch read failed",
+		append([]slog.Attr{slog.String("operation", operation), slog.String("read", what), slog.String("cause", detail)}, fields...)...)
+	s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed (%s); retry %s", what, detail, operation))
 }
 
 func (s *server) gateAncestors(ctx context.Context, root dispatch.Issue, visit func(above dispatch.Issue) (stop bool, err error)) error {
@@ -107,6 +125,9 @@ func (s *server) gateAncestors(ctx context.Context, root dispatch.Issue, visit f
 		key := *parent
 		seen[key] = true
 		above, err := s.dispatch.IssueRow(ctx, key)
+		if err == nil {
+			err = registrationIssueReadError(above, dispatch.IssueRowPath(key))
+		}
 		if err != nil {
 			return &readFailure{what: key, err: err}
 		}
@@ -116,6 +137,28 @@ func (s *server) gateAncestors(ctx context.Context, root dispatch.Issue, visit f
 		parent = above.Parent
 	}
 	return nil
+}
+
+func registrationIssueReadError(issue dispatch.Issue, path string) error {
+	switch {
+	case !claim.IsIssueKey(issue.Key):
+		return dispatch.InvalidRead(path, "the issue row contains an invalid issue key")
+	case issue.Parent != nil && *issue.Parent != "" && !claim.IsIssueKey(*issue.Parent):
+		return dispatch.InvalidRead(path, "the issue row contains an invalid parent issue key")
+	case issue.PrimaryArtifactID != "" && !validUUID(issue.PrimaryArtifactID):
+		return dispatch.InvalidRead(path, "the issue row contains an invalid primary artifact ID")
+	case issue.VerificationArtifactID != "" && !validUUID(issue.VerificationArtifactID):
+		return dispatch.InvalidRead(path, "the issue row contains an invalid verification artifact ID")
+	}
+	return nil
+}
+
+func (s *server) registrationApproval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
+	approval, err := s.dispatch.Approval(ctx, artifactID)
+	if err == nil && approval.IssueKey != "" && !claim.IsIssueKey(approval.IssueKey) {
+		return dispatch.Approval{}, dispatch.InvalidRead(dispatch.ArtifactPath(artifactID), "the approval contains an invalid issue key")
+	}
+	return approval, err
 }
 
 func stepDocumentOf(step record.DesignStep, issue dispatch.Issue) string {
@@ -192,12 +235,13 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	}
 
 	basisID := strings.ToLower(req.BasisArtifactID)
-	shown, err := s.dispatch.Approval(ctx, basisID)
+	shown, err := s.registrationApproval(ctx, basisID)
 	switch {
 	case dispatch.Missing(err):
 		return refuse("BASIS_NOT_ON_CHAIN", "Dispatch has no document %s, so it belongs to no issue on %s's child_of chain", basisID, root.Key)
 	case err != nil:
-		return failed(&readFailure{what: basisID, err: err})
+		return failed(&readFailure{what: fmt.Sprintf("the approval of %s for basis version %d", basisID, req.BasisVersion),
+			err: err, artifact: basisID, version: req.BasisVersion})
 	}
 	intake.LogRefusedApproval(s.log, basisID, shown, "read", "ancestor")
 	var chain []dispatch.Issue
@@ -234,7 +278,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		if id == "" {
 			continue
 		}
-		approval, err := s.dispatch.Approval(ctx, id)
+		approval, err := s.registrationApproval(ctx, id)
 		if err != nil {
 			return failed(&readFailure{what: id, err: err})
 		}
@@ -263,8 +307,8 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	}
 
 	session := ""
-	if machine, holds := s.claimHolds(grant); holds {
-		session = machine.Claim().Session
+	if held, holds := s.claimHolds(grant); holds {
+		session = held.Session
 	}
 	basis := &record.GateBasis{Issue: ancestor.Key, ArtifactID: basisID, Version: req.BasisVersion, Reason: req.Reason, Session: session}
 	switch {
@@ -298,11 +342,16 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		}
 		basisReviews, err := s.dispatch.Reviews(ctx, basisID)
 		if err != nil {
-			return failed(&readFailure{what: "the reviews of " + basisID, err: err})
+			return failed(&readFailure{what: fmt.Sprintf("the reviews of %s for basis version %d", basisID, req.BasisVersion),
+				err: err, artifact: basisID, version: req.BasisVersion})
 		}
 		for _, review := range basisReviews {
 			intake.LogRefusedReview(s.log, ancestor.Key, basisID, review, "read", "ancestor_reviews")
 			if review.Version == shown.LatestVersion {
+				if review.Kind != nil && *review.Kind == "parent_owner" {
+					return refuse("BASIS_REQUEST_NOT_OPEN", "open approval request %s still waits on a person, but version %d of %s's %s (%s) was already %s by %s; a pending basis must name a version with no review",
+						shown.AskID, shown.LatestVersion, ancestor.Key, step.Document(), basisID, review.State, actorNamed(review.Actor))
+				}
 				return refuse("BASIS_REQUEST_NOT_OPEN", "version %d of %s's %s (%s) already holds a review (%s by %s), so the request open on it no longer waits for the person's answer to that version",
 					shown.LatestVersion, ancestor.Key, step.Document(), basisID, review.State, actorNamed(review.Actor))
 			}
@@ -320,7 +369,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 			return refuse("BASIS_NO_REQUIREMENTS", "Dispatch shows no primary document of %s, so it marks no requirement block and no root is a view on it; request a person's approval of the issue's own %s",
 				ancestor.Key, step.Document())
 		}
-		latest, err := s.dispatch.Approval(ctx, primary)
+		latest, err := s.registrationApproval(ctx, primary)
 		if err != nil {
 			return failed(&readFailure{what: primary, err: err})
 		}
@@ -361,7 +410,7 @@ func (s *server) viewFact(w http.ResponseWriter, r *http.Request, root dispatch.
 		if above.PrimaryArtifactID == "" {
 			return false, nil
 		}
-		approval, err := s.dispatch.Approval(ctx, above.PrimaryArtifactID)
+		approval, err := s.registrationApproval(ctx, above.PrimaryArtifactID)
 		if err != nil {
 			return false, &readFailure{what: above.PrimaryArtifactID, err: err}
 		}
@@ -399,7 +448,7 @@ func (s *server) viewFact(w http.ResponseWriter, r *http.Request, root dispatch.
 func (s *server) requirementsOf(ctx context.Context, issue, document string, version int) ([]string, error) {
 	blocks, err := s.dispatch.VersionBlocks(ctx, document, version)
 	if err != nil {
-		return nil, &readFailure{what: versionNamed(issue, document, version), err: err}
+		return nil, &readFailure{what: versionNamed(issue, document, version), err: err, artifact: document, version: version}
 	}
 	return dispatch.RequirementIDs(blocks), nil
 }
@@ -417,8 +466,8 @@ type viewBasis struct {
 type viewRefusal struct{ code, message string }
 
 type viewDocument struct {
-	artifact dispatch.Artifact
-	blocks   []dispatch.DocumentBlock
+	dispatch.Artifact
+	blocks []dispatch.DocumentBlock
 }
 
 func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]string, *viewRefusal, error) {
@@ -428,14 +477,19 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 	}
 	var documents []viewDocument
 	for _, artifact := range artifacts {
-		if !artifact.Document() || artifact.LatestVersion < 1 {
+		if !artifact.Document() || artifact.LatestVersion == 0 {
 			continue
+		}
+		if !validUUID(artifact.ID) {
+			return nil, nil, &readFailure{what: "the documents of " + root,
+				err: dispatch.InvalidRead(dispatch.IssueArtifactsPath(root), "the artifact listing contains an invalid document ID")}
 		}
 		blocks, err := s.dispatch.VersionBlocks(ctx, artifact.ID, artifact.LatestVersion)
 		if err != nil {
-			return nil, nil, &readFailure{what: versionNamed(root, artifact.ID, artifact.LatestVersion), err: err}
+			return nil, nil, &readFailure{what: versionNamed(root, artifact.ID, artifact.LatestVersion),
+				err: err, artifact: artifact.ID, version: artifact.LatestVersion}
 		}
-		documents = append(documents, viewDocument{artifact: artifact, blocks: blocks})
+		documents = append(documents, viewDocument{Artifact: artifact, blocks: blocks})
 	}
 	refuse := func(code, format string, args ...any) ([]string, *viewRefusal, error) {
 		return nil, &viewRefusal{code: code, message: fmt.Sprintf(format, args...)}, nil
@@ -443,7 +497,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 
 	verification := -1
 	for index, document := range documents {
-		part := documentPart(document.artifact)
+		part := documentPart(document.Artifact)
 		if part == record.DesignStepCriteria && verification < 0 {
 			verification = index
 		}
@@ -453,7 +507,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		for _, block := range document.blocks {
 			if block.Type == dispatch.RequirementBlockType {
 				return refuse("VIEW_HOLDS_REQUIREMENT", "%s holds requirement block %s; a view on %s holds no requirement of its own, so serve %s's requirements from the Verification document's checks and send a requirement %s does not state to the architect that owns %s",
-					documentNamed(root, document.artifact), block.ID, basis.issue, basis.issue, basis.issue, basis.issue)
+					documentNamed(root, document), block.ID, basis.issue, basis.issue, basis.issue, basis.issue)
 			}
 		}
 	}
@@ -469,7 +523,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 	}
 	if len(checks) == 0 {
 		return refuse("VIEW_NO_CHECK", "%s holds no check block; a view holds at least one check, each serving a requirement block of %s's primary document",
-			documentNamed(root, documents[verification].artifact), basis.issue)
+			documentNamed(root, documents[verification]), basis.issue)
 	}
 	for index, document := range documents {
 		if index == verification {
@@ -478,7 +532,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		for _, block := range document.blocks {
 			if block.Type == record.CheckBlockType {
 				return refuse("VIEW_CHECK_OUTSIDE_VERIFICATION", "%s holds check block %s; a result is recorded only against a check of the Verification document, so a view keeps every check there",
-					documentNamed(root, document.artifact), block.ID)
+					documentNamed(root, document), block.ID)
 			}
 		}
 	}
@@ -488,13 +542,13 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		refs := strings.Fields(check.Attributes[servesAttribute])
 		if len(refs) == 0 {
 			return refuse("VIEW_CHECK_SERVES_NOTHING", "check %s of %s serves no block; each check of a view serves a requirement block of %s's primary document at version %d",
-				check.ID, documentNamed(root, documents[verification].artifact), basis.issue, basis.version)
+				check.ID, documentNamed(root, documents[verification]), basis.issue, basis.version)
 		}
 		for _, ref := range refs {
 			unpinned := blockref.Unpinned(ref)
 			if !strings.HasPrefix(unpinned, primary) || !slices.Contains(basis.requirements, blockref.ID(ref)) {
 				return refuse("VIEW_SERVES_OUTSIDE_BASIS", "check %s of %s serves %s, which is no requirement block of %s's primary document at version %d (it marks %s); each block a view's check serves is one of those",
-					check.ID, documentNamed(root, documents[verification].artifact), ref, basis.issue, basis.version, strings.Join(basis.requirements, ", "))
+					check.ID, documentNamed(root, documents[verification]), ref, basis.issue, basis.version, strings.Join(basis.requirements, ", "))
 			}
 			if pinned := unpinned + "@v" + strconv.Itoa(basis.version); !slices.Contains(serves, pinned) {
 				serves = append(serves, pinned)
@@ -513,12 +567,12 @@ func documentPart(artifact dispatch.Artifact) record.DesignStep {
 	return ""
 }
 
-func documentNamed(issue string, artifact dispatch.Artifact) string {
+func documentNamed(issue string, document viewDocument) string {
 	part := "document"
-	if step := documentPart(artifact); step != "" {
+	if step := documentPart(document.Artifact); step != "" {
 		part = step.Document()
 	}
-	return fmt.Sprintf("%s's %s %s at version %d", issue, part, artifact.Slug, artifact.LatestVersion)
+	return fmt.Sprintf("%s's %s %s at version %d", issue, part, document.Slug, document.LatestVersion)
 }
 
 func chainNames(root dispatch.Issue, chain []dispatch.Issue) string {

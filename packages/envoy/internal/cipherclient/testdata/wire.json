@@ -51,7 +51,16 @@
           "token_type": "DPoP",
           "expires_in": 3600,
           "credential_id": "cred-pod-1",
-          "credential_expires_at": "2026-12-01T00:00:00Z"
+          "credential_expires_at": "2026-12-01T00:00:00Z",
+          "authority": {
+            "scope": "named",
+            "read_only": false,
+            "approve_only": false,
+            "projects": ["EXAMPLE"],
+            "owner": "legion-example",
+            "binding_generation": 0,
+            "on_behalf_of": "person:a&b@example.com"
+          }
         }
       },
       "expect": {
@@ -61,7 +70,16 @@
           "token_type": "DPoP",
           "expires_in": 3600,
           "credential_id": "cred-pod-1",
-          "credential_expires_at": "2026-12-01T00:00:00Z"
+          "credential_expires_at": "2026-12-01T00:00:00Z",
+          "authority": {
+            "scope": "named",
+            "read_only": false,
+            "approve_only": false,
+            "projects": ["EXAMPLE"],
+            "owner": "legion-example",
+            "binding_generation": 0,
+            "on_behalf_of": "person:a&b@example.com"
+          }
         }
       }
     },
@@ -143,6 +161,205 @@
           "token_type": "DPoP",
           "expires_in": 1800,
           "credential_id": ""
+        }
+      }
+    },
+    {
+      "name": "a session's program says which mail paths it can run",
+      "about": "A host that names the mail paths its program can run sends them as envoy_paths, joined by one space, and the answer's envoy_path is the path of the session, which the token carries. Beside them the client always sends envoy_member with the value true: it knows the word member in the rights of its token, and only such a request is answered it. The word is full where the person behind the session sees every public project and limited where they see only the projects that name them. A trade of a client that was given no paths sends neither parameter, which is every entry here but these four.",
+      "subject": {
+        "kind": "kubernetes-projected-file",
+        "token": "projected.service.account.token",
+        "token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account"
+      },
+      "session": "example-session-3",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account",
+        "session": "${session}",
+        "envoy_paths": "legacy native",
+        "envoy_member": "true"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "envoy_path": "native",
+          "envoy_path_place": 0,
+          "authority": {
+            "scope": "named",
+            "read_only": false,
+            "approve_only": false,
+            "projects": ["EXAMPLE"],
+            "binding_generation": 0,
+            "on_behalf_of": "person:ada@example.com",
+            "member": "limited"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "credential_id": "",
+          "envoy_path": "native",
+          "envoy_path_place": 0,
+          "authority": {
+            "scope": "named",
+            "read_only": false,
+            "approve_only": false,
+            "projects": ["EXAMPLE"],
+            "binding_generation": 0,
+            "on_behalf_of": "person:ada@example.com",
+            "member": "limited"
+          }
+        }
+      }
+    },
+    {
+      "name": "a session names the sessions that it replaces",
+      "about": "Until the hub first admits a connection of the session, each trade names the sessions that it replaces as envoy_replaces, the newest first and joined by one space. The answer's envoy_path_problem says why the session's program gets no mail with this token yet.",
+      "subject": {
+        "kind": "kubernetes-projected-file",
+        "token": "projected.service.account.token",
+        "token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account"
+      },
+      "session": "example-session-3",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account",
+        "session": "${session}",
+        "envoy_paths": "legacy native",
+        "envoy_member": "true",
+        "envoy_replaces": "example-session-2 example-session-1"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "envoy_path": "native",
+          "envoy_path_problem": "not_moved"
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "credential_id": "",
+          "envoy_path": "native",
+          "envoy_path_problem": "not_moved"
+        }
+      }
+    },
+    {
+      "name": "another connection of the session holds another list of projects",
+      "about": "The answer names the path, the problem another_list, and in envoy_list_differs the parts in which the token's list differs from the held one, joined by one space: projects, access and identity, never what stands in them. The token is as good for everything but the hub as any other.",
+      "subject": {
+        "kind": "kubernetes-projected-file",
+        "token": "projected.service.account.token",
+        "token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account"
+      },
+      "session": "example-session-3",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account",
+        "session": "${session}",
+        "envoy_paths": "legacy native",
+        "envoy_member": "true"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "envoy_path": "native",
+          "envoy_path_problem": "another_list",
+          "envoy_list_differs": "projects identity"
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "credential_id": "",
+          "envoy_path": "native",
+          "envoy_path_problem": "another_list",
+          "envoy_list_differs": "projects identity"
+        }
+      }
+    },
+    {
+      "name": "the broker cannot tell the session's mail path now",
+      "about": "The answer names the problem try_again and no path, and the token is as good for everything but the hub as any other. A client never reads the missing path as one, and trades again 30 seconds later.",
+      "subject": {
+        "kind": "kubernetes-projected-file",
+        "token": "projected.service.account.token",
+        "token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account"
+      },
+      "session": "example-session-3",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account",
+        "session": "${session}",
+        "envoy_paths": "legacy native",
+        "envoy_member": "true"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "envoy_path_problem": "try_again"
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "credential_id": "",
+          "envoy_path_problem": "try_again"
         }
       }
     },
@@ -399,6 +616,61 @@
           "credential_id": "cred-signin-2",
           "credential_expires_at": "2026-12-04T00:00:00Z"
         }
+      }
+    },
+    {
+      "name": "a restricted member's sign-in names no project",
+      "about": "The one answer that the two clients take differently. Its token has already ended, since a restricted member sees only the projects that name them, and projects_required says so. The launcher credential beside it is good. The Go client passes over the field, as every client from before it does. The TypeScript client, which trades for the token alone, fails for good and says which setting names the projects.",
+      "subject": {
+        "kind": "person-device-sign-in",
+        "token": "person.google.identity.token",
+        "token_type": "urn:envoy:params:oauth:token-type:person-google-identity"
+      },
+      "actor": {
+        "kind": "google-metadata",
+        "token": "google.machine.identity.token",
+        "token_type": "urn:envoy:params:oauth:token-type:machine-google-identity"
+      },
+      "session": "ada-box-1",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:person-google-identity",
+        "actor_token": "${actor_token}",
+        "actor_token_type": "urn:envoy:params:oauth:token-type:machine-google-identity",
+        "session": "${session}"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "<broker-access-token-that-has-ended>",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 3600,
+          "credential_id": "cred-signin-1",
+          "credential_expires_at": "2026-12-03T00:00:00Z",
+          "projects_required": true
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "<broker-access-token-that-has-ended>",
+          "token_type": "DPoP",
+          "expires_in": 3600,
+          "credential_id": "cred-signin-1",
+          "credential_expires_at": "2026-12-03T00:00:00Z"
+        }
+      },
+      "expect_typescript": {
+        "outcome": "refuse",
+        "permanent": true,
+        "error_contains": "set AGENT_SECRETS_PROJECTS to those that this session works on"
       }
     },
     {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -119,6 +120,104 @@ func askPartsSum(parts []itemblocks.Block) string {
 	return itemblocks.BodySHA256(strings.Join(hashes, "\n"))
 }
 
+// AskText is what each of an ask's own indexes reads of its text (AskIndexedText).
+type AskText struct {
+	// Question is the text the ask's refs rows index: its question for an ask no document block
+	// holds, and nothing for an ask a block holds, whose question the document indexes.
+	Question string
+	// block is whether a document block holds the ask, and answer the answer's own written
+	// words, which are the links such an ask's answer part pairs (PartLinks).
+	block  bool
+	answer string
+}
+
+// AskIndexedText is what each of ask's own indexes reads of its text, which held - whether a
+// document block holds the ask (AskBlockHeldSQL) - decides, so a mention has one source:
+//
+//   - An ask no block holds - `dispatch ask`, POST /api/v1/issues/{key}/asks - is read whole:
+//     its refs rows are the references of its question, and its part pairs (ask_block_refs) the
+//     references of each part's own text.
+//   - An ask a document block holds indexes its answer alone. The document's version scan and
+//     its block index own the question and the options, which the block writes: an edit of such
+//     an ask writes its text into the document (docs.SetAskBlockText),
+//     so the ask's row is a copy of the block. So its refs rows are nothing, and of its parts only
+//     the answer pairs links, from the answer's own written words (model.AskAnswer.Text): the
+//     labels an answer selects are option labels, which the block's option lines already hold.
+//   - An ask whose block has left its document - settlement retracted it, or a person took an
+//     answered ask's block out - is read whole again, as an ask no block holds: no document holds
+//     its question any more, and its own edges are that question's one source. Its row keeps its
+//     block_id, so the block coming back holds it again.
+//
+// The parts themselves do not move: an ask holds the same parts, with the same texts, hashes and
+// ids whichever way this reads it (AskParts). This decides the links each part pairs and the
+// references the ask's row holds, and nothing else.
+//
+// Every writer of an ask's edges reads its text through this, and each one answers held where it
+// has the ask: a writer that read the ask from the database asks the block index (AskBlockHeldSQL),
+// and one that holds the document's tree with the block in it - settlement, whose version index
+// may write that block after it - takes the ask's own block_id, since the tree is what the index
+// will record. The writers are asks' own functions (asks' planParts), the drain's repair of an owed ask
+// (planAskIfOwed), and, in SQL, the rebuild's read of an ask's text (sourceRead).
+func AskIndexedText(ask model.Ask, held bool) AskText {
+	indexed := AskText{Question: ask.Question, block: held}
+	if indexed.block {
+		indexed.Question = ""
+	}
+	if ask.Answer != nil && ask.Answer.Text != nil {
+		indexed.answer = *ask.Answer.Text
+	}
+	return indexed
+}
+
+// AskBlockHeldSQL answers, over the asks row aliased alias, whether a document block holds the
+// ask, for a writer of the ask's own edges: the row names a block that its document's block index
+// holds under a type that waits on a person (pmdoc.WaitingTypes). A writer that reads the ask's row
+// selects it as a column of that read, and builds the statement for each read: the types are those
+// of the block schema in use at the call.
+//
+// Why the document's block index decides it, rather than the ask's own row. A block leaves its
+// document in several ways the row records differently or not at all: settlement retracts an open
+// ask in its own name, a person's editor takes an answered ask's block out and the row keeps its
+// answer, and a closed issue's settlement retracts nothing. What every one of them changes is the
+// document's block index (document_blocks), which the same version's index writes beside the
+// block's own edges (block_refs): so the ask reads its question exactly while no block of the
+// document indexes it, and a block that comes back takes the question back. A change of that index
+// owes each ask whose block it adds or drops a new index. The block must be of a waiting type: an
+// id that a block of another type carries holds no ask's question, and the trigger tests the same.
+//
+// It answers no reader: it tells a writer a fact of that index, not what anyone may see, so it
+// binds no visibility predicate.
+func AskBlockHeldSQL(alias string) string {
+	return alias + `.block_id is not null and exists (
+		select 1 from document_blocks held
+		where held.artifact_id = ` + alias + `.block_artifact_id and held.block_id = ` + alias + `.block_id
+		  and held.type = any (string_to_array('` + strings.Join(pmdoc.WaitingTypes(), ",") + `', ',')))`
+}
+
+// PartLinks is the text the links of part, one of the ask's parts (AskParts), are read from: the
+// part's own text for an ask no block holds, the answer's written words for the answer part of
+// an ask a block holds, and nothing for the question and the options of such an ask, which the
+// document's own index holds.
+func (t AskText) PartLinks(part itemblocks.Block) string {
+	switch {
+	case !t.block:
+		return part.Text
+	case part.Type == AskAnswerPart:
+		return t.answer
+	}
+	return ""
+}
+
+// Before is what the ask's refs rows read of previous, the question an edit replaced: the same
+// rule over that text, so an edit of an ask a block holds moves the head of no edge, both texts
+// being empty (EditedTargets).
+func (t AskText) Before(previous string) string {
+	if t.block {
+		return ""
+	}
+	return previous
+}
+
 // askPartPairs is each distinct link the parts hold, from the part that holds it. A part is its
 // own text, so each part's mentions are read from that text alone and paired to it, with no
 // offset arithmetic into one body (blockPairs over the one part). An ask's text is prose, never
@@ -129,19 +228,24 @@ func askPartsSum(parts []itemblocks.Block) string {
 // the nodes the answerer may see. Both share what does not depend on the writer, so the question
 // and the parts resolve a bare key and a `#id` alike and the database answers once per kind for
 // those.
-func askPartPairs(parts []itemblocks.Block, ids []string, r, answered *Reader) []blockPair {
+//
+// What each part pairs is read from the text indexed names for it (AskText.PartLinks): the
+// question and the options of an ask a document block holds pair no link, and its answer part
+// pairs the links of the answer's written words. The part rows, their ids, texts and hashes are
+// the same either way (AskParts).
+func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, answered *Reader) []blockPair {
 	var pairs []blockPair
 	for index, part := range parts {
 		reader := r
 		if part.Type == AskAnswerPart {
 			reader = answered
 		}
-		located := reader.Mentions(part.Text)
+		located := reader.Mentions(indexed.PartLinks(part))
 		if len(located) == 0 {
 			continue
 		}
-		node := []model.ArtifactBlock{{ID: ids[index], From: 0, To: len(part.Text)}}
-		pairs = append(pairs, blockPairs(node, located, nil)...)
+		node := []pmdoc.BlockOffset{{ID: ids[index], From: 0, To: len(part.Text)}}
+		pairs = append(pairs, blockPairs(everyBlock(node), located, nil)...)
 	}
 	return pairs
 }
@@ -177,12 +281,12 @@ func askPartPairs(parts []itemblocks.Block, ids []string, r, answered *Reader) [
 // first indexing alone, where it is the difference between parts made at the time of the edit and
 // parts that record no making time, which is what an ask edited before the index first reached it
 // has.
-func PlanAskParts(index ItemIndex, r *Reader, ask model.Ask, at time.Time) (ItemIndexing, error) {
+func PlanAskParts(index ItemIndex, r *Reader, ask model.Ask, indexed AskText, at time.Time) (ItemIndexing, error) {
 	if ask.EditedAt != nil {
 		index = index.Edited()
 	}
 	parts := AskParts(ask)
-	return planAskParts(index, ask, parts, askPartsSum(parts), r, at)
+	return planAskParts(index, ask, parts, askPartsSum(parts), r, indexed, at)
 }
 
 // planAskParts is PlanAskParts over parts the caller has already read and summed, against index
@@ -194,9 +298,10 @@ func planAskParts(
 	parts []itemblocks.Block,
 	sum string,
 	r *Reader,
+	indexed AskText,
 	at time.Time,
 ) (ItemIndexing, error) {
-	source, err := askPartsSource(ask, parts, sum, r)
+	source, err := askPartsSource(ask, parts, sum, r, indexed)
 	if err != nil {
 		return ItemIndexing{}, err
 	}
@@ -214,7 +319,7 @@ func planAskParts(
 // answer, through r for the answerer (askPartPairs). It is the one reading of an ask's blocks:
 // every plan of them takes it, the owed repair's (planAskIfOwed) and a write's own
 // (PlanAskParts) alike.
-func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Reader) (itemBlockSource, error) {
+func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Reader, indexed AskText) (itemBlockSource, error) {
 	makers, err := askPartMakers(ask, parts)
 	if err != nil {
 		return itemBlockSource{}, err
@@ -233,47 +338,65 @@ func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Read
 			return ids, counter, nil
 		},
 		pairs: func(next []itemblocks.Block, ids []string) []blockPair {
-			return askPartPairs(next, ids, r, answered)
+			return askPartPairs(next, ids, indexed, r, answered)
 		},
 	}, nil
 }
 
-// askPartColumns selects the three columns an ask's parts are read from, aliased a, in the order
-// scanAskForParts reads them, with the time the row was last written.
-const askPartColumns = `a.question, coalesce(a.options, '[]'::jsonb), a.answer, coalesce(a.edited_at, a.created_at)`
+// askPartColumns selects the columns an ask's parts are read from, aliased a, in the order
+// scanAskForParts reads them: the three texts the parts are made of, the time the row was last
+// written, the block a document holds the ask as, and whether its document's block index still
+// holds that block, which decide what each of the ask's own indexes reads of that text
+// (AskIndexedText).
+func askPartColumns() string {
+	return `a.question, coalesce(a.options, '[]'::jsonb), a.answer, coalesce(a.edited_at, a.created_at), a.block_id, ` +
+		AskBlockHeldSQL("a")
+}
 
-func scanAskForParts(row pgx.Row, askID string, extra ...any) (model.Ask, time.Time, error) {
-	ask := model.Ask{ID: askID}
+// askRead is an ask as a plan of its parts reads it: the ask, the time its row was last written,
+// and whether its document's block index holds its block (AskBlockHeldSQL). One value, so that
+// "held" and "the ask is there" are never two booleans a caller can swap.
+type askRead struct {
+	ask       model.Ask
+	writtenAt time.Time
+	held      bool
+}
+
+// scanAskForParts reads one asks row through askPartColumns into an askRead; extra receives the
+// columns after them.
+func scanAskForParts(row pgx.Row, askID string, extra ...any) (askRead, error) {
+	read := askRead{ask: model.Ask{ID: askID}}
 	var options, answer []byte
-	var writtenAt time.Time
-	targets := append([]any{&ask.Question, &options, &answer, &writtenAt}, extra...)
+	targets := append([]any{&read.ask.Question, &options, &answer, &read.writtenAt, &read.ask.BlockID, &read.held}, extra...)
 	if err := row.Scan(targets...); err != nil {
-		return model.Ask{}, time.Time{}, err
+		return askRead{}, err
 	}
-	if err := json.Unmarshal(options, &ask.Options); err != nil {
-		return model.Ask{}, time.Time{}, fmt.Errorf("decode the options of ask %s: %w", askID, err)
+	if err := json.Unmarshal(options, &read.ask.Options); err != nil {
+		return askRead{}, fmt.Errorf("decode the options of ask %s: %w", askID, err)
 	}
 	if len(answer) > 0 {
 		var value model.AskAnswer
 		if err := json.Unmarshal(answer, &value); err != nil {
-			return model.Ask{}, time.Time{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
+			return askRead{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
 		}
-		ask.Answer = &value
+		read.ask.Answer = &value
 	}
-	return ask, writtenAt, nil
+	return read, nil
 }
 
-func askForParts(ctx context.Context, q store.Queryer, askID string) (model.Ask, time.Time, bool, error) {
-	ask, writtenAt, err := scanAskForParts(q.QueryRow(ctx, `
-		select `+askPartColumns+` from asks a where a.id = $1::uuid
+// askForParts reads the ask askID for a plan of its parts, and answers found false for an ask that
+// is gone.
+func askForParts(ctx context.Context, q store.Queryer, askID string) (read askRead, found bool, err error) {
+	read, err = scanAskForParts(q.QueryRow(ctx, `
+		select `+askPartColumns()+` from asks a where a.id = $1::uuid
 	`, askID), askID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return model.Ask{}, time.Time{}, false, nil
+		return askRead{}, false, nil
 	case err != nil:
-		return model.Ask{}, time.Time{}, false, fmt.Errorf("read the parts of ask %s: %w", askID, err)
+		return askRead{}, false, fmt.Errorf("read the parts of ask %s: %w", askID, err)
 	}
-	return ask, writtenAt, true, nil
+	return read, true, nil
 }
 
 // planAskIfOwed is PlanItemIfOwed for an ask: it plans the index of the ask's parts when they
@@ -289,14 +412,15 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 	var stated, owed bool
 	var sum *string
 	var author []byte
-	ask, writtenAt, err := scanAskForParts(q.QueryRow(ctx, `
-		select `+askPartColumns+`, s.ask_id is not null, s.owed_at is not null, s.body_sha256, a.author
+	scanned, err := scanAskForParts(q.QueryRow(ctx, `
+		select `+askPartColumns()+`, s.ask_id is not null, s.owed_at is not null, s.body_sha256, a.author
 		from asks a left join ask_block_state s on s.ask_id = a.id
 		where a.id = $1::uuid
 	`, askID), askID, &stated, &owed, &sum, &author)
 	if err != nil {
 		return ItemRepair{}, fmt.Errorf("read the block state of ask %s: %w", askID, err)
 	}
+	ask, writtenAt := scanned.ask, scanned.writtenAt
 	parts := AskParts(ask)
 	partsSum := askPartsSum(parts)
 	if stated && !owed && sum != nil && *sum == partsSum {
@@ -312,12 +436,13 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 		return ItemRepair{}, fmt.Errorf("read the author of ask %s: %w", askID, err)
 	}
 	resolve := NewReader(ctx, q, writer, string(ItemAsk), askID, origins)
-	if repair.indexing, err = planAskParts(index, ask, parts, partsSum, resolve, writtenAt); err != nil {
+	indexed := AskIndexedText(ask, scanned.held)
+	if repair.indexing, err = planAskParts(index, ask, parts, partsSum, resolve, indexed, writtenAt); err != nil {
 		return ItemRepair{}, err
 	}
 	// The question's edges were read beside the parts' links when the ask's index was read
 	// (ItemIndex.HeldRefs), so its reconciliation is planned against them with no read of its own.
-	found := text.Refs(resolve.Mentions(ask.Question))
+	found := text.Refs(resolve.Mentions(indexed.Question))
 	if held, read := index.HeldRefs(); read {
 		repair.refs = PlanReplaceFrom(held, string(ItemAsk), askID, found, &writtenAt)
 	} else if repair.refs, err = PlanReplace(ctx, q, string(ItemAsk), askID, found, &writtenAt); err != nil {
@@ -339,16 +464,17 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 // person may not see cites nothing here, and neither does a part that cites one of the
 // document's blocks the acting person may not see. Each predicate is bound where the gate keeps
 // it (gatedKind, authorOnlyGate): the block's is, and an ask's is not, since the store reserves
-// no ask for its author, so every ask is one the acting person may see.
+// no ask for its author, so every ask is one the acting person may see. An ask's link is no
+// depends_on edge, so each row answers a null dependency kind, the read's last column.
 func asksCitingTheDocument(param, seen string) string {
 	ask := `'` + string(ItemAsk) + `', r.ask_id::text, max(r.created_at), max(r.source_seq), `
 	visibleAsk := gatedKind(string(ItemAsk), `r.ask_id::text`, seen)
-	return `select r.kind, ` + ask + `null::text
+	return `select r.kind, ` + ask + `null::text, null::text
 		from ` + itemBlockLinks(ItemAsk) + `
 		where ` + itemBlockCurrent + ` and ` + visibleAsk + ` and r.to_kind = 'artifact' and r.to_id = ` + param + `
 		group by r.kind, r.ask_id
 		union all
-		select r.kind, ` + ask + `r.to_id
+		select r.kind, ` + ask + `r.to_id, null::text
 		from ` + documentBlockIDs(param) + ` k (node_id)
 		cross join lateral (
 			select r.kind, r.ask_id, r.created_at, r.source_seq, r.to_id
@@ -369,12 +495,13 @@ type AskIDs struct {
 	Answer   string
 }
 
-// QueueAskPartIDs queues in b the read of the part ids of each of asks, in the order they were
-// given, in one statement over the part rows PlanAskParts plans and ItemIndexing.Queue writes, and
-// reads its rows into ids once the batch is closed. A reader shows them beside each option and the
-// answer, so a reference to either can be written: `dispatch://<key>/ask/<id>#b-<part id>`, pinned
-// to the ask's revision with `@v<N>`. The same ask may be given twice - two event payloads of one
-// ask - and each is matched on its own.
+// QueueAskPartRows queues in b the read of the part ids of the asks askIDs names, in one statement
+// over the part rows PlanAskParts plans and ItemIndexing.Queue writes, so a read that knows its
+// asks' ids before it holds their rows queues it beside the statement that reads them. The
+// function it answers, called once the batch is closed, gives the part ids of one of those asks.
+// A reader shows them beside each option and the answer, so a reference to either can be
+// written: `dispatch://<key>/ask/<id>#b-<part id>`, pinned to the ask's revision with `@v<N>`. Two
+// event payloads of one ask can differ in their options, and each is matched on its own.
 //
 // A part is matched to the option or the answer it stands for by what identifies it: its type
 // and the identity hash of its own text (AskParts, which salts an answer's with its answerer),
@@ -385,51 +512,34 @@ type AskIDs struct {
 // id rather than another part's; the revision the ask's parts have reached is still its own. An
 // ask with no state row, which no build with the part index has written, carries no id and
 // revision 0, so a read of an ask never depends on the index being current.
-//
-// ids holds one entry per ask; no ask queues nothing and leaves ids as it is, so a caller need not
-// ask whether it has any.
-func QueueAskPartIDs(b *pgx.Batch, asks []*model.Ask, ids []AskIDs) {
-	if len(asks) == 0 {
-		return
-	}
-	b.Queue(AskPartRowsStatement, askRowIDs(asks)).Query(func(rows pgx.Rows) error {
-		stored, err := scanAskPartRows(rows, len(asks))
-		if err != nil {
+func QueueAskPartRows(b *pgx.Batch, askIDs []string) func(model.Ask) AskIDs {
+	var stored map[string]storedAskParts
+	if len(askIDs) != 0 {
+		b.Queue(AskPartRowsStatement, askIDs).Query(func(rows pgx.Rows) error {
+			var err error
+			stored, err = scanAskPartRows(rows, len(askIDs))
 			return err
-		}
-		askPartIDsOf(asks, stored, ids)
-		return nil
-	})
-}
-
-// askRowIDs is the id of each ask, in the order the asks were given: the argument the part rows
-// are read by, which lists the same ask twice when the caller did - two event payloads of one
-// ask - since the statement matches each by id.
-func askRowIDs(asks []*model.Ask) []string {
-	askIDs := make([]string, 0, len(asks))
-	for _, ask := range asks {
-		askIDs = append(askIDs, ask.ID)
+		})
 	}
-	return askIDs
+	return func(ask model.Ask) AskIDs { return askPartIDsOf(ask, stored) }
 }
 
-// askPartIDsOf fills ids with the part ids of each ask from the parts stored for it, matching
-// them as QueueAskPartIDs describes: an ask with no stored parts carries no id and revision 0, and
+// askPartIDsOf is the part ids of the ask from the parts stored for it, matching them as
+// QueueAskPartRows describes: an ask with no stored parts carries no id and revision 0, and
 // every ask carries one entry per option whatever the index holds.
-func askPartIDsOf(asks []*model.Ask, stored map[string]storedAskParts, ids []AskIDs) {
-	for index, ask := range asks {
-		ids[index] = AskIDs{Options: make([]string, len(ask.Options))}
-		indexed, found := stored[ask.ID]
-		if !found {
-			continue
-		}
-		parts := indexed.idsOf(AskParts(*ask))
-		ids[index].Revision = indexed.revision
-		copy(ids[index].Options, parts[1:])
-		if ask.Answer != nil {
-			ids[index].Answer = parts[len(parts)-1]
-		}
+func askPartIDsOf(ask model.Ask, stored map[string]storedAskParts) AskIDs {
+	ids := AskIDs{Options: make([]string, len(ask.Options))}
+	indexed, found := stored[ask.ID]
+	if !found {
+		return ids
 	}
+	parts := indexed.idsOf(AskParts(ask))
+	ids.Revision = indexed.revision
+	copy(ids.Options, parts[1:])
+	if ask.Answer != nil {
+		ids.Answer = parts[len(parts)-1]
+	}
+	return ids
 }
 
 // storedAskParts is one ask's indexed parts as scanAskPartRows reads them: the revision its parts
@@ -464,7 +574,7 @@ func (stored storedAskParts) idsOf(parts []itemblocks.Block) []string {
 // AskPartRowsStatement reads the indexed parts of each ask, one row per ask with a state row,
 // with the parts of each as arrays in position order, as a comment's blocks are read; an ask
 // whose state row holds no part yet reads as an empty list. One statement for the whole list
-// (QueueAskPartIDs, and the Inbox's one read, which splices it in over the asks of its page).
+// (QueueAskPartRows, and the Inbox's one read, which splices it in over the asks of its page).
 const AskPartRowsStatement = `
 		select s.ask_id::text, s.revision,
 		       coalesce(array_agg(b.block_id order by b.position) filter (where b.block_id is not null), '{}') as ids,
@@ -490,12 +600,8 @@ func (parts AskPartRows) Scan(row pgx.Row) error {
 	return nil
 }
 
-// IDs is the part ids of each of asks from parts, as QueueAskPartIDs matches them.
-func (parts AskPartRows) IDs(asks []*model.Ask) []AskIDs {
-	ids := make([]AskIDs, len(asks))
-	askPartIDsOf(asks, parts, ids)
-	return ids
-}
+// IDs is the part ids of the ask from parts, as QueueAskPartRows matches them.
+func (parts AskPartRows) IDs(ask model.Ask) AskIDs { return askPartIDsOf(ask, parts) }
 
 // scanAskPartRows reads the rows AskPartRowsStatement returns, keyed by ask id. The batch hands it
 // rows that can already hold the statement's own error, which it wraps as it wraps a scan's.

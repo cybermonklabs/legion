@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -46,13 +49,22 @@ func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 	t.Setenv("POD_UID", "pod-7")
 	ctx, cancel := context.WithCancel(context.Background())
 	var stdout, stderr syncBuffer
-	exited := make(chan int, 1)
+	exited, ended := make(chan int, 1), make(chan struct{})
 	go func() {
+		defer close(ended)
 		exited <- run(ctx, []string{
 			"legion", "launcher", "--connect", "tcp://" + listener.Addr().String(), "--sandbox", "legion-acme-1",
 			"--roles-dir", rolesDir, "--role", "tester", "--role", "reviewer", "--stop-grace", "2s",
 		}, &stdout, &stderr)
 	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-ended:
+		case <-time.After(testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)):
+			t.Errorf("the launcher had not exited after the test stopped it; stderr: %s", stderr.String())
+		}
+	})
 
 	hellos := map[string]shimwire.LauncherHello{}
 	for range 2 {
@@ -195,14 +207,29 @@ func TestRoleInitIsHiddenAndRefusesToRunOutsideARolesNamespaces(t *testing.T) {
 		t.Fatalf("role-init with a flag it does not know: exit %d, %q; want %d", code, stderr.String(), launcher.RoleInitSetupFailedExit)
 	}
 	stderr.Reset()
-	code := run(context.Background(), []string{"legion", "launcher", "role-init", "--roles-dir", t.TempDir(), "--role", "a", "--generation", "1", "--status-fd", "3", "--", "/bin/true"}, &stdout, &stderr)
+	code := run(context.Background(), []string{"legion", "launcher", "role-init", "--roles-dir", t.TempDir(), "--home-layers", "/legion/.role-homes/pod-1", "--role", "a", "--generation", "1", "--status-fd", "3", "--", "/bin/true"}, &stdout, &stderr)
 	if code != launcher.RoleInitSetupFailedExit || !strings.Contains(stderr.String(), "role-init: not the init of a PID namespace of its own") {
 		t.Fatalf("role-init outside a role's namespaces: exit %d, %q; want a refusal with exit %d", code, stderr.String(), launcher.RoleInitSetupFailedExit)
 	}
 	stderr.Reset()
-	code = run(context.Background(), []string{"legion", "launcher", "role-init", "--roles-dir", t.TempDir(), "--role", "a", "--generation", "1", "--microvm", "--status-fd", "3", "--", "/bin/true"}, &stdout, &stderr)
+	code = run(context.Background(), []string{"legion", "launcher", "role-init", "--roles-dir", t.TempDir(), "--home-layers", "/legion/.role-homes/pod-1", "--role", "a", "--generation", "1", "--microvm", "--status-fd", "3", "--", "/bin/true"}, &stdout, &stderr)
 	if code != launcher.RoleInitSetupFailedExit || !strings.Contains(stderr.String(), "role-init: runs only under the launcher") {
 		t.Fatalf("role-init --microvm outside a role's namespaces: exit %d, %q; want a refusal naming the launcher with exit %d", code, stderr.String(), launcher.RoleInitSetupFailedExit)
+	}
+}
+
+func TestRoleInitExitsZeroOnlyWhenItHasSeenItsRoleEnd(t *testing.T) {
+	t.Parallel()
+	for want, ended := range map[int]error{
+		0:                                nil,
+		launcher.RoleLeftExit:            fmt.Errorf("%w: a look failed", launcher.ErrRoleLeft),
+		launcher.RoleInitSetupFailedExit: errors.New("its setup failed"),
+	} {
+		var stdout, stderr bytes.Buffer
+		cmd := newRoleInitCommandRunning(&stdout, &stderr, func(context.Context, launcher.RoleInitConfig) error { return ended })
+		if code := clicmd.Execute(context.Background(), cmd, []string{"--roles-dir", "/r", "--role", "a", "--generation", "1", "--status-fd", "3", "--", "/bin/true"}); code != want {
+			t.Errorf("role-init that ended with %v: exit %d, %q; want %d", ended, code, stderr.String(), want)
+		}
 	}
 }
 
@@ -236,7 +263,7 @@ func TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads(t *testi
 	t.Parallel()
 	cover := launcher.RoleCover{
 		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp", HomeLayers: "/legion/.role-homes/pod-1",
 	}
 	for _, tc := range []struct {
 		name    string
@@ -270,7 +297,7 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 			written := launcher.RoleInitConfig{
 				RoleCover: launcher.RoleCover{
 					RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-					HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+					HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp", HomeLayers: "/legion/.role-homes/pod-1",
 				},
 				Role: "tester", Generation: 7, StatusFD: 3, MicroVM: microVM,
 				Argv: []string{"legion", "worker-shim", "--connect", "tcp://127.0.0.1:1", "--", "omp"},
@@ -338,6 +365,33 @@ func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
 	}
 }
 
+func TestTheLauncherAdoptsOrphansOnlyWhenItsCommandLineSaysSo(t *testing.T) {
+	t.Parallel()
+	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")
+	if err := os.WriteFile(token, []byte("token"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"--connect", "tcp://127.0.0.1:1", "--sandbox", "pane", "--token-file", token, "--role", "implementer", "--private-dir", "/private"}
+	for _, adopts := range []bool{false, true} {
+		args := slices.Clone(base)
+		if adopts {
+			args = append(args, "--reap-orphans")
+		}
+		var read *launcher.Config
+		var stdout, stderr bytes.Buffer
+		cmd := newLauncherCommandRunning(&stdout, &stderr, func(_ context.Context, cfg launcher.Config) error {
+			read = &cfg
+			return nil
+		})
+		if code := clicmd.Execute(context.Background(), cmd, args); code != 0 || read == nil {
+			t.Fatalf("legion launcher %q: exit %d, %q; want it read and handed on", args, code, stderr.String())
+		}
+		if read.ReapOrphans != adopts {
+			t.Errorf("legion launcher %q tells the launcher to adopt orphans: %t, want %t", args, read.ReapOrphans, adopts)
+		}
+	}
+}
+
 func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -346,7 +400,7 @@ func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *te
 	}
 	cover := launcher.RoleCover{
 		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp", HomeLayers: "/legion/.role-homes/pod-1",
 	}
 	mergedHeads := []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}
 	for _, mode := range []struct {
@@ -358,7 +412,7 @@ func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *te
 		{"a microVM pod", true, "workspace-read: runs only under the launcher"},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", "ACME-4", 2*time.Minute, true, mergedHeads)
+			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", "ACME-4", 2*time.Minute, mergedHeads)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -401,7 +455,7 @@ func TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads(t *testing.T) {
 	pack := launcher.PackRefsConfig{
 		RoleCover: launcher.RoleCover{
 			RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-			HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+			HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp", HomeLayers: "/legion/.role-homes/pod-1",
 		},
 		ReviewsDir: "/legion/reviews",
 		Clone:      "/legion/repos/github.com/acme/widgets", StatusFD: 3,
@@ -445,7 +499,7 @@ func TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads(t *testing.T) {
 	watchman := launcher.WatchmanConfig{
 		RoleCover: launcher.RoleCover{
 			RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-			HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+			HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp", HomeLayers: "/legion/.role-homes/pod-1",
 		},
 		Workspace: "/legion/workspaces/acme/widgets/legion-208", StateDir: launcher.WatchmanDir,
 	}

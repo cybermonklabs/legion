@@ -7,7 +7,9 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -27,7 +29,8 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		}
 	}
 	passed := s.walk.State == record.TaskPassed
-	from, waited := s.standsAt(), s.walk.Wait
+	at, waited := s.standsAt(), s.walk.Wait
+	from := at
 	if passed {
 		from = s.workPhase()
 	}
@@ -43,7 +46,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		}
 		return e.endStoppedRun(ctx, tx, s, step)
 	}
-	if s.placedAt() != from {
+	if at != from {
 		place, ok := s.walk.PlaceOf(from)
 		if !ok {
 			return nil, fmt.Errorf("stop task %s of %s: its line %v holds no place of %s", s.walk.Task, s.issue.Key, s.walk.Line, from)
@@ -59,6 +62,15 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	}
 	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
 		return nil, err
+	}
+	launches, err := record.TaskReportLaunches(ctx, tx, s.issue.Key, s.walk.Task)
+	if err != nil {
+		return nil, err
+	}
+	for _, launch := range launches {
+		if err := e.enqueue(ctx, tx, s.issue.Key, record.RunReportRead{Run: launch.Run, Launch: launch.Launch, Cancel: true}); err != nil {
+			return nil, err
+		}
 	}
 	stood, err := e.store.Issue(ctx, tx, s.issue.Key)
 	if err != nil {
@@ -139,21 +151,6 @@ func stopRefusal(s TaskScope) *intake.Refusal {
 	return nil
 }
 
-func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end StepEnd) error {
-	issue, w, at := s.issue, s.walk, s.at()
-	place, _ := w.placeIn(at)
-	why := fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work", place.Position, w.Steps[place.Position-1].Role)
-	said := fmt.Sprintf("task %s of %s was stopped: %s", w.Task, issue.Key, why)
-	refusal, err := e.stopTask(ctx, tx, s, why, said, end, false)
-	if err != nil {
-		return err
-	}
-	if refusal != nil {
-		return fmt.Errorf("stop task %s of %s after its failed step: %s", w.Task, issue.Key, refusal.Message)
-	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.Role(w.Steps[place.Position-1].Role), Phase: at, Reason: said})
-}
-
 func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskStopped) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
@@ -166,7 +163,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if takesNoPlan(group) {
+	if experiment.TakesNoPlan(group) {
 		return intake.Result{Refusal: intake.TaskNotStopped(issue.Key, group)}, nil
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -297,7 +294,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	from := s.standsAt()
 	if from == phase.Merging {
-		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndRestart); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, s.Task(), record.RetroEndRestart); err != nil {
 			return err
 		}
 	}
@@ -308,6 +305,16 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		e.logOnCommit(ctx, "workflow: a stopped task waits for the tasks it needs", "issue", issue.Key, "tree", issue.Tree, "task", s.walk.Task,
 			"act", "task_released", "needs", s.walk.Needs, "reason", reason)
 		return nil
+	}
+	added, err := e.addImplementer(ctx, tx, s.issue, s.plan, s.walk.Task)
+	if err != nil {
+		return err
+	}
+	if added {
+		if s, err = e.scopeOf(ctx, tx, s.issue, s.walk.Task); err != nil {
+			return err
+		}
+		steps = s.walk.steps()
 	}
 	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
 		return err
@@ -326,15 +333,15 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		to = phase.AwaitingChildren
 	}
 	status := PhaseStatus(to)
-	if status != issue.DispatchStatus {
-		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.DispatchStatus, "")); err != nil {
-			return err
-		}
+	if err := e.status(ctx, tx, issue, to, ""); err != nil {
+		return err
 	}
 	if err := e.moveTask(ctx, tx, &s, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
 	}
-	s.issue.Status = status
+	if status != "" {
+		s.issue.Status = status
+	}
 	moved := s.issue
 	begun := record.WaitedStart{StartReason: withCarried(reason, carried), StartPull: pull.snapshot(), StepWaitFrom: phase.Held, StartMovedBack: true,
 		Readmission: readmissionIn(ctx, issue.Key)}
@@ -366,7 +373,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
 		return err
 	}
-	return e.mergeForwardOnEntry(ctx, tx, s)
+	return nil
 }
 
 func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, reason string) error {

@@ -1,9 +1,4 @@
-/** These rows make each block of the insert menu in a document's editor, after each way of opening
- *  the menu, with the pointer and with the keyboard, and read the version Dispatch stores, what a
- *  second reader sees and what one undo leaves. A recording cannot answer a new write, compare it
- *  with the version stored for the same block typed as Markdown, or relay it to a peer.
- *
- *  @stack real each row saves what the menu makes, compares it with the version the server stores
+/** @stack real each row saves what the menu makes, compares it with the version the server stores
  *  for the block typed as Markdown, and relays it and its undo to a second reader */
 import { literal } from "./dashboard-support";
 import {
@@ -287,4 +282,98 @@ test("insert menu: Escape closes the menu and the address box, and a slash typed
   await expect(insertMenu(page)).toHaveCount(0);
   await expect(line(page)).toHaveText("and/or");
   await expectSaved(page, document, storedWithLine("and/or"));
+});
+
+// SLOW(>=2s): The row opens the address box twice and saves one link.
+test("link box: Tab stays in the box, Apply by the keyboard writes the link and Cancel by the keyboard writes none", async ({
+  page,
+}) => {
+  await page.setViewportSize(documentViewport);
+  const document = await specWithEmptyLine(page);
+  const link = documentEditor(page).locator(`a[href="${ADDRESS}"]`);
+  const address = linkBox(page).getByRole("textbox", { name: "Address", exact: true });
+  const apply = linkBox(page).getByRole("button", { name: "Apply", exact: true });
+  const cancel = linkBox(page).getByRole("button", { name: "Cancel", exact: true });
+
+  await openOnTheLine(page, "key");
+  await pickItem(page, "key", "keyboard", "Link");
+  await expect(address).toBeFocused();
+  await page.keyboard.type(ADDRESS);
+  for (const [key, focused] of [
+    ["Tab", apply],
+    ["Tab", cancel],
+    ["Tab", address],
+    ["Shift+Tab", cancel],
+    ["Shift+Tab", apply],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(focused).toBeFocused();
+  }
+  await page.keyboard.press("Enter");
+  await expect(linkBox(page)).toHaveCount(0);
+  await expect(documentEditor(page)).toBeFocused();
+  await expect(link).toHaveText(ADDRESS);
+  await expectSaved(page, document, STORED_LINK);
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(link).toHaveCount(0);
+  await expectSaved(page, document, storedWithLine(""));
+  await openOnTheLine(page, "plus");
+  await pickItem(page, "plus", "pointer", "Link");
+  await expect(address).toBeFocused();
+  await page.keyboard.type(ADDRESS);
+  await page.keyboard.press("Shift+Tab");
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(linkBox(page)).toHaveCount(0);
+  await expect(documentEditor(page)).toBeFocused();
+  await expect(link).toHaveCount(0);
+  await expect(line(page)).toHaveText("");
+  await expectSaved(page, document, storedWithLine(""));
+});
+
+// SLOW(>=2s): Touch opens the menu over the Review bar and picks the row that stands there.
+test("insert menu: a row over a phone's Review bar takes the touch @phone @phone-only", async ({
+  page,
+}) => {
+  const lines = Array.from({ length: 12 }, (_, at) => `Line ${at + 1}.`);
+  await openDocument(page, await spec.seed(`${lines.join("\n\n")}\n\n${after}\n`));
+  await emptyLineAfter(page, "Line 12.");
+  const bar = await page.getByTestId("margin-sheet").boundingBox();
+  if (bar === null) throw new Error("the Review bar has no layout");
+  await insertButton(page).evaluate((button, top) => {
+    window.scrollBy(0, button.getBoundingClientRect().top - top);
+  }, bar.y - 250);
+  await insertButton(page).tap();
+  await expect(insertMenu(page)).toBeVisible();
+  const rows = await insertMenu(page)
+    .getByRole("menuitem")
+    .evaluateAll((items) =>
+      items.map((row) => {
+        const { height, width, x, y } = row.getBoundingClientRect();
+        return { label: row.textContent, x: x + width / 2, y: y + height / 2 };
+      })
+    );
+  const over = rows.find(({ y }) => y > bar.y && y < bar.y + bar.height);
+  const made = BLOCKS.find(({ label }) => label === over?.label);
+  if (over === undefined || made === undefined) throw new Error("no block's row is over the bar");
+  await page.touchscreen.tap(over.x, over.y);
+  await expect(insertMenu(page)).toHaveCount(0);
+  await expect(documentEditor(page).locator(made.block)).toHaveCount(1);
+});
+
+test("insert menu: a touch beside its rows keeps it, and the review that opens closes it @phone @phone-only", async ({
+  page,
+}) => {
+  await openDocument(page, await spec.seed(paragraphs));
+  await emptyLineAfter(page, before);
+  await insertButton(page).tap();
+  await expect(insertMenu(page)).toBeVisible();
+  await insertMenu(page).tap({ position: { x: 2, y: 20 } });
+  await expect(insertMenu(page)).toBeVisible();
+  await expect(documentEditor(page)).toBeFocused();
+  const review = page.getByTestId("margin-sheet").getByRole("button").first();
+  await review.tap();
+  await expect(review).toHaveAttribute("aria-expanded", "true");
+  await expect(insertMenu(page)).toHaveCount(0);
 });

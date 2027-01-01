@@ -11,50 +11,90 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestRunTmuxReportsTheClientsOwnExitWhenSomethingHoldsItsPipesPastIt(t *testing.T) {
 	t.Parallel()
-	for name, testCase := range map[string]struct {
-		exit    int
-		timeout time.Duration
-	}{
-		"an exit 3, the pipes held past the timeout": {3, pipeDrainDelay - 100*time.Millisecond},
-		"an exit 0 inside the timeout":               {0, time.Minute},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			pidFile := filepath.Join(dir, "lingering.pid")
-			t.Cleanup(func() { killPIDFile(pidFile) })
-			client := fakeTmuxClient(t, dir, "echo answered; sleep 30 & echo $! >"+shellprefix.Literal(pidFile)+"; exit "+strconv.Itoa(testCase.exit))
-			r := &Runtime{tmuxPath: client, commandTimeout: testCase.timeout, clock: clock.Real(), environ: []string{"PATH=" + os.Getenv("PATH")}}
-
-			started := time.Now()
-			res, err := r.runTmux(context.Background(), []string{"tmux", "-L", "legion-test", "list-panes"})
-			elapsed := time.Since(started)
-
-			if err != nil {
-				t.Fatalf("runTmux = %v after %s, want the client's own exit %d", err, elapsed, testCase.exit)
-			}
-			if elapsed < pipeDrainDelay {
-				t.Fatalf("runTmux returned after %s, inside pipeDrainDelay: nothing held the pipe, so this run proves nothing", elapsed)
-			}
-			if res.timedOut != 0 || res.exitCode != testCase.exit || strings.TrimSpace(res.stdout) != "answered" {
-				t.Errorf("runTmux = exit %d, timed out %s, stdout %q after %s; want exit %d, no timeout, and the answer: the client exited on its own inside its %s timeout",
-					res.exitCode, res.timedOut, res.stdout, elapsed, testCase.exit, testCase.timeout)
-			}
-		})
+	argv := []string{"tmux", "-L", "legion-test", "list-panes"}
+	heldClient := func(t *testing.T, exit int) (client, dir string) {
+		t.Helper()
+		dir = t.TempDir()
+		owner, err := os.Open(dir)
+		if err != nil {
+			t.Fatalf("open the pipe holder's lifetime directory: %v", err)
+		}
+		t.Cleanup(func() { _ = owner.Close() })
+		started := shellprefix.Literal(filepath.Join(dir, "started"))
+		lifetime := shellprefix.Literal(fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), owner.Fd()))
+		client = fakeTmuxClient(t, dir, "echo $$ >"+started+"; echo answered; sh -c "+shellprefix.Literal(pipeHolder)+" sh "+shellprefix.Literal(dir)+" "+lifetime+" & exit "+strconv.Itoa(exit))
+		return client, dir
 	}
+
+	t.Run("an exit 3, the pipes held past the timeout", func(t *testing.T) {
+		client, dir := heldClient(t, 3)
+		fake := clocktest.New(time.Now())
+		deadline := fake.Now().Add(time.Minute)
+		r := &Runtime{tmuxPath: client, commandTimeout: time.Minute, pipeDrainDelay: testwait.Remaining(t), clock: fake, environ: []string{"PATH=" + os.Getenv("PATH")}}
+		ran := startRunTmux(t, r, argv)
+		t.Cleanup(func() { _ = letGo(dir) })
+		proc := "/proc/" + strconv.Itoa(awaitClientStarted(t, filepath.Join(dir, "started"), ran))
+		holding := filepath.Join(dir, "holding")
+		testwait.Eventually(t, "the client reaped ("+proc+" gone) and its pipes held ("+holding+")", func() bool {
+			unanswered(t, ran, "the row moved the fake clock past the client's deadline: nothing held its pipes past its exit, so this run proves nothing")
+			_, procErr := os.Stat(proc)
+			_, holdingErr := os.Stat(holding)
+			return errors.Is(procErr, os.ErrNotExist) && holdingErr == nil
+		})
+		if armed := fake.Armed(); !slices.Contains(armed, deadline) {
+			t.Fatalf("the client's deadline %s is not armed on the fake clock, which holds %v", deadline.Format(time.RFC3339Nano), armed)
+		}
+		fake.Set(deadline)
+		if err := letGo(dir); err != nil {
+			t.Fatalf("let the client's pipes go: %v", err)
+		}
+		got := testwait.Receive(t, "runTmux once the row let the client's pipes go", ran)
+
+		if got.err != nil || got.res.timedOut != 0 || got.res.exitCode != 3 || strings.TrimSpace(got.res.stdout) != "answered" {
+			t.Errorf("runTmux = %v, stdout %q; want exit 3, no timeout, no error, and the answer: the client exited on its own, and its deadline passed while its pipes were still held",
+				got, got.res.stdout)
+		}
+	})
+
+	t.Run("an exit 0 inside the timeout", func(t *testing.T) {
+		client, dir := heldClient(t, 0)
+		t.Cleanup(func() { _ = letGo(dir) })
+		r := &Runtime{tmuxPath: client, commandTimeout: time.Minute, clock: clocktest.New(time.Now()), environ: []string{"PATH=" + os.Getenv("PATH")}}
+
+		started := time.Now()
+		res, err := r.runTmux(context.Background(), argv)
+		elapsed := time.Since(started)
+		holding := filepath.Join(dir, "holding")
+		testwait.Eventually(t, "the mark of the child holding the client's pipes ("+holding+")", func() bool {
+			_, err := os.Stat(holding)
+			return err == nil
+		})
+
+		if err != nil {
+			t.Fatalf("runTmux = %v after %s, want the client's own exit 0", err, elapsed)
+		}
+		if elapsed < pipeDrainDelay {
+			t.Fatalf("runTmux returned after %s, inside pipeDrainDelay: nothing held the pipe, so this run proves nothing", elapsed)
+		}
+		if res.timedOut != 0 || res.exitCode != 0 || strings.TrimSpace(res.stdout) != "answered" {
+			t.Errorf("runTmux = exit %d, timed out %s, stdout %q after %s; want exit 0, no timeout, and the answer: the client exited on its own inside its timeout, on a clock that never moved",
+				res.exitCode, res.timedOut, res.stdout, elapsed)
+		}
+	})
 }
 
 func TestAMessageAboutATimedOutClientNamesTheTimeoutAndNoExit(t *testing.T) {
@@ -94,9 +134,6 @@ func TestTheCommandTimeoutRunsOnTheConfiguredClockAndOnTheWallClockWhenThereIsNo
 	}
 
 	onWall := newFakeServerRuntime(t, staticCredential, nil).Runtime
-	if onWall.clock != clock.Real() {
-		t.Errorf("a runtime New built with no Options.Clock runs on %T, want clock.Real()", onWall.clock)
-	}
 	onWall.commandTimeout = 200 * time.Millisecond
 	onWall.tmuxPath, onWall.environ = fakeTmuxClient(t, t.TempDir(), "exec sleep 300"), []string{"PATH=" + os.Getenv("PATH")}
 	attempt := 0
@@ -150,17 +187,27 @@ func startCall[T any](t *testing.T, call func(context.Context) T) <-chan T {
 	return answered
 }
 
-func awaitClientStarted(t *testing.T, marker string, ran <-chan ranTmux) {
+func awaitClientStarted(t *testing.T, marker string, ran <-chan ranTmux) int {
 	t.Helper()
-	testwait.Eventually(t, "the tmux client running (it writes "+marker+")", func() bool {
-		select {
-		case got := <-ran:
-			t.Fatalf("the run answered %+v, %v before its client started", got.res, got.err)
-		default:
+	return testwait.Until(t, "the tmux client running (it writes its pid to "+marker+")", func() (int, bool) {
+		raw, err := os.ReadFile(marker)
+		if line, whole := strings.CutSuffix(string(raw), "\n"); err == nil && whole {
+			if pid, err := strconv.Atoi(line); err == nil {
+				return pid, true
+			}
 		}
-		_, err := os.Stat(marker)
-		return err == nil
+		unanswered(t, ran, "its client started")
+		return 0, false
 	})
+}
+
+func unanswered(t *testing.T, ran <-chan ranTmux, before string) {
+	t.Helper()
+	select {
+	case got := <-ran:
+		t.Fatalf("runTmux answered %v before %s", got, before)
+	default:
+	}
 }
 
 func passDeadline[T any](t *testing.T, fake *clocktest.Fake, deadline time.Time, what string, returned <-chan T) T {
@@ -285,7 +332,7 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 		t.Run(fmt.Sprintf("the bootstrap window's cleanup, exiting %t", exits), func(t *testing.T) {
 			var calls []string
 			r := &Runtime{socket: "legion-test", run: runner(bootstrap, exits, &calls)}
-			if _, err := r.openWindowIn(context.Background(), "tree", []string{"true"}, true); err == nil {
+			if _, err := r.openWindowIn(context.Background(), "tree", []string{"true"}, true, runtime.SpawnSpec{}); err == nil {
 				t.Error("openWindowIn = nil, want the cleanup's failure")
 			}
 			if want := []string{"new-window", bootstrap, "kill-window @7"}; !slices.Equal(calls, want) {
@@ -296,7 +343,7 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 	t.Run("the window ownership marker", func(t *testing.T) {
 		var calls []string
 		r := &Runtime{socket: "legion-test", run: runner("set-option", false, &calls)}
-		_, err := r.openWindowIn(context.Background(), "tree", []string{"true"}, false)
+		_, err := r.openWindowIn(context.Background(), "tree", []string{"true"}, false, runtime.SpawnSpec{})
 		if want := "tmux window ownership marker was ended by signal: killed: lost server"; err == nil || err.Error() != want {
 			t.Errorf("openWindowIn = %v, want %q", err, want)
 		}
@@ -324,7 +371,7 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 			}
 			return result{exitCode: -1, signal: "signal: killed", stderr: "lost server"}, nil
 		}}
-		_, err := r.openWindow(ctx, "tree", []string{"true"})
+		_, err := r.openWindow(ctx, "tree", []string{"true"}, runtime.SpawnSpec{})
 		if want := "context canceled\nkill window @7, which the failed launch opened: tmux was ended by signal: killed: lost server"; err == nil || err.Error() != want {
 			t.Errorf("openWindow = %v, want it to say %q", err, want)
 		}
@@ -354,7 +401,7 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 			}
 			return result{exitCode: -1, signal: "signal: killed", stderr: "lost server"}, nil
 		}}
-		_, err := r.openWindow(context.Background(), "tree", []string{"true"})
+		_, err := r.openWindow(context.Background(), "tree", []string{"true"}, runtime.SpawnSpec{})
 		want := "tmux window ownership marker failed (exit 1): invalid option\n" +
 			"kill window @7, which the failed launch opened: tmux was ended by signal: killed: lost server\n" +
 			"tmux new-session failed (exit 1): create window failed"
@@ -365,11 +412,28 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 			t.Errorf("tmux ran %q, want %q", calls, want)
 		}
 	})
+	t.Run("the issue parked while the tmux session was checked", func(t *testing.T) {
+		refused := errors.New("the architect no longer has a slot")
+		var calls []string
+		r := &Runtime{socket: "legion-test", run: func(_ context.Context, argv []string) (result, error) {
+			calls = append(calls, verb(argv))
+			return result{}, nil
+		}}
+		_, err := r.openWindow(t.Context(), "tree", []string{"true"}, runtime.SpawnSpec{CheckProcessStart: func(context.Context) error {
+			if !slices.Equal(calls, []string{"has-session"}) {
+				t.Fatalf("the final authorization saw tmux calls %v, want only session discovery", calls)
+			}
+			return refused
+		}})
+		if !errors.Is(err, refused) || !slices.Equal(calls, []string{"has-session"}) {
+			t.Fatalf("tmux ran %v and returned %v, want session discovery and the refusal without a new window", calls, err)
+		}
+	})
 	t.Run("select-layout after a split", func(t *testing.T) {
 		var calls []string
 		var logs strings.Builder
 		r := &Runtime{socket: "legion-test", run: runner("select-layout", false, &calls), log: slog.New(slog.NewTextHandler(&logs, nil))}
-		report, err := r.splitWindow(context.Background(), "@7", []string{"true"})
+		report, err := r.splitWindow(context.Background(), "@7", []string{"true"}, runtime.SpawnSpec{})
 		if err != nil || report != (paneReport{window: "@7", pane: "%9", pid: 4242}) {
 			t.Errorf("splitWindow = %+v, %v; want the split pane and no error: an error leaves the pane unowned", report, err)
 		}
@@ -385,7 +449,7 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 			}
 			return result{stdout: "%9 4242\n"}, nil
 		}}
-		report, err := r.splitWindow(context.Background(), "@7", []string{"true"})
+		report, err := r.splitWindow(context.Background(), "@7", []string{"true"}, runtime.SpawnSpec{})
 		if err != nil || report != (paneReport{window: "@7", pane: "%9", pid: 4242}) {
 			t.Errorf("splitWindow = %+v, %v; want the split pane and no error: an error leaves the pane unowned", report, err)
 		}
@@ -404,14 +468,8 @@ func fakeTmuxClient(t *testing.T, dir, body string) string {
 	return path
 }
 
-func killPIDFile(pidFile string) {
-	raw, err := os.ReadFile(pidFile)
-	if err != nil {
-		return
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil {
-		return
-	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+const pipeHolder = `{ :; } >"$1/holding" || exit 2; while [ ! -e "$1/release" ] && [ "$1" -ef "$2" ]; do sleep 0.01; done`
+
+func letGo(dir string) error {
+	return os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
 }

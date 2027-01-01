@@ -1,9 +1,10 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 package main
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -22,8 +23,6 @@ const (
 )
 
 const factsSeedTrees = 3
-
-const factsRecordWait = time.Minute
 
 func TestASecondReleaseReadsTheProjectWholeAndRecordsItsOwnCommit(t *testing.T) {
 	t.Parallel()
@@ -62,17 +61,16 @@ func TestASecondReleaseReadsTheProjectWholeAndRecordsItsOwnCommit(t *testing.T) 
 
 func waitForComputedBuild(t *testing.T, database *store.Store, process *dispatchProcess, project, want string) time.Time {
 	t.Helper()
-	var build string
 	var at time.Time
-	if !testwait.Holds(factsRecordWait, 100*time.Millisecond, func() bool {
-		build = "no record at all"
+	testwait.UntilPolling(t, 100*time.Millisecond, fmt.Sprintf("the process stamped %s to name itself in the record of %s", want, project), func() (withOutput[string], bool) {
+		build := "no record at all"
 		err := database.Pool.QueryRow(t.Context(), `
 			select coalesce(computed_build, 'null'), computed_at
 			from issue_facts_computed where project_key = $1
 		`, project).Scan(&build, &at)
 		switch {
 		case err == nil && build == want:
-			return true
+			return readWith(build, process.Output), true
 		case err != nil && !errors.Is(err, pgx.ErrNoRows):
 			t.Fatalf("read the record of %s's last whole read: %v", project, err)
 		}
@@ -82,11 +80,8 @@ func waitForComputedBuild(t *testing.T, database *store.Store, process *dispatch
 				want, project, build, process.Output.String())
 		default:
 		}
-		return false
-	}) {
-		t.Fatalf("%s after the process stamped %s started serving, the record of %s names %q, want %q:\n%s",
-			factsRecordWait, want, project, build, want, process.Output.String())
-	}
+		return readWith(build, process.Output), false
+	})
 	return at
 }
 

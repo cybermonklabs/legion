@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -16,11 +20,13 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -102,9 +108,12 @@ func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
 	}
 
 	useStdin(t, "shh2")
-	_, stderr, code = runSecretOn(t, stores, "set", "SCRATCH_TEST")
+	stdout, stderr, code = runSecretOn(t, stores, "set", "SCRATCH_TEST")
 	if code != 0 {
 		t.Fatalf("set: exit %d, stderr %q", code, stderr)
+	}
+	if !slices.Contains(strings.Split(stdout, "\n"), "version: projects/100000000001/secrets/agent-secrets-scratch-test/versions/2") {
+		t.Errorf("set stdout = %q; want the exact Secret Manager version it wrote", stdout)
 	}
 
 	stdout, stderr, code = runSecretOn(t, stores, "retag", "SCRATCH_TEST", "--tier", "human")
@@ -145,6 +154,349 @@ func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
 	}
 	if strings.Contains(stdout, "deleted:") {
 		t.Fatalf("show after restore still shows deleted: %q", stdout)
+	}
+}
+
+// Not parallel: the test sets process environment and provides stdin to the command.
+func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
+	const id = testGCPPrefix + "app-key"
+	for _, row := range []struct {
+		name, confirmedVersion, diagnostic      string
+		supportsVersion                         bool
+		wantWrites, wantExit                    int
+		targetChange, storeChange, brokerChange string
+		dropType, unsigned, jsonReceipt         bool
+		hideBrokerWords                         bool
+	}{
+		{name: "match", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1},
+		{name: "JSON receipt", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1, targetChange: "match", jsonReceipt: true},
+		{name: "JSON receipt withheld on a failed confirmation", confirmedVersion: id + "/versions/3", diagnostic: "broker confirmed", supportsVersion: true, wantWrites: 1, wantExit: 1, jsonReceipt: true},
+		{name: "broker version beside a credentialed address", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1, hideBrokerWords: true},
+		{name: "another version", confirmedVersion: id + "/versions/3", diagnostic: "broker confirmed", supportsVersion: true, wantWrites: 1, wantExit: 1},
+		{name: "lost type after another version", confirmedVersion: id + "/versions/3", diagnostic: "type tag there is none", supportsVersion: true, wantWrites: 1, wantExit: 1, dropType: true},
+		{name: "lost type after broker failure", diagnostic: "type tag there is none", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "internal", dropType: true},
+		{name: "reason preserved", diagnostic: "reason=value-malformed", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "reason"},
+		{name: "expired proof after write", diagnostic: "signed reread failed", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "unauthorized", unsigned: true},
+		{name: "helper cannot sign", diagnostic: "nothing was written", supportsVersion: true, wantExit: 1, brokerChange: "dead-helper"},
+		{name: "no broker identity", diagnostic: "nothing was written", supportsVersion: true, wantExit: 1, brokerChange: "no-signer"},
+		{name: "no version", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1},
+		{name: "broker returns another name", confirmedVersion: id + "/versions/2", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "name"},
+		{name: "broker returns another type", confirmedVersion: id + "/versions/2", diagnostic: "serves APP_KEY as google-login", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "type"},
+		{name: "type tag changes during confirmation", confirmedVersion: id + "/versions/2", diagnostic: "type tag", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "retag"},
+		{name: "untyped secret", diagnostic: "requires a typed secret", supportsVersion: true, wantExit: 1, storeChange: "untyped"},
+		{name: "old broker", diagnostic: "broker does not support", wantExit: 1},
+		{name: "target-bound match", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1, targetChange: "match"},
+		{name: "first write", confirmedVersion: id + "/versions/1", supportsVersion: true, wantWrites: 1, targetChange: "empty"},
+		{name: "different target owner", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "owner"},
+		{name: "different Google sign-in", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "sign-in"},
+		{name: "different App", diagnostic: "App ID changed", supportsVersion: true, wantExit: 1, targetChange: "app"},
+		{name: "different person", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "person"},
+		{name: "different resource", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "resource"},
+		{name: "different versions", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "versions"},
+		{name: "unknown versions", diagnostic: "version history is unknown", supportsVersion: true, wantExit: 1, targetChange: "unknown"},
+		{name: "unknown creation time", diagnostic: "creation time is unknown", supportsVersion: true, wantExit: 1, targetChange: "no-creation"},
+		{name: "no replacement decision", diagnostic: "owner must authorize replacement", supportsVersion: true, wantExit: 1, targetChange: "no-replace"},
+		{name: "empty target path", diagnostic: "requires --confirm-version and a target file", supportsVersion: true, wantExit: 2, targetChange: "empty-path"},
+		{name: "missing target value state", diagnostic: "version history is unknown", supportsVersion: true, wantExit: 1, targetChange: "no-value-state"},
+		{name: "different latest version", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "latest"},
+		{name: "duplicate target member", diagnostic: "cannot decode the expected App key target", supportsVersion: true, wantExit: 1, targetChange: "duplicate"},
+		{name: "unknown target member", diagnostic: "cannot decode the expected App key target", supportsVersion: true, wantExit: 1, targetChange: "extra-member"},
+		{name: "missing target format", diagnostic: "cannot decode the expected App key target", supportsVersion: true, wantExit: 1, targetChange: "no-format"},
+		{name: "different recorded owner", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "owner"},
+		{name: "store GitHub accounts changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "accounts"},
+		{name: "store GitHub accounts missing", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "no-accounts", storeChange: "no-accounts"},
+		{name: "store type changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "type"},
+		{name: "store returned another resource", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "other-store-resource", storeChange: "resource"},
+		{name: "store creation time changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "creation"},
+		{name: "store creation time missing", diagnostic: "creation time is unknown", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "no-creation"},
+		{name: "store versions changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "versions"},
+		{name: "store history unreadable", diagnostic: "confirm the App key target metadata", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "history"},
+		{name: "store current value changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "value"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			isolateChain(t)
+			value := policytest.TypeValue(policy.TypeGitHubApp)
+			created := time.Now().UTC()
+			fixture := gcptest.Stored{
+				Annotations: map[string]string{
+					policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent,
+					policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: policytest.FixtureGitHubOwners,
+				},
+				ReplicationKey: testKMSKeyName, VersionKey: testKMSKeyName,
+				State: secretmanagerpb.SecretVersion_ENABLED, Value: []byte(value),
+				Created:   created,
+				NoVersion: row.targetChange == "empty",
+			}
+			if row.storeChange == "untyped" {
+				delete(fixture.Annotations, policy.TagType)
+			}
+			fake := gcptest.NewFake(map[string]gcptest.Stored{id: fixture})
+			stores := newTestStores(t)
+			gcptest.UseFake(t, &stores.gcp, fake)
+			login := "ada@example.com"
+			if row.targetChange == "sign-in" {
+				login = "grace@example.com"
+			}
+			gcptest.UseIdentity(t, &stores.gcp, "authorized_user", login)
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{
+					"store": gcp.Name, "secrets_prefix": testGCPPrefix, "secret_type_tag": true,
+					"gcp_project": testGCPProject, "kms_key_name": testKMSKeyName, "secret_version_readback": row.supportsVersion,
+				})
+			})
+			mux.HandleFunc("GET /v1/enrollments/self", func(w http.ResponseWriter, r *http.Request) {
+				if proofEID(r) != testEnrollmentID {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				writeJSON(w, map[string]any{"enrollment_id": testEnrollmentID})
+			})
+			unsigned := make(chan struct{}, 1)
+			mux.HandleFunc("POST /v1/secrets/APP_KEY/reread", func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Proof") == "" && row.unsigned {
+					unsigned <- struct{}{}
+					w.WriteHeader(http.StatusAccepted)
+					_, _ = w.Write([]byte(`{"accepted":true}`))
+					return
+				}
+				if proofEID(r) != testEnrollmentID {
+					t.Error("version confirmation request carried no enrollment proof")
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				if r.URL.Query().Get("confirm_version") != "true" {
+					t.Error("the signed reread did not request version confirmation")
+				}
+				if row.dropType {
+					fake.Mu.Lock()
+					delete(fake.Secrets[id].Secret.Annotations, policy.TagType)
+					fake.Mu.Unlock()
+				}
+				name, kind := "APP_KEY", policy.TypeGitHubApp
+				switch row.brokerChange {
+				case "internal":
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				case "unauthorized":
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				case "reason":
+					writeJSON(w, map[string]any{"name": name, "served": false, "reason": policy.ReasonValueMalformed})
+					return
+				case "name":
+					name = "APP_OTHER"
+				case "type":
+					kind = policy.TypeGoogleLogin
+				case "retag":
+					fake.Mu.Lock()
+					fake.Secrets[id].Secret.Annotations[policy.TagType] = policy.TypeGoogleLogin
+					fake.Mu.Unlock()
+				}
+				writeJSON(w, map[string]any{"name": name, "served": true, "type": kind, "version": row.confirmedVersion})
+			})
+			broker := httptest.NewServer(mux)
+			t.Cleanup(broker.Close)
+			brokerURL := broker.URL
+			if row.hideBrokerWords {
+				brokerURL = strings.Replace(brokerURL, "http://", "http://demouser7q:demopass9z-not-a-secret@", 1)
+			}
+			t.Setenv("AGENT_SECRETS_URL", brokerURL)
+			t.Setenv("AGENT_SECRETS_KEY_DIR", newKeyDir(t))
+			switch row.brokerChange {
+			case "dead-helper":
+				sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotEnrolled, Error: "the session is still enrolling"})
+				t.Setenv("AGENT_SECRETS_KEY_DIR", t.TempDir())
+				t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
+			case "no-signer":
+				withNoBrokerIdentity(t)
+			case "", "internal", "unauthorized", "reason", "name", "type", "retag":
+			default:
+				t.Fatalf("unrecognized broker fixture: %q", row.brokerChange)
+			}
+			args := []string{"set", "APP_KEY", "--confirm-version"}
+			if row.jsonReceipt {
+				args = append(args, "--json")
+			}
+			if row.targetChange == "empty-path" {
+				args = append(args, "--expect-app-key-target=")
+			} else if row.targetChange != "" {
+				show, stderr, code := runSecretOn(t, stores, "show", "APP_KEY", "--json", "--expect-writer", login)
+				if code != 0 {
+					t.Fatalf("show exited %d: %s", code, stderr)
+				}
+				var view map[string]any
+				if err := json.Unmarshal([]byte(show), &view); err != nil {
+					t.Fatal(err)
+				}
+				target := map[string]any{"format": "app-key-target-v1"}
+				for _, field := range []string{"name", "secret_name", "owner", "type", "github_owners", "created", "versions", "has_value", "current_version"} {
+					target[field] = view[field]
+				}
+				target["app_id"] = "123456"
+				target["replace"] = row.targetChange != "empty"
+				switch row.targetChange {
+				case "empty":
+					if versions, ok := target["versions"].(map[string]any); !ok || len(versions) != 0 {
+						t.Errorf("show returned %q; want an explicit empty versions object", show)
+					}
+				case "owner":
+					target["owner"] = "grace@example.com"
+				case "app":
+					target["app_id"] = "654321"
+				case "person":
+					target["name"] = "APP_OTHER"
+				case "resource":
+					target["secret_name"] = testGCPPrefix + "app-other"
+				case "versions":
+					target["versions"] = map[string][]string{"1": {"DISABLED"}}
+				case "latest":
+					target["current_version"] = "2"
+				case "unknown":
+					delete(target, "versions")
+				case "no-creation":
+					delete(target, "created")
+				case "no-value-state":
+					delete(target, "has_value")
+				case "no-accounts":
+					delete(target, "github_owners")
+				case "other-store-resource":
+					target["secret_name"] = testGCPPrefix + "app-other"
+				case "no-replace":
+					target["replace"] = false
+				case "extra-member":
+					target["extra_member"] = "unexpected"
+				case "no-format":
+					delete(target, "format")
+				case "match", "sign-in", "duplicate":
+				default:
+					t.Fatalf("unrecognized target fixture: %q", row.targetChange)
+				}
+				path := filepath.Join(t.TempDir(), "target.json")
+				body, err := json.Marshal(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if row.targetChange == "duplicate" {
+					body = append([]byte(`{"owner":"grace@example.com",`), body[1:]...)
+				}
+				if err := os.WriteFile(path, body, 0600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--expect-app-key-target", path)
+			}
+			switch row.storeChange {
+			case "", "untyped", "owner", "accounts", "no-accounts", "type", "resource", "creation", "no-creation", "versions", "history", "value":
+			default:
+				t.Fatalf("unrecognized store fixture: %q", row.storeChange)
+			}
+			if row.storeChange == "untyped" {
+				refuseValueReads(t)
+			} else {
+				useStdinThen(t, value, func() {
+					fake.Mu.Lock()
+					defer fake.Mu.Unlock()
+					stored := fake.Secrets[id]
+					switch row.storeChange {
+					case "owner":
+						stored.Secret.Annotations[policy.TagOwner] = "grace@example.com"
+					case "accounts":
+						stored.Secret.Annotations[policy.TagGitHubOwners] = "another-org"
+					case "no-accounts":
+						delete(stored.Secret.Annotations, policy.TagGitHubOwners)
+					case "type":
+						stored.Secret.Annotations[policy.TagType] = policy.TypeGoogleLogin
+					case "resource":
+						stored.Secret.Name = testGCPPrefix + "app-other"
+						fake.Secrets[stored.Secret.Name] = stored
+					case "creation":
+						changed := fixture
+						changed.Created = created.Add(time.Hour)
+						fake.Secrets[id] = changed.Secret(id)
+					case "no-creation":
+						stored.Secret.CreateTime = nil
+					case "versions":
+						changed := fixture
+						changed.Number = "2"
+						second := changed.Secret(id)
+						stored.Versions = append(stored.Versions, second.Versions[0])
+						stored.Payloads = append(stored.Payloads, second.Payloads[0])
+					case "history":
+						fake.RefuseMethods = map[string]codes.Code{"ListSecretVersions": codes.PermissionDenied}
+					case "value":
+						disabled := fixture
+						disabled.State = secretmanagerpb.SecretVersion_DISABLED
+						fake.Secrets[id] = disabled.Secret(id)
+						fake.BeforeCall = func(method string) {
+							if method == "ListSecretVersions" {
+								fake.Mu.Lock()
+								fake.Secrets[id] = stored
+								fake.Mu.Unlock()
+							}
+						}
+					}
+				})
+			}
+
+			stdout, stderr, code := runSecretOn(t, stores, args...)
+			if code != row.wantExit || !strings.Contains(stderr, row.diagnostic) {
+				t.Errorf("set exit %d, stderr %q; want exit %d with %q", code, stderr, row.wantExit, row.diagnostic)
+			}
+			fake.Mu.Lock()
+			writes := fake.Calls["AddSecretVersion"]
+			fake.Mu.Unlock()
+			if writes != row.wantWrites {
+				t.Errorf("AddSecretVersion called %d times; want %d", writes, row.wantWrites)
+			}
+			if row.unsigned != (len(unsigned) == 1) {
+				t.Errorf("received %d unsigned rereads; want unsigned reread = %t", len(unsigned), row.unsigned)
+			}
+			if row.wantWrites > 0 && row.wantExit != 0 && !strings.Contains(stderr, "stands") {
+				t.Errorf("stderr = %q; want to say that the write stands", stderr)
+			}
+			if row.brokerChange == "type" && strings.Contains(stderr, "no confirmed version") {
+				t.Errorf("a wrong broker type got two diagnostics: %q", stderr)
+			}
+			if row.jsonReceipt && row.wantExit != 0 && stdout != "" {
+				t.Errorf("a failed confirmation printed a receipt: %q", stdout)
+			}
+			if row.wantExit == 0 {
+				if row.jsonReceipt {
+					var receipt map[string]string
+					if err := json.Unmarshal([]byte(stdout), &receipt); err != nil || len(receipt) != 2 ||
+						receipt["version"] != row.confirmedVersion || receipt["broker_version"] != row.confirmedVersion {
+						t.Errorf("set stdout = %q (%v); want both versions in one JSON object", stdout, err)
+					}
+				} else {
+					wantVersion := row.confirmedVersion
+					if row.hideBrokerWords {
+						wantVersion = cipheraddr.WordsNotPrinted
+					}
+					if !slices.Contains(strings.Split(stdout, "\n"), "broker version: "+wantVersion) {
+						t.Errorf("set stdout = %q; want a broker version line with %q", stdout, wantVersion)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSettingsRoundTripsNullJudgeKeys(t *testing.T) {
+	t.Parallel()
+	var settings Settings
+	if err := json.Unmarshal([]byte(`{"store":"gcp-secret-manager","secrets_prefix":"projects/1/secrets/a-","judge_keys":null,"gcp_project":"1"}`), &settings); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip Settings
+	if err := json.Unmarshal(raw, &roundTrip); err != nil {
+		t.Fatalf("decode marshaled settings %s: %v", raw, err)
+	}
+	if roundTrip.JudgeKeys != nil || roundTrip.Fields["gcp_project"] != "1" {
+		t.Fatalf("round-trip settings = %+v; want no judge keys and the store's project field", roundTrip)
 	}
 }
 

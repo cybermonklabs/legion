@@ -100,7 +100,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	token := claim.Token("legion-legion-legion-208-planner")
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: claim.RolePlanner,
 		State: supervise.StateLaunching, Generation: 1, Session: "saved-planner", SessionFile: "/legion/sessions/planner.jsonl"}
-	if err := st.PutClaim(ctx, stored); err != nil {
+	if _, err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "close", intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done", Title: issue.Title, Rank: "U"}, engine); err != nil {
@@ -115,14 +115,14 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	}
 	var pendingStop bool
 	if err := pool.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'suspend' and payload->>'role' = 'planner')`, issue.Key).Scan(&pendingStop); err != nil || !pendingStop {
+		and payload->>'op' = 'end_session' and payload->>'role' = 'planner')`, issue.Key).Scan(&pendingStop); err != nil || !pendingStop {
 		t.Fatalf("close lost the stored launching role's stop before its machine appeared: pending=%t, err=%v", pendingStop, err)
 	}
 	stopRuntime()
 	restarted, _ := newSupervisorRuntime()
 	runner = newRunner(restarted)
-	stored.State = supervise.StateSuspended
-	if err := st.PutClaim(ctx, stored); err != nil {
+	stored.State = supervise.StateQueued
+	if _, err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	clock = clock.Add(time.Minute)
@@ -142,8 +142,8 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	if live, err := st.TreeLive(ctx, "legion", issue.Tree); err != nil || !live {
 		t.Fatalf("close started tree cleanup: live=%t, err=%v", live, err)
 	}
-	stored.State = supervise.StateRetired
-	if err := st.PutClaim(ctx, stored); err != nil {
+	stored.State = supervise.StateQueued
+	if _, err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	clock = clock.Add(2 * time.Hour)
@@ -168,8 +168,9 @@ func issueSandboxOptions(t *testing.T, st sandbox.Store, log *slog.Logger) sandb
 		StorageClass: "standard", IssueVolume: resource.MustParse("1Gi"), StreamURL: "tcp://127.0.0.1:13371", Resources: defaultReservations(t),
 		SessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}, Contracts: sandboxContracts(),
 		Tools:       sandbox.Tools{GH: "/usr/bin/gh", Git: "/usr/bin/git", JJ: "/usr/bin/jj", Legion: "/opt/legion/bin/legion", AgentSecrets: "/opt/legion/bin/agent-secrets"},
-		BootTimeout: time.Second, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: time.Second, ProbeInterval: time.Hour, SlowCommandTimeout: time.Second,
-		Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, log),
+		BootTimeout: time.Second, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: time.Second, ProbeInterval: time.Hour,
+		SlowCommandTimeout: 5 * time.Minute,
+		Tokens:             issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, log),
 		ControllerCredential: appauth.ControllerCredential(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, log),
 		GitHubDirs:           legionDirs, Conns: fake.NewConns(), Log: log,
 		RepositoryCache: defaultRepositoryCache(t), CacheRepositories: noRepositories,
@@ -198,12 +199,7 @@ func (r *sandboxTeardowns) SuspendIssue(ctx context.Context, issue, tree string,
 	return r.sandboxes.SuspendIssue(ctx, issue, tree, authorize, settle...)
 }
 
-func (r *sandboxTeardowns) ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
-	return r.sandboxes.ReleaseIssue(ctx, issue, tree, authorize, writing)
-}
-
-func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
+func TestACloseDeletesAKeptVolumesSandbox(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	overSandbox := func(t *testing.T, kept bool) (*idleRig, *issueSandboxAPI, string) {
@@ -227,140 +223,6 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 			t.Fatalf("the runtime sent %d PVC requests, want none", api.pvcRequests)
 		}
 	}
-	for _, release := range []struct {
-		name        string
-		queue       func(t *testing.T, rig *idleRig)
-		backstops   int
-		line        string
-		recordsGone bool
-	}{
-		{"the idle release", func(_ *testing.T, rig *idleRig) { rig.w.releaseIdlePod(ctx, rig.issue.Key) }, 1, idleRigIdleTeardown, true},
-		{"the release of a pod no claim owns", func(t *testing.T, rig *idleRig) {
-			rig.stoppedImplementer(t, false)
-			rig.w.releaseUnownedPods(ctx)
-		}, 0, idleRigUnownedTeardown, false},
-	} {
-		t.Run(release.name+" keeps a kept volume's Sandbox", func(t *testing.T) {
-			rig, api, name := overSandbox(t, true)
-			if queued := rig.queuedBy(t, func() { release.queue(t, rig) }); !slices.Contains(queued, "issue_release") {
-				t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
-			}
-			rig.drain(t)
-			if rig.marked(t) {
-				t.Fatal("the release left its mark behind, so its teardown never finished")
-			}
-			if got := api.mode(name); got != "Suspended" {
-				t.Fatalf("the kept volume's Sandbox after the release is %s, want it kept, Suspended", got)
-			}
-			if got := api.uid(name); got != "sandbox-uid" {
-				t.Fatalf("the kept volume's Sandbox after the release has uid %q, want sandbox-uid kept", got)
-			}
-			if options, deleted := api.deleted(name); deleted {
-				t.Fatalf("the release deleted the kept volume's Sandbox (%+v), want it kept", options)
-			}
-			served(t, api)
-		})
-		t.Run(release.name+" deletes a Sandbox with an ephemeral volume", func(t *testing.T) {
-			rig, api, name := overSandbox(t, false)
-			if queued := rig.queuedBy(t, func() { release.queue(t, rig) }); !slices.Contains(queued, "issue_release") {
-				t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
-			}
-			rig.drain(t)
-			if rig.marked(t) {
-				t.Fatal("the release left its mark behind, so its teardown never finished")
-			}
-			if got := api.mode(name); got != "deleted" {
-				t.Fatalf("the Sandbox with an ephemeral volume after the release is %s, want it deleted", got)
-			}
-			if options, deleted := api.deleted(name); !deleted || options.PropagationPolicy == nil || *options.PropagationPolicy != metav1.DeletePropagationForeground {
-				t.Fatalf("the Sandbox's delete = %+v (requested %t), want foreground propagation", options, deleted)
-			}
-			served(t, api)
-		})
-		t.Run(release.name+" that finds the Sandbox already gone", func(t *testing.T) {
-			rig, api, name := overSandbox(t, false)
-			var logs syncBuffer
-			rig.runner.log = jsonLogger(&logs)
-			rig.runner.backstop = time.Hour
-			var ended []string
-			rig.runner.podEnded = func(_ context.Context, issues []string) { ended = append(ended, issues...) }
-			if queued := rig.queuedBy(t, func() { release.queue(t, rig) }); !slices.Contains(queued, "issue_release") {
-				t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
-			}
-			api.mu.Lock()
-			api.deleteLocked("sandboxes", name)
-			api.mu.Unlock()
-
-			rig.drain(t)
-
-			if rig.marked(t) {
-				t.Fatal("the release left its mark behind, so its teardown never finished")
-			}
-			records, lines, found := 1, 1, 0
-			if !release.recordsGone {
-				records, lines, found = 0, 0, 1
-			}
-			if releases := rig.records(t).Releases; len(releases) != records {
-				t.Fatalf("releases recorded = %+v, want %d", releases, records)
-			}
-			if got := loggedMessages(t, logs.String(), release.line); len(got) != lines {
-				t.Fatalf("the teardown logged %d lines %q, want %d", len(got), release.line, lines)
-			}
-			nothing := loggedMessages(t, logs.String(), idleRigUnownedFoundNothing)
-			if len(nothing) != found || (found == 1 && nothing[0]["issue"] != rig.issue.Key) {
-				t.Fatalf("the teardown's lines saying it found no Sandbox to release = %v, want %d for %s", nothing, found, rig.issue.Key)
-			}
-			if options, deleted := api.deleted(name); deleted {
-				t.Fatalf("the runtime sent a delete of the Sandbox another hand took (%+v), want none", options)
-			}
-			if !slices.Equal(ended, []string{rig.issue.Key}) {
-				t.Fatalf("the end of the pod ran for %v, want %s once: the pod is gone whoever took it", ended, rig.issue.Key)
-			}
-			var backstops int
-			if err := rig.pool.QueryRow(ctx, `select count(*) from pod_wake_backstops where issue = $1 and not fired`,
-				rig.issue.Key).Scan(&backstops); err != nil {
-				t.Fatal(err)
-			}
-			if backstops != release.backstops {
-				t.Fatalf("backstops armed = %d, want %d", backstops, release.backstops)
-			}
-			served(t, api)
-		})
-	}
-	t.Run("the release of a pod no claim owns releases a kept volume's Sandbox once", func(t *testing.T) {
-		rig, api, name := overSandbox(t, true)
-		pods := rig.sup.deps.Runtime.(*sandboxTeardowns).sandboxes
-		rig.w.idleRuntime = pods
-		idleRigEventually(t, "the runtime's store to hold the running kept Sandbox", func() bool {
-			got, present := pods.IssueSandbox(rig.issue.Key)
-			return present && got == name
-		})
-		release := make(chan struct{})
-		let := sync.OnceFunc(func() { close(release) })
-		t.Cleanup(let)
-		api.holdWatches(release, heldReleaseRecord)
-		rig.stoppedImplementer(t, false)
-		if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Contains(queued, "issue_release") {
-			t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
-		}
-		rig.drain(t)
-		if got := api.mode(name); got != "Suspended" {
-			t.Fatalf("the kept volume's Sandbox after the release is %s, want it kept, Suspended", got)
-		}
-
-		if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); slices.Contains(queued, "issue_release") {
-			t.Fatalf("the pass after the release queued %v, want no second release of the kept Sandbox it released", queued)
-		}
-		let()
-		rig.drain(t)
-		if releases := rig.records(t).Releases; len(releases) != 1 {
-			t.Fatalf("releases recorded = %+v, want the one release of the kept Sandbox", releases)
-		}
-		if rig.marked(t) {
-			t.Fatal("a release's mark is left behind")
-		}
-		served(t, api)
-	})
 	t.Run("a close deletes a kept volume's Sandbox", func(t *testing.T) {
 		rig, api, name := overSandbox(t, true)
 		engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
@@ -429,7 +291,7 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	if _, touched := api.deleted(rootSandbox); touched || api.pvcRequests != 0 {
 		t.Fatalf("the child's close deleted the root's Sandbox (%t) or sent %d PVC requests, want neither", touched, api.pvcRequests)
 	}
-	if got := storedClaim(planner.Token); got.State != supervise.StateRetired || got.Session != planner.Session || got.SessionFile != planner.SessionFile || got.Locator != nil {
+	if got := storedClaim(planner.Token); got.State != supervise.StateQueued || got.Session != planner.Session || got.SessionFile != planner.SessionFile || got.Locator != nil {
 		t.Fatalf("done child's planner after the close = %+v, want retired with its session, its resume path and no locator", got)
 	}
 	if got := storedClaim(architect.Token); got.State != supervise.StateWorking || got.Session != "saved-architect" {
@@ -455,7 +317,7 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	if options, deleted := api.deleted(parkedSandbox); !deleted || options.PropagationPolicy == nil || *options.PropagationPolicy != metav1.DeletePropagationForeground {
 		t.Fatalf("parked child's Sandbox delete = %+v (requested %t), want foreground propagation", options, deleted)
 	}
-	if got := storedClaim(tester.Token); got.State != supervise.StateSuspended || got.Session != "saved-tester" || got.SessionFile != "/legion/sessions/tester.jsonl" {
+	if got := storedClaim(tester.Token); got.State != supervise.StateQueued || got.Session != "saved-tester" || got.SessionFile != "/legion/sessions/tester.jsonl" {
 		t.Fatalf("parked child's tester = %+v, want it suspended with its session kept", got)
 	}
 	if left := effectsLeft(parked.Key); left != 0 {
@@ -463,10 +325,11 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	}
 
 	confirmOutboxNeverMerged(t, pool, done.Key)
-	applyFact(t, pool, "dispatch", "child-todo", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission)
+	applyFact(t, pool, "dispatch", "child-todo", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: done.Title, Parent: root.Key, Rank: "V"}), engine, admission)
+	admitTheReenteredChild(t, ctx, pool, engine, admission, root.Key, done.Key, 3)
 	stopController := api.runSuspensionOnly(t)
 	run("the re-entered child's branch and status")
-	run("the re-entered child's planner start")
+	run("the re-entered child's architect start")
 	stopController()
 	if !slices.Contains(api.created, doneSandbox) {
 		t.Fatalf("the re-entered child's start created %v, want a new Sandbox %s", api.created, doneSandbox)
@@ -603,11 +466,11 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	for i, spec := range setup.children {
 		child := children[i].Issue
 		stopped = append(stopped, supervise.Claim{Token: mustClaimToken(t, child.Key, spec.role), Project: "legion", Tree: root.Key, TreeEpoch: 1, Issue: child.Key, Role: spec.role,
-			State: supervise.StateSuspended, Generation: 1, Session: "saved-" + string(spec.role), SessionFile: "/legion/sessions/" + string(spec.role) + ".jsonl"})
+			State: supervise.StateQueued, Generation: 1, Session: "saved-" + string(spec.role), SessionFile: "/legion/sessions/" + string(spec.role) + ".jsonl"})
 		children[i].suspended = stopped[i]
 	}
 	for _, c := range append(seeded, stopped...) {
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -706,7 +569,7 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 		}
 		rig.run("the child's close, with a start queued before it")
 		departed(t, rig, child, start)
-		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateRetired {
+		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateQueued {
 			t.Fatalf("the closed issue's planner = %s, want it left retired as its close retired it", got.State)
 		}
 	})
@@ -720,7 +583,7 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 		start := rig.enqueueStart(child.Key, claim.RolePlanner, rig.base.Add(time.Second))
 		rig.run("the child's close, with a start queued after it")
 		departed(t, rig, child, start)
-		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateRetired {
+		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateQueued {
 			t.Fatalf("the closed issue's planner = %s, want it left retired as its close retired it", got.State)
 		}
 	})
@@ -734,7 +597,7 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 		}
 		rig.run("the child's park, with a start queued before it")
 		departed(t, rig, child, start)
-		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateSuspended || got.Session != "saved-planner" || got.SessionFile != "/legion/sessions/planner.jsonl" {
+		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateQueued || got.Session != "saved-planner" || got.SessionFile != "/legion/sessions/planner.jsonl" {
 			t.Fatalf("the parked issue's planner = %+v, want it left suspended with its session kept", got)
 		}
 	})
@@ -752,7 +615,7 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 				t.Fatalf("the start of the issue at %s created %v, want no Sandbox built behind it", status, rig.api.created)
 			}
 			got := rig.storedClaim(child.suspended.Token)
-			if got.LastStartRow != 0 || got.State != supervise.StateSuspended || got.Session != "saved-planner" {
+			if got.LastStartRow != 0 || got.State != supervise.StateQueued || got.Session != "saved-planner" {
 				t.Fatalf("the planner of the issue at %s = %s with last start %d and session %q, want start row %d declined and the claim untouched",
 					status, got.State, got.LastStartRow, got.Session, start)
 			}
@@ -789,7 +652,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		if slices.Contains(rig.api.created, child.sandbox) {
 			t.Fatalf("the park's drain created %v, want the start of the parked child declined and no pod built behind it", rig.api.created)
 		}
-		if got := rig.storedClaim(child.suspended.Token); got.LastStartRow != 0 || got.State != supervise.StateSuspended || got.SessionFile != child.suspended.SessionFile {
+		if got := rig.storedClaim(child.suspended.Token); got.LastStartRow != 0 || got.State != supervise.StateQueued || got.SessionFile != child.suspended.SessionFile {
 			t.Fatalf("the parked child's implementer = %s with last start %d and session file %q, want start row %d declined and the claim left suspended with its session",
 				got.State, got.LastStartRow, got.SessionFile, startID)
 		}
@@ -797,7 +660,9 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("%d supervise/issue_suspend rows of the parked child remain, want the declined start finished with the park's own", left)
 		}
 
-		applyFact(t, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission)
+		applyFact(t, rig.pool, "dispatch", "child-todo", asTheIssueWorkerReads(t, rig.pool, intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}), rig.engine, rig.admission)
+		admitTheReenteredChild(t, rig.ctx, rig.pool, rig.engine, rig.admission, rig.root.Key, child.Key, 3)
+		startFirstPhaseOf(t, rig.pool, rig.engine, child.Key)
 		back := readIssue(t, rig.pool, child.Key)
 		if back == nil {
 			t.Fatalf("the re-entered child %s is gone from the records", child.Key)
@@ -806,20 +671,19 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("the re-entered child = %s at generation %d in tree %s, want its first phase at generation %d under the tree it was parked in",
 				back.Phase, back.Generation, back.Tree, child.Generation+1)
 		}
-		queued := startRequestsOf(t, rig.pool, child.Key)
-		if len(queued) != 2 {
-			t.Fatalf("the re-entry queued %d starts, want the child's architect's and the one of the planner's first phase: %+v", len(queued), queued)
+		var planners []record.SuperviseRequest
+		for _, row := range startRequestsOf(t, rig.pool, child.Key) {
+			if row.Role == claim.RolePlanner {
+				planners = append(planners, row)
+			}
 		}
-		readmission := record.Readmission{Issue: child.Key, Seq: 3}
-		if row := queued[0]; !reflect.DeepEqual(row, record.SuperviseRequest{Op: "start", Tree: rig.root.Key, Role: claim.RoleArchitect, Generation: back.Generation,
-			Readmission: &readmission}) {
-			t.Fatalf("the re-entry's first start = %+v (re-admission %v), want the plain start of the child's own architect at generation %d naming the re-admission %+v",
-				row, row.Readmission, back.Generation, readmission)
+		if len(planners) != 1 {
+			t.Fatalf("the read of the re-entered child's tasks queued %d starts of its planner, want the one of its first phase: %+v", len(planners), planners)
 		}
-		if row := queued[1]; row.Role != claim.RolePlanner || row.Generation != back.Generation || row.Phase != phase.Planning || row.ResumeTask {
+		if row := planners[0]; row.Generation != back.Generation || row.Phase != phase.Planning || row.ResumeTask {
 			t.Fatalf("the re-entry queued %+v, want a start of the planner at %s generation %d carrying no resume of the old run", row, phase.Planning, back.Generation)
 		}
-		if row := queued[1]; row.Task == "" || row.Entry == 0 {
+		if row := planners[0]; row.Task == "" || row.Entry == 0 {
 			t.Fatalf("the re-entry's start = %+v, want it carrying the phase's own task at the entry the transition raised", row)
 		}
 
@@ -836,7 +700,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		if got := rig.storedClaim("legion-legion-legion-209-planner"); got.LastStartRow == 0 || got.SessionFile != "" {
 			t.Fatalf("the re-entered child's planner = %+v, want a fresh launch of the new run's first phase", got)
 		}
-		if got := rig.storedClaim(child.suspended.Token); got.LastStartRow != 0 || got.State != supervise.StateSuspended || got.Session != child.suspended.Session {
+		if got := rig.storedClaim(child.suspended.Token); got.LastStartRow != 0 || got.State != supervise.StateQueued || got.Session != child.suspended.Session {
 			t.Fatalf("the re-entered child's implementer = %+v, want the old run's role left suspended with its session and no start recorded against it", got)
 		}
 	})
@@ -860,7 +724,7 @@ func checkReopenedMembers(t *testing.T) {
 		Linger: time.Hour, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 	trees := outboxTreeStore(t, pool, root.Key)
-	sup.store, sup.deps.Store = trees, trees
+	onTheClaimsStore(sup, trees, false)
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
 		trees: trees, tokens: outboxTokens{}, stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
@@ -887,7 +751,7 @@ func checkReopenedMembers(t *testing.T) {
 		t.Helper()
 		tok := mustClaimToken(t, issue, role)
 		machine, release, _, err := sup.Create(ctx, supervise.Claim{Token: tok, Project: "legion", Tree: root.Tree, Issue: issue,
-			Role: role, State: supervise.StateQueued, Generation: generation}, "")
+			Role: role, State: supervise.StateQueued, Generation: generation})
 		if err != nil {
 			t.Fatalf("create the %s of %s: %v", role, issue, err)
 		}
@@ -916,16 +780,29 @@ func checkReopenedMembers(t *testing.T) {
 	}
 	run("the linger's close of the tree")
 	for _, tok := range []claim.Token{worker, earlier} {
-		if _, found := sup.Machine(tok); found {
-			t.Fatalf("the retired claim %s still has a machine", tok)
+		machine, found := sup.Machine(tok)
+		if !found {
+			t.Fatalf("the queued claim %s, of a member whose issue stays in the workflow, has no machine after the linger closed the tree", tok)
+		}
+		testwait.Returns(t, string(tok)+"'s machine's decisions in flight to end", machine.Wait)
+		if held := machine.Claim(); held.State != supervise.StateQueued || held.SessionFile == "" || held.Over {
+			t.Fatalf("%s after the linger closed the tree = %s with over %t and session file %q, want it queued, not over, its session kept",
+				tok, held.State, held.Over, held.SessionFile)
 		}
 		stopped, found, err := trees.ClaimOfProject(ctx, "legion", tok)
-		if err != nil || !found || stopped.State != supervise.StateRetired || stopped.SessionFile == "" {
-			t.Fatalf("%s after close = %+v, found=%t err=%v; want its retired stored claim and session", tok, stopped, found, err)
+		if err != nil || !found || stopped.State != supervise.StateQueued || stopped.Over || stopped.SessionFile == "" {
+			t.Fatalf("%s after close = %+v, found=%t err=%v; want its stored claim queued, not over, with its session", tok, stopped, found, err)
 		}
 	}
 
-	applyFact(t, pool, "dispatch", "root-todo", intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
+	var mu sync.Mutex
+	reads := map[string]int{}
+	admission.UseTaskReader(func(key string) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads[key]++
+	})
+	applyFact(t, pool, "dispatch", "root-todo", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}), engine, admission)
 	carried := readIssue(t, pool, member.Key)
 	if carried == nil {
 		t.Fatalf("the member %s is gone from the records after the re-admission", member.Key)
@@ -933,31 +810,28 @@ func checkReopenedMembers(t *testing.T) {
 	if carried.Phase != phase.Implementing || carried.Generation != member.Generation {
 		t.Fatalf("the member after the re-admission = %s at generation %d, want it still standing where the linger left it", carried.Phase, carried.Generation)
 	}
+	mu.Lock()
+	asked := reads[member.Key]
+	mu.Unlock()
+	if queued := startRequestsOf(t, pool, member.Key); asked == 0 || len(queued) != 0 {
+		t.Fatalf("the re-admission asked for %d reads of the member's tasks and queued %+v for it, want a read and no start: the read of its tasks starts its step's worker", asked, queued)
+	}
 	resume := resumeTaskOf(t, pool, engine, member.Key)
-	taskless := map[claim.Role]bool{}
+	if err := startPromoted(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
+		t.Fatalf("start the member's implementer from the read of its tasks: %v", err)
+	}
 	var owed *record.SuperviseRequest
 	for _, row := range startRequestsOf(t, pool, member.Key) {
-		wantPhase := phase.Phase("")
-		if row.Role == claim.RoleImplementer {
-			wantPhase = carried.Phase
-		}
-		if row.Generation != carried.Generation || row.Phase != wantPhase || row.Tree != root.Tree {
-			t.Fatalf("the re-admission queued %+v for the member, want its own run, tree and phase %q: only the step's worker starts phase work", row, wantPhase)
-		}
-		if row.Role != claim.RoleImplementer {
-			taskless[row.Role] = row.Task == "" && !row.NeedsSlot && !row.ResumeTask
-			continue
+		if row.Role != claim.RoleImplementer || row.Generation != carried.Generation || row.Phase != carried.Phase || row.Tree != root.Tree {
+			t.Fatalf("the read of the member's tasks queued %+v, want its implementer's start alone, in its own run, tree and phase %q", row, carried.Phase)
 		}
 		if owed != nil {
-			t.Fatalf("the re-admission queued a second start of the member's implementer, %+v: its start is one row that carries the task", row)
+			t.Fatalf("the read of the member's tasks queued a second start of its implementer, %+v: its start is one row that carries the task", row)
 		}
 		owed = &row
 	}
-	if len(taskless) != 1 || !taskless[claim.RolePlanner] {
-		t.Fatalf("the re-admission wrote the task-less starts %v of the member, want the planner's alone: it is the only role beside the phase's own that has run", taskless)
-	}
-	if owed == nil || owed.Task != resume || !owed.ResumeTask || !owed.NeedsSlot {
-		t.Fatalf("the member's start row = %+v, want the one StartOrOwe writes: the phase's resume task %q, held for the member's slot", owed, resume)
+	if owed == nil || !implementerStartHolds(owed.Task, resume, claim.IssueBranch(member.Key)) || !owed.ResumeTask || !owed.NeedsSlot {
+		t.Fatalf("the member's start row = %+v, want the phase's resume task %q with the implementer's branch preparation, held for the member's slot", owed, resume)
 	}
 
 	run("the re-admitted tree's branches and relaunches")
@@ -967,7 +841,7 @@ func checkReopenedMembers(t *testing.T) {
 	for _, tc := range []struct {
 		token   claim.Token
 		session string
-	}{{worker, "/tmp/implementer.jsonl"}, {earlier, "/tmp/planner.jsonl"}} {
+	}{{worker, "/tmp/implementer.jsonl"}} {
 		machine, found := sup.Machine(tc.token)
 		if !found {
 			t.Fatalf("re-admission did not restore %s", tc.token)
@@ -980,11 +854,11 @@ func checkReopenedMembers(t *testing.T) {
 	}
 	machine, _ := sup.Machine(worker)
 	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.Pending == nil || got.Pending.Task != resume || got.Pending.Phase != carried.Phase {
-		t.Fatalf("the member's implementer holds %+v, want the phase's resume task carried by the row that waited for the slot", got.Pending)
+	if got := machine.Claim(); got.Pending == nil || !implementerStartHolds(got.Pending.Task, resume, claim.IssueBranch(member.Key)) || got.Pending.Phase != carried.Phase {
+		t.Fatalf("the member's implementer holds %+v, want the phase's resume task with its branch preparation, carried by the row that waited for the slot", got.Pending)
 	}
-	if got, _ := sup.Machine(earlier); got.Claim().Pending != nil {
-		t.Fatalf("the member's planner holds %+v, want a role with nothing to do brought back and told nothing", got.Claim().Pending)
+	if resumes := resumesOf(rt, earlier); len(resumes) != 0 {
+		t.Fatalf("the member's planner came back on %+v, want it left down: no read of the member's tasks names a task of the planner", resumes)
 	}
 	var left int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'`, member.Key).Scan(&left); err != nil {
@@ -1021,33 +895,87 @@ func startRequestsOf(t *testing.T, pool *store.Pool, issue string) []record.Supe
 	return starts
 }
 
-func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	ctx := context.Background()
-	root := checkRoot()
-	root.LingerUntil = nil
-	putOutboxIssue(t, pool, records, root)
-	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+func admitTheReenteredChild(t *testing.T, ctx context.Context, pool *store.Pool, engine *workflow.Engine, admission *admit.Admission, tree, key string, seq int64) {
+	t.Helper()
+	var mu sync.Mutex
+	reads := 0
+	admission.UseTaskReader(func(read string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if read == key {
+			reads++
+		}
+	})
+	admission.UseTaskAdmission(func(_ context.Context, read string) (dispatch.WorkflowSnapshot, error) {
+		issue := readIssue(t, pool, read)
+		if issue == nil {
+			return dispatch.WorkflowSnapshot{}, fmt.Errorf("the rig records no issue %s", read)
+		}
+		snapshot := dispatch.WorkflowSnapshot{Issue: read, Project: "LEGION", Revision: issue.LastDispatchSeq, Status: issue.Status,
+			Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true}}
+		if parent := intake.ParentKey(issue.Parent); parent != "" {
+			snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/" + read}
+		}
+		return snapshot, nil
+	}, func(string) {})
+	result, err := intake.ApplyFact(admission.ReadTaskAdmission(ctx, []string{key}), pool, "controller", "tick-after-the-re-entry", intake.ControllerTick{}, engine, admission)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("the admission pass after the re-entry of %s = %+v, %v; want it accepted", key, result.Refusal, err)
+	}
+	back := readIssue(t, pool, key)
+	if back == nil {
+		t.Fatalf("the re-entered child %s is gone from the records", key)
+	}
+	var slots int
+	if err := pool.QueryRow(ctx, `select count(*) from slots where issue = $1`, key).Scan(&slots); err != nil || slots != 1 {
+		t.Fatalf("the re-entered child %s holds %d admission slots after the pass, %v; want the one its admission grants", key, slots, err)
+	}
+	readmission := record.Readmission{Issue: key, Seq: seq}
+	if queued := startRequestsOf(t, pool, key); len(queued) != 1 || !reflect.DeepEqual(queued[0], record.SuperviseRequest{Op: "start", Tree: tree,
+		Role: claim.RoleArchitect, Generation: back.Generation, Readmission: &readmission}) {
+		t.Fatalf("the admission of the re-entered child %s queued %+v, want the plain start of its own architect alone, at generation %d naming the re-admission %+v",
+			key, queued, back.Generation, readmission)
+	}
+	mu.Lock()
+	asked := reads
+	mu.Unlock()
+	if asked == 0 {
+		t.Fatalf("the admission of the re-entered child %s asked for no read of its tasks, want the read that starts its worker", key)
+	}
+}
 
-	row := checkStart(t, root, 1)
-	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("check start under a root that does not linger = %v, want the implementer started", err)
+func TestAQueuedProductionCheckLookDoesNotStartAfterAnAncestorStop(t *testing.T) {
+	t.Parallel()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	root := checkRoot()
+	root.Phase, root.Status, root.LingerUntil = phase.Implementing, "in_progress", nil
+	putOutboxIssue(t, pool, records, root)
+	child := root
+	child.Key, child.Parent, child.Phase, child.Status = "LEGION-209", &root.Key, phase.Verifying, "testing"
+	putOutboxIssue(t, pool, records, child)
+	putProductionCheck(t, pool, records, openCheck(child, "a1b2c3d4"))
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	machine, token := queuedImplementer(t, sup, child)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
+		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + child.Key}, nil
+		}}}
+	row := checkStart(t, child, 1)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()},
+		quietLogger(), workflowtest.Core)
+	applyFact(t, pool, "dispatch", "person-stops-parent",
+		intake.DispatchIssue{Key: root.Key, Seq: root.LastDispatchSeq + 1, Type: "issue.updated", Status: "backlog",
+			PersonActor: "smoke", StatusChanged: true, Title: root.Title, Rank: root.Rank, ResolvedRepo: root.Repo}, engine)
+	if got := readIssue(t, pool, child.Key); got.StoppedBy != root.Key || got.Phase != phase.Done {
+		t.Fatalf("ancestor stop left %s at %s with stopped_by=%q; want done, stopped by %s", got.Key, got.Phase, got.StoppedBy, root.Key)
 	}
-	if got := machine.Claim(); got.LastStartRow != row.ID || len(rt.CallsOf("Resume")) != 1 {
-		t.Fatalf("implementer after the look's start = %s with last start %d and %d resumes, want it resumed by row %d",
-			got.State, got.LastStartRow, len(rt.CallsOf("Resume")), row.ID)
+	if err := runner.execute(t.Context(), row); err != nil {
+		t.Fatalf("a stale look should finish without acting: %v", err)
 	}
-	after := readIssue(t, pool, root.Key)
-	if after == nil {
-		t.Fatalf("%s is gone from the records after the look's start", root.Key)
-	}
-	if after.Status != "done" || after.Lingers() {
-		t.Fatalf("%s after the look's start = %q lingering until %v, want it left done under a tree that does not linger",
-			root.Key, after.Status, after.LingerUntil)
+	if got := machine.Claim(); got.LastStartRow == row.ID || len(rt.CallsOf("Resume")) != 0 {
+		t.Fatalf("queued look of stopped %s: last start=%d and %d resumes, want row %d not to start the checker",
+			token, got.LastStartRow, len(rt.CallsOf("Resume")), row.ID)
 	}
 }

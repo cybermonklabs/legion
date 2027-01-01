@@ -41,6 +41,7 @@ export interface EnvoyStackOptions {
   readonly listenerEnv?: Readonly<Record<string, string>>;
   readonly natsConfig?: string;
   readonly portChosen?: PortChosen;
+  readonly privateProjectsSynced?: boolean;
   readonly signal?: AbortSignal;
 }
 
@@ -83,19 +84,43 @@ export interface GoBuild {
   readonly signal?: AbortSignal;
 }
 
+const NATS_SERVER_COMMANDS = new Set(
+  ["natsd", "fixturebuckets"].map((name) => STACK_COMMANDS[name])
+);
+
+function natsServerStamp(module: string): string[] {
+  const helper = path.join(module, "scripts", "nats-server-stamp.sh");
+  const result = Bun.spawnSync([helper], { stdout: "pipe", stderr: "pipe" });
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`
+    );
+  }
+  return result.stdout.toString().trim().split("\n");
+}
+
 export async function buildGoBinaries(build: GoBuild): Promise<void> {
   if (Bun.which("go") === null) {
     throw new Error(`the ${build.stack} stack needs go on PATH to build ${build.binaries}`);
   }
   const module = build.module ?? ENVOY_MODULE;
-  const args = ["build", "-tags", "testhooks", "-o", `${build.bin}${path.sep}`, ...build.packages];
+  const servers = build.packages.filter((pkg) => NATS_SERVER_COMMANDS.has(pkg));
+  const builds: { flags: string[]; packages: string[] }[] = [
+    { flags: [], packages: build.packages.filter((pkg) => !NATS_SERVER_COMMANDS.has(pkg)) },
+    { flags: servers.length > 0 ? natsServerStamp(module) : [], packages: servers },
+  ].filter(({ packages }) => packages.length > 0);
   let failure: unknown;
   try {
-    await goOutput(args, {
-      cwd: module,
-      ...(build.env === undefined ? {} : { env: build.env }),
-      ...(build.signal === undefined ? {} : { signal: build.signal }),
-    });
+    for (const { flags, packages } of builds) {
+      await goOutput(
+        ["build", "-tags", "testhooks", ...flags, "-o", `${build.bin}${path.sep}`, ...packages],
+        {
+          cwd: module,
+          ...(build.env === undefined ? {} : { env: build.env }),
+          ...(build.signal === undefined ? {} : { signal: build.signal }),
+        }
+      );
+    }
   } catch (error) {
     failure = error;
   }
@@ -276,20 +301,80 @@ export async function awaitReady(
   }
 }
 
+export type NotReadyReason =
+  | { readonly kind: "guard" }
+  | { readonly kind: "exited"; readonly status: number | string }
+  | { readonly kind: "stopped" };
+
+export function notReadyWords(reason: NotReadyReason): string {
+  switch (reason.kind) {
+    case "guard":
+      return "was not ready by the guard in force";
+    case "exited":
+      return `exited (${reason.status})`;
+    case "stopped":
+      return "was not ready: its wait was stopped";
+  }
+}
+
+export class PartNotReady extends Error {
+  override readonly name = "PartNotReady";
+
+  constructor(
+    readonly part: string,
+    readonly reason: NotReadyReason,
+    readonly logTail: string,
+    options?: ErrorOptions
+  ) {
+    const words = `${part} ${notReadyWords(reason)}`;
+    super(reason.kind === "stopped" ? words : `${words}: ${logTail}`, options);
+  }
+}
+
 function serving(
   what: string,
   child: Subprocess,
   log: string,
   stopped: AbortSignal | undefined,
-  ready: (signal: AbortSignal) => Promise<boolean>
+  ready: (signal: AbortSignal) => Promise<boolean>,
+  tailLines = TAIL_LINES
 ): () => Promise<boolean> {
   const checks = stopped ?? new AbortController().signal;
   return async () => {
-    const ended = exitOf(what, child, log, TAIL_LINES);
-    if (ended !== undefined) throw new Error(ended);
-    if (checks.aborted) throw new Error(`${what} was not ready: its wait was stopped`);
+    const status = child.exitCode ?? child.signalCode;
+    if (status !== null) {
+      throw new PartNotReady(what, { kind: "exited", status }, tail(log, tailLines));
+    }
+    if (checks.aborted) throw new PartNotReady(what, { kind: "stopped" }, "");
     return await ready(checks).catch(() => false);
   };
+}
+
+export async function untilServing(
+  what: string,
+  child: Subprocess,
+  log: string,
+  stopped: AbortSignal | undefined,
+  ready: (signal: AbortSignal) => Promise<boolean>
+): Promise<void> {
+  const tailLines = 20;
+  try {
+    await until(`${what} to come up`, serving(what, child, log, stopped, ready, tailLines));
+  } catch (error) {
+    if (error instanceof PartNotReady) throw error;
+    throw new PartNotReady(what, { kind: "guard" }, tail(log, tailLines), { cause: error });
+  }
+}
+
+export type StartFailureReporter = (stack: string, failure: unknown) => void;
+
+export function reportStartFailure(
+  stack: string,
+  failure: unknown,
+  report?: StartFailureReporter
+): void {
+  if (report === undefined) console.error(`the ${stack} did not start:`, failure);
+  else report(stack, failure);
 }
 
 const StatusSchema = z.object({ status: z.string() });
@@ -371,15 +456,23 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     options.signal?.throwIfAborted();
     // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
     const seedFile = options.listenerEnv?.["NATS_NKEY_SEED_FILE"];
-    const provision = Bun.spawn([path.join(bin, "fixturebuckets"), "-url", natsUrl], {
-      env: {
-        PATH,
-        ...(seedFile === undefined ? {} : { FIXTUREBUCKETS_NKEY_SEED_FILE: seedFile }),
-      },
-      stdout: "ignore",
-      stderr: "pipe",
-      ...stopping,
-    });
+    const ciEvidence =
+      // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
+      options.listenerEnv?.["ENVOY_GITHUB_CI_COPIES"] === "on" ? ["-ci-evidence"] : [];
+    const privateProjects =
+      options.privateProjectsSynced === true ? ["-private-projects-synced"] : [];
+    const provision = Bun.spawn(
+      [path.join(bin, "fixturebuckets"), "-url", natsUrl, ...ciEvidence, ...privateProjects],
+      {
+        env: {
+          PATH,
+          ...(seedFile === undefined ? {} : { FIXTUREBUCKETS_NKEY_SEED_FILE: seedFile }),
+        },
+        stdout: "ignore",
+        stderr: "pipe",
+        ...stopping,
+      }
+    );
     const [provisionError, provisionCode] = await Promise.all([
       new Response(provision.stderr).text(),
       provision.exited,

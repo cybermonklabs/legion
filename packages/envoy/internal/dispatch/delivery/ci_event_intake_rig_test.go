@@ -15,7 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,11 +24,15 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
-const ciRigDurable = ciIntakeDurable
-
-var ciDurableFilters = contracts.DispatchCIFilterSubjects()
+const (
+	ciRigStream      = cievidence.CopiesStream
+	ciRigDurable     = envoybustest.DispatchCIDurable
+	ciRigPositionKey = envoybustest.DispatchCICopiesPosition
+)
 
 type ciRigOptions struct {
 	ackWait       time.Duration
@@ -35,7 +40,7 @@ type ciRigOptions struct {
 	maxAge        time.Duration
 	duplicates    time.Duration
 	noDurable     bool
-	limitsTTL     bool
+	clientLogs    bool
 }
 
 type ciRig struct {
@@ -55,7 +60,12 @@ type ciRig struct {
 
 func newCIRig(t *testing.T, registry *cievents.Registry, options ciRigOptions) *ciRig {
 	t.Helper()
-	r := &ciRig{t: t, url: testnats.URL(t), pool: storetest.Open(t).Pool, options: options, registry: registry,
+	return newCIRigOn(t, testnats.URL(t), registry, options)
+}
+
+func newCIRigOn(t *testing.T, url string, registry *cievents.Registry, options ciRigOptions) *ciRig {
+	t.Helper()
+	r := &ciRig{t: t, url: url, pool: storetest.Open(t).Pool, options: options, registry: registry,
 		metrics: metrics.New(), logs: &lockedBuffer{}}
 	r.admin = testnats.Connect(r.t, r.url)
 	js, err := r.admin.JetStream()
@@ -63,37 +73,78 @@ func newCIRig(t *testing.T, registry *cievents.Registry, options ciRigOptions) *
 		t.Fatalf("open JetStream: %v", err)
 	}
 	r.js = js
+	r.makeNotifications()
 	r.makeStream()
 	if !options.noDurable {
 		r.makeDurable()
 	}
-	r.tuning = newCIIntakeTuning()
-	r.tuning.fetchWait, r.tuning.bindEvery = 100*time.Millisecond, 50*time.Millisecond
+	r.tuning = shortCIIntakeWaits()
 	r.tuning.retryLaterDelay, r.tuning.failureBackoff = time.Second, 10*time.Millisecond
 	r.tuning.log = slog.New(slog.NewJSONHandler(r.logs, nil))
 	fetched := func(int) { r.fetches.Add(1) }
-	r.tuning.fetched.Store(&fetched)
+	setFetched(t, r.tuning, &fetched)
 	watched := func() { r.watches.Add(1) }
-	r.tuning.watched.Store(&watched)
+	setWatched(t, r.tuning, &watched)
 	return r
+}
+
+func shortCIIntakeWaits() *ciIntakeTuning {
+	tuning := newCIIntakeTuning()
+	tuning.fetchWait, tuning.bindEvery = 100*time.Millisecond, 50*time.Millisecond
+	return tuning
+}
+
+func (r *ciRig) declaredCopies() topology.Store {
+	r.t.Helper()
+	for _, row := range topology.Declared() {
+		if row.Name() == ciRigStream {
+			return row
+		}
+	}
+	r.t.Fatalf("the topology declares no %s", ciRigStream)
+	return topology.Store{}
 }
 
 func (r *ciRig) makeStream() {
 	r.t.Helper()
-	duplicates := 2 * time.Minute
-	if r.options.duplicates > 0 {
-		duplicates = r.options.duplicates
-	}
+	config := r.declaredCopies().Config()
+	config.Replicas, config.MaxBytes = 1, 64<<20
 	if r.options.maxAge > 0 {
-		duplicates = min(duplicates, r.options.maxAge)
+		config.MaxAge = r.options.maxAge
 	}
-	config := bus.StreamConfig()
-	config.Retention, config.Replicas, config.Duplicates, config.MaxAge = natsgo.InterestPolicy, 1, duplicates, r.options.maxAge
-	if r.options.limitsTTL {
-		config.Retention, config.AllowMsgTTL = natsgo.LimitsPolicy, true
+	if r.options.duplicates > 0 {
+		config.Duplicates = r.options.duplicates
+	}
+	config.Duplicates = min(config.Duplicates, config.MaxAge)
+	if _, err := r.js.AddStream(&config); err != nil {
+		r.t.Fatalf("make %s: %v", ciRigStream, err)
+	}
+}
+
+// setMaxAge lets a test say when its messages expire: a stall of the machine is then no loss while
+// the test still needs them.
+func (r *ciRig) setMaxAge(age time.Duration) {
+	r.t.Helper()
+	info, err := r.js.StreamInfo(ciRigStream)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	config := info.Config
+	config.MaxAge, config.Duplicates = age, min(config.Duplicates, age)
+	if _, err := r.js.UpdateStream(&config); err != nil {
+		r.t.Fatalf("set the MaxAge of %s to %s: %v", ciRigStream, age, err)
+	}
+}
+
+func (r *ciRig) makeNotifications() {
+	r.t.Helper()
+	config := envoybustest.StreamConfig()
+	config.Retention, config.Replicas, config.Duplicates, config.MaxAge = natsgo.InterestPolicy, 1, 2*time.Minute, 0
+	if r.options.duplicates > 0 {
+		config.Duplicates = r.options.duplicates
 	}
 	if _, err := r.js.AddStream(&config); err != nil {
-		r.t.Fatalf("make %s: %v", bus.Stream, err)
+		r.t.Fatalf("make %s: %v", testnatsstream.NotificationsStream, err)
 	}
 	var keeperFilters []string
 	for _, subject := range config.Subjects {
@@ -108,7 +159,7 @@ func (r *ciRig) makeStream() {
 			}
 		}
 	}
-	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+	if _, err := r.js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 		Durable: "keep-to-max-age", AckPolicy: natsgo.AckExplicitPolicy,
 		DeliverPolicy: natsgo.DeliverAllPolicy, MaxDeliver: -1, FilterSubjects: keeperFilters,
 	}); err != nil {
@@ -120,7 +171,7 @@ const standInFilter = "notifications.github.>"
 
 func (r *ciRig) standIn() {
 	r.t.Helper()
-	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+	if _, err := r.js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 		Durable: "stand-in", AckPolicy: natsgo.AckExplicitPolicy, FilterSubject: standInFilter,
 	}); err != nil {
 		r.t.Fatalf("make stand-in: %v", err)
@@ -129,19 +180,27 @@ func (r *ciRig) standIn() {
 
 func (r *ciRig) makeDurable() {
 	r.t.Helper()
-	ackWait, maxAckPending := r.options.ackWait, r.options.maxAckPending
-	if ackWait == 0 {
-		ackWait = 2 * time.Minute
+	config := r.declaredCopies().Consumers[0].Config
+	if r.options.ackWait > 0 {
+		config.AckWait = r.options.ackWait
 	}
-	if maxAckPending == 0 {
-		maxAckPending = 1000
+	if r.options.maxAckPending > 0 {
+		config.MaxAckPending = r.options.maxAckPending
 	}
-	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable: ciRigDurable, AckPolicy: natsgo.AckExplicitPolicy, AckWait: ackWait, MaxAckPending: maxAckPending,
-		MaxDeliver: -1, DeliverPolicy: natsgo.DeliverAllPolicy, FilterSubjects: ciDurableFilters,
-	}); err != nil {
+	if _, err := r.js.AddConsumer(ciRigStream, &config); err != nil {
 		r.t.Fatalf("make %s: %v", ciRigDurable, err)
 	}
+}
+
+func newCIIntake(tuning *ciIntakeTuning, client *envoybustest.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, met *metrics.Registry) *CIIntake {
+	if met == nil {
+		met = metrics.New()
+	}
+	lane := dedicatedCILanes[0]
+	intake := newCILane(tuning, client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
+	intake.metrics = registerCIIntakeMetrics(met, intake.replayer.Attempts)
+	intake.windowFailures = ciIntakeWindowFailures(met)
+	return intake
 }
 
 func (r *ciRig) start() (*CIIntake, func()) {
@@ -151,24 +210,91 @@ func (r *ciRig) start() (*CIIntake, func()) {
 
 func (r *ciRig) startWith(registry *cievents.Registry, met *metrics.Registry) (*CIIntake, func()) {
 	r.t.Helper()
-	client, err := bus.Connect([]string{r.url}, bus.WithName(ciIntakeConnectionName))
+	client := r.connectIntake()
+	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), registry, met)
+	return intake, r.run(intake, client)
+}
+
+func (r *ciRig) startLane(durable string) (*CIIntake, func()) {
+	r.t.Helper()
+	intake, client := r.openLane(durable)
+	return intake, r.run(intake, client)
+}
+
+func (r *ciRig) openLane(durable string) (*CIIntake, *envoybustest.Client) {
+	r.t.Helper()
+	for _, lane := range dedicatedCILanes {
+		if lane.durable != durable {
+			continue
+		}
+		client := r.connectIntake()
+		intake := newCILane(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), r.registry, lane.stream, lane.durable, lane.positionKey)
+		met := metrics.New()
+		intake.metrics = registerCIIntakeMetrics(met, func() map[string]int { return nil })
+		intake.windowFailures = ciIntakeWindowFailures(met)
+		return intake, client
+	}
+	r.t.Fatalf("no dedicated CI lane binds %s", durable)
+	return nil, nil
+}
+
+func (r *ciRig) startRepairLane() (stop func()) {
+	r.t.Helper()
+	_, stop = r.startLane(cievidence.NotificationsDurable)
+	r.awaitRepairDurable()
+	return stop
+}
+
+func (r *ciRig) awaitRepairDurable() {
+	r.t.Helper()
+	testwait.Until(r.t, "the repair lane's durable", func() (string, bool) {
+		_, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
+		if errors.Is(err, natsgo.ErrConsumerNotFound) {
+			return "no durable yet", false
+		}
+		if err != nil {
+			r.t.Fatalf("read %s: %v", cievidence.NotificationsDurable, err)
+		}
+		return "made", true
+	})
+}
+
+func (r *ciRig) awaitRepairFloor(seq uint64) {
+	r.t.Helper()
+	r.awaitFloorOf(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, seq)
+}
+
+func (r *ciRig) connectIntake() *envoybustest.Client {
+	r.t.Helper()
+	options := []envoybustest.ConnectOption{envoybustest.WithName(ciIntakeConnectionName)}
+	if r.options.clientLogs {
+		options = append(options, envoybustest.WithLogger(r.tuning.log))
+	}
+	client, err := envoybustest.Connect([]string{r.url}, options...)
 	if err != nil {
 		r.t.Fatalf("connect the CI intake: %v", err)
 	}
-	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), registry, met)
+	return client
+}
+
+func (r *ciRig) run(intake *CIIntake, client *envoybustest.Client) func() {
+	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		intake.Run(ctx)
 	}()
-	stop := sync.OnceFunc(func() {
-		cancel()
-		testwait.Receive(r.t, "the CI intake to stop", done)
-		client.Close()
-	})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			testwait.Receive(r.t, "the CI intake to stop", done)
+			client.Close()
+		})
+	}
 	r.t.Cleanup(stop)
-	return intake, stop
+	return stop
 }
 
 func ciEnvelope(kind, delivery, body string) contracts.Envelope {
@@ -183,7 +309,18 @@ func ciCopySubject(kind string) string {
 	if kind == contracts.GithubCIRepair {
 		return contracts.GithubCIRepairSubject("octo-org", "octo-repo")
 	}
-	return contracts.GithubCICopySubject("octo-org", "octo-repo", kind, "completed")
+	return ciCopySubjectOf(kind, "completed")
+}
+
+func ciCopySubjectOf(kind, token string) string {
+	return contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubCICopySubject("octo-org", "octo-repo", kind, token))
+}
+
+func ciStreamOf(subject string) string {
+	if strings.HasPrefix(subject, cievidence.CopiesSubjectPrefix) {
+		return ciRigStream
+	}
+	return testnatsstream.NotificationsStream
 }
 
 func ciMessage(t *testing.T, item contracts.Envelope) *natsgo.Msg {
@@ -202,6 +339,14 @@ func (r *ciRig) publish(item contracts.Envelope) uint64 {
 		r.t.Fatalf("publish %s: %v", item.Topic, err)
 	}
 	return ack.Sequence
+}
+
+func (r *ciRig) awaitExpired(seq uint64) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("message %d to expire", seq), func() (error, bool) {
+		_, err := r.js.GetMsg(ciRigStream, seq)
+		return err, errors.Is(err, natsgo.ErrMsgNotFound)
+	})
 }
 
 func (r *ciRig) publishDelivery(kind, delivery, body string) uint64 {
@@ -238,26 +383,73 @@ func (r *ciRig) publishDeliveries(kind string, count int) uint64 {
 
 func (r *ciRig) consumer() *natsgo.ConsumerInfo {
 	r.t.Helper()
-	info, err := r.js.ConsumerInfo(bus.Stream, ciRigDurable)
+	info, err := r.js.ConsumerInfo(ciRigStream, ciRigDurable)
 	if err != nil {
 		r.t.Fatalf("read %s: %v", ciRigDurable, err)
 	}
 	return info
 }
 
+func (r *ciRig) awaitNoPull(stream, durable string) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("the server to drop the stopped intake's pull of %s", durable), func() (string, bool) {
+		info, err := r.js.ConsumerInfo(stream, durable)
+		if err != nil {
+			r.t.Fatalf("read %s: %v", durable, err)
+		}
+		return fmt.Sprintf("%d pulls", info.NumWaiting), info.NumWaiting == 0
+	})
+}
+
 func (r *ciRig) awaitAckFloor(seq uint64) {
 	r.t.Helper()
-	testwait.Until(r.t, fmt.Sprintf("the durable's ack floor to reach %d", seq), func() (string, bool) {
-		info, err := r.js.ConsumerInfo(bus.Stream, ciRigDurable)
+	r.awaitFloorOf(ciRigStream, ciRigDurable, seq)
+}
+
+func (r *ciRig) awaitFloorOf(stream, durable string, seq uint64) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("the ack floor of %s to reach %d", durable, seq), func() (string, bool) {
+		info, err := r.js.ConsumerInfo(stream, durable)
 		if errors.Is(err, natsgo.ErrConsumerNotFound) {
 			return "no durable yet", false
 		}
 		if err != nil {
-			r.t.Fatalf("read %s: %v", ciRigDurable, err)
+			r.t.Fatalf("read %s: %v", durable, err)
 		}
 		return fmt.Sprintf("floor %d, ack pending %d, pending %d", info.AckFloor.Stream, info.NumAckPending, info.NumPending),
 			info.AckFloor.Stream >= seq && info.NumAckPending == 0
 	})
+}
+
+func (r *ciRig) awaitLane(lane *CIIntake, seq uint64, created time.Time) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("%s to acknowledge and record %d", lane.durable, seq), func() (string, bool) {
+		info, err := r.js.ConsumerInfo(lane.stream, lane.durable)
+		if err != nil {
+			r.t.Fatalf("read %s: %v", lane.durable, err)
+		}
+		if !info.Created.Equal(created) {
+			r.t.Fatalf("%s reads created at %s, want the durable created at %s", lane.durable, info.Created, created)
+		}
+		position, err := readCIPosition(context.Background(), r.pool, lane.positionKey, false)
+		if err != nil {
+			r.t.Fatalf("read the position %s: %v", lane.positionKey, err)
+		}
+		done := info.AckFloor.Stream >= seq && info.NumAckPending == 0 && position.lastAppliedSeq >= seq
+		if done && position.consumerCreated != created.UnixMicro() {
+			r.t.Fatalf("the position %s names the durable created at %d µs, want %d", lane.positionKey, position.consumerCreated, created.UnixMicro())
+		}
+		return fmt.Sprintf("floor %d, ack pending %d, recorded %d", info.AckFloor.Stream, info.NumAckPending, position.lastAppliedSeq), done
+	})
+}
+
+func (r *ciRig) requireHeldBy(lane *CIIntake) {
+	r.t.Helper()
+	var holder string
+	if err := r.pool.QueryRow(context.Background(), `select holder::text from duty_holds where name = $1 and expires_at > now()`,
+		intakeHoldName(lane.positionKey)).Scan(&holder); err != nil || holder != lane.holder.String() {
+		r.t.Fatalf("the hold of %s names %q (%v), want %s", lane.durable, holder, err, lane.holder)
+	}
 }
 
 func (r *ciRig) awaitFetches(n int64) {
@@ -279,7 +471,7 @@ func (r *ciRig) position() (ciRigPosition, bool) {
 	var p ciRigPosition
 	err := r.pool.QueryRow(context.Background(), `select coalesce(stream_epoch, 0), last_applied_seq, coalesce(fetched_seq, 0),
 			oldest_open_published_at, fetched_published_at, behind_since
-		from ci_event_positions where durable = $1 and worker = 0`, ciRigDurable).
+		from ci_event_positions where durable = $1 and worker = 0`, ciRigPositionKey).
 		Scan(&p.epoch, &p.lastApplied, &p.fetched, &p.oldestOpen, &p.fetchedAt, &p.behindSince)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, false
@@ -338,11 +530,16 @@ func (r *ciRig) parkedCount(reason string) int {
 
 func (r *ciRig) streamEpoch() int64 {
 	r.t.Helper()
-	info, err := r.js.StreamInfo(bus.Stream)
+	return r.epochOf(ciRigStream)
+}
+
+func (r *ciRig) epochOf(stream string) int64 {
+	r.t.Helper()
+	info, err := r.js.StreamInfo(stream)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return bus.StreamEpoch(info.Created)
+	return envoybustest.StreamEpoch(info.Created)
 }
 
 func (r *ciRig) logged(message string) []map[string]any {
@@ -522,6 +719,6 @@ func (r *ciRig) blockCommits(failWith error) (release func(), reached func() int
 		<-gate
 		return failWith
 	}
-	r.tuning.beforeCommit.Store(&hook)
+	setBeforeCommit(r.t, r.tuning, &hook)
 	return func() { once.Do(func() { close(gate) }) }, count.Load
 }

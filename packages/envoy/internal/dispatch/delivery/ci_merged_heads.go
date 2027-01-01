@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-3663
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-3663
 package delivery
 
 import (
@@ -11,10 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -22,55 +22,43 @@ const (
 	mergedHeadSourceSettlement = "settlement"
 )
 
-const (
-	mergedHeadHandBackLine = "dispatch delivery: the CI runs of a merged pull request's final head were not kept; handing the envelope back"
-	mergedHeadOverflowLine = "dispatch delivery: the CI record of a merged pull request's final head overflowed, so Dispatch keeps none of its runs"
-	mergedHeadNoBucketLine = "dispatch delivery: NATS answers that it holds no CI bucket, so Dispatch keeps none of a merged pull request's final head's runs"
-)
+var errMergedHeadCILost = errors.New("the CI runs of a merged pull request's final head are lost")
 
-var errMergedHeadCINotKept = errors.New("the CI runs of a merged pull request's final head were not kept")
-
-func newMergedHeadRecords(natsClient *bus.Client) CIRecords {
+func newMergedHeadRecords(natsClient *bus.Client, c clock.Clock) CIRecords {
 	if natsClient == nil {
 		return nil
 	}
-	return cistore.NewClientReader(natsClient, cistore.WithSettlerLookup())
+	return cistore.NewClientReader(natsClient, cistore.WithSettlerLookup(), cistore.WithReaderClock(c))
 }
 
-func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int, sha, source string) error {
-	if in.mergedHeadRecords == nil {
+func (w pullRequestWriter) keepMergedHeadCI(ctx context.Context, repo string, number int, sha, source string) error {
+	if w.mergedHeadRecords == nil {
 		return nil
 	}
-	merged, err := mergedHeadHeld(ctx, in.pool, repo, number, sha)
+	merged, err := mergedHeadHeld(ctx, w.pool, repo, number, sha)
 	if err != nil {
-		return fmt.Errorf("%w: read whether %s#%d merged at %s: %w", errMergedHeadCINotKept, repo, number, sha, err)
+		return fmt.Errorf("read whether %s#%d merged at %s: %w", repo, number, sha, err)
 	}
 	if !merged {
 		return nil
 	}
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errMalformedPayload, err)
 	}
-	record, held, err := in.mergedHeadRecords.Head(ctx, owner, name, strconv.Itoa(number), sha)
+	record, held, err := w.mergedHeadRecords.Head(ctx, owner, name, strconv.Itoa(number), sha)
 	var overflow *cistore.OverflowError
 	switch {
-	case errors.As(err, &overflow):
-		in.tuning.log.Warn(mergedHeadOverflowLine, "repo", repo, "number", number, "sha", sha)
-		return nil
-	case bus.BucketMissing(err):
-		in.tuning.log.Warn(mergedHeadNoBucketLine, "bucket", bus.CIStateBucket, "repo", repo, "number", number, "sha", sha,
-			"source", source, "error", err)
-		return nil
+	case errors.As(err, &overflow) && !overflow.MultiKey, bus.BucketMissing(err):
+		return fmt.Errorf("%w: read the CI record of %s#%d at %s: %w", errMergedHeadCILost, repo, number, sha, err)
 	case err != nil:
-		return fmt.Errorf("%w: read the CI record of %s#%d at %s: %w", errMergedHeadCINotKept, repo, number, sha, err)
+		return fmt.Errorf("read the CI record of %s#%d at %s: %w", repo, number, sha, err)
+	case !held && source == mergedHeadSourceSettlement:
+		return fmt.Errorf("%w: the listener's CI record of the settled %s#%d at %s is gone", errMergedHeadCILost, repo, number, sha)
 	case !held:
 		return nil
 	}
-	if err := RecordMergedHeadCI(ctx, in.pool, repo, number, sha, record, source); err != nil {
-		return fmt.Errorf("%w: %w", errMergedHeadCINotKept, err)
-	}
-	return nil
+	return RecordMergedHeadCI(ctx, w.pool, repo, number, sha, record, source)
 }
 
 func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, number int, sha string, record cistore.State, source string) error {
@@ -79,7 +67,7 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 		return fmt.Errorf("open the write of the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`, repo, sha); err != nil {
+	if err := lockMergedHeadCI(ctx, tx, repo, sha); err != nil {
 		return fmt.Errorf("lock the kept CI runs of %s at %s: %w", repo, sha, err)
 	}
 	merged, err := mergedHeadHeld(ctx, tx, repo, number, sha)
@@ -126,6 +114,11 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 		return fmt.Errorf("commit the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)
 	}
 	return nil
+}
+
+func lockMergedHeadCI(ctx context.Context, tx pgx.Tx, repo, sha string) error {
+	_, err := advisorystore.LockCIMergedHead(repo, sha).Exec(ctx, tx)
+	return err
 }
 
 func MergedHeadCI(ctx context.Context, q store.Queryer, repo, sha string) (cistore.State, bool, error) {

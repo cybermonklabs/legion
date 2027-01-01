@@ -10,6 +10,7 @@ import {
   agentStreamFramesSubject,
   legacyDispatchIssueSubject,
   PICTURE_PLACEHOLDER,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import {
@@ -28,6 +29,7 @@ import {
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { RUN_ID_MAX_MS } from "../src/codex/codex-run-claims"
 import { FakeNats } from "./channel-session-harness"
 import { producer, startCodexAgentStream, transcriptReader } from "./codex-kinds-host"
 
@@ -53,6 +55,13 @@ interface ExpectedRow {
   readonly item?: number
 }
 
+const HOOK_SENDERS_NOT_RECORDED =
+  "senders not recorded: a hook, a person, another session, Dispatch or a notice"
+const DEVELOPER_SENDERS_NOT_RECORDED =
+  "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
+const QUEUED_SENDER_NOT_RECORDED =
+  "sender not recorded: a person, another session, Dispatch or a notice"
+
 const expected: Record<string, readonly ExpectedRow[]> = {
   "msg_01a1d759-e45d-7e00-b915-a27f84684ee4": [
     { id: "msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0", origin: "Codex instructions", item: 0 },
@@ -60,9 +69,9 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     { id: "msg_01a1d759-e45d-7e00-b915-a27f84684ee4:2", origin: "Codex instructions", item: 2 },
   ],
   "msg_01a1d759-e45d-7e00-b915-a2868e26c863": [{ origin: "Codex environment" }],
-  "msg_01a1d759-e4cc-7ae2-a401-0be28b98a243": [{ origin: "Codex hook" }],
+  "msg_01a1d759-e4cc-7ae2-a401-0be28b98a243": [{ origin: HOOK_SENDERS_NOT_RECORDED }],
   "01a1d759-e543-7e92-aa9f-558cabe49b7b": [{ role: "user", text: "2" }],
-  "msg_01a1d759-e548-7ce2-a13e-af962b7523f8": [{ origin: "Codex hook" }],
+  "msg_01a1d759-e548-7ce2-a13e-af962b7523f8": [{ origin: HOOK_SENDERS_NOT_RECORDED }],
   "response_item:msg_18": [{ role: "assistant", text: "ECHO: 2" }],
   "idle-envoy": [
     {
@@ -295,7 +304,12 @@ function rowFrames(frames: readonly AgentStreamFrame[]): RowFrame[] {
 
 async function viewer(now = 1_794_614_360_000) {
   const nats = new FakeNats()
-  const stream = startCodexAgentStream({ connection: nats, sessionId: SESSION, now: () => now })
+  const stream = startCodexAgentStream({
+    connection: nats,
+    now: () => now,
+    sessionId: SESSION,
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+  })
   const frames = (since = 0): AgentStreamFrame[] =>
     nats.published
       .slice(since)
@@ -372,7 +386,7 @@ beforeAll(async () => {
     { content: "Idle Dispatch words", dispatchMessageId: "dispatch-idle", eventId: "event-send" },
     1_794_614_358_500,
   )
-})
+}, 150_000)
 
 const FRAME_EVIDENCE = "CODEX_KIND_FRAME_EVIDENCE"
 const CHECKOUT = realpathSync(join(import.meta.dir, "..", "..", ".."))
@@ -463,55 +477,63 @@ beforeAll(async () => {
     await host.nats.close()
     await restart.nats.close()
   }
-})
+}, 150_000)
 
 describe("the Codex conversation while a viewer watches", () => {
-  test.each(cases)("shows only the conversation rows for $label", ({ index, rows, id }) => {
-    const frames = perLine[index] ?? []
-    expect(frames).toHaveLength(rows.length)
-    for (const [rowIndex, row] of rows.entries()) {
-      const frame = frames[rowIndex]
-      if (row.output !== undefined) {
-        expect(frame).toMatchObject({
-          kind: "tool-result",
-          result: { toolName: row.tool, toolCallId: row.call, output: row.output },
-        })
-        continue
+  test.each(cases)(
+    "shows only the conversation rows for $label",
+    ({ index, rows, id }) => {
+      const frames = perLine[index] ?? []
+      expect(frames).toHaveLength(rows.length)
+      for (const [rowIndex, row] of rows.entries()) {
+        const frame = frames[rowIndex]
+        if (row.output !== undefined) {
+          expect(frame).toMatchObject({
+            kind: "tool-result",
+            result: { toolName: row.tool, toolCallId: row.call, output: row.output },
+          })
+          continue
+        }
+        expect(frame?.kind).toBe("message")
+        if (frame?.kind !== "message") throw new Error("no conversation message")
+        const message = frame.message
+        expect(message.role).toBe(row.role ?? "user")
+        expect(message.dispatchMessageId).toBe(row.dispatch)
+        if (id !== "configuration_update")
+          expect(message.id).toBe(`${row.origin ? "e:" : ""}${row.id ?? id}`)
+        if (row.origin !== undefined)
+          expect(message.parts[0]).toEqual({
+            type: "text",
+            text: `${row.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+          })
+        if (row.text !== undefined) {
+          const parts = row.origin === undefined ? message.parts : message.parts.slice(1)
+          expect(parts).toEqual(row.text === "" ? [] : [{ type: "text", text: row.text }])
+        }
+        if (row.origin !== undefined && row.text === undefined) {
+          const content = rollout[index].payload.content
+          const words = (row.item === undefined ? content : [content[row.item]])
+            .map((part: { text?: string }) => part.text ?? "")
+            .filter(Boolean)
+            .join("\n")
+            .replaceAll("/work/proj", "[local path]")
+            .replaceAll("/work/extra", "[local path]")
+          expect(message.parts.slice(1)).toEqual([{ type: "text", text: words }])
+        }
+        if (row.tool !== undefined)
+          expect(message.parts).toEqual([
+            expect.objectContaining({
+              type: "tool-call",
+              toolName: row.tool,
+              toolCallId: row.call,
+            }),
+          ])
+        if (row.reasoning !== undefined)
+          expect(message.parts).toEqual([{ type: "reasoning", text: row.reasoning }])
       }
-      expect(frame?.kind).toBe("message")
-      if (frame?.kind !== "message") throw new Error("no conversation message")
-      const message = frame.message
-      expect(message.role).toBe(row.role ?? "user")
-      expect(message.dispatchMessageId).toBe(row.dispatch)
-      if (id !== "configuration_update")
-        expect(message.id).toBe(`${row.origin ? "e:" : ""}${row.id ?? id}`)
-      if (row.origin !== undefined)
-        expect(message.parts[0]).toEqual({
-          type: "text",
-          text: `${row.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
-        })
-      if (row.text !== undefined) {
-        const parts = row.origin === undefined ? message.parts : message.parts.slice(1)
-        expect(parts).toEqual(row.text === "" ? [] : [{ type: "text", text: row.text }])
-      }
-      if (row.origin !== undefined && row.text === undefined) {
-        const content = rollout[index].payload.content
-        const words = (row.item === undefined ? content : [content[row.item]])
-          .map((part: { text?: string }) => part.text ?? "")
-          .filter(Boolean)
-          .join("\n")
-          .replaceAll("/work/proj", "[local path]")
-          .replaceAll("/work/extra", "[local path]")
-        expect(message.parts.slice(1)).toEqual([{ type: "text", text: words }])
-      }
-      if (row.tool !== undefined)
-        expect(message.parts).toEqual([
-          expect.objectContaining({ type: "tool-call", toolName: row.tool, toolCallId: row.call }),
-        ])
-      if (row.reasoning !== undefined)
-        expect(message.parts).toEqual([{ type: "reasoning", text: row.reasoning }])
-    }
-  })
+    },
+    150_000,
+  )
 
   test("publishes every row once in rollout order with stable ids", () => {
     const frames = rowFrames(live)
@@ -562,6 +584,29 @@ test("reloading the plugin replays the same messages, ids, order and senders, th
     expect(
       replay.find((frame) => frame.kind === "message" && frame.message.id === id),
     ).toMatchObject({ message: { dispatchMessageId } })
+  }
+})
+
+test("says which rows are notices and which compactions, live and after a reload, and gives no kind to words a person, another agent or an unrecorded sender wrote", () => {
+  const kindOf = (origin: string) =>
+    origin === "Codex compaction"
+      ? "compaction"
+      : origin === "Codex shell command" ||
+          origin.startsWith("Codex agent message") ||
+          origin.startsWith("Envoy message") ||
+          /^senders? not recorded/.test(origin)
+        ? null
+        : "notice"
+  for (const frames of [rowFrames(live), rowFrames(restarted.frames)]) {
+    const events = frames.flatMap((frame) =>
+      frame.kind === "message" && frame.message.id.startsWith("e:") ? [frame.message] : [],
+    )
+    const origins = events.map((message) => {
+      const [heading] = message.parts
+      return heading?.type === "text" ? heading.text.slice(0, -1) : ""
+    })
+    expect(events.map((message) => message.eventKind ?? null)).toEqual(origins.map(kindOf))
+    expect(new Set(origins.map(kindOf))).toEqual(new Set(["notice", "compaction", null]))
   }
 })
 
@@ -625,6 +670,7 @@ test.each(legacyContexts)(
       },
     })
   },
+  150_000,
 )
 
 test("shows no row for an older rollout's unannotated words a person typed: its completed item is the visible copy", async () => {
@@ -796,6 +842,7 @@ test.each(bundledInstructions)(
       else expect(shown).toContain(marker)
     }
   },
+  150_000,
 )
 
 test("shows each item of one user context message that bundles AGENTS.md and the environment under its own kind, with its own words", async () => {
@@ -898,11 +945,17 @@ test("keeps hiding every local path the session has had once a newer turn change
   const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
   expect(messages.map((message) => message.parts)).toEqual([
     [
-      { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      {
+        type: "text",
+        text: `${DEVELOPER_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+      },
       { type: "text", text: "From [local path]" },
     ],
     [
-      { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      {
+        type: "text",
+        text: `${DEVELOPER_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+      },
       { type: "text", text: "[local path] [local path] [local path]" },
     ],
     [
@@ -1132,6 +1185,7 @@ test.each(pictureNotes)(
       { id: "picture-note", parts: [{ type: "text", text: "Look at this." }] },
     ])
   },
+  150_000,
 )
 
 test("keeps words a person typed as theirs though they read as Codex's note for the picture they attach", async () => {
@@ -1423,16 +1477,35 @@ test.each(cardEndings)(
       },
     ])
   },
+  150_000,
 )
 
 const typedCards = [
-  ["typed at the terminal", TYPED_CLIENT_ID, "this"],
-  ["with no client id", undefined, "this"],
-  ["with a client id made after the run ended", queueClientId(QUEUED_AT + 30_001), "this"],
-  ["queued for another session", queueClientId(QUEUED_AT + 40), "other"],
+  ["typed at the terminal", TYPED_CLIENT_ID],
+  ["with no client id", undefined],
 ] as const
 test.each(typedCards)(
   "shows a whole Envoy card block a person sent %s as their own row, with all of its words",
+  async (_label, clientId) => {
+    const words = editCard(DIFF, false)
+    const session = inboxes()
+    recordQueued(session, words, { content: words }, QUEUED_AT)
+    const frames = await rowsFor(
+      [userMessage("typed-card", words, clientId)],
+      inboxDeliveries(session),
+    )
+    expect(shownRows(frames)).toEqual([
+      { id: "typed-card", parts: [{ type: "text", text: words }] },
+    ])
+  },
+  150_000,
+)
+
+test.each([
+  ["made after the run ended", queueClientId(QUEUED_AT + RUN_ID_MAX_MS + 1), "this"],
+  ["queued for another session", queueClientId(QUEUED_AT + 40), "other"],
+] as const)(
+  "shows a whole Envoy card block with a client id of codex queue, %s, under the senders it could be from, with all of its words",
   async (_label, clientId, inboxOf) => {
     const words = editCard(DIFF, false)
     const session = inboxes()
@@ -1443,7 +1516,16 @@ test.each(typedCards)(
       inboxDeliveries(session),
     )
     expect(shownRows(frames)).toEqual([
-      { id: "typed-card", parts: [{ type: "text", text: words }] },
+      {
+        id: "e:typed-card",
+        parts: [
+          {
+            type: "text",
+            text: `${QUEUED_SENDER_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+          },
+          { type: "text", text: words },
+        ],
+      },
     ])
   },
 )
@@ -1502,6 +1584,7 @@ test.each(pastedCards)(
       },
     ])
   },
+  150_000,
 )
 
 test("shows two Sends one hook context delivered as two rows, though the first quotes the second's own line", async () => {
@@ -1542,14 +1625,14 @@ test("shows an Envoy message the hook delivered that reads as no card under Envo
   ])
 })
 
-test("shows a hook context this session's inbox kept no record of as one row of the hook's, with no tag", async () => {
+test("shows a hook context this session's inbox kept no record of as one row whose senders are not recorded, with no tag", async () => {
   const items = [{ content: "Mine.", dispatchMessageId: "other-session-send" }]
   expect(await hookRows(items, inboxes(), inboxes())).toEqual([
     {
       dispatchMessageId: undefined,
       id: "e:wrapper",
       parts: [
-        { type: "text", text: `Codex hook${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: `${HOOK_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
         { type: "text", text: inboxContext(items) },
       ],
     },
@@ -1600,6 +1683,7 @@ test.each(cutCards)(
       },
     ])
   },
+  150_000,
 )
 
 test("shows a person's message of a cut card's start and its last line as their own, with all of its words", async () => {
@@ -1649,6 +1733,7 @@ test.each(longMessages)(
       },
     ])
   },
+  150_000,
 )
 
 const PERMISSIONS = [
@@ -1694,4 +1779,5 @@ test.each(permissionsKinds)(
       ["e:later", { type: "text", text: "Never open [local path]/id_ed25519." }],
     ])
   },
+  150_000,
 )

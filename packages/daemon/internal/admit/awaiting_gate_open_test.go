@@ -18,28 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func childStarts(t *testing.T, pool *pgxpool.Pool) (starts, branches, notices int) {
-	t.Helper()
-	for _, e := range effects(t, pool) {
-		if e.issue != "LEGION-209" {
-			continue
-		}
-		switch payload := e.payload.(type) {
-		case record.SuperviseRequest:
-			if payload.Op == "start" && payload.Role == claim.RolePlanner {
-				starts++
-			}
-		case record.IssueBranch:
-			branches++
-		case record.Notice:
-			if payload.Kind == "child-status" {
-				notices++
-			}
-		}
-	}
-	return starts, branches, notices
-}
-
 func seedReleasedChild(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -68,11 +46,16 @@ func TestAResumeStartsEachReleasedChildOnce(t *testing.T) {
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
 	answerWait(t, pool, "LEGION-208", record.AnsweredByApproval, "version 3")
 	tick(t, pool, admission, "tick-2")
-	if got := issue(t, pool, "LEGION-209").Phase; got != phase.Planning {
-		t.Fatalf("child phase = %s, want planning after its root's resume", got)
+	tick(t, pool, admission, "replay-admission")
+	const child = "LEGION-209"
+	if got := issue(t, pool, child); got.Status != "in_progress" || !holdsSlot(t, pool, child) {
+		t.Fatalf("the released child after its root's resume = %+v, want it active in its own slot", got)
 	}
-	if starts, branches, notices := childStarts(t, pool); starts != 1 || branches != 1 || notices != 1 {
-		t.Fatalf("planner starts = %d, branch rows = %d, child-status notices = %d; want 1, 1, and the one notice its start sends", starts, branches, notices)
+	if starts := architectStartsOf(t, pool, child); len(starts) != 1 || starts[0].Tree != "LEGION-208" || starts[0].Generation != 1 {
+		t.Fatalf("starts for the released child = %+v, want its own architect once in its original tree", starts)
+	}
+	if writes := writesOf(t, pool, child); len(writes) != 1 || writes[0].Status != "in_progress" || writes[0].ObservedStatus != "todo" {
+		t.Fatalf("status writes for the released child = %+v, want one move from todo to in_progress", writes)
 	}
 }
 
@@ -113,8 +96,8 @@ func TestAnOpenGateAnswersAQuestionWaitWhateverOpenedIt(t *testing.T) {
 			applyFact(t, pool, admission, "gate-opens", tc.open)
 
 			root := issue(t, pool, "LEGION-208")
-			if root.Phase != phase.Planning || root.Awaiting != nil {
-				t.Fatalf("root = %s (awaiting %+v), want it resumed into planning", root.Phase, root.Awaiting)
+			if root.Phase != phase.Admitted || root.Awaiting != nil || root.Status != "in_progress" {
+				t.Fatalf("root = %s, %s (awaiting %+v), want it active with its wait ended", root.Phase, root.Status, root.Awaiting)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow}})
 			var resumes []record.SuperviseRequest

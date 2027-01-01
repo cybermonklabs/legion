@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
@@ -30,11 +29,12 @@ func startFirstMessageRig(t *testing.T, script, name string, more func(*rigOptio
 		listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"), dispatchTokenFile: identity,
 		listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}}
+	opts.withoutDesignGate = true
 	if more != nil {
 		more(&opts)
 	}
 	r := startRig(t, opts)
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": name}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": name}, nil)
 	return r
 }
 
@@ -60,12 +60,8 @@ func firstMessagePauseRuntime(t *testing.T, r *rig) {
 		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
 		RepositoryCache: config.DefaultRepositoryCache(),
-		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
 	}}
 	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 8, 1
-	if setting, unavailable := pause.Unavailable(r.cfg); unavailable {
-		t.Fatalf("the proof's pause configuration is unavailable: %s", setting)
-	}
 }
 
 const firstMessageDispatchPrincipal = "system:serviceaccount:dispatch:first-message"

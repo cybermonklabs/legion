@@ -9,12 +9,20 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// withinGoingRun runs a write route's handler for the run of the command bar its request names in
-// is put on the context for the key layer and the handler, as refuseChangedLogin does, so it is
-// (requestKeyAnswersItself, the look refuseUploadToAClosedIssue takes for its refusal too) goes on
+func authorizeKeyedBeforeRun(authorize func(http.ResponseWriter, *http.Request) bool, handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, present, _ := core.RequestKeyHeader(r); present && !authorize(w, r) {
+			return
+		}
+		handler(w, r)
+	}
+}
+
 func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		named := r.Header.Values(contracts.GoingRunHeader)
@@ -22,48 +30,62 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			handler(w, r)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
+		actor, human, ok := s.AdmittedCaller(w, r)
+		if !ok {
 			return
 		}
-		ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
+		ctx := r.Context()
 		refuse := func() {
 			if !keyed {
-				writeGoingRequestNotFound(w, r)
+				apigoing.WriteGoingRequestNotFound(w, r)
 				return
 			}
-			key, present, err := requestKeyHeader(r)
+			key, present, err := core.RequestKeyHeader(r)
 			if !present || err != nil {
-				writeGoingRequestNotFound(w, r)
+				apigoing.WriteGoingRequestNotFound(w, r)
 				return
 			}
-			login := requestKeyLogin(actor, human)
-			answers, failed := s.lookUpRequestKeyAnswers(ctx, w, r, login, key)
+			login := core.RequestKeyLogin(actor, human)
+			invocation, err := parseInvocation(r)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			storageKey, found, err := s.resolveInvocationKey(ctx, login, invocation, key.Logical)
+			if err != nil {
+				key.Echo(w)
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			if !found {
+				apigoing.WriteGoingRequestNotFound(w, r)
+				return
+			}
+			answers, failed := s.lookUpRequestKeyAnswers(ctx, w, r, login, storageKey, key)
 			if failed {
 				return
 			}
 			if !answers {
-				writeGoingRequestNotFound(w, r)
+				apigoing.WriteGoingRequestNotFound(w, r)
 				return
 			}
-			handler(w, r.WithContext(context.WithValue(ctx, goingRunRefusedKey{}, goingRunRefused{login: login, key: key})))
+			handler(w, r.WithContext(context.WithValue(ctx, goingRunRefusedKey{}, goingRunRefused{login: login, key: storageKey})))
 		}
 		run, ok := goingRunNamed(named)
 		if !ok {
 			refuse()
 			return
 		}
-		author, live, err := s.readLiveGoingRun(ctx, run)
+		author, live, err := (&apigoing.Server{Server: s.Server}).ReadLiveGoingRun(ctx, run)
 		if errors.Is(err, pgx.ErrNoRows) {
 			refuse()
 			return
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !live || !goingRunIsTheCallers(author, actor) {
+		if !live || !apigoing.GoingRunIsTheCallers(author, actor) {
 			refuse()
 			return
 		}

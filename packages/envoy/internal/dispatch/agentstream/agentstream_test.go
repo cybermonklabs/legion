@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,13 +14,15 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topicmatch"
 )
 
 type controlResponder struct {
@@ -80,17 +83,27 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	responder.mu.Lock()
 	reply := responder.reply
 	responder.mu.Unlock()
-	if !bus.SubjectContains(bus.SessionReplies(sessionID), reply) {
-		t.Fatalf("the replay asked on reply subject %q, which the session's grant entry %q does not admit", reply, bus.SessionReplies(sessionID))
+	if !topicmatch.SubjectContains(envoybustest.SessionReplies(sessionID), reply) {
+		t.Fatalf("the replay asked on reply subject %q, which the session's grant entry %q does not admit", reply, envoybustest.SessionReplies(sessionID))
 	}
 
 	before := responder.replies.Load()
-	oldCtx, oldCancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer oldCancel()
-	if answer, err := dispatch.RequestWithContext(oldCtx, contracts.AgentStreamControlSubject(sessionID), []byte(`{"v":1,"type":"replay"}`)); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the request on nats.go's own inbox answered %v, %v; want its deadline, the session's answer refused", answer, err)
+	inbox := dispatch.NewRespInbox()
+	answers, err := dispatch.SubscribeSync(inbox)
+	if err != nil {
+		t.Fatalf("subscribe nats.go's own request inbox: %v", err)
+	}
+	requireUnanswered := func() {
+		t.Helper()
+		if pending, _, err := answers.Pending(); err != nil || pending != 0 {
+			t.Fatalf("the request on nats.go's own request inbox holds %d answers, %v; want none, the session's answer refused", pending, err)
+		}
+	}
+	if err := dispatch.PublishRequest(contracts.AgentStreamControlSubject(sessionID), inbox, []byte(`{"v":1,"type":"replay"}`)); err != nil {
+		t.Fatalf("send the request on nats.go's own request inbox: %v", err)
 	}
 	refusals := testwait.Until(t, "the server to refuse the session's one answer on nats.go's request inbox (the refusals last read)", func() ([]string, bool) {
+		requireUnanswered()
 		refusals := responder.refusals()
 		if len(refusals) > 1 {
 			t.Fatalf("the server refused the session %v, want exactly its one answer on nats.go's request inbox", refusals)
@@ -100,6 +113,10 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	if refusal := refusals[0]; !strings.Contains(refusal, `Permissions Violation for Publish to "`+natsgo.InboxPrefix) {
 		t.Fatalf("the server refused %q, want the answer on nats.go's request inbox", refusal)
 	}
+	if err := dispatch.Flush(); err != nil {
+		t.Fatalf("read what the server had sent Dispatch by the refusal: %v", err)
+	}
+	requireUnanswered()
 	if responder.replies.Load() != before+1 {
 		t.Fatalf("the session heard %d requests after Replay, want the one", responder.replies.Load()-before)
 	}
@@ -171,7 +188,7 @@ func checkInterruptRoundTrip(t *testing.T, source *agentstream.NATS, sub *natsgo
 	if err != nil {
 		t.Fatalf("read the interrupt request: %v", err)
 	}
-	if !bus.SubjectContains(bus.SessionReplies(sessionID), request.Reply) {
+	if !topicmatch.SubjectContains(envoybustest.SessionReplies(sessionID), request.Reply) {
 		t.Fatalf("reply subject %q is outside the session's grant", request.Reply)
 	}
 	var gotJSON, wantJSON any
@@ -258,6 +275,54 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 	if _, ok := agentstream.ParseInterruptAnswer(agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop","extension":null}`)); !ok {
 		t.Fatal("an unrelated extension made the answer invalid")
 	}
+}
+
+func TestAnImagePieceIsAHistoryPageTheRelayPasses(t *testing.T) {
+	const sessionID = "ses_picture"
+	data := strings.Repeat("QUJD", (contracts.AgentStreamHistoryBytes-1024)/4)
+	next := strings.Repeat("c", contracts.AgentStreamHistoryCursorBytes)
+	for name, piece := range map[string]string{
+		"a piece before another": `{"frames":[],"image":{"data":"` + data + `","next":"` + next + `"},"kind":"history","session_id":"` + sessionID + `","v":1}`,
+		"the last piece":         `{"frames":[],"image":{"data":"` + data + `"},"kind":"history","session_id":"` + sessionID + `","v":1}`,
+	} {
+		if !agentstream.ValidHistoryPage(agentstream.Frame(piece), sessionID) {
+			t.Errorf("%s: ValidHistoryPage refuses the piece a publisher writes", name)
+		}
+	}
+}
+
+type dialerFunc func(network, address string) (net.Conn, error)
+
+func (dial dialerFunc) Dial(network, address string) (net.Conn, error) { return dial(network, address) }
+
+func TestANATSSourceIsMadeWhileItsConnectionDials(t *testing.T) {
+	t.Parallel()
+	var tries atomic.Int32
+	dialing, release := make(chan struct{}), make(chan struct{})
+	noAnswer := dialerFunc(func(string, string) (net.Conn, error) {
+		if try := tries.Add(1); try >= 3 {
+			if try == 3 {
+				close(dialing)
+			}
+			<-release
+		}
+		return nil, errors.New("no answer")
+	})
+	conn, err := natsgo.Connect("nats://127.0.0.1:1,nats://127.0.0.1:2", natsgo.RetryOnFailedConnect(true), natsgo.SetCustomDialer(noAnswer))
+	if err != nil {
+		t.Fatalf("connect with every first try failed: %v", err)
+	}
+	t.Cleanup(func() {
+		close(release)
+		conn.Close()
+	})
+	testwait.Receive(t, "the connection to dial in the background", dialing)
+	made := make(chan struct{})
+	go func() {
+		defer close(made)
+		agentstream.NewNATS(conn)
+	}()
+	testwait.Receive(t, "the source to be made while that dial has no answer", made)
 }
 
 func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {

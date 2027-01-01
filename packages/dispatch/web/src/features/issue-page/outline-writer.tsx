@@ -158,6 +158,7 @@ export function OutlineWriterProvider({
   const [landing, setLanding] = useState<HeldLanding | undefined>(undefined);
   const landed = useCallback(() => setLanding(undefined), []);
   const detailsAct = useRef<AbortController | undefined>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `landing` is the trigger: the details act armed with a landing is aborted when another landing replaces it or it ends, and is read from its ref
   useEffect(() => {
     const act = detailsAct.current;
     return () => act?.abort();
@@ -269,12 +270,9 @@ export function OutlineWriterProvider({
   }, []);
   const answerNode = useCallback(
     (node: TreeNode) => {
-      // As a Reply is, every press that sets the line to something else is refused while a send
-      // of the line's own is out: the reply it was sent with stays the one the line shows.
       if (store.sendingNow(sendKey)) return;
       const target = takesAnswer(node) ? answering(node) : undefined;
       if (target === undefined) return;
-      // A send Dispatch refused keeps the line on its target, and the caret stays where it is.
       const line = { setAnswer, setEditing, setReply, setStatement };
       if (keptOnTarget(store.get(sendKey)?.request, line)) return;
       setReply(null);
@@ -334,7 +332,7 @@ export function OutlineWriterProvider({
     }
     clear();
     focus();
-  }, [clear, focus, sendKey, store]);
+  }, [clear, focus, sendKey, setReply, store]);
   const edit = useCallback(
     (id: string, body: string) => {
       if (store.sendingNow(sendKey)) return;
@@ -457,6 +455,7 @@ export interface ReplyItem {
   readonly author: Actor;
   readonly id: string;
   readonly kind: "ask" | "comment" | "message";
+  readonly questionDocument?: string | null;
   readonly text: string;
 }
 
@@ -486,7 +485,7 @@ export function replyItemOf(node: TreeNode): ReplyItem | StatementItem | undefin
   const item = conversationItem(node);
   return item === undefined || node.author === undefined || node.deletedAt !== undefined
     ? undefined
-    : { ...item, author: node.author, text: node.text };
+    : { ...item, author: node.author, questionDocument: node.source?.document, text: node.text };
 }
 
 function statementItemOf(node: TreeNode): StatementItem | undefined {
@@ -519,6 +518,7 @@ function replyTargetOf(
     actor: item.author,
     excerpt: item.text,
     id: item.id,
+    questionDocument: item.questionDocument,
     to: buildIssuePath({ id: item.id, key: issueKey, kind: item.kind }),
   };
   if (item.kind === "ask") return { ...base, parentKind: "ask" };

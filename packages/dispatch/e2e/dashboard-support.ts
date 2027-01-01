@@ -2,14 +2,12 @@ import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import {
   type DashboardSeed,
   type HandoffPhase,
-  type MainHolds,
-  mainHolds,
   ROUNDS,
   type RoundIds,
   roundSummary,
   type WaitingItem,
 } from "./dashboard-seed";
-import { expect, type Locator, test } from "./test";
+import { expect, type Locator } from "./test";
 import { type ApiRequest, type ApiRequests, expectNothingLater } from "./traffic";
 
 export const STEPS = [
@@ -45,17 +43,25 @@ export const STEP_ROWS: readonly RegExp[] = STEPS.map((step) => {
 export const LINKED_STEPS: readonly Step[] = STEPS.filter((step) => roundsOf(step) > 0);
 
 export const ROLE_WORDS: Readonly<Record<string, string>> = {
+  exhausted: "failed",
   failed: "failed",
+  "failed to start": "failed",
   idle: "idle",
   launch_uncertain: "starting",
   launching: "starting",
   queued: "starting",
   ready: "idle",
   registered: "idle",
+  running: "idle",
   shim_connected: "starting",
+  starting: "starting",
   suspended: "paused",
   working: "in a turn",
 };
+
+export function roleWordsOf(role: { readonly state: string; readonly in_turn?: boolean }): string {
+  return role.in_turn === true ? "in a turn" : (ROLE_WORDS[role.state] ?? "in another state");
+}
 
 export const TILES = {
   children: "Children done",
@@ -63,17 +69,6 @@ export const TILES = {
   passed: "Checks passed",
   questions: "Questions waiting on others",
 } as const;
-
-export function mainOfThisRun(): () => MainHolds {
-  let holds: MainHolds | undefined;
-  test.beforeAll(async () => {
-    holds = await mainHolds();
-  });
-  return () => {
-    if (holds === undefined) throw new Error("the file's beforeAll read no main");
-    return holds;
-  };
-}
 
 export function literal(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -125,13 +120,15 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
   const threads = seed.items.filter((item) => item.kind === "thread").map((item) => item.id);
   switch (sent.pathname) {
     case issue:
+      return query === "referenced_by_count=none";
     case `${issue}/handoffs`:
     case `${issue}/legion`:
     case `${issue}/decisions`:
-    case `${issue}/results`:
     case `${issue}/coverage`:
     case `${issue}/summary`:
       return query === "";
+    case `${issue}/results`:
+      return query === "comparisons=none&results=standing";
     case `${issue}/asks`:
       return query === "state=open";
     case "/api/v1/me/replies":
@@ -140,8 +137,6 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
       return query === `artifact=${seed.decisionsDocumentId}`;
     case "/api/v1/reference-targets":
       return true;
-    case `${issue}/tree`:
-      return seed.holds.treeRead;
   }
   const own = /^\/api\/v1\/(?:comments|issues\/[^/]+\/messages)\/([^/]+)$/.exec(sent.pathname);
   if (own !== null) return threads.includes(own[1] ?? "");
@@ -149,7 +144,11 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
 }
 
 function routeOf(sent: ApiRequest): string {
-  return `${sent.method} ${sent.route}`;
+  const at = sent.path.indexOf("?");
+  const names = [...new URLSearchParams(at === -1 ? "" : sent.path.slice(at + 1)).keys()]
+    .sort()
+    .join(",");
+  return `${sent.method} ${sent.route}${names === "" ? "" : `?${names}`}`;
 }
 
 export function shellRoutesOf(shell: ApiRequests): ReadonlySet<string> {

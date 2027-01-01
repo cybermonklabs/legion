@@ -15,7 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const checkRunEffect = "ci_check_run"
@@ -71,11 +73,15 @@ func lockCheckRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 		return nil
 	}
 	slices.Sort(ids)
-	if _, err := tx.Exec(ctx, `select check_run_id from ci_check_runs where check_run_id = any($1)
-		order by check_run_id for update`, slices.Compact(ids)); err != nil {
+	if err := lockCheckRunRows(ctx, tx, slices.Compact(ids)); err != nil {
 		return fmt.Errorf("cievents: lock %d check runs: %w", len(ids), err)
 	}
 	return nil
+}
+
+func lockCheckRunRows(ctx context.Context, tx pgx.Tx, ids []int64) error {
+	return store.ExecLockWait(ctx, tx, `select check_run_id from ci_check_runs where check_run_id = any($1)
+		order by check_run_id for update`, ids)
 }
 
 func applyCheckRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
@@ -254,7 +260,7 @@ type incoming struct {
 	sha    string
 
 	marker bool
-	fields object
+	fields *githubbody.CheckRun
 	listed int16
 }
 
@@ -263,34 +269,34 @@ func incomingOf(msg Message) (incoming, error) {
 	if r := msg.Repair; r != nil {
 		return in.ofRepair(r)
 	}
-	var top object
-	if err := json.Unmarshal([]byte(msg.Envelope.Payload), &top); err != nil {
-		return incoming{}, fmt.Errorf("decode the payload: %w", err)
-	}
-	if _, ok := top["body_omitted"]; ok {
-		return in.ofMarker(msg.Envelope.Payload)
-	}
-	if _, ok := top["check_run"]; !ok {
-		return incoming{}, errors.New("the payload holds no check_run")
-	}
-	checkRun, ok, err := top.object("check_run")
-	if err != nil || !ok {
-		return incoming{}, fmt.Errorf("the payload's check_run is no object: %w", err)
-	}
-	repository, _, err := top.object("repository")
+	var event githubbody.CheckRunEvent
+	marker, err := decodeCopy(msg.Envelope.Payload, &event)
 	if err != nil {
-		return incoming{}, fmt.Errorf("the payload's repository: %w", err)
-	}
-	if err := repository.number("id", &in.repoID); err != nil {
 		return incoming{}, err
 	}
-	if err := repository.text("full_name", &in.repo); err != nil {
+	if marker {
+		return in.ofMarker(msg.Envelope.Payload)
+	}
+	if !event.CheckRun.Set {
+		return incoming{}, errors.New("the payload holds no check_run")
+	}
+	if event.CheckRun.Err != nil {
+		return incoming{}, fmt.Errorf("the payload's check_run is no object: %w", memberError("check_run", event.CheckRun.Err))
+	}
+	if event.Repository.Err != nil {
+		return incoming{}, fmt.Errorf("the payload's repository: %w", memberError("repository", event.Repository.Err))
+	}
+	repository := event.Repository.Value
+	if err := readNumber("id", repository.ID, &in.repoID); err != nil {
+		return incoming{}, err
+	}
+	if err := readText("full_name", repository.FullName, &in.repo); err != nil {
 		return incoming{}, err
 	}
 	if in.repo == "" {
 		return incoming{}, errors.New("the payload names no repository")
 	}
-	return in.withRun(checkRun, 0)
+	return in.withRun(event.CheckRun.Value, 0)
 }
 
 func (in incoming) ofRepair(r *contracts.CIRepair) (incoming, error) {
@@ -304,8 +310,8 @@ func (in incoming) ofRepair(r *contracts.CIRepair) (incoming, error) {
 	if r.Status != 200 || r.TooLarge || len(r.Body) == 0 {
 		return in, nil
 	}
-	var body object
-	if err := json.Unmarshal(r.Body, &body); err != nil {
+	var body githubbody.CheckRun
+	if err := githubbody.UnmarshalCI(r.Body, &body); err != nil {
 		return incoming{}, fmt.Errorf("decode GitHub's answer: %w", err)
 	}
 	if r.Attempt > 0 && r.Attempt <= math.MaxInt16 {
@@ -327,18 +333,18 @@ func (in incoming) ofMarker(payload string) (incoming, error) {
 	return in, nil
 }
 
-func (in incoming) withRun(checkRun object, want int64) (incoming, error) {
-	if err := checkRun.number("id", &in.id); err != nil {
+func (in incoming) withRun(checkRun githubbody.CheckRun, want int64) (incoming, error) {
+	if err := readNumber("id", checkRun.ID, &in.id); err != nil {
 		return incoming{}, err
 	}
 	if in.id <= 0 || want != 0 && in.id != want {
 		return incoming{}, fmt.Errorf("the check run has the id %d, want %d", in.id, want)
 	}
 	sha := in.sha
-	if err := checkRun.text("head_sha", &sha); err != nil {
+	if err := readText("head_sha", checkRun.HeadSHA, &sha); err != nil {
 		return incoming{}, err
 	}
-	in.sha, in.fields = sha, checkRun
+	in.sha, in.fields = sha, &checkRun
 	return in, nil
 }
 
@@ -375,7 +381,7 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 		next.BodyOmitted = true
 		in.observe(&next.rowFacts, !found)
 	case in.fields != nil:
-		state := merge(held.runState, in.fields)
+		state := merge(held.runState, *in.fields)
 		if !found || held.Status == "" {
 			in.takeState(&next, state)
 			break
@@ -435,118 +441,50 @@ func (in incoming) notePoint(next *runRow) {
 	}
 }
 
-func merge(held runState, fields object) runState {
+func merge(held runState, run githubbody.CheckRun) runState {
 	s := held
-	_ = fields.text("name", &s.Name)
-	_ = fields.text("status", &s.Status)
-	_ = fields.text("conclusion", &s.Conclusion)
-	_ = fields.time("started_at", &s.StartedAt)
-	_ = fields.time("completed_at", &s.CompletedAt)
-	_ = fields.text("html_url", &s.HTMLURL)
-	if app, present, _ := fields.object("app"); present {
-		if app == nil {
+	_ = readText("name", run.Name, &s.Name)
+	_ = readText("status", run.Status, &s.Status)
+	_ = readText("conclusion", run.Conclusion, &s.Conclusion)
+	_ = readTime("started_at", run.StartedAt, &s.StartedAt)
+	_ = readTime("completed_at", run.CompletedAt, &s.CompletedAt)
+	_ = readText("html_url", run.HTMLURL, &s.HTMLURL)
+	if app := run.App; app.Set {
+		if valueOf(app) == nil {
 			s.AppID, s.AppSlug = 0, ""
 		}
-		_ = app.number("id", &s.AppID)
-		_ = app.text("slug", &s.AppSlug)
+		_ = readNumber("id", app.Value.ID, &s.AppID)
+		_ = readText("slug", app.Value.Slug, &s.AppSlug)
 	}
-	if suite, present, _ := fields.object("check_suite"); present {
-		if suite == nil {
+	if suite := run.CheckSuite; suite.Set {
+		if valueOf(suite) == nil {
 			s.CheckSuiteID = 0
 		}
-		_ = suite.number("id", &s.CheckSuiteID)
+		_ = readNumber("id", suite.Value.ID, &s.CheckSuiteID)
 	}
-	if output, present, _ := fields.object("output"); present {
-		if output == nil {
+	if output := run.Output; output.Set {
+		if valueOf(output) == nil {
 			s.OutputTitle, s.OutputSummary = "", ""
 		}
-		_ = output.text("title", &s.OutputTitle)
-		_ = output.text("summary", &s.OutputSummary)
+		_ = readText("title", output.Value.Title, &s.OutputTitle)
+		_ = readText("summary", output.Value.Summary, &s.OutputSummary)
 	}
 	cut := cievidence.CutOutput(s.OutputTitle, s.OutputSummary)
 	s.OutputTitle, s.OutputSummary = cut.Title, cut.Summary
 	return s
 }
 
-func suiteCreatedAt(fields object) *time.Time {
-	suite, present, _ := fields.object("check_suite")
-	if !present || suite == nil {
+func suiteCreatedAt(run *githubbody.CheckRun) *time.Time {
+	if run == nil {
+		return nil
+	}
+	suite := valueOf(run.CheckSuite)
+	if suite == nil {
 		return nil
 	}
 	var created *time.Time
-	_ = suite.time("created_at", &created)
+	_ = readTime("created_at", suite.CreatedAt, &created)
 	return created
-}
-
-type object map[string]json.RawMessage
-
-func isNull(raw json.RawMessage) bool { return string(raw) == "null" }
-
-func (o object) text(key string, into *string) error {
-	raw, ok := o[key]
-	if !ok {
-		return nil
-	}
-	if isNull(raw) {
-		*into = ""
-		return nil
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return fmt.Errorf("member %s: %w", key, err)
-	}
-	*into = clean(s)
-	return nil
-}
-
-func (o object) number(key string, into *int64) error {
-	raw, ok := o[key]
-	if !ok {
-		return nil
-	}
-	if isNull(raw) {
-		*into = 0
-		return nil
-	}
-	var n int64
-	if err := json.Unmarshal(raw, &n); err != nil {
-		return fmt.Errorf("member %s: %w", key, err)
-	}
-	*into = n
-	return nil
-}
-
-func (o object) time(key string, into **time.Time) error {
-	raw, ok := o[key]
-	if !ok {
-		return nil
-	}
-	if isNull(raw) {
-		*into = nil
-		return nil
-	}
-	var t time.Time
-	if err := json.Unmarshal(raw, &t); err != nil {
-		return fmt.Errorf("member %s: %w", key, err)
-	}
-	t = t.UTC()
-	*into = &t
-	return nil
-}
-
-func (o object) object(key string) (object, bool, error) {
-	raw, ok := o[key]
-	if !ok {
-		return nil, false, nil
-	}
-	if isNull(raw) {
-		return nil, true, nil
-	}
-	var member object
-	if err := json.Unmarshal(raw, &member); err != nil {
-		return nil, true, fmt.Errorf("member %s: %w", key, err)
-	}
-	return member, true, nil
 }
 
 func positionAfter(aEpoch, aSeq, bEpoch, bSeq int64) bool {

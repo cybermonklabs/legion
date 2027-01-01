@@ -22,7 +22,7 @@ const planBody = `{"plan":"one task, four steps"}`
 
 func planned(t *testing.T) (*rig, workflow.Report) {
 	t.Helper()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan the work", Given: "plan the work"})
 	planner := runOf(t, r.load(workflow.Event{}), string(claim.RolePlanner))
 	return r, workflow.Report{Key: "handoff:LEGION-208:7:7:7:planner:planning:default:0:1:c1:", Claim: planner.Claim,
@@ -77,7 +77,7 @@ func TestATakenReportOwesTheNextTaskCarryingTheReport(t *testing.T) {
 		t.Errorf("the start carries obligation %+v at generation %d, want %+v at original generation 7",
 			start.Obligation, start.ObligationGeneration, wantObligation)
 	}
-	if n := r.count(`select count(*) from step_starts where issue = $1 and kind = 'step' and place = 2 and run = 'open' and entry = 1 and entry_task = $2 and claim = $3`,
+	if n := r.count(`select count(*) from retained_runs where issue = $1 and kind = 'step' and place = 2 and run = 'open' and entry = 1 and entry_task = $2 and claim = $3`,
 		issueKey, start.Task, effects[0].Owe.Claim); n != 1 {
 		t.Errorf("open runs of step 2 at entry 1 holding the start's task under the owed claim = %d, want 1", n)
 	}
@@ -129,7 +129,7 @@ func TestAStartAtAnotherEntryThanTheCoreOwesLeavesNothing(t *testing.T) {
 	if starts := r.starts(); len(starts) != 0 {
 		t.Fatalf("the outbox holds the starts %+v, want none", starts)
 	}
-	if n := r.count(`select count(*) from step_starts where issue = $1 and kind = 'step' and place = 2`, issueKey); n != 0 {
+	if n := r.count(`select count(*) from retained_runs where issue = $1 and kind = 'step' and place = 2`, issueKey); n != 0 {
 		t.Fatalf("runs of step 2 = %d, want none", n)
 	}
 	if kept, spent := r.keptIDs(), r.count(`select count(*) from core_events where core = $1 and subject = $2`, workflowcore.Name, issueKey); len(kept) != 0 || spent != 0 {
@@ -151,7 +151,7 @@ func TestTheSameReportAgainIsAnsweredAlreadyRecorded(t *testing.T) {
 	if starts := r.starts(); len(starts) != 1 {
 		t.Fatalf("the outbox holds the starts %+v, want the first report's one", starts)
 	}
-	if n := r.count(`select count(*) from step_starts where issue = $1 and kind = 'step' and place = 2`, issueKey); n != 1 {
+	if n := r.count(`select count(*) from retained_runs where issue = $1 and kind = 'step' and place = 2`, issueKey); n != 1 {
 		t.Fatalf("runs of step 2 = %d, want the first report's one", n)
 	}
 	if kept := r.keptIDs(); !reflect.DeepEqual(kept, []core.EffectID{1}) {
@@ -159,8 +159,8 @@ func TestTheSameReportAgainIsAnsweredAlreadyRecorded(t *testing.T) {
 	}
 	r.requireTableEntry(composed.ID{Kind: workflow.ObligationStep, Subject: "LEGION-208/default/2/implementer/1", Episode: 1}, true)
 	if n := r.count(`select count(*) from outbox where kind = 'core_point' and issue = $1 and payload->>'core' = 'workflow'
-		and payload->'obligation'->>'kind' = 'step' and payload->'obligation'->>'episode' = '1'`, issueKey); n != 3 {
-		t.Fatalf("points of the first report's open = %d, want its work, alert and outage points", n)
+		and payload->'obligation'->>'kind' = 'step' and payload->'obligation'->>'episode' = '1'`, issueKey); n != 0 {
+		t.Fatalf("points of the first report's open = %d, want none: an obligation asks for no time", n)
 	}
 	if n := r.count(`select count(*) from core_live_obligations where core = 'workflow' and issue = $1`, issueKey); n != 1 {
 		t.Fatalf("open obligations of the issue = %d, want the first report's one", n)
@@ -169,7 +169,7 @@ func TestTheSameReportAgainIsAnsweredAlreadyRecorded(t *testing.T) {
 
 func TestAStaleEntryOwesTheCurrentEntrysTaskAndAnswersTheRefusal(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
+	r := newRig(t, phase.Implementing)
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement round 1", Given: "implement round 1"})
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 2, Task: "implement round 2", Given: "implement round 2", MovedBack: true})
 	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
@@ -267,11 +267,11 @@ func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 	}
 }
 
-func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *testing.T) {
+func TestAReviewStuckNoticeReachesTheOwner(t *testing.T) {
 	t.Parallel()
 	t.Run("a review with no decision is stuck", func(t *testing.T) {
 		t.Parallel()
-		r := newRig(t, phase.Reviewing, nil)
+		r := newRig(t, phase.Reviewing)
 		r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
 		r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c3"})
 		reviewer := runOf(t, r.load(workflow.Event{}), string(claim.RoleReviewer))
@@ -286,25 +286,5 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 		}
 		n := effects[0].Notice
 		r.requireNotice(record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: n.Summary, Reason: n.Why, Topic: n.Topic})
-	})
-	t.Run("a report of the step of a task the record holds stopped is of no current phase", func(t *testing.T) {
-		t.Parallel()
-		r := newRig(t, phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped})
-		r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
-		tester := runOf(t, r.load(workflow.Event{}), string(claim.RoleTester))
-		late := workflow.Report{Key: "handoff:LEGION-208:7:7:7:tester:testing:default:0:1:c4:pass", Claim: tester.Claim,
-			Role: string(claim.RoleTester), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c4", Verdict: workflow.VerdictPass,
-			Body: `{"head":"c4"}`, Record: "rec-test", Version: 1, Session: "ses-tester"}
-		got := r.apply(late.Key, workflow.NewReport(0, late))
-		answer := workflowcore.AnswerOf(got)
-		if answer.Refusal == nil || answer.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-			t.Fatalf("the late report was answered %+v, want 409 HANDOFF_NOT_CURRENT_PHASE: the core reads a task the record holds stopped as held", answer)
-		}
-		if len(got.Effects) != 1 {
-			t.Fatalf("the late report emitted %+v, want the refusal alone", got.Effects)
-		}
-		if notices := payloads[record.Notice](r, "notice"); len(notices) != 0 {
-			t.Fatalf("the late report queued the notices %+v, want none", notices)
-		}
 	})
 }

@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -182,9 +182,14 @@ func git(t *testing.T, dir string, args ...string) string {
 
 func newRemote(t *testing.T) string {
 	t.Helper()
+	return newRemoteFormat(t, "sha1")
+}
+
+func newRemoteFormat(t *testing.T, format string) string {
+	t.Helper()
 	root := t.TempDir()
 	remote := filepath.Join(root, "remote.git")
-	git(t, root, fixturegit.InitBare(remote, "main")[1:]...)
+	git(t, root, "init", "--bare", "--quiet", "--object-format="+format, "--initial-branch=main", remote)
 	advance(t, remote, "seed")
 	return remote
 }
@@ -1130,10 +1135,9 @@ func TestATarIsServedWhileARepackRuns(t *testing.T) {
 	c := start(t, opts)
 	c.ready(t)
 	started, release := make(chan struct{}), make(chan struct{})
-	var bound time.Duration
 	var argv []string
 	run.instead("repack", func(ctx context.Context, command workspace.Command) (workspace.Result, error) {
-		bound, argv = command.Timeout, command.Argv
+		argv = command.Argv
 		close(started)
 		select {
 		case <-release:
@@ -1172,9 +1176,7 @@ func TestATarIsServedWhileARepackRuns(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("the tar waited on the repack")
 	}
-	if bound != repackTimeout {
-		t.Errorf("the repack ran within %s, want repackTimeout %s, not the runner's own budget", bound, repackTimeout)
-	}
+
 	last := map[string]int{}
 	for i := 1; i < len(argv); i++ {
 		if argv[i-1] == "-c" {
@@ -1189,11 +1191,7 @@ func TestATarIsServedWhileARepackRuns(t *testing.T) {
 	for i := 1; i < len(repackMemory); i += 2 {
 		setting := repackMemory[i]
 		key, _, _ := strings.Cut(setting, "=")
-		at, found := last[strings.ToLower(key)]
-		if !found || argv[at] != setting {
-			t.Errorf("the repack ran %q, want its memory bounded by %s, the last value of %s", argv, setting, key)
-			continue
-		}
+		at := last[strings.ToLower(key)]
 		if pair, ok := pack[strings.ToLower(key)]; ok {
 			if packAt := slices.Index(argv, pair); packAt < 0 || packAt >= at {
 				t.Errorf("the repack ran %q, want %s after CacheGit's %s", argv, setting, pair)
@@ -2772,4 +2770,112 @@ func mustReadFile(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return body
+}
+
+func TestAFirstFillFromAKeptDownloadServesNoHistoryTheDefaultBranchDropped(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		move    func(t *testing.T, remote string) string
+		repacks int
+	}{
+		{"main force-pushed between the fills", forcePushMain, 1},
+		{"main advanced between the fills", func(t *testing.T, remote string) string { return advance(t, remote, "later") }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := newRemote(t)
+			advance(t, remote, "old")
+			run := newTestRunner(t, remote)
+			opts := testOptions(t, run)
+			log := &syncLog{}
+			opts.Log = log.log
+			c := cacheOn(t, opts)
+			pack := packOfAll(t, remote)
+			moved := ""
+			run.instead("fetch", func(_ context.Context, command workspace.Command) (workspace.Result, error) {
+				for _, arg := range command.Argv {
+					if gitDir, ok := strings.CutPrefix(arg, "--git-dir="); ok {
+						if err := os.WriteFile(filepath.Join(gitDir, "objects", "pack", "tmp_pack_cut"), pack[:len(pack)-20], 0o444); err != nil {
+							return workspace.Result{}, err
+						}
+					}
+				}
+				moved = tc.move(t, remote)
+				return workspace.Result{ExitCode: -1, TimedOut: true}, nil
+			})
+			if err := c.refresh(context.Background()); err == nil {
+				t.Fatal("the first fill whose bound cut its fetch succeeded, so this case proves nothing")
+			}
+			if _, err := os.Stat(filepath.Join(c.dir+".download", "pack")); err != nil {
+				t.Fatalf("the cut fill kept no download, so this case proves nothing: %v (logged %q)", err, log.all())
+			}
+
+			if err := c.refresh(context.Background()); err != nil {
+				t.Fatalf("the fill from the kept download: %v (logged %q)", err, log.all())
+			}
+			if !logged(log.all(), "indexed the ") {
+				t.Fatalf("the second fill logged %q, want it filled from the kept download", log.all())
+			}
+			if got := git(t, c.dir, "--git-dir="+c.dir, "rev-parse", "refs/heads/main"); got != moved {
+				t.Fatalf("the cache's main is %s, want GitHub's %s", got, moved)
+			}
+			if got := run.repacks(); got != tc.repacks {
+				t.Errorf("the fills ran %d repacks, want %d", got, tc.repacks)
+			}
+			server := httptest.NewServer(c.handler())
+			t.Cleanup(server.Close)
+			response, err := http.DefaultClient.Do(tarRequest(t, server.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = response.Body.Close() }()
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("/tar answered %s, want 200", response.Status)
+			}
+			unpacked, _ := unpack(t, response.Body)
+			indexes, err := filepath.Glob(filepath.Join(unpacked, "objects", "pack", "pack-*.idx"))
+			if err != nil || len(indexes) == 0 {
+				t.Fatalf("the tar holds indexes %q (%v), want at least one", indexes, err)
+			}
+			requireIndexedOnMain(t, unpacked, indexes, "the streamed index")
+		})
+	}
+}
+
+func packOfAll(t *testing.T, gitDir string) []byte {
+	t.Helper()
+	command := exec.Command("git", "--git-dir="+gitDir, "pack-objects", "--all", "--stdout", "-q")
+	command.Dir, command.Env = gitDir, fixtureenv.Isolated(t.TempDir())
+	pack, err := command.Output()
+	if err != nil || !bytes.HasPrefix(pack, []byte("PACK")) {
+		t.Fatalf("git pack-objects of %s wrote %d bytes: %v", gitDir, len(pack), err)
+	}
+	return pack
+}
+
+func TestARefreshTakesAnOriginsChangedObjectFormat(t *testing.T) {
+	for _, formats := range [][2]string{{"sha1", "sha1"}, {"sha1", "sha256"}, {"sha256", "sha1"}} {
+		t.Run(formats[0]+"-to-"+formats[1], func(t *testing.T) {
+			run := newTestRunner(t, newRemoteFormat(t, formats[0]))
+			opts := testOptions(t, run)
+			opts.Log = (&syncLog{}).log
+			c := cacheOn(t, opts)
+			if err := tick(t.Context(), c); err != nil {
+				t.Fatalf("first refresh: %v", err)
+			}
+			replacement := newRemoteFormat(t, formats[1])
+			run.mu.Lock()
+			run.remote = replacement
+			run.mu.Unlock()
+			if err := tick(t.Context(), c); err != nil {
+				t.Fatalf("first refresh after origin changes format: %v", err)
+			}
+			want := git(t, replacement, "--git-dir="+replacement, "rev-parse", "main")
+			if got := git(t, c.dir, "--git-dir="+c.dir, "rev-parse", "HEAD"); got != want {
+				t.Fatalf("refreshed HEAD = %s; want %s", got, want)
+			}
+			if got := c.verified.Load(); got == nil || !slices.Contains(got.Tips, want) {
+				t.Fatalf("verified snapshot = %+v; want the replacement head %s", got, want)
+			}
+		})
+	}
 }

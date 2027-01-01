@@ -1,18 +1,27 @@
-"""Project registry comparisons from the selected Git commits, using pinned Git on Linux."""
+"""The registry test's inputs.
+
+registry_inputs holds the comparison, projected from the selected Git commits with pinned Git on
+Linux and keyed on CI's selection, not the checkout tree. Bazel also fetches it again when this file
+or a .bzl file that it loads changes.
+The rules registry_gazelle_cache and registry_format_report run the nested Bazel of
+@registry_head_bazel (head_bazel.bzl).
+
+This file loads no list that changes with the tree, such as PACKAGES of @legion_workspace_packages.
+Bazel gives @registry_inputs an attribute that is a digest of this file and of each .bzl file it
+loads. Another attribute of @registry_inputs names a target of the main repository, so bazel-diff
+has every repository that can name @registry_inputs, @bun among them, depend on it. With such a
+load, ci would select every target that uses @bun whenever the list changed. inputs_loads_test
+follows the loads and refuses one.
+"""
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
-load("//bazel/go:module_proxy.bzl", "go_module_proxy")
+load("//tools/moves/internal/sealedbazel:go_test_action.bzl", "run_go_test")
 
 _VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA"]
 
 _BUILD = """\
-exports_files(["comparison.json", "trees.pack", "unused"])
+exports_files(["comparison.json", "trees.idx", "trees.pack", "unused"])
 """
-
-def registry_modules(name, srcs, **kwargs):
-    """The module tree a module_merge map's go mod tidy reads in the registry test: every module
-    version the srcs name: the go.sum and go.work.sum contents that registryinputs writes."""
-    go_module_proxy(name = name, srcs = srcs, mode = "sums", **kwargs)
 
 def _registry_inputs_impl(rctx):
     environment = {}
@@ -25,6 +34,7 @@ def _registry_inputs_impl(rctx):
         if kind != None and kind != "none":
             fail("registry_inputs: CI_COMPARISON_KIND must be none, got %r" % kind)
         rctx.file("comparison.json", '{"state": "%s"}\n' % ("none" if kind == "none" else "unset"), executable = False)
+        rctx.file("trees.idx", "", executable = False)
         rctx.file("trees.pack", "", executable = False)
     else:
         if "CI_COMPARISON_KIND" in environment:
@@ -34,14 +44,15 @@ def _registry_inputs_impl(rctx):
     has_moves = "object_format" in json.decode(rctx.read("comparison.json"))
     rctx.file("unused", "", executable = False)
     for name, tool in {
+        "biome": rctx.attr._biome,
         "bun": rctx.attr._bun,
         "typescript": rctx.attr._typescript,
     }.items():
         build.append('alias(name = "%s", actual = "%s", visibility = ["//visibility:public"])' % (name, str(tool) if has_moves else ":unused"))
 
     if rctx.path("modules").exists:
-        build.insert(0, 'load("@@//tools/moves/registry:inputs.bzl", "registry_modules")')
-        build.append('registry_modules(name = "modules", srcs = glob(["modules/*/go.sum"]), visibility = ["//visibility:public"])')
+        build.insert(0, 'load("@@//bazel/go:module_proxy.bzl", "go_module_proxy")')
+        build.append('go_module_proxy(name = "modules", srcs = glob(["modules/*/go.sum"]), mode = "sums", visibility = ["//visibility:public"])')
     else:
         build.append('alias(name = "modules", actual = ":unused", visibility = ["//visibility:public"])')
     rctx.file("BUILD.bazel", "\n".join(build), executable = False)
@@ -85,6 +96,7 @@ def _project(rctx, environment):
 registry_inputs = repository_rule(
     implementation = _registry_inputs_impl,
     attrs = {
+        "_biome": attr.label(default = "//bazel/bun:biome"),
         "_bun": attr.label(default = "@bun//:bun"),
         "_sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
         "_source": attr.label(default = "//tools/moves/internal/registryinputs:main.go", allow_single_file = True),
@@ -93,12 +105,84 @@ registry_inputs = repository_rule(
     doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum and go.work.sum files naming the versions their module_merge folds can read.",
 )
 
+def _gazelle_cache_resources(_os, _inputs):
+    return {"cpu": 4, "memory": 2048}
+
+def _registry_gazelle_cache_impl(ctx):
+    disk_cache = ctx.actions.declare_directory(ctx.label.name + ".disk-cache")
+    vendor = ctx.actions.declare_directory(ctx.label.name + ".vendor")
+    args = ctx.actions.args()
+    args.add_all([ctx.file.tree, ctx.file.bazel, ctx.file.repository_cache_listing])
+    args.add_all([ctx.file.modules, disk_cache, vendor], expand_directories = False)
+    ctx.actions.run(
+        executable = ctx.executable._fill,
+        arguments = [args],
+        inputs = depset([ctx.file.tree, ctx.file.bazel, ctx.file.repository_cache_listing, ctx.file.modules], transitive = [ctx.attr.repository_cache.files]),
+        outputs = [disk_cache, vendor],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "RegistryGazelleCache",
+        progress_message = "Filling the disk cache and vendor directory of the head's //:gazelle build for %{label}",
+        resource_set = _gazelle_cache_resources,
+    )
+    return [
+        DefaultInfo(files = depset([disk_cache, vendor])),
+        OutputGroupInfo(disk_cache = depset([disk_cache]), vendor = depset([vendor])),
+    ]
+
+registry_gazelle_cache = rule(
+    implementation = _registry_gazelle_cache_impl,
+    attrs = {
+        "bazel": attr.label(mandatory = True, allow_single_file = True, cfg = "exec", doc = "@registry_head_bazel//:bazel."),
+        "modules": attr.label(mandatory = True, allow_single_file = True, doc = "The tree's Go module tree (go_module_proxy, mode sums)."),
+        "repository_cache": attr.label(mandatory = True, doc = "@registry_head_bazel//:repository_cache."),
+        "repository_cache_listing": attr.label(mandatory = True, allow_single_file = True, doc = "@registry_head_bazel//:repository-cache.txt."),
+        "tree": attr.label(mandatory = True, allow_single_file = True, doc = "@registry_head_bazel//:tree.tar."),
+        "_fill": attr.label(default = "//tools/moves/internal/gazellefill", executable = True, cfg = "exec"),
+    },
+    doc = "The disk cache of one build of //:gazelle by the sealed nested Bazel of @registry_head_bazel, on the tree of the head's files, and a vendor directory of the repositories whose fetch compiles a program, zig_config and bazel_gazelle_go_repository_tools (tools/moves/internal/gazellefill), " +
+          "so that registry_format_test's nested Bazel compiles neither the Gazelle binary, Gazelle's own tools nor the Zig launcher. Output groups disk_cache and vendor hold one each. Its inputs are that Bazel, the tree, the repository cache and the module tree alone.",
+)
+
+def _format_report_resources(_os, _inputs):
+    return {"cpu": 4, "memory": 3072}
+
+def _registry_format_report_impl(ctx):
+    report = ctx.actions.declare_file(ctx.label.name + ".json")
+    run_go_test(
+        ctx,
+        name = "TestRegistryMoves",
+        test = ctx.attr.test,
+        git = ctx.attr.git,
+        files = [(variable, target) for target, variable in ctx.attr.programs.items() + ctx.attr.data.items()],
+        outputs = {"LEGION_REGISTRY_FORMAT_REPORT_OUT": report},
+        inputs = [depset(ctx.files.srcs)],
+        mnemonic = "RegistryFormatComparison",
+        progress_message = "Comparing each registry map that sets bazel_format with its head for %{label}",
+        resource_set = _format_report_resources,
+    )
+    return [DefaultInfo(files = depset([report]))]
+
+registry_format_report = rule(
+    implementation = _registry_format_report_impl,
+    attrs = {
+        "data": attr.label_keyed_string_dict(mandatory = True, allow_files = True, doc = "The comparison's other inputs, each one file or directory, with the environment variable that names it."),
+        "git": attr.label(mandatory = True, executable = True, cfg = "exec"),
+        "programs": attr.label_keyed_string_dict(mandatory = True, allow_files = True, cfg = "exec", doc = "The programs the comparison runs, each with the environment variable that names it."),
+        "srcs": attr.label_list(allow_files = True, doc = "The files the comparison reads beside those of data."),
+        "test": attr.label(mandatory = True, executable = True, cfg = "exec", doc = "The Go test binary that holds TestRegistryMoves."),
+    },
+    doc = "RegistryFormatComparison: TestRegistryMoves run as one build action, with the report's path in LEGION_REGISTRY_FORMAT_REPORT_OUT. It applies each added map that sets bazel_format to its base and writes a report: for each comparison of @registry_inputs its base, its head, the maps it compared and each difference it found, which registry_format_test reads and fails on. It fails where it cannot make a comparison, so that Bazel does not cache a crash as a result.",
+)
+
 def _registry_test_files_impl(ctx):
+    if ctx.attr.packages:
+        fail("the registry holds no Bazel package, since glob() stops at one and ci would then not select registry_test for an edit there: %s" % ", ".join(ctx.attr.packages))
     return [DefaultInfo(files = depset(ctx.files.srcs))]
 
 registry_test_files = rule(
     implementation = _registry_test_files_impl,
     attrs = {
+        "packages": attr.string_list(mandatory = True, doc = "The Bazel packages below the registry, which the rule refuses. ci selects the test when this list changes."),
         "registry": attr.label_list(allow_files = True, doc = "Map inputs the test selector tracks without putting working-tree maps in the runfiles."),
         "srcs": attr.label_list(allow_files = True),
     },

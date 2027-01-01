@@ -98,8 +98,8 @@ Give the account the two Cloud SQL roles above and no other role.
 
 For the GKE federated-principal setup described here, set `impersonate_service_account` in the same change that turns `cloudsql-iam` on.
 A pod keeps the session flags it was created with for its whole life.
-A role launched again into an issue pod whose update round is still open keeps that pod's flags.
-So until the round replaces the pod, the role signs in as those flags say.
+A role that signs in to the session store from an issue pod goes on doing so as that pod's flags say.
+A launch into an issue pod whose flags differ from the configured ones is refused: the role waits, its wait opens the pod's update round, and the role starts in the new pod.
 The controller's pod has no update round, so the next launch into it replaces it when its flags differ from the configured ones.
 
 A refused impersonation, such as a missing grant or a disabled API, fails the proof dial.
@@ -172,7 +172,7 @@ Turn `writer_audience` on in this order:
 
 2. Set `writer_audience`, and restart the daemon on the file.
    A pod keeps the session flags it was created with, and a writer audience added is a moved session store.
-   So each pod takes the writer token when it is replaced: an issue pod by its update round, and the controller's pod at the next launch into it.
+   So each pod takes the writer token when it is replaced: an issue pod by the update round that the next start of a role in it opens, or when the pod ends, and the controller's pod at the next launch into it.
 
 3. When every pod shows the writer setting, remove the account's grant to the pods' own principals, the controller's account's included where it has one.
    A pod shows it when its launcher container's command carries `--session-writer-audience`, and its proxy's start line ends `with the launcher's writer token`.
@@ -186,7 +186,7 @@ So turn `writer_audience` off on this release first, and roll back below it only
    The grant comes first, because a pod created without the member impersonates the account with the pod's own credentials, and Google refuses them without the grant.
    Keep the writer pool, its provider and the account's grant to the pool's principal until step 2 is done: until its replacement, a pod that carries the fifth flag still exchanges the writer token, and each new generation in it proves a dial with that token.
    This release reads the fifth flag of every pod (`sessionProxyFlagsIn`, `internal/runtime/sandbox/addresses.go`), so each pod that carries it holds a moved session store.
-   An issue pod is replaced by its update round, whose workers can still answer it, since this release names `agentExecutable` in every Oh My Pi start.
+   An issue pod is replaced by the update round that the next start of a role in it opens, whose workers can still answer it, since this release names `agentExecutable` in every Oh My Pi start.
    The controller's pod is replaced at the next launch into it, whatever that launch installs (`movedInPod` in `addresses.go`, and `replace` in `internal/runtime/sandbox/relaunch.go`).
 
 2. When no pod's launcher command carries `--session-writer-audience`, roll back the daemon and the worker image together, with the file that no longer names the member.
@@ -206,6 +206,7 @@ A Claude Code start into such a pod is admitted: the launcher matches no agent's
 - An issue role's claim on Oh My Pi fails the same way, and a failed claim of the role that works the issue's phase holds the issue.
   The pod's update round asks no failed claim, and the replacement of the pod restarts none.
   So each such claim needs a retry once its pod is replaced: `legion claims retry --operator-token-file <file> --claim <token>`, or `--failed` in place of `--claim` for every failed claim.
+  Use the daemon's own release of `legion` for `--failed`: another release can look for another state word, and then prints nothing, exits 0 and retries nothing.
 
 `postgres` holds the whole connection URL, password and all, in one providers-Secret key.
 The daemon never holds the connection string:
@@ -216,11 +217,18 @@ With the store settled, every generation a launcher starts gets two variables in
 `OMP_SESSION_STORAGE=sql` and `OMP_SESSION_SQL_DSN_FILE=/var/run/legion/providers/OMP_SESSION_SQL_DSN`.
 The pod baseline (`internal/podsafety`) keeps them, where it would otherwise set `OMP_SESSION_STORAGE=file`, and the worker shim, seeing the pointer in its environment, never exports the URL file into Oh My Pi's environment.
 Neither variable may be the operator's (`pod.env`) or a provider key's, and neither may `OMP_SESSION_SQL_DSN`, the name the URL file is mounted under (`CheckPod`).
-Oh My Pi creates and migrates its own tables, `omp_session_files`, `omp_session_files_parts`, `omp_session_leases`, `omp_session_files_blobs` and `omp_session_files_refs` with their indexes, in the `public` schema when it starts; Legion manages no schema.
-So the deployment's login needs to create tables there:
-since Postgres 15, `CREATE` on the database is not enough, and the create is refused with `permission denied for schema public`.
-Grant `USAGE, CREATE ON SCHEMA public` to the login (measured on Postgres 16.15:
-`CONNECT, CREATE ON DATABASE` alone is refused, the schema grant creates the table), or make the login the schema's owner.
+
+### Session database privileges
+
+By default, Oh My Pi creates its session tables and indexes in `public` when they are missing.
+That mode needs `USAGE, CREATE ON SCHEMA public`.
+`CREATE` on the database does not grant `CREATE` on the schema.
+
+To run pods without schema `CREATE`, have the database owner create the tables and indexes from the pinned Oh My Pi build's `docs/session.md`.
+Grant the pod login `USAGE ON SCHEMA public` and `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the session tables.
+Set `OMP_SESSION_SQL_CREATE_TABLE: "0"` in `runtime.kubernetes.pod.env` before revoking `CREATE` from the login.
+Oh My Pi and the Claude Code session keeper then refuse a missing table instead of creating it.
+Use the database owner's connection when `legion sessions import` needs to create missing tables.
 
 **One login, every conversation: what that costs.**
 Under `postgres` every Legion pod's launcher container (an issue pod's `roles`, the controller's `controller`) mounts the providers Secret with the session database's URL among its keys, for every role of the pod, and the agent is told where that file is (`OMP_SESSION_SQL_DSN_FILE`, [Session store](session-store.md#the-two-variables)), so every agent in the deployment holds the login the whole table sits behind.
@@ -256,11 +264,12 @@ A resume is held to the table, and to nothing on a disk.
 A role's launcher looks the recorded session up in the table before it starts the child (`internal/launcher`, `resumable`, `sessionWritten`)
 — under `postgres` through the same URL file the child will read, and under `cloudsql-iam` through its own pgx client over the socket its proxy has just bound and proven, which is that generation's own (`Endpoint.ClientURL`)
 — and refuses the start when the table holds no such session (`resume session <path>: the session table holds no such session`).
-The daemon reads that refusal as `runtime.ErrSessionFileMissing` (`startRefusal`, `internal/runtime/sandbox/launcher.go`), forgets the session and starts a fresh agent in the same try, charged nothing (`startFresh` and `SessionLossGone`, `internal/supervise/machine.go`);
+The daemon reads that refusal as `runtime.ErrSessionFileMissing` (`StartRefusal`, `internal/launcherconn/launchers.go`), forgets the session and starts a fresh agent in the same try, charged nothing (`startFresh` and `SessionLossGone`, `internal/supervise/machine.go`);
 the loss is posted on the issue and told to its architect and to the new agent, as [Cutting over an instance from tmux to pods](kubernetes-runtime-typescript-daemon.md#cutting-over-an-instance-from-tmux-to-pods) says.
 A database it cannot reach is asked again with a backoff (half a second, doubling to four seconds) for up to 30 seconds
 — under `postgres` the URL file read afresh each time, since that file is a projection something else may replace — and only then refuses the start.
 Each lookup is one read-only transaction of the session client (`internal/ompsessions`), which opens it with one message that sets each setting the client depends on, and which closes a server connection it cannot repair and runs the transaction again on a new one ([Copying file sessions before turning it on](copying-file-sessions-before-turning-it-on.md#copying-file-sessions-before-turning-it-on), step 3, says how).
+A lookup by a session's id that picks a file from the id table, and finds that the table names more files after it, reads the headers of those in a second such transaction, for at most two seconds.
 Neither `workspace-init` looks for a session file, and neither is told to expect one: there is no disk on which a session could be waiting.
 A launch that creates the issue's pod provisions its workspace from the issue's pushed branch and continues its own session from the table;
 a role launched into the pod already running provisions nothing and continues its session in the workspace the roles before it left.
@@ -276,9 +285,8 @@ every other generation gets `false`, whatever the container's environment says, 
 A record that is empty or not one RFC 3339 instant, which an init container killed mid-write can leave, decides only that notice:
 the launcher logs it, takes the workspace as not recreated, and resumes.
 At session start a Legion session's plugin reads the variable and saves one message to the session, ahead of the next turn whatever starts it (a task, an Envoy event):
-`Your workspace was recreated since your last turn: it holds what was pushed
-to legion/<KEY> (the repository's default branch if nothing was), and anything you had not pushed
-is gone. …` (`packages/pi-legion/src/workspace-recreated.ts`, a steer that starts no turn), with an id of its own process in the message's `details`.
+`Your workspace was recreated since your last turn. …`
+(`packages/pi-shared/src/workspace-recreated.ts`, a steer that starts no turn), with an id of its own process in the message's `details`.
 A prompt, the daemon's next task or a person's direct message that pi-envoy delivers as a user turn, first recovers a failed last turn, and Oh My Pi recovers an empty `length` stop by moving the branch back to that turn's parent, which takes the saved message off the branch with it.
 The plugin's `before_agent_start`, which runs after that recovery on either path, sends the message again when the branch no longer holds this process's copy, a notice an earlier recreation saved not counting, and the turn saves it after the prompt.
 The recovery leaves the first copy in the process's live context, so that process's requests keep its first copy alone, and an earlier recreation's notice stays where the history put it.
@@ -295,35 +303,115 @@ Under `postgres` the pointer is what keeps the shim from exporting the mounted U
 A relaunch continues the transcript with `--resume <session id>`, the id read from the recorded path.
 
 **Where a Claude Code session lives across pods.**
-The transcript and the phase reminder's record are files on the pod's disk, which dies with the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), or, on a kept volume, with the issue's Sandbox ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
-So the pod's launcher keeps both in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go`), in its manager of that role in the `roles` container:
-the agent's state home is on the issue's disk, which the container and the role's own namespaces see at the same path, so the launcher reads and restores the files where Claude Code writes them.
+The transcript, claude-envoy's list of source sessions, the phase reminder's record and the plugin's record of handled messages are files on the pod's disk, which dies with the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), or, on a kept volume, with the issue's Sandbox ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+The pod's launcher keeps all four in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go` and `claude_save.go`).
+The agent's state home is visible at the same path in the container and the role's namespaces, so the launcher reads and restores the files where Claude Code and the plugin write them.
+This part of the launcher is the keeper.
 Each Claude launch's start command carries `LEGION_CLAUDE_SESSION_ID`, the session its agent command starts or resumes, and nothing else carries it: no Oh My Pi role and no tmux pane.
-Each file is a row of `omp_session_files`, keyed by its absolute path and written as Oh My Pi writes its own:
-the transcript, `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl`, and the record, `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<id>.json`.
+Each file is a row of `omp_session_files`, keyed by its absolute path:
+
+- the transcript, `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl`;
+
+- the source list beside it, `<id>.envoy-sources.ndjson`;
+
+- the phase reminder's record, `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<id>.json`;
+
+- the handled-message record, `<CLAUDE_CONFIG_DIR>/envoy-host-records-<id>.ndjson`.
+
 Every row has a `byte_len` and a `mtime_ms`, the file's mtime when it was saved, so the rows never stop an Oh My Pi process from loading its index.
-The launcher holds one connection to the session database for the generation, through the generation's proxy socket under `cloudsql-iam`.
-The keeper checks for changes on a two-second ticker.
-Each periodic save pass runs synchronously with a ten-second timeout.
-It saves the transcript only up to its last newline.
-Each save is one transaction that appends the new bytes as a part, and only over what that launcher saved last; it opens, and is run again on a new connection, as the lookups' transactions are.
-When another writer has moved the row, the launcher stops saving that file and logs it.
+`byte_len` counts UTF-8 bytes rather than characters, so an append can compare its expected byte offset without reading and concatenating every stored part.
+
+**One keeper owns a session.**
+Before restoring the files, the keeper records the claim, launch generation and an id of its opening in `.legion-keeper/<claim>/<id>` in the same table.
+Each read and save checks that ownership in its own transaction.
+An earlier opening can neither save nor confirm anything after a later generation takes ownership.
+A start whose generation is not newer than the owner's is refused, and so is a start that changes a bound file's path.
+The source-list path can be added to ownership established without one; the list then becomes incomplete if the transcript already holds conversation bytes.
+A start command with no claim gets a keeper without ownership and without the plugin's socket below.
+
+In the acquisition transaction, the keeper saves source evidence before it adds any unsaved local transcript lines.
+It compares the original saved transcript and list with local bytes read before the transaction.
+A missing or shortened list beside unsaved transcript bytes becomes durably incomplete rather than being restored as whole.
+A transcript or list that diverges from its saved counterpart also makes the list incomplete.
+An unreadable local transcript, unlike an absent one, makes the source list durably incomplete before restore; so does an unreadable local list whose row holds entries.
+An unfenced transcript write invalidates completeness too.
+A same-length rewrite by an old unfenced launcher is not detected by the length-only ownership record.
+These decisions survive a retry or a later takeover.
+The keeper then captures the transcript's and handled-message record's missing whole lines, up to the first line that is not valid UTF-8 or holds a zero byte.
+The first unstorable line and every line after it stay in the local file; later saves do not skip that line to save its suffix.
+A record's last line without its newline stays there too.
+A transcript's last line without its newline goes from the file as well, since nobody was told that it was saved: cut inside a character, it would be a line that the table cannot take.
+Acquisition and fresh transcript binding reserve the source row before the transcript row in the same transaction.
+
+Each new opening adds an empty line to its rows, or creates a missing row, to invalidate older length-only writes.
+A phase record starts as `{}`.
+A source row that has never held a list contains only empty lines and is marked pending in ownership metadata.
+It remains unknown to readers until the hook writes its first valid list.
+An old empty source row is not pending: it stays incomplete.
+The launcher strips the database row's empty fencing lines before writing the source list locally.
+Each later owner write also leaves its row longer than before.
+The keeper's transaction ends after 10 seconds without a message from its launcher.
+Local files are read before it takes the locks, and content is sent in parts of at most 1 MiB.
+Source-file reads stop after 1 MiB plus one byte; a larger file preserves its known valid entries but records incomplete evidence.
+
+**When it saves.**
+The keeper reaches the session database through the generation's proxy socket under `cloudsql-iam`.
+It checks for changes every two seconds, and at once when the plugin asks.
+Each pass runs synchronously with a ten-second timeout.
+It reads the transcript's new bytes first, then reads and saves the source list, then saves exactly those captured transcript bytes, followed by the two records.
+An adopted pending transcript write rechecks its full prefix digest and repeats that entire order; a rewrite or append during the source save is read on the next pass.
+A source save without a confirmed answer leaves the transcript for the next pass.
+Each transcript write checks the source row's length against the launcher's last confirmed length in the same transaction, locking the source row before the transcript.
+The same check applies when confirming transcript bytes for a receipt.
+A list is saved only as finished JSON lines.
+Missing, divergent or unreadable source evidence gets a durable `complete:false` entry before the transcript advances.
+A cut inside a saved line also records loss.
+A shortened running list preserves known entries and records loss before more transcript bytes are saved.
+A shorter list can be restored as whole only when the saved transcript already covers the local transcript.
+No later complete list can erase an incomplete entry.
+An unfenced keeper neither saves nor restores a source list; when it restores a transcript from its row, it removes the local list so the missing evidence remains incomplete.
+New bytes are appended as parts; a rewritten transcript or phase record replaces its row, with empty-line padding when needed.
+When another writer moves a row, the keeper stops saving that file and logs it.
 It never overwrites the row.
+Where that row is the list's, the keeper reads it again and reconciles it with every source entry it already saw before saving more transcript bytes.
+A divergent list gets a durable incomplete entry, so neither a lost save answer nor a restored older database can make the transcript advance beside falsely whole evidence.
 A save the database refuses is logged and tried again at the next save, and the agent runs on.
 
-A resume looks the transcript's row up first, so the recreated-workspace notice below is decided from its last save.
-Then the launcher writes each row to its path, but only where the file is missing or holds part of the row:
-a longer file, which a relaunch into the same pod leaves, is not shortened.
-The launcher reads a file there only as a regular file, and no further than one byte past its row, which is all that decision needs;
-it opens a file it saves, and writes the marker below, the same way.
-So a link, a fifo or anything else that is no regular file at one of those paths is refused at once in words naming it:
-a resume over it fails, and a save is tried again at the next save.
-Then Claude Code starts.
+The plugin asks over a socket that only the generation's own user can open, `claude.sock` in the generation's private directory, which `LEGION_CLAUDE_SAVE_SOCKET` names.
+It names transcript rows, or a handled-message prefix, by position and SHA-256.
+The keeper saves, reads the named bytes back from the table and compares them before answering that they are saved.
+On one connection it reads back only records beyond the prefix it last confirmed; a new connection starts from the first byte because it can reach a restored database.
+
+**The handled-message record only grows.**
+A saved record is never replaced by a shorter or divergent local file.
+At a start, the launcher restores the saved record and captures any matching unsaved suffix in the ownership transaction.
+During a generation, it compares the file's length and the last 4096 saved bytes.
+If those differ, it saves and confirms no record until the saved prefix is back.
+The plugin then handles no messages until the saved prefix is back, which the next session start restores.
+Where the table holds no record, the launcher leaves an empty line and the plugin reconstructs the record from the transcript and older state files.
+
+A resume takes ownership before reading the transcript's write time for the recreated-workspace notice.
+It restores the saved transcript and the whole lines of the matching local suffix, including those that the table cannot take.
+The row keeps its `mtime_ms` where the file begins with exactly its bytes and holds no further line that the table can take.
+Comparison ignores empty fencing lines wherever they stand.
+A local transcript that ends inside the saved conversation gets the missing bytes back.
+If the saved and local transcripts diverge, the newer one wins by file mtime and row `mtime_ms`; equal times keep the local file.
+The launcher logs both lengths, times and its choice.
+The phase reminder follows the same rule, and a session with no reminder gets no file.
+The source list is restored only after its evidence has been reconciled with the original transcript and the acquisition's retained suffix.
+A valid local source-list extension written after the initial local snapshot is retained and remembered rather than overwritten or forgotten.
+A new divergence is recorded durably before the transcript can advance.
+An incomplete witness remains in the restored list through later saves and takeovers.
+Without ownership, no saved source list is read or written.
+The launcher opens only regular files when restoring or saving, and when writing the saved marker.
+A link, fifo or other non-regular file is refused by name and fails the start.
+Only after the restores succeed does Claude Code start.
 On a fresh session the launcher writes `<transcript>.legion-saved` beside the transcript once its first save has committed, and the claim boot of claude-envoy waits for that file as well as the transcript before it registers the session.
 A transcript the daemon has recorded is then always in the table: otherwise the next pod's resume finds no session, and the claim starts a fresh agent that has lost the conversation.
 After Claude Code exits, the launcher makes one last save before the generation's proxy closes.
 Its deadline is the stop's grace less the proxy's 1 s drain.
-This save is best effort: at the 9 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.
+This save is best effort: at the 6 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.
+A last save that cannot save the list leaves the transcript as the save before it did.
 A hard kill (a node lost, a SIGKILL) makes no last save.
 The table then holds what the last committed save left: the transcript up to a newline.
 Data written after that save can be lost.
@@ -337,7 +425,7 @@ The variables are a generation's, but the store a pod was created under is the p
 the providers volume's session item under `postgres`, and under `cloudsql-iam` the session-proxy flags the pod's launcher container carries: three, a fourth when `impersonate_service_account` is set, and a fifth when `writer_audience` is set (`sessionStoreInPod`).
 A pod that holds another session store than a pod created now would holds a move (`movedSessionStore`, `internal/runtime/sandbox/addresses.go`)
 — one created before this release, under a deployment whose sessions were still files, one created under the other kind or another key, or, under `cloudsql-iam`, a changed instance, database or login, a service account named, dropped or changed, or a writer audience named, dropped or changed
-— and the pod is replaced: an issue pod by its update round, and the controller's pod at the next launch into it ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+— and a launch into an issue pod waits, opens the pod's update round and starts in the pod that replaces it, while the controller's pod is replaced at the next launch into it ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 Under `postgres` the image probe's container is told `OMP_SESSION_SQL_DSN_FILE` too, so `legion probe-image`, which reads the providers directory as the shim does, never exports the URL into Oh My Pi's environment;
 under `cloudsql-iam` the probe's pod mounts no session key and is told no pointer at all (`sessionDSNPointer`, `manifest.go`).
 
@@ -363,8 +451,9 @@ Read only the authorized session and order each launch by `sequence`.
 Do not combine different launches' prompts when a session resumed.
 If a write fails, the shim reports an evidence failure and stops the opted-in launch.
 It cancels pending evidence writes at the existing stdout drain deadline instead of extending the worker stop budget.
-A kept pod without an exchange identity waits without charging a launch failure until an operator releases or replaces it.
-Enabling evidence alone does not force a pod replacement or bypass the protection for unpushed work.
+A launch into a kept pod without an exchange identity waits, with no launch failure charged, until an update round or an operator replaces or releases the pod.
+Enabling evidence is no difference of a pod, so it opens no round by itself.
+A launch that it makes wait can open one, and a round over a difference that breaks the pod replaces the pod even where its workspace holds unpushed work ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The setting does not grant additional database access or modify the native session tables.
 Workers that hold the shared PostgreSQL login can read or change these records.
 The session ID identifies a managed launch; it does not authenticate the records or restrict access to them.

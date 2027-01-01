@@ -1,6 +1,6 @@
 # lib/rig.sh
 
-The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
+The host-side helpers a stage proof sources for its rig: the pinned Bun, bounded waits, ports, the processes the run starts, and their teardown.
 Stage 1 and the Claude Code backend proof source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
 Some call sites that [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy) lists source it for [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s helpers, which this file sources for them.
 [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh) says which call sites have those helpers through this file, which source them on their own, and which have them through [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh).
@@ -19,7 +19,6 @@ Each item below names a function, then what it does.
 
   runs CMD every half second until it succeeds.
   After SECONDS of wall time, each poll's own run included, it runs `timeout_hook` and fails naming WHAT.
-  A caller that sets `until_true_deadline`, a value of `$SECONDS`, bounds every wait by the time left until it instead of by SECONDS, and still polls once at that bound: a test row's shell sets it 20 s before the row's own bound ([`lib/row-waits.ts`](./row-waits.md#librow-waitsts)), since how soon the kernel delivers an exit or a zombie is a loaded host's; no proof sets it.
   It says what it waits for on entry and every 60 s.
   A poll that never returns would hold the wait, so callers bound their remote calls.
   A guard that writes `$evidence/pane-endpoint-violation.txt` makes the next wait abort, naming the violation
@@ -42,6 +41,13 @@ Each item below names a function, then what it does.
 
   sources `exec-env.sh` once.
   The starts above call it; a script that starts one of its own through `exec_with_env`, as `envoy-session-states.sh` does for its `dispatch` command and for Claude Code, calls it first
+
+- `read_entry_fields`
+
+  sets `entry_fields`, the jq definitions of Dispatch's lines in `packages/dispatch/e2e/acceptance/dispatch-lines.jq`, once: `line_fields` reads a line in any form a build writes, and `json_line_fields` reads the one JSON form this tree's own server writes, with a `message` and a `severity` for each.
+  It reads that file, and sources nothing of the acceptance drivers.
+  The readers below call it at their first read, not when the rig is sourced, so a caller from a tree of scripts/e2e alone still has every other helper.
+  A caller whose first read is a poll calls it first, as `plan-pointer-drive.sh` does: `await_start` and `until_true` discard a poll's output, the failure that names `dispatch-lines.jq` among it
 
 - `setting_flags NAME=value…`
 
@@ -77,6 +83,16 @@ Each item below names a function, then what it does.
   prints the port a process that bound port 0 itself reported:
   the digits right after the first match of the extended regex PATTERN in LOG (`'Listening for client connections on [^ ]*:'` for `nats-server -p -1`).
   It fails while no line matches, so it is also the poll that waits for one
+
+- `dispatch_listening_port LOG`
+
+  prints the port of Dispatch's listening line in LOG, whose `addr` is `127.0.0.1:<port>`, read through `line_fields` in any form a Dispatch server writes it: the JSON object this tree's server writes, or slog's text line or JSON object of an older build that `DISPATCH_E2E_SERVER_BIN` or another checkout runs.
+  It fails while no line matches, so it is also the poll that waits for one; a JSON line still being written gives no fields
+
+- `dispatch_log_lines LOG MESSAGE [KEY=VALUE]…` and `dispatch_log_level_lines LOG LEVEL [KEY=VALUE]…`
+
+  print each line of Dispatch's log LOG whose `message` is MESSAGE, or whose `severity` is LEVEL (DEBUG, INFO, WARNING or ERROR), and whose field KEY holds VALUE for each KEY=VALUE, a string field as its text and any other as its JSON.
+  A drive that reads them runs this checkout's own Dispatch, so they read its lines through `json_line_fields` and pass any other line over, a line of slog's text or JSON among them
 
 - `report_address LOG PATTERN`
 
@@ -131,7 +147,7 @@ Each item below names a function, then what it does.
   [`host_tools`](./host-tools.md#libhost-toolssh) links a directory of the same kind by another rule.
   A tmux daemon's own PATH must lead with its launcher directory, `<state_dir>/bin` (`legion_path`, `tmux.CheckLauncherFirst`), so this directory goes behind that one and ahead of the rest of the caller's PATH, which stays (`PATH="$(legion_path "$state_dir" "$(real_bin_path "$work/realbin" gh jj tmux):$PATH")"`):
   Stage 1 adds `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise;
-  the Claude Code backend proof adds `real_bin_path "$work/realbin" gh jj tmux bun` behind its launcher directory
+  the Claude Code backend proof adds `real_bin_path "$work/realbin" gh jj tmux` behind its launcher directory, and links the binary `pinned_bun` (below) names into that directory as `bun`
 
 - `legion_path STATE_DIR [PATH]`
 
@@ -139,3 +155,14 @@ Each item below names a function, then what it does.
   A tmux daemon's boot and `legion config check` both refuse a PATH that does not lead with that directory (`tmux.CheckLauncherFirst`), since every pane's gh, git and jj are the wrappers the daemon writes there and an agent finds them on PATH, and a `runtime.tmux.pane_env` PATH is held to the same rule.
   It makes no directory: the daemon writes its own at its first boot.
   The operator walkthrough recorder (`docs/site/media/walkthroughs/legion-operator/record-casts.sh`) starts its daemon under it, with its own tools behind the launcher directory, and names `LEGION_E2E_RUN` and the panes' XDG directories in its `runtime.tmux.pane_env`.
+
+- `pinned_bun REASON`
+
+  prints, by its absolute path, the binary the first `bun` on `PATH` runs (its `process.execPath`), once that bun has said it is the release `$root/.bun-version` pins.
+  A caller starts that binary by its path, since the first `bun` can be a version manager's shim, which runs a Bun only where it finds its own configuration.
+  The Claude Code backend proof starts `bun` by name in two places: `check_github_apps` ([`lib/github-apps.sh`](./github-apps.md#libgithub-appssh), through `read_app_logins`) and the reading of its step records (`read_step_models`), under a `PATH` whose first `bun` is the binary this prints, which the proof links into `real_bin_path`'s directory.
+  One `bun -e` prints the release (`Bun.version`, which `packages/claude-envoy/scripts/build.ts` holds to the pin too) and the path on stdout, and only stdout is read, so a warning on stderr is part of neither.
+  It refuses a `$root` that holds no `.bun-version` file, and a `PATH` with no `bun` on it, the second naming the release the file pins.
+  It also refuses a bun that cannot run with that run's own stderr, which it keeps in a scratch file under `$work`, another release naming REASON, what the caller runs on the pinned one, and a path that is no absolute executable.
+  The Claude Code backend proof, [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh)'s `proof_prerequisites`, [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh) and pi-legion's skill-scenario rig each call it once, before the first Bun they start.
+  A test that runs the skill-scenario rig's functions without its top sets `bun_bin` with `bunBinLine` (`packages/pi-legion/scripts/skill-scenarios/rig-test-fixtures.ts`).

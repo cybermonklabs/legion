@@ -16,37 +16,89 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestAMoveIntoAStepThatWaitsForItsJoinIsSavesToWrite(t *testing.T) {
+func TestSaveRecordsTheAttesterAttemptAndInputsBeforeStartingTheStep(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Admitted)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting' where issue = $1`, issueKey)
-		return err
+		if err := putContractPlan(ctx, tx, true,
+			contractTask{id: "a", roles: []string{"implementer"}},
+			contractTask{id: "b", needs: []string{"a"}, roles: []string{"tester"}},
+		); err != nil {
+			return err
+		}
+		if err := standTask(ctx, tx, "a", contractStep(1), record.TaskPassed); err != nil {
+			return err
+		}
+		records := record.NewStore()
+		if err := records.SetPassedHead(ctx, tx, issueKey, 7, "a", "head-a"); err != nil {
+			return err
+		}
+		return records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", nil)
 	})
-	r.carry("join", func(s *workflow.State) {
-		s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].Wait, s.Tasks[0].JoinAttempt = 2, workflow.TaskRunning, workflow.WaitJoin, s.Tasks[0].JoinAttempt+1
-	}, workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "default", Attempt: 1, Role: "implementer", Place: 2,
-		Phase: workflow.Implementing, From: workflow.Planning}})
-	if n := r.count(`select count(*) from plan_tasks where issue = $1 and state = 'running' and step_wait = 'join'`, issueKey); n != 1 {
-		t.Fatalf("tasks running and waiting for their join = %d, want 1", n)
+	r.carry("attester-attempt", func(s *workflow.State) {
+		if len(s.Tasks) != 2 {
+			t.Fatalf("loaded tasks = %+v, want a and b", loadedTasks(*s))
+		}
+		b := &s.Tasks[1]
+		if b.ID != "b" || b.At != 0 || len(b.Line) == 0 || b.Line[0].Role != workflow.Tester {
+			t.Fatalf("loaded task b = %+v, want it waiting to start at its tester", *b)
+		}
+		b.At, b.State, b.JoinAttempt = 1, workflow.TaskRunning, 1
+		b.JoinedInputs = []workflow.Input{{Key: "a", Head: "head-a"}}
+	})
+	if n := r.count(`select count(*) from retained_tasks where issue = $1 and task = 'b' and state = 'running'
+		and position = 1 and step_wait = '' and join_attempt = 1 and joined_head = '' and joined_inputs->>'a' = 'head-a'`, issueKey); n != 1 {
+		t.Fatalf("tasks with the new attestation attempt and saved input = %d, want 1", n)
+	}
+	if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'task_branch'`, issueKey); n != 0 {
+		t.Errorf("queued task branches = %d, want none", n)
 	}
 }
 
-func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *testing.T) {
+func TestAnEventIsJudgedAgainWhenItsIssueChangesBeforeTheSave(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Implementing)
+	change := func(change func(*record.Issue)) {
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			issue, err := records.Issue(ctx, tx, issueKey)
+			if err != nil {
+				return err
+			}
+			change(issue)
+			return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
+		})
+	}
+	change(func(issue *record.Issue) { issue.MergerCompletionOwed = true })
+	judged := 0
+	r.carry("a-change-before-the-save", func(s *workflow.State) {
+		if judged++; judged == 1 {
+			change(func(issue *record.Issue) { issue.Title = "a new title" })
+		}
+		s.MergerOwed = false
+	})
+	if judged != 2 {
+		t.Errorf("the event was judged %d times, want once more after its issue changed", judged)
+	}
+	if n := r.count(`select count(*) from issues where key = $1 and title = 'a new title' and not merger_completion_owed`, issueKey); n != 1 {
+		t.Errorf("issues with the new title and no owed completion = %d, want 1", n)
+	}
+}
+
+func TestADeferredReturnKeepsItsTaskRunningThroughAMixedSettle(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		returns     bool
-		wantA       workflow.TaskState
-		wantPlace   int64
-		wantNotices int
+		name      string
+		returns   bool
+		wantA     workflow.TaskState
+		wantPlace int64
 	}{
-		{name: "with a deferred return", returns: true, wantA: workflow.TaskRunning, wantPlace: 1, wantNotices: 0},
-		{name: "without a return", wantA: workflow.TaskPassed, wantPlace: 2, wantNotices: 1},
+		{name: "with a deferred return", returns: true, wantA: workflow.TaskRunning, wantPlace: 1},
+		{name: "without a return", wantA: workflow.TaskPassed, wantPlace: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Testing, nil)
+			r := newRig(t, phase.Testing)
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				records := record.NewStore()
 				if err := records.DeletePlan(ctx, tx, issueKey, 7); err != nil {
@@ -65,18 +117,13 @@ func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *
 				if err := records.SetPassedHead(ctx, tx, issueKey, 7, "a", "head-a"); err != nil {
 					return err
 				}
-				read := record.ReadAnswered(map[string]string{record.HeadReadKey("a"): "head-a"}, "a", nil)
-				if err := records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", read); err != nil {
+				if err := records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", nil); err != nil {
 					return err
 				}
 				if err := standTask(ctx, tx, "b", contractStep(2), record.TaskRunning); err != nil {
 					return err
 				}
-				if err := standTask(ctx, tx, "merge", contractMerge, record.TaskDone); err != nil {
-					return err
-				}
-				_, err := tx.Exec(ctx, `update issues set next_change = generation where key = $1`, issueKey)
-				return err
+				return standTask(ctx, tx, "merge", contractMerge, record.TaskDone)
 			})
 
 			runner := r.scripted(func(s *workflow.State) {
@@ -98,27 +145,13 @@ func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *
 				got[1].id != "b" || got[1].state != workflow.TaskDone {
 				t.Fatalf("tasks after the settle = %+v, want a %s at step %d and b done", got, tc.wantA, tc.wantPlace)
 			}
-			notices, finished := 0, 0
-			for _, notice := range payloads[record.Notice](r, record.OutboxKindNotice) {
-				if notice.Kind != "next-change" {
-					continue
-				}
-				notices++
-				if notice.Role == claim.RoleArchitect && strings.Contains(notice.Reason, "finished without opening a pull request") {
-					finished++
-				}
-			}
-			if notices != tc.wantNotices || finished != tc.wantNotices {
-				t.Errorf("next-change notices after the settle = %d, finished-work notices to the architect = %d, want %d of each",
-					notices, finished, tc.wantNotices)
-			}
 		})
 	}
 }
 
 func TestAReportOfNoCommitAndNoRecordStartsTheNextStep(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
 	r.completed(record.PhaseRow{Role: claim.RolePlanner, Claim: "legion-legion-legion-208-planner", StepPlace: 1, Summary: "planned",
 		HandoffVersion: 1, Verdict: workflow.VerdictPass})
@@ -138,7 +171,7 @@ func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
 	t.Parallel()
 	moveOn := func(t *testing.T, person bool) (*rig, int64, error) {
 		t.Helper()
-		r := newRig(t, phase.Reviewing, nil)
+		r := newRig(t, phase.Reviewing)
 		r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
 		r.write(func(ctx context.Context, tx pgx.Tx) error {
 			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, StepTask: "default", Role: claim.RoleReviewer,
@@ -183,37 +216,6 @@ func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
 	})
 }
 
-func TestAHoldForChildrenOutOfAnAttestationWaitIsSavesToWrite(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		waited bool
-	}{
-		{"out of the wait for its attestation", true},
-		{"control: with no wait before it", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRig(t, phase.Reviewing, nil)
-			if tc.waited {
-				r.carry("attestation", func(s *workflow.State) { s.Tasks[0].Wait = workflow.WaitAttestation })
-				if n := r.count(`select count(*) from plan_tasks where issue = $1 and state = 'running' and step_wait = 'attestation'`, issueKey); n != 1 {
-					t.Fatalf("tasks running and waiting for their attestation = %d, want 1: this case proves nothing", n)
-				}
-			}
-			r.carry("hold", func(s *workflow.State) {
-				s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].Wait = 6, workflow.TaskHeldForChildren, ""
-			})
-			if task := r.load(workflow.Event{}).Tasks[0]; task.At != 6 || task.State != workflow.TaskHeldForChildren || task.Wait != "" {
-				t.Errorf("the task loads back as %+v, want held for its children at its retro, place 6, its step waiting for nothing", task)
-			}
-			if n := r.count(`select count(*) from plan_tasks where issue = $1 and state = 'held' and hold_reason = 'children' and step_wait = ''`, issueKey); n != 1 {
-				t.Errorf("tasks held for their children with no wait = %d, want 1", n)
-			}
-		})
-	}
-}
-
 func TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -226,7 +228,7 @@ func TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow(t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Reviewing, nil)
+			r := newRig(t, phase.Reviewing)
 			var logged bytes.Buffer
 			r.log = slog.New(slog.NewTextHandler(&logged, nil))
 			r.completed(record.PhaseRow{Role: claim.RoleTester, Claim: "legion-legion-legion-208-tester", StepPlace: 3, HandoffCommit: "c3",

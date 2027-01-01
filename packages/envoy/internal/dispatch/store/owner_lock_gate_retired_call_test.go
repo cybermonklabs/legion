@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -32,9 +33,10 @@ func TestALastReleaseOwnerLockCallThatWaitsBehindTheGateRetirementAnswersOnceItC
 		legacy []bool
 		err    error
 	}
+	calling, callPID := singleConnection(t, database)
 	answered := make(chan answer, 1)
 	go func() {
-		tx, err := database.Pool.Begin(ctx)
+		tx, err := calling.Pool.Begin(ctx)
 		if err != nil {
 			answered <- answer{err: err}
 			return
@@ -53,7 +55,7 @@ func TestALastReleaseOwnerLockCallThatWaitsBehindTheGateRetirementAnswersOnceItC
 		})
 		answered <- answer{legacy: legacy, err: err}
 	}()
-	waitForQueuedLock(t, database, "owner_lock_legacy_mark", "AccessShareLock")
+	waitForPIDQueuedBehind(t, holder, int32(callPID))
 	through := migrationsThrough(t, ownerLockGateRetiredVersion)
 	migrated := make(chan error, 1)
 	go func() { migrated <- database.migrate(ctx, through) }()
@@ -111,7 +113,7 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	migrationDone, migrationErr := awaitGateRetirementOrLock(t, ctx, database, "dashboard_builds", migrated)
 
 	read := make(chan error, 1)
-	readerPID := reader.Conn().PgConn().PID()
+	readerPID := BackendPID(reader)
 	readerCtx, cancelReader := context.WithCancel(ctx)
 	readFinished := make(chan struct{})
 	readerHandedOff = true
@@ -149,7 +151,7 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	}
 	state := func(err error) string {
 		if err == nil {
-			return "00000"
+			return pgerrcode.SuccessfulCompletion
 		}
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {

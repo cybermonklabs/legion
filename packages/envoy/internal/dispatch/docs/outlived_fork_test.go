@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -22,6 +24,7 @@ func TestAWriteForksFromTheStoreWhenARoomThatLoadedBeforeADeletePublishesAfterTh
 	deps.Persistence, deps.Settle = store, stagedAhead
 	service := New(deps)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -55,7 +58,7 @@ func TestAWriteForksFromTheStoreWhenARoomThatLoadedBeforeADeletePublishesAfterTh
 	store.armed.Store(true)
 	ops := []model.EditOp{{Op: "replace", Find: "Bravo", With: "Charlie"}}
 	err := joinedWrite(service, func(ctx context.Context) error {
-		_, err := service.ApplyOps(ctx, artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, nil)
+		_, err := service.ApplyOps(ctx, artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, madeAt(1))
 		return err
 	})
 	if err != nil {

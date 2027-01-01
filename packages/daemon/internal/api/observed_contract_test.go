@@ -36,13 +36,13 @@ func observedMembers(t *testing.T, body []byte) map[string]any {
 			member["slot"] = map[string]any{"index": slot["index"]}
 		}
 		if architect, carried := issue["architect"].(map[string]any); carried {
-			member["architect"] = map[string]any{"state": architect["state"]}
+			member["architect"] = observedClaimMembers(architect)
 		}
 		if workers, carried := issue["workers"].(map[string]any); carried && len(workers) > 0 {
 			observed := map[string]any{}
 			for role, worker := range workers {
 				claim := worker.(map[string]any)["claim"].(map[string]any)
-				observed[role] = map[string]any{"claim": map[string]any{"state": claim["state"]}}
+				observed[role] = map[string]any{"claim": observedClaimMembers(claim)}
 			}
 			member["workers"] = observed
 		}
@@ -56,6 +56,14 @@ func observedMembers(t *testing.T, body []byte) map[string]any {
 	}
 }
 
+func observedClaimMembers(view map[string]any) map[string]any {
+	member := map[string]any{"state": view["state"]}
+	if inTurn, carried := view["inTurn"]; carried {
+		member["inTurn"] = inTurn
+	}
+	return member
+}
+
 func observedPart(state State) State {
 	issues := make(map[string]Issue, len(state.Issues))
 	for key, whole := range state.Issues {
@@ -64,12 +72,12 @@ func observedPart(state State) State {
 			issue.Slot = &SlotView{Index: whole.Slot.Index}
 		}
 		if whole.Architect != nil {
-			issue.Architect = &ClaimView{State: whole.Architect.State}
+			issue.Architect = new(observedClaimPart(*whole.Architect))
 		}
 		if len(whole.Workers) > 0 {
 			issue.Workers = make(map[claim.Role]PhaseView, len(whole.Workers))
 			for role, worker := range whole.Workers {
-				issue.Workers[role] = PhaseView{Claim: ClaimView{State: worker.Claim.State}}
+				issue.Workers[role] = PhaseView{Claim: observedClaimPart(worker.Claim)}
 			}
 		}
 		issues[key] = issue
@@ -79,65 +87,65 @@ func observedPart(state State) State {
 	return State{Daemon: state.Daemon, Settings: state.Settings, Admission: admission, Issues: issues}
 }
 
+func observedClaimPart(view ClaimView) ClaimView {
+	return ClaimView{State: view.State, InTurn: view.InTurn, stored: view.stored}
+}
+
 func TestTheObservedViewIsTheWholeStatesMembersAtEveryContract(t *testing.T) {
 	t.Parallel()
-	var seqHeld, seqServed, treesHeld int
+	var seqHeld, seqServed, p0Held int
 	seqAdded := entryNumber(stateSeqContract)
+	p0Added := entryNumber(p0BoundContract)
+	claims := podClaims(DaemonAPIVersion())
 	for i, state := range stateFixtures(t) {
-		for _, caller := range callerKinds {
-			for _, contract := range observedContracts() {
-				if !caller.reaches(contract) {
-					continue
-				}
-				claims := caller.claims(contract)
-				options := stateOptions(state, claims)
-				options.State = fakeSource{state: state, observed: observedPart(state), claims: claims}
-				handler := NewServer("127.0.0.1", 8437, options).Handler
+		for _, contract := range observedContracts() {
+			options := stateOptions(state, claims)
+			options.State = fakeSource{state: state, observed: observedPart(state), claims: claims}
+			handler := NewServer("127.0.0.1", 8437, options).Handler
 
-				want := observedMembers(t, caller.askedBody(t, handler, "/legion/v1/state", contract))
-				body := caller.askedBody(t, handler, "/legion/v1/state?view=observed", contract)
-				var got map[string]any
-				if err := json.Unmarshal(body, &got); err != nil {
-					t.Fatalf("decode the observed view %s: %v", body, err)
+			want := observedMembers(t, statedBody(t, handler, "/legion/v1/state", contract))
+			body := statedBody(t, handler, "/legion/v1/state?view=observed", contract)
+			var got map[string]any
+			if err := json.Unmarshal(body, &got); err != nil {
+				t.Fatalf("decode the observed view %s: %v", body, err)
+			}
+			if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, []string{"admission", "daemon", "issues", "settings"}) {
+				t.Errorf("state fixture %d at contract %d: the observed view carries %v, want daemon, settings, admission and issues alone",
+					i, contract, keys)
+			}
+			for _, block := range []string{"daemon", "settings", "admission"} {
+				if !reflect.DeepEqual(got[block], want[block]) {
+					t.Errorf("state fixture %d at contract %d: the observed view's %s is %v, and the whole state's at that contract is %v",
+						i, contract, block, got[block], want[block])
 				}
-				if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, []string{"admission", "daemon", "issues", "settings"}) {
-					t.Errorf("state fixture %d, %s at contract %d: the observed view carries %v, want daemon, settings, admission and issues alone",
-						i, caller.name, contract, keys)
+			}
+			gotIssues, wantIssues := got["issues"].(map[string]any), want["issues"].(map[string]any)
+			if gotKeys, wantKeys := slices.Sorted(maps.Keys(gotIssues)), slices.Sorted(maps.Keys(wantIssues)); !slices.Equal(gotKeys, wantKeys) {
+				t.Errorf("state fixture %d at contract %d: the observed view lists %v, the whole state %v",
+					i, contract, gotKeys, wantKeys)
+			}
+			for key, wantIssue := range wantIssues {
+				if gotIssue := gotIssues[key]; !reflect.DeepEqual(gotIssue, wantIssue) {
+					t.Errorf("state fixture %d at contract %d: the observed view's %s is %v, and the whole state's observed members at that contract are %v",
+						i, contract, key, gotIssue, wantIssue)
 				}
-				for _, block := range []string{"daemon", "settings", "admission"} {
-					if !reflect.DeepEqual(got[block], want[block]) {
-						t.Errorf("state fixture %d, %s at contract %d: the observed view's %s is %v, and the whole state's at that contract is %v",
-							i, caller.name, contract, block, got[block], want[block])
-					}
-				}
-				gotIssues, wantIssues := got["issues"].(map[string]any), want["issues"].(map[string]any)
-				if gotKeys, wantKeys := slices.Sorted(maps.Keys(gotIssues)), slices.Sorted(maps.Keys(wantIssues)); !slices.Equal(gotKeys, wantKeys) {
-					t.Errorf("state fixture %d, %s at contract %d: the observed view lists %v, the whole state %v",
-						i, caller.name, contract, gotKeys, wantKeys)
-				}
-				for key, wantIssue := range wantIssues {
-					if gotIssue := gotIssues[key]; !reflect.DeepEqual(gotIssue, wantIssue) {
-						t.Errorf("state fixture %d, %s at contract %d: the observed view's %s is %v, and the whole state's observed members at that contract are %v",
-							i, caller.name, contract, key, gotIssue, wantIssue)
-					}
-				}
+			}
 
-				daemon := want["daemon"].(map[string]any)
-				_, carriesSeq := daemon["stateSeq"]
-				switch {
-				case state.Daemon.StateSeq != nil && contract < seqAdded && !carriesSeq:
-					seqHeld++
-				case state.Daemon.StateSeq != nil && contract >= seqAdded && carriesSeq:
-					seqServed++
-				}
-				if _, carriesTrees := want["admission"].(map[string]any)["trees"]; contract < treeContract && !carriesTrees {
-					treesHeld++
-				}
+			daemon := want["daemon"].(map[string]any)
+			_, carriesSeq := daemon["stateSeq"]
+			switch {
+			case state.Daemon.StateSeq != nil && contract < seqAdded && !carriesSeq:
+				seqHeld++
+			case state.Daemon.StateSeq != nil && contract >= seqAdded && carriesSeq:
+				seqServed++
+			}
+			if _, carriesP0 := want["admission"].(map[string]any)["p0Holders"]; state.Admission.P0Holders != nil && contract < p0Added && !carriesP0 {
+				p0Held++
 			}
 		}
 	}
-	if seqHeld == 0 || seqServed == 0 || treesHeld == 0 {
-		t.Fatalf("the comparison met %d bodies holding `stateSeq` back, %d serving it and %d holding `admission.trees` back, want each above 0: it proves nothing of the narrowing",
-			seqHeld, seqServed, treesHeld)
+	if seqHeld == 0 || seqServed == 0 || p0Held == 0 {
+		t.Fatalf("the comparison met %d bodies holding `stateSeq` back, %d serving it and %d holding `admission.p0Holders` back, want each above 0: it proves nothing of the narrowing",
+			seqHeld, seqServed, p0Held)
 	}
 }

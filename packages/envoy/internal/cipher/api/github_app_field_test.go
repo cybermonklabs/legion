@@ -79,8 +79,9 @@ var oldClientProfiles = policytest.KindsFile(
 
 type gitHubAppFieldServer struct {
 	*testServer
-	mu     sync.Mutex
-	minted []secrets.MintRequest
+	mu sync.Mutex
+	// minted is each request the minter was given, and read each the metadata reader was.
+	minted, read []secrets.MintRequest
 }
 
 func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
@@ -130,11 +131,14 @@ func (s *gitHubAppFieldServer) mint(_ context.Context, req secrets.MintRequest) 
 }
 
 func (s *gitHubAppFieldServer) metadata(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+	s.mu.Lock()
+	s.read = append(s.read, req)
+	s.mu.Unlock()
 	var installations []secrets.Installation
 	for i, account := range req.GitHub.Accounts {
 		installations = append(installations, secrets.Installation{Account: account, ID: int64(7 + i)})
 	}
-	return secrets.Metadata{Installations: installations, Accounts: req.GitHub.Accounts, CheckMints: len(req.GitHub.Repositories) > 0}, nil
+	return secrets.Metadata{Installations: installations, Accounts: req.GitHub.Accounts}, nil
 }
 func (s *gitHubAppFieldServer) take() []secrets.MintRequest {
 	s.mu.Lock()
@@ -213,21 +217,14 @@ func bodyOf(t *testing.T, run string) oldClientBody {
 }
 
 type oldReleaseAnswer struct {
-	Values    map[string]string `json:"values"`
-	GitHubApp json.RawMessage   `json:"github_app"`
-	Airlock   json.RawMessage   `json:"airlock"`
-	Locations []string          `json:"locations"`
+	Values         map[string]string    `json:"values"`
+	ExpiresAt      *time.Time           `json:"expires_at"`
+	ValueExpiresAt map[string]time.Time `json:"value_expires_at"`
+	GitHubApp      json.RawMessage      `json:"github_app"`
+	Airlock        json.RawMessage      `json:"airlock"`
+	Locations      []string             `json:"locations"`
 }
 
-// TestOldClientBodiesAreAnsweredAsBefore replays each released client's bodies with no setting
-// set. Each request is granted at once to the requester the old form served: an issue pod and a
-// session pod of legion-daemon for the shared App, and its person's box for a person's own App.
-// Each release answers what that client checks before it runs its command: the github_app it asked
-// for, echoed, and the one name it asked for, holding the installations object of the one account
-// it named. The mint is narrowed to that account's one repository, outside the airlock, from a
-// profile the profiles file grants the requester at once; a read-only body is cut to contents and
-// metadata at read, whatever the profile holds, and a write body gets the profile's permissions.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
@@ -259,6 +256,7 @@ func TestOldClientBodiesAreAnsweredAsBefore(t *testing.T) {
 				}
 				s.take()
 
+				grantEnd := s.grantEnd(t, *created.GrantID)
 				status, raw = s.release(t, c, *created.GrantID, body.release)
 				if status != http.StatusOK {
 					t.Fatalf("POST values = %d %s, want 200", status, raw)
@@ -286,8 +284,15 @@ func TestOldClientBodiesAreAnsweredAsBefore(t *testing.T) {
 				if err := json.Unmarshal([]byte(answer.Values[body.name]), &value); err != nil || len(value.Installations) != 1 {
 					t.Fatalf("%s = %s, want the installations object of one account", body.name, answer.Values[body.name])
 				}
-				if one := value.Installations["acme"]; one.InstallationID == nil || one.Token != "ghs_fixture_acme" || one.ExpiresAt == "" {
+				one := value.Installations["acme"]
+				if one.InstallationID == nil || one.Token != "ghs_fixture_acme" || one.ExpiresAt == "" {
 					t.Fatalf("%s = %s, want acme's installation, token and expiry", body.name, answer.Values[body.name])
+				}
+				if end, named := answer.ValueExpiresAt[body.name]; len(answer.ValueExpiresAt) != 1 || !named || end.Format(time.RFC3339) != one.ExpiresAt {
+					t.Errorf("value_expires_at = %v, want the token's own end, %s, under %s alone", answer.ValueExpiresAt, one.ExpiresAt, body.name)
+				}
+				if !sameEnd(answer.ExpiresAt, grantEnd) {
+					t.Errorf("expires_at = %v, want the grant's own end, %v", answer.ExpiresAt, grantEnd)
 				}
 
 				minted := s.take()
@@ -560,7 +565,6 @@ func TestATargetRequestIsTheSameWithTheFieldOnAndOff(t *testing.T) {
 		s := newGitHubAppFieldServer(t, off)
 		pod := s.legionPod(t, "claim-target", "")
 		created := s.requestTargeted(t, pod, "GITHUB_READ", "https://github.com/acme/widgets")
-		s.take()
 		status, raw := s.session(t, pod.key, pod.id, http.MethodPost, "/v1/grants/"+*created.GrantID+"/values", nil)
 		answer := decode[struct {
 			Values    map[string]string `json:"values"`
@@ -574,9 +578,11 @@ func TestATargetRequestIsTheSameWithTheFieldOnAndOff(t *testing.T) {
 			!slices.Equal(answer.Locations, []string{"https://github.com/acme/widgets"}) || answer.GitHubApp != nil {
 			t.Fatalf("off=%v: POST values = %d %s, want GITHUB_READ behind the airlock at acme/widgets", off, status, raw)
 		}
-		minted := s.take()
-		if len(minted) != 1 || minted[0].GitHub.Value != githubname.ValueToken || !slices.Equal(minted[0].GitHub.Repositories, []string{"acme/widgets"}) || len(minted[0].GitHub.Permissions) != 8 {
-			t.Fatalf("off=%v: the mint was %+v, want GITHUB_READ's bare token of acme/widgets with its eight permissions", off, minted)
+		s.mu.Lock()
+		minted, read := s.minted, s.read
+		s.mu.Unlock()
+		if len(minted) != 0 || len(read) != 1 || read[0].GitHub.Value != githubname.ValueToken || !slices.Equal(read[0].GitHub.Repositories, []string{"acme/widgets"}) || len(read[0].GitHub.Permissions) != 8 {
+			t.Fatalf("off=%v: the release minted %+v and read the metadata of %+v, want no mint and GITHUB_READ's bare token of acme/widgets with its eight permissions", off, minted, read)
 		}
 	}
 }

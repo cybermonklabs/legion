@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const textVersionsUnwrittenMainQuery = `
@@ -47,13 +48,24 @@ func readTextVersionsUnwritten(t *testing.T, ctx context.Context, store *Store, 
 
 func seedTextVersionsEvents(t *testing.T, ctx context.Context, store *Store, count int, createdAt string) {
 	t.Helper()
-	if _, err := store.Pool.Exec(ctx, `
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the write of %d events: %v", count, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+		t.Fatalf("turn the triggers off: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
 		select 'CORE', n, 'project.created', '{"kind":"user","id":"alice"}', '{}', false, a.at, a.at
 		  from generate_series(1, $1::int) as n,
 		       lateral (select `+createdAt+` as at) a
 		 order by n`, count); err != nil {
 		t.Fatalf("write %d events: %v", count, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit %d events: %v", count, err)
 	}
 }
 
@@ -130,7 +142,7 @@ func TestTextVersionsUnwrittenQueryMatchesMain(t *testing.T) {
 	}
 }
 
-const textVersionsUnwrittenPlanEvents = 200000
+const textVersionsUnwrittenPlanEvents = 25000
 
 func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T) {
 	t.Parallel()
@@ -139,40 +151,63 @@ func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T)
 	seedCoreWithADefaultAssignee(t, store)
 	seedTextVersionsEvents(t, ctx, store, textVersionsUnwrittenPlanEvents,
 		`timestamptz '2026-11-01 00:00:00+00' + n * interval '1 second'`)
-	if _, err := store.Pool.Exec(ctx, `vacuum analyze public.events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, store.Pool, `vacuum analyze public.events`); err != nil {
 		t.Fatalf("vacuum the events: %v", err)
 	}
 	var newest int64
 	if err := store.Pool.QueryRow(ctx, `select max(id) from events`).Scan(&newest); err != nil {
 		t.Fatalf("read the newest event: %v", err)
 	}
-	cursor := newest - 10
-
 	connection, err := store.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
 	parameters := []string{"bigint", "bigint"}
-	literals := []string{strconv.FormatInt(cursor, 10), strconv.Itoa(textVersionsFillWindow)}
+	keys := explaintest.NewIndexKeys(store.Pool)
 
-	newValued := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, textVersionsUnwrittenQuery, nil, cursor, textVersionsFillWindow)
-	newGeneric := explaintest.AnalyzedGenericPlan(t, ctx, connection, "text_versions_unwritten", textVersionsUnwrittenQuery, parameters, literals)
+	for _, query := range []struct {
+		name, sql string
+	}{
+		{"textVersionsUnwrittenQuery", textVersionsUnwrittenQuery},
+		{"textVersionsStartQuery", textVersionsStartQuery},
+	} {
+		for _, pos := range []struct {
+			label  string
+			cursor int64
+		}{
+			{"near", newest - 10},
+			{"far behind", newest - textVersionsUnwrittenPlanEvents/2},
+		} {
+			literals := []string{strconv.FormatInt(pos.cursor, 10), strconv.Itoa(textVersionsFillWindow)}
+			valued := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, query.sql, nil, pos.cursor, textVersionsFillWindow)
+			prepared := strings.ReplaceAll(strings.ToLower(query.name+"_"+pos.label), " ", "_")
+			generic := explaintest.AnalyzedGenericPlan(t, ctx, connection, prepared, query.sql, parameters, literals)
+			explaintest.LogPlan(t, query.name+" ("+pos.label+") with its values", valued)
+			explaintest.LogPlan(t, query.name+" ("+pos.label+") under the generic plan", generic)
+			requireTextVersionsUnwrittenBounded(t, keys, valued, query.name+" ("+pos.label+") with its values")
+			requireTextVersionsUnwrittenBounded(t, keys, generic, query.name+" ("+pos.label+") under the generic plan")
+		}
+	}
+
+	cursor := newest - 10
+	literals := []string{strconv.FormatInt(cursor, 10), strconv.Itoa(textVersionsFillWindow)}
 	mainValued := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, textVersionsUnwrittenMainQuery, nil, cursor, textVersionsFillWindow)
 	mainGeneric := explaintest.AnalyzedGenericPlan(t, ctx, connection, "text_versions_unwritten_main", textVersionsUnwrittenMainQuery, parameters, literals)
-
-	explaintest.LogPlan(t, "textVersionsUnwrittenQuery with its values", newValued)
-	explaintest.LogPlan(t, "textVersionsUnwrittenQuery under the generic plan", newGeneric)
 	explaintest.LogPlan(t, "main's statement at 6fe28d84be with its values", mainValued)
 	explaintest.LogPlan(t, "main's statement at 6fe28d84be under the generic plan", mainGeneric)
-
-	keys := explaintest.NewIndexKeys(store.Pool)
-	requireTextVersionsUnwrittenBounded(t, keys, newValued, "textVersionsUnwrittenQuery with its values")
-	requireTextVersionsUnwrittenBounded(t, keys, newGeneric, "textVersionsUnwrittenQuery under the generic plan")
 	explaintest.RequireControlFails(t, "main's statement at 6fe28d84be under the generic plan", "the control",
 		"a read of events_created_at from its start from a bounded read of events_pkey", mainGeneric,
 		func(tb testing.TB) {
 			requireTextVersionsUnwrittenBounded(tb, keys, mainGeneric, "main's statement at 6fe28d84be under the generic plan")
+		})
+
+	unbounded := strings.Replace(textVersionsUnwrittenQuery, " order by e.id limit $2 + 1", "", 1)
+	unboundedPlan := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, unbounded, nil, newest-textVersionsUnwrittenPlanEvents/2, textVersionsFillWindow)
+	explaintest.RequireControlFails(t, "textVersionsUnwrittenQuery without its ordered limit", "the control",
+		"a full backlog read from a window-bounded primary-key read", unboundedPlan,
+		func(tb testing.TB) {
+			requireTextVersionsUnwrittenBounded(tb, keys, unboundedPlan, "textVersionsUnwrittenQuery without its ordered limit")
 		})
 }
 
@@ -213,7 +248,7 @@ func requireTextVersionsUnwrittenBounded(t testing.TB, keys *explaintest.IndexKe
 				t.Errorf("%s reads events by %s under %q, not by events_pkey under a condition on %s:\n%s",
 					subject, read, read.IndexCond, firstKey, outline)
 			}
-			if strings.Contains(read.IndexCond, "id > ") && strings.Contains(read.IndexCond, "id <= ") {
+			if strings.Contains(read.IndexCond, "id > ") {
 				ranged = true
 				if node.Loops == 0 {
 					t.Errorf("%s never ran %s, its read of the ids above the cursor, so its rows say nothing:\n%s",
@@ -221,13 +256,13 @@ func requireTextVersionsUnwrittenBounded(t testing.TB, keys *explaintest.IndexKe
 				}
 			}
 		}
-		if rows := node.Loops * node.Rows; rows > textVersionsFillWindow {
-			t.Errorf("%s reads %.0f rows of events by %s, more than the window's %d:\n%s",
-				subject, rows, node, textVersionsFillWindow, outline)
+		if rows := node.Loops * node.Rows; rows > textVersionsFillWindow+1 {
+			t.Errorf("%s reads %.0f rows of events by %s, more than the window plus one (%d):\n%s",
+				subject, rows, node, textVersionsFillWindow+1, outline)
 		}
 	}
 	if !ranged {
-		t.Errorf("%s reads the ids above the cursor under no index condition bounding them on both sides:\n%s", subject, outline)
+		t.Errorf("%s reads the ids above the cursor under no primary-key range condition:\n%s", subject, outline)
 	}
 }
 

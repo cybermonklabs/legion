@@ -1,12 +1,4 @@
-/**
- * The node and tuple store, where a browser reads it: a supertag migration moving under an open
- * editor, and one person's page of what they wrote and what reached them.
- *
- * Both rows read the store through the server's own reads. What the store holds is written
- * through the real API wherever this harness can reach it, and in SQL exactly where it cannot -
- * each such place is named where it is written, with what writes it in a deployment.
- *
- * @stack real both rows read the node and tuple store back through the server's own reads over a
+/** @stack real both rows read the node and tuple store back through the server's own reads over a
  * real database: one applies a supertag migration under an open editor and reads the version the
  * live document room admits after it, and the other reads one person's page, whose rows are the
  * authored_by and delivered_to tuples the server wrote as those comments were posted and delivered
@@ -333,10 +325,8 @@ test("a person page lists what they authored and what reached them", async ({
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    await page
-      .getByRole("complementary", { name: "Navigation" })
-      .getByRole("link", { name: "alice", exact: true })
-      .click();
+    await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+    await page.getByRole("menuitem", { name: "alice", exact: true }).click();
     await expect(page).toHaveURL("/people/alice");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("alice");
 

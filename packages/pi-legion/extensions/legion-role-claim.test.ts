@@ -1,8 +1,9 @@
+import "../../cipher-client/test/no-outside-services-preload";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
-import { legacyAgentSubject, roleToken } from "@legion/contracts";
+import { legacyAgentSubject, roleToken, SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import {
   HEARTBEAT_RETRY_MAX_MS,
   HEARTBEAT_RETRY_MIN_MS,
@@ -16,6 +17,7 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import type legionEntryDefault from "./legion";
@@ -44,10 +46,7 @@ const natsStandInConnect = async () => ({
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
-  copyToClipboard: async () => undefined,
-  ...hostAgentRegistryMock,
-}));
+mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 const envoyConfigDirectory = temporaryDirectory("legion-role-claim-envoy-config");
 const envoyConfigFile = join(envoyConfigDirectory, "envoy.json");
 
@@ -117,6 +116,7 @@ type Handler = (event: unknown, context: Context) => Promise<unknown>;
 const originalFetch = globalThis.fetch;
 const originalEnvironment = {
   ENVOY_NATS_URL: process.env.ENVOY_NATS_URL,
+  ENVOY_HEARTBEAT_MS: process.env.ENVOY_HEARTBEAT_MS,
   ENVOY_URL: process.env.ENVOY_URL,
   LEGION_BOOT_TOKEN: process.env.LEGION_BOOT_TOKEN,
   LEGION_DAEMON_URL: process.env.LEGION_DAEMON_URL,
@@ -151,7 +151,7 @@ afterEach(() => {
 // If this test fails because it is brittle, delete it.
 test("keeps a Legion role claimant fresh regardless of extension initialization order", async () => {
   const handlers = new Map<string, Handler[]>();
-  const intervals: (() => void)[] = [];
+  const intervals: { readonly callback: () => void; readonly delayMs: number }[] = [];
   const retries: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
   const heartbeatOutage = Promise.withResolvers<string>();
   const registrations: { readonly session_id: string; readonly topics: readonly string[] }[] = [];
@@ -163,6 +163,7 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   const bootToken = fixtureSecret("boot");
   const registrationSecret = fixtureSecret("reg");
   process.env.ENVOY_NATS_URL = "nats://nats-under-test:4222";
+  process.env.ENVOY_HEARTBEAT_MS = String(SESSION_HEARTBEAT_MS);
   process.env.ENVOY_URL = "http://envoy.test";
   process.env.LEGION_DAEMON_URL = "http://daemon.test";
   process.env.LEGION_BOOT_TOKEN = bootToken;
@@ -250,7 +251,7 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
       ensureOnDisk: async () => undefined,
       getEntries: () => [],
     },
-    setInterval: (callback) => intervals.push(callback),
+    setInterval: (callback, delayMs) => intervals.push({ callback, delayMs }),
     setTimeout: (callback, delayMs) => retries.push({ callback, delayMs }),
     ui: {
       notify: (message) => {
@@ -270,25 +271,30 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   await sessionStart({}, context);
 
   expect(registrations).toHaveLength(0);
-  expect(intervals).toHaveLength(3);
+  expect(intervals).toHaveLength(2);
+  const beforeClaim = intervals.length;
   expect(retries.map((retry) => retry.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
   const bootTimers = retries.length;
 
   const agentStart = handlers.get("agent_start")?.[0];
   if (agentStart === undefined) throw new Error("Legion's agent_start handler was not registered");
   await agentStart({}, context);
-  await roleClaimed.promise;
+  await settled("the role claim's refreshed listener registration", roleClaimed.promise);
 
-  expect(intervals).toHaveLength(4);
+  expect(intervals).toHaveLength(beforeClaim + 1);
   expect(registrations).toHaveLength(2);
-  intervals[3]?.();
-  await heartbeatRegistration.promise;
+  const heartbeat = intervals[beforeClaim];
+  expect(heartbeat?.delayMs).toBe(SESSION_HEARTBEAT_MS);
+  heartbeat?.callback();
+  await settled("the heartbeat's listener registration", heartbeatRegistration.promise);
   expect(registrations).toHaveLength(3);
   expect(registrations[2]).toMatchObject({
     session_id: sessionID,
     topics: [legacyAgentSubject(sessionID)],
   });
-  expect(await heartbeatOutage.promise).toContain("retrying once in");
+  expect(await settled("the failed heartbeat's warning", heartbeatOutage.promise)).toContain(
+    "retrying once in"
+  );
   const heartbeatRetries = retries.slice(bootTimers);
   expect(heartbeatRetries).toHaveLength(1);
   expect(heartbeatRetries[0]?.delayMs).toBeGreaterThanOrEqual(HEARTBEAT_RETRY_MIN_MS);

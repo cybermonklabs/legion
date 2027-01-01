@@ -5,15 +5,11 @@ go_library(
     srcs = [
         "prompts.go",
         "repository_role.go",
-        "sections.go",
     ],
     embedsrcs = [
+        "roles/architect-operations.md",
         "roles/architect-root.md",
         "roles/architect.md",
-        "roles/core/common.md",
-        "roles/core/implementer.md",
-        "roles/core/reviewer.md",
-        "roles/core/tester.md",
         "roles/implementer.md",
         "roles/merger.md",
         "roles/planner.md",
@@ -21,11 +17,12 @@ go_library(
         "roles/tester.md",
         "roles/architect-child.md",
         "roles/claude-mechanics.md",
+        "roles/codex-mechanics.md",
         "roles/controller-headless.md",
         "roles/controller-interactive.md",
         "roles/controller.md",
         "roles/pod.md",
-        "roles/sub-owner.md",
+        "roles/common.md",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/prompts",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -42,13 +39,14 @@ go_test(
     size = "small",
     srcs = [
         "composition_test.go",
+        "controller_role_duties_test.go",
         "profile_test.go",
         "prompts_test.go",
         "repository_role_test.go",
         "roles_test.go",
+        "task_by_command_test.go",
     ],
     data = [
-        "roles/mechanics/interactive.md",  # keep
         "//packages/pi-legion:tree",  # keep
     ],
     embed = [":prompts"],
@@ -76,4 +74,10 @@ filegroup(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["roles/controller.md"],
+    visibility = ["//packages/pi-legion:__pkg__"],
 )

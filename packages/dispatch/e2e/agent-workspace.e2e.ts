@@ -38,13 +38,17 @@ import {
   putAgentState,
   putIssueState,
 } from "./api";
+import { clicksDelivered } from "./board-drag";
 import { connectedDot, documentEditor } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
+import { captureControl } from "./held-press";
 import { focusRow, rowWords } from "./issue-page-g";
+import { openView } from "./issue-views";
 import { drawnLiveViews } from "./live-views";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
 import { expandedComment } from "./reference-surfaces";
+import { settingsDrawn } from "./settings-drawn";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
@@ -169,7 +173,7 @@ test("c1 the open column is separate from pins, resizes, and collapses", async (
   }
   await expect(openRow(column, first).getByTitle("New reply 1")).toHaveText("1");
   const pin = railAgentRow(page, first.id);
-  await expect(agentLink(pin, first)).toBeVisible();
+  await expect(pin.getByRole("link", { exact: true, name: `Running ${first.name}` })).toBeVisible();
   await expect(pin.getByRole("img", { name: "Running", exact: true })).toBeVisible();
   await expect(pin.getByTitle("New reply 1")).toHaveText("1");
   for (const word of ["live", "live 30s", "asleep"]) {
@@ -457,11 +461,11 @@ test("ordinary agent links preserve the other pane and Back returns to the sourc
 test("document and issue row agent links replace the last focused pane", async ({ page }) => {
   const [first, second, third, fourth] = await seedWorkspaceAgents(4);
   const reference = `dispatch://agent/${third.id}`;
-  const editableHref = `${dashboardOrigin}${liveAddress(third)}`;
+  const pageHref = `${dashboardOrigin}${liveAddress(second)}`;
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
-    spec: `[Keep editing](${editableHref})\n\n[Open from the document](${reference})`,
+    spec: `[Open by its page](${pageHref})\n\n[Open from the document](${reference})`,
     title: "Agent links in an issue",
   });
   const comment = await createComment(issue.key, {
@@ -503,17 +507,26 @@ test("document and issue row agent links replace the last focused pane", async (
       selection.removeAllRanges();
       return { intercepted, selected };
     })
-  ).toEqual({ intercepted: false, selected: "Open from the comment" });
-  await expect(page).toHaveURL(`/issues/${issue.key}/conversation`);
+  ).toEqual({ intercepted: true, selected: "Open from the comment" });
+  await expect(page).toHaveURL(liveAddress(first, fourth));
+  await expectPane(left, first);
+  await expectPane(right, fourth);
+  await expect(right).toBeFocused();
 
-  await tabs.getByRole("tab", { exact: true, name: "Spec" }).click();
+  await issueLink.click();
+  await openView(page, "Spec");
   const editor = documentEditor(page);
   await expect(connectedDot(page)).toHaveText("connected");
-  const editableLink = editor.getByRole("link", { exact: true, name: "Keep editing" });
-  await expect(editableLink).toHaveAttribute("href", editableHref);
-  await editableLink.click();
-  await expect(editor).toBeFocused();
-  await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
+  const pageLink = editor.getByRole("link", { exact: true, name: "Open by its page" });
+  await expect(pageLink).toHaveAttribute("href", pageHref);
+  await pageLink.click();
+  await expect(page).toHaveURL(liveAddress(first, second));
+  await expectPane(right, second);
+  await expect(right).toBeFocused();
+
+  await issueLink.click();
+  await openView(page, "Spec");
+  await expect(connectedDot(page)).toHaveText("connected");
   const documentLink = editor.getByRole("link", { exact: true, name: "Open from the document" });
   await expect(documentLink).toHaveAttribute("data-dispatch-href", reference);
   await documentLink.click();
@@ -523,6 +536,7 @@ test("document and issue row agent links replace the last focused pane", async (
   await expect(right).toBeFocused();
 
   await navigation(page).getByRole("link", { exact: true, name: "Settings" }).click();
+  await settingsDrawn(page);
   await page.getByRole("checkbox", { exact: true, name: "New issue page" }).check();
   await issueLink.click();
   await page
@@ -1083,6 +1097,113 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await expect(left, "An invalid address has no pane to close with w").toBeFocused();
 });
 
+test("a timed-out Stop hands focus to Delivery mode when the workspace turn ends", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  const turnId = "workspace-running-turn";
+  await publishAgentStreamFrame(
+    first.id,
+    {
+      frames: [{ kind: "turn", running: true, seq: 2, stoppable: true, turnId, v: 1 }],
+      session_id: first.id,
+      v: 1,
+    },
+    "replay"
+  );
+  const answer = Promise.withResolvers<void>();
+  const interrupts: unknown[] = [];
+  await page.route(`**/api/v1/agents/${first.id}/interrupts`, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    interrupts.push(route.request().postDataJSON());
+    await answer.promise;
+    await route.fulfill({
+      body: JSON.stringify({
+        cause: "timeout",
+        code: "AGENT_NO_ANSWER",
+        error: "no answer from session",
+      }),
+      contentType: "application/json",
+      status: 409,
+    });
+  });
+  try {
+    await page.goto(liveAddress(first));
+    const left = pane(page, "left");
+    await expectPane(left, first);
+    await expect(page.locator("main").getByTestId("agent-pane-area")).toHaveCount(1);
+    const stop = left.getByRole("button", { exact: true, name: "Stop" });
+    const mode = left.getByRole("combobox", { name: "Delivery mode" });
+    const pressed = await captureControl(stop, "Stop");
+    const survivingMode = await captureControl(mode, "Delivery mode");
+    if (pressed === null || survivingMode === null) throw new Error("Missing workspace control");
+    await stop.focus();
+    await expect(stop).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => interrupts).toEqual([{ turn_id: turnId }]);
+    const pending = left.getByRole("button", { name: "Stopping…" });
+    await expect(pending).toHaveAttribute("aria-disabled", "true");
+    expect(await pressed.evaluate((node) => document.activeElement === node)).toBe(true);
+    await page.keyboard.press("Enter");
+    expect(interrupts).toHaveLength(1);
+    answer.resolve();
+    await expect(left.getByTestId("agent-stop-outcome")).toHaveText(
+      "The session did not answer. The turn may still stop."
+    );
+    expect(await pressed.evaluate((node) => document.activeElement === node)).toBe(true);
+    await publishAgentStreamFrame(first.id, {
+      kind: "turn",
+      running: false,
+      seq: 3,
+      stoppable: true,
+      v: 1,
+    });
+    await expect(left.getByRole("button", { name: /^(Stop|Stopping…)$/ })).toHaveCount(0);
+    expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
+    await expect(mode).toBeFocused();
+    expect(
+      await survivingMode.evaluate((node) => node.isConnected && document.activeElement === node)
+    ).toBe(true);
+    expect(interrupts).toHaveLength(1);
+  } finally {
+    answer.resolve();
+  }
+});
+
+// SLOW(>=2s): open two live conversations, then focus each message box and read the outline drawn on its four sides.
+test("the outline of a focused message box is whole on each side in both panes @webkit", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await page.goto(liveAddress(first, second));
+  await expectPane(pane(page, "left"), first);
+  await expectPane(pane(page, "right"), second);
+  const pixel = async (x: number, y: number) => {
+    const clip = { height: 1, width: 1, x: Math.floor(x), y: Math.floor(y) };
+    const png = await page.screenshot({ animations: "disabled", clip, scale: "css" });
+    return png.toString("base64");
+  };
+
+  for (const side of ["left", "right"] as const) {
+    const box = composer(pane(page, side));
+    await box.focus();
+    await expect(box).toBeFocused();
+    const at = await box.boundingBox();
+    if (at === null) throw new Error(`The ${side} message box must have a box`);
+    const middle = { x: at.x + at.width / 2, y: at.y + at.height / 2 };
+    const above = await pixel(middle.x, at.y - 3);
+    expect(above, `${side} pane: the outline is drawn`).not.toBe(await pixel(middle.x, at.y - 7));
+    expect(
+      {
+        below: (await pixel(middle.x, at.y + at.height + 3)) === above,
+        left: (await pixel(at.x - 3, middle.y)) === above,
+        right: (await pixel(at.x + at.width + 3, middle.y)) === above,
+      },
+      `${side} pane: the sides that have the outline`
+    ).toEqual({ below: true, left: true, right: true });
+  }
+});
+
 // SLOW(>=2s): read back in a streamed transcript, then disable a row action by resize and Shift+S.
 test("Jump to latest and disabled row actions return focus to the pane @webkit", async ({
   page,
@@ -1429,7 +1550,11 @@ test("an empty composer keeps a populated transcript still when another tab remo
   context,
   page,
 }) => {
-  const [first, second] = await seedWorkspaceAgents(2);
+  const [first, second] = ["Workspace 1 release notes", "Workspace 2"].map((name) => ({
+    id: crypto.randomUUID(),
+    name,
+  }));
+  await setLiveSessions([first, second].map(({ id, name }) => listedSession(id, name)));
   await seedFocusTranscript(
     first.id,
     Array.from({ length: 40 }, (_, index) => `Transcript turn ${index + 1}.`)
@@ -1448,6 +1573,9 @@ test("an empty composer keeps a populated transcript still when another tab remo
     const right = pane(page, "right");
     await expectPane(left, first);
     await expectPane(right, second);
+    const originalWidth = await left.evaluate((node) => node.clientWidth);
+    await paneDivider(page).press("ArrowLeft");
+    await expect.poll(() => left.evaluate((node) => node.clientWidth)).toBeLessThan(originalWidth);
     const thread = left.getByTestId("agent-thread");
     await expect(thread.locator("[data-message-id]")).toHaveCount(40);
     await expect(right.locator("[data-message-id]")).toHaveCount(0);
@@ -1495,6 +1623,8 @@ test("an empty composer keeps a populated transcript still when another tab remo
     await nextFrames(page);
     const offsets = await scrollOffsets(page);
     const before = await offsets();
+    const header = left.getByTestId("agent-view-header");
+    const headerBefore = await header.evaluate((node: HTMLElement) => node.offsetHeight);
 
     await showInOther.click();
     await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
@@ -1510,7 +1640,7 @@ test("an empty composer keeps a populated transcript still when another tab remo
       page,
       offsets,
       before,
-      "another tab removed the other pane beside the populated transcript"
+      `another tab removed the other pane beside the populated transcript (header ${headerBefore} → ${await header.evaluate((node: HTMLElement) => node.offsetHeight)} px)`
     );
     await expect.poll(inputHeight).toBe(emptyHeight);
     await expect
@@ -1681,6 +1811,7 @@ test("c6 the phone sheet reorders by touch and omits pane commands @phone @phone
   const from = await centerOf(rowHandle(sheet, third));
   const to = await centerOf(openRow(sheet, first));
   await touchDrag(page, from, to, 200);
+  await clicksDelivered(page);
   await expectOrder(sheet, [third, first, second]);
   await expect(sheet.getByRole("button", { name: /to the side/ })).toHaveCount(0);
   await sheet.getByRole("button", { name: "Close open agents", exact: true }).tap();
@@ -1738,6 +1869,37 @@ test("the Open agents sheet and its backdrop lie over the status corner below xl
     await expect(sheet).toHaveCount(0);
   }
   expect(problems).toEqual([]);
+});
+
+test("the list of slash commands an agent's box holds open lies under the Open agents sheet and its backdrop", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto(liveAddress(first));
+  await expectPane(pane(page, "left"), first);
+  const box = pane(page, "left").getByTestId("agent-composer").locator("textarea");
+  await box.fill("/");
+  const list = pane(page, "left").getByRole("listbox", { name: "Slash commands" });
+  await expect(list.getByRole("option").first()).toBeVisible();
+  await page.getByRole("button", { name: "Open agents", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Open agents", exact: true })).toBeVisible();
+  await expect(list).toBeVisible();
+  const over = await settledValue("which slash commands stand over the sheet or its backdrop", () =>
+    list.evaluate((element) => {
+      const options = [...element.querySelectorAll('[role="option"]')];
+      const reached = options.filter((option) => {
+        const { left, right, top, bottom } = option.getBoundingClientRect();
+        return [left + 4, (left + right) / 2, right - 4].some((x) =>
+          element.contains(document.elementFromPoint(x, (top + bottom) / 2))
+        );
+      });
+      return { options: options.length, over: reached.map((option) => option.textContent) };
+    })
+  );
+  expect(over.options).toBeGreaterThan(0);
+  expect(over.over).toEqual([]);
+  await expect(box).toHaveValue("/");
 });
 
 // SLOW(>=2s): two agents opened through the live route and the rail, then two held drags.

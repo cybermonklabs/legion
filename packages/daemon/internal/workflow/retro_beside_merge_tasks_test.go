@@ -4,16 +4,19 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
+func parentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	t.Helper()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -49,13 +52,8 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 		t.Fatalf("the walk of LEGION-208 = %v, want the retro beside the merge", w.Line)
 	}
 
-	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewApproved, "")
-	held := issueOf(t, pool, engine, root.Key)
-	if held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Merging || held.Hold.Reason != record.HoldForChildren {
-		t.Fatalf("LEGION-208 after b's approval stands in %s with hold %+v, want held from merging for its children", held.Phase, held.Hold)
-	}
 	mark := lastOutboxID(t, pool)
-	childLeavesDone(t, pool, engine)
+	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewApproved, "")
 	return pool, engine, mark
 }
 
@@ -81,35 +79,35 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 	})
 }
 
-func TestTheReleaseOfAHeldParentOfTwoTasksNamesTheMergingTasksPullRequest(t *testing.T) {
+func TestTheMoveOfAParentOfTwoTasksIntoMergingNamesTheMergingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	pool, engine, mark := heldParentOfTwoTasks(t)
+	pool, engine, mark := parentOfTwoTasks(t)
 
 	issueStandsIn(t, pool, key, phase.Merging)
 	assertTask(t, tasksOf(t, pool, engine, key), "b", record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})
 	supervises := supervisesSince(t, pool, key, mark)
 	mergers := phaseStartsOf(supervises, phase.Merging)
 	if len(mergers) != 1 || mergers[0].Role != claim.RoleMerger || mergers[0].PlanTask != "b" {
-		t.Fatalf("starts of %s's merge at the release = %+v, want the merger's one, of task b", key, mergers)
+		t.Fatalf("starts of %s's merge at the move = %+v, want the merger's one, of task b", key, mergers)
 	}
 	if want := pullRequestLabel + ": sjawhar/legion#45."; !strings.Contains(mergers[0].Task, want) || strings.Contains(mergers[0].Task, "#42") {
 		t.Fatalf("the merger's task = %q, want it to name b's pull request (%q) and not a's #42", mergers[0].Task, want)
 	}
 	retros := retroStartsOf(supervises)
 	if len(retros) != 1 || !strings.Contains(retros[0].Task, pullRequestLabel+": sjawhar/legion#45.") || strings.Contains(retros[0].Task, "#42") {
-		t.Fatalf("starts of %s's retro at the release = %+v, want one naming b's pull request #45 and not a's #42", key, retros)
+		t.Fatalf("starts of %s's retro at the move = %+v, want one naming b's pull request #45 and not a's #42", key, retros)
 	}
 }
 
 func TestTheRetroBesideTheMergeOfTwoTasksIsTheMergingTasks(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	pool, engine, mark := heldParentOfTwoTasks(t)
+	pool, engine, mark := parentOfTwoTasks(t)
 
 	retros := retroStartsOf(supervisesSince(t, pool, key, mark))
 	if len(retros) != 1 || retros[0].PlanTask != "b" || retros[0].Branch != "legion/LEGION-208.b" {
-		t.Fatalf("starts of %s's retro at the release = %+v, want one naming plan task b and its branch legion/LEGION-208.b", key, retros)
+		t.Fatalf("starts of %s's retro at the move = %+v, want one naming plan task b and its branch legion/LEGION-208.b", key, retros)
 	}
 	retro := retros[0]
 	if !strings.Contains(retro.Task, "Do b.") || strings.Contains(retro.Task, "Do a.") {
@@ -130,4 +128,119 @@ func TestTheRetroBesideTheMergeOfTwoTasksIsTheMergingTasks(t *testing.T) {
 	if !strings.Contains(sent, later) || strings.Contains(sent, "Do b.\n") || strings.Contains(sent, "Do a.") {
 		t.Fatalf("the retro's task at its send = %q, want b's later text %q in place of %q, and no word of a", sent, later, "Do b.")
 	}
+}
+
+func twoMergingRetros(t *testing.T) (*retroRig, record.Issue, int64, func()) {
+	t.Helper()
+	r := newRetroRig(t)
+	root := stepRoot(t, r.pool, phase.Merging)
+	key := root.Key
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	seedTasks(t, r.pool, key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: merge},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: merge})
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		return r.engine.store.MarkRunStarted(t.Context(), tx, key, root.Generation, root.Tree, r.engine.now(), true)
+	})
+	seedTaskBranch(t, r.pool, key, "a", claim.IssueBranch(key))
+	seedTaskBranch(t, r.pool, key, "b", claim.IssueBranch(key)+".b")
+	a := record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 42, State: record.PullRequestOpen,
+		Branch: claim.IssueBranch(key), HeadSHA: "head-a", Base: "main", Failing: []string{}}
+	b := record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 45, State: record.PullRequestOpen,
+		Branch: claim.IssueBranch(key) + ".b", HeadSHA: "head-b", Base: "main", Failing: []string{}}
+	seedPR(t, r.pool, a)
+	seedPR(t, r.pool, b)
+	give := func(task string, pr *record.PullRequest) {
+		t.Helper()
+		factTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+			scope, err := r.engine.scopeOf(ctx, tx, root, task)
+			if err != nil {
+				return err
+			}
+			return r.engine.giveRetroBesideMerge(ctx, tx, scope, pr, false)
+		})
+	}
+	mark := lastOutboxID(t, r.pool)
+	give("a", &a)
+	r.at(time.Minute)
+	give("b", &b)
+	return r, root, mark, func() { give("b", &b) }
+}
+
+func retroOfTaskNow(t *testing.T, r *retroRig, key string, generation uint64, task string) *record.RunRetro {
+	t.Helper()
+	var retro *record.RunRetro
+	factTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		retro, err = r.engine.store.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: key, Generation: generation, Task: task})
+		return err
+	})
+	return retro
+}
+
+func retroAtTheMerge(t *testing.T) (*retroRig, record.Issue) {
+	t.Helper()
+	r := newRetroRig(t)
+	root := stepRoot(t, r.pool, phase.Merging)
+	key := root.Key
+	seedTasks(t, r.pool, key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning,
+			place: record.TaskPlace{Kind: record.PlaceMerge}})
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		return r.engine.store.MarkRunStarted(t.Context(), tx, key, root.Generation, root.Tree, r.engine.now(), true)
+	})
+	seedTaskBranch(t, r.pool, key, "a", claim.IssueBranch(key))
+	pr := record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 42, State: record.PullRequestOpen,
+		Branch: claim.IssueBranch(key), HeadSHA: headOne, Base: "main", Failing: []string{}}
+	seedPR(t, r.pool, pr)
+	factTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+		scope, err := r.engine.scopeOf(ctx, tx, root, "a")
+		if err != nil {
+			return err
+		}
+		return r.engine.giveRetroBesideMerge(ctx, tx, scope, &pr, false)
+	})
+	issueStandsIn(t, r.pool, key, phase.Merging)
+	if row, found := runRetroOf(t, r.pool, key, root.Generation); !found || !row.open() {
+		t.Fatalf("the run_retros row of %s in merging = %+v (found %t), want the retro beside the merge open", key, row, found)
+	}
+	return r, root
+}
+
+func TestAFailedClaimEndsOnlyItsOwnTasksRetro(t *testing.T) {
+	t.Parallel()
+	r, root, mark, _ := twoMergingRetros(t)
+	key := root.Key
+	if bounds := rowsSince(t, r.pool, key, "retro_bound", mark); len(bounds) != 0 {
+		t.Fatalf("queued retro bounds = %d; want none: no clock ends a retro", len(bounds))
+	}
+	failed := func(agent claim.Agent) intake.ClaimFailed {
+		return intake.ClaimFailed{Issue: key, Role: claim.RoleImplementer, Claim: agentClaim(t, key, agent),
+			Reason: "the pod ended", Cause: supervise.CauseDied}
+	}
+
+	r.at(25 * time.Hour)
+	if _, ends, _ := retroStepsSince(t, r.pool, key, mark); len(ends) != 0 {
+		t.Fatalf("a day after the retros opened, ends %+v; want both retros still open", ends)
+	}
+	mustTake(t, "a's agent's failed claim", r.apply("a-failed", failed("implementer")))
+	_, ends, ratings := retroStepsSince(t, r.pool, key, mark)
+	if len(ends) != 1 || ends[0].Task != "a" || ends[0].Result == nil || *ends[0].Result != string(ResultStopped) || len(ratings) != 0 {
+		t.Fatalf("a's agent's failed claim published ends %+v and ratings %+v; want only a stopped", ends, ratings)
+	}
+	if retro := retroOfTaskNow(t, r, key, root.Generation, "a"); retro == nil || retro.Open() || retro.EndedBy != record.RetroEndAgentGone {
+		t.Fatalf("a's retro after its agent's failed claim = %+v; want it ended with its agent gone", retro)
+	}
+
+	r.at(25*time.Hour + time.Minute)
+	mustTake(t, "a's agent's failed claim again", r.apply("a-failed-again", failed("implementer")))
+	if _, replayEnds, _ := retroStepsSince(t, r.pool, key, mark); len(replayEnds) != 1 {
+		t.Fatalf("a's agent's second failed claim ended another retro: %+v", replayEnds)
+	}
+	mustTake(t, "b's agent's failed claim", r.apply("b-failed", failed("implementer-2")))
+	_, ends, ratings = retroStepsSince(t, r.pool, key, mark)
+	if len(ends) != 2 || ends[1].Task != "b" || ends[1].Result == nil || *ends[1].Result != string(ResultStopped) || len(ratings) != 0 {
+		t.Fatalf("after both failed claims, ends %+v and ratings %+v; want b stopped after a with no rating", ends, ratings)
+	}
+	issueStandsIn(t, r.pool, key, phase.Merging)
 }

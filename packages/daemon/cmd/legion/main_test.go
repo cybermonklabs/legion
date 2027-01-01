@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,12 +16,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -42,8 +47,6 @@ const (
 	testTLSStampsEnv = "LEGION_CMD_TEST_TLS_STAMPS"
 	testTLSBoundEnv  = "LEGION_CMD_TEST_TLS_BOUND"
 )
-
-const tlsTimeoutStamps = "/nonexistent/legion-test-names-no-tls-timeout-stamps"
 
 const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
@@ -67,7 +70,34 @@ const testJJWordBoundEnv = "LEGION_TEST_JJ_WORD_BOUND"
 
 const testJJArgMaxEnv = "LEGION_TEST_JJ_ARG_MAX"
 
+const testSteppedClockEnv = "LEGION_CMD_TEST_STEPPED_CLOCK"
+
+type steppedClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *steppedClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *steppedClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	return nil
+}
+
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "--test-claude-description-mcp" {
+		serveClaudeDescriptionMCP(os.Stdin, os.Stdout)
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--test-private-names-graphql-stdin" {
 		if err := privateNamesGraphQLStdin(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -81,20 +111,20 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "--test-gh-relay-curl" {
 		os.Exit(ghRelayCurlStandIn(os.Args[2:]))
 	}
-	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE", "NATS_DAEMON_SERVICE_TOKEN_FILE"} {
-		os.Unsetenv(name)
-	}
+	legiontest.Hermetic()
 	leakguardCurl, leakguardLsRemoteOrigin = leakguardtest.NoCurl, leakguardtest.NoGitHub
-	tlsTimeoutCurl, tlsTimeoutStampDir = leakguardtest.NoCurl, tlsTimeoutStamps
 	if os.Getenv(testMainEnv) == "1" {
 		if proven := os.Getenv(testProvenCheckEnv); proven != "" {
 			ghProvenCheckSHA256 = proven
 		}
+		if after := os.Getenv(testConfigChangeEnv); after != "" {
+			ghReadConfig = ghConfigChangedAfter(after)
+		}
 		if curl := os.Getenv(testCurlEnv); curl != "" {
-			leakguardCurl, tlsTimeoutCurl = curl, curl
+			leakguardCurl, clicmd.TLSTimeoutCurl = curl, curl
 		}
 		if stamps := os.Getenv(testTLSStampsEnv); stamps != "" {
-			tlsTimeoutStampDir = stamps
+			clicmd.TLSTimeoutStampDir = stamps
 		}
 		if value := os.Getenv(testTLSBoundEnv); value != "" {
 			bound, err := time.ParseDuration(value)
@@ -102,7 +132,7 @@ func TestMain(m *testing.M) {
 				fmt.Fprintf(os.Stderr, "TestMain: %s is %q, which is no duration\n", testTLSBoundEnv, value)
 				os.Exit(2)
 			}
-			tlsTimeoutBound = bound
+			clicmd.TLSTimeoutBound = bound
 		}
 		if value := os.Getenv(testTLSHandshakeEnv); value != "" {
 			handshake, err := time.ParseDuration(value)
@@ -159,7 +189,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	snapshotStartupEnvironment()
 	fixtureenv.MustGuard("LEGION_GH_PATH")
 	if deadline, ok := testwait.BinaryDeadline(); ok {
 		if err := boundByTheDeadline(deadline, testwait.DefaultSpan); err != nil {
@@ -226,28 +255,9 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	return testwait.Run(m)
 }
 
-func legionState(t *testing.T) string {
-	t.Helper()
-	home := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", home)
-	return registry.Path(nil, home)
-}
-
 func leadPathWithLauncherDir(t *testing.T, stateDir string) {
 	t.Helper()
 	t.Setenv("PATH", workerbin.LauncherDir(stateDir)+string(filepath.ListSeparator)+os.Getenv("PATH"))
-}
-
-func legionConfig(t *testing.T, project string, port int) string {
-	t.Helper()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "legion.yaml")
-	body := fmt.Sprintf("project: %s\nport: %d\npostgres_dsn: postgres://legion:legion@127.0.0.1:1/legion\nstate_dir: %s\n",
-		project, port, filepath.Join(dir, "state"))
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("write the config: %v", err)
-	}
-	return path
 }
 
 func runningLegion(t *testing.T) int {
@@ -273,7 +283,7 @@ func runningLegion(t *testing.T) int {
 		_ = probe.Process.Kill()
 		_, _ = probe.Process.Wait()
 	})
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool { return registry.Alive(probe.Process.Pid) }) {
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool { return registry.Alive(registry.Entry{PID: probe.Process.Pid}) }) {
 		t.Fatalf("the probe at %s never exec'd", path)
 	}
 	return probe.Process.Pid
@@ -315,9 +325,9 @@ func healthzOn(t *testing.T, host string) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState); it runs `legion start` in this process, which replaces the process's default logger.
+//nolint:paralleltest // legiontest.LegionState changes the process environment; legion start replaces the default logger.
 func TestStartRefusesWhileTheTeamsLegionIsRunning(t *testing.T) {
-	legions := legionState(t)
+	legions := legiontest.LegionState(t)
 	pid := runningLegion(t)
 	claim(t, legions, registry.Entry{
 		Team: "LEGION", ConfigPath: "/srv/legion.yaml", PID: pid, Port: 13370,
@@ -325,7 +335,7 @@ func TestStartRefusesWhileTheTeamsLegionIsRunning(t *testing.T) {
 	})
 
 	var errb bytes.Buffer
-	code := start(context.Background(), legionConfig(t, "LEGION", 13370), &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", legiontest.LegionConfig(t, "LEGION", 13370)}, io.Discard, &errb)
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1; stderr = %q", code, errb.String())
 	}
@@ -342,10 +352,10 @@ func TestStartRefusesWhileTheTeamsLegionIsRunning(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState); it runs `legion start` in this process, which replaces the process's default logger.
+//nolint:paralleltest // legiontest.LegionState changes the process environment; legion start replaces the default logger.
 func TestStartRefusesTheStateDirectoryAnotherTeamIsRunningOn(t *testing.T) {
-	legions := legionState(t)
-	config := legionConfig(t, "LEGION", 13370)
+	legions := legiontest.LegionState(t)
+	config := legiontest.LegionConfig(t, "LEGION", 13370)
 	stateDir := filepath.Join(filepath.Dir(config), "state")
 	claim(t, legions, registry.Entry{
 		Team: "WIDGETS", ConfigPath: "/srv/widgets.yaml", PID: runningLegion(t), Port: 14370,
@@ -353,7 +363,7 @@ func TestStartRefusesTheStateDirectoryAnotherTeamIsRunningOn(t *testing.T) {
 	})
 
 	var errb bytes.Buffer
-	code := start(context.Background(), config, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", config}, io.Discard, &errb)
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1; stderr = %q", code, errb.String())
 	}
@@ -367,7 +377,7 @@ func TestStartRefusesTheStateDirectoryAnotherTeamIsRunningOn(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStartRefusesAnInheritedSocketLegionYAMLDoesNotName(t *testing.T) {
 	for _, probe := range []struct {
 		name      string
@@ -394,7 +404,7 @@ func TestStartRefusesAnInheritedSocketLegionYAMLDoesNotName(t *testing.T) {
 		},
 	} {
 		t.Run(probe.name, func(t *testing.T) {
-			legions := legionState(t)
+			legions := legiontest.LegionState(t)
 			descriptor, port := heldSocket(t)
 			if probe.notSocket {
 				var err error
@@ -408,9 +418,9 @@ func TestStartRefusesAnInheritedSocketLegionYAMLDoesNotName(t *testing.T) {
 					configured = port - 1
 				}
 			}
-			config := legionConfig(t, "LEGION", configured)
+			config := legiontest.LegionConfig(t, "LEGION", configured)
 			if probe.bind != "" {
-				appendTo(t, config, "bind: "+probe.bind+"\n")
+				legiontest.AppendTo(t, config, "bind: "+probe.bind+"\n")
 			}
 
 			code, stderr := startOnDescriptor(t, config, descriptor)
@@ -447,8 +457,8 @@ func heldSocket(t *testing.T) (*os.File, int) {
 
 func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, string) {
 	t.Helper()
-	command := exec.Command(legionCopy(t), "start", "--config", config)
-	command.Env = append(os.Environ(), testMainEnv+"=1", "LEGION_LISTEN_FD=3")
+	command := exec.Command(buildLegion(t), "start", "--config", config)
+	command.Env = append(os.Environ(), "LEGION_LISTEN_FD=3")
 	command.ExtraFiles = []*os.File{descriptor}
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
@@ -472,31 +482,16 @@ func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, s
 	return command.ProcessState.ExitCode(), stderr.String()
 }
 
-func appendTo(t *testing.T, path, text string) {
-	t.Helper()
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatalf("open %s: %v", path, err)
-	}
-	if _, err := file.WriteString(text); err != nil {
-		_ = file.Close()
-		t.Fatalf("write %s: %v", path, err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatalf("close %s: %v", path, err)
-	}
-}
-
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStopRemovesTheEntryOfADaemonThatIsGone(t *testing.T) {
-	legions := legionState(t)
+	legions := legiontest.LegionState(t)
 	claim(t, legions, registry.Entry{
 		Team: "LEGION", ConfigPath: "/srv/legion.yaml", PID: reapedPID(t), Port: 13370,
 		Bind: "127.0.0.1", StartedAt: time.Now().UTC(),
 	})
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "stop", "--config", legionConfig(t, "LEGION", 13370)}, &out, &errb)
+	code := run(context.Background(), []string{"legion", "stop", "--config", legiontest.LegionConfig(t, "LEGION", 13370)}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr = %q", code, errb.String())
 	}
@@ -508,7 +503,7 @@ func TestStopRemovesTheEntryOfADaemonThatIsGone(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStatusDialsTheAddressTheLegionRecorded(t *testing.T) {
 	for _, probe := range []struct {
 		name   string
@@ -519,7 +514,7 @@ func TestStatusDialsTheAddressTheLegionRecorded(t *testing.T) {
 		{name: "every interface", serve: "127.0.0.1", record: "0.0.0.0"},
 	} {
 		t.Run(probe.name, func(t *testing.T) {
-			legions := legionState(t)
+			legions := legiontest.LegionState(t)
 			port := healthzOn(t, probe.serve)
 			claim(t, legions, registry.Entry{
 				Team: "LEGION", ConfigPath: "/srv/legion.yaml", PID: runningLegion(t), Port: port,
@@ -647,14 +642,12 @@ github_apps:
 const tmuxCapabilityGaps = "capability secrets is open: the tmux runtime enrolls no process with the secrets broker; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\"\n" +
 	"capability resource-limits is open: the tmux runtime sets no requests or limits on a pane; to record a decision, add to legion.yaml: capabilities.decided.resource-limits: \"<reason>\"\n"
 
-const tmuxPauseUnavailable = "pause unavailable: runtime: tmux\n"
-
 func productionCheckTesterLine(key string) string {
-	return "projects." + key + ".production_check: tester — a merge that closes one of its issues opens a production check the tester works\n"
+	return "projects." + key + ".production_check: tester — Legion opens no production check, and names the tester as the production check role of the plans it sends Dispatch: where an issue's Verification configures work after the merge (an after_merge or default_branch check without ci_check), Dispatch's generated production task of each merged task needs its own report on that merge, whatever the Verification's checks report\n"
 }
 
 func defaultStepsTodayLine(key string) string {
-	return "projects." + key + ".default_steps: [planner, implementer, tester, reviewer, acceptance:owner] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it\n"
+	return "projects." + key + ".default_steps: [planner, implementer, tester, reviewer, acceptance:owner] — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead, and one opened from a pull request gets only its owner's acceptance, which merges that pull request\n"
 }
 
 func projectLines(key string) string {
@@ -678,41 +671,6 @@ operator_token_file: ./operator-token
 github_apps:
   implement: { app_id: "1", private_key: implement-test-key }
   review: { app_id: "2", private_key: review-test-key }
-`
-
-const kubernetesCheckKeys = `project: DEMO
-postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
-bind: 10.0.0.5
-daemon_url: http://10.0.0.5:13370
-envoy_url: http://envoy-listener.internal.example:9020
-envoy_token_file: ./envoy-token
-operator_token_file: ./operator-token
-dispatch_url: https://dispatch.internal.example
-dispatch_token_broker: true
-nats_urls: [nats://nats.internal.example:4222]
-github_apps:
-  implement: { app_id: "1", private_key_command: "exit 1" }
-  review: { app_id: "2", private_key_command: "exit 1" }
-`
-
-const kubernetesCheckRuntime = `runtime:
-  kubernetes:
-    namespace: legion
-    image: ghcr.io/cybermonklabs/legion-worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-    storage_class: gp2
-    session_store: postgres
-    session_dsn_secret: SESSION_DSN
-    kubeconfig: ./kubeconfig
-    context: legion-daemon
-    agent_secrets: {url: https://secrets.internal.example, token_file: /var/run/legion/agent-secrets-token/token, exchange_audience: legion-broker-exchange}
-`
-
-const checkConfigKubeconfig = `apiVersion: v1
-kind: Config
-clusters: [{name: example, cluster: {server: "https://192.0.2.20:6443"}}]
-users: [{name: legion-daemon, user: {token: placeholder}}]
-contexts: [{name: legion-daemon, context: {cluster: example, user: legion-daemon, namespace: legion}}]
-current-context: legion-daemon
 `
 
 func projectsConfig(t *testing.T, projects string) string {
@@ -739,9 +697,9 @@ const twoProjectsWithDeploys = "projects:\n" +
 	"  DEMO:\n    deploys:\n      - {repo: acme/infra, workflow: .github/workflows/envoy.yaml, step: Apply}\n" +
 	"  OTHER:\n    deploys: []\n"
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState); it runs `legion start` in this process, which replaces the process's default logger.
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
-	legions := legionState(t)
+	legions := legiontest.LegionState(t)
 	claim(t, legions, registry.Entry{
 		Team: "DEMO", ConfigPath: "/srv/legion.yaml", PID: runningLegion(t), Port: 13370,
 		Bind: "127.0.0.1", StartedAt: time.Now().UTC(),
@@ -749,7 +707,8 @@ func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 
 	for _, retired := range []string{"", "role_prompt_files: {planner: ./planner.md}\n"} {
 		var errb bytes.Buffer
-		if code := start(context.Background(), projectsConfig(t, twoProjectsWithDeploys+retired), &errb); code != 1 {
+		config := projectsConfig(t, twoProjectsWithDeploys+retired)
+		if code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", config}, io.Discard, &errb); code != 1 {
 			t.Fatalf("exit code = %d, want 1 (the team is held); stderr %q", code, errb.String())
 		}
 		for _, key := range []string{"DEMO", "OTHER"} {
@@ -777,35 +736,35 @@ func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    production_check: off\n")
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
-		"projects.OTHER.production_check: off — a merge that closes one of its issues opens no production check\n" + defaultStepsTodayLine("OTHER") +
-		modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
+		"projects.OTHER.production_check: off — Legion opens no production check, and names no production check role in the plans it sends Dispatch, so Dispatch generates no production task\n" + defaultStepsTodayLine("OTHER") +
+		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, reviewer, tester]\n")
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	const runs = " — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it\n"
+	const runs = " — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead, and one opened from a pull request gets only its owner's acceptance, which merges that pull request\n"
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
 		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
 		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, tester]" + runs +
-		modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
+		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
@@ -814,7 +773,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 		config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, \""+joined+"\"]\n")
 		out.Reset()
 		errb.Reset()
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 		want := "legion config check: projects.OTHER.default_steps: task default runs the steps " + joined +
 			" together, at steps 2 to 3. This release of Legion does not carry it out yet.\n"
 		if code != 1 || out.Len() != 0 || errb.String() != want {
@@ -824,29 +783,10 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
-func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
-	legionState(t)
-	config := projectsConfig(t, "projects:\n  DEMO:\n    watched_workflows:\n"+
-		"      - acme/widgets/x.yaml@schedule,push\n      - acme/widgets/y.yml\n  OTHER: {}\n")
-
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-
-	head := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines
-	entries := `projects.DEMO.watched_workflows: ["acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule"] — `
-	tail := projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
-	got := out.String()
-	line, rest, cut := strings.Cut(strings.TrimPrefix(got, head), "\n")
-	if code != 0 || errb.Len() != 0 || !strings.HasPrefix(got, head) || !cut || !strings.HasPrefix(line, entries) || rest != tail {
-		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q, then a line starting %q, then %q", code, got, errb.String(), head, entries, tail)
-	}
-}
-
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 	t.Run("a guidance file beside the configuration", func(t *testing.T) {
-		legionState(t)
+		legiontest.LegionState(t)
 		config := projectsConfig(t, "projects:\n  DEMO: {}\nplan_guidance: guidance.md\n")
 		guidance := filepath.Join(filepath.Dir(config), "guidance.md")
 		if err := os.WriteFile(guidance, []byte("Review on another model family.\n"), 0o600); err != nil {
@@ -854,23 +794,23 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 		}
 
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 		want := demoCheckConfigOK +
 			"plan_guidance: " + guidance + " — each owner's system prompt carries this guidance after its addressing; Legion requires none of it\n" +
-			tmuxCapabilityGaps + tmuxPauseUnavailable
+			tmuxCapabilityGaps
 		if code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
 	})
 
 	t.Run("a guidance file that does not exist", func(t *testing.T) {
-		legionState(t)
+		legiontest.LegionState(t)
 		config := projectsConfig(t, "projects:\n  DEMO: {}\nplan_guidance: guidance.md\n")
 		guidance := filepath.Join(filepath.Dir(config), "guidance.md")
 
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 		want := "legion config check: plan guidance file " + guidance + " could not be read"
 		if code != 1 || !strings.HasPrefix(errb.String(), want) {
@@ -879,7 +819,7 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 	})
 
 	t.Run("a guidance file over the bound", func(t *testing.T) {
-		legionState(t)
+		legiontest.LegionState(t)
 		config := projectsConfig(t, "projects:\n  DEMO: {}\nplan_guidance: guidance.md\n")
 		guidance := filepath.Join(filepath.Dir(config), "guidance.md")
 		if err := os.WriteFile(guidance, []byte(strings.Repeat("g", configpkg.PlanGuidanceMaxBytes+1)), 0o600); err != nil {
@@ -887,7 +827,7 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 		}
 
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 		want := "legion config check: plan_guidance names " + guidance + ", which holds more than"
 		if code != 1 || !strings.HasPrefix(errb.String(), want) {
@@ -896,17 +836,17 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 	})
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckValidatesAndStartsNothing(t *testing.T) {
-	legions := legionState(t)
+	legions := legiontest.LegionState(t)
 	config, marker := workflowConfig(t, 13370, "")
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("legion config check = %d, stderr %q", code, errb.String())
 	}
-	if want := demoCheckConfigOK + tmuxCapabilityGaps + tmuxPauseUnavailable; out.String() != want {
+	if want := demoCheckConfigOK + tmuxCapabilityGaps; out.String() != want {
 		t.Fatalf("stdout = %q, want %q", out.String(), want)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -918,9 +858,11 @@ func TestConfigCheckValidatesAndStartsNothing(t *testing.T) {
 }
 
 func TestStartRefusesAConfigurationGivenAsAnArgument(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState); it changes the whole process's working directory.
+	binary := buildLegion(t)
 	for _, command := range []string{"config check", "start", "stop", "state", "probe-boot"} {
 		t.Run(command, func(t *testing.T) {
-			legionState(t)
+			legiontest.LegionState(t)
 			config, _ := workflowConfig(t, 13370, "")
 			dir := filepath.Dir(config)
 			if err := os.Rename(config, filepath.Join(dir, "legion.yaml")); err != nil {
@@ -933,7 +875,12 @@ func TestStartRefusesAConfigurationGivenAsAnArgument(t *testing.T) {
 
 			var out, errb bytes.Buffer
 			argv := append(append([]string{"legion"}, strings.Fields(command)...), "broken.yaml")
-			code := run(context.Background(), argv, &out, &errb)
+			var code int
+			if forwardAtStartup(argv[1:]) != "" {
+				code = runCommandBinary(t, context.Background(), binary, argv[1:], &out, &errb)
+			} else {
+				code = run(context.Background(), argv, &out, &errb)
+			}
 			if code != 2 {
 				t.Fatalf("exit code = %d, want 2; stdout %q stderr %q", code, out.String(), errb.String())
 			}
@@ -951,7 +898,7 @@ func TestStartRefusesAConfigurationGivenAsAnArgument(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	for _, key := range []struct{ name, line string }{
 		{"max_fix_attempts", "max_fix_attempts: 3\n"},
 		{"controller_only_exchange", "controller_only_exchange: true\n"},
@@ -960,9 +907,9 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 		config, marker := workflowConfig(t, 13370, key.line)
 
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-		head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps+tmuxPauseUnavailable
+		head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps
 		warning, opens := strings.CutPrefix(out.String(), head)
 		warning, closes := strings.CutSuffix(warning, tail)
 		if code != 0 || !opens || !closes || strings.Count(warning, "\n") != 1 || !strings.HasSuffix(warning, "\n") ||
@@ -975,9 +922,11 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process.
+// writes its own refusals through (redact.PrintRefusal), so the refusal of such a DSN names neither the
+//
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	for _, tc := range []struct {
 		name   string
 		extra  string
@@ -1014,7 +963,7 @@ func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 			if err := execfile.Write(filepath.Join(shims, "gh"), []byte("#!/bin/bash\nexec knives gh -- \"$@\"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			fixtureenv.Unset(t, "LEGION_GH_PATH")
+			publicfixtureenv.Unset(t, "LEGION_GH_PATH")
 			t.Setenv("PATH", shims+string(os.PathListSeparator)+os.Getenv("PATH"))
 			leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 		},
@@ -1035,7 +984,7 @@ func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 			tc.change(t, dir)
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			for _, never := range []string{"legion-reader", "planted-query-token-4193"} {
 				if strings.Contains(errb.String(), never) {
@@ -1091,7 +1040,7 @@ func replaceLine(t *testing.T, path, prefix, line string) {
 }
 
 func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	paneSeed, paneUser := testnkeys.User(t)
 	daemonSeed, daemonUser := testnkeys.User(t)
 	for _, tc := range []struct {
@@ -1126,13 +1075,13 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 			t.Setenv("NATS_DAEMON_NKEY_SEED", "hunter2")
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if printed := out.String() + errb.String(); strings.Contains(printed, daemonSeed) || strings.Contains(printed, paneSeed) {
 				t.Fatalf("the check printed a seed: stdout %q stderr %q", out.String(), errb.String())
 			}
 			if tc.refusal == nil {
-				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-nkey-user=" + daemonUser + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-nkey-user=" + daemonUser + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 				}
 			} else if want := "legion config check: " + tc.refusal(path); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
@@ -1146,7 +1095,8 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 }
 
 func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
-	legionState(t)
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState, workflowConfig, t.Setenv).
+	legiontest.LegionState(t)
 	paneSeed, paneUser := testnkeys.User(t)
 	daemonSeed := testnkeys.UserSeed(t)
 	const account = "system:serviceaccount:legion-example:legion-daemon"
@@ -1182,7 +1132,7 @@ func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 			}
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			printed := out.String() + errb.String()
 			for name, credential := range map[string]string{"the service token": token, "the pane seed": paneSeed, "the daemon seed": daemonSeed} {
@@ -1191,7 +1141,7 @@ func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 				}
 			}
 			if tc.refusal == "" {
-				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 				}
 			} else if want := "legion config check: " + tc.refusal; code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
@@ -1204,18 +1154,18 @@ func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckRefusesWhatTheSandboxRuntimeRefuses(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	for _, tc := range []struct {
 		name, runtime string
 		says          func(dir string) string
 	}{
 		{"an operator pod colliding with Legion's", `    pod:
       volumes: [{name: creds, secret: {name: legion-creds}}]
-      volume_mounts: [{volume: creds, mount_path: /var/run/legion/launcher}]
+      volume_mounts: [{volume: creds, mount_path: /var/run/legion/state}]
 `, func(string) string {
-			return "legion config check: runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/launcher overlaps /var/run/legion/launcher, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's\n"
+			return "legion config check: runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/state overlaps /var/run/legion/state, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's\n"
 		}},
 		{"an operator mount reaching Legion's roles directory through the image's /var/run link", `    pod:
       volumes: [{name: creds, secret: {name: legion-creds}}]
@@ -1267,7 +1217,7 @@ runtime:
 			}
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if want := tc.says(dir); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr starting %q", code, out.String(), errb.String(), want)
@@ -1279,29 +1229,9 @@ runtime:
 	}
 }
 
-func kubernetesCheckConfig(t *testing.T, extra string) string {
-	t.Helper()
-	dir := t.TempDir()
-	body := fmt.Sprintf("state_dir: %s\n%sprojects:\n  DEMO: {}\n%s%s",
-		filepath.Join(dir, "state"), kubernetesCheckKeys, kubernetesCheckRuntime, extra)
-	config := filepath.Join(dir, "legion.yaml")
-	for name, contents := range map[string]string{
-		config: body, "envoy-token": "envoy\n", "operator-token": "operator\n", "dispatch-token": "dispatch\n",
-		"kubeconfig": checkConfigKubeconfig,
-	} {
-		if !filepath.IsAbs(name) {
-			name = filepath.Join(dir, name)
-		}
-		if err := os.WriteFile(name, []byte(contents), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return config
-}
-
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	const issueSet = "    resources:\n      issue: {cpu: \"4\", memory: 24Gi}\n"
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	for _, tc := range []struct{ name, extra, want string }{
@@ -1319,10 +1249,10 @@ func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
 			"resources: Burstable (a request below the limit): the controller's pod; every other pod is Guaranteed\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config := kubernetesCheckConfig(t, tc.extra)
+			config := legiontest.KubernetesCheckConfig(t, tc.extra)
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if want := demoCheckConfigOK + tc.want + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
@@ -1331,9 +1261,9 @@ func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	const secretsGap = ""
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	for _, tc := range []struct{ name, extra, want string }{
@@ -1345,10 +1275,10 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 			"controller service account: the controller's pod runs as legion-controller (runtime.kubernetes.pod.controller_service_account); every other pod but a repository cache's runs as legion-worker (runtime.kubernetes.pod.service_account); a repository cache's pod runs as legion-cache (runtime.kubernetes.repository_cache.service_account)\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config := kubernetesCheckConfig(t, tc.extra)
+			config := legiontest.KubernetesCheckConfig(t, tc.extra)
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if want := demoCheckConfigOK + secretsGap + tc.want + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
@@ -1357,10 +1287,10 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState, fixtureenv.Unset).
+//nolint:paralleltest // legiontest.LegionState and publicfixtureenv.Unset change the process environment.
 func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
-	legionState(t)
-	fixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
+	legiontest.LegionState(t)
+	publicfixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	const broker = "dispatch_token_broker: true\n"
 	const transition = broker + "dispatch_token_transition_file: ./transition-token\n"
@@ -1380,7 +1310,7 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config := kubernetesCheckConfig(t, "")
+			config := legiontest.KubernetesCheckConfig(t, "")
 			dir := filepath.Dir(config)
 			rewrite(t, config, "dispatch_token_broker: true\n", tc.credential)
 			if tc.token {
@@ -1390,7 +1320,7 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 			}
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			wantCode, wantOut, wantErr := tc.want(dir)
 			if code != wantCode || out.String() != wantOut || !strings.HasPrefix(errb.String(), wantErr) || (wantErr == "") != (errb.Len() == 0) {
@@ -1402,36 +1332,40 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (legionState); it sets the package variables piEnvoyVersion and piLegionVersion.
 func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	const claudeSentence = ". Claude Code runs implementer, tester, whose plugin is the worker image's: " +
 		"a plugin-contract change for such a role is answered by a new image, not by an install."
 	const claudeRoles = "worker_backends: {implementer: claude, tester: claude}\n"
 	const pluginCredential = "madeUpPluginUser0123:madeUpPluginPassword0123"
 	const pluginSignature = "madeUpSignature0123"
 	const privateURL = "https://" + pluginCredential + "@cache.example/pi-legion.tgz?X-Amz-Signature=" + pluginSignature
-	for _, tc := range []struct{ name, extra, legion, envoy, want string }{
-		{"the file's own pair", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n", "", "",
+	for _, tc := range []struct {
+		name, extra string
+		linked      bool
+		want        string
+	}{
+		{"the file's own pair", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n", false,
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"a private tarball URL, printed without its credential", "    plugins: {pi_legion: \"" + privateURL + "\", pi_envoy: 9.6.1}\n", "", "",
+		{"a private tarball URL, printed without its credential", "    plugins: {pi_legion: \"" + privateURL + "\", pi_envoy: 9.6.1}\n", false,
 			"plugins: @sjawhar/pi-legion " + api.PluginSourceOf(privateURL) + " @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"the binary's linked pair, the file setting none", "", "9.7.0", "9.6.1",
+		{"the binary's linked pair, the file setting none", "", true,
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from the binary)\n"},
-		{"the file's pair wins over the binary's", "    plugins: {pi_legion: 9.7.1, pi_envoy: 9.6.2}\n", "9.7.0", "9.6.1",
+		{"the file's pair wins over the binary's", "    plugins: {pi_legion: 9.7.1, pi_envoy: 9.6.2}\n", true,
 			"plugins: @sjawhar/pi-legion 9.7.1 @sjawhar/pi-envoy 9.6.2 (from legion.yaml)\n"},
-		{"the Claude Code roles' plugin is the image's", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n" + claudeRoles, "", "",
+		{"the Claude Code roles' plugin is the image's", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n" + claudeRoles, false,
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)" + claudeSentence + "\n"},
-		{"the Claude Code roles are named beside the gap too", claudeRoles, "", "",
+		{"the Claude Code roles are named beside the gap too", claudeRoles, false,
 			"plugins: none — set runtime.kubernetes.plugins or run a release build; " +
 				"a daemon that knows none relaunches no process on another plugin contract" + claudeSentence + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			linkedLegion, linkedEnvoy := piLegionVersion, piEnvoyVersion
-			t.Cleanup(func() { piLegionVersion, piEnvoyVersion = linkedLegion, linkedEnvoy })
-			piLegionVersion, piEnvoyVersion = tc.legion, tc.envoy
-
-			config := kubernetesCheckConfig(t, tc.extra)
+			config := legiontest.KubernetesCheckConfig(t, tc.extra)
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			binary := filepath.Join(filepath.Dir(buildLegion(t)), "legiond")
+			if tc.linked {
+				binary = fixtureExecutable(t, "LEGION_TEST_FIXTURE_DAEMON_PLUGINS")
+			}
+			code := runCommandBinary(t, context.Background(), binary, []string{"config", "check", "--config", config}, &out, &errb)
 
 			want := demoCheckConfigOK + defaultCacheLine + tc.want
 			if code != 0 || out.String() != want || errb.Len() != 0 {
@@ -1447,15 +1381,15 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	secretsGap := ""
 	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	budgetLine := "image probe: each attempt waits 660s: worker_boot_timeout_seconds (600) + 60s is above slow_command_timeout_seconds (300)\n"
 
 	t.Run("worker_boot_timeout_seconds derives a bound above slow_command_timeout_seconds", func(t *testing.T) {
-		config := kubernetesCheckConfig(t, "")
+		config := legiontest.KubernetesCheckConfig(t, "")
 		body, err := os.ReadFile(config)
 		if err != nil {
 			t.Fatal(err)
@@ -1464,16 +1398,16 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 		if want := demoCheckConfigOK + secretsGap + budgetLine + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
 	})
 
 	t.Run("the defaults derive nothing", func(t *testing.T) {
-		config := kubernetesCheckConfig(t, "")
+		config := legiontest.KubernetesCheckConfig(t, "")
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 		if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
@@ -1482,8 +1416,8 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 	t.Run("tmux runs no probe, and prints nothing", func(t *testing.T) {
 		config, _ := workflowConfig(t, 13370, "")
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-		if want := demoCheckConfigOK + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		if want := demoCheckConfigOK + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
 	})
@@ -1491,43 +1425,43 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 
 const defaultCacheLine = "repository cache: a 20Gi volume for each repository a live record names, fetched from GitHub every 10 minutes, kept 168 hours after no live record names it; its container reserves cpu 1, memory 4Gi, ephemeral storage 1Gi under 2Gi\n"
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheRepositoryCache(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	secretsGap := ""
 	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
-	config := kubernetesCheckConfig(t, "    repository_cache: {volume: 50Gi, refresh_minutes: 5, retain_hours: 24, resources: {cpu: \"2\", memory: 8Gi, memory_request: 4Gi}}\n")
+	config := legiontest.KubernetesCheckConfig(t, "    repository_cache: {volume: 50Gi, refresh_minutes: 5, retain_hours: 24, resources: {cpu: \"2\", memory: 8Gi, memory_request: 4Gi}}\n")
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	cache := "repository cache: a 50Gi volume for each repository a live record names, fetched from GitHub every 5 minutes, kept 24 hours after no live record names it; its container reserves cpu 2, memory 4Gi under 8Gi, ephemeral storage 1Gi under 2Gi\n"
 	if want := demoCheckConfigOK + secretsGap + cache + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	secretsGap := ""
 	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	pod := func(name string) string {
 		return "    pod:\n      volumes:\n        - {name: " + name + ", config_map: {name: legion-operator-cache}}\n"
 	}
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
-	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume\n"
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", legiontest.KubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
+	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 uses the state-<slot> form reserved for the controller and earlier issue pods; in the earlier issue-pod layout it collides with the slot of implementer-2: rename the volume\n"
 	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume of an agent's slot: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()
 	errb.Reset()
-	code = run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("gh-cache"))}, &out, &errb)
+	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", legiontest.KubernetesCheckConfig(t, pod("gh-cache"))}, &out, &errb)
 	if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume no agent can collide with: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()
 	errb.Reset()
-	code = run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("gh-implementer"))}, &out, &errb)
+	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", legiontest.KubernetesCheckConfig(t, pod("gh-implementer"))}, &out, &errb)
 	if want := "legion config check: runtime.kubernetes.pod.volumes[0].name gh-implementer is a volume Legion puts in every pod\n"; code != 1 || out.Len() != 0 || errb.String() != want {
 		t.Fatalf("a volume of a role's slot: exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
 	}
@@ -1560,9 +1494,9 @@ func TestStateConfigRunsNoPrivateKeyCommand(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStopRunsNoPrivateKeyCommand(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	config, marker := workflowConfig(t, 13370, "")
 
 	var out, errb bytes.Buffer
@@ -1575,14 +1509,14 @@ func TestStopRunsNoPrivateKeyCommand(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStopPrintsTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 	for name, credential := range map[string]string{
 		"a password and a user name":        "madeUpStopUser0123:madeUpStopPassword0123",
 		"a password holding a single quote": "madeUpStopUser0123:madeUpStop'Password0123",
 	} {
 		t.Run(name, func(t *testing.T) {
-			legionState(t)
+			legiontest.LegionState(t)
 			config, _ := workflowConfig(t, 13370, "\"https://"+credential+"@cache.example\": 1\n")
 
 			var out, errb bytes.Buffer
@@ -1690,8 +1624,9 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 		`"callId":"toolu_impl_3","argsBytes":128,"argsHash":"9b2e45c0d1f8a673","startedAt":"2026-09-23T01:14:00Z"}`
 	ended := `"step":{"at":"2026-09-23T01:12:00Z","turnStartedAt":"2026-09-23T01:10:00Z","tool":"read",` +
 		`"callId":"toolu_arch_2","argsBytes":74,"argsHash":"3f7c1a9d62b40e58","startedAt":"2026-09-23T01:11:00Z","endedAt":"2026-09-23T01:12:00Z"}`
-	claim := func(session, state, step string) string {
-		return `{"session":"` + session + `","state":"` + state + `","pluginContract":0,` + step + `}`
+	claim := func(session, state string, inTurn bool, step string) string {
+		return `{"session":"` + session + `","state":"` + state + `","inTurn":` + strconv.FormatBool(inTurn) +
+			`,"pluginContract":0,` + step + `}`
 	}
 	issue := func(architect, implementer string) string {
 		workers := `{}`
@@ -1701,12 +1636,12 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 		return `{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress",` +
 			`"architect":` + architect + `,"workers":` + workers + `}}`
 	}
-	stepping := issue(claim("ses_a", "working", ended), claim("ses_i", "working", open))
-	idle := issue(claim("ses_a", "working", ended), "")
+	stepping := issue(claim("ses_a", "running", true, ended), claim("ses_i", "running", true, open))
+	idle := issue(claim("ses_a", "running", true, ended), "")
 	openArchitect := `"step":{"at":"2026-09-22T18:40:00Z","turnStartedAt":"2026-09-22T18:30:00Z","tool":"edit",` +
 		`"callId":"toolu_arch_7","argsBytes":96,"argsHash":"5d0e8a1c7b3f2946","startedAt":"2026-09-22T18:40:00Z"}`
-	retiredBeside := issue(claim("ses_a", "retired", openArchitect), claim("ses_i", "working", open))
-	noneWorking := issue(claim("ses_a", "retired", openArchitect), claim("ses_i", "suspended", open))
+	queuedBeside := issue(claim("ses_a", "queued", false, openArchitect), claim("ses_i", "running", true, open))
+	noneInTurn := issue(claim("ses_a", "queued", false, openArchitect), claim("ses_i", "running", false, open))
 	for _, tc := range []struct {
 		name, issues, want string
 	}{
@@ -1716,13 +1651,13 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 			want:   "agents in a tool call: 1 — LEGION-208 implementer \"bash toolu_impl_3 since 2026-09-23T01:14:00Z\"\n",
 		},
 		{
-			name:   "a working claim in a call beside a retired claim whose record keeps one",
-			issues: retiredBeside,
+			name:   "a claim in a call in a turn beside a queued claim whose record keeps one",
+			issues: queuedBeside,
 			want:   "agents in a tool call: 1 — LEGION-208 implementer \"bash toolu_impl_3 since 2026-09-23T01:14:00Z\"\n",
 		},
 		{
-			name:   "open calls only on retired and suspended claims",
-			issues: noneWorking,
+			name:   "open calls only on a queued claim and a running claim between turns",
+			issues: noneInTurn,
 			want:   "agents in a tool call: none\n",
 		},
 		{name: "every call ended", issues: idle, want: "agents in a tool call: none\n"},
@@ -1797,7 +1732,8 @@ func TestPlainStateSummarizesTheOpenProductionChecks(t *testing.T) {
 }
 
 func TestTheStateLineCountsEachOpenCheckOfAnIssue(t *testing.T) {
-	legionState(t)
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
+	legiontest.LegionState(t)
 	first := `{"pullRequest":1301,"mergeCommit":"a1b2c3d4","openedAt":"2026-10-19T09:00:00Z","role":"tester","looks":1}`
 	second := `{"pullRequest":1302,"mergeCommit":"b2c3d4e5","openedAt":"2026-10-19T12:00:00Z","role":"tester","looks":1}`
 	for _, tc := range []struct{ name, list, want string }{
@@ -1815,127 +1751,6 @@ func TestTheStateLineCountsEachOpenCheckOfAnIssue(t *testing.T) {
 			var out, errb bytes.Buffer
 			if code := run(t.Context(), []string{"legion", "state"}, &out, &errb); code != 0 || !strings.Contains(out.String(), tc.want) {
 				t.Fatalf("legion state = %d, %q, %q; want line starting with %q", code, out.String(), errb.String(), tc.want)
-			}
-		})
-	}
-}
-
-func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
-	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
-		`"pendingStatusWrites":[]`
-	oldest := `"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"acme/widgets","number":1301,"head":"a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
-		`"mergeWait":{"waitsOn":"a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0","mergeState":"behind","stateReadAt":"2026-10-19T09:00:00Z",` +
-		`"headUpdatedAt":"2026-10-18T14:00:00Z","checkRuns":2,"toldHead":"a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0","toldState":"behind"}}`
-	newer := `"LEGION-209":{"key":"LEGION-209","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"acme/widgets","number":1302,"head":"b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
-		`"mergeWait":{"waitsOn":"b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1","mergeState":"behind","stateReadAt":"2026-10-19T09:59:00Z",` +
-		`"headUpdatedAt":"2026-10-19T08:00:00Z","checkRuns":4}}`
-	noStateNoStamp := `"LEGION-210":{"key":"LEGION-210","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"zeta/tools","number":642,"head":"c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2","state":"open","reviewDecision":"approved"},` +
-		`"mergeWait":{"waitsOn":"c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2","checkRuns":0}}`
-	alsoNoStateNoStamp := `"LEGION-211":{"key":"LEGION-211","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"zeta/tools","number":643,"head":"d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3","state":"open","reviewDecision":"approved"},` +
-		`"mergeWait":{"waitsOn":"d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3","checkRuns":0}}`
-	stateNoStamp := `"LEGION-212":{"key":"LEGION-212","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"zeta/tools","number":644,"head":"e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3d4","state":"open","mergeState":"draft","reviewDecision":"approved"},` +
-		`"mergeWait":{"waitsOn":"e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3d4","mergeState":"draft",` +
-		`"headUpdatedAt":"2026-10-17T10:00:00Z","checkRuns":1}}`
-	stampNoState := `"LEGION-214":{"key":"LEGION-214","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"zeta/tools","number":646,"head":"a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6","state":"open","reviewDecision":"approved"},` +
-		`"mergeWait":{"waitsOn":"a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6","stateReadAt":"2026-10-19T09:30:00Z",` +
-		`"headUpdatedAt":"2026-10-18T12:00:00Z","checkRuns":1}}`
-	working := `"LEGION-207":{"key":"LEGION-207","generation":1,"phase":"implementing","status":"in_progress"}`
-	ownHead, linkedHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	linkedSet := `"LEGION-215":{"key":"LEGION-215","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"acme/widgets","number":1310,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
-		`"pullRequests":[{"repo":"acme/deploy","number":77,"head":"` + linkedHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","linked":true},` +
-		`{"repo":"acme/widgets","number":1310,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","task":"a","linked":false}],`
-	waitsOnLinked := linkedSet + `"mergeWait":{"waitsOn":"` + linkedHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
-		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
-	waitsOnOwn := linkedSet + `"mergeWait":{"waitsOn":"` + ownHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
-		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
-	sameHeadWait := `{"waitsOn":"` + ownHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
-		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}`
-	waitsOnMergingTask := `"LEGION-216":{"key":"LEGION-216","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"acme/widgets","number":1311,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
-		`"pullRequests":[{"repo":"acme/widgets","number":1311,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","task":"a","linked":false},` +
-		`{"repo":"acme/widgets","number":1312,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","task":"a","linked":false}],` +
-		`"tasks":[{"id":"a","state":"running","needs":[],"kind":"step","position":2,"phase":"reviewing","role":"reviewer","counts":{"pass":1,"rounds":0},` +
-		`"pullRequest":{"repo":"acme/widgets","number":1312,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
-		`"mergeWait":` + sameHeadWait + `}],"mergeWait":` + sameHeadWait + `}`
-	for _, tc := range []struct {
-		name, issues, want string
-	}{
-		{
-			name:   "two waiting, the oldest head not the first listed",
-			issues: `{` + newer + `,` + working + `,` + oldest + `}`,
-			want:   "merge waits: 2; the oldest head, LEGION-208 #1301, head a1b2c3d, GitHub said behind, read 2026-10-19T09:00:00Z\n",
-		},
-		{
-			name:   "one waiting with a merge state and a read time names the state and the read",
-			issues: `{` + working + `,` + newer + `}`,
-			want:   "merge waits: 1; the oldest head, LEGION-209 #1302, head b2c3d4e, GitHub said behind, read 2026-10-19T09:59:00Z\n",
-		},
-		{
-			name:   "a wait with no head time sorts behind one that has one",
-			issues: `{` + noStateNoStamp + `,` + oldest + `}`,
-			want:   "merge waits: 2; the oldest head, LEGION-208 #1301, head a1b2c3d, GitHub said behind, read 2026-10-19T09:00:00Z\n",
-		},
-		{
-			name:   "one waiting with no merge state and no read time says no read is recorded for its head",
-			issues: `{` + noStateNoStamp + `}`,
-			want:   "merge waits: 1; the oldest head, LEGION-210 #642, head c3d4e5f, no read recorded for this head\n",
-		},
-		{
-			name:   "no wait holds a head time, so the issue key decides",
-			issues: `{` + alsoNoStateNoStamp + `,` + noStateNoStamp + `}`,
-			want:   "merge waits: 2; the oldest head, LEGION-210 #642, head c3d4e5f, no read recorded for this head\n",
-		},
-		{
-			name:   "a merge state with no read time says the read time is not recorded",
-			issues: `{` + oldest + `,` + stateNoStamp + `,` + noStateNoStamp + `}`,
-			want:   "merge waits: 3; the oldest head, LEGION-212 #644, head e5f6a7b, GitHub said draft, read time not recorded\n",
-		},
-		{
-			name:   "a read time with no merge state names the read and says it carried no merge state",
-			issues: `{` + oldest + `,` + stampNoState + `}`,
-			want:   "merge waits: 2; the oldest head, LEGION-214 #646, head a7b8c9d, read 2026-10-19T09:30:00Z with no merge state\n",
-		},
-		{
-			name:   "a wait on a linked pull request of another repository names that pull request with its repository",
-			issues: `{` + waitsOnLinked + `}`,
-			want:   "merge waits: 1; the oldest head, LEGION-215 acme/deploy#77, head bbbbbbb, GitHub said behind, read 2026-10-19T09:15:00Z\n",
-		},
-		{
-			name:   "a wait on the issue's own pull request names its number alone",
-			issues: `{` + waitsOnOwn + `}`,
-			want:   "merge waits: 1; the oldest head, LEGION-215 #1310, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
-		},
-		{
-			name:   "the merging task names its own pull request when two share a head",
-			issues: `{` + waitsOnMergingTask + `}`,
-			want:   "merge waits: 1; the oldest head, LEGION-216 #1312, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
-		},
-		{name: "none waiting", issues: `{` + working + `}`, want: "merge waits: none\n"},
-		{name: "no issues", issues: `{}`, want: "merge waits: none\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			served := "{" + daemon + `,"issues":` + tc.issues + "}"
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(served))
-			}))
-			defer server.Close()
-			t.Chdir(t.TempDir())
-			t.Setenv("LEGION_DAEMON_URL", server.URL)
-
-			var out, errb bytes.Buffer
-			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
-				t.Fatalf("legion state = %d, stderr %q", code, errb.String())
-			}
-			if !strings.Contains(out.String(), tc.want) {
-				t.Fatalf("legion state printed %q, want the line %q", out.String(), tc.want)
 			}
 		})
 	}
@@ -2254,7 +2069,6 @@ func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T
 	for name, args := range map[string][]string{
 		"claims list":           {"list"},
 		"claims retry --failed": {"retry", "--failed"},
-		"claims suspend":        {"suspend", "--claim", "legion-demo-1-architect"},
 	} {
 		t.Run("an answer that does not decode/"+name, func(t *testing.T) {
 			const secret = "madeUpClaimsPassword0123"
@@ -2387,147 +2201,6 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 
 			var out, errb bytes.Buffer
 			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
-				t.Fatalf("legion state = %d, stderr %q", code, errb.String())
-			}
-			if !strings.Contains(out.String(), tc.want) {
-				t.Fatalf("legion state printed %q, want the line %q", out.String(), tc.want)
-			}
-		})
-	}
-}
-
-func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
-	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
-		`"pendingStatusWrites":[]`
-	type recorded struct{ issue, at, role, state, by string }
-	status := map[string]string{"implementing": "in_progress", "testing": "testing", "reviewing": "needs_review"}
-	issuesOf := func(claims []recorded) string {
-		var keys []string
-		phases, architects, workers := map[string]string{}, map[string]string{}, map[string][]string{}
-		for _, c := range claims {
-			if _, seen := phases[c.issue]; !seen {
-				keys = append(keys, c.issue)
-			}
-			phases[c.issue] = c.at
-			view := `{"session":"ses_` + strings.ToLower(c.issue) + `_` + c.role + `","state":"` + c.state + `","pluginContract":48}`
-			if c.role == "architect" {
-				architects[c.issue] = view
-				continue
-			}
-			workers[c.issue] = append(workers[c.issue], `"`+c.role+`":{"claim":`+view+`}`)
-		}
-		records := make([]string, len(keys))
-		for i, key := range keys {
-			records[i] = `"` + key + `":{"key":"` + key + `","generation":1,"phase":"` + phases[key] + `","status":"` + status[phases[key]] +
-				`","tree":"` + key + `","architect":` + architects[key] + `,"workers":{` + strings.Join(workers[key], ",") + `}}`
-		}
-		return `{` + strings.Join(records, ",") + `}`
-	}
-	listOf := func(claims []recorded) string {
-		entries := make([]string, len(claims))
-		for i, c := range claims {
-			by := ""
-			if c.by != "" {
-				by = `,"suspendedBy":"` + c.by + `"`
-			}
-			entries[i] = `{"token":"legion-legion-` + strings.ToLower(c.issue) + `-` + c.role + `","issue":"` + c.issue +
-				`","role":"` + c.role + `","state":"` + c.state + `"` + by + `,"pluginContract":48}`
-		}
-		return `{"claims":[` + strings.Join(entries, ",") + `]}`
-	}
-	releasedClaims := []recorded{
-		{"LEGION-208", "implementing", "architect", "ready", ""},
-		{"LEGION-208", "implementing", "implementer", "suspended", "released"},
-		{"LEGION-209", "testing", "architect", "ready", ""},
-		{"LEGION-209", "testing", "tester", "suspended", "operator"},
-		{"LEGION-210", "reviewing", "architect", "ready", ""},
-		{"LEGION-210", "reviewing", "reviewer", "failed", ""},
-	}
-	released := `[{"issue":"LEGION-208","role":"implementer","state":"suspended"},` +
-		`{"issue":"LEGION-209","role":"tester","state":"suspended"},` +
-		`{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`
-	const workflowStart = "failed or retired, needs a workflow start: the architect's retry_or_escalate of a held phase, a transition into the phase, or a tree close and re-admission"
-	for _, tc := range []struct {
-		name, stranded, want string
-		claims               []recorded
-		bearer               bool
-	}{
-		{
-			name: "every move",
-			claims: []recorded{
-				{"LEGION-208", "implementing", "architect", "suspended", "operator"},
-				{"LEGION-208", "implementing", "implementer", "suspended", "operator"},
-				{"LEGION-210", "implementing", "architect", "failed", ""},
-				{"LEGION-210", "implementing", "implementer", "working", ""},
-				{"LEGION-211", "reviewing", "architect", "ready", ""},
-				{"LEGION-211", "reviewing", "reviewer", "failed", ""},
-			},
-			stranded: `[{"issue":"LEGION-208","role":"architect","state":"suspended"},{"issue":"LEGION-208","role":"implementer","state":"suspended"},` +
-				`{"issue":"LEGION-210","role":"architect","state":"failed"},{"issue":"LEGION-211","role":"reviewer","state":"failed"}]`,
-			want: "claims nothing will wake: 4 — resume LEGION-208 architect; suspended workers, each brought back as its suspendedBy calls for (legion claims list --json) LEGION-208 implementer; failed, retry LEGION-210 architect; " +
-				workflowStart + " LEGION-211 reviewer\n",
-		},
-		{
-			name: "only failed",
-			claims: []recorded{
-				{"LEGION-210", "reviewing", "architect", "ready", ""},
-				{"LEGION-210", "reviewing", "reviewer", "failed", ""},
-			},
-			stranded: `[{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`,
-			want:     "claims nothing will wake: 1 — " + workflowStart + " LEGION-210 reviewer\n",
-		},
-		{
-			name: "a released claim apart from a suspended and a failed one", bearer: true,
-			claims: releasedClaims, stranded: released,
-			want: "claims nothing will wake: 3 — suspended workers, each brought back as its suspendedBy calls for (legion claims list --json) LEGION-209 tester; " +
-				"released, woken over ten minutes ago and the pod never came back LEGION-208 implementer; " + workflowStart + " LEGION-210 reviewer\n",
-		},
-		{
-			name: "no bearer to read the suspensions with", claims: releasedClaims, stranded: released,
-			want: "claims nothing will wake: 3 — suspended workers, each brought back as its suspendedBy calls for (legion claims list --json) LEGION-208 implementer, LEGION-209 tester; " +
-				workflowStart + " LEGION-210 reviewer\n",
-		},
-		{
-			name: "a retired claim beside a failed one", bearer: true,
-			claims: []recorded{
-				{"LEGION-208", "implementing", "architect", "ready", ""},
-				{"LEGION-208", "implementing", "implementer", "retired", "released"},
-				{"LEGION-210", "reviewing", "architect", "ready", ""},
-				{"LEGION-210", "reviewing", "reviewer", "failed", ""},
-			},
-			stranded: `[{"issue":"LEGION-208","role":"implementer","state":"retired"},` +
-				`{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`,
-			want: "claims nothing will wake: 2 — " + workflowStart + " LEGION-208 implementer, LEGION-210 reviewer\n",
-		},
-		{name: "none", stranded: `[]`, want: "claims nothing will wake: none\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			served := "{" + daemon + `,"issues":` + issuesOf(tc.claims) + `,"strandedClaims":` + tc.stranded + "}"
-			listing := listOf(tc.claims)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Path == claimsRoute {
-					if r.Header.Get("Authorization") != "Bearer operator-token" {
-						w.WriteHeader(http.StatusUnauthorized)
-						return
-					}
-					_, _ = w.Write([]byte(listing))
-					return
-				}
-				_, _ = w.Write([]byte(served))
-			}))
-			defer server.Close()
-			t.Chdir(t.TempDir())
-
-			t.Setenv("LEGION_DAEMON_URL", server.URL)
-
-			args := []string{"legion", "state"}
-			if tc.bearer {
-				args = append(args, "--operator-token-file", writeFile(t, "operator-token", "operator-token\n"))
-			}
-
-			var out, errb bytes.Buffer
-			if code := run(context.Background(), args, &out, &errb); code != 0 {
 				t.Fatalf("legion state = %d, stderr %q", code, errb.String())
 			}
 			if !strings.Contains(out.String(), tc.want) {
@@ -2711,7 +2384,6 @@ func TestPlainStateNamesTheConsumerNamingMode(t *testing.T) {
 	for _, tc := range []struct {
 		name, settings, want string
 	}{
-		{name: "fresh", settings: `,"settings":{"consumer_names":"fresh"}`, want: "durable consumer names: fresh\nconsumer legion-go-LEGION-dispatch: 0 waiting\n"},
 		{name: "fixed", settings: `,"settings":{"consumer_names":"fixed"}`, want: "durable consumer names: fixed\nconsumer legion-go-LEGION-dispatch: 0 waiting\n"},
 		{name: "a daemon from before the setting", want: "durable consumer names: fixed\nconsumer legion-go-LEGION-dispatch: 0 waiting\n"},
 	} {
@@ -2979,15 +2651,13 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			want:   "admission.held: 1 issue — unclassified 1\n",
 		},
 		{
-			name:   "the two holds of a plan, in the ladder's order",
-			active: `["LEGION-217"]`,
-			trees:  `["LEGION-214","LEGION-215","LEGION-216"]`,
+			name:   "the hold of a plan, in the ladder's order",
+			active: `[]`,
+			trees:  `["LEGION-214","LEGION-215"]`,
 			held: `[{"issue":"LEGION-214","reason":"unclassified"},` +
-				`{"issue":"LEGION-215","reason":"task_stopped"},` +
-				`{"issue":"LEGION-216","reason":"children_before_retro","heldBy":["LEGION-217"]}]`,
-			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215"),
-				heldFromRetro("LEGION-216"), slotted("LEGION-217", "LEGION-216", "implementing", "in_progress")),
-			want: "admission.held: 3 issues — children_before_retro 1, task_stopped 1, unclassified 1\n",
+				`{"issue":"LEGION-215","reason":"task_stopped"}]`,
+			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215")),
+			want:   "admission.held: 2 issues — task_stopped 1, unclassified 1\n",
 		},
 		{
 			name:   "other reasons follow the current ladder in lexical order",
@@ -3025,5 +2695,29 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 				t.Fatalf("legion state printed %q, want the held lifecycle rows on a line of their own: the admission list is not those rows", out.String())
 			}
 		})
+	}
+}
+
+func TestOperatorUsesTheConfiguredHTTPSIdentity(t *testing.T) {
+	t.Parallel()
+	path := writeFile(t, "legion.yaml", `project: DEMO
+bind: 0.0.0.0
+port: 13370
+state_dir: .legion
+postgres_dsn: postgres://legion@127.0.0.1:5432/legion
+daemon_url: https://daemon.example.test
+tls_cert_file: server.pem
+tls_key_file: server.key
+`)
+	for _, tc := range []struct {
+		port int
+		want string
+	}{
+		{0, "https://daemon.example.test"},
+		{9443, "https://daemon.example.test:9443"},
+	} {
+		if endpoint, _, err := daemonAddress(path, tc.port); err != nil || endpoint != tc.want {
+			t.Fatalf("daemonAddress(port=%d) = %q, %v; want %q", tc.port, endpoint, err, tc.want)
+		}
 	}
 }

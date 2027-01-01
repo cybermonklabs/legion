@@ -1,0 +1,56 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "barrierread",
+    srcs = [
+        "command.go",
+        "floor.go",
+        "level.go",
+        "read.go",
+        "refusal.go",
+        "release.go",
+        "source.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/barrierread",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/census",
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/hubfile",
+        "//packages/envoy/infra/internal/kubeclient",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslevel",
+        "//packages/envoy/natsversion",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_client_go//kubernetes",
+    ],
+)
+
+go_test(
+    name = "barrierread_test",
+    size = "small",
+    srcs = [
+        "census_test.go",
+        "file_entry_test.go",
+        "fixture_test.go",
+        "level_test.go",
+        "read_test.go",
+        "release_test.go",
+        "source_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":barrierread"],
+    deps = [
+        "//packages/envoy/infra/census",
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/hubfile",
+        "//packages/envoy/infra/internal/censusfixturetest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/natslevel",
+        "//packages/envoy/natsversion",
+        "@com_github_stretchr_testify//require",
+    ],
+)

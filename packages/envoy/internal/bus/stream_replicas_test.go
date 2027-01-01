@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -232,6 +233,9 @@ func TestEnsureKeyValueRaisesAnR1BucketToThreeCopiesChangingNothingElse(t *testi
 	if got := testnats.AwaitSettledStream(t, js, "KV_"+bucket).Config.Replicas; got != 3 {
 		t.Fatalf("bucket replicas = %d after a start at one copy, want 3", got)
 	}
+	if err := js.DeleteStream("KV_"+bucket, nats.Context(testnats.Context(t))); err != nil {
+		t.Fatalf("delete the test bucket before stopping the cluster: %v", err)
+	}
 }
 
 func TestTheStreamTakesTheDeploymentsByteLimitAndKeepsADeployedOne(t *testing.T) {
@@ -255,7 +259,7 @@ func TestTheStreamTakesTheDeploymentsByteLimitAndKeepsADeployedOne(t *testing.T)
 
 	counting := &countingJetStream{JetStreamContext: js}
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3), WithStreamMaxBytes(testStreamMaxBytes)}).streamConfig()
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), counting, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), plainCalls{counting}, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("start setting %d: %v", testStreamMaxBytes, err)
 	}
 	if writes := counting.written(); len(writes) != 0 {
@@ -530,7 +534,7 @@ func TestOneServerStoppedAStartOfAThreeCopyDeploymentWritesNothing(t *testing.T)
 	startOnCluster(t, cluster, WithReplicas(3))
 	counting := &countingJetStream{JetStreamContext: js}
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3), WithStreamMaxBytes(testStreamMaxBytes)}).streamConfig()
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), counting, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), plainCalls{counting}, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure the stream with one server stopped: %v", err)
 	}
 	if _, err := EnsureKeyValue(t.Context(), clusterConn(t, cluster), counting, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
@@ -637,7 +641,7 @@ func TestASecondStartOnASingleServerWritesNothing(t *testing.T) {
 	}
 	counting := &countingJetStream{JetStreamContext: client.JS()}
 	cfg := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), counting, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), plainCalls{counting}, consumerNamesOn(client, client.Conn), &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("second start: %v", err)
 	}
 	if _, err := EnsureKeyValue(t.Context(), client.Conn, counting, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
@@ -824,6 +828,40 @@ func TestTheServerVersionThatDefaultsAnUnsetConsumerCapIsReadFrom215Onwards(t *t
 		t.Run(fmt.Sprintf("nats-server %q", row.version), func(t *testing.T) {
 			if defaults := serverDefaultsAnUnsetCap(row.version); defaults != row.defaults {
 				t.Fatalf("serverDefaultsAnUnsetCap(%q) = %t, want %t", row.version, defaults, row.defaults)
+			}
+		})
+	}
+}
+
+// ClusterStateAnswer reads the server's answer by its JetStream code, through either package's
+// APIError and through any wrapping, and never by its text: an answer the cluster's state gives is
+// one, an answer about the request is not, and an error that only reads like the cluster's answer
+// is not either. A start that took a refused request for the cluster's state would retry a
+// configuration that never succeeds, and one that missed it would crash-loop through a rolling
+// restart of the hub.
+func TestClusterStateAnswerReadsTheCodeOfEitherPackagesAnswer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		err  error
+		code int
+		ok   bool
+	}{
+		{"legacy no peers, wrapped", fmt.Errorf("raise KV_x: %w", &nats.APIError{Code: 500, ErrorCode: 10005, Description: "no suitable peers for placement"}), 10005, true},
+		{"legacy insufficient resources", &nats.APIError{Code: 503, ErrorCode: nats.JSErrCodeInsufficientResourcesErr}, int(nats.JSErrCodeInsufficientResourcesErr), true},
+		{"legacy not available", &nats.APIError{Code: 503, ErrorCode: nats.JSErrCodeJetStreamNotAvailable}, int(nats.JSErrCodeJetStreamNotAvailable), true},
+		{"legacy not leader", &nats.APIError{Code: 500, ErrorCode: 10009}, 10009, true},
+		{"jetstream replicas not supported, wrapped", fmt.Errorf("open bucket: %w", &jetstream.APIError{Code: 500, ErrorCode: 10074}), 10074, true},
+		{"jetstream no peers", &jetstream.APIError{Code: 500, ErrorCode: 10005}, 10005, true},
+		{"legacy stream name in use", &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamNameInUse}, 0, false},
+		{"jetstream bad request", &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeBadRequest}, 0, false},
+		{"the text alone", errors.New("nats: no suitable peers for placement"), 0, false},
+		{"no answer", nats.ErrTimeout, 0, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			code, ok := ClusterStateAnswer(row.err)
+			if code != row.code || ok != row.ok {
+				t.Fatalf("ClusterStateAnswer(%v) = (%d, %t), want (%d, %t)", row.err, code, ok, row.code, row.ok)
 			}
 		})
 	}

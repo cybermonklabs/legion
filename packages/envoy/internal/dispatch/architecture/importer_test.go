@@ -26,7 +26,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -34,7 +34,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -499,7 +501,23 @@ func componentRows(t *testing.T, database *store.Store) []string {
 	return got
 }
 
-const validAPI = "---\ntitle: HTTP API\nparent: server\ndepends_on: [store]\npaths: [internal/api]\n---\nThe API.\n"
+func componentEdges(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select from_id || '->' || to_id || ' ' || coalesce(kind, 'null') from component_depends
+		where project_key = 'CORE' order by from_id, to_id
+	`)
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	return edges
+}
+
+const validAPI = "---\ntitle: HTTP API\nparent: server\ndepends_on: {store: build}\npaths: [internal/api]\n---\nThe API.\n"
 
 func validFiles() map[string]string {
 	return map[string]string{
@@ -531,11 +549,8 @@ func TestSyncProjectsComponentsDependenciesAndSnapshot(t *testing.T) {
 		t.Fatalf("components = %#v\nwant %#v", got, want)
 	}
 
-	var dependencies string
-	if err := database.Pool.QueryRow(ctx, `
-		select string_agg(from_id || '->' || to_id, ',' order by from_id, to_id) from component_depends
-	`).Scan(&dependencies); err != nil || dependencies != "api->store" {
-		t.Fatalf("dependencies = %q err %v", dependencies, err)
+	if got := componentEdges(t, database); !reflect.DeepEqual(got, []string{"api->store build"}) {
+		t.Fatalf("dependencies = %#v, want api's one edge to store with its kind, build", got)
 	}
 
 	var files map[string]string
@@ -550,6 +565,42 @@ func TestSyncProjectsComponentsDependenciesAndSnapshot(t *testing.T) {
 
 	if got := projectEvents(t, database); !reflect.DeepEqual(got, []string{"architecture.synced " + commitOne}) {
 		t.Fatalf("events = %#v", got)
+	}
+	payloadcases.RequireNewest(t, database.Pool, "../model/testdata/event_payloads/architecture.synced-writer.json", map[string]any{
+		"repo": archRepo, "commit": commitOne,
+	})
+}
+
+func TestImportKeepsTheRuntimeEdgeWhenBuildEdgesChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	notesWith := func(aDependsOn string) map[string]string {
+		return map[string]string{
+			"a.md": "---\ntitle: A\ndepends_on: " + aDependsOn + "\n---\nA.\n",
+			"b.md": "---\ntitle: B\n---\nB.\n",
+			"c.md": "---\ntitle: C\n---\nC.\n",
+			"r.md": "---\ntitle: R\n---\nR.\n",
+		}
+	}
+	fake := &fakeSource{t: t, files: notesWith("{b: build, r: runtime}")}
+	importer, database := newImporterFixture(t, fake)
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("import A: %v", err)
+	}
+	if got, want := componentEdges(t, database), []string{"a->b build", "a->r runtime"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("edges after A = %#v\nwant %#v", got, want)
+	}
+
+	fake.commit, fake.files = commitTwo, notesWith("{c: build, r: runtime}")
+	source, err := importer.Sync(ctx, "CORE", archRepo)
+	if err != nil {
+		t.Fatalf("import B: %v", err)
+	}
+	if source.LastCommit == nil || *source.LastCommit != commitTwo || source.LastError != nil {
+		t.Fatalf("source after B = %+v, want it at %s with no error", source, commitTwo)
+	}
+	if got, want := componentEdges(t, database), []string{"a->c build", "a->r runtime"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("edges after B = %#v\nwant %#v", got, want)
 	}
 }
 
@@ -641,6 +692,84 @@ func TestSyncMovedHeadWithUnchangedTreeRecordsTheCommitOnly(t *testing.T) {
 	}
 }
 
+// A source whose rows a build from before kinds wrote, each edge with no kind, is read and parsed
+// again at its next sync, even at the commit and the tree it last imported: its notes there are in
+// the old list form, so the sync is refused, records a last_error naming the note and each edge,
+// and keeps the rows as they were. Commit B, whose notes carry kinds, then projects every edge with
+// its kind and clears the error.
+//
+// Negative control, run once as a temporary edit: without the test of edges with no kind in
+// syncOnce, the sync at A only touches the source and records no error.
+func TestALegacySourceIsRefusedUntilItsNotesCarryKinds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	legacy := map[string]string{
+		"a.md": "---\ntitle: A\ndepends_on: [b, r]\n---\nA.\n",
+		"b.md": "---\ntitle: B\n---\nB.\n",
+		"r.md": "---\ntitle: R\n---\nR.\n",
+	}
+	fake := &fakeSource{t: t, files: legacy}
+	importer, database := newImporterFixture(t, fake)
+	var sourceID, snapshotID int64
+	if err := database.Pool.QueryRow(ctx, `
+		update architecture_sources set last_sync_at = now(), last_commit = $1, last_tree_sha = $2
+		where project_key = 'CORE' and repo = $3 returning id`,
+		commitOne, archTreeSHA(commitOne, legacy, fake.treeShaFollowsCommit), archRepo).Scan(&sourceID); err != nil {
+		t.Fatalf("record commit A on the source: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into architecture_snapshots (project_key, commit, files) values ('CORE', $1, '{}') returning id`,
+		commitOne).Scan(&snapshotID); err != nil {
+		t.Fatalf("record A's snapshot: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into components (project_key, id, title, prose, snapshot_id, source_id)
+		select 'CORE', id, upper(id), upper(id) || '.', $1, $2 from unnest(array['a', 'b', 'r']) id`,
+		snapshotID, sourceID); err != nil {
+		t.Fatalf("project A's components: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into component_depends (project_key, from_id, to_id) values ('CORE', 'a', 'b'), ('CORE', 'a', 'r')`); err != nil {
+		t.Fatalf("project A's edges with three columns: %v", err)
+	}
+	legacyEdges := []string{"a->b null", "a->r null"}
+
+	source, err := importer.Sync(ctx, "CORE", archRepo)
+	if err == nil || !strings.Contains(err.Error(), `a.md: depends_on edge "b" has no kind`) {
+		t.Fatalf("sync at A: err %v, want the parse's refusal of a.md's edge to b, which has no kind", err)
+	}
+	if _, blobs := fake.reads(); blobs == 0 {
+		t.Fatal("the sync at A read no note: it took the unchanged-head shortcut over edges with no kind")
+	}
+	if source.LastError == nil || source.LastCommit == nil || *source.LastCommit != commitOne {
+		t.Fatalf("source after the sync at A = %+v, want it still at %s with an error", source, commitOne)
+	}
+	for _, edge := range []string{"b", "r"} {
+		if want := `a.md: depends_on edge "` + edge + `" has no kind`; !strings.Contains(*source.LastError, want) {
+			t.Errorf("last_error after the sync at A = %q, want it to name %q", *source.LastError, want)
+		}
+	}
+	if got := componentEdges(t, database); !reflect.DeepEqual(got, legacyEdges) {
+		t.Fatalf("edges after the refused sync = %#v, want A's rows as they were, %#v", got, legacyEdges)
+	}
+
+	fake.commit, fake.files = commitTwo, map[string]string{
+		"a.md": "---\ntitle: A\ndepends_on: {b: build, r: runtime}\n---\nA.\n",
+		"b.md": legacy["b.md"],
+		"r.md": legacy["r.md"],
+	}
+	source, err = importer.Sync(ctx, "CORE", archRepo)
+	if err != nil {
+		t.Fatalf("sync at B: %v", err)
+	}
+	if source.LastError != nil || source.LastCommit == nil || *source.LastCommit != commitTwo {
+		t.Fatalf("source after the sync at B = %+v, want it at %s with no error", source, commitTwo)
+	}
+	if got, want := componentEdges(t, database), []string{"a->b build", "a->r runtime"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("edges after B = %#v\nwant %#v", got, want)
+	}
+}
+
 func TestSyncInvalidSetKeepsThePreviousProjection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -669,6 +798,9 @@ func TestSyncInvalidSetKeepsThePreviousProjection(t *testing.T) {
 	if got := projectEvents(t, database); len(got) != 2 || !strings.HasPrefix(got[1], "architecture.sync_failed ") {
 		t.Fatalf("events = %#v", got)
 	}
+	payloadcases.RequireNewest(t, database.Pool, "../model/testdata/event_payloads/architecture.sync_failed-writer.json", map[string]any{
+		"repo": archRepo, "error": *source.LastError,
+	})
 }
 
 func TestSyncRepeatedIdenticalFailureEmitsOneEventAndRecoveryEmitsSynced(t *testing.T) {
@@ -728,48 +860,6 @@ func TestSyncRemovedFileRetiresItsComponent(t *testing.T) {
 		"architecture.synced " + commitOne, "architecture.synced " + commitTwo,
 	}) {
 		t.Fatalf("events = %#v", got)
-	}
-}
-
-func TestTwoConcurrentImportsOfOneSourceShareOneGitHubSync(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	files := validFiles()
-	fake := &fakeSource{t: t, files: files, holdInstallations: true}
-	importer, database := newImporterFixture(t, fake)
-	taken := countFlightsTaken(importer)
-
-	started := syncInBackground(importer)
-	fake.installations.waitHeld(t)
-	joined := joinInBackground(t, importer, taken, archRepo)
-	fake.installations.releaseHeld(t)
-
-	for _, caller := range []struct {
-		who      string
-		answered <-chan syncAnswer
-	}{
-		{"the caller that started the flight", started},
-		{"the caller that joined it", joined},
-	} {
-		answer := waitForSync(t, caller.answered, caller.who)
-		if answer.err != nil || answer.source.LastCommit == nil || *answer.source.LastCommit != commitOne {
-			t.Fatalf("%s answered %+v (err %v); want the row at %s with no error",
-				caller.who, answer.source, answer.err, commitOne)
-		}
-	}
-
-	installations, heads := fake.lookups()
-	trees, blobs := fake.reads()
-	if installations != 1 || heads != 1 || trees != 2 || blobs != len(files) {
-		t.Fatalf("two callers of one source cost %d installation lookups, %d head lookups, %d tree reads and %d blob reads; want 1, 1, 2 and %d",
-			installations, heads, trees, blobs, len(files))
-	}
-	var snapshots int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from architecture_snapshots`).Scan(&snapshots); err != nil || snapshots != 1 {
-		t.Fatalf("snapshots = %d err %v, want 1", snapshots, err)
-	}
-	if got := projectEvents(t, database); !reflect.DeepEqual(got, []string{"architecture.synced " + commitOne}) {
-		t.Fatalf("two callers of one source emitted %#v, want one architecture.synced", got)
 	}
 }
 
@@ -840,100 +930,6 @@ func TestCloseWaitsForTheSyncItLeftRunning(t *testing.T) {
 	}
 	if got := projectEvents(t, database); len(got) != 0 {
 		t.Fatalf("events = %#v, want none: a sync the process stopped records nothing", got)
-	}
-}
-
-func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	files := map[string]string{}
-	for n := range 2 {
-		files[fmt.Sprintf("c%d.md", n)] = fmt.Sprintf("---\ntitle: C%d\n---\nprose", n)
-	}
-	fake := &fakeSource{t: t, files: files, treeShaFollowsCommit: true}
-	var heads atomic.Int64
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
-		writeCommit(w, r, fmt.Sprintf("%040x", heads.Add(1)))
-	})
-	mux.Handle("/", fake.handler())
-	client := newGitHubClient(t, mux)
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
-		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
-		values ('CORE', 'legion/arch', 'main', 11, '{"kind":"user","id":"alice"}');
-	`); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(database, client, events.NewBroker())
-	t.Cleanup(a.Close)
-	t.Cleanup(b.Close)
-	held := make(chan pgx.Tx, 1)
-	release := make(chan struct{})
-	letGo := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(letGo)
-	var dropped atomic.Int64
-	var locks atomic.Int32
-	for _, process := range []*Importer{a, b} {
-		process.afterFailureSuperseded = func() { dropped.Add(1) }
-		process.afterSourcesLocked = func(tx pgx.Tx) {
-			if locks.Add(1) == 1 {
-				held <- tx
-			}
-			<-release
-		}
-	}
-
-	answeredA := syncInBackground(a)
-	holder := testwait.Receive(t, "process A's projection to hold the lock of the source rows", held)
-	answeredB := syncInBackground(b)
-	met := testwait.Until(t, "process B's projection to queue behind A's lock of the source rows (what was last read)", func() (string, bool) {
-		select {
-		case answer := <-answeredB:
-			t.Fatalf("process B's sync answered %+v (err %v) while A held the lock of the source rows; want it queued behind that lock",
-				answer.source, answer.err)
-		default:
-		}
-		if locks.Load() >= 2 {
-			t.Fatalf("process B's projection passed the lock of the source rows while A held it: the projection takes no lock")
-		}
-		waiters, err := storetest.LockWaiters(ctx, holder)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf("%d backends queued behind A's lock", waiters), waiters >= 1
-	})
-	t.Logf("as A held the lock of the source rows: %s", met)
-	letGo()
-	answerA := waitForSync(t, answeredA, "process A's sync")
-	answerB := waitForSync(t, answeredB, "process B's sync")
-	if answerA.err != nil || answerB.err != nil {
-		t.Fatalf("process A answered err %v, process B err %v; want both syncs to succeed", answerA.err, answerB.err)
-	}
-
-	var components, snapshotsInUse int
-	var lastCommit, projectedCommit string
-	var componentIDs []string
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from components where project_key = 'CORE'),
-		       (select count(distinct snapshot_id) from components where project_key = 'CORE'),
-		       (select array_agg(id order by id) from components where project_key = 'CORE'),
-		       (select last_commit from architecture_sources where project_key = 'CORE'),
-		       (select s.commit from architecture_snapshots s
-		          where s.id = (select max(snapshot_id) from components where project_key = 'CORE'))
-	`).Scan(&components, &snapshotsInUse, &componentIDs, &lastCommit, &projectedCommit); err != nil {
-		t.Fatalf("read projection: %v", err)
-	}
-	if components != 2 || snapshotsInUse != 1 || lastCommit != projectedCommit {
-		t.Fatalf("components=%d snapshots in use=%d last_commit=%s projected=%s; want 2 components from one snapshot at last_commit",
-			components, snapshotsInUse, lastCommit, projectedCommit)
-	}
-	if want := []string{"c0", "c1"}; !reflect.DeepEqual(componentIDs, want) {
-		t.Fatalf("component IDs = %#v, want %#v", componentIDs, want)
-	}
-	if got := dropped.Load(); got != 0 {
-		t.Fatalf("%d failures were dropped as superseded: a projection failed under a sync the other process committed, which the source row's lock is there to prevent; want none", got)
 	}
 }
 
@@ -1017,7 +1013,7 @@ func TestSyncRejectsAFrontMatterNulOnTheRow(t *testing.T) {
 	}{
 		{"title", `title: "Ser\0ver"`, "server.md: front matter title must be valid UTF-8 text without NUL characters", false},
 		{"parent", `parent: "a\x00pi"`, "server.md: front matter parent must be valid UTF-8 text without NUL characters", false},
-		{"depends_on", `depends_on: ["st\u0000ore"]`, "server.md: front matter depends_on must be valid UTF-8 text without NUL characters", false},
+		{"depends_on", `depends_on: {"st\u0000ore": build}`, "server.md: front matter depends_on must be valid UTF-8 text without NUL characters", false},
 		{"paths", `paths: ["src/\0x"]`, "server.md: front matter paths must be valid UTF-8 text without NUL characters", false},
 		{"key", `"\0": value`, "server.md: front matter", true},
 	} {
@@ -1075,6 +1071,52 @@ func TestAProjectionFailureIsRecordedOnTheRow(t *testing.T) {
 	}
 	if got := projectEvents(t, database); len(got) != 2 || !strings.HasPrefix(got[1], "architecture.sync_failed ") {
 		t.Fatalf("events = %#v", got)
+	}
+}
+
+func TestAFailedCommitOfASyncIsReturnedAndNotRecorded(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, wrote string }{
+		{"the installation it resolved again", `select installation_id = 99 from architecture_sources where project_key = 'CORE'`},
+		{"the import", `select exists (select from components where project_key = 'CORE')`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fake := &fakeSource{t: t, files: validFiles()}
+			importer, database := newImporterFixture(t, fake)
+			fake.installationID = 99
+			errCommit := errors.New("the test fails this commit")
+			failing := store.WithBeforeRequestWriteCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				var wrote bool
+				if err := tx.QueryRow(ctx, row.wrote).Scan(&wrote); err != nil {
+					return err
+				}
+				if wrote {
+					return errCommit
+				}
+				return nil
+			})
+			source, err := importer.Sync(failing, "CORE", archRepo)
+			if !errors.Is(err, errCommit) || source.Project != "" {
+				t.Errorf("the sync whose commit failed answered %+v, %v; want the failure and no row", source, err)
+			}
+			var recorded bool
+			if err := database.Pool.QueryRow(ctx, `select last_sync_at is not null or last_error is not null
+				from architecture_sources where project_key = 'CORE'`).Scan(&recorded); err != nil {
+				t.Fatalf("read the source's row: %v", err)
+			}
+			if got := projectEvents(t, database); recorded || len(got) != 0 {
+				t.Errorf("the failed commit recorded a sync %t and the events %#v, want neither", recorded, got)
+			}
+			source, err = importer.Sync(ctx, "CORE", archRepo)
+			if err != nil || source.LastCommit == nil || *source.LastCommit != commitOne || source.LastError != nil {
+				t.Fatalf("the next sync answered %+v, %v; want the import of %s", source, err, commitOne)
+			}
+			if got, want := projectEvents(t, database), []string{"architecture.synced " + commitOne}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("events = %#v, want %#v", got, want)
+			}
+		})
 	}
 }
 
@@ -1231,14 +1273,17 @@ func TestTheScheduleListsEnabledSourcesInProjectAndSourceOrder(t *testing.T) {
 func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	importer, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
+	files := validFiles()
+	files["server.md"] = "---\ntitle: Server\ndepends_on: {store: runtime}\n---\nThe server.\n"
+	importer, database := newImporterFixture(t, &fakeSource{t: t, files: files})
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
+	attachToCore(t, database, "api")
 
 	rows, err := database.Pool.Query(ctx, `
-		select from_kind, from_id, kind, to_kind, to_id, source_seq is null
-		from graph_edges where from_kind = 'component' order by kind, from_id
+		select from_kind, from_id, kind, to_kind, to_id, source_seq is null, coalesce(dependency_kind, 'null')
+		from graph_edges where 'component' in (from_kind, to_kind) order by kind, from_id
 	`)
 	if err != nil {
 		t.Fatalf("read graph_edges: %v", err)
@@ -1246,25 +1291,34 @@ func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	defer rows.Close()
 	var got []string
 	for rows.Next() {
-		var fromKind, fromID, kind, toKind, toID string
+		var fromKind, fromID, kind, toKind, toID, dependencyKind string
 		var structural bool
-		if err := rows.Scan(&fromKind, &fromID, &kind, &toKind, &toID, &structural); err != nil {
+		if err := rows.Scan(&fromKind, &fromID, &kind, &toKind, &toID, &structural, &dependencyKind); err != nil {
 			t.Fatalf("scan edge: %v", err)
 		}
 		if !structural {
 			t.Errorf("%s edge carries a source_seq; component edges are projection rows", kind)
 		}
-		got = append(got, fmt.Sprintf("%s %s %s %s %s", fromKind, fromID, kind, toKind, toID))
+		got = append(got, fmt.Sprintf("%s %s %s %s %s %s", fromKind, fromID, kind, toKind, toID, dependencyKind))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate graph_edges: %v", err)
 	}
 	want := []string{
-		"component CORE/api depends_on component CORE/store",
-		"component CORE/api part_of component CORE/server",
+		"issue CORE-1 affects component CORE/api null",
+		"component CORE/api depends_on component CORE/store build",
+		"component CORE/server depends_on component CORE/store runtime",
+		"component CORE/api part_of component CORE/server null",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("component edges = %#v\nwant %#v", got, want)
+	}
+	var kindedElsewhere int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from graph_edges
+		where dependency_kind is not null and not (from_kind = 'component' and kind = 'depends_on')
+	`).Scan(&kindedElsewhere); err != nil || kindedElsewhere != 0 {
+		t.Fatalf("graph_edges rows with a dependency_kind outside the component depends_on arm = %d err %v, want 0", kindedElsewhere, err)
 	}
 
 	var refRows int
@@ -1308,6 +1362,28 @@ func componentFacts(t *testing.T, database *store.Store) map[string]componentFac
 		t.Fatalf("iterate component_facts: %v", err)
 	}
 	return facts
+}
+
+func mainComponentDigest(component notes.Component) string {
+	paths := component.Paths
+	if paths == nil {
+		paths = []string{}
+	}
+	dependsOn := make([]string, 0, len(component.DependsOn))
+	for _, dependency := range component.DependsOn {
+		dependsOn = append(dependsOn, dependency.ID)
+	}
+	sort.Strings(dependsOn)
+	encoded, _ := json.Marshal(struct {
+		Title     string   `json:"title"`
+		Prose     string   `json:"prose"`
+		Parent    string   `json:"parent"`
+		External  bool     `json:"external"`
+		Paths     []string `json:"paths"`
+		DependsOn []string `json:"depends_on"`
+	}{component.Title, component.Prose, component.Parent, component.External, paths, dependsOn})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
 func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
@@ -1399,6 +1475,67 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 	if afterE["web"].Digest == afterB["web"].Digest {
 		t.Fatalf("web's digest after E = %q, want a new one", afterE["web"].Digest)
 	}
+
+	withAPI := func(dependsOn string) map[string]string {
+		files := tree("The web, once more.\n")
+		files["api.md"] = "---\ntitle: API\ndepends_on: " + dependsOn + "\n---\nThe API.\n"
+		return files
+	}
+	typed := withAPI("{platform: build, web: runtime}")
+	importF := importAt(strings.Repeat("7", 40), typed)
+	afterF := componentFacts(t, database)
+	check("after F", map[string]componentFact{
+		"platform": afterE["platform"],
+		"web":      afterE["web"],
+		"api":      {stamp(&importF), stamp(&importF), afterF["api"].Digest},
+	})
+
+	set := make(map[string][]byte, len(typed))
+	for name, content := range typed {
+		set[name] = []byte(content)
+	}
+	parsed, err := notes.Parse(set)
+	if err != nil {
+		t.Fatalf("parse F's notes: %v", err)
+	}
+	for _, component := range parsed.Components {
+		mains := mainComponentDigest(component)
+		if edged := len(component.DependsOn) > 0; edged == (mains == afterF[component.ID].Digest) {
+			t.Fatalf("%s, with %d edge(s), digests %q under main's formula and %q under this build's; want them alike exactly when it has no edge",
+				component.ID, len(component.DependsOn), mains, afterF[component.ID].Digest)
+		}
+		if _, err := database.Pool.Exec(ctx,
+			`update component_facts set digest = $2 where project_key = 'CORE' and id = $1`, component.ID, mains); err != nil {
+			t.Fatalf("store main's digest of %s: %v", component.ID, err)
+		}
+	}
+	importG := importAt(strings.Repeat("8", 40), typed)
+	if !importG.After(importF) {
+		t.Fatalf("import G at %s is not after import F at %s", importG, importF)
+	}
+	check("after G", map[string]componentFact{
+		"platform": afterE["platform"],
+		"web":      afterE["web"],
+		"api":      {stamp(&importF), stamp(&importG), afterF["api"].Digest},
+	})
+
+	importH := importAt(strings.Repeat("9", 40), withAPI("{platform: build, web: build}"))
+	afterH := componentFacts(t, database)
+	if afterH["api"].Digest == afterF["api"].Digest {
+		t.Fatalf("api's digest after H = %q, want a new one: only an edge's kind changed", afterH["api"].Digest)
+	}
+	check("after H", map[string]componentFact{
+		"platform": afterE["platform"],
+		"web":      afterE["web"],
+		"api":      {stamp(&importF), stamp(&importH), afterH["api"].Digest},
+	})
+
+	reordered := withAPI("{web: build, platform: build}")
+	importAt(strings.Repeat("a", 40), reordered)
+	check("after I", afterH)
+	reordered["web.md"] = "---\ntitle: Web\nparent: platform\ndepends_on: {}\n---\nThe web, once more.\n"
+	importAt(strings.Repeat("d", 40), reordered)
+	check("after J", afterH)
 }
 
 func TestSyncDeadlineIsRecordedOnTheRow(t *testing.T) {
@@ -1531,7 +1668,7 @@ func infraFiles() map[string]string {
 	return map[string]string{
 		"infra.md":     "---\ntitle: Infrastructure\n---\nThe cluster.\n",
 		"infra-db.md":  "---\ntitle: Database\nparent: infra\n---\nThe database.\n",
-		"infra-dns.md": "---\ntitle: DNS\ndepends_on: [infra-db]\n---\nNames.\n",
+		"infra-dns.md": "---\ntitle: DNS\ndepends_on: {infra-db: build}\n---\nNames.\n",
 	}
 }
 
@@ -1834,7 +1971,7 @@ func TestACollisionRacedAcrossProcessesFailsOneSourceByName(t *testing.T) {
 	}
 	want := `component id "shared" is already a component of CORE from ` + repos[winner]
 	if err := failures[loser]; !strings.Contains(err.Error(), want) ||
-		store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || store.TextNamesSQLState(err.Error(), pgerrcode.UniqueViolation) {
+		store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || sqlstatetest.InText(err.Error(), pgerrcode.UniqueViolation) {
 		t.Fatalf("%s failed with %v, want %q and no primary-key error", repos[loser], err, want)
 	}
 	var lastError *string
@@ -2211,22 +2348,6 @@ func syncProjectInBackground(process *Importer, project, repo string) <-chan syn
 	return answer
 }
 
-func countFlightsTaken(process *Importer) *atomic.Int32 {
-	taken := &atomic.Int32{}
-	process.afterFlightTaken = func() { taken.Add(1) }
-	return taken
-}
-
-func joinInBackground(t *testing.T, process *Importer, taken *atomic.Int32, repo string) <-chan syncAnswer {
-	t.Helper()
-	answer := syncProjectInBackground(process, "CORE", repo)
-	testwait.Until(t, "the later caller to hold the flight already running", func() (int32, bool) {
-		held := taken.Load()
-		return held, held >= 2
-	})
-	return answer
-}
-
 func waitForSync(t *testing.T, answered <-chan syncAnswer, who string) syncAnswer {
 	t.Helper()
 	return testwait.Receive(t, who+" to return", answered)
@@ -2323,28 +2444,5 @@ func TestAFailureMetBeforeAnotherProcessesImportNeverMarksTheSourceFailed(t *tes
 	branch.releaseHeld()
 
 	requireSettledAtTheNewerHead(t, database, <-held, commitTwo, infraComponents,
-		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
-}
-
-func TestACallerAfterTheHeadWasReadIsNotToldTheOlderHead(t *testing.T) {
-	t.Parallel()
-	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
-	branch.holdBlobs(commitOne)
-	process, _, database := twoProcesses(t, branch)
-	taken := countFlightsTaken(process)
-
-	beforeThePush := syncInBackground(process)
-	branch.waitHeld(t)
-	branch.moveHead(commitTwo)
-	afterThePush := joinInBackground(t, process, taken, archRepo)
-	branch.releaseHeld()
-
-	older := waitForSync(t, beforeThePush, "the caller that asked before the push")
-	if older.err != nil || older.source.LastCommit == nil || *older.source.LastCommit != commitOne {
-		t.Fatalf("the caller that asked before the push answered %+v (err %v); want the row at %s with no error",
-			older.source, older.err, commitOne)
-	}
-	requireSettledAtTheNewerHead(t, database,
-		waitForSync(t, afterThePush, "the caller that asked after the push"), commitTwo, infraComponents,
 		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
 }

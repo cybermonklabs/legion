@@ -1,4 +1,13 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import type * as TypeScript from "typescript";
@@ -12,6 +21,8 @@ const ts: typeof TypeScript = require(
     : "typescript"
 );
 type Read = (path: string) => string | undefined;
+
+type Scan = TypeScript.ParseConfigHost["readDirectory"];
 
 export type OptionsOf = (path: string) => TypeScript.CompilerOptions;
 
@@ -65,16 +76,20 @@ export function resolveModule(
   return resolvedModule.resolvedFileName;
 }
 
-export function programOptions(e2e: string, read: Read): OptionsOf {
+interface Programs {
+  readonly optionsOf: OptionsOf;
+  readonly programOf: (path: string) => number;
+  readonly options: readonly TypeScript.CompilerOptions[];
+}
+
+function programs(e2e: string, read: Read, scan: Scan): Programs {
   const host: TypeScript.ParseConfigFileHost = {
     useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
     getCurrentDirectory: () => e2e,
     fileExists: (path) => read(path) !== undefined,
     readFile: read,
     readDirectory: (root, extensions, excludes, includes, depth) =>
-      ts.sys
-        .readDirectory(root, extensions, excludes, includes, depth)
-        .filter((path) => read(path) !== undefined),
+      scan(root, extensions, excludes, includes, depth).filter((path) => read(path) !== undefined),
     onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
       throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
     },
@@ -95,13 +110,28 @@ export function programOptions(e2e: string, read: Read): OptionsOf {
     return parsed;
   };
   const harness = parse(join(e2e, "tsconfig.json"));
-  const programs = [
+  const parsed = [
     harness,
     ...(harness.projectReferences ?? []).map((reference) =>
       parse(ts.resolveProjectReferencePath(reference))
     ),
-  ].map((parsed) => ({ files: new Set(parsed.fileNames), options: parsed.options }));
-  return (path) => (programs.find((program) => program.files.has(path)) ?? programs[0]).options;
+  ].map((program) => ({ files: new Set(program.fileNames), options: program.options }));
+  const programOf = (path: string) =>
+    Math.max(
+      0,
+      parsed.findIndex((program) => program.files.has(path))
+    );
+  return {
+    optionsOf: (path) => parsed[programOf(path)].options,
+    programOf,
+    options: parsed.map((program) => program.options),
+  };
+}
+
+export function programOptions(e2e: string, read: Read): OptionsOf {
+  return programs(e2e, read, (root, extensions, excludes, includes, depth) =>
+    ts.sys.readDirectory(root, extensions, excludes, includes, depth)
+  ).optionsOf;
 }
 
 interface UnitWalk {
@@ -109,7 +139,12 @@ interface UnitWalk {
   readonly computedImports: (path: string) => readonly string[];
 }
 
-export function dependencies(source: string, path: string, unit?: UnitWalk): string[] {
+export function dependencies(
+  source: string,
+  path: string,
+  unit?: UnitWalk,
+  runtimeOnly = unit !== undefined
+): string[] {
   const file = ts.createSourceFile(
     path,
     source,
@@ -162,7 +197,10 @@ export function dependencies(source: string, path: string, unit?: UnitWalk): str
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier &&
       ts.isStringLiteral(node.moduleSpecifier) &&
-      !(unit && (ts.isImportDeclaration(node) ? node.importClause?.isTypeOnly : node.isTypeOnly))
+      !(
+        runtimeOnly &&
+        (ts.isImportDeclaration(node) ? node.importClause?.isTypeOnly : node.isTypeOnly)
+      )
     )
       result.push(node.moduleSpecifier.text);
     if (
@@ -370,12 +408,58 @@ function workspaceModule(
   return [file, manifest];
 }
 
+export interface ImportCache {
+  get(path: string): string[] | undefined;
+  set(path: string, direct: string[]): void;
+}
+
+function directImports(
+  path: string,
+  read: Read,
+  optionsOf: OptionsOf,
+  unit: UnitWalk | undefined,
+  runtimeOnly: boolean
+): string[] {
+  const source = read(path);
+  if (source === undefined) throw new Error(`Missing module ${path}`);
+  const direct: string[] = [];
+  if (unit ? !/\.(?:[cm]?[jt]sx?)$/.test(path) : path.endsWith(".json")) return direct;
+  for (const named of dependencies(source, path, unit, runtimeOnly)) {
+    const specifier = unit ? (named.split("?", 1)[0] ?? named) : named;
+    const workspace = unit?.workspaces.get(workspaceName(specifier));
+    if (workspace !== undefined) {
+      direct.push(...workspaceModule(specifier, workspace, read));
+      continue;
+    }
+    const dependency = resolveModule(specifier, path, read, optionsOf(path));
+    if (dependency) {
+      direct.push(dependency);
+      continue;
+    }
+    if (unit && specifier.startsWith(".")) {
+      const exact = join(dirname(path), specifier);
+      const file = [exact, `${exact}.mjs`].find((candidate) => read(candidate) !== undefined);
+      if (file !== undefined) {
+        direct.push(file);
+        continue;
+      }
+    }
+    if (unit && specifier.startsWith("@legion/")) {
+      throw new Error(`${path}: no workspace declared for ${specifier}`);
+    }
+    if (!specifier.startsWith(".") && !specifier.startsWith(harnessPackage)) continue;
+    throw new Error(`${path}: TypeScript resolves no module for ${specifier}`);
+  }
+  return direct;
+}
+
 export function moduleClosure(
   roots: string[],
   read: Read,
-  cache = new Map<string, string[]>(),
+  cache: ImportCache = new Map<string, string[]>(),
   optionsOf: OptionsOf = () => bundler,
-  unit?: UnitWalk
+  unit?: UnitWalk,
+  runtimeOnly = unit !== undefined
 ): string[] {
   const seen = new Set<string>();
   const pending = [...roots];
@@ -385,38 +469,7 @@ export function moduleClosure(
     if (seen.has(path)) continue;
     let direct = cache.get(path);
     if (direct === undefined) {
-      const source = read(path);
-      if (source === undefined) throw new Error(`Missing module ${path}`);
-      direct = [];
-      if (unit ? /\.(?:[cm]?[jt]sx?)$/.test(path) : !path.endsWith(".json")) {
-        for (const named of dependencies(source, path, unit)) {
-          const specifier = unit ? (named.split("?", 1)[0] ?? named) : named;
-          const workspace = unit?.workspaces.get(workspaceName(specifier));
-          if (workspace !== undefined) {
-            direct.push(...workspaceModule(specifier, workspace, read));
-            continue;
-          }
-          const dependency = resolveModule(specifier, path, read, optionsOf(path));
-          if (dependency) {
-            direct.push(dependency);
-            continue;
-          }
-          if (unit && specifier.startsWith(".")) {
-            const exact = join(dirname(path), specifier);
-            // TypeScript does not resolve raw asset paths or Bun's extensionless .mjs imports.
-            const file = [exact, `${exact}.mjs`].find((candidate) => read(candidate) !== undefined);
-            if (file !== undefined) {
-              direct.push(file);
-              continue;
-            }
-          }
-          if (unit && specifier.startsWith("@legion/")) {
-            throw new Error(`${path}: no workspace declared for ${specifier}`);
-          }
-          if (!specifier.startsWith(".") && !specifier.startsWith(harnessPackage)) continue;
-          throw new Error(`${path}: TypeScript resolves no module for ${specifier}`);
-        }
-      }
+      direct = directImports(path, read, optionsOf, unit, runtimeOnly);
       cache.set(path, direct);
     }
     seen.add(path);
@@ -471,7 +524,7 @@ export function groupClosure(
   specs: readonly string[],
   stack: Stack,
   read: Read,
-  cache = new Map<string, string[]>(),
+  cache: ImportCache = new Map<string, string[]>(),
   optionsOf = programOptions(e2e, read)
 ): string[] {
   return moduleClosure(
@@ -505,7 +558,7 @@ export function harnessModules(e2e: string): string[] {
 
 export interface ClosureRequest {
   readonly directory: string;
-  readonly stack: Stack | "none";
+  readonly stack: "none" | "runtime";
   readonly specs: readonly string[];
   readonly reads: Readonly<Record<string, readonly string[]>>;
   readonly roots?: readonly string[];
@@ -537,14 +590,17 @@ function webUnitInputs(
     computedImports(path) {
       const module = relative(packageDir, path);
       if (!dynamic.has(module)) return [];
-      // e.g. design-rules.ts loads each source module under its declared rules/ directory.
-      return (declared[module] ?? []).flatMap((named) =>
-        named.endsWith("/")
-          ? contentsOf(relative(root, resolve(packageDir, named)))
-              .filter((file) => /\.(?:[cm]?[jt]sx?)$/.test(file) && !file.endsWith(".d.ts"))
-              .map((file) => `./${relative(dirname(path), join(root, file))}`)
-          : []
-      );
+      return (declared[module] ?? []).flatMap((named) => {
+        const name = relative(root, resolve(packageDir, named));
+        const files = named.endsWith("/")
+          ? contentsOf(name)
+          : Object.hasOwn(request.files, name)
+            ? [name]
+            : [];
+        return files
+          .filter((file) => /\.(?:[cm]?[jt]sx?)$/.test(file) && !file.endsWith(".d.ts"))
+          .map((file) => `./${relative(dirname(path), join(root, file))}`);
+      });
     },
   };
   const roots = [
@@ -606,21 +662,26 @@ function webUnitInputs(
   return [...inputs].sort();
 }
 
-export function groupInputs(request: ClosureRequest, root: string, read: Read): string[] {
-  const packageDir = join(root, request.directory);
-  if (request.stack === "none") return webUnitInputs(request, root, packageDir, read);
-  const closure = groupClosure(
-    join(packageDir, "e2e"),
-    request.specs.map((spec) => join(packageDir, spec)),
-    request.stack,
-    read
-  );
+function closureInputs(
+  closure: readonly string[],
+  reads: Readonly<Record<string, readonly string[]>>,
+  root: string,
+  packageDir: string
+): string[] {
   const inputs = new Set<string>();
   for (const path of closure) {
     inputs.add(relative(root, path));
-    for (const file of request.reads[relative(packageDir, path)] ?? []) inputs.add(file);
+    for (const file of reads[relative(packageDir, path)] ?? []) inputs.add(file);
   }
   return [...inputs].sort();
+}
+
+export function groupInputs(request: ClosureRequest, root: string, read: Read): string[] {
+  const packageDir = join(root, request.directory);
+  if (request.stack === "none") return webUnitInputs(request, root, packageDir, read);
+  const specs = request.specs.map((spec) => join(packageDir, spec));
+  const closure = moduleClosure(specs, read, undefined, undefined, undefined, true);
+  return closureInputs(closure, request.reads, root, packageDir);
 }
 
 function writeGroupInputs(request: ClosureRequest, root: string): string[] {
@@ -638,15 +699,243 @@ function writeGroupInputs(request: ClosureRequest, root: string): string[] {
     const file = request.files[path];
     if (file === undefined)
       throw new Error(`${path} is read by the closure but is no input of the action`);
+    if (request.stack === "runtime") continue;
     const target = join(root, request.out, path);
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(join(root, file), target);
   }
+  if (request.stack === "runtime") writeFileSync(join(root, request.out), `${inputs.join("\n")}\n`);
   return inputs;
+}
+
+const MODULE = /\.(?:[cm]?[jt]sx?|json)$/;
+
+// The index resolves each module with a resolver cache of its own. Classic resolution can answer
+// differently from a cache that earlier modules filled, so a module reuses the index only under these.
+const CACHE_FREE_RESOLUTION = new Set([
+  ts.ModuleResolutionKind.Bundler,
+  ts.ModuleResolutionKind.Node10,
+  ts.ModuleResolutionKind.Node16,
+  ts.ModuleResolutionKind.NodeNext,
+]);
+
+const ROOT = "<root>";
+
+function listingKey(root: string, ...scanned: unknown[]): string {
+  return JSON.stringify(scanned, (_, value) =>
+    typeof value === "string" && (value === root || value.startsWith(`${root}/`))
+      ? ROOT + value.slice(root.length)
+      : value
+  );
+}
+
+interface Trace {
+  readonly touched: Set<string>;
+  readonly probes: Set<string>;
+}
+
+function traced(read: Read, trace: Trace): Read {
+  return (path) => {
+    const source = read(path);
+    (source === undefined ? trace.probes : trace.touched).add(path);
+    return source;
+  };
+}
+
+export interface IndexEntry {
+  readonly program: number;
+  readonly direct: readonly string[];
+  readonly touched: readonly string[];
+  readonly probes: readonly string[];
+}
+
+export interface ClosureIndex {
+  readonly directory: string;
+  readonly reads: Readonly<Record<string, readonly string[]>>;
+  readonly read_files: readonly string[];
+  readonly listings: Readonly<Record<string, readonly string[]>>;
+  readonly options: readonly string[];
+  readonly modules: Readonly<Record<string, IndexEntry>>;
+}
+
+// A by-path read that is a directory has no content: reading or copying it fails as on main.
+export type Sources = Readonly<Record<string, readonly [mode: number, content: string | null]>>;
+
+export interface IndexRequest {
+  readonly directory: string;
+  readonly files: Readonly<Record<string, string>>;
+  readonly reads: Readonly<Record<string, readonly string[]>>;
+  readonly read_files: readonly string[];
+  readonly index: string;
+  readonly sources: string;
+}
+
+export function writeIndex(request: IndexRequest, root: string): void {
+  const packageDir = join(root, request.directory);
+  const e2e = join(packageDir, "e2e");
+  const texts = new Map<string, string | undefined>();
+  const read: Read = (path) => {
+    const name = relative(root, path);
+    if (!texts.has(name)) {
+      const file = request.files[name];
+      texts.set(name, file === undefined ? undefined : readFileSync(join(root, file), "utf8"));
+    }
+    return texts.get(name);
+  };
+  const listings: Record<string, string[]> = {};
+  const shared = programs(e2e, read, (directory, extensions, excludes, includes, depth) => {
+    const found = ts.sys.readDirectory(directory, extensions, excludes, includes, depth);
+    listings[listingKey(root, directory, extensions, excludes, includes, depth)] = found.map(
+      (path) => relative(root, path)
+    );
+    return found;
+  });
+  const modules: Record<string, IndexEntry> = {};
+  for (const name of Object.keys(request.files).sort()) {
+    if (!MODULE.test(name)) continue;
+    const path = join(root, name);
+    const trace: Trace = { touched: new Set(), probes: new Set() };
+    let direct: string[];
+    try {
+      direct = directImports(path, traced(read, trace), shared.optionsOf, undefined, false);
+    } catch {
+      continue;
+    }
+    const names = (paths: Iterable<string>) => [...paths].map((file) => relative(root, file));
+    modules[name] = {
+      program: shared.programOf(path),
+      direct: names(direct),
+      touched: names(trace.touched),
+      // A package import looks for node_modules in every directory up to /, so the probes above the
+      // root count how deep the sandbox sits. No spec is there, and a group action whose index
+      // differs between sandboxes misses its cache: keep only the probes under the root.
+      probes: names(trace.probes).filter((probe) => probe !== ".." && !probe.startsWith("../")),
+    };
+  }
+  const index: ClosureIndex = {
+    directory: request.directory,
+    reads: request.reads,
+    read_files: request.read_files,
+    listings,
+    options: shared.options.map((options) => listingKey(root, options)),
+    modules,
+  };
+  writeFileSync(join(root, request.index), JSON.stringify(index));
+  const sources: Record<string, readonly [number, string | null]> = {};
+  for (const [name, file] of Object.entries(request.files)) {
+    const path = join(root, file);
+    const stat = statSync(path);
+    sources[name] = [
+      stat.mode & 0o7777,
+      stat.isDirectory() ? null : readFileSync(path).toString("base64"),
+    ];
+  }
+  writeFileSync(join(root, request.sources), JSON.stringify(sources));
+}
+
+export interface GroupRequest {
+  readonly index: string;
+  readonly sources: string;
+  readonly specs: readonly string[];
+  readonly spec_files: Readonly<Record<string, string>>;
+  readonly stack: Stack;
+  readonly out: string;
+}
+
+export function writeGroup(request: GroupRequest, root: string): void {
+  const index = JSON.parse(readFileSync(join(root, request.index), "utf8")) as ClosureIndex;
+  const sources = JSON.parse(readFileSync(join(root, request.sources), "utf8")) as Sources;
+  const packageDir = join(root, index.directory);
+  const e2e = join(packageDir, "e2e");
+  const readFiles = new Set(index.read_files);
+  const own = (name: string) => request.spec_files[name] !== undefined && !readFiles.has(name);
+  const texts = new Map<string, string | undefined>();
+  const read: Read = (path) => {
+    const name = relative(root, path);
+    if (!texts.has(name)) {
+      const shared = sources[name];
+      if (!own(name) && shared?.[1] === null)
+        throw new Error(`EISDIR: illegal operation on a directory, read '${name}'`);
+      texts.set(
+        name,
+        own(name)
+          ? readFileSync(join(root, request.spec_files[name]), "utf8")
+          : shared && Buffer.from(shared[1] ?? "", "base64").toString("utf8")
+      );
+    }
+    return texts.get(name);
+  };
+  const group = programs(e2e, read, (directory, extensions, excludes, includes, depth) => {
+    const key = listingKey(root, directory, extensions, excludes, includes, depth);
+    const shared = index.listings[key];
+    if (shared === undefined) throw new Error(`The closure index lists no files for ${key}`);
+    return [
+      ...new Set([
+        ...shared.map((name) => join(root, name)),
+        ...ts.sys.readDirectory(directory, extensions, excludes, includes, depth),
+      ]),
+    ];
+  });
+  const sameOptions =
+    group.options.length === index.options.length &&
+    group.options.every((options, program) => listingKey(root, options) === index.options[program]);
+  const walked = new Map<string, string[]>();
+  const cache: ImportCache = {
+    get(path) {
+      const found = walked.get(path);
+      if (found !== undefined) return found;
+      const entry = index.modules[relative(root, path)];
+      const resolution = group.optionsOf(path).moduleResolution;
+      if (
+        !sameOptions ||
+        entry === undefined ||
+        entry.program !== group.programOf(path) ||
+        resolution === undefined ||
+        !CACHE_FREE_RESOLUTION.has(resolution) ||
+        entry.touched.some(own) ||
+        entry.probes.some((name) => request.spec_files[name] !== undefined)
+      )
+        return undefined;
+      return entry.direct.map((name) => join(root, name));
+    },
+    set(path, direct) {
+      walked.set(path, direct);
+    },
+  };
+  const closure = groupClosure(
+    e2e,
+    request.specs.map((spec) => join(packageDir, spec)),
+    request.stack,
+    read,
+    cache,
+    group.optionsOf
+  );
+  for (const path of closureInputs(closure, index.reads, root, packageDir)) {
+    const shared = sources[path];
+    if (!own(path) && shared === undefined)
+      throw new Error(`${path} is read by the closure but is no input of the action`);
+    const target = join(root, request.out, path);
+    mkdirSync(dirname(target), { recursive: true });
+    if (own(path)) {
+      copyFileSync(join(root, request.spec_files[path]), target);
+    } else if (shared !== undefined) {
+      if (shared[1] === null)
+        throw new Error(`${path} is a directory read by path; the closure copies only files`);
+      writeFileSync(target, Buffer.from(shared[1], "base64"));
+      chmodSync(target, shared[0]);
+    }
+  }
 }
 
 if (import.meta.main) {
   const [requestPath] = process.argv.slice(2);
   if (!requestPath) throw new Error("usage: bun browser-imports.ts <request.json>");
-  writeGroupInputs(JSON.parse(readFileSync(requestPath, "utf8")) as ClosureRequest, process.cwd());
+  const request = JSON.parse(readFileSync(requestPath, "utf8")) as
+    | ClosureRequest
+    | IndexRequest
+    | GroupRequest;
+  if ("sources" in request && "index" in request && "files" in request)
+    writeIndex(request, process.cwd());
+  else if ("sources" in request) writeGroup(request, process.cwd());
+  else writeGroupInputs(request, process.cwd());
 }

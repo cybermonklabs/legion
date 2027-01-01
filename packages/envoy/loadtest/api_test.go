@@ -217,7 +217,7 @@ func TestUploadWhoseSpecReadIsRefusedIsARefusalOfTheWrite(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			return
 		}
-		a, ok := answers[strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/"), "/text")]
+		a, ok := answers[strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/")]
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -280,11 +280,49 @@ func TestCallRetryAsksAgainAfterAnOutage(t *testing.T) {
 					}
 					return &http.Response{StatusCode: status, Body: http.NoBody}, nil
 				})}}
-				res := client.callRetry(t.Context(), "POST", "/api/v1/issues", who{}, map[string]any{})
+				res := client.callRetry(t.Context(), "POST", "/api/v2/issues", who{}, map[string]any{})
 				if res.status != tc.want || attempts != tc.attempts {
 					t.Fatalf("callRetry after a %d = %d in %d attempts, want %d in %d", tc.first, res.status, attempts, tc.want, tc.attempts)
 				}
 			})
+		})
+	}
+}
+
+func TestRouteRequestsKeepWindowCostAndTreeHeaders(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		line, path, person, agent string
+	}{
+		{"1 browser person GET /api/v2/references?to={key_ref} trees", "/api/v2/references?to=dispatch%3A%2F%2FLGA-1", "seed-reader", "loadgen/1 measured 7 loadgen-route-cost/references-to"},
+		{"1 cli agent GET /api/v2/references?from={key_ref}", "/api/v2/references?from=dispatch%3A%2F%2FLGA-1", "", "loadgen/1 measured 7 loadgen-route-cost/references-from"},
+		{"1 browser person GET /api/v2/issues/{key} trees", "/api/v2/issues/LGA-1", "seed-reader", "loadgen/1 measured 7"},
+	} {
+		t.Run(tc.line, func(t *testing.T) {
+			mix, err := parseRouteMix("test", tc.line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt := mix.Routes[0]
+			client := &api{base: "http://dispatch.example", token: "synthetic-token", client: &http.Client{Transport: apiTestTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodGet || r.URL.RequestURI() != tc.path || r.UserAgent() != tc.agent || r.Header.Get("X-Dispatch-User") != tc.person {
+					t.Errorf("request %s %s: headers %v", r.Method, r.URL, r.Header)
+				}
+				wantTrees, wantAuth := "", "Bearer synthetic-token"
+				if rt.Trees {
+					wantTrees = "1"
+				}
+				if tc.person != "" {
+					wantAuth = ""
+				}
+				if r.Header.Get("Dispatch-Trees") != wantTrees || r.Header.Get("Authorization") != wantAuth || r.Header.Get("If-None-Match") != "" {
+					t.Errorf("request headers %v, want trees %q, authorization %q and no validator", r.Header, wantTrees, wantAuth)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			})}}
+			if res := rt.call(t.Context(), client, tc.path, who{person: tc.person}, "loadgen/1 measured 7"); !res.ok() {
+				t.Fatalf("route request: %+v", res)
+			}
 		})
 	}
 }

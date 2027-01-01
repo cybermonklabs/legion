@@ -251,12 +251,13 @@ step_admission() {
   fi
   case "$path" in
     packages/dispatch/web/src/features/issue/issue-tab-list.ts)
-      [[ "$text" != *"{ id: ${quoted_word}, label: ${dq}Decisions${dq} }"* ]] || printf 'the Decisions tab' ;;
+      [[ "$text" != *"{ label: ${dq}Decisions${dq}, value: ${quoted_word} }"* ]] || printf 'the Decisions view' ;;
     packages/dispatch/web/src/components/Tabs.test.tsx)
       [[ "$text" != *"{ id: ${quoted_word}, label: ${dq}Decisions${dq} }"* ]] || printf 'test material: the Decisions tab' ;;
     packages/dispatch/web/src/features/issue/IssuePage.tsx)
       [[ "$text" != *"activeTab === ${quoted_word}"* && "$text" != *"activeTab !== ${quoted_word}"* &&
-        "$text" != *"label: ${dq}Decisions tab${dq}, tab: ${quoted_word} }"* ]] || printf 'the Decisions tab' ;;
+        "$text" != *"label: ${dq}Decisions view${dq}, tab: ${quoted_word} }"* &&
+        "$text" != *"treeView(${quoted_word})"* ]] || printf 'the Decisions view' ;;
     packages/dispatch/web/src/features/issue-page/page-words.ts)
       if [[ "$bare" == "${quoted_word}," && "$declaration" == PRESET_ORDER ]]; then
         printf 'the Decisions tab of the filter row (PRESET_ORDER)'
@@ -561,7 +562,7 @@ bun -e '
   const [, apiPath, rolesPath, ...words] = process.argv;
   const [api, roles] = await Promise.all([import(apiPath), import(rolesPath)]);
   const register = api.LegionGateRegisterRequest.shape.step;
-  const secret = (steps) => api.LegionControllerSecretResponse.safeParse({ secret: "s", designGateSteps: steps, watchedWorkflows: [] }).success;
+  const secret = (steps) => api.LegionControllerSecretResponse.safeParse({ secret: "s", designGateSteps: steps }).success;
   console.log(`DESIGN_GATE_STEPS=${roles.DESIGN_GATE_STEPS.join(",")}`);
   for (const word of words) {
     console.log(`register_${word}=${register.safeParse(word).success}`);
@@ -617,8 +618,8 @@ pass words "the matcher flags each of the ${#planted[@]} planted sentences"
 readonly api_dir="$root/packages/envoy/internal/dispatch/api"
 readonly page_path=docs/site/src/content/docs/dispatch/issues-and-projects.md
 for named in \
-  '"/api/v1/issues/{key}/decisions" route_api_v1_issues_{key}_decisions+get.go' \
-  '"/api/v1/artifacts/{id}/blocks/{block_id}/keep" route_api_v1_artifacts_{id}_blocks_{block_id}_keep+post.go'; do
+  '"/api/v1/issues/{key}/decisions" issues/route_api_v1_issues_{key}_decisions+get.go' \
+  '"/api/v1/artifacts/{id}/blocks/{block_id}/keep" documents/route_api_v1_artifacts_{id}_blocks_{block_id}_keep+post.go'; do
   route="${named% *}"
   route_file="$api_dir/${named##* }"
   [[ -r "$route_file" ]] || fail words "read the route description of $route" "$route_file cannot be read"
@@ -633,7 +634,7 @@ for named in \
   pass words "the description of $route calls the view no reading of the decisions document"
 done
 [[ -r "$root/$page_path" ]] || fail words "read $page_path" "it cannot be read"
-grep -q '\*\*Decisions\*\*' "$root/$page_path" || fail words "read $page_path" "it describes no Decisions tab"
+grep -q '\*\*Decisions\*\*' "$root/$page_path" || fail words "read $page_path" "it describes no Decisions view"
 while IFS= read -r sentence; do
   ! reads_the_document "$sentence" ||
     fail words "$page_path calls the view no reading of the decisions document" "$sentence"
@@ -647,6 +648,8 @@ readonly installed_legion=/opt/legion/bin/legion
 legion="$work/legion"
 go -C "$root/packages/daemon" build -ldflags "-X main.revision=$head_sha" -o "$legion" ./cmd/legion >"$work/build" 2>&1 ||
   fail config "build legion from packages/daemon/cmd/legion" "$(tail -n 20 "$work/build")"
+go -C "$root/packages/daemon" build -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$head_sha" -o "$work/legiond" ./cmd/legiond >"$work/build-daemon" 2>&1 ||
+  fail config "build legiond from packages/daemon/cmd/legiond" "$(tail -n 20 "$work/build-daemon")"
 printf 'legion build: %s, from %s/packages/daemon/cmd/legion\n' "$legion" "$root"
 readonly legion
 on_path="$(command -v legion || true)"

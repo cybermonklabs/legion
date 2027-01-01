@@ -1,6 +1,6 @@
 # Who reads the state
 
-`GET /legion/v1/state`, its observed view (`?view=observed`), `GET /legion/v1/issues/{key}/record` and `GET /legion/v1/issues/pod-release-records?issue=<KEY>`, whose records the state's issue carries too, answer only a caller that presents a credential of the daemon, and refuse every other with `403 Invalid state read credential` before the state is read (daemon API contract entry 20261130025255, state-read-credential).
+`GET /legion/v1/state`, its observed view (`?view=observed`) and `GET /legion/v1/issues/{key}/record` answer only a caller that presents a credential of the daemon, and refuse every other with `403 Invalid state read credential` before the state is read (daemon API contract entry 20261130025255, state-read-credential).
 Each daemon serves one project, so a credential of it reads that project's state and no other.
 Three credentials are admitted:
 
@@ -12,4 +12,4 @@ Three credentials are admitted:
   a role's own claim token, or the project's controller token for the controller.
   A role's `legion` tool presents its own on `read_record` and on the record read before each `handoff_complete`, and the controller's on `read_state`; a secret a later registration replaced is refused.
 
-A caller's address and the contract it states still choose the shape it is served, never whether it is served.
+The contract a caller states still chooses the shape it is served, never whether it is served; a caller that states none is served the daemon's own.

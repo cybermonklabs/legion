@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // Settings is one project's Legion setting: the daemon Dispatch reads that project's state from.
@@ -34,51 +36,86 @@ const settingsColumns = `project, state_url, created_by, updated_at`
 var ErrNoSettings = errors.New("this project has no Legion daemon configured")
 
 // StateChannel is the Postgres notification channel each record of a daemon's state announces
-// itself on, with the project as its payload, in the shape of delivery.SettingsChannel: a batch of
-// state events the intake applied, and a whole read (Intake.readWhole). Nothing in Dispatch's own
-// event log announces a remote daemon's state, so the intake's own write is what an open Legion
-// board hears (api/delivery_live_hub.go). A whole read announces itself whether or not it changed
-// an observation, since the board's header carries the read itself — when it was made, and why it
-// failed.
+// itself on, with the number of its new legion_reads row as its payload: a batch of state events the
+// intake applied, and a whole read (Intake.readWhole). Nothing in Dispatch's own event log announces
+// a remote daemon's state, so the intake's own write is what an open Legion board hears
+// (api/core/delivery_live_hub_intake.go). A whole read announces itself whether or not it changed an
+// observation, since the board's header carries the read itself — when it was made, and why it
+// failed. A write of a Legion setting makes no such row, so it announces itself with an empty
+// payload (NotifySettings), which stands for every project.
+//
+// Every login that can connect to the database can listen here, so the payload names no project:
+// ProjectsOfSignals reads which one a number stands for.
 const StateChannel = "dispatch_legion_state"
 
 // SettingsChannel is the Postgres notification channel a write of a Legion setting announces
-// itself on at commit, with the project as its payload (PutSettings, DeleteSettings): the channel
-// whose wake (pglisten.Hub) the server hands the intake, which reads the setting's daemon whole
-// where the write left the project no starting point (Intake.SettingsChanged).
+// itself on at commit, with an empty payload (PutSettings, DeleteSettings): the channel whose wake
+// (pglisten.Hub) the server hands the intake, which reads the setting's daemon whole where the
+// write left the project no starting point (Intake.SettingsChanged).
 const SettingsChannel = "dispatch_legion_settings"
 
-// Execer is what NotifyRead needs of its connection: the pool, or the transaction of the record it
-// announces.
+// Execer is what NotifySettings needs of its connection: the pool, or a transaction.
 type Execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// NotifyRead announces a record of project's daemon's state on StateChannel. Inside the record's
-// own transaction (applyBatch, recordRead) Postgres sends the announcement at the commit, so an
-// open board hears each record that committed and no record that did not.
-func NotifyRead(ctx context.Context, db Execer, project string) error {
-	if _, err := db.Exec(ctx, `select pg_notify($1, $2)`, StateChannel, project); err != nil {
-		return fmt.Errorf("announce the Legion state read of %s: %w", project, err)
+// NotifySettings announces a write of a Legion setting on StateChannel, so an open board shows it.
+func NotifySettings(ctx context.Context, db Execer) error {
+	if _, err := db.Exec(ctx, `select pg_notify($1, '')`, StateChannel); err != nil {
+		return fmt.Errorf("announce the write of a Legion setting: %w", err)
 	}
 	return nil
 }
 
-// ObservationsLockKey is the first key of the observations' lock, the transaction advisory lock
-// (ObservationsLockKey, 0) that every insert this build makes into legion_observations takes
-// immediately before it draws its ids, and holds to its commit (QueueLockObservations): a whole
-// read's (recordObservations), a batch of state events' (recordEvents) and a seeded history's
-// (legiontest's seeding.write). It is the change log's lock in shape (delivery's
-// lockChangesStatement, (6900, 0)) under the next key, which no other lock of the module takes. An
-// id this build draws is therefore drawn only once every row of this build below it has committed
-// or rolled back, so a reader that pages the table by id, the Legion facts consumer's cursor
-// (legionfacts' readObservationPage), never meets a row of this build below one it has read.
-// Without it the intake's runners, one per project, insert at once, and a row of one project could
-// commit after a higher id of another project that a reader had already passed. That is true of
-// this build's writers alone: the previous release's intake takes no such lock, so while a process
-// of that release serves, one of its inserts can commit below an id the cursor has passed. The
-// Legion facts consumer covers it by reading each project whole once no live process serves
-// another stamped build (legionfacts' legionProjects).
+// ProjectsOfSignals answers the projects that payloads of StateChannel stand for, and whether one
+// of them stands for every project, as the empty payload of a changed setting does. A number whose
+// legion_reads row is gone stands for none. A server of an older build sends the project's key,
+// which stands for itself.
+func ProjectsOfSignals(ctx context.Context, q store.Queryer, payloads []string) (projects []string, every bool, err error) {
+	every = slices.Contains(payloads, "")
+	reads, rest := pglisten.Numbers(payloads)
+	// kept for one release: keyed-notifications
+	for _, key := range rest {
+		if key != "" {
+			projects = append(projects, key)
+		}
+	}
+	if len(reads) == 0 {
+		return projects, every, nil
+	}
+	rows, err := q.Query(ctx, `select distinct project from legion_reads where id = any($1)`, reads)
+	if err != nil {
+		return nil, false, fmt.Errorf("read the projects of the announced Legion state: %w", err)
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, false, fmt.Errorf("read the projects of the announced Legion state: %w", err)
+	}
+	return append(projects, read...), every, nil
+}
+
+// QueueLockObservations queues the observations' lock, the transaction advisory lock
+// (advisorystore.ObservationsLockKey, 0), into batch, so the insert queued after it runs under it
+// in the batch's one round trip and holds it to the commit of the transaction the batch is sent
+// in, which sends it through locks (advisorystore.Batch.Send). Its wait lifts the session's
+// default statement_timeout and keeps any bound the transaction set of its own, as every registry
+// take that waits does (advisorystore's lockwait.go): another write of observations ahead holds
+// the lock to its commit.
+//
+// Every insert this build makes into legion_observations takes the lock immediately before it
+// draws its ids, and holds it to its commit: a whole read's (recordObservations), a batch of state
+// events' (recordEvents), a seeded history's (legiontest's seeding.write) and the load-test seed's
+// copy (dispatch-seed's copyLegionObservations). It is the change log's lock in shape
+// (advisorystore.DeliveryChangeLog, (6900, 0)) under the next key, which no other lock of the
+// module takes. An id this build draws is therefore drawn only once every row of this build below
+// it has committed or rolled back, so a reader that pages the table by id, the Legion facts
+// consumer's cursor (legionfacts' readObservationPage), never meets a row of this build below one
+// it has read. Without it the intake's runners, one per project, insert at once, and a row of one
+// project could commit after a higher id of another project that a reader had already passed.
+// That is true of this build's writers alone: the previous release's intake takes no such lock,
+// so while a process of that release serves, one of its inserts can commit below an id the cursor
+// has passed. The Legion facts consumer covers it by reading each project whole once no live
+// process serves another stamped build (legionfacts' legionProjects).
 //
 // After it a writer locks only what no transaction waiting for it holds, so the lock closes no
 // cycle: its project's legion_current rows (the insert's trigger), which nothing but an insert into
@@ -88,27 +125,26 @@ func NotifyRead(ctx context.Context, db Execer, project string) error {
 // either reaches this lock; FOR KEY SHARE on its projects row (its inserts' foreign keys), which
 // waits only for FOR UPDATE, a delete or a change of the key, none of which a writer takes; and the
 // notification queue's lock, which a transaction takes only as it commits.
-const ObservationsLockKey int32 = 6901
-
-// QueueLockObservations queues the observations' lock (ObservationsLockKey) into batch, so the
-// insert queued after it runs under it in the batch's one round trip and holds it to the commit of
-// the transaction the batch is sent in.
-func QueueLockObservations(batch *pgx.Batch) {
-	store.QueueExec(batch, "take the Legion observations' lock", `select pg_advisory_xact_lock($1, 0)`, ObservationsLockKey)
+func QueueLockObservations(batch *pgx.Batch, locks *advisorystore.Batch) {
+	take := advisorystore.LockLegionObservations()
+	sql, args := take.SQL()
+	store.QueueExec(batch, "take the Legion observations' lock", sql, args...)
+	locks.Track(batch.QueuedQueries[len(batch.QueuedQueries)-1], take)
 }
 
 // insertObservations runs insert, a statement that inserts into legion_observations, in tx under
-// the observations' lock (QueueLockObservations), the two in one round trip, and answers how many
+// the observations' lock (QueueLockObservations), in the lock's round trip, and answers how many
 // rows it inserted.
 func insertObservations(ctx context.Context, tx pgx.Tx, insert string, args ...any) (int64, error) {
 	batch := &pgx.Batch{}
-	QueueLockObservations(batch)
+	var locks advisorystore.Batch
+	QueueLockObservations(batch, &locks)
 	var inserted int64
 	batch.Queue(insert, args...).Exec(func(tag pgconn.CommandTag) error {
 		inserted = tag.RowsAffected()
 		return nil
 	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := locks.Send(ctx, tx, batch).Close(); err != nil {
 		return 0, err
 	}
 	return inserted, nil
@@ -270,7 +306,7 @@ func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool
 func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
 	err := resetCursor(ctx, tx, project, before, stateURL)
 	if err == nil {
-		_, err = tx.Exec(ctx, `select pg_notify($2, $1)`, project, SettingsChannel)
+		_, err = tx.Exec(ctx, `select pg_notify($1, '')`, SettingsChannel)
 	}
 	if err != nil {
 		return fmt.Errorf("forget where the Legion events of %s stood: %w", project, err)
@@ -280,11 +316,11 @@ func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL st
 
 // recordRead is the step every whole read's record takes inside its transaction (recordWhole):
 // the read's observations where it observed them (recordObservations), its legion_reads row of
-// kind `read` at the read's time, naming reason, its failure and its size (readBytes), and its
-// announcement on StateChannel (NotifyRead). It answers how many observations it wrote.
+// kind `read` at the read's time, naming reason, its failure and its size (readBytes), and that
+// row's announcement on StateChannel (insertRead). It answers how many observations it wrote.
 //
-// The board's header reads the newest legion_reads row as the last read, and its columns read the
-// newest observations, so the two commit together or not at all: a read whose observations
+// The board's header shows the newest legion_reads row that its reader may know, and its columns read
+// the newest observations, so the two commit together or not at all: a read whose observations
 // Postgres refuses leaves no row saying it succeeded over data it did not store.
 func recordRead(ctx context.Context, tx pgx.Tx, project, reason string, read *wholeRead) (written int64, err error) {
 	if read.observed {
@@ -297,20 +333,23 @@ func recordRead(ctx context.Context, tx pgx.Tx, project, reason string, read *wh
 		text := read.failure.Error()
 		failure = &text
 	}
-	if _, err := tx.Exec(ctx, insertRead, project, read.at, read.failure == nil, failure, readBytes(read.bytes), readKindRead, reason); err != nil {
-		return 0, fmt.Errorf("store the Legion state read of %s: %w", project, err)
-	}
-	if err := NotifyRead(ctx, tx, project); err != nil {
-		return 0, err
+	if _, err := tx.Exec(ctx, insertRead, project, read.at, read.failure == nil, failure, readBytes(read.bytes), readKindRead, reason, nil, StateChannel); err != nil {
+		return 0, fmt.Errorf("store and announce the Legion state read of %s: %w", project, err)
 	}
 	return written, nil
 }
 
-// insertRead appends one legion_reads row: project, read_at, ok, error, bytes, kind and reason.
-// recorded_at is the transaction's own time, its default.
+// insertRead appends one legion_reads row: project, read_at, ok, error, bytes, kind, reason and
+// projects (batchProjects). recorded_at is the transaction's own time, its default. It announces the
+// row's number on $9, StateChannel, which Postgres sends at the commit, so an open board hears each
+// record that committed and no record that did not.
 const insertRead = `
-	insert into legion_reads (project, read_at, ok, error, bytes, kind, reason)
-	values ($1, $2, $3, $4, $5, $6, $7)
+	with recorded as (
+		insert into legion_reads (project, read_at, ok, error, bytes, kind, reason, projects)
+		values ($1, $2, $3, $4, $5, $6, $7, $8::text[])
+		returning id
+	)
+	select pg_notify($9, id::text) from recorded
 `
 
 // readBytes is a whole read's size as its legion_reads row records it. bytes is an integer column
@@ -328,27 +367,27 @@ const (
 	readKindEvents = "events"
 )
 
-// ReadKinds are the kinds of read recorded for the Legion board.
-var ReadKinds = []string{readKindRead, readKindEvents}
-
-// ReadRetention is how long legion_reads keeps a read of a daemon. The Legion board reads the
-// newest row of a project and nothing reads an older one, so the rest are a week of history for
+// ReadRetention is how long legion_reads keeps a read of a daemon. The Legion board shows each reader
+// the newest row that is a whole read or names only projects that they see, which can be an older row
+// than another reader's and is kept whatever its age (PruneReads). The rest are a week of history for
 // whoever asks why a daemon stopped answering, or how late its events reached Dispatch
 // (recorded_at beside read_at). The table gains a row for each transaction of state events the
 // intake applies, which its last message writes (applyBatch), and one for each whole read.
 const ReadRetention = 7 * 24 * time.Hour
 
-// PruneReads deletes every read older than ReadRetention that is not its project's newest, and
-// answers how many it deleted: the table is append-only, a row per batch of state events and per
-// whole read, and the intake runs this after a batch at most once an hour (Intake.pruneHourly), as
-// delivery.PruneChanges keeps delivery_changes from the loop that writes it.
+// PruneReads deletes every read older than ReadRetention that no reader's board shows as the newest,
+// and answers how many it deleted: the table is append-only, a row per batch of state events and
+// per whole read, and the intake runs this after a batch at most once an hour (Intake.pruneHourly),
+// as delivery.PruneChanges keeps delivery_changes from the loop that writes it.
 //
-// Each project keeps its newest read whatever its age, because that row is the freshness the
-// board's header shows: a daemon nobody has read for a week reads as a stale read, never as a
-// daemon that was never read. The newest is the newest Dispatch wrote, by recorded_at and then id,
-// as the header reads it (api/legion_board.go): a batch's read_at is the daemon's clock and a whole
-// read's is Dispatch's, so read_at does not order the two kinds. The cutoff is the database's own
-// now(), so one clock decides whichever replica prunes.
+// Each reader keeps the newest read that they see whatever its age, because that row is the
+// freshness the board's header shows: a daemon nobody has read for a week reads as a stale read,
+// never as a daemon that was never read. A whole read is seen by everyone, and a batch by whoever
+// sees each of its projects, so a read goes once a newer one is seen by all who see it. The newest
+// is the newest Dispatch wrote, by recorded_at and then id, as the header reads it
+// (api/core/legion_board.go): a batch's read_at is the daemon's clock and a whole read's is
+// Dispatch's, so read_at does not order the two kinds. The cutoff is the database's own now(), so
+// one clock decides whichever replica prunes.
 func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
 	tag, err := pool.Exec(ctx, `
 		delete from legion_reads old
@@ -356,6 +395,7 @@ func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
 		  and exists (
 		    select 1 from legion_reads newer
 		    where newer.project = old.project and (newer.recorded_at, newer.id) > (old.recorded_at, old.id)
+		      and (newer.kind = 'read' or old.kind = 'events' and (old.projects is null or newer.projects <@ old.projects))
 		  )
 	`, ReadRetention)
 	if err != nil {

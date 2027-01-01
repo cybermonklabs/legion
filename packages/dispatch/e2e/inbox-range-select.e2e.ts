@@ -12,7 +12,7 @@ import {
   patchIssue,
 } from "./api";
 import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
-import { listTrigger, openFilterPanel, pickFromList } from "./filters";
+import { barAction, listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
 import { drawer } from "./inbox-drawer";
 import { pressDone } from "./inbox-filter";
@@ -27,6 +27,7 @@ import {
 } from "./inbox-pane";
 import {
   asSession,
+  COMPACT_VIEWPORT_WIDTH,
   replyRowId,
   seedBulkReplyThreads,
   seedCommentThread,
@@ -34,18 +35,18 @@ import {
 } from "./inbox-threads";
 import { bandHeadings, drawnIds } from "./inbox-view";
 import { showLoadedRow } from "./inbox-window";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
 const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 
-const SNOOZE_PATH = /^\/api\/v1\/me\/asks\/([^/]+)\/snooze$/;
+const SNOOZE_PATH = /^\/api\/v2\/me\/marks\/ask\/([^/]+)$/;
 
 async function inboxPage(
   context: BrowserContext,
   address = "/",
-  width = READING_PANE_WIDTH
+  width = COMPACT_VIEWPORT_WIDTH
 ): Promise<Page> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
@@ -56,7 +57,7 @@ async function inboxPage(
 async function dismissedPage(
   context: BrowserContext,
   count: number,
-  width = READING_PANE_WIDTH
+  width = SPLIT_WIDTH
 ): Promise<{ page: Page; loaded: string[] }> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
@@ -91,7 +92,7 @@ function mark(page: Page, id: string): Locator {
 function markedIds(within: Page | Locator): Promise<string[]> {
   return rows(within).evaluateAll((nodes) =>
     nodes
-      .filter((node) => node.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked)
+      .filter((node) => node.querySelector('[role="checkbox"][aria-checked="true"]') !== null)
       .map((node) => node.getAttribute("data-inbox-row") ?? "")
   );
 }
@@ -105,9 +106,7 @@ async function expectCount(page: Page, count: number): Promise<void> {
 }
 
 async function barCount(page: Page): Promise<number | null> {
-  // Its one caller is an `expect.poll`, which reads again while the bar is not drawn yet.
   if ((await bar(page).count()) === 0) return null;
-  // The same poll reads the bar's words again until they count the run it waits for.
   const counted = /(\d+) selected/.exec((await bar(page).textContent()) ?? "");
   return counted === null ? null : Number(counted[1]);
 }
@@ -151,7 +150,7 @@ function firstMarkInSight(page: Page): Promise<string | undefined> {
   return inboxList(page).evaluate((list) => {
     const seen = list.getBoundingClientRect();
     return [...list.querySelectorAll<HTMLElement>("[data-inbox-row]")].find((node) => {
-      const box = node.querySelector('input[type="checkbox"]')?.getBoundingClientRect();
+      const box = node.querySelector('[role="checkbox"]')?.getBoundingClientRect();
       return box !== undefined && box.top >= seen.top && box.bottom <= seen.bottom;
     })?.dataset.inboxRow;
   });
@@ -236,8 +235,6 @@ function listRoom(page: Page): Promise<{ above: number; below: number }> {
 }
 
 async function selectWithKeys(page: Page, ids: readonly string[], to: number): Promise<void> {
-  // Each caller reads this once the selection stands on one row, and nothing moves it before
-  // the keys below.
   const from = ids.indexOf((await selectedRow(page).getAttribute("data-inbox-row")) ?? "");
   for (let at = from; at !== to; at += to > from ? 1 : -1) {
     await page.keyboard.press(to > from ? "j" : "k");
@@ -248,7 +245,6 @@ async function selectWithKeys(page: Page, ids: readonly string[], to: number): P
 type FocusKind = "body" | "checkbox" | "empty" | "other" | "row" | "stop";
 
 async function focusWords(page: Page, order: readonly string[] = []): Promise<string> {
-  // Words for a failure message, read once where the caller has already settled the focus.
   const { inRow, kind } = await page.evaluate((): { inRow: string | null; kind: FocusKind } => {
     const active = document.activeElement;
     const inRow = active?.closest("[data-inbox-row]")?.getAttribute("data-inbox-row") ?? null;
@@ -256,7 +252,7 @@ async function focusWords(page: Page, order: readonly string[] = []): Promise<st
       return { inRow, kind: "body" };
     }
     if (active.hasAttribute("data-inbox-row")) return { inRow, kind: "row" };
-    if (inRow !== null && active instanceof HTMLInputElement && active.type === "checkbox") {
+    if (inRow !== null && active.matches('[role="checkbox"]')) {
       return { inRow, kind: "checkbox" };
     }
     if (active.hasAttribute("data-inbox-empty")) return { inRow, kind: "empty" };
@@ -284,6 +280,24 @@ async function rootWords(page: Page, id: string, what: string): Promise<string> 
   return words;
 }
 
+async function expectThreadShown(
+  scope: Locator,
+  id: string,
+  words: string,
+  message: string
+): Promise<void> {
+  const root = id.startsWith("reply:") ? id.slice("reply:".length) : "";
+  expect(root, `${message}: the row ${id} is a Reply thread's row`).not.toBe("");
+  await expect(
+    scope.locator(`article[data-inbox-thread-card="${root}"]`),
+    `${message}: the open card is the row's thread`
+  ).toBeVisible();
+  await expect(
+    scope.locator(`article[data-inbox-thread-card="${root}"] [data-inbox-thread-turn="${root}"]`),
+    `${message}: its root turn reads the thread's root`
+  ).toContainText(words);
+}
+
 async function expectSelected(page: Page, id: string, what: string): Promise<void> {
   const current = await inboxList(page)
     .locator('[data-inbox-row][aria-current="true"]')
@@ -292,10 +306,7 @@ async function expectSelected(page: Page, id: string, what: string): Promise<voi
     id,
   ]);
   const words = await rootWords(page, id, what);
-  await expect(
-    inboxPane(page).locator("[data-inbox-thread-subject]"),
-    `the reading pane shows ${what}'s thread`
-  ).toHaveText(words);
+  await expectThreadShown(inboxPane(page), id, words, `the reading pane shows ${what}'s thread`);
 }
 
 function pressesOf(posted: readonly Request[]): { restore: boolean; threads: string[] }[] {
@@ -377,7 +388,7 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     const snoozed: string[] = [];
     page.on("request", (request) => {
       const ask = SNOOZE_PATH.exec(new URL(request.url()).pathname)?.[1];
-      if (request.method() === "PUT" && ask !== undefined) snoozed.push(ask);
+      if (request.method() === "PATCH" && ask !== undefined) snoozed.push(ask);
     });
     await mark(page, band[0] ?? "").click();
     await mark(page, band[3] ?? "").click({ modifiers: ["Shift"] });
@@ -459,7 +470,7 @@ test("the anchor of a range is the row marked last without the shift key", async
     const page = await alice.newPage();
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(`${error.name}: ${error.message}`));
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await page.goto("/");
     await expect(rows(page)).toHaveCount(14);
     const drawn = await drawnIds(inboxList(page));
@@ -551,7 +562,7 @@ test("the anchor of a range is the row marked last without the shift key", async
     await expectCount(page, 3);
     expect(await markedIds(page)).toEqual(filtered.slice(1, 4));
     await expect(alerts, "no alert after changing the range with the anchor hidden").toHaveCount(0);
-    await page.getByRole("button", { name: "Clear filters" }).click();
+    await (await barAction(page, "Clear filters")).click();
     await expect(rows(page)).toHaveCount(drawn.length);
     await clear();
 
@@ -643,7 +654,7 @@ test("one Dismiss over a range of 300 rows is one request", async ({ browser }) 
     await seedBulkReplyThreads({ count: 4, issueKey: backup.key, prefix: "Backup" });
     await page.reload();
     await expect(rows(page)).toHaveCount(50 + 4 + 4);
-    await page.route("**/api/v1/me/asks/*/snooze", () => undefined);
+    await page.route("**/api/v2/me/marks/ask/*", () => undefined);
     await selectRow(page, ask);
     await pickFromList(page.locator("[data-inbox-snooze]").first(), "Tomorrow");
     await inboxList(page)
@@ -830,7 +841,7 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
 
   const alice = await asUser(browser, "alice");
   try {
-    const page = await inboxPage(alice, "/agents", READING_PANE_WIDTH - 256);
+    const page = await inboxPage(alice, "/agents", 1024);
     await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
@@ -864,8 +875,6 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
     ).toBe(true);
 
     await words.scrollIntoViewIfNeeded();
-    // The count of eleven above waited for the list's rows, and nothing moves this card between
-    // the scroll and the drag.
     const box = await words.boundingBox();
     if (box === null) throw new Error("the row's quoted words are not drawn");
     await page.mouse.move(box.x + 1, box.y + box.height / 2);
@@ -892,7 +901,6 @@ test("a range Dismiss hands the focus to a row that stays", async ({ browser }) 
   try {
     const page = await inboxPage(alice);
     await expect(rows(page)).toHaveCount(12);
-    // The count above waited for all twelve rows, and nothing moves them before the keys do.
     const drawn = await drawnIds(inboxList(page));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", drawn[0] ?? "");
     await page.mouse.move(0, 0);
@@ -1527,10 +1535,12 @@ test("at 390 px a range action that takes the row the reading view shows hands t
       await holdsFocus(paneScroller(page)),
       `the focus is on the reading view's scroll area; it is on ${await focusWords(page, drawn)}`
     ).toBe(true);
-    await expect(
-      readingView(page).locator("[data-inbox-thread-subject]"),
+    await expectThreadShown(
+      readingView(page),
+      third,
+      thirdWords,
       "the reading view shows row 3's thread"
-    ).toHaveText(thirdWords);
+    );
   } finally {
     await alice.close();
   }
@@ -1584,7 +1594,7 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
@@ -1777,8 +1787,6 @@ test("beside the reading column, j from the focused selected row that the Dismis
     await pickLoadedRow(page, loaded, anchoredId);
     const anchorView = inboxPane(page).locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchorView).toBeVisible();
-    // One read is safe here: the column was just shown, elementHandle waits for its
-    // scroller to attach, and the row keeps it only to check the next thread replaces it.
     const oldScroller = await paneScroller(page).elementHandle();
     if (oldScroller === null) throw new Error("the document column has no scroller");
     await paneScroller(page).focus();
@@ -1862,8 +1870,6 @@ test("Escape then a step before the Dismissed window draws keeps the latest row 
     const anchorView = inboxPane(page).locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchorView).toBeVisible();
     await paneScroller(page).focus();
-    // One read is safe here: the column was just shown, elementHandle waits for its
-    // scroller to attach, and the row keeps it only to check the next thread replaces it.
     const oldScroller = await paneScroller(page).elementHandle();
     if (oldScroller === null) throw new Error("the anchored column has no scroller");
     await showLoadedRow(page, loaded, loaded[Math.floor(loaded.length / 2)] ?? "");
@@ -1909,7 +1915,7 @@ test("Escape then a step before the Dismissed window draws keeps the latest row 
   }
 });
 
-for (const width of [1000, READING_PANE_WIDTH]) {
+for (const width of [1000, SPLIT_WIDTH]) {
   // SLOW(>=2s): a loaded Dismissed range crosses the drawn boundary, contracts, then restores.
   test(`${width === 1000 ? "" : "beside the reading column, "}Shift+J draws its next row before extending the range, and Shift+K contracts it`, async ({
     browser,
@@ -1931,7 +1937,7 @@ for (const width of [1000, READING_PANE_WIDTH]) {
       const destination = loaded[at + 1] ?? "";
       expect(destination).not.toBe("");
       await expect(row(page, destination)).toHaveCount(0);
-      if (width === READING_PANE_WIDTH) {
+      if (width === SPLIT_WIDTH) {
         const before = await scrollPositions(page);
         await selectRow(page, boundary);
         await page.mouse.move(0, 0);

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -109,16 +111,6 @@ func PointerKinds() []string {
 	kinds := make([]string, 0, len(pointerRules))
 	for _, rule := range pointerRules {
 		if !rule.placement {
-			kinds = append(kinds, rule.kind)
-		}
-	}
-	return kinds
-}
-
-func PlacementKinds() []string {
-	kinds := make([]string, 0, len(pointerRules))
-	for _, rule := range pointerRules {
-		if rule.placement {
 			kinds = append(kinds, rule.kind)
 		}
 	}
@@ -290,7 +282,7 @@ func planRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID st
 	if pointer.Kind == TuplePartOf {
 		return nil, errors.New("a part_of tuple is the node's place, which its parent route moves: it is never retargeted")
 	}
-	if _, err := tx.Exec(ctx, NodeRowLockSQL, pointer.FromKind, pointer.FromID); err != nil {
+	if err := store.ExecLockWait(ctx, tx, NodeRowLockSQL, pointer.FromKind, pointer.FromID); err != nil {
 		return nil, fmt.Errorf("lock the node whose %s tuple moves: %w", pointer.Kind, err)
 	}
 	held, err := CurrentOut(ctx, tx, pointer.FromKind, pointer.FromID, []string{pointer.Kind})

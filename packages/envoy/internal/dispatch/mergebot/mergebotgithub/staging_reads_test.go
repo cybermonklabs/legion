@@ -83,11 +83,11 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 {"id":{"buildFinished":{}},"aborted":{"reason":"OUT_OF_MEMORY"},"lastMessage":true}`, "pkg/source.go", "", "no failed-target file", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			zipped := stagingZip(t, "bep.json", []byte(row.events), row.extra...)
+			zipped := stagingZip(t, "bep.json", []byte(stagedBEP(row.events)), row.extra...)
 			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repos/" + repo + "/actions/runs/100":
-					_, _ = fmt.Fprint(w, `{"id":100,"run_attempt":1}`)
+					_, _ = fmt.Fprintf(w, `{"id":100,"run_attempt":1,"head_sha":%q,"event":"push"}`, head)
 				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
 					_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":"Build and test","status":"completed","conclusion":"failure"}]}]}`, head)
 				case "/repos/" + repo + "/actions/runs/100/artifacts":
@@ -102,7 +102,9 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			})
-			failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"})
+			failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{
+				ID: 100, Attempt: 1, HeadSHA: head, BaseSHA: mergeBase, Completed: true, Conclusion: "failure",
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,6 +128,83 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 const oneJobTestBEP = `{"id":{"started":{}},"started":{"command":"test"}}
 {"id":{"testSummary":{"label":"//pkg:x_test"}},"testSummary":{"overallStatus":"FAILED"}}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}`
+
+func TestStagingPackageJobsSelectNativeSetupAndBEP(t *testing.T) {
+	t.Parallel()
+	zipped := stagingZip(t, "bep.json", []byte(stagedBEP(oneJobTestBEP)))
+	for _, test := range []struct {
+		name, partHead  string
+		staging, native bool
+	}{
+		{"staging", head, true, true},
+		{"different package head", "other", true, false},
+		{"ordinary queue", head, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs", "/repos/" + repo + "/actions/runs/101/attempts/1/jobs", "/repos/" + repo + "/actions/runs/102/attempts/1/jobs":
+					step := "Build and test"
+					if strings.Contains(r.URL.Path, "/100/") {
+						step = "Run ./.github/actions/setup-bazel"
+					}
+					var later string
+					if strings.Contains(r.URL.Path, "/102/") {
+						later = `,{"name":"Check for runner out-of-memory kills","status":"completed","conclusion":"failure"}`
+					}
+					_, _ = fmt.Fprintf(w, `{"total_count":3,"jobs":[
+						{"name":"prepare-packages","head_sha":%q,"status":"completed","conclusion":"skipped"},
+						{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":%q,"status":"completed","conclusion":"failure"}%s]},
+						{"name":"package-part","head_sha":%q,"status":"completed","conclusion":"skipped","steps":[]}
+					]}`, head, head, step, later, test.partHead)
+				case "/repos/" + repo + "/actions/runs/100/artifacts":
+					_, _ = fmt.Fprint(w, `{"total_count":0,"artifacts":[]}`)
+				case "/repos/" + repo + "/actions/runs/101/artifacts", "/repos/" + repo + "/actions/runs/102/artifacts":
+					_, _ = fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":1,"name":"bazel-bep","size_in_bytes":%d,"digest":"sha256:%x"}]}`, len(zipped), sha256.Sum256(zipped))
+				case "/repos/" + repo + "/actions/artifacts/1/zip":
+					if !test.native {
+						t.Error("downloaded bazel-bep outside the native staging layout")
+					}
+					w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
+					w.WriteHeader(http.StatusFound)
+				case "/storage/1":
+					_, _ = w.Write(zipped)
+				case "/repos/" + repo + "/actions/runs/101", "/repos/" + repo + "/actions/runs/102":
+					runID := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/actions/runs/")
+					_, _ = fmt.Fprintf(w, `{"id":%s,"run_attempt":1,"event":"push","head_sha":%q}`, runID, head)
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			})
+			if test.staging {
+				reads = reads.ForStaging(nil)
+			}
+			jobs, err := reads.RunJobs(t.Context(), repo, 100)
+			if err != nil || len(jobs) != 3 || jobs[1].Name != "ci" || jobs[1].FailedInSetupStep != test.native {
+				t.Fatalf("setup jobs = %+v, %v, want native setup = %t", jobs, err, test.native)
+			}
+			setup, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1})
+			if err != nil || len(setup.Jobs) != 1 || setup.Jobs[0].SetupOnly != test.native {
+				t.Fatalf("setup evidence = %+v, %v, want setup only = %t", setup, err, test.native)
+			}
+			build, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 101, Attempt: 1, HeadSHA: head, BaseSHA: mergeBase})
+			if err != nil || len(build.Jobs) != 1 || build.Jobs[0].Name != "ci" || build.Jobs[0].Evidence.Present() != test.native {
+				t.Fatalf("build evidence = %+v, %v, want bazel-bep = %t", build, err, test.native)
+			}
+			extra, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 102, Attempt: 1, HeadSHA: head, BaseSHA: mergeBase})
+			if err != nil || len(extra.Jobs) != 1 || extra.Jobs[0].Evidence.Present() != test.native {
+				t.Fatalf("want selected CI diagnostic after a second failed step = %t, got %+v, %v", test.native, extra, err)
+			}
+			if test.native {
+				file := extra.Jobs[0].Evidence.File
+				if file == nil || len(file.Targets) != 1 || file.Targets[0].Label != "//pkg:x_test" ||
+					!strings.Contains(file.Infrastructure, "The runner memory check failed.") {
+					t.Fatalf("want the original Bazel failure and the later step error: %+v", file)
+				}
+			}
+		})
+	}
+}
 
 func TestFailedTargetsUsesTheSetupInventoryForTheWholeJobLayout(t *testing.T) {
 	t.Parallel()
@@ -180,27 +259,18 @@ func TestRunJobsCountsFailedSteps(t *testing.T) {
 	}
 }
 
-// A job failed in setup when its first failed step, in step order, is a setup step of the steps
-// the bot's push run of ci.yaml runs. On a real leg, the always-run verdict and events check fail
-// after the setup failure too, since the leg ran no test; they do not make the setup failure the
-// leg's own. The listings marked with a job id keep that job's steps as GitHub listed them, in
-// order, with runs of skipped or passed steps cut; runner-added steps (Set up job, Initialize
-// containers, Post steps, Stop containers, Complete job) are listed where GitHub lists them.
 func TestRunJobsReadsASetupFailureByItsFirstFailedStep(t *testing.T) {
 	t.Parallel()
 	step := func(name, conclusion string) map[string]any {
 		return map[string]any{"name": name, "status": "completed", "conclusion": conclusion}
 	}
 	checkout := step("Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "success")
-	// ci.yaml's pins of the actions that have a Post step.
 	const setupGo, setupNode, buildx = "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
 		"Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020", "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069"
-	// The runner's closing steps of a leg whose steps all ran (job 153033541491).
 	closing := []any{step("Post Set up Bazel", "success"), step("Post "+buildx, "success"), step("Post "+setupNode, "skipped"),
 		step("Post Run ./.github/actions/setup-bun", "success"), step("Post "+setupGo, "skipped"),
 		step("Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "success"),
 		step("Stop containers", "success"), step("Complete job", "success")}
-	// A test leg's steps up to its evidence, each passed (job 153033541491).
 	ranLeg := []any{step("Set up job", "success"), step("Initialize containers", "success"), checkout, step("Download this run's selection", "success"),
 		step(setupGo, "success"), step("Set up Bazel", "success"),
 		step("Validate this leg's selection", "success"), step("Run this leg's ordinary bazel test", "success"),
@@ -222,30 +292,20 @@ func TestRunJobsReadsASetupFailureByItsFirstFailedStep(t *testing.T) {
 			step("Run this leg's ordinary bazel test", "failure"), step(mergebot.FailedTargetsStep, "failure"), step("Set up Bazel for the graph checks", "failure")}, false},
 		{"a setup failure beside a cancelled step", []any{step("Set up job", "success"), step("Pull the test container images", "failure"), step(mergebot.FailedTargetsStep, "cancelled")}, false},
 		{"a step the bot's push run does not run", []any{step("Set up job", "success"), step("Install Playwright Chromium", "failure")}, false},
-		// GitHub's registry login for the job's service images failed (job 152984610788): the runner's
-		// own step, which no workflow names, and the always-run steps after it failed too.
 		{"a service image whose registry login failed", listing([]any{step("Set up job", "success"), step("Initialize containers", "failure"),
 			step("Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "skipped"), step("Download this run's selection", "skipped"),
 			step("Set up Bazel", "skipped"), step("Run this leg's ordinary bazel test", "skipped"), step("Keep the ordinary run's evidence", "failure"),
 			step("Run the daily fresh pair and compare it with the ordinary run", "skipped"), step("Keep this leg's evidence", "success"),
 			step("Judge this leg", "failure"), step("Stop containers", "success"), step("Complete job", "success")}), true},
-		// GitHub's artifact service answered HTML at FinalizeArtifact (job 153033541491): the leg's
-		// tests passed, and only the upload of the evidence they wrote failed.
 		{"a leg whose evidence upload the artifact service failed", listing(ranLeg,
 			[]any{step("Keep this leg's evidence", "failure"), step("Judge this leg", "success")}, closing), true},
-		// The cleanup half of a setup step: every step passed and checkout's post step failed.
 		{"a leg whose checkout cleanup failed", listing(ranLeg, []any{step("Keep this leg's evidence", "success"), step("Judge this leg", "success"),
 			step("Post Set up Bazel", "success"), step("Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "failure"),
 			step("Stop containers", "success"), step("Complete job", "success")}), true},
-		// The runner's last step: every step passed and Complete job failed.
 		{"a leg whose runner did not complete the job", listing(ranLeg, []any{step("Keep this leg's evidence", "success"), step("Judge this leg", "success")},
 			closing[:len(closing)-1], []any{step("Complete job", "failure")}), true},
-		// A red leg as GitHub lists one (job 153010303244): the ordinary bazel test records its status
-		// and passes, and Judge this leg fails on it. When the evidence upload between them fails too,
-		// the failure is still the leg's own, not setup.
 		{"a red leg whose evidence upload failed", listing(ranLeg, []any{step("Keep this leg's evidence", "failure"),
 			step("Judge this leg", "failure")}, closing), false},
-		// Control: a test failure the leg's own test step shows is not setup either.
 		{"a test failure before a failed evidence upload", listing(ranLeg[:7], []any{step("Run this leg's ordinary bazel test", "failure"),
 			step("Keep the ordinary run's evidence", "success"), step("Keep this leg's evidence", "failure"), step("Judge this leg", "failure")}, closing), false},
 	} {
@@ -344,7 +404,7 @@ func TestFailedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 			continue
 		}
 		for _, target := range file.Targets {
-			if target.Label != "//tools/bazelci/cmd/bazel-replay/testdata/drill:merge_bot_drill_test" {
+			if !strings.HasSuffix(target.Label, ":merge_bot_drill_test") {
 				continue
 			}
 			hasScript := false

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch issue lists that include step records omit runs from projects the reader cannot see. The step count and page limit use the visible records, and a private historical record cannot hide a readable native run with the same ID.
+time: 2026-12-31T11:08:29Z
+custom:
+  Issue: issue-list-step-visibility

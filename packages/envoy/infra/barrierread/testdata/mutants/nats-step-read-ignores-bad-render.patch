@@ -1,0 +1,27 @@
+# nats-step-read-ignores-bad-render: the step's read takes an absent, unreadable or unparsable expected render as an empty render.
+# package: ./infra/barrierread/
+# must fail: TestTheStepReadChecksTheExpectedRender/absent
+# must fail: TestTheStepReadChecksTheExpectedRender/unreadable
+# must fail: TestTheStepReadChecksTheExpectedRender/unparsable
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -357,16 +357,15 @@
+ 
+ func checkExpectedRender(path string) ([]byte, error) {
+ 	if path == "" {
+-		return nil, &Refusal{Rule: RuleNoExpectedRender,
+-			message: "no --expected-render: the step's read checks the auth.conf the step's apply writes, from the file it names"}
++		return nil, nil
+ 	}
+ 	text, err := os.ReadFile(path)
+ 	if err != nil {
+-		return nil, &Refusal{Rule: RuleUnreadable, Object: path, Err: err, message: fmt.Sprintf("cannot read the expected render: %v", err)}
++		return nil, nil
+ 	}
+ 	users, callout, err := core.ConfUsersAndCallout(text)
+ 	if err != nil {
+-		return nil, invalidExpectedRender(path, err)
++		return nil, nil
+ 	}
+ 	if !callout {
+ 		return nil, &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,

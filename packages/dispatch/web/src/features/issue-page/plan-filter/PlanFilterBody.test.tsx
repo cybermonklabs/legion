@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:te
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode, RefObject } from "react";
+import { type ReactNode, type RefObject, Suspense } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
@@ -258,6 +258,7 @@ function renderBody(
     reads = ANSWERED,
     reveal,
     sizes,
+    wrap,
     written,
     ...beside
   }: BodyGiven & {
@@ -269,6 +270,8 @@ function renderBody(
     reads?: PlanReads;
     reveal?: readonly TreeNode[];
     sizes?: Readonly<Record<string, number>>;
+    /** What the body is drawn inside, for a case that needs a Suspense boundary over it. */
+    wrap?: (drawn: ReactNode) => ReactNode;
     written?: readonly string[];
   } = {}
 ): DrawnBody {
@@ -343,14 +346,23 @@ function renderBody(
       </MemoryRouter>
     </ReferenceNamesProvider>
   );
+  const drawn = (
+    shown: TreeNode,
+    held: PlanReads,
+    names: PublishedReferences,
+    given: BodyGiven
+  ): ReactNode => {
+    const body = draw(shown, held, names, given);
+    return wrap === undefined ? body : wrap(body);
+  };
   const view = render(
-    draw(root, reads, published ?? publishedFor(root), beside),
+    drawn(root, reads, published ?? publishedFor(root), beside),
     container === undefined ? {} : { container }
   );
   return {
     ...view,
     redraw: (shown, held, names, given) =>
-      view.rerender(draw(shown, held, names ?? publishedFor(shown), given ?? beside)),
+      view.rerender(drawn(shown, held, names ?? publishedFor(shown), given ?? beside)),
   };
 }
 
@@ -375,7 +387,7 @@ function focusedRow(): string | null {
 }
 
 async function showSteps(view: RenderResult): Promise<void> {
-  await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.steps }));
+  await userEvent.click(view.getByRole("button", { name: "Tasks" }));
 }
 
 const MINUTE = 60_000;
@@ -431,9 +443,7 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
     expect(view.getByRole("button", { name: PLAN_WORDS.chart }).getAttribute("aria-pressed")).toBe(
       "true"
     );
-    expect(view.getByRole("button", { name: PLAN_WORDS.steps }).getAttribute("aria-pressed")).toBe(
-      "false"
-    );
+    expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("false");
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
     // One planned bar per step, 30 minutes long, each starting where the step it needs ends:
     // the first, which needs nothing and has no Legion task, at now. Its row says its estimate.
@@ -721,6 +731,59 @@ test("an address naming a step puts the focus on its bar's row", async () => {
   }
 });
 
+// The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides this
+// page instead of taking it away. A Back drawn before that code arrives draws the same chart
+// again, with the state it already held: the browser dropped the focus of the row while the page
+// was hidden, and the chart lands the address's step again. The browser row that meets this is
+// "the Plan chart drawn again after the shell's fallback lands the address's step" in
+// `e2e/issue-page-k.e2e.ts`.
+test("the chart drawn again after the shell's fallback lands the address's step again", async () => {
+  setViewport(1440);
+  const named = task("t2", { needs: ["t1"] });
+  const root = issue([task("t1"), named]);
+  const code = Promise.withResolvers<void>();
+  const held: { loading?: Promise<void> } = {};
+  const Hold = (): null => {
+    if (held.loading !== undefined) throw held.loading;
+    return null;
+  };
+  const view = renderBody(root, {
+    reveal: [root, named],
+    wrap: (drawn) => (
+      <Suspense fallback={<p>A page is loading</p>}>
+        <Hold />
+        {drawn}
+      </Suspense>
+    ),
+  });
+  try {
+    await waitFor(() => expect(focusedRow()).toBe(D("t2")));
+
+    held.loading = code.promise;
+    await act(async () => {
+      view.redraw(root, ANSWERED);
+    });
+    expect(
+      view.queryByText("A page is loading"),
+      "the page was taken away instead of hidden under the fallback"
+    ).not.toBeNull();
+    // The browser drops the focus of an element it no longer draws.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+
+    held.loading = undefined;
+    await act(async () => {
+      code.resolve();
+      view.redraw(root, ANSWERED);
+    });
+    await waitFor(
+      () => expect(focusedRow(), "the chart drawn again landed on no step").toBe(D("t2")),
+      { timeout: 5_000 }
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an address opened before the reads answer lands on its step once they answer", async () => {
   setViewport(1440);
   const named = task("t2", { needs: ["t1"] });
@@ -802,11 +865,9 @@ test("the control switches to the ordered steps, which are the outline's own row
   try {
     await waitFor(() => expect(focusedRow()).toBe(D("t1")));
     await showSteps(view);
-    expect(document.activeElement).toBe(view.getByRole("button", { name: PLAN_WORDS.steps }));
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "Tasks" }));
     expect(view.container.querySelectorAll("[data-plan-chart]")).toHaveLength(0);
-    expect(view.getByRole("button", { name: PLAN_WORDS.steps }).getAttribute("aria-pressed")).toBe(
-      "true"
-    );
+    expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("true");
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
     const step = rowOf(view, "t3");
     expect(step.textContent).toContain("Task t1");
@@ -932,7 +993,7 @@ test("a step's row waits on the page's read for a reference the page asks for", 
   const rowWords = () => rowOf(view, "t1").querySelector("[data-node-words]")?.textContent ?? "";
   try {
     await showSteps(view);
-    await waitFor(() => expect(rowWords()).toContain(words));
+    await waitFor(() => expect(rowWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`));
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.redraw(root, ANSWERED, publishedNames(new Map([[address, name]])));
     await waitFor(() => expect(rowWords()).toContain(`See ${name} first.`));
@@ -1058,7 +1119,7 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const view = renderSlot(slotClient(), issueRead());
   try {
-    const steps = () => view.getByRole("button", { name: PLAN_WORDS.steps });
+    const steps = () => view.getByRole("button", { name: "Tasks" });
     const card = () => rowOf(view, "t2").querySelector("[data-node-card]")?.className;
     await showSteps(view);
     act(() => rowOf(view, "t2").focus());
@@ -1875,11 +1936,14 @@ test("a need the tree has not named draws no empty need and no '· needs' with n
 // slot, what it draws while each of its reads is out, refused or moved by a refresh (check
 // v-reads).
 
-// R4: the chart allows one tick for each 48 px of its axis column, and never more than 12: no tick
-// on a column too narrow for one label, one tick below 96 px and two from 96 px, four on the
-// column a 1024 px window draws beside the Contents pane, and 12 from 576 px up.
-test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px", () => {
-  expect([47, 95, 96, 228, 624, 700].map(axisTicksFor)).toEqual([0, 1, 2, 4, 12, 12]);
+// R4: the chart allows one tick for each 3 rem of its axis column, 48 px in a font of 16 px, and
+// never more than 12: no tick on a column too narrow for one label, one tick below 96 px and two
+// from 96 px, four on the column a 1024 px window draws beside the Contents pane, and 12 from
+// 576 px up.
+test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px, and one for each 96 px in a font of 32 px", () => {
+  const widths = [47, 95, 96, 228, 624, 700];
+  expect(widths.map((width) => axisTicksFor(width, 16))).toEqual([0, 1, 2, 4, 12, 12]);
+  expect(widths.map((width) => axisTicksFor(width, 32))).toEqual([0, 0, 1, 2, 6, 7]);
 });
 
 /** Draws `GanttChart` alone over `rows`, laid out at `now` with `due` and 12 ticks in the reader's
@@ -1901,13 +1965,12 @@ function renderChart(
       onEnterRow={() => {}}
       onFocusRow={() => {}}
       onLand={() => {}}
-      renderCycle={() => null}
-      renderFacts={() => null}
-      renderLabel={(row) => row.label}
       reveal={undefined}
       rowMarks={(key) => ({ "data-node-id": key, "data-node-row": "" })}
       timeZone={timeZone}
-    />
+    >
+      {(part) => (part.kind === "label" ? part.row.label : null)}
+    </GanttChart>
   );
 }
 
@@ -2230,7 +2293,7 @@ test("the chart registers its one tab stop and the outline's nine keys under the
   setViewport(1440);
   const view = renderBody(issue([task("t1")]), { sizes: { t1: 30 } });
   try {
-    const enter = treeEnterKey({ moveTo: () => {}, rows: () => [] }).id;
+    const enter = treeEnterKey({ entry: { armed: true }, moveTo: () => {}, rows: () => [] }).id;
     const issueKeys = appKeymap.describe().filter((binding) => binding.scope === "issue");
     const keysOf = (id: string) =>
       issueKeys.filter((binding) => binding.id === id).map((binding) => [...binding.keys]);

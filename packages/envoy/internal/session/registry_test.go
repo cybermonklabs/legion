@@ -10,14 +10,16 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -31,13 +33,36 @@ func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 
 func setupSessionBus(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
+	defaults := append(givenUpOptions(t), bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	return client
+}
+
+func agelessSessionBucket(t *testing.T, client *bus.Client) natsgo.KeyValue {
+	t.Helper()
+	js, err := jetStreamUntilGiveUp(t, client.Conn)
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.SessionBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	if err != nil {
+		t.Fatalf("create the session bucket with no maximum age: %v", err)
+	}
+	return kv
+}
+
+func recordCreated(t *testing.T, kv natsgo.KeyValue, key string) time.Time {
+	t.Helper()
+	entry, err := kv.Get(key)
+	if err != nil {
+		t.Fatalf("read %s's record: %v", key, err)
+	}
+	return entry.Created()
 }
 
 func TestSessionEntry_HostOrMachine(t *testing.T) {
@@ -101,11 +126,7 @@ func TestSessionEntryTmuxPlaceSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T)
 
 func TestSessionRegistryRoundTripsRegistrationMetadata(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
-	}
+	reg := givenUpRegistry(t, setupNATS(t))
 
 	entry := SessionEntry{
 		Port:             13381,
@@ -138,14 +159,18 @@ func TestSessionRegistryRoundTripsRegistrationMetadata(t *testing.T) {
 	}
 }
 
+// An entry leaves once its TTL has passed. The bucket has no maximum age of its own
+// (agelessSessionBucket) and the registry reads a clock the test holds, so the entry passes its
+// deadline when the test moves that clock past it. The expiry timer's own clock stands still
+// (givenUpRegistryOptions), so the row is still in the cache and only Get's check of its deadline
+// can answer that it is gone.
 func TestSessionRegistry_TTLExpiry(t *testing.T) {
 	t.Parallel()
+	const ttl = 2 * time.Second
+	clock := clocktest.New(time.Now())
 	client := setupNATS(t)
-	fake := clocktest.Held()
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Second), withSessionFakeClock(fake))
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
-	}
+	agelessSessionBucket(t, client)
+	reg := givenUpRegistry(t, client, WithSessionTTL(ttl), WithSessionClock(clock.Now))
 
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test"}
 	if err := reg.Put("ses_expiry", entry); err != nil {
@@ -156,35 +181,55 @@ func TestSessionRegistry_TTLExpiry(t *testing.T) {
 		t.Fatalf("expected entry to exist immediately: %v", err)
 	}
 
-	fake.Advance(3 * time.Second)
+	clock.Set(recordCreated(t, reg.watcher.KV().Legacy(), "ses_expiry").Add(ttl + time.Millisecond))
 	if _, err := reg.Get("ses_expiry"); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("session entry did not expire 3s after its put (TTL was 2s): Get answered %v", err)
+		t.Fatalf("Get(ses_expiry) past its TTL = %v, want %v", err, natsgo.ErrKeyNotFound)
 	}
 }
 
+// A second write moves the entry's deadline past the first one's. The bucket has no maximum age of
+// its own and the registry reads a clock the test holds, so the entry is read at a moment computed
+// from the two writes, past the first one's deadline and before the second one's. The expiry timer
+// runs on that clock too, so it fires for the first deadline before the read, and a refresh that
+// left that deadline in force loses the entry. The timer removes nothing until the registry follows
+// its bucket (expireDue), so the test waits for that first. The watcher delivers each write as well,
+// before or after Put has applied it itself. A delivery after the removal would put the entry back,
+// so the test waits for both deliveries before it moves the clock to the read.
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	t.Parallel()
+	const (
+		ttl = 2 * time.Second
+		id  = "ses_refresh"
+	)
+	clock := clocktest.New(time.Now())
 	client := setupNATS(t)
-	fake := clocktest.Held()
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Second), withSessionFakeClock(fake))
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
-	}
+	agelessSessionBucket(t, client)
+	reg := givenUpRegistry(t, client, WithSessionTTL(ttl), withSessionFakeClock(clock))
+	waitFollowing(t, reg)
+	kv := reg.watcher.KV().Legacy()
 
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test"}
-	if err := reg.Put("ses_refresh", entry); err != nil {
+	if err := reg.Put(id, entry); err != nil {
 		t.Fatalf("put failed: %v", err)
 	}
-
-	time.Sleep(1500 * time.Millisecond)
-	if err := reg.Put("ses_refresh", entry); err != nil {
+	first := recordCreated(t, kv, id)
+	clock.Set(first.Add(2 * time.Millisecond))
+	written := time.UnixMilli(clock.Now().UnixMilli())
+	if err := reg.Put(id, entry); err != nil {
 		t.Fatalf("refresh put failed: %v", err)
 	}
-
-	fake.Advance(1500 * time.Millisecond)
-
-	if _, err := reg.Get("ses_refresh"); err != nil {
+	second := recordCreated(t, kv, id)
+	refreshed := second
+	if written.Before(refreshed) {
+		refreshed = written
+	}
+	if !refreshed.After(first) {
+		t.Fatalf("the refresh was written at %v and stored at %v, not both after the first record's %v, so no moment lies between their deadlines", written, second, first)
+	}
+	waitCaughtUp(t, "the watcher to apply both writes of "+id, reg)
+	clock.Set(first.Add(ttl).Add(refreshed.Sub(first) / 2))
+	if _, err := reg.Get(id); err != nil {
 		t.Fatalf("expected entry to still exist after TTL refresh, got: %v", err)
 	}
 }
@@ -192,11 +237,7 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistry_Delete(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
-	}
+	reg := givenUpRegistry(t, setupNATS(t), WithSessionTTL(0))
 
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test"}
 	if err := reg.Put("ses_del", entry); err != nil {
@@ -207,8 +248,7 @@ func TestSessionRegistry_Delete(t *testing.T) {
 		t.Fatalf("delete failed: %v", err)
 	}
 
-	_, err = reg.Get("ses_del")
-	if err == nil {
+	if _, err := reg.Get("ses_del"); err == nil {
 		t.Fatal("expected error after delete")
 	}
 }
@@ -347,7 +387,8 @@ func TestSessionRegistryDeleteIf_RetriesOnceAfterALostCompareAndSwap(t *testing.
 func TestSessionRegistryDeleteIf_DeletesAMalformedValueThatNamesAnotherInstance(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
-	reg := followingRegistry(t, WithSessionTTL(10*time.Second), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	reg := givenUpRegistry(t, setupNATS(t), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	waitFollowing(t, reg)
 
 	const sessionID = "ses_instance_malformed"
 	if _, err := reg.watcher.KV().Put(sessionID, []byte(`{"client_instance_id":"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2","port":"not a port"}`)); err != nil {
@@ -364,7 +405,7 @@ func TestSessionRegistryDeleteIf_DeletesAMalformedValueThatNamesAnotherInstance(
 	if _, err := reg.watcher.KV().Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("read the deleted key: %v, want nats.ErrKeyNotFound", err)
 	}
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, "the conditional delete's warning about the malformed value", func() bool {
 		return strings.Contains(logs.String(), "session registry deleting a malformed value under a stop or a conditional delete")
 	})
 }
@@ -406,7 +447,7 @@ func TestSessionRegistryDeleteIf_KeepsTheEntryAfterTwoLostCompareAndSwaps(t *tes
 func heartbeatBeforeDeletes(t *testing.T, reg *SessionRegistry, sessionID string, heartbeat []byte, lost int) func() int {
 	t.Helper()
 	race := &faultyDeleteKeyValue{KeyValue: reg.watcher.KV().Legacy()}
-	useKV(t, reg, race)
+	reg.callThrough(t, race)
 	race.armFault(func(n int) error {
 		if n > lost {
 			return nil
@@ -533,16 +574,9 @@ func TestSessionRegistryDeleteIf_KeepsTheEntryUnlessBothConditionsHold(t *testin
 
 func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 	t.Helper()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("OpenSessionRegistry: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := reg.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("WaitForCacheReady: %v", err)
-	}
+	reg := givenUpRegistry(t, setupNATS(t))
+	cacheReady(t, "the session cache's first read to end", reg)
+	waitFollowing(t, reg)
 	return reg
 }
 
@@ -560,10 +594,7 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open: %v", err)
-	}
+	reg := givenUpRegistry(t, client)
 	if err := reg.Ping(); err != nil {
 		t.Fatalf("sanity: Ping before close: %v", err)
 	}
@@ -578,36 +609,26 @@ func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("open registry: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := registry.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("wait for initial cache: %v", err)
-	}
+	registry := givenUpRegistry(t, client)
+	cacheReady(t, "the session cache's first read to end", registry)
+	waitFollowing(t, registry)
 
 	url := client.Conn.ConnectedUrl()
 	client.Close()
-	waitFor(t, 5*time.Second, func() bool { return registry.WatchErr() != nil })
+	waitFor(t, "the watcher to stop with the connection", func() bool { return registry.WatchErr() != nil })
 	if err := registry.Ping(); err == nil {
 		t.Fatal("stopped watcher should make the registry unhealthy")
 	}
 
-	replacement, err := natsgo.Connect(url)
-	if err != nil {
-		t.Fatalf("connect replacement: %v", err)
-	}
-	defer replacement.Close()
-	if err := registry.Rewatch(context.Background(), replacement); err != nil {
+	replacement := bustest.Client(t, url, givenUpOptions(t)...)
+	if err := registry.Rewatch(testwait.Context(t), replacement.Conn); err != nil {
 		t.Fatalf("rewatch registry: %v", err)
 	}
 	if err := registry.Ping(); err != nil {
 		t.Fatalf("ping after rewatch: %v", err)
 	}
 
-	js, err := replacement.JetStream(testnats.MaxWait(t))
+	js, err := jetStreamUntilGiveUp(t, replacement.Conn)
 	if err != nil {
 		t.Fatalf("open replacement JetStream: %v", err)
 	}
@@ -623,7 +644,7 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 	if _, err := kv.Put("ses_after_rewatch", value); err != nil {
 		t.Fatalf("put replacement entry: %v", err)
 	}
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, "the rewatched cache to take ses_after_rewatch", func() bool {
 		got, err := registry.Get("ses_after_rewatch")
 		return err == nil && reflect.DeepEqual(got, entry)
 	})
@@ -634,16 +655,9 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second),
-		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
-	if err != nil {
-		t.Fatalf("OpenSessionRegistry: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := reg.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("WaitForCacheReady: %v", err)
-	}
+	reg := givenUpRegistry(t, client, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	cacheReady(t, "the session cache's first read to end", reg)
+	waitFollowing(t, reg)
 
 	const sessionID = "ses_malformed"
 	if err := reg.Put(sessionID, SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}); err != nil {
@@ -653,14 +667,14 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("put malformed value: %v", err)
 	}
-	waitForSessionEviction(t, reg, sessionID, 5*time.Second)
+	waitForSessionEviction(t, reg, sessionID)
 
 	for _, want := range []string{
 		"level=WARN",
 		"key=" + sessionID,
 		"revision=" + strconv.FormatUint(revision, 10),
 	} {
-		waitFor(t, 5*time.Second, func() bool {
+		waitFor(t, "the watcher's warning to carry "+want, func() bool {
 			return strings.Contains(logs.String(), want)
 		})
 	}
@@ -670,19 +684,12 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("OpenSessionRegistry: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := reg.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("WaitForCacheReady: %v", err)
-	}
+	reg := givenUpRegistry(t, client)
+	cacheReady(t, "the session cache's first read to end", reg)
 
 	const sessionID = "ses_revision"
 	raw := reg.watcher.KV()
-	useKV(t, reg, &interleavingSessionWriteKeyValue{
+	reg.callThrough(t, &interleavingSessionWriteKeyValue{
 		KeyValue: raw.Legacy(),
 		afterFirstWrite: func() {
 			remote := SessionEntry{Port: 13382, MachineID: "remote-host", Dir: "/remote"}
@@ -693,7 +700,7 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 			if _, err := raw.Put(sessionID, buf); err != nil {
 				t.Fatalf("put remote entry: %v", err)
 			}
-			waitFor(t, 5*time.Second, func() bool {
+			waitFor(t, "the watcher to deliver the remote entry", func() bool {
 				got, err := reg.Get(sessionID)
 				return err == nil && got.Port == remote.Port
 			})
@@ -715,57 +722,64 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("OpenSessionRegistry: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := reg.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("WaitForCacheReady: %v", err)
-	}
-
 	const sessionID = "ses_delete"
-	item := SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}
-	if err := reg.Put(sessionID, item); err != nil {
+	history := &historyFailSessionJS{key: sessionID, err: errors.New("injected history failure")}
+	reg, late := deleteWithTheWatcherHeld(t, sessionID, func(kv bus.KeyValue) bus.KeyValue {
+		history.KeyValue = kv.WatchHandle()
+		return bus.NewKeyValue(kv.Legacy(), history, kv.Streams())
+	})
+	if history.failed.Load() == 0 {
+		t.Fatal("the injected history failure never reached Delete's read of the key's history; the row says nothing about a history read that failed")
+	}
+	requireALateUpdateRestoresNothing(t, reg, late)
+}
+
+// A delete whose read of the key's history answers takes the row out by the marker that it read. The
+// watcher is held, since its own delivery of the marker would take the row out too. A history read
+// that gives up on a stalled machine leaves the same answer: the delete then takes the row out itself.
+func TestSessionRegistryDeleteWhoseHistoryAnswersSuppressesStaleWatcherUpdate(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_delete_answered"
+	reg, late := deleteWithTheWatcherHeld(t, sessionID, func(kv bus.KeyValue) bus.KeyValue { return kv })
+	if _, err := reg.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("Get after the delete = %v, want no session", err)
+	}
+	requireALateUpdateRestoresNothing(t, reg, late)
+}
+
+func deleteWithTheWatcherHeld(t *testing.T, sessionID string, through func(bus.KeyValue) bus.KeyValue) (*SessionRegistry, natsgo.KeyValueEntry) {
+	t.Helper()
+	reg := givenUpRegistry(t, setupNATS(t))
+	waitFollowing(t, reg)
+	if err := reg.Put(sessionID, SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	entry, err := reg.watcher.KV().Get(sessionID)
+	kv := reg.watch().KV()
+	registered, err := kv.Get(sessionID)
 	if err != nil {
 		t.Fatalf("Get seeded entry: %v", err)
 	}
-	useKV(t, reg, &historyFailSessionKeyValue{
-		KeyValue: reg.watcher.KV().Legacy(),
-		err:      errors.New("injected history failure"),
-	})
+	held := &holdingCache{Cache: sessionCache{reg}}
+	rebuildWatcher(t, reg, through(kv), held)
+	held.holdApply(t, sessionID)
 	if err := reg.Delete(context.Background(), sessionID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
+	return reg, registered
+}
 
-	sessionCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
-	if _, err := reg.Get(sessionID); err == nil {
+func requireALateUpdateRestoresNothing(t *testing.T, reg *SessionRegistry, late natsgo.KeyValueEntry) {
+	t.Helper()
+	sessionCache{reg}.Apply(kvwatch.LegacyEntry(late), kvwatch.Read{})
+	if _, err := reg.Get(late.Key()); err == nil {
 		t.Fatal("Get returned a session restored by a stale watcher update")
 	}
 }
 
-func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
+func (r *SessionRegistry) callThrough(t *testing.T, kv natsgo.KeyValue) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	r.mu.RLock()
-	previous := r.watcher
-	r.mu.RUnlock()
-	base := previous.KV()
-	previous.End(ctx)
-	rebuilt := kvwatch.New("session registry", bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), sessionCache{r})
-	r.mu.Lock()
-	r.watcher = rebuilt
-	r.mu.Unlock()
-	rebuilt.Start()
-	if err := r.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("wait for the rebuilt watcher: %v", err)
-	}
+	base := r.watch().KV()
+	rebuildWatcher(t, r, bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), sessionCache{r})
 }
 
 type interleavingSessionWriteKeyValue struct {
@@ -798,75 +812,57 @@ func (kv *interleavingSessionWriteKeyValue) Update(key string, value []byte, las
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
-type interleavingSessionGetKeyValue struct {
-	natsgo.KeyValue
+type historyFailSessionJS struct {
+	jetstream.KeyValue
 
-	key         string
-	value       []byte
-	interleaves int
-
-	mu       sync.Mutex
-	gets     int
-	firstGot []byte
+	key    string
+	err    error
+	failed atomic.Int32
 }
 
-func (kv *interleavingSessionGetKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
-	entry, err := kv.KeyValue.Get(key)
-	if key != kv.key || err != nil {
-		return entry, err
+func (kv *historyFailSessionJS) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	if keys != kv.key {
+		return kv.KeyValue.Watch(ctx, keys, opts...)
 	}
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	kv.gets++
-	if kv.firstGot == nil {
-		kv.firstGot = append([]byte(nil), entry.Value()...)
-	}
-	if kv.gets > kv.interleaves {
-		return entry, nil
-	}
-	if _, err := kv.KeyValue.Put(key, kv.value); err != nil {
-		return nil, err
-	}
-	return entry, nil
-}
-
-func (kv *interleavingSessionGetKeyValue) reads() int {
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	return kv.gets
-}
-
-func (kv *interleavingSessionGetKeyValue) firstGetValue() []byte {
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	return kv.firstGot
-}
-
-type historyFailSessionKeyValue struct {
-	natsgo.KeyValue
-
-	err error
-}
-
-func (kv *historyFailSessionKeyValue) History(string, ...natsgo.WatchOpt) ([]natsgo.KeyValueEntry, error) {
+	kv.failed.Add(1)
 	return nil, kv.err
 }
 
-func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
+func waitFor(t testing.TB, what string, condition func() bool) {
 	t.Helper()
-	testwait.WithinPolling(t, timeout, testwait.Poll, "observable state", condition)
+	testwait.Until(t, what, func() (bool, bool) {
+		held := condition()
+		return held, held
+	})
 }
 
-func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string, timeout time.Duration) {
+func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string) {
 	t.Helper()
-	waitFor(t, timeout, func() bool {
+	waitFor(t, "the watcher to evict "+sessionID, func() bool {
 		_, getErr := reg.Get(sessionID)
 		entries, listErr := reg.List()
 		return getErr != nil && listErr == nil && len(entries) == 0
 	})
 }
 
-// TestMain removes the NATS server the package's tests share (testnats.Main). Each test takes a
-// JetStream account of its own on that server (setupNATS, testnats.URL), so no test reads another
-// test's buckets.
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
+
+func TestASessionsConsumerHoldsEachStoredMessageFromItsRecordedStartOn(t *testing.T) {
+	t.Parallel()
+	const start = 7
+	entry, item := SessionEntry{Delivery: DeliveryConsumer, ConsumerStart: start}, contracts.Envelope{Topic: "notifications.team.held-from.mention"}
+	for _, row := range []struct {
+		name string
+		seq  uint64
+		want error
+	}{
+		{"the message before the start", start - 1, ErrBeforeConsumerStart},
+		{"the message at the start", start, nil},
+		{"the message after the start", start + 1, nil},
+		{"a copy that names no stored message", 0, nil},
+	} {
+		if got := Resolve(item, "ses_held_from", &entry, row.seq, true); !errors.Is(got, row.want) {
+			t.Errorf("%s: at %d, with a consumer from %d, resolves to %v, want %v", row.name, row.seq, start, got, row.want)
+		}
+	}
+}

@@ -13,8 +13,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -310,7 +310,7 @@ func TestADrainHookWaitingOnAReadOfItsStreamHoldsBackNoOtherHook(t *testing.T) {
 	held := kvwatchtest.NewHeldStreamRead(t, kv.Streams())
 	waits := &kvwatchtest.Waits{}
 	heldWatcher := kvwatch.New(heldName, bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), held), discardingCache{},
-		kvwatch.WithLogger(logs.logger), kvwatch.WithStreamProbeInterval(heldProbeEvery), kvwatch.WithAfterFunc(waits.After))
+		kvwatch.WithLogger(logs.logger), kvwatch.WithStreamProbeEvery(heldProbeEvery), kvwatch.WithAfterFunc(waits.After))
 	heldWatcher.Start()
 	waitFor(t, "the held watcher's first read to complete", heldWatcher.Following)
 	admin := testnats.Connect(t, uri)

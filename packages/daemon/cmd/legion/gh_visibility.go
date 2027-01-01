@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -76,7 +77,7 @@ func ghGuardReadEnviron(environ []string) []string {
 }
 
 func ghRecordReadChild(environ []string, wrapper string, repo ghrepo.Repository, relays *ghRelays) (leakguard.GhReadChild, error) {
-	env := environmentOf(environ)
+	env := clicmd.EnvironmentOf(environ)
 	dir := env["GH_CONFIG_DIR"]
 	if ghroute.CallerToken(env) == "" {
 		var err error
@@ -84,7 +85,7 @@ func ghRecordReadChild(environ []string, wrapper string, repo ghrepo.Repository,
 			return leakguard.GhReadChild{}, err
 		}
 	}
-	if err := ghConfigShape(dir); err != nil {
+	if _, err := relays.configs.judged(dir); err != nil {
 		return leakguard.GhReadChild{}, err
 	}
 	gh := env["LEGION_GH_PATH"]
@@ -113,11 +114,11 @@ func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Rep
 		if err != nil {
 			return leakguard.GhReadChild{}, errors.New("the guard's visibility read names no repository GitHub could serve")
 		}
-		readEnv := environmentOf(environ)
+		readEnv := clicmd.EnvironmentOf(environ)
 		if err := ghUnsetRefusal(readEnv); err != nil {
 			return leakguard.GhReadChild{}, err
 		}
-		_, wrapper, err := ghRunnable(readEnv)
+		_, wrapper, err := ghRunnable(readEnv, &relays.configs)
 		if err != nil {
 			return leakguard.GhReadChild{}, err
 		}
@@ -153,13 +154,13 @@ func ghPrivateNodes(gh, dir string, environ []string, relays *ghRelays) func(con
 func (c *ghCallRecord) guardReads(repo ghrepo.Repository, childEnv []string) {
 	c.mu.Lock()
 	c.kind = ghKindGuardRead
-	c.mu.Unlock()
 	c.command = "api"
+	c.mu.Unlock()
 	c.guardRepository(repo, childEnv)
 }
 
 func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string) {
-	read := environmentOf(childEnv)
+	read := clicmd.EnvironmentOf(childEnv)
 	if ghroute.CallerToken(read) != "" {
 		return
 	}

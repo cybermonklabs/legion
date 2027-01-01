@@ -2,7 +2,7 @@
 
 `count-filters.ts` drives `c-count-filters` against a real Dispatch over HTTP, without Playwright or a browser.
 It compares each count read with the actual web app rules over the same caller's `GET /api/v1/inbox` rows, for two people, P and Q.
-The count reads are `GET /api/v1/me/asks/waiting-count`, `GET /api/v1/projects/{key}/asks/waiting-count` and `GET /api/v1/me/asks/by-session`, beside the unread count the Inbox number adds (`GET /api/v1/me/replies?kind=reply,agent&limit=1`, as `myRepliesCountQuery` reads it).
+The count reads are `GET /api/v2/me/asks/waiting-count`, `GET /api/v1/projects/{key}/asks/waiting-count` and `GET /api/v1/me/asks/by-session`, beside the unread count the Inbox number adds (`GET /api/v1/me/replies?kind=reply,agent&limit=1`, as `myRepliesCountQuery` reads it).
 The rules are imported from `packages/dispatch/web/src`: `waitingOnYou` (`features/inbox/BlockedOnYou.tsx`), `tallyBySession` (`features/agents/ask-tally.ts`) and `sessionIssueKeys` (`features/agents/agent-search.ts`).
 They run on each caller's actual HTTP rows, not copied rules or fixtures.
 
@@ -11,11 +11,14 @@ They run on each caller's actual HTTP rows, not copied rules or fixtures.
 From the repository root, with dependencies and contracts built and `go` on `PATH` (unless `DISPATCH_COUNT_FILTERS_BINARY` names a prebuilt binary, or `LEGION_ENVOY_STACK_BIN` names a directory holding `dispatch` built from this checkout):
 
 ```bash
-DISPATCH_TEST_DATABASE_URL=<test Postgres URL> bun packages/envoy/scripts/count-filters/run.ts
+DISPATCH_TEST_DATABASE_URL=<test Postgres URL> LEGION_PROOF_DEADLINE_MS=<epoch ms> bun packages/envoy/scripts/count-filters/run.ts
 ```
 
 `run.ts` starts `startDispatchStack` from `packages/envoy-client/test/dispatch-stack.ts` with cookie identity and loopback-only dev sign-in.
 The shared launcher starts this checkout's real Dispatch (the one in `LEGION_ENVOY_STACK_BIN`, else one it builds), owns its held port, creates and migrates an isolated database on `DISPATCH_TEST_DATABASE_URL`, waits for readiness, and stops the server and drops that database at the end.
+The launcher's wait for the server to answer, and its database drop's wait for a backend that outlives the drop, end at `LEGION_PROOF_DEADLINE_MS`, a moment in epoch milliseconds.
+Under Bazel's deadline the runner sets it to that deadline's end (`LEGION_DEADLINE_END`, which `bazel/sh/deadline.sh` exports) less 5 s, which a start that gives up has to stop what it started and name the server, and a drop that gives up has to name the backend, before `deadline.sh`'s TERM.
+With neither variable the launcher refuses before it makes a database or starts the server.
 The shared launcher gives out no database URL, so the runner reads its database's name through the stack's `readDatabase` and gives the driver that database on the `DISPATCH_TEST_DATABASE_URL` server, which is where the launcher made it.
 The runner names `alice` and `bob` as the two dev sign-in logins, runs the driver in a child process, propagates its exit status, and stops the stack even when the driver fails.
 Its scratch directory is under `TMPDIR` and is removed after the stack stops.
@@ -26,7 +29,7 @@ For a negative control, set `DISPATCH_COUNT_FILTERS_BINARY` to the absolute path
 `//packages/envoy/scripts:count_filters` runs the driver in the sandbox with Dispatch from
 `//packages/envoy:envoy_stack_binaries`. Bazel supplies the binary as a runfile and starts the
 test's PostgreSQL service. The test does not use the CI job's database or build Dispatch during the run.
-Both targets hold the imported web rules and what they import (`//packages/dispatch:count_filters_reads`), so a change to them selects both.
+Both targets hold the imported web rules and what they import (`//packages/dispatch:count_filters_reads`), including the design package's contrast types, so a change to them selects both.
 
 ## Seed, reads and verdict
 

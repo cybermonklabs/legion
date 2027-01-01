@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 package main
 
@@ -32,13 +32,11 @@ import (
 
 type checkedPageStack struct {
 	pair *dispatchPair
-	head string
 }
 
 func newCheckedPageStack(t *testing.T) *checkedPageStack {
 	t.Helper()
-	head := checkedPageHeadBinary(t)
-	s := &checkedPageStack{pair: newPair(t), head: head}
+	s := &checkedPageStack{pair: newRollingPair(t, checkedPageHeadBinary(t))}
 	dispatchSlots.reserve(t, 2)
 	s.startHeads(t)
 	checkedPageLogBuild(t, "A", s.pair.a)
@@ -51,8 +49,8 @@ func checkedPageHeadBinary(t *testing.T) string {
 	t.Helper()
 	commit := os.Getenv("DISPATCH_TEST_SOURCE_COMMIT")
 	if commit == "" {
-		t.Log("source build: unstamped (DISPATCH_TEST_SOURCE_COMMIT unset)")
-		return cmdtest.Build(t, "envoy-dispatch", serverTag)
+		t.Logf("source build: using test stamp %s", fleetBuildC1)
+		return stampedDispatchFixture(t)
 	}
 	if !checkedPageCommitPattern.MatchString(commit) {
 		t.Fatalf("DISPATCH_TEST_SOURCE_COMMIT=%q: set it to a whole commit ID or leave it unset", commit)
@@ -64,7 +62,7 @@ func checkedPageHeadBinary(t *testing.T) string {
 func (s *checkedPageStack) start(t *testing.T) *dispatchProcess {
 	t.Helper()
 	return startDispatchProcessWith(t, s.pair.databaseURL(t), dispatchOptions{
-		NATSURL: s.pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: s.head, SettleDelay: time.Hour,
+		NATSURL: s.pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: s.pair.binary, SettleDelay: time.Hour,
 	})
 }
 
@@ -82,10 +80,20 @@ func (s *checkedPageStack) restartHeads(t *testing.T) {
 	s.startHeads(t)
 }
 
-func (s *checkedPageStack) document(t *testing.T, seed string) (string, string) {
+func (s *checkedPageStack) project(t *testing.T) string {
 	t.Helper()
 	project := uniqueProjectKey(t, "CHK")
 	s.pair.a.createProject(t, project, "Page update checks")
+	return project
+}
+
+func (s *checkedPageStack) document(t *testing.T, seed string) (string, string) {
+	t.Helper()
+	return s.documentIn(t, s.project(t), seed)
+}
+
+func (s *checkedPageStack) documentIn(t *testing.T, project, seed string) (string, string) {
+	t.Helper()
 	_, id := s.pair.a.createIssueIn(t, project, "What a page's update may insert", seed)
 	return id, s.pair.a.documentText(t, id)
 }
@@ -161,6 +169,24 @@ func checkedPageUpdatesRead(p *statusPeer) int {
 	return count
 }
 
+func checkedPageTraceLength(p *statusPeer) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.socket.trace)
+}
+
+func checkedPageSyncStep1sRead(p *statusPeer, from int) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	count := 0
+	for _, message := range p.socket.trace[from:] {
+		if !message.sent && message.frame.kind == roomMessageSync && message.frame.syncKind == ygsync.MsgSyncStep1 {
+			count++
+		}
+	}
+	return count
+}
+
 func requireCheckedPageRefusal(t *testing.T, p *statusPeer, edit *keptEdit, client crdt.ClientID, clock uint64) {
 	t.Helper()
 	if state := p.answer(t, edit); state != editNotStored {
@@ -205,8 +231,9 @@ func requireCheckedPageRowsUnchanged(t *testing.T, before, after []checkedPageRo
 
 func requireCheckedPageLogCount(t *testing.T, s *checkedPageStack, id, message string, n int) {
 	t.Helper()
-	if lines := append(s.pair.a.logLines(message, "room="+id), s.pair.b.logLines(message, "room="+id)...); len(lines) != n {
-		t.Fatalf("the processes logged %d refusal lines, want %d: %q", len(lines), n, lines)
+	s.pair.awaitLinesQueuedSoFar(t)
+	if lines := append(s.pair.a.linesMatching(logLine(message, "room", id)), s.pair.b.linesMatching(logLine(message, "room", id))...); len(lines) != n {
+		t.Fatalf("the processes logged %d refusal lines, want %d:\n%s", len(lines), n, rawLines(lines))
 	}
 }
 
@@ -297,7 +324,7 @@ func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
 	t.Run("own-apply", func(t *testing.T) {
 		t.Parallel()
-		checkOwnApplies(t)
+		checkOwnApplies(t, newCheckedPageStack(t))
 	})
 	for _, mode := range []checkedPageParkMode{parkThenRestart, predecessorFromB, predecessorFromTheSender, mixedSenderOpen, mixedSenderGone, mixedRestartBeforeP} {
 		t.Run(string(mode), func(t *testing.T) {
@@ -307,12 +334,12 @@ func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	}
 }
 
-func checkOwnApplies(t *testing.T) {
+func checkOwnApplies(t *testing.T, s *checkedPageStack) {
 	t.Helper()
-	s := newCheckedPageStack(t)
+	project := s.project(t)
 	for _, row := range checkedPageRefusalRows() {
 		t.Run(row.name, func(t *testing.T) {
-			id, earlier := s.document(t, checkedPageSeed)
+			id, earlier := s.documentIn(t, project, checkedPageSeed)
 			sender := openStatusPeer(t, s.pair.a, dispatchTestLogin, id)
 			others := []*statusPeer{openStatusPeer(t, s.pair.a, "bob", id), openStatusPeer(t, s.pair.b, "carol", id)}
 			state := crdt.EncodeStateAsUpdateV1(sender.doc, nil)
@@ -386,7 +413,7 @@ func checkOwnApplies(t *testing.T) {
 			if fields["connection"] == "" || fields["connection"] == "0" {
 				t.Fatalf("the refusal line names no connection: %v", fields)
 			}
-			if lines := s.pair.a.logLines(checkedPageImmediateLog, "room="+id); len(lines) != 1 {
+			if lines := s.pair.a.linesMatching(logLine(checkedPageImmediateLog, "room", id)); len(lines) != 1 {
 				t.Fatalf("A, which holds the sender's socket, logged %d refusal lines, want the one", len(lines))
 			}
 		})
@@ -423,10 +450,14 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	if mode.mixed() {
 		update = parking.mixed
 	}
-	if answer := sender.answer(t, sendCheckedPageUpdate(t, sender, "parked "+string(mode), update, false)); answer != editAcknowledged {
-		t.Fatalf("the room answered an update that parks %s, want acknowledged, as the room answers every update that parks", answer)
+	parkedAt := checkedPageTraceLength(sender)
+	if answer := sender.answer(t, sendCheckedPageUpdate(t, sender, "parked "+string(mode), update, false)); answer != editNotStored {
+		t.Fatalf("the room answered an update that parks %s, want not-stored: its parked part waits unjudged", answer)
 	}
 	requireCheckedPageOpen(t, sender, "the sender")
+	if asked := checkedPageSyncStep1sRead(sender, parkedAt); asked != 0 {
+		t.Fatalf("the room asked the sender for its state %d times before the parked part was judged, want none", asked)
+	}
 	want := checkedPageCopy(t, state, checkedPageControlClient)
 	if mode.mixed() {
 		checkedPageApply(t, want, parking.valid)
@@ -469,6 +500,12 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	for _, page := range []*statusPeer{onA, onB} {
 		awaitCheckedPageDoc(t, page.doc, want, page.login+"'s document, open since before the predecessor")
 		requireCheckedPageOpen(t, page, page.login)
+	}
+	if mode != mixedSenderGone && !mode.restartsBeforeP() {
+		testwait.Until(t, "the room to ask the sender it answered 0 for its state again", func() (int, bool) {
+			asked := checkedPageSyncStep1sRead(sender, parkedAt)
+			return asked, asked > 0
+		})
 	}
 	if mode != mixedSenderGone {
 		requireCheckedPageOpen(t, sender, "the sender")

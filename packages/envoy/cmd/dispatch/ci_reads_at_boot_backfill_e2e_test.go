@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const bootReadsBackfillLimit = 15000
@@ -291,7 +291,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	lane := &bootReadsLane{t: t, js: js}
+	lane := &bootReadsLane{t: t, js: js, stream: cievidence.CopiesStream}
 	at := bootReadsBackfillTimes{before: time.Now().UTC().Add(-time.Hour).Truncate(time.Second)}
 	github := newBootReadsBackfillGitHub(t)
 	seed := func(i int) {
@@ -312,8 +312,8 @@ func bootReadsBackfillStep(t *testing.T) {
 	_, pemText := githubtest.Key(t)
 	app := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.boot-reads-backfill", "DISPATCH_APP_PEM_B64": pemText, "DISPATCH_GITHUB_API_BASE": github.counter.URL()}
 	binary := cmdtest.Build(t, "envoy-dispatch")
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: app, Binary: binary})
-	logOutputOnFailure(t, "envoy-dispatch, the production build of the backfill step", process)
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: app, Binary: binary, ListedSettingsOnly: true})
+	logOutputOnFailureEvent(t, "envoy-dispatch, the production build of the backfill step", process)
 	process.waitHealthy(t)
 	bootReadsAwaitBound(t, js, database.Pool)
 	at.preActivation = time.Now().UTC().Truncate(time.Second).Add(2 * time.Second)
@@ -337,16 +337,16 @@ func bootReadsBackfillStep(t *testing.T) {
 	}
 
 	lastSeq := func() uint64 {
-		info, err := js.StreamInfo(bus.Stream)
+		info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 		if err != nil {
-			t.Fatalf("read %s: %v", bus.Stream, err)
+			t.Fatalf("read %s: %v", testnatsstream.NotificationsStream, err)
 		}
 		return info.State.LastSeq
 	}
 	gap := func(label string) {
-		info, err := js.StreamInfo(bus.Stream)
+		info, err := js.StreamInfo(cievidence.CopiesStream)
 		if err != nil {
-			t.Fatalf("read %s: %v", bus.Stream, err)
+			t.Fatalf("read %s: %v", cievidence.CopiesStream, err)
 		}
 		gapTo := time.Now()
 		if _, err := database.Pool.Exec(testwait.Context(t), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
@@ -430,7 +430,38 @@ func bootReadsBackfillStep(t *testing.T) {
 		if cmd.ProcessState.ExitCode() != 0 {
 			t.Fatalf("envoy-dispatch ci-backfill %s exited %d: %v", strings.Join(args, " "), cmd.ProcessState.ExitCode(), err)
 		}
-		lane.awaitApplied(lastSeq())
+		copies, err := js.StreamInfo(cievidence.CopiesStream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		notifications, err := js.StreamInfo(testnatsstream.NotificationsStream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lastAnswer uint64
+		for _, repair := range lane.repairs(from) {
+			if repair.read.Reason != contracts.RepairColdStart || !strings.HasPrefix(repair.id, "backfill:") {
+				continue
+			}
+			want := copies.Created.UnixMicro()
+			if repair.read.Kind == contracts.GithubLaneStartCoverKind {
+				want = notifications.Created.UnixMicro()
+			}
+			if repair.read.BoundaryEpoch != want {
+				t.Errorf("backfill answer %s used epoch %d, want %d for %s", repair.id, repair.read.BoundaryEpoch, want, repair.read.Kind)
+			}
+			lastAnswer = repair.seq
+		}
+		if lastAnswer == 0 {
+			t.Fatal("the backfill stored no answers on the notification stream")
+		}
+		testwait.Until(t, "the repair durable to acknowledge the backfill's answers", func() (string, bool) {
+			info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
+			if err != nil {
+				return err.Error(), false
+			}
+			return fmt.Sprintf("floor %d", info.AckFloor.Stream), info.AckFloor.Stream >= lastAnswer
+		})
 		return string(output), github.counter.Requests()[seen:], from
 	}
 	waitPast := func(activation time.Time) {

@@ -1,25 +1,4 @@
-/**
- * The reading list's walk (`e2e/reading-rows.ts`) over the four places a
- * broadcast shows text: a recipient's reply and the broadcast's own body on the broadcast's page,
- * the one-line body of its row on the Broadcasts list, and the row its send leaves on the Agents
- * page. The reply is a message, a record of this Dispatch, though one on no issue, so it
- * belongs to no document; the other three are the broadcast, which is no record of the
- * reference graph (the reading list's `BROADCAST_REASON`). So a `#id` in any of the four names
- * nothing, as each row of the list says (`cannotCarry`). That changes nothing about the five
- * other forms a text names a node by, which each of the four draws through the one renderer
- * (R6): as its node's current name, the party as `@` and the session's name, and none left as
- * the characters written.
- *
- * The host decides whether those are links. The broadcast's page draws the reply and the body
- * in its own article and header, and a send row draws its text beside its status and its
- * buttons, never inside them, so all three are links there. A Broadcasts row's body is inside the
- * row's link to its broadcast (`ReferenceHostIs host="control"`, `BroadcastsPage.tsx`), so there
- * each draws as its name and links nothing.
- *
- * Every broadcast goes to the session the text names as its party, the one session the world
- * lists: it is the recipient alice selects and the session whose reply the broadcast's page shows.
- *
- * @stack real each row writes a broadcast or a recipient's reply through the API and reads it back
+/** @stack real each row writes a broadcast or a recipient's reply through the API and reads it back
  * on the broadcast's page, the Broadcasts list or the Agents page; the issue titles and the session
  * name those texts draw come from the server's summaries and the fake listener's registry, and the
  * send row reads the strip the page keeps after Dispatch refuses the send
@@ -56,7 +35,7 @@ test("broadcast-recipient-reply: a recipient's reply on the broadcast's page dra
   if (recipient === undefined) throw new Error("setup: the broadcast reached no recipient");
   await replyToMessageDelivery(
     recipient.message.id,
-    { attempt: 1, body: readingText(world) },
+    { attempt: 1, body: `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.` },
     { id: READING_SESSION_ID, kind: "session" }
   );
 
@@ -64,7 +43,9 @@ test("broadcast-recipient-reply: a recipient's reply on the broadcast's page dra
   const row = page
     .getByRole("region", { name: "Broadcast" })
     .getByRole("article", { name: READING_SESSION_TITLE });
-  await expectReadsReferences(row.locator(RENDERED_BODY), world, "link");
+  const body = row.locator(RENDERED_BODY);
+  await expectReadsReferences(body, world, "link");
+  await expect(body.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });
 
 // SLOW(>=2s): the reading world, a broadcast sent, and the broadcast's page drawn with each
@@ -72,11 +53,18 @@ test("broadcast-sent-body: the broadcast's body under its page's heading draws e
   page,
 }) => {
   const world = await seedReadingWorld();
-  const sent = await broadcastToReadingSession(readingText(world));
+  const sent = await broadcastToReadingSession(
+    `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.`
+  );
 
   await page.goto(`/agents/broadcasts/${sent.id}`);
-  const header = page.getByRole("region", { name: "Broadcast" }).locator("header");
-  await expectReadsReferences(header.locator(RENDERED_BODY), world, "link");
+  const body = page
+    .getByRole("region", { name: "Broadcast" })
+    .locator("header")
+    .locator(RENDERED_BODY);
+  await expectReadsReferences(body, world, "link");
+  await expect(body).toContainText("The window opens at 2026-03-08T06:30:00Z.");
+  await expect(body.locator('time[datetime="2026-03-08T06:30:00Z"]')).toHaveCount(0);
 });
 
 // SLOW(>=2s): the reading world, the Agents page drawn, a recipient ticked, the text typed and
@@ -104,9 +92,29 @@ test("broadcasts-list-body: a Broadcasts row's one-line body draws every form bu
   page,
 }) => {
   const world = await seedReadingWorld();
-  await broadcastToReadingSession(readingText(world));
+  const sent = await broadcastToReadingSession(
+    `The window opens at 2026-03-08T06:30:00Z. ${readingText(world)}`
+  );
+  expect(sent.author.kind).toBe("user");
+  const [recipient] = sent.recipients ?? [];
+  if (recipient === undefined) throw new Error("setup: the broadcast reached no recipient");
+  await replyToMessageDelivery(
+    recipient.message.id,
+    { attempt: 1, body: "I can join at 2026-03-08T06:30:00Z." },
+    { id: READING_SESSION_ID, kind: "session" }
+  );
 
   await page.goto("/agents/broadcasts");
   const row = page.getByRole("region", { name: "Broadcasts" }).getByRole("listitem");
-  await expectReadsReferences(row.locator("[data-markdown-preview]"), world, "inert");
+  const preview = row.locator("[data-markdown-preview]");
+  await expectReadsReferences(preview, world, "inert");
+  await expect(preview).toContainText("2026-03-08T06:30:00Z");
+  await expect(preview.locator('time[datetime="2026-03-08T06:30:00Z"]')).toHaveCount(0);
+
+  await row.getByRole("link", { name: /answered/ }).click();
+  const reply = page
+    .getByRole("region", { name: "Broadcast" })
+    .getByRole("article", { name: READING_SESSION_TITLE })
+    .locator(RENDERED_BODY);
+  await expect(reply.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });

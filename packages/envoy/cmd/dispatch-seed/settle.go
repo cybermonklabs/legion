@@ -6,21 +6,20 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 )
 
 func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if _, err := r.database.Pool.Exec(ctx, `delete from block_grammar_owed`); err != nil {
 		return fmt.Errorf("empty the block grammar queue: %w", err)
-	}
-	if err := r.settleDocumentSearchFill(ctx); err != nil {
-		return err
 	}
 	if r.searchItems {
 		if err := r.settleSearchItems(ctx); err != nil {
@@ -39,7 +38,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 		return err
 	}
 	// kept for one release: decisions-step
-	if err := r.checkNoAsksOwed(ctx); err != nil {
+	if err := r.checkNoObjectsOwed(ctx); err != nil {
 		return err
 	}
 	if err := r.checkNoIssueAsksOwed(ctx); err != nil {
@@ -50,7 +49,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	started := time.Now()
-	if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {
+	if err := filltest.ToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {
 		return fmt.Errorf("run the keyword fill: %w", err)
 	}
 	cursor, newest, err := r.keywordFillStanding(ctx)
@@ -85,36 +84,26 @@ func (r *seedRun) checkKeywordFillCaughtUp(ctx context.Context) error {
 }
 
 // kept for one release: decisions-step
-func (r *seedRun) checkNoAsksOwed(ctx context.Context) error {
-	owed, err := graphcensus.AsksOwed(ctx, r.database)
+func (r *seedRun) checkNoObjectsOwed(ctx context.Context) error {
+	owed, err := graphcensus.ObjectsOwed(ctx, r.database)
 	if err != nil {
-		return fmt.Errorf("ask graphcensus.AsksOwed whether the seed left an ask or a follower naming no node: %w", err)
+		return fmt.Errorf("ask graphcensus.ObjectsOwed whether the seed left a row with no node: %w", err)
 	}
 	if owed {
-		return errors.New("the seed left the asks backfill owed: graphcensus.AsksOwed answers true, so an ask, an ask follower or an object of the store names no node, and a server's boot would run graphcensus.BackfillAsks over the seeded rows before it served")
+		return errors.New("the seed left the object backfill owed: graphcensus.ObjectsOwed answers true, so an issue, a document, an ask or a message has no node, and a server's boot would run graphcensus.BackfillObjects over the seeded rows before it served")
 	}
 	return nil
 }
 
 func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
-	closedWithOpen, openWithWithdrawn, err := api.IssueAsksOwed(ctx, r.database)
+	closedWithOpen, openWithWithdrawn, err := usecases.IssueAsksOwed(ctx, r.database)
 	if err != nil {
-		return fmt.Errorf("ask api.IssueAsksOwed whether the seed left an issue whose asks a repair would withdraw or restore: %w", err)
+		return fmt.Errorf("ask usecases.IssueAsksOwed whether the seed left an issue whose asks a repair would withdraw or restore: %w", err)
 	}
 	if closedWithOpen > 0 || openWithWithdrawn > 0 {
-		return fmt.Errorf("the seed left asks a server's repair would act on: api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's ask repair (api.RunIssueAskRepair) would act on them while it served",
+		return fmt.Errorf("the seed left asks a server's repair would act on: usecases.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's ask repair (usecases.RunIssueAskRepair) would act on them while it served",
 			closedWithOpen, openWithWithdrawn)
 	}
-	return nil
-}
-
-func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
-	started := time.Now()
-	written, err := r.database.FillDocumentSearch(ctx, r.form)
-	if err != nil {
-		return fmt.Errorf("run the document_search fill: %w", err)
-	}
-	fmt.Fprintf(r.out, "  document_search fill rows %d in %s\n", written, time.Since(started).Round(time.Millisecond))
 	return nil
 }
 
@@ -125,13 +114,17 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 	started := time.Now()
 	for done := 0; ; {
-		taken, err := r.database.DrainSearchItemsQueue(ctx, r.form)
-		if err != nil {
+		var batch store.SearchItemsBatch
+		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			batch, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form, r.fileText, store.SearchItemsAsk{Rows: store.SearchItemsQueueBatch, Files: store.SearchItemsQueueBatch})
+			return err
+		}); err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
 		}
-		done += taken
+		done += batch.Taken
 		r.progress("search items queue rows", done, total, started)
-		if taken < store.SearchItemsQueueBatch {
+		if !batch.More {
 			fmt.Fprintf(r.out, "  search items queue rows %d in %s\n", done, time.Since(started).Round(time.Millisecond))
 			return nil
 		}
@@ -158,8 +151,7 @@ const owedWorkCounts = `
 	       (select count(*) from comment_block_state where owed_at is not null)
 	         + (select count(*) from message_block_state where owed_at is not null)
 	         + (select count(*) from ask_block_state where owed_at is not null),
-	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null),
-	       (select count(*) from document_search_backfill where not done)`
+	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null)`
 
 const staleExcerptCounts = `
 	select (select count(*) from refs r
@@ -186,8 +178,8 @@ const searchItemsOwed = `select count(*) from search_items_queue`
 const taskProgressOwedIssues = `select count(distinct issue_key) from task_progress_owed`
 
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, tasks int
-	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
+	var blocks, grammar, items, excerpts, stale, staleDocuments, search, tasks int
+	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
 	staleCounts := staleExcerptCountsBeforeFreshness
@@ -207,9 +199,9 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 			return fmt.Errorf("count the issues owed their task count: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search|tasks != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row and %d issues owed their task count",
-			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, tasks)
+	if blocks|grammar|items|excerpts|stale|staleDocuments|search|tasks != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row and %d issues owed their task count",
+			blocks, grammar, items, excerpts, stale, staleDocuments, search, tasks)
 	}
 	return nil
 }
@@ -235,11 +227,15 @@ func (r *seedRun) checkNoOwedWindows(ctx context.Context) error {
 }
 
 func (r *seedRun) vacuum(ctx context.Context) error {
-	connection, err := r.database.Pool.Acquire(ctx)
+	connection, err := r.database.Pool.Dedicated(ctx, "dispatch-seed-vacuum")
 	if err != nil {
 		return err
 	}
-	defer connection.Release()
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+	}()
 	_, err = connection.Exec(ctx, `vacuum (analyze)`)
 	return err
 }

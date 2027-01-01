@@ -21,75 +21,10 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st.releaseVerifying()
 	st.settleAttestations()
 	st.endOverRuns(nil)
-	st.releaseHeldRetro()
-	st.joinCarried()
-	st.returnLacking()
+	if !allTasksSettledExcept(s.Tasks, -1) {
+		st.finishIssueAfterMerge()
+	}
 	return st.s, st.effects
-}
-
-func returnsLacking(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
-		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
-		(readLacksInput(s, t) || implements(t) && unreadable(s, t) || implements(t) && passMoved(s, t))
-}
-
-func rejoinsUnread(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
-		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
-		!implements(t) && (unreadable(s, t) || passMoved(s, t))
-}
-
-func passMoved(s State, t Task) bool {
-	return (t.State == TaskPassed || WaitsAtMergeGate(t)) && readStands(s, t) && movedFrom(t, t.JoinedHead)
-}
-
-func lackingWhy(s State, t, u Task) FailedInput {
-	if readLacksInput(s, t) {
-		return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.JoinedHead, Lacking: lackingInputs(s, t)}
-	}
-	if passMoved(s, t) {
-		return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.JoinedHead, Moved: t.PullHead}
-	}
-	return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.PassedHead, Unread: true}
-}
-
-func forwardWaits(s State, t Task) (string, bool) {
-	if !s.Attests || s.Lingers || onMain(t) {
-		return "", false
-	}
-	if t.State == TaskPassed || t.State == TaskRunning && WaitsAtMergeGate(t) {
-		return t.JoinedHead, forwardDue(t, t.JoinedHead)
-	}
-	step, ok := stepAt(t, t.At)
-	if t.State != TaskRunning || t.Wait != WaitAttestation || !ok || step.Phase != Reviewing {
-		return "", false
-	}
-	row := rowAt(s.Rows, t.ID, t.At, step.Role)
-	if !approvedOnReport(row) {
-		return "", false
-	}
-	return row.Decision.Head, forwardDue(t, row.Decision.Head)
-}
-
-func (st *stepping) returnLacking() {
-	if !st.s.Attests || st.s.Lingers {
-		return
-	}
-	s0 := st.s
-	for _, t := range s0.Tasks {
-		ii, ok := taskIndex(st.s.Tasks, t.ID)
-		if !ok {
-			continue
-		}
-		u := st.s.Tasks[ii]
-		if place := lastImplementation(u); returnsLacking(s0, t) && place != 0 {
-			st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
-		} else if rejoinsUnread(s0, t) && len(u.Line) > 0 {
-			st.rejoinAttester(ii, false)
-		} else if head, due := forwardWaits(s0, t); due {
-			st.readForward(t, head)
-		}
-	}
 }
 
 func (st *stepping) settleSignOffs() {
@@ -116,13 +51,6 @@ func signOffHeld(s State) bool {
 	return holds
 }
 
-// SignedOff says whether t stands signed off at its owner's acceptance: running there with no wait
-// and the acceptance's row completed, which is how the loader presents the owner's sign-off. A
-// sign-off is of one visit: the store clears a place's sign-off when that place's next run starts,
-// and the entry into the acceptance (enter) and a rejoin into it (rejoinedRow) clear its row's
-// completion, which the save then deletes from the store, so a completed row of the acceptance t
-// stands at is a sign-off of this visit. The settle's sign-off pass moves such a task, and the
-// loader reads its pull request for that move.
 func SignedOff(s State, t Task) bool {
 	step, ok := stepAt(t, t.At)
 	return ok && t.State == TaskRunning && t.Wait == "" && step.Phase == Accepting &&
@@ -186,7 +114,7 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 }
 
 func stepStanding(t Task) (int64, bool) {
-	if t.State != TaskRunning && t.State != TaskHeld || t.Wait != "" {
+	if t.State != TaskRunning || t.Wait != "" {
 		return 0, false
 	}
 	if _, ok := stepAt(t, t.At); !ok {
@@ -197,35 +125,8 @@ func stepStanding(t Task) (int64, bool) {
 
 func (st *stepping) endedInStep(r OpenRun, settled int) bool {
 	return r.Generation == st.s.Generation && slices.ContainsFunc(st.effects[:settled], func(e Effect) bool {
-		return e.Kind == EffectEndStep && e.Step.Task == r.Task && e.Step.Place == r.Place
+		return (e.Kind == EffectEndStep || e.Kind == EffectTakeMerge) && e.Step.Task == r.Task && e.Step.Place == r.Place
 	})
-}
-
-func (st *stepping) releaseHeldRetro() {
-	if st.s.OutOfWorkflow || st.s.Lingers || st.s.TreeWaits {
-		return
-	}
-	for ti := range st.s.Tasks {
-		t := st.s.Tasks[ti]
-		if _, ok := stepAt(t, t.At); !ok || t.State != TaskHeldForChildren {
-			continue
-		}
-		if _, at := heldBefore(t); !at {
-			continue
-		}
-		if hold, holds := retroHoldOf(st.s, t); holds {
-			st.holdRetro(ti, t, hold, Notice{})
-			continue
-		}
-		t.State, t.RetroHeldMovedBack = TaskRunning, false
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.s.MovedAt = st.at
-		st.enter(t, false, lastReport(st.s, t), "", Notice{})
-	}
-}
-
-func lastReport(s State, t Task) Handoff {
-	return reportAt(s, t, stepCount(t))
 }
 
 func reportAt(s State, t Task, place int64) Handoff {
@@ -242,19 +143,7 @@ func reportAt(s State, t Task, place int64) Handoff {
 		Summary: row.Summary, Body: row.Report, Record: row.Record}
 }
 
-func (st *stepping) joinCarried() {
-	if st.s.Lingers {
-		return
-	}
-	for ti := range st.s.Tasks {
-		t := st.s.Tasks[ti]
-		step, ok := stepAt(t, t.At)
-		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued || t.AgentHeldByChildren {
-			continue
-		}
-		t.JoinUnqueued = false
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: t.At, Phase: step.Phase,
-			Carried: true}})
-	}
+func withInputSnapshot(t Task, inputs []Input) Task {
+	t.Wait, t.JoinedHead, t.JoinedInputs = "", "", inputs
+	return t
 }

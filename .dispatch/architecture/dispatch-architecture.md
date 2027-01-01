@@ -1,6 +1,24 @@
 ---
 title: Architecture importer
 parent: dispatch-server
-depends_on: [dispatch-issues, dispatch-graph, dispatch-lib, dispatch-platform, dispatch-github, dispatch-refs, contracts, clock, envoy-ci-evidence]
-paths: [packages/envoy/internal/dispatch/architecture, packages/envoy/internal/dispatch/cichecks, packages/envoy/internal/dispatch/model/architecture_model.go, packages/envoy/internal/dispatch/api/apicode/architecture_codes.go, packages/envoy/internal/dispatch/api/apicode/architecture_conditions.go, packages/envoy/dispatchwire/architecture, packages/envoy/dispatchwire/events/architecture.go, .dispatch/ci-checks.yaml]
+depends_on:
+  clock: build
+  contracts: build
+  dispatch-api: build
+  dispatch-documents: build
+  dispatch-duty: build
+  dispatch-events: build
+  dispatch-github: build
+  dispatch-graph: build
+  dispatch-issues: build
+  dispatch-lib: build
+  dispatch-model: build
+  dispatch-platform: build
+  dispatch-pmdoc: build
+  dispatch-refs: build
+  dispatch-store: build
+  dispatch-text: build
+  envoy: build
+  envoy-ci-evidence: build
+paths: [packages/envoy/internal/dispatch/architecture, packages/envoy/internal/dispatch/cichecks, packages/envoy/internal/dispatch/model/architecture_model.go, packages/envoy/internal/dispatch/api/apicode/architecture_codes.go, packages/envoy/internal/dispatch/api/apicode/architecture_conditions.go, .dispatch/ci-checks.yaml, packages/envoy/internal/dispatch/api/deps_architecture.go, packages/envoy/internal/dispatch/api/core/deps_architecture.go]
 ---

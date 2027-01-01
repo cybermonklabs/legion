@@ -2,23 +2,17 @@ package processes
 
 import (
 	"context"
-	"errors"
-	"net/url"
-	"os/exec"
-	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
 // registrationSchemaCase is one database shape the registration tests run on: a fresh head
@@ -31,12 +25,14 @@ type registrationSchemaCase struct {
 	open          func(t *testing.T) *store.Store
 }
 
+var registrationMigrations = processestest.NewMigrations(storetest.WithBuildDeadline)
+
 // upgradedSharedPrefixTemplate is this build's migrations from empty through 20261202061244, the
 // schema both upgraded-from-main templates copy, built once per test binary for both.
 var upgradedSharedPrefixTemplate = storetest.Built{
 	Key:   processestest.SharedPrefix20261202061244Key,
 	From:  storetest.Template1,
-	Build: processestest.MigrateThrough20261202061244,
+	Build: registrationMigrations.MigrateThrough20261202061244,
 }
 
 // upgradedFromMain8684184eTemplate and upgradedFromMain8e961bebTemplate are the two
@@ -46,12 +42,12 @@ var (
 	upgradedFromMain8684184eTemplate = storetest.Built{
 		Key:   processestest.UpgradedFromMain8684184eKey,
 		From:  &upgradedSharedPrefixTemplate,
-		Build: processestest.FinishUpgradedFromMain8684184e,
+		Build: registrationMigrations.FinishUpgradedFromMain8684184e,
 	}
 	upgradedFromMain8e961bebTemplate = storetest.Built{
 		Key:   processestest.UpgradedFromMain8e961bebKey,
 		From:  &upgradedSharedPrefixTemplate,
-		Build: processestest.FinishUpgradedFromMain8e961beb,
+		Build: registrationMigrations.FinishUpgradedFromMain8e961beb,
 	}
 )
 
@@ -82,54 +78,6 @@ func registrationSchemaCases() []registrationSchemaCase {
 				return storetest.OpenBuilt(t, upgradedFromMain8e961bebTemplate)
 			},
 		},
-	}
-}
-
-// hnswIndexesOfEmbeddings is the name of each HNSW index of embeddings in database, valid or not,
-// in order.
-func hnswIndexesOfEmbeddings(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	var names []string
-	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
-		from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
-		where i.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`).Scan(&names); err != nil {
-		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
-	}
-	return names
-}
-
-// Every registration schema, storetest's fresh head (Open) and the upgraded databases
-// processestest builds, ends without the indexes this release retires, as a booted server leaves a
-// database once it serves: migration 0072 builds embeddings_cosine on each, and the harness drops
-// it after its migrations (store.Store.RetireIndexes). The HNSW indexes of embeddings are the three
-// per-kind graphs alone. The control rebuilds the graph on another copy of the same template, as a
-// rollback's rebuild does, and reads it there, so a reading that could not see the graph fails.
-func TestEveryRegistrationSchemaHoldsNoRetiredIndex(t *testing.T) {
-	t.Parallel()
-	perKind := []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
-	for _, sc := range registrationSchemaCases() {
-		t.Run(sc.name, func(t *testing.T) {
-			t.Parallel()
-			control := sc.open(t)
-			for _, statement := range store.RetiredIndexRebuildsForTest() {
-				if _, err := control.Pool.Exec(t.Context(), statement); err != nil {
-					t.Fatalf("rebuild %q on the control: %v", statement, err)
-				}
-			}
-			if got, want := hnswIndexesOfEmbeddings(t, control), []string{"embeddings_cosine", "embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}; !slices.Equal(got, want) {
-				t.Fatalf("the control with the graph rebuilt holds the HNSW indexes %q; want %q", got, want)
-			}
-			database := sc.open(t)
-			if got := hnswIndexesOfEmbeddings(t, database); !slices.Equal(got, perKind) {
-				t.Fatalf("the HNSW indexes of embeddings are %q; want the per-kind graphs alone, %q", got, perKind)
-			}
-			for _, name := range store.RetiredIndexes() {
-				var stands bool
-				if err := database.Pool.QueryRow(t.Context(), "select to_regclass($1) is not null", name).Scan(&stands); err != nil || stands {
-					t.Fatalf("the retired index %s stands: %t, %v; want it gone", name, stands, err)
-				}
-			}
-		})
 	}
 }
 
@@ -262,18 +210,18 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 	return id
 }
 
-// registryRows reports in one read whether the process and each registration table hold id.
-func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, forms bool) {
+func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, upkeep, forms bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
 			exists (select from server_process_excerpts_owed_by_document where instance = $1),
 			exists (select from server_process_keyword_spec_vectors where instance = $1),
+			exists (select from server_process_search_upkeep where instance = $1),
 			exists (select from server_process_version_forms where instance = $1)`,
-		id).Scan(&process, &excerpt, &keyword, &forms); err != nil {
+		id).Scan(&process, &excerpt, &keyword, &upkeep, &forms); err != nil {
 		t.Fatalf("read process %s's registry rows: %v", id, err)
 	}
-	return process, excerpt, keyword, forms
+	return process, excerpt, keyword, upkeep, forms
 }
 
 // rolledBack runs change in a transaction of database's pool and rolls the transaction back, also
@@ -405,15 +353,16 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 			}
 			requireRows := func(q store.Queryer, id, what string, want bool) {
 				t.Helper()
-				process, excerpt, keyword, forms := registryRows(t, q, id)
-				if process != want || excerpt != want || keyword != want || forms != want {
-					t.Fatalf("%s: process=%t excerpt=%t keyword=%t forms=%t, want all %t", what, process, excerpt, keyword, forms, want)
+				process, excerpt, keyword, upkeep, forms := registryRows(t, q, id)
+				if process != want || excerpt != want || keyword != want || upkeep != want || forms != want {
+					t.Fatalf("%s: process=%t excerpt=%t keyword=%t upkeep=%t forms=%t, want all %t",
+						what, process, excerpt, keyword, upkeep, forms, want)
 				}
 			}
 
 			rolledBackID := uuid.NewString()
 			rolledBack(t, database, func(tx pgx.Tx) {
-				if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+				if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, advisorystore.ProcessRegistryKey); err != nil {
 					t.Fatalf("lock registry in admit rollback tx: %v", err)
 				}
 				refusal, err := admit(ctx, tx, rolledBackID, instanceHolding(t, "rolled-back", processestest.MainProcessSigningKey, nil))
@@ -445,7 +394,7 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 			requireRows(database.Pool, procA.ID, "committed Deregister", false)
 			requireRows(database.Pool, procB.ID, "Deregister of procA leaves procB", true)
 
-			ageHeartbeat(t, database, procB.ID, PruneAge+time.Second)
+			processestest.AgeHeartbeat(t, database, procB.ID, PruneAge+time.Second)
 			rolledBack(t, database, func(tx pgx.Tx) {
 				prunedCount, err := prune(ctx, tx)
 				if err != nil || prunedCount != 1 {
@@ -460,142 +409,5 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 			}
 			requireRows(database.Pool, procB.ID, "committed prune", false)
 		})
-	}
-}
-
-// runRegistrationCheck runs scripts/excerpt-writes.sh --registration-check on databaseURL and
-// answers the script's exit code and its output, standard error included.
-func runRegistrationCheck(t *testing.T, databaseURL string) (int, string) {
-	t.Helper()
-	script := filepath.Join("..", "..", "..", "scripts", "excerpt-writes.sh")
-	cmd := exec.CommandContext(context.Background(), "bash", script, "--registration-check", databaseURL)
-	out, err := cmd.CombinedOutput()
-	if err == nil {
-		return 0, string(out)
-	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("run %s --registration-check: %v\n%s", script, err, out)
-	}
-	return exitErr.ExitCode(), string(out)
-}
-
-// TestExcerptWritesRegistrationCheckScript runs scripts/excerpt-writes.sh --registration-check
-// against fresh head, both upgraded main schemas with their pre-upgrade process, and base
-// schemas that predate the registration table (skip).
-func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-
-	requireScript := func(t *testing.T, database *store.Store, what string, wantExit int) {
-		t.Helper()
-		code, out := runRegistrationCheck(t, database.Pool.Config().ConnString())
-		t.Logf("%s:\n%s", what, out)
-		if code != wantExit {
-			t.Fatalf("%s: exit code = %d, want %d; output:\n%s", what, code, wantExit, out)
-		}
-	}
-
-	for _, sc := range registrationSchemaCases() {
-		t.Run(sc.name, func(t *testing.T) {
-			t.Parallel()
-			database := sc.open(t)
-			assertSchemaInvariants(t, database, sc)
-
-			if sc.upgraded {
-				processestest.SetMainProcessHeartbeat(t, database, time.Hour)
-			}
-			_ = mustRegister(t, database, "head-script", processestest.MainProcessSigningKey)
-
-			if sc.upgraded {
-				requireScript(t, database, "head beside live main process", 1)
-				processestest.DeregisterMainProcess(t, database)
-			}
-
-			requireScript(t, database, "head process alone", 0)
-
-			earlier := insertEarlierBuildProcess(t, database, 0)
-			requireScript(t, database, "head beside live earlier process", 1)
-
-			if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, earlier); err != nil {
-				t.Fatalf("delete earlier process: %v", err)
-			}
-			requireScript(t, database, "head after earlier process removed", 0)
-		})
-	}
-
-	t.Run("pre-owed schema skips", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		if _, err := database.Pool.Exec(ctx, `
-			drop table reference_excerpt_owed;
-			drop table server_process_excerpts_owed_by_document`); err != nil {
-			t.Fatalf("drop 20261205112557 tables: %v", err)
-		}
-		requireScript(t, database, "pre-owed schema", 0)
-	})
-
-	t.Run("original owed migration predates registration table", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		if _, err := database.Pool.Exec(ctx, `
-			drop table server_process_excerpts_owed_by_document;
-			alter table server_processes add column excerpts_owed_by_document boolean`); err != nil {
-			t.Fatalf("restore the original 20261205112557 schema: %v", err)
-		}
-		requireScript(t, database, "base build with original owed migration", 0)
-	})
-}
-
-// TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase runs scripts/excerpt-writes.sh
-// --registration-check with psql on a socket directory that does not exist, so psql reaches no
-// server and exits 2: the check refuses with exit 1 and its diagnostic after psql's own error,
-// and says neither that it passed nor that it skipped.
-//
-// It opens no database, but it skips where its neighbours' storetest.Open does, when no test
-// database is set (storetest.SkipWithoutDatabase). A run without a test database need not have
-// psql, and without psql the script exits with "psql is required" before the check runs.
-func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) {
-	t.Parallel()
-	storetest.SkipWithoutDatabase(t)
-	socketDir := filepath.Join(testtmp.Dir(t, "no-server/.s.PGSQL.5432"), "no-server")
-	code, out := runRegistrationCheck(t, "postgres:///postgres?host="+url.QueryEscape(socketDir))
-	t.Logf("unreachable database:\n%s", out)
-	if code != 1 {
-		t.Fatalf("exit code = %d, want 1; output:\n%s", code, out)
-	}
-	const refusal = "excerpt-writes: to_regclass('public.server_process_excerpts_owed_by_document') answered ''"
-	if !slices.Contains(strings.Split(out, "\n"), refusal) {
-		t.Fatalf("output holds no line %q; output:\n%s", refusal, out)
-	}
-	// psql's own error names the socket it tried, which is under socketDir.
-	if !strings.Contains(out, socketDir) {
-		t.Fatalf("output names no socket under %s, so psql's own error is missing; output:\n%s", socketDir, out)
-	}
-	for _, line := range []string{"excerpt-writes: registration check passed", "excerpt-writes: registration check skipped"} {
-		if strings.Contains(out, line) {
-			t.Fatalf("output holds %q; output:\n%s", line, out)
-		}
-	}
-}
-
-func TestExcerptWritesRegistrationCheckPreservesCountFailureExitStatus(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `
-		alter table server_processes rename column heartbeat_at to unavailable_heartbeat`); err != nil {
-		t.Fatalf("make the registration count fail: %v", err)
-	}
-	code, out := runRegistrationCheck(t, database.Pool.Config().ConnString())
-	if code != 1 {
-		t.Fatalf("registration count error: exit code = %d, want 1; output:\n%s", code, out)
-	}
-	if !strings.Contains(out, "heartbeat_at") || !strings.Contains(out, "does not exist") {
-		t.Fatalf("missing SQL error for the registration count; output:\n%s", out)
-	}
-	for _, claim := range []string{"registration check passed", "registration check skipped"} {
-		if strings.Contains(out, claim) {
-			t.Fatalf("failed count claims %q; output:\n%s", claim, out)
-		}
 	}
 }

@@ -598,9 +598,6 @@ func TestLookupRejectsNonUUIDWithoutError(t *testing.T) {
 	}
 }
 
-// TestLookupNamesThePersonAnEnrollmentActsFor: Lookup's row names the person a person's session
-// acts for, live and after its revocation, and names nobody for a service's pod; an id no row has
-// is no enrollment, never a person.
 func TestLookupNamesThePersonAnEnrollmentActsFor(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -644,39 +641,6 @@ func TestLookupNamesThePersonAnEnrollmentActsFor(t *testing.T) {
 	missing := uuid.NewString()
 	if row, live, err := svc.Lookup(ctx, missing); err != nil || live || row.Operator != nil {
 		t.Fatalf("Lookup(%s), an id no row has = operator %v, live %v, %v; want no row", missing, row.Operator, live, err)
-	}
-}
-
-func TestSessionID(t *testing.T) {
-	svc := newService(t)
-	ctx := context.Background()
-	cred := mintCredential(t, svc, str("ada@example.com"), nil, "devbox")
-
-	withSession, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "box-with-session", Operator: str("ada@example.com"), Thumbprint: "tp-with-session", SessionID: str("session-123")})
-	if err != nil {
-		t.Fatalf("Create(withSession): %v", err)
-	}
-	if got, err := svc.SessionID(ctx, withSession.ID.String()); err != nil || got != "session-123" {
-		t.Fatalf("SessionID(withSession) = %q, %v, want %q, nil", got, err, "session-123")
-	}
-
-	noSession, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "box-no-session", Operator: str("ada@example.com"), Thumbprint: "tp-no-session"})
-	if err != nil {
-		t.Fatalf("Create(noSession): %v", err)
-	}
-	if got, err := svc.SessionID(ctx, noSession.ID.String()); err != nil || got != "" {
-		t.Fatalf("SessionID(noSession) = %q, %v, want empty, nil", got, err)
-	}
-
-	if err := svc.Revoke(ctx, cred, withSession.ID.String(), record.LauncherActor(cred.ID.String())); err != nil {
-		t.Fatalf("Revoke: %v", err)
-	}
-	if got, err := svc.SessionID(ctx, withSession.ID.String()); err != nil || got != "" {
-		t.Fatalf("SessionID(revoked) = %q, %v, want empty, nil", got, err)
-	}
-
-	if got, err := svc.SessionID(ctx, uuid.NewString()); err != nil || got != "" {
-		t.Fatalf("SessionID(nonexistent) = %q, %v, want empty, nil", got, err)
 	}
 }
 

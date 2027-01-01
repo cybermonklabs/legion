@@ -18,6 +18,11 @@ func stampBoot(ctx context.Context, st *store.Store, id int64) error {
 
 func (s *supervision) awaitStop(lived, failed <-chan error, bootID int64) error {
 	<-s.stopping.Done()
+	if end := s.endConfirming; end != nil {
+		defer end()
+		cancelAtDrain := time.AfterFunc(time.Until(s.drainBy), end)
+		defer cancelAtDrain.Stop()
+	}
 	deadline := time.NewTimer(time.Until(s.stopBy))
 	defer deadline.Stop()
 	select {
@@ -86,10 +91,17 @@ func closeStore(st *store.Store, log *slog.Logger) {
 	}
 }
 
+func (p plan) beginStop() {
+	if p.stopBegan != nil {
+		p.stopBegan()
+	}
+}
+
 func (s *supervision) halt(cause error) {
 	s.haltOnce.Do(func() {
 		now := time.Now()
 		s.stopBy, s.drainBy = now.Add(s.plan.stopBudget), now.Add(drainOf(s.plan.stopBudget))
+		s.plan.beginStop()
 		if s.plan.projectHold != nil {
 			s.plan.projectHold.stopCheck("stop")
 		}
@@ -114,6 +126,9 @@ func (s *supervision) stop() {
 		s.endDrain()
 		s.supervisor.stop()
 		s.supervisor.wait()
+		s.confirmMu.Lock()
+		s.confirmClosed = true
+		s.confirmMu.Unlock()
 		s.wg.Wait()
 		if reports, ok := s.runtime.(runtime.MemoryKillReportWaiter); ok {
 			reports.WaitMemoryKillReports()

@@ -10,8 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/relaywire"
 )
 
 func TestJoinDeliveryTimesFromPublish(t *testing.T) {
@@ -38,16 +38,16 @@ func relayFrame(t *testing.T, subject string, seq string, delivered string, stor
 	data, _ := json.Marshal(contracts.Envelope{EventID: "e", Topic: subject, Payload: string(payload)})
 	m := nats.NewMsg("notifications.envoy.deliver.ses-lg-0000")
 	m.Data = data
-	m.Header.Set(bus.RelayHeaderSubject, subject)
-	m.Header.Set(bus.RelayHeaderStreamSeq, seq)
-	m.Header.Set(bus.RelayHeaderDelivered, delivered)
-	m.Header.Set(bus.RelayHeaderStoredAt, storedAt.UTC().Format(time.RFC3339Nano))
+	m.Header.Set(relaywire.HeaderSubject, subject)
+	m.Header.Set(relaywire.HeaderStreamSeq, seq)
+	m.Header.Set(relaywire.HeaderDelivered, delivered)
+	m.Header.Set(relaywire.HeaderStoredAt, storedAt.UTC().Format(time.RFC3339Nano))
 	return m
 }
 
 func TestRelayHandlerCountsEachSequenceOnce(t *testing.T) {
 	ns := &natsSessions{receipts: newCollector[receipt](16), envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}}
-	ns.relay = newRelaySessions(1, 1)
+	ns.relay = newRelaySessions(1, 1, false)
 	agent := contracts.LegacyAgentSubject("ses-lg-0000")
 	h := ns.relay.handler(ns, 0, agent, 1)
 	stored := time.Unix(100, 5)
@@ -69,7 +69,7 @@ func TestRelayHandlerCountsEachSequenceOnce(t *testing.T) {
 }
 
 func TestRelayAnswersCountTheSessionsOnConsumerDelivery(t *testing.T) {
-	r := newRelaySessions(4, 2)
+	r := newRelaySessions(4, 2, false)
 	if r.epochs[0] == "" || r.epochs[0] == r.epochs[1] {
 		t.Fatalf("epochs %q: want one random epoch per connection", r.epochs)
 	}
@@ -84,8 +84,8 @@ func TestRelayAnswersCountTheSessionsOnConsumerDelivery(t *testing.T) {
 }
 
 func TestRelayResumePointFollowsDoneFrames(t *testing.T) {
-	t.Setenv("LOADTEST_NO_RESUME", "")
-	r := newRelaySessions(1, 1)
+	t.Parallel()
+	r := newRelaySessions(1, 1, false)
 	ns := &natsSessions{
 		relay: r, receipts: newCollector[receipt](16),
 		envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}},
@@ -97,7 +97,7 @@ func TestRelayResumePointFollowsDoneFrames(t *testing.T) {
 	handle := r.handler(ns, 0, contracts.LegacyAgentSubject("ses-lg-0000"), 1)
 	for _, seq := range []string{"12", "9"} {
 		frame := relayFrame(t, "notifications.dispatch.issue.LGA-1.comment", seq, "1", time.Unix(100, 0), 10)
-		frame.Header.Set(bus.RelayHeaderStreamID, "stream-a")
+		frame.Header.Set(relaywire.HeaderStreamID, "stream-a")
 		handle(frame)
 	}
 	resume := r.delivery(0).Resume
@@ -107,6 +107,17 @@ func TestRelayResumePointFollowsDoneFrames(t *testing.T) {
 	r.answered(0, sessionDeliveryConsumer, "stream-b")
 	if resume := r.delivery(0).Resume; resume != nil {
 		t.Errorf("resume point after the stream changed: %+v", *resume)
+	}
+}
+
+func TestRelayOmitsResumeWhenDisabled(t *testing.T) {
+	t.Parallel()
+	r := newRelaySessions(1, 1, true)
+	r.answered(0, sessionDeliveryConsumer, "stream-a")
+	r.wrote(0, "stream-a", 12)
+	delivery := r.delivery(0)
+	if !delivery.Consumer || delivery.Epoch != r.epochs[0] || delivery.Resume != nil {
+		t.Fatalf("delivery %+v, want a consumer registration without a resume point", delivery)
 	}
 }
 

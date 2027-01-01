@@ -7,10 +7,11 @@ data=$dir/data
 sockets=$dir/sockets
 aside=$dir/data.reset
 init=$dir/data.init
+broken=$dir/data.broken
 log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
-max_connections=1063
+max_connections=1183
 
 die() {
 	printf '%s: %s\n' "$name" "$*" >&2
@@ -52,6 +53,10 @@ parse_dsn() {
 		rest=${1#postgresql://}
 		[ "$rest" != "$1" ] || die "DSN $1 is no postgres:// URL"
 	fi
+	query=
+	case $rest in
+	*\?*) query=${rest#*\?} ;;
+	esac
 	rest=${rest%%\?*}
 	case $rest in
 	*@*) ;;
@@ -76,16 +81,53 @@ parse_dsn() {
 	if [ "$port" = "$rest" ]; then
 		port=5432
 	fi
-	case $host in
-	127.0.0.1 | localhost) ;;
-	*) die "DSN names host $host, which is no loopback address: a test database is this pod's own" ;;
-	esac
+	socket_only=
+	if [ -z "$rest" ]; then
+		socket_query "$query"
+	else
+		case $host in
+		127.0.0.1 | localhost) ;;
+		*) die "DSN names host $host, which is no loopback address: a test database is this pod's own" ;;
+		esac
+	fi
 	case $port in
 	'' | *[!0-9]*) die "DSN names port $port, which is no number" ;;
 	esac
 	case $database in
 	'' | *[!A-Za-z0-9_]*) die "DSN names database $database, which is no plain identifier" ;;
 	esac
+	if [ -n "$socket_only" ]; then
+		probe_host=$sockets
+		listen="''"
+		where="$sockets/.s.PGSQL.$port"
+	else
+		probe_host=127.0.0.1
+		listen=127.0.0.1
+		where=127.0.0.1:$port
+	fi
+}
+
+# libpq treats query parameters as connection settings. Reject all but the cluster's own socket
+# directory and port so hostaddr cannot redirect a hostless DSN to another server.
+socket_query() {
+	socket_only=1
+	given=
+	remaining=$1
+	while [ -n "$remaining" ]; do
+		pair=${remaining%%&*}
+		if [ "$pair" = "$remaining" ]; then
+			remaining=
+		else
+			remaining=${remaining#*&}
+		fi
+		case $pair in
+		host=*) given=$(printf '%s\n' "${pair#host=}" | sed 's/%2[Ff]/\//g') ;;
+		port=*) port=${pair#port=} ;;
+		*) die "DSN with no host names ${pair%%=*} in its query, which this script does not take: libpq would read it as a setting of the connection" ;;
+		esac
+	done
+	[ "$given" = "$sockets" ] ||
+		die "DSN with no host names the socket directory ${given:-none}, which is not this cluster's own $sockets: a DSN with no host is served on that directory alone"
 }
 
 need_dsn() {
@@ -95,15 +137,15 @@ need_dsn() {
 }
 
 serving() {
-	PGCONNECT_TIMEOUT=5 psql -X -w -tAq "$LEGION_TEST_PG_DSN" -c 'select 1' > /dev/null 2>&1
+	[ "$(PGCONNECT_TIMEOUT=5 psql -X -w -tAq "$LEGION_TEST_PG_DSN" -c "select has_parameter_privilege('deadlock_timeout', 'SET')" 2> /dev/null)" = t ]
 }
 
 listening() {
-	pg_isready -q -h 127.0.0.1 -p "$port"
+	pg_isready -q -h "$probe_host" -p "$port"
 }
 
 answering() {
-	pg_isready -q -h 127.0.0.1 -p "$port" || [ $? -ne 2 ]
+	pg_isready -q -h "$probe_host" -p "$port" || [ $? -ne 2 ]
 }
 
 ownmnt=$(readlink "/proc/$$/ns/mnt" 2> /dev/null) || ownmnt=
@@ -166,43 +208,74 @@ start_command() {
 	fi
 }
 
+start_cluster() {
+	mkdir -p "$data" "$sockets" || die "making $data and $sockets failed"
+	chmod 700 "$data" || die "making $data mode 700 failed"
+	if [ ! -f "$data/PG_VERSION" ]; then
+		has_collation || no_collation
+		rm -rf -- "$init" || die "removing $init, which an earlier start left, failed"
+		"$bin/initdb" --pgdata "$init" --username "$superuser" --auth-local=trust \
+			--auth-host=trust --encoding=UTF8 --locale-provider=libc --locale="$collation" \
+			--no-sync > "$log" 2>&1 ||
+			die "initdb failed; $log holds its output"
+		rm -rf -- "$data" || die "removing $data, which holds no cluster, failed"
+		mv -- "$init" "$data" || die "moving the new cluster in $init to $data failed"
+	fi
+	# A start interrupted after initdb may leave its trust-all pg_hba.conf behind, so replace
+	# it before every launch. The superuser must remain socket-only. A socket-only cluster
+	# also needs its DSN's user admitted locally.
+	{
+		printf '%s\n' "local all  $superuser  trust"
+		[ -z "$socket_only" ] || printf '%s\n' "local all  $user  trust"
+		printf '%s\n' \
+			"host  all  $superuser  all  reject" \
+			"host  all  all  127.0.0.1/32 trust" \
+			"host  all  all  0.0.0.0/0 reject"
+	} > "$data/pg_hba.conf" ||
+		die "writing $data/pg_hba.conf failed"
+	if [ -f "$data/postmaster.pid" ] || [ -e "$sockets/.s.PGSQL.$port.lock" ]; then
+		if ! answering; then
+			! holders "$data" ||
+				die "a process still runs in $data, so the server that left $data/postmaster.pid is not gone: refusing to clear it"
+			rm -f "$data/postmaster.pid" "$sockets/.s.PGSQL.$port.lock" ||
+				die "removing $data/postmaster.pid and $sockets/.s.PGSQL.$port.lock, which a server that is gone left, failed"
+		fi
+	fi
+	# shellcheck disable=SC2094 # pg_ctl writes $log through --log and this append; it reads none
+	start_command "$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
+		--options "-p $port -k $sockets -c listen_addresses=$listen -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
+		start >> "$log" 2>&1
+}
+
+recovery_failed() {
+	tail -c "+$(($1 + 1))" "$log" | grep -q 'startup process failure'
+}
+
 start() {
 	if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
 		process_began=$(date +%s%N)
 	fi
 	own_log
 	bin=$(bindir)
-	mkdir -p "$data" "$sockets"
-	chmod 700 "$data"
+	reason=
 	if ! listening; then
-		if [ ! -f "$data/PG_VERSION" ]; then
-			has_collation || no_collation
-			rm -rf -- "$init" || die "removing $init, which an earlier start left, failed"
-			"$bin/initdb" --pgdata "$init" --username "$superuser" --auth-local=trust \
-				--auth-host=trust --encoding=UTF8 --locale-provider=libc --locale="$collation" \
-				--no-sync > "$log" 2>&1 ||
-				die "initdb failed; $log holds its output"
-			rm -rf -- "$data" || die "removing $data, which holds no cluster, failed"
-			mv -- "$init" "$data" || die "moving the new cluster in $init to $data failed"
+		logged=$(wc -c < "$log")
+		if ! start_cluster; then
+			recovery_failed "$logged" || die "pg_ctl start failed; $log holds its output"
+			reason=$(tail -c "+$((logged + 1))" "$log" | grep -E 'FATAL|PANIC' | grep -v 'the database system is' | tail -n 1)
+			rm -rf -- "$broken" || die "removing $broken, which an earlier start left, failed"
+			mv -- "$data" "$broken" || die "moving $data, whose crash recovery failed, aside to $broken failed"
+			start_cluster || die "pg_ctl start of the new cluster failed; $log holds its output"
 		fi
-		printf '%s\n' \
-			"local all  $superuser  trust" \
-			"host  all  $superuser  all  reject" \
-			"host  all  all  127.0.0.1/32 trust" \
-			"host  all  all  0.0.0.0/0 reject" > "$data/pg_hba.conf" ||
-			die "writing $data/pg_hba.conf failed"
-		if [ -f "$data/postmaster.pid" ] || [ -e "$sockets/.s.PGSQL.$port.lock" ]; then
-			if ! answering; then
-				! holders "$data" ||
-					die "a process still runs in $data, so the server that left $data/postmaster.pid is not gone: refusing to clear it"
-				rm -f "$data/postmaster.pid" "$sockets/.s.PGSQL.$port.lock"
-			fi
-		fi
-		# shellcheck disable=SC2094 # pg_ctl writes $log through --log and this append; it reads none
-		start_command "$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
-			--options "-p $port -k $sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
-			start >> "$log" 2>&1 ||
-			die "pg_ctl start failed; $log holds its output"
+	fi
+	# $broken stays until the log says what was lost: a start that is cut before that leaves the
+	# line to the next one.
+	if [ -e "$broken" ]; then
+		replaced="$name: the crash recovery of the cluster in $data failed, so a new cluster replaced it and the databases it held are lost${reason:+: $reason}"
+		printf '%s\n' "$replaced" >> "$log" || die "appending the replacement's line to $log failed"
+		rm -rf -- "$broken" ||
+			echo "$name: deleting $broken, the cluster it replaced, failed; a later start deletes it" >&2
+		printf '%s\n' "$replaced"
 	fi
 	super -d template1 -c 'create extension if not exists vector' >> "$log" 2>&1 ||
 		die "create extension vector in template1 failed; $log holds its output"
@@ -218,6 +291,8 @@ start() {
 		die "grant pg_monitor to $user failed; $log holds its output"
 	super -d postgres -c "grant set on parameter session_replication_role to $user" >> "$log" 2>&1 ||
 		die "grant set on parameter session_replication_role to $user failed; $log holds its output"
+	super -d postgres -c "grant set on parameter deadlock_timeout to $user" >> "$log" 2>&1 ||
+		die "grant set on parameter deadlock_timeout to $user failed; $log holds its output"
 	super -d template1 -c "grant usage on schema pg_toast to $user" >> "$log" 2>&1 ||
 		die "grant usage on schema pg_toast to $user in template1 failed; $log holds its output"
 	if [ "$database" != postgres ]; then
@@ -240,7 +315,7 @@ locked() {
 ensure() {
 	need_dsn
 	serving && {
-		echo "$name: a server already serves 127.0.0.1:$port"
+		echo "$name: a server already serves $where"
 		return 0
 	}
 	locked start-locked
@@ -302,7 +377,7 @@ reset_locked() {
 	done
 	line="$name: reset of the cluster in $data: $(human "${LEGION_TESTPG_FREE_BYTES:-}") free of $(human "${LEGION_TESTPG_SIZE_BYTES:-}") on its disk, under the floor of $(human "${LEGION_TESTPG_FLOOR_BYTES:-}"); $held"
 	printf '%s\n' "$line"
-	rm -rf -- "$aside" || die "reset: removing $aside, which an earlier reset left, failed"
+	rm -rf -- "$aside" "$broken" || die "reset: removing $aside and $broken, which an earlier reset or start left, failed"
 	if [ -e "$data" ]; then
 		mv -- "$data" "$aside" || die "reset: moving $data aside to $aside failed"
 	fi

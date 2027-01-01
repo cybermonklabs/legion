@@ -71,7 +71,7 @@ func end(t *testing.T, tx pgx.Tx, ref StepRef) Run {
 
 func runsOf(t *testing.T, tx pgx.Tx, issue string) []string {
 	t.Helper()
-	rows, err := tx.Query(t.Context(), `select kind || ' ' || place || ' ' || starts || ' ' || run from step_starts where issue = $1
+	rows, err := tx.Query(t.Context(), `select kind || ' ' || place || ' ' || starts || ' ' || run from retained_runs where issue = $1
 		order by task, kind, place, starts`, issue)
 	if err != nil {
 		t.Fatalf("read the runs of %s: %v", issue, err)
@@ -345,9 +345,9 @@ func TestTheOpenRunOfARole(t *testing.T) {
 			values ('LEGION-1', 1, 1, 'owner', 'doc', 'giver', now());
 			insert into plan_tasks (issue, generation, task, plan_version, block_text, state) values
 				('LEGION-1', 1, 'a', 1, 'a', 'running'), ('LEGION-1', 1, 'b', 1, 'b', 'running');
-			insert into plan_steps (issue, generation, task, position, role, type, agent_key) values
-				('LEGION-1', 1, 'a', 1, 'implementer', 'implementation', ''), ('LEGION-1', 1, 'a', 2, 'acceptance', 'review', 'owner'),
-				('LEGION-1', 1, 'b', 1, 'implementer', 'implementation', ''), ('LEGION-1', 1, 'b', 2, 'reviewer', 'review', '')`); err != nil {
+			insert into retained_task_roles (issue, generation, task, member, role, type, agent_key) values
+				('LEGION-1', 1, 'a', row(1, false), 'implementer', 'implementation', ''), ('LEGION-1', 1, 'a', row(2, false), 'acceptance', 'review', 'owner'),
+				('LEGION-1', 1, 'b', row(1, false), 'implementer', 'implementation', ''), ('LEGION-1', 1, 'b', row(2, false), 'reviewer', 'review', '')`); err != nil {
 			t.Fatalf("give LEGION-1 a plan of two tasks: %v", err)
 		}
 		if _, ran := ofRole(tx, claim.RoleImplementer); ran {
@@ -383,10 +383,10 @@ func TestTheLastRunOfARoleIsScopedToItsGeneration(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, generation := range []uint64{1, 2} {
 			runTask(t, tx, "LEGION-1", generation, "a")
-			_, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key) values
-				('LEGION-1', $1, 'a', 1, 'tester', 'testing', ''),
-				('LEGION-1', $1, 'a', 2, 'tester', 'testing', ''),
-				('LEGION-1', $1, 'a', 3, 'reviewer', 'review', '')`, int64(generation))
+			_, err := tx.Exec(t.Context(), `insert into retained_task_roles (issue, generation, task, member, role, type, agent_key) values
+				('LEGION-1', $1, 'a', row(1, false), 'tester', 'testing', ''),
+				('LEGION-1', $1, 'a', row(2, false), 'tester', 'testing', ''),
+				('LEGION-1', $1, 'a', row(3, false), 'reviewer', 'review', '')`, int64(generation))
 			must(t, err)
 		}
 		begin := func(generation uint64, position int, token claim.Token, when time.Time) Run {
@@ -420,8 +420,8 @@ func TestTheLastRunOfARoleIsScopedToItsGeneration(t *testing.T) {
 			t.Fatalf("taskless discovery of the tester's last run = %+v, %t, %v; want its only task's run %+v", got, found, err, latest.Ref)
 		}
 		otherTask := runTask(t, tx, "LEGION-1", 1, "b")
-		_, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key)
-			values ('LEGION-1', 1, 'b', 1, 'tester', 'testing', '')`)
+		_, err := tx.Exec(t.Context(), `insert into retained_task_roles (issue, generation, task, member, role, type, agent_key)
+			values ('LEGION-1', 1, 'b', row(1, false), 'tester', 'testing', '')`)
 		must(t, err)
 		otherPlace := StepPlace{Task: "b", Kind: PlaceStep, Place: 1}
 		other, err := records.StartRun(t.Context(), tx, otherTask, TaskPlace{Kind: PlaceStep, Position: 1},
@@ -454,8 +454,8 @@ func TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration(t *testing.T
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, generation := range []uint64{1, 2} {
 			runTask(t, tx, "LEGION-1", generation, "a")
-			_, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key)
-				values ('LEGION-1', $1, 'a', 1, 'tester', 'testing', '')`, int64(generation))
+			_, err := tx.Exec(t.Context(), `insert into retained_task_roles (issue, generation, task, member, role, type, agent_key)
+				values ('LEGION-1', $1, 'a', row(1, false), 'tester', 'testing', '')`, int64(generation))
 			must(t, err)
 		}
 		begin := func(generation uint64, task string, token claim.Token, when time.Time) Run {
@@ -500,8 +500,8 @@ func TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration(t *testing.T
 			t.Errorf("CheckWorker of a key that records no steps = %s, %v; want none", got, err)
 		}
 		runTask(t, tx, "LEGION-1", 2, "b")
-		_, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key)
-			values ('LEGION-1', 2, 'b', 1, 'tester', 'testing', '')`)
+		_, err := tx.Exec(t.Context(), `insert into retained_task_roles (issue, generation, task, member, role, type, agent_key)
+			values ('LEGION-1', 2, 'b', row(1, false), 'tester', 'testing', '')`)
 		must(t, err)
 		begin(2, "b", own, at.Add(2*time.Hour))
 		if got, err := CheckWorker(t.Context(), records, tx, "LEGION-1", "LEGION", ProductionCheck{Role: claim.RoleTester}); err == nil || !strings.Contains(err.Error(), "two open runs") {
@@ -683,7 +683,7 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 						return
 					}
 					for p, want := range map[phase.Phase]bool{tc.runsAs: true, phase.Reviewing: false} {
-						if stands, err := store.StepStands(t.Context(), tx, "LEGION-1", 1, worker, p); err != nil || stands != want {
+						if stands, err := store.StepStands(t.Context(), tx, "LEGION-1", 1, worker, p, ""); err != nil || stands != want {
 							t.Fatalf("whether the %s's step stands at %s %s = %t, %v; want %t", tc.role, p, when, stands, err, want)
 						}
 					}
@@ -875,7 +875,7 @@ func TestTheBootOpensAnUncountedPlaceAtTheNextCount(t *testing.T) {
 				if before == RunEnded {
 					end(t, tx, second.Ref)
 				}
-				if _, err := tx.Exec(t.Context(), `update step_starts set run = 'uncounted' where issue = 'LEGION-1' and starts = 2`); err != nil {
+				if _, err := tx.Exec(t.Context(), `update retained_runs set run = 'uncounted' where issue = 'LEGION-1' and starts = 2`); err != nil {
 					t.Fatalf("mark the place's latest run uncounted as the roll forward does: %v", err)
 				}
 				if _, ended, err := store.EndRun(t.Context(), tx, second.Ref, ""); err != nil || ended {
@@ -975,8 +975,8 @@ func TestARunNamesItsPlanItsBranchAndItsPullRequest(t *testing.T) {
 
 func everyRun(t *testing.T, tx pgx.Tx) []string {
 	t.Helper()
-	rows, err := tx.Query(t.Context(), `select to_jsonb(step_starts)::text
-		from step_starts order by issue, generation, task, kind, place, starts`)
+	rows, err := tx.Query(t.Context(), `select to_jsonb(retained_runs)::text
+		from retained_runs order by issue, generation, task, kind, place, starts`)
 	if err != nil {
 		t.Fatalf("read every run: %v", err)
 	}
@@ -1032,9 +1032,6 @@ func TestAZeroTaskIDIsRefused(t *testing.T) {
 			}},
 			{"StopTask", func(tx pgx.Tx) error {
 				return store.StopTask(t.Context(), tx, TaskID{}, "stopped")
-			}},
-			{"HoldTask", func(tx pgx.Tx) error {
-				return store.HoldTask(t.Context(), tx, TaskID{}, HoldEscalated)
 			}},
 			{"ReleaseTask", func(tx pgx.Tx) error {
 				return store.ReleaseTask(t.Context(), tx, TaskID{})
@@ -1109,9 +1106,6 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 				}},
 				{"KeepStartTotals", func(tx pgx.Tx) error {
 					return store.KeepStartTotals(t.Context(), tx, ref, StartTotals{})
-				}},
-				{"GiveRunTask", func(tx pgx.Tx) error {
-					return store.GiveRunTask(t.Context(), tx, ref, "given task", PullRequestSnapshot{})
 				}},
 				{"PullRequestOfRun", func(tx pgx.Tx) error {
 					_, err := store.PullRequestOfRun(t.Context(), tx, ref)

@@ -1,38 +1,35 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { AskUrgency } from "../../api/types";
 import { Chip } from "../../components/Chip";
-import { checkboxAccent, focusRing } from "../../theme/classes";
-import {
-  borderStrong,
-  linkHoverText,
-  linkText,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
-import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../inbox/ask-urgency";
+import { refusedFor } from "../../components/held-press";
+import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
+import { textSecondaryOnSurface } from "../../theme/shell-classes";
+import { ComposerAllowMultiple } from "./ComposerAllowMultiple";
 
 export function ComposerAskSettings({
   children,
-  disabled,
   multiple,
   onAddOption,
   onMultipleChange,
   onUrgencyChange,
+  refusal,
   sending,
   urgency,
 }: {
   readonly children: ReactNode;
-  readonly disabled: boolean;
   readonly multiple: boolean;
   readonly onAddOption: () => void;
   readonly onMultipleChange: (multiple: boolean) => void;
   readonly onUrgencyChange: (urgency: AskUrgency) => void;
+  readonly refusal: string | undefined;
   readonly sending: boolean;
   readonly urgency: AskUrgency;
 }): ReactNode {
   return (
-    <fieldset className="min-w-0 space-y-3 border-0 p-0" disabled={disabled}>
-      <fieldset>
+    <div className="min-w-0 space-y-3">
+      <fieldset disabled={refusal !== undefined}>
         <legend className={`text-sm font-medium ${textSecondaryOnSurface}`}>Urgency</legend>
         <div className="mt-1 flex flex-wrap gap-1">
           {ASK_URGENCIES_ASCENDING.map((value) => (
@@ -47,30 +44,23 @@ export function ComposerAskSettings({
           ))}
         </div>
       </fieldset>
-      <label className={`flex items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}>
-        {}
-        <input
-          aria-disabled={sending || undefined}
-          checked={multiple}
-          className={`size-4 rounded aria-disabled:opacity-50 ${borderStrong} ${checkboxAccent} ${focusRing}`}
-          onChange={(event) => onMultipleChange(event.target.checked)}
-          type="checkbox"
-        />
-        Allow multiple
-      </label>
+      <ComposerAllowMultiple
+        multiple={multiple}
+        onMultipleChange={onMultipleChange}
+        refusal={refusal}
+        sending={sending}
+      />
       <section aria-label="Options" className="space-y-2">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-3">
           <p className={`text-sm font-medium ${textSecondaryOnSurface}`}>Options</p>
-          <button
-            className={`text-sm font-medium ${linkText} ${linkHoverText}`}
-            onClick={onAddOption}
-            type="button"
-          >
-            Add option
-          </button>
+          <div className="flex items-center any-pointer-coarse:min-h-11">
+            <Button onClick={onAddOption} variant="link" wrap {...refusedFor(refusal)}>
+              Add option
+            </Button>
+          </div>
         </div>
         {children}
       </section>
-    </fieldset>
+    </div>
   );
 }

@@ -98,6 +98,9 @@ var (
 
 func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 	return func(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
+		if hello.Pool {
+			return r.poolHello(hello)
+		}
 		role := claim.Role(hello.Role)
 		view, err := r.view(hello.Sandbox)
 		if err != nil || view.sandbox == nil || view.pod == nil || string(view.pod.UID) != hello.PodUID {
@@ -139,10 +142,10 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential does not name this pod's role"
 		}
 		token, err := kind.claimToken(project, credential.issue, claim.Agent(role))
-		if err != nil || SandboxName(token) != hello.Sandbox {
+		if err != nil || r.sandboxOf(token) != hello.Sandbox {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential does not name this pod's role"
 		}
-		return r.launchers.accept(token, credential.issue, keptVolumeSince(view.sandbox), hello), r.launcherHelloAck(kind, hello), ""
+		return r.launchers.Accept(token, credential.issue, keptVolumeSince(view.sandbox), hello), r.launcherHelloAck(kind, hello), ""
 	}
 }
 
@@ -154,7 +157,7 @@ func keptVolumeSince(s *sandbox) time.Time {
 }
 
 func (r *Runtime) launcherHelloAck(kind podKind, hello shimwire.LauncherHello) shimwire.LauncherHelloAck {
-	ack := shimwire.LauncherHelloAck{KernelKills: true}
+	ack := shimwire.LauncherHelloAck{KernelKills: true, AgentRuns: r.launchers.AgentRuns != nil}
 	switch kind.(type) {
 	case issuePod:
 		ack.MemoryGuard = r.earlierMemoryGuard
@@ -170,7 +173,12 @@ func (r *Runtime) launcherHelloAck(kind podKind, hello shimwire.LauncherHello) s
 }
 
 func (r *Runtime) launcherCredential(ctx context.Context, s *sandbox, role claim.Role) (launcherCredential, error) {
-	name := roleSecretName(s.Name, role)
+	return r.secretCredential(ctx, s, roleSecretName(s.Name, role))
+}
+
+// secretCredential is the credential the launcher Secret name of s holds, as launcherCredential
+// reads a role's: a role Secret, or a warm pod's pool Secret (poolHello).
+func (r *Runtime) secretCredential(ctx context.Context, s *sandbox, name string) (launcherCredential, error) {
 	if credential, held := r.launcherAuth.lookup(name, s.UID); held {
 		return credential, nil
 	}

@@ -7,11 +7,10 @@ export interface QuoteAnchor {
 
 const HEADING_MARKER = /^#{1,6} +/;
 
-export function quoteAnchor(
-  doc: ProseMirrorNode,
-  from: number,
-  to: number
-): QuoteAnchor | undefined {
+function indexedQuoteText(doc: ProseMirrorNode): {
+  text: string;
+  positions: (number | undefined)[];
+} {
   let text = "";
   const positions: (number | undefined)[] = [];
   let lastEnd: number | undefined;
@@ -31,6 +30,28 @@ export function quoteAnchor(
     lastEnd = pos + value.length;
     return false;
   });
+  return { positions, text };
+}
+
+export function quotePosition(
+  doc: ProseMirrorNode,
+  { occurrence, quote }: QuoteAnchor
+): number | undefined {
+  if (!quote || occurrence < 0) return;
+  const { text, positions } = indexedQuoteText(doc);
+  let index = text.indexOf(quote);
+  for (let count = 0; count < occurrence && index !== -1; count += 1) {
+    index = text.indexOf(quote, index + 1);
+  }
+  return index === -1 ? undefined : positions[index];
+}
+
+export function quoteAnchor(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number
+): QuoteAnchor | undefined {
+  const { text, positions } = indexedQuoteText(doc);
 
   let start = positions.findIndex((position) => position !== undefined && position >= from);
   let end = positions.length;

@@ -10,15 +10,15 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const ownWaitSpare = testwait.Margin + 5*time.Second
+func ownWaitSpare() time.Duration { return testwait.Margin() + 5*time.Second }
 
-func ownWait(t *testing.T) time.Duration { return testwait.Remaining(t, ownWaitSpare) }
+func ownWait(t *testing.T) time.Duration { return testwait.Remaining(t, ownWaitSpare()) }
 
 func heldClient(t *testing.T, opts ...ConnectOption) (*Client, *testnats.ReplyHold) {
 	t.Helper()

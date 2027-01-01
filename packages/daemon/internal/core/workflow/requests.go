@@ -244,8 +244,12 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 }
 
 func backwardJudge(s State, b Backward) backwardJudged {
-	if b.Role == Architect && b.Generation != 0 && b.Generation != s.Generation {
-		return backwardFenced(409, "BACKWARD_STALE_GENERATION", backwardStaleGenerationWords(s.Issue, b.Generation, s.Generation))
+	if b.Generation != 0 && b.Generation != s.Generation {
+		words := backwardStaleGenerationWords(s.Issue, b.Generation, s.Generation)
+		if b.Role != Architect {
+			words = backwardEndedRunWords(b.Role, s.Issue, b.Generation, s.Generation)
+		}
+		return backwardFenced(409, "BACKWARD_STALE_GENERATION", words)
 	}
 	if b.Role == Architect && b.Run != s.OpenStep {
 		return backwardFenced(409, "BACKWARD_STALE_ENTRY", backwardStaleEntryWords(s.Issue, b.Run, s.OpenStep))
@@ -323,18 +327,11 @@ func retryScope(s State, r Retry) int {
 		}
 	}
 	for i, t := range s.Tasks {
-		if step, ok := stepAt(t, t.At); ok && (t.State == TaskRunning || t.State == TaskHeldForChildren) && retryRole(t, step) == r.Role {
+		if step, ok := stepAt(t, t.At); ok && t.State == TaskRunning && step.Role == r.Role {
 			return i
 		}
 	}
 	return 0
-}
-
-func retryRole(t Task, step LineStep) string {
-	if t.State == TaskHeldForChildren {
-		return Implementer
-	}
-	return step.Role
 }
 
 type restartKind int
@@ -427,12 +424,10 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 	ti := retryScope(s, r)
 	t := taskAtIndex(s.Tasks, ti)
 	step, onLine := stepAt(t, t.At)
-	works := onLine && retryRole(t, step) == r.Role && (t.State == TaskRunning || t.State == TaskHeldForChildren)
+	works := onLine && step.Role == r.Role && t.State == TaskRunning
 	switch {
 	case s.OutOfWorkflow || !works:
-		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, stoodAt(t)))
-	case t.State == TaskHeldForChildren:
-		return restartRefusal(409, "HELD_FOR_CHILDREN", retryHeldParentWords(s, t))
+		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, standing(t)))
 	case s.Lingers:
 		return restartRefusal(409, "TREE_LINGERING", restartLingeringWords(s.Tree, r.Role, s.Issue))
 	}
@@ -450,7 +445,7 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 	}
 	run, ran := entryRun(s.Runs, t.ID, t.At, r.Role)
 	if _, free := freeTaskAt(s.Tasks, t.ID, t.At); !free {
-		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, stoodAt(t)))
+		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, standing(t)))
 	}
 	if (&stepping{s: s}).childrenHold(t, step.Phase) {
 		return restart{kind: restartAwaitChildren, ti: ti, reason: r.Reason}

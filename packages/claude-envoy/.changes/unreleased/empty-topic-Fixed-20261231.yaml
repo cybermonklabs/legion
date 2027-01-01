@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  An empty topic in `envoy_subscribe` stopped all messages of the session. It is now refused by name,
+  the other topics of the call are followed, and one that an earlier release saved is left out.
+time: 2026-12-31T00:00:00Z
+custom:
+  Issue: INFRA-8612

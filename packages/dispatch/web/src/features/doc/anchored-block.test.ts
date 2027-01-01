@@ -84,7 +84,7 @@ test("the anchored block's node view draws the block and a slot a thread portals
   const slot = frame.lastElementChild as HTMLElement;
   expect(slot.dataset.dispatchThreadSlot).toBe("b-2");
   expect(slot.getAttribute("contenteditable")).toBe("false");
-  expect(hosts).toEqual([{ blockId: "b-2", key: expect.any(Number), slot }]);
+  expect(hosts).toEqual([{ blockId: "b-2", slot }]);
 
   const inSlot = document.createElement("textarea");
   slot.append(inSlot);

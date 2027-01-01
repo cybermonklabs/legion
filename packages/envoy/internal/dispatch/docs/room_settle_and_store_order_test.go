@@ -15,7 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -95,13 +95,6 @@ func TestASettlementOnTheOtherProcessNamesTheTypistWhoseAppendLandedLast(t *test
 	if outcome, err := pair.taskB.catchUpRoom(context.Background(), pair.database.Pool, pair.artifactID, roomB); err != nil || outcome != catchUpApplied {
 		t.Fatalf("catch task B's room up = %v, %v, want catchUpApplied", outcome, err)
 	}
-	stateB := pair.taskB.room(pair.artifactID)
-	stateB.mu.Lock()
-	remembered := stateB.lastActor
-	stateB.mu.Unlock()
-	if remembered == nil || *remembered != bob {
-		t.Fatalf("task B remembers %+v as the latest edit source, want bob, so nothing here is tested", remembered)
-	}
 
 	versions := latestVersionNumber(t, pair.taskB, pair.artifactID)
 	settleCurrentGeneration(t, pair.taskB, pair.artifactID)
@@ -111,23 +104,23 @@ func TestASettlementOnTheOtherProcessNamesTheTypistWhoseAppendLandedLast(t *test
 	if authors := latestVersionAuthors(t, pair.taskB, pair.artifactID); !slices.Contains(authors, alice) || !slices.Contains(authors, bob) {
 		t.Fatalf("task B's version lists %+v, want %s and %s", authors, alice.ID, bob.ID)
 	}
-	if actor := latestVersionEventActor(t, pair.database, pair.artifactID); actor != alice {
+	if actor := versionEventActor(t, pair.database, pair.artifactID, versions+1); actor != alice {
 		t.Fatalf("task B's version names %+v, want %+v, whose append landed last", actor, alice)
 	}
 }
 
-func latestVersionEventActor(t *testing.T, database *store.Store, artifactID string) model.Actor {
+func versionEventActor(t *testing.T, database *store.Store, artifactID string, number int) model.Actor {
 	t.Helper()
 	var raw []byte
 	if err := database.Pool.QueryRow(context.Background(), `
-		select actor from events where type = 'artifact.version' and payload->>'artifact_id' = $1
-		order by seq desc limit 1
-	`, artifactID).Scan(&raw); err != nil {
-		t.Fatalf("read the latest version event: %v", err)
+		select actor from events
+		where type = 'artifact.version' and payload->>'artifact_id' = $1 and (payload->'version'->>'number')::int = $2
+	`, artifactID, number).Scan(&raw); err != nil {
+		t.Fatalf("read the artifact.version event of version %d: %v", number, err)
 	}
 	var actor model.Actor
 	if err := json.Unmarshal(raw, &actor); err != nil {
-		t.Fatalf("decode the latest version event's actor: %v", err)
+		t.Fatalf("decode the actor of version %d's artifact.version event: %v", number, err)
 	}
 	return actor
 }
@@ -184,22 +177,12 @@ func (g *gatedAppends) release() {
 
 func newGatedServiceInstance(t *testing.T, database *store.Store) (*Service, *gatedAppends) {
 	t.Helper()
-	return newGatedServiceInstanceTo(t, database, nil)
-}
-
-func newGatedServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *gatedAppends) {
-	t.Helper()
-	return newGatedServiceInstanceOnClock(t, database, logger, nil)
-}
-
-func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *gatedAppends) {
-	t.Helper()
-	gated := newGatedAppends(database, logger)
+	gated := newGatedAppends(database, nil)
 	deps := testServiceDeps(database)
-	deps.Persistence = gated
-	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
+	deps.Persistence, deps.Settle = gated, time.Hour
 	service := New(deps)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -318,7 +301,7 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 
 		if (round+1)%compactEvery == 0 {
 			catchUp(other)
-			if _, err := NewPgVersioned(database).Compact(context.Background(), artifactID, 1); err != nil {
+			if _, err := newTakingProcess(database).Compact(context.Background(), artifactID, 1); err != nil {
 				t.Fatalf("round %d: compact the stored history: %v", round, err)
 			}
 			requireStoreNeverTorn(t, database, artifactID, fmt.Sprintf("round %d: after a compaction", round))

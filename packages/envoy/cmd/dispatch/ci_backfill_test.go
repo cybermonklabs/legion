@@ -15,6 +15,7 @@ import (
 	"github.com/google/go-github/v93/github"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -34,8 +35,9 @@ func (r *backfillRig) storeStatus(sha, name, state string) {
 func (r *backfillRig) recordGap() {
 	r.t.Helper()
 	now := time.Now().UTC()
-	r.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to) values (1, 2, 9, $1, $2)`,
-		now.Add(-90*time.Minute), now.Add(-30*time.Minute))
+	r.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
+		select stream_epoch, 2, 9, $1, $2 from ci_event_positions where durable = $3 and worker = 0`,
+		now.Add(-90*time.Minute), now.Add(-30*time.Minute), envoybustest.DispatchCICopiesPosition)
 }
 
 type heldStatus struct {
@@ -270,10 +272,7 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	for run := 1; run <= 2; run++ {
 		if run == 2 {
 			rig.clock.Advance(time.Hour)
-			now := time.Now().UTC()
-			rig.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-				select stream_epoch, last_applied_seq + 1, last_applied_seq + 5, $1, $2 from ci_event_positions where worker = 0`,
-				now.Add(-time.Minute), now)
+			rig.recordLaneGap()
 			for _, sha := range []string{s1, s2} {
 				if rig.whole(sha) {
 					t.Errorf("run 2: %s reads whole after a second gap, want its contexts incomplete again", sha)
@@ -310,10 +309,7 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	if rig.known(unheld) {
 		t.Fatalf("the head with no row is held after the statuses-only runs; want it left to the full run")
 	}
-	now := time.Now().UTC()
-	rig.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-		select stream_epoch, last_applied_seq + 1, last_applied_seq + 5, $1, $2 from ci_event_positions where worker = 0`,
-		now.Add(-time.Minute), now)
+	rig.recordLaneGap()
 	for _, sha := range []string{s1, s2} {
 		if rig.whole(sha) {
 			t.Fatalf("%s reads whole after the third gap, want its contexts incomplete again", sha)
@@ -826,5 +822,69 @@ func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 		URL: "https://ci.example/1", Description: "ok"}}
 	if !slices.Equal(answer.Statuses, want) {
 		t.Errorf("the status answer holds %+v, want %+v", answer.Statuses, want)
+	}
+}
+
+// The backfill's body keeps these bytes after dropping creator: every other field of RepoStatus,
+// members in name order, a large integer exact, false and empty texts present, and absent or null
+// fields omitted. The repair reader separately pins the explicit nulls of a GraphQL answer.
+func TestTheBackfillsStatusAnswerKeepsItsBytes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, listed, want string }{
+		{"every member", `{"id":9007199254740993,"node_id":"SC_1","url":"https://api.example/status/1","state":"SUCCESS",` +
+			`"target_url":"https://ci.example/?a=1&b=2","description":"","context":"ci/<a>","avatar_url":"https://ci.example/avatar",` +
+			`"created_at":"2026-12-20T00:00:00.123Z","updated_at":"2026-12-20T00:01:00Z","required":false,"creator":{"login":"checker","id":77}}`,
+			`{"statuses":[{"avatar_url":"https://ci.example/avatar","context":"ci/\u003ca\u003e","created_at":"2026-12-20T00:00:00.123Z",` +
+				`"description":"","id":9007199254740993,"node_id":"SC_1","required":false,"state":"SUCCESS",` +
+				`"target_url":"https://ci.example/?a=1\u0026b=2","updated_at":"2026-12-20T00:01:00Z","url":"https://api.example/status/1"}]}`},
+		{"no members", `{}`, `{"statuses":[{}]}`},
+		{"null members", `{"id":null,"node_id":null,"state":null,"description":null,"created_at":null,"target_url":null,"required":null}`, `{"statuses":[{}]}`},
+		{"zero members", `{"id":0,"state":"","description":"","required":false}`, `{"statuses":[{"description":"","id":0,"required":false,"state":""}]}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var status github.RepoStatus
+			if err := json.Unmarshal([]byte(row.listed), &status); err != nil {
+				t.Fatal(err)
+			}
+			body, err := statusAnswerBody(status)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != row.want {
+				t.Errorf("the answer's body = %s\nwant %s", body, row.want)
+			}
+		})
+	}
+}
+
+// ci-backfill reads its NATS credential through Dispatch's settings table: an empty seed file gets
+// the table's refusal, which names no path, and a blank seed, seed file or token file setting is set
+// but empty, each before the backfill asks GitHub anything.
+// Mutants: the connection reads the environment's credential (the refusal names the file's path;
+// fails); a blank setting read as unset (the backfill connects and reads; fails).
+func TestTheBackfillReadsTheCredentialThroughTheSettingsTable(t *testing.T) {
+	empty := writeFile(t, "empty.seed", "")
+	for name, row := range map[string]struct{ variable, value, want string }{
+		"an empty seed file":                        {"NATS_NKEY_SEED_FILE", empty, "NATS_NKEY_SEED_FILE names a file that is empty, and NATS_NKEY_SEED is not read in its place"},
+		"a blank seed file setting":                 {"NATS_NKEY_SEED_FILE", "   ", "NATS_NKEY_SEED_FILE is set but empty"},
+		"a blank seed":                              {"NATS_NKEY_SEED", "", "NATS_NKEY_SEED is set but empty"},
+		"a token file setting of white space alone": {"NATS_SERVICE_TOKEN_FILE", "   ", "NATS_SERVICE_TOKEN_FILE is set but empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newBackfillRig(t, backfillStart)
+			rig.github.installation("acme", 7, 15000)
+			rig.env[row.variable] = row.value
+			code, out := rig.run("--steady-hour", "acme=10")
+			if code == 0 || !strings.Contains(out, row.want) {
+				t.Fatalf("the backfill with %s exited %d, want non-zero and %q:\n%s", name, code, row.want, out)
+			}
+			if strings.Contains(out, empty) {
+				t.Errorf("ci-backfill wrote the seed file's path %q:\n%s", empty, out)
+			}
+			if requests := rig.github.seen(); len(requests) != 0 {
+				t.Errorf("the refused backfill asked GitHub %v", requests)
+			}
+		})
 	}
 }

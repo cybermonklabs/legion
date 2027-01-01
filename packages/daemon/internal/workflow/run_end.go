@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -20,18 +19,22 @@ type runAt struct {
 }
 
 type factRuns struct {
-	ends          map[runAt]StepEnd
-	closed        map[string]bool
-	unrested      []string
-	handOffs      []handOff
-	after         []afterStart
-	settled       bool
-	owesSlot      bool
-	parentChanged bool
-	endedRuns     map[string]bool
-	carried       map[string][]record.Defect
-	slotStarts    []string
-	backward      map[string]string
+	ends                map[runAt]StepEnd
+	closed              map[string]bool
+	handOffs            []handOff
+	after               []afterStart
+	settled             bool
+	owesSlot            bool
+	parentChanged       bool
+	endedRuns           map[string]bool
+	carried             map[string][]record.Defect
+	slotStarts          []string
+	backward            map[string]string
+	taskPullObservation string
+	listedResumeIssue   string
+	listedResumeSeq     int64
+	firstEventIssue     string
+	firstEventSeq       int64
 }
 
 type afterStart struct {
@@ -91,6 +94,30 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 	return runs != nil && runs.parentChanged
 }
 
+// DispatchResumeAtListedSeq reports whether the workflow took the event of key at seq, the
+// sequence a listing recorded while a stop held key, as the issue's own authorized move back to
+// todo: the custody write of this fact cleared the stop on it, and no handler applied an event at
+// seq before. A listing can only show that todo, so admission then takes the event as it takes one
+// the record has not reached, and the issue runs again once.
+func DispatchResumeAtListedSeq(ctx context.Context, key string, seq int64) bool {
+	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
+	return runs != nil && seq > 0 && runs.listedResumeIssue == key && runs.listedResumeSeq == seq
+}
+
+// DispatchEventFirstInFact reports whether the workflow took the Dispatch event of key at seq in
+// this fact as one the issue's record had not applied before it. Admission reads it to judge the
+// event's evidence of the issue's tree after the workflow recorded the event's sequence.
+func DispatchEventFirstInFact(ctx context.Context, key string, seq int64) bool {
+	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
+	return runs != nil && seq > 0 && runs.firstEventIssue == key && runs.firstEventSeq == seq
+}
+
+func markFirstEvent(ctx context.Context, key string, seq int64) {
+	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
+		runs.firstEventIssue, runs.firstEventSeq = key, seq
+	}
+}
+
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -102,11 +129,12 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	for {
 		var own []string
 		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues()) {
-			if !settled[key] && !slices.Contains(own, key) {
+			// The pull request source wrote the issue's mirror, and Dispatch owns its advancement.
+			if key != runs.taskPullObservation && !settled[key] && !slices.Contains(own, key) {
 				own = append(own, key)
 			}
 		}
-		if len(own) == 0 && len(runs.unrested) == 0 && !runs.closedUnread(lingered) {
+		if len(own) == 0 && !runs.closedUnread(lingered) {
 			return e.giveStarts(ctx, tx, runs, "")
 		}
 		if err := e.settleBeside(ctx, tx, runs, own, settled, lingered); err != nil {
@@ -117,7 +145,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			if err := e.giveStarts(ctx, tx, runs, key); err != nil {
 				return err
 			}
-			if err := pastTheSinksHold(e.coreEvents.Settle(ctx, tx, key, "settle:"+key)); err != nil {
+			if err := e.coreEvents.Settle(ctx, tx, key, "settle:"+key); err != nil {
 				return err
 			}
 			if err := e.changeAfterRunEnds(ctx, tx, runs, key); err != nil {
@@ -128,7 +156,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		for _, key := range own {
-			if err := pastTheSinksHold(e.coreEvents.AgentAvailable(ctx, tx, key, "settle:"+key)); err != nil {
+			if err := e.coreEvents.AgentAvailable(ctx, tx, key, "settle:"+key); err != nil {
 				return err
 			}
 		}
@@ -146,26 +174,6 @@ func (runs *factRuns) closedUnread(lingered map[string]bool) bool {
 
 func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, own []string, settled, lingered map[string]bool) error {
 	isOwn := func(key string) bool { return settled[key] || slices.Contains(own, key) }
-	unrested := runs.unrested
-	runs.unrested = nil
-	trees, err := e.treesOf(ctx, tx, slices.Concat(own, unrested))
-	if err != nil {
-		return err
-	}
-	for _, tree := range trees {
-		members, err := e.store.TreeIssues(ctx, tx, tree)
-		if err != nil {
-			return err
-		}
-		for _, member := range members {
-			if isOwn(member.Key) {
-				continue
-			}
-			if _, err := e.StartHeldRetro(ctx, tx, member); err != nil {
-				return err
-			}
-		}
-	}
 	var lingering, gone []string
 	for _, key := range own {
 		issue, err := e.store.Issue(ctx, tx, key)
@@ -199,20 +207,6 @@ func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, ow
 		}
 	}
 	return e.settleRuns(ctx, tx, runs, beside)
-}
-
-func (e *Engine) treesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
-	var trees []string
-	for _, key := range keys {
-		issue, err := e.store.Issue(ctx, tx, key)
-		if err != nil {
-			return nil, err
-		}
-		if issue != nil && !slices.Contains(trees, issue.Tree) {
-			trees = append(trees, issue.Tree)
-		}
-	}
-	return trees, nil
 }
 
 func (runs *factRuns) handedOffIssues() []string {
@@ -257,10 +251,6 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 		answer, err := e.coreEvents.Start(context.WithValue(ctx, givenStartKey{}, h), tx, h.issue, key, h.task, h.place, h.begun.StartMovedBack,
 			h.begun.StartReason, h.begun)
 		args := []any{"issue", h.issue, "tree", h.tree, "task", h.task, "place", placeWords(h.place), "role", h.role, "agent", h.agents.name()}
-		if errors.Is(err, corerun.ErrSubjectHeld) {
-			e.logOnCommit(ctx, sinksDeferredStartLine, args...)
-			continue
-		}
 		if err != nil {
 			return err
 		}
@@ -363,22 +353,9 @@ func (e *Engine) closeLinger(ctx context.Context, tree string) error {
 	return nil
 }
 
-func (e *Engine) restEnded(ctx context.Context, ancestor string) {
-	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok && !slices.Contains(runs.unrested, ancestor) {
-		runs.unrested = append(runs.unrested, ancestor)
-	}
-}
-
 func (e *Engine) settleStart(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace, entry int64, role string) error {
 	key := fmt.Sprintf("settle_start:%s:%s:%s/%d", issue, task, place.Kind, place.Position)
-	return pastTheSinksHold(e.coreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role))
-}
-
-func pastTheSinksHold(err error) error {
-	if errors.Is(err, corerun.ErrSubjectHeld) {
-		return nil
-	}
-	return err
+	return e.coreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role)
 }
 
 func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys []string) error {
@@ -480,8 +457,7 @@ func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRu
 		return nil
 	}
 	delete(runs.endedRuns, key)
-	_, err := e.startChangeIfDue(ctx, tx, key)
-	return err
+	return nil
 }
 
 func (e *Engine) endStoppedRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
@@ -538,7 +514,7 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 	if err != nil || !over || run.place.Kind != record.PlaceRetro {
 		return over, err
 	}
-	retro, err := e.store.RunRetro(ctx, tx, run.issue, run.generation)
+	retro, err := e.store.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: run.issue, Generation: run.generation, Task: run.place.Task})
 	if err != nil {
 		return false, err
 	}
@@ -566,6 +542,12 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	}
 	if root == nil || !root.Lingers() {
 		return false, nil
+	}
+	if now.StoppedBy == "" {
+		spared, err := e.store.SparedThroughLinger(ctx, tx, *root)
+		if err != nil || spared[now.Key] {
+			return false, err
+		}
 	}
 	if !s.awaitsMerge() {
 		return true, nil

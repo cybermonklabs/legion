@@ -74,7 +74,7 @@ func TestApprovalWireProjections(t *testing.T) {
 			approvalMembers("ask_id", "requested_by", "waiting_on", "carries_version", "documents")},
 
 		{"a person's own artifact.approved", ArtifactReviewEventPayload{ArtifactID: "a1", Name: "spec.md", Version: 1, Kind: "person", Actor: alice,
-			ContentSHA256: &digest, ContentSHA256Source: &source}, append(slices.Clone(payloadMembers), "content_sha256", "content_sha256_source")},
+			ContentSHA256: ReviewHashOf(&digest), ContentSHA256Source: ReviewHashOf(&source)}, append(slices.Clone(payloadMembers), "content_sha256", "content_sha256_source")},
 		{"a carried artifact.approved", ArtifactReviewEventPayload{ArtifactID: "a1", Name: "notes.md", Version: 3, Kind: "person", Actor: alice,
 			CarriesVersion: &one, Reason: &carriedReason}, payloadMembers},
 		{"an artifact.changes_requested", ArtifactReviewEventPayload{ArtifactID: "a3", Name: "changes.md", Version: 1, Kind: "person", Actor: alice,
@@ -87,6 +87,29 @@ func TestApprovalWireProjections(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("parent approval", func(t *testing.T) {
+		parent := "ACME-1"
+		architect := Actor{Kind: "session", ID: session.ID, Proven: true}
+		for _, projection := range []any{
+			ArtifactReview{ID: "r5", ArtifactID: "a5", Version: 1, State: "approved", Kind: "parent_owner",
+				Actor: architect, ParentIssueKey: &parent, CreatedAt: at, ContentSHA256: &digest, ContentSHA256Source: &source},
+			ArtifactReviewEventPayload{ArtifactID: "a5", Name: "spec.md", Version: 1, Kind: "parent_owner",
+				Actor: architect, ParentIssueKey: &parent, ContentSHA256: ReviewHashOf(&digest), ContentSHA256Source: ReviewHashOf(&source)},
+		} {
+			encoded, err := json.Marshal(projection)
+			if err != nil {
+				t.Fatalf("encode %T: %v", projection, err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				t.Fatalf("decode %T: %v", projection, err)
+			}
+			if kind, key := string(fields["kind"]), string(fields["parent_issue_key"]); kind != `"parent_owner"` || key != `"ACME-1"` {
+				t.Errorf("%T writes kind %q and parent_issue_key %q, want parent_owner and ACME-1: %s", projection, kind, key, encoded)
+			}
+		}
+	})
 
 	file := Artifact{ID: "a5", Slug: "diagram-png", Name: "diagram.png", Kind: "image", CreatedBy: alice, CreatedAt: at, Versions: []Version{}}
 	if members := wireMembers(t, file); slices.Contains(members, "approval") {

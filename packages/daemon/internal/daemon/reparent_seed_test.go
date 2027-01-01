@@ -48,7 +48,7 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 	approved := func(version, latest int, by dispatch.Actor) dispatch.Approval {
 		return dispatch.Approval{IssueKey: reparentParent, State: "approved", Version: &version, LatestVersion: latest, By: by, At: approvedAt, Primary: true}
 	}
-	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it stays a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
+	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it is a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
 		reparentedRoot, reparentParent, reparentRan, reparentParent)
 	today := stays + fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", reparentParent)
 	path := stays + fmt.Sprintf(" It runs under its own architect. %s carries the legion label and marks requirement blocks in its primary document. "+
@@ -94,7 +94,7 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 
 			messages := reparentOutbox(t, pool, `select payload->>'body' from outbox where kind = 'dispatch_message' and issue = $1 order by id`, reparentedRoot)
 			if len(messages) != 1 || messages[0] != tc.want {
-				t.Fatalf("the messages on %s = %q, want one reading %q", reparentedRoot, messages, tc.want)
+				t.Fatalf("the comments on %s = %q, want one reading %q", reparentedRoot, messages, tc.want)
 			}
 			notices := childStatusNotices(t, pool, reparentParent)
 			if len(notices) != 1 || notices[0] != tc.want {
@@ -105,7 +105,7 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 				t.Fatalf("execute the re-parent seed again: %v", err)
 			}
 			if again := reparentOutbox(t, pool, `select payload->>'body' from outbox where kind = 'dispatch_message' and issue = $1`, reparentedRoot); len(again) != 1 {
-				t.Fatalf("the messages on %s after the same row again = %q, want the first alone", reparentedRoot, again)
+				t.Fatalf("the comments on %s after the same row again = %q, want the first alone", reparentedRoot, again)
 			}
 		})
 	}

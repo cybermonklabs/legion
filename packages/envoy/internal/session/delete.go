@@ -7,20 +7,11 @@ import (
 	"log/slog"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// Delete deletes sessionID's entry at the revision the bucket stream's leader reports
-// (bus.KeyValue.DeleteAtRead, whose read is never a copy's: a copy that has not applied the
-// registration made a moment ago answers that the entry is absent, and the stop would delete
-// nothing), each bucket call waiting no longer than ctx (bus.BoundedOn): DELETE
-// /v1/sessions/<session_id> passes its request's own context. A delete ctx abandoned once sent may
-// still land after this answer, and that is safe: it deletes only the revision it read, so a
-// registration that landed since is kept, and an entry the read found absent is left alone rather
-// than deleted at no revision, which would take the entry a registration wrote between that read
-// and the delete. One still waiting for a connection nats.go is reconnecting when ctx ends is
-// never sent.
 func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
@@ -36,6 +27,9 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 		return err
 	}
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, max(revision, read.Revision))
+	if r.endsRegistration(sessionID, read, read.Revision) {
+		eventline.NewSessionEnd(sessionID, eventline.SessionEndCleanStop).Write()
+	}
 	return nil
 }
 
@@ -46,39 +40,24 @@ func (r *SessionRegistry) recordOf(sessionID string) func(value []byte) bool {
 	}
 }
 
-// DeleteOutcome is what a conditional delete (DeleteIf) did with the entry it was asked to
-// remove, and what DELETE /v1/sessions/<session_id> words for the client that named a condition.
-// The outcomes that keep the entry are told apart because they are separate facts: one says
-// another client instance's registration is stored under that session id, one that the stored
-// registration is newer than the delete that asked for it, and the last that the stored value
-// kept changing under the conditional delete, which says nothing about what is stored now.
-// One "kept" answer for all three would make the route's reason false for whichever case it did
-// not describe.
+func (r *SessionRegistry) endsRegistration(sessionID string, read bus.LeaderEntry, deleted uint64) bool {
+	return deletedPut(read, deleted) && r.recordOf(sessionID)(read.Value)
+}
+
+func deletedPut(read bus.LeaderEntry, deleted uint64) bool {
+	return read.Kind == bus.LeaderPut && read.Revision == deleted
+}
+
 type DeleteOutcome uint8
 
 const (
-	// EntryUnanswered goes with an error: a bucket call did not answer, so nothing is known
-	// about the entry. It is the zero value, so a caller that reads the outcome without the
-	// error never reads a delete that did not happen as one that did.
 	EntryUnanswered DeleteOutcome = iota
-	// EntryDeleted: the entry is gone, which a key that was already absent counts as, since
-	// Delete is idempotent.
 	EntryDeleted
-	// EntryKeptForAnotherInstance: the stored entry carries another client instance's id, so
-	// it is another process's registration and this caller does not remove it.
 	EntryKeptForAnotherInstance
-	// EntryKeptForALaterRegistration: the stored entry was written after the moment the
-	// delete belongs to (DeleteConditions.NotRegisteredAfter), so it is the registration of a
-	// process that started since and this caller does not remove it.
 	EntryKeptForALaterRegistration
-	// EntryKeptAfterLostRace: the entry matched, and both conditional deletes lost to a write
-	// that landed between the read and the delete — most often the deleting instance's own
-	// heartbeat. The entry stayed, and whose registration it holds now is exactly what this
-	// call did not learn.
 	EntryKeptAfterLostRace
 )
 
-// String names the outcome, for the log line or test failure that reports one.
 func (o DeleteOutcome) String() string {
 	switch o {
 	case EntryDeleted:
@@ -94,9 +73,6 @@ func (o DeleteOutcome) String() string {
 	}
 }
 
-// DeleteConditions are what a conditional delete compares the stored registration against before
-// it removes it (DeleteIf). A zero field is no condition at all, and a caller that names none
-// compares nothing and calls Delete instead.
 type DeleteConditions struct {
 	ClientInstanceID   string
 	NotRegisteredAfter int64
@@ -113,85 +89,36 @@ func (c DeleteConditions) keeps(stored SessionEntry) DeleteOutcome {
 	}
 }
 
-// DeleteIf deletes sessionID's entry only while the stored entry meets every condition conditions
-// names (DeleteConditions.keeps), and reports what it did, each bucket call waiting no longer
-// than ctx (bus.BoundedOn).
-//
-// Every comparison holds at the revision it deletes: the entry is read for its value and its
-// revision together, and the delete names that revision (nats.LastRevision), so a registration
-// that landed in between is kept rather than deleted on the strength of a value that is no longer
-// stored. JetStream refuses that delete with wrong last sequence (bus.IsCASConflict: 10071, or
-// 10164 from a replicated bucket whose winning write is still being replicated), and the whole
-// sequence runs once more: the common cause is the deleting instance's own heartbeat landing
-// between the read and the delete, and answering "kept" for it would leave the predecessor's entry
-// alive and turn the role claim that follows into a 409 for no reason. A second lost
-// compare-and-swap answers EntryKeptAfterLostRace and no error, the outcome that says the entry
-// stayed without claiming whose registration it is now.
-//
-// EntryDeleted and no error means the entry is gone; any kept outcome and no error means the
-// entry stayed, and the caller keeps whatever it names; an error means the bucket did not answer,
-// ctx's end among them, and the outcome is EntryUnanswered. The cache follows the bucket
-// afterwards exactly as it does after Delete. A delete ctx abandoned may still land after this
-// answer, and that is safe: it deletes only the revision it compared.
-//
-// A keep, and the run after a refused delete, read the entry from the bucket stream's leader
-// (readForStop), as a decline of cistore's casState does. A copy of a replicated bucket behind the
-// leader answers the entry as it stood before the leader's newest write: another client
-// instance's registration that the stopping instance has since replaced under the same session
-// id, which a keep judged on the copy would answer EntryKeptForAnotherInstance for while the
-// leader holds the stopping instance's own entry; or an entry a heartbeat replaced, whose
-// revision the bucket refuses at every attempt that reads the copy again. A keep the leader's
-// record confirms is answered; a record the leader's read admits is deleted at its revision.
 func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, conditions DeleteConditions) (DeleteOutcome, error) {
-	return r.deleteIf(ctx, sessionID, conditions, false, nil)
+	return r.deleteIf(ctx, sessionID, conditions, false, nil, nil)
 }
 
-// Stopping is the live revision a clean stop is about to delete, which StopWithin hands its
-// beforeDelete: Entry, that revision's entry, and Record, whether it decodes as the session's
-// registration (DecodeEntry; a value that does not is deleted as DeleteIf deletes it, and names no
-// credential). Stands says whether the bucket stream's leader still holds that very revision.
 type Stopping struct {
 	Entry  SessionEntry
 	Record bool
 	stands func(ctx context.Context) (bool, error)
 }
 
-// Stands reads sessionID's live entry from the bucket stream's leader and reports whether it is
-// still the revision s was read at: false for a newer revision, and for an entry deleted since, a
-// newer registration that stopped among them. A read that did not answer is its error.
 func (s Stopping) Stands(ctx context.Context) (bool, error) {
 	return s.stands(ctx)
 }
 
-// ErrStopRevisionMoved is what a clean stop's beforeDelete answers, KnownSessions.RecordStopScopeWithin
-// among them, where the live revision the stop read is no longer the one the leader holds: it
-// copied nothing, and StopWithin reads the live entry again, as after a delete that lost.
+// ErrEntryUnjudged says that a deletion had to judge the session's entry, and that the bus client
+// refused the read of it, so nothing was deleted.
+var ErrEntryUnjudged = errors.New("the session's entry could not be read, so nothing says who may delete it, and it was not deleted")
+
 var ErrStopRevisionMoved = errors.New("session: the live revision the stop read is no longer the one the bucket holds")
 
-// StopWithin is the clean stop's delete of sessionID's live entry (DELETE /v1/sessions/<id>),
-// conditional as DeleteIf is where conditions names any condition, and every read the leader's
-// (readForStop's fromLeader), with beforeDelete run on the revision it is about to delete
-// (Stopping). beforeDelete runs only once the conditions admit that revision, so a stop that keeps
-// the entry runs it never, and the delete it precedes is fenced on that same revision: a write that
-// lands between - a registration, a claim's credential, a heartbeat, another stop - makes the
-// delete lose, and the stop reads the leader again, judges the conditions again, runs beforeDelete
-// on the new revision and deletes that, once; a second lost delete is EntryKeptAfterLostRace, as
-// DeleteIf answers it. A beforeDelete that answers ErrStopRevisionMoved - its revision moved before
-// it wrote anything - is read again the same way, out of the same one retry, and a read that then
-// finds no live entry is EntryDeleted: a newer registration that stopped since leaves nothing to
-// stop. The stop copies the live entry's scope onto the known-session record there
-// (KnownSessions.RecordStopScopeWithin), so the scope it copies is always the scope of the revision
-// it deletes, and never over a newer registration's record. Any other error beforeDelete returns
-// ends the stop with nothing deleted, as EntryUnanswered and that error.
-//
-// With no condition, a key whose read the bucket refuses is deleted at no revision, as Delete
-// deletes it (bus.KeyValue.DeleteAtRead): a key this listener may not read holds no record a
-// registration wrote, and beforeDelete is not run for it.
-func (r *SessionRegistry) StopWithin(ctx context.Context, sessionID string, conditions DeleteConditions, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
-	return r.deleteIf(ctx, sessionID, conditions, true, beforeDelete)
+// StopWithin deletes sessionID's entry at the revision that it read from the leader, where that entry
+// meets conditions, and calls beforeDelete on it first. Each of checks judges every entry read before
+// anything else does, and its refusal is the error, with nothing deleted. Where the bus client refuses
+// the read, an unconditional stop deletes what it could not read, and a stop with checks answers
+// ErrEntryUnjudged.
+func (r *SessionRegistry) StopWithin(ctx context.Context, sessionID string, conditions DeleteConditions, beforeDelete func(ctx context.Context, stopping Stopping) error, checks ...EntryCheck) (DeleteOutcome, error) {
+	return r.deleteIf(ctx, sessionID, conditions, true, beforeDelete, checks)
 }
 
-func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, conditions DeleteConditions, fromLeader bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
+func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, conditions DeleteConditions, fromLeader bool, beforeDelete func(ctx context.Context, stopping Stopping) error, checks []EntryCheck) (DeleteOutcome, error) {
 	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
 	fence := r.cache.FenceFor(epoch, sessionID)
@@ -200,12 +127,15 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 	defer r.endOwnDelete(sessionID)
 	lost := false
 	for {
-		entry, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return r.readForStop(ctx, kv, sessionID, fromLeader) })
+		entry, answered, err := bus.BoundedOn(ctx, kv, func() (stopRead, error) { return r.readForStop(ctx, kv, sessionID, fromLeader) })
 		if !answered {
 			return EntryUnanswered, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 		}
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return EntryDeleted, nil
+		}
+		if len(checks) > 0 && errors.Is(err, bus.ErrRefused) {
+			return EntryUnanswered, fmt.Errorf("%w: %v", ErrEntryUnjudged, err)
 		}
 		if beforeDelete != nil && conditions == (DeleteConditions{}) && errors.Is(err, bus.ErrRefused) {
 			if _, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) { return struct{}{}, kv.DeleteWithin(ctx, sessionID) }); !answered || err != nil {
@@ -227,6 +157,9 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 				slog.Uint64("revision", revision),
 				slog.String("error", err.Error()),
 			)
+		}
+		if err := checkEntry(checks, stored, record); err != nil {
+			return EntryUnanswered, err
 		}
 		if kept := conditions.keeps(stored); kept != EntryDeleted {
 			if !fromLeader {
@@ -268,6 +201,9 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 		switch {
 		case err == nil:
 			r.reconcileDeleted(ctx, kv, epoch, sessionID, max(fence, deletedAt))
+			if record && deletedPut(entry.leader, deletedAt) {
+				eventline.NewSessionEnd(sessionID, eventline.SessionEndCleanStop).Write()
+			}
 			return EntryDeleted, nil
 		case bus.IsCASConflict(err):
 			if !lost {
@@ -281,15 +217,23 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 	}
 }
 
-func (r *SessionRegistry) readForStop(ctx context.Context, kv bus.KeyValue, sessionID string, fromLeader bool) (nats.KeyValueEntry, error) {
-	if fromLeader {
-		return kv.GetFromLeader(ctx, sessionID)
+type stopRead struct {
+	nats.KeyValueEntry
+	leader bus.LeaderEntry
+}
+
+func (r *SessionRegistry) readForStop(ctx context.Context, kv bus.KeyValue, sessionID string, fromLeader bool) (stopRead, error) {
+	if !fromLeader {
+		entry, err := kv.ReadStored(ctx, sessionID, r.recordOf(sessionID))
+		if !errors.Is(err, nats.ErrKeyNotFound) {
+			return stopRead{KeyValueEntry: entry}, err
+		}
 	}
-	entry, err := kv.ReadStored(ctx, sessionID, r.recordOf(sessionID))
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return kv.GetFromLeader(ctx, sessionID)
+	entry, err := kv.GetFromLeader(ctx, sessionID)
+	if err != nil {
+		return stopRead{}, err
 	}
-	return entry, err
+	return stopRead{KeyValueEntry: entry, leader: bus.LeaderEntryOf(entry)}, nil
 }
 
 func (r *SessionRegistry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, revision uint64) {

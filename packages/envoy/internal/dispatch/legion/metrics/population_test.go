@@ -4,16 +4,18 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(storetest.MainEagerFrom(m, []storetest.From{beforeIssueSessionsFrom()}, readBoundsBaselineTemplate))
+	os.Exit(storetest.MainEager(m, readBoundsBaselineTemplate))
 }
 
 var day = time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
@@ -66,8 +68,7 @@ func corpus(t *testing.T) *store.Store {
 
 	observe := func(field, value string, at time.Time) {
 		t.Helper()
-		exec(`insert into legion_observations (project, issue_key, field, value, observed_at)
-			values ('INFRA', 'INFRA-2', $1, $2::jsonb, $3)`, field, value, at)
+		exec(legionseed.One, "INFRA", "INFRA-2", field, value, at)
 	}
 	observe(legion.FieldPhase, `"implementing"`, after(1))
 	observe(legion.ClaimFieldPrefix+"implementer", `"working"`, after(1))
@@ -166,10 +167,7 @@ func TestReadIgnoresTheLegionDaemonsOwnEvents(t *testing.T) {
 func TestADaemonsTreeFieldNamesTheRootWhereAReadCarriedOne(t *testing.T) {
 	database := corpus(t)
 	ctx := t.Context()
-	if _, err := database.Pool.Exec(ctx, `
-		insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ('INFRA', 'INFRA-2', $1, '"INFRA-9"'::jsonb, $2)
-	`, legion.FieldTree, after(1)); err != nil {
+	if _, err := database.Pool.Exec(ctx, legionseed.One, "INFRA", "INFRA-2", legion.FieldTree, `"INFRA-9"`, after(1)); err != nil {
 		t.Fatalf("record a tree observation: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
@@ -205,10 +203,8 @@ func TestADaemonsTreeFieldNamesTheRootOfAnIssueTheReadDoesNotReach(t *testing.T)
 		values ('INFRA-7', 'INFRA', 7, 'An open issue', 'in_progress', 's', 'INFRA-6', '{"kind":"user","id":"alice"}'::jsonb, $1)`, after(0))
 	exec(`insert into issues (key, project_key, number, title, status, rank, created_by, created_at)
 		values ('INFRA-8', 'INFRA', 8, 'The tree the daemon names', 'in_progress', 't', '{"kind":"user","id":"alice"}'::jsonb, $1)`, after(-1))
-	exec(`insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ('INFRA', 'INFRA-7', $1, '"implementing"'::jsonb, $2)`, legion.FieldPhase, after(1))
-	exec(`insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ('INFRA', 'INFRA-7', $1, '"INFRA-8"'::jsonb, $2)`, legion.FieldTree, after(2))
+	exec(legionseed.One, "INFRA", "INFRA-7", legion.FieldPhase, `"implementing"`, after(1))
+	exec(legionseed.One, "INFRA", "INFRA-7", legion.FieldTree, `"INFRA-8"`, after(2))
 
 	read := func(key string) *Population {
 		t.Helper()
@@ -239,6 +235,24 @@ func TestADaemonsTreeFieldNamesTheRootOfAnIssueTheReadDoesNotReach(t *testing.T)
 	}
 	if parent := read("INFRA-6"); parent.Issues["INFRA-6"] == nil || parent.Issues["INFRA-7"] != nil || len(parent.Issues["INFRA-6"].Children) != 0 {
 		t.Fatalf("the read of INFRA-6 holds %v, and INFRA-7's tree is the INFRA-8 the daemon names, not its parent's", parent.Keys)
+	}
+
+	whole, err := ReadIssuesWhole(ctx, database.Pool, "INFRA", []string{"INFRA-2"}, nil, after(24), nil)
+	if err != nil {
+		t.Fatalf("read INFRA-2 with the project's issues whole: %v", err)
+	}
+	if held := whole.Issues["INFRA-7"]; held == nil || len(held.Observed) != 0 {
+		t.Fatalf("the whole read of INFRA-2 holds INFRA-7 as %+v, want it held without its observations, the case this test is about", held)
+	}
+	if root := whole.TreeRoot("INFRA-7"); root != "INFRA-8" {
+		t.Errorf("INFRA-7's tree root = %q in a read that did not read its observations, want the INFRA-8 the daemon named for it", root)
+	}
+	tree := whole.Issues["INFRA-8"]
+	if tree == nil {
+		t.Fatalf("the whole read of INFRA-2 holds %v, without INFRA-8", whole.Keys)
+	}
+	if !slices.Equal(tree.Children, []string{"INFRA-7"}) {
+		t.Errorf("INFRA-8's children = %v in a read that did not read INFRA-7's observations, want [INFRA-7]", tree.Children)
 	}
 }
 
@@ -294,10 +308,8 @@ func TestReadTakesTheTimelinesAndTheTreesFromOneSnapshot(t *testing.T) {
 	database := corpus(t)
 	ctx := t.Context()
 	treeAt := func(tree string, at time.Time) error {
-		_, err := database.Pool.Exec(ctx, `
-			insert into legion_observations (project, issue_key, field, value, observed_at)
-			values ('INFRA', 'INFRA-2', $1, to_jsonb($2::text), $3)
-		`, legion.FieldTree, tree, at)
+		_, err := database.Pool.Exec(ctx, legionseed.Insert+`
+			values ('INFRA', 'INFRA-2', $1, to_jsonb($2::text), $3)`+legionseed.Project, legion.FieldTree, tree, at)
 		return err
 	}
 	if err := treeAt("INFRA-1", after(1)); err != nil {
@@ -357,8 +369,7 @@ func TestAWholeReadThatDropsAnIssueIsReadAsADrop(t *testing.T) {
 
 	observe := func(field, value string, at time.Time) {
 		t.Helper()
-		exec(`insert into legion_observations (project, issue_key, field, value, observed_at)
-			values ('INFRA', 'INFRA-1', $1, $2::jsonb, $3)`, field, value, at)
+		exec(legionseed.One, "INFRA", "INFRA-1", field, value, at)
 	}
 	observe(legion.FieldPhase, `"admitted"`, after(0))
 	observe(legion.FieldSlot, `0`, after(0))

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package refs
 
 import (
@@ -5,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -14,79 +17,93 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func mainRecordExcerpts(ctx context.Context, q store.Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
-	kinds, ids, blockIDs, texts := mainExcerptColumns(excerpts)
-	moved, err := scanTargets(q.Query(ctx, `
-		with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[])),
-		prior as (
-			select to_kind, to_id,
-			       case when excerpt_version is not null then excerpt_text end as served_text,
-			       case when excerpt_version is not null and excerpt_text is not null then coalesce(excerpt_block_id, '') end as served_block
-			from refs
-			where from_kind = 'artifact' and from_id = $1 and (excerpt_version is null or excerpt_version < $2)
-		),
-		written as (
-			update refs r
-			set excerpt_version = $2,
-			    (excerpt_block_id, excerpt_text) = (select e.block_id, e.text from e where e.kind = r.to_kind and e.id = r.to_id)
-			where r.from_kind = 'artifact' and r.from_id = $1
-			  and (r.excerpt_version is null or r.excerpt_version < $2)
-			returning r.to_kind, r.to_id, r.excerpt_text as served_text,
-			          case when r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as served_block
-		)
-		select w.to_kind, w.to_id from written w join prior p on p.to_kind = w.to_kind and p.to_id = w.to_id
-		where (p.served_block, p.served_text) is distinct from (w.served_block, w.served_text)
-		order by w.to_kind, w.to_id
-	`, fromID, version, kinds, ids, blockIDs, texts))
-	if err != nil {
-		return nil, fmt.Errorf("record reference excerpts of %s: %w", fromID, err)
-	}
-	return moved, nil
-}
-
-func mainQueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
-	kinds, ids, blockIDs, texts := mainExcerptColumns(excerpts)
-	b.Queue("record reference excerpts of "+fromID, `
-		with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[]))
+const wholeRecordStatement = `
+	with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[])),
+	document as (
+		select true as recorded,
+		       not exists (select 1 from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid and f.version >= $2) as unchecked
+	),
+	cut as (
+		select r.to_kind, r.to_id, e.block_id, e.text,
+		       case when r.excerpt_version is not null then r.excerpt_text end as served_text,
+		       case when r.excerpt_version is not null and r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as served_block
+		from refs r left join e on e.kind = r.to_kind and e.id = r.to_id
+		where r.from_kind = 'artifact' and r.from_id = $1::text and (select recorded from document)
+	),
+	written as (
 		update refs r
-		set excerpt_version = $2,
-		    (excerpt_block_id, excerpt_text) = (select e.block_id, e.text from e where e.kind = r.to_kind and e.id = r.to_id)
-		where r.from_kind = 'artifact' and r.from_id = $1
-		  and (r.excerpt_version is null or r.excerpt_version < $2)
-	`, fromID, version, kinds, ids, blockIDs, texts)
+		set excerpt_version = $2, excerpt_block_id = c.block_id, excerpt_text = c.text
+		from cut c
+		where r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = c.to_kind and r.to_id = c.to_id
+		  and (r.excerpt_version is null
+		       or (r.excerpt_version < $2 and (select unchecked from document)
+		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (c.block_id, c.text)))
+		returning r.to_kind, r.to_id, c.served_block, c.served_text, r.excerpt_text as text_after,
+		          case when r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as block_after
+	),
+	checked as (
+		insert into reference_excerpt_freshness as f (artifact_id, version)
+		select $1::text::uuid, $2 from document where recorded and unchecked
+		on conflict (artifact_id) do update set version = excluded.version where f.version < excluded.version
+	),
+	settled as (
+		delete from reference_excerpt_owed o
+		where o.artifact_id = $1::text::uuid and o.version <= $2 and (select recorded from document)
+	)
+	select w.to_kind, w.to_id from written w
+	where (w.served_block, w.served_text) is distinct from (w.block_after, w.text_after)
+	order by w.to_kind, w.to_id`
+
+func wholeQueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
+	kinds, ids, blockIDs, texts := mainExcerptColumns(excerpts)
+	b.Queue("record every reference excerpt of "+fromID, wholeRecordStatement, fromID, version, kinds, ids, blockIDs, texts)
 }
 
-func mainExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+func wholeExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	type storedExcerpt struct {
 		version     *int
 		block, text *string
 	}
 	rows, err := q.Query(ctx, `
-		select to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text
-		from refs
-		where from_kind = 'artifact' and from_id = $1
-	`, fromID)
+		select r.to_kind, r.to_id, r.excerpt_version, r.excerpt_block_id, r.excerpt_text,
+		       not exists (select 1 from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid and f.version >= $2),
+		       exists (select 1 from reference_excerpt_owed o where o.artifact_id = $1::text::uuid
+		         and o.version > coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = o.artifact_id), 0))
+		from refs r
+		where r.from_kind = 'artifact' and r.from_id = $1::text`, fromID, version)
 	if err != nil {
 		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
 	}
 	defer rows.Close()
 	stored := make(map[Target]storedExcerpt)
+	unchecked, owedWhole := false, false
 	for rows.Next() {
 		var target Target
 		var row storedExcerpt
-		if err := rows.Scan(&target.Kind, &target.ID, &row.version, &row.block, &row.text); err != nil {
+		if err := rows.Scan(&target.Kind, &target.ID, &row.version, &row.block, &row.text, &unchecked, &owedWhole); err != nil {
 			return nil, fmt.Errorf("scan a reference excerpt of %s: %w", fromID, err)
 		}
 		stored[target] = row
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
+	}
+	servedFrom := func(row storedExcerpt) (model.GraphExcerpt, bool) {
+		if row.version == nil || row.text == nil {
+			return model.GraphExcerpt{}, false
+		}
+		excerpt := model.GraphExcerpt{Text: *row.text}
+		if row.block != nil {
+			excerpt.BlockID = *row.block
+		}
+		return excerpt, true
 	}
 	moved := []Target{}
 	seen := make(map[Target]struct{}, len(held))
@@ -96,130 +113,31 @@ func mainExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, vers
 		}
 		seen[target] = struct{}{}
 		row := stored[target]
-		if row.version != nil && *row.version >= version {
-			continue
-		}
-		servedBefore := row.version != nil && row.text != nil
-		var blockBefore, textBefore string
-		if servedBefore {
-			textBefore = *row.text
-			if row.block != nil {
-				blockBefore = *row.block
-			}
-		}
 		after, servedAfter := excerpts[target]
-		if servedBefore != servedAfter || (servedAfter && (blockBefore != after.BlockID || textBefore != after.Text)) {
+		if row.version != nil && (*row.version >= version || !unchecked) {
+			if !owedWhole {
+				continue
+			}
+			after, servedAfter = servedFrom(row)
+		}
+		var before model.GraphExcerpt
+		servedBefore := false
+		if !owedWhole {
+			before, servedBefore = servedFrom(row)
+		}
+		if servedBefore != servedAfter || (servedAfter && before != after) {
 			moved = append(moved, target)
 		}
 	}
-	slices.SortFunc(moved, func(a, b Target) int {
-		return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
-	})
+	slices.SortFunc(moved, compareTargets)
 	return moved, nil
-}
-
-func mainExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockIDs, texts []string) {
-	kinds = make([]string, 0, len(excerpts))
-	ids = make([]string, 0, len(excerpts))
-	blockIDs = make([]string, 0, len(excerpts))
-	texts = make([]string, 0, len(excerpts))
-	for target, excerpt := range excerpts {
-		kinds = append(kinds, target.Kind)
-		ids = append(ids, target.ID)
-		blockIDs = append(blockIDs, excerpt.BlockID)
-		texts = append(texts, excerpt.Text)
-	}
-	return kinds, ids, blockIDs, texts
-}
-
-func mainStoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
-	rows, err := q.Query(ctx, `
-		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
-		join artifacts a on a.id = r.from_id::uuid
-		where r.to_kind = $1 and r.to_id = $2 and r.from_kind = 'artifact'
-		  and r.excerpt_text is not null and r.excerpt_version is not null
-		  and `+VisibleKind("artifact", "a.ref_key", "$3")+`
-		  and `+VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")+`
-	`, toKind, toID, VisibilityArg(who))
-	if err != nil {
-		return nil, fmt.Errorf("read reference excerpts: %w", err)
-	}
-	defer rows.Close()
-	excerpts := make(map[string]model.GraphExcerpt)
-	for rows.Next() {
-		var fromID string
-		var excerpt model.GraphExcerpt
-		if err := rows.Scan(&fromID, &excerpt.BlockID, &excerpt.Text); err != nil {
-			return nil, fmt.Errorf("scan reference excerpt: %w", err)
-		}
-		excerpts[fromID] = excerpt
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read reference excerpts: %w", err)
-	}
-	return excerpts, nil
-}
-
-const mainDriftedExcerptsAtQuery = `
-	select d.from_id,
-	       (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = d.from_id::uuid),
-	       exists (select 1 from reference_excerpt_backoff b where b.artifact_id = d.from_id::uuid)
-	from (
-		select distinct r.from_id from refs r
-		where r.from_kind = 'artifact' and r.excerpt_version is null
-		  and not exists (
-			select 1 from reference_excerpt_backoff b
-			where b.artifact_id = r.from_id::uuid and b.next_attempt_at > coalesce($2::timestamptz, now())
-			  and b.version = (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = b.artifact_id)
-		  )
-		order by r.from_id
-		limit $1
-	) d
-	order by d.from_id`
-
-func mainDriftedExcerptsAt(ctx context.Context, q store.Queryer, limit int, at *time.Time) ([]ExcerptDrift, error) {
-	rows, err := q.Query(ctx, mainDriftedExcerptsAtQuery, limit, at)
-	if err != nil {
-		return nil, fmt.Errorf("list drifted reference excerpts: %w", err)
-	}
-	defer rows.Close()
-	drifted := []ExcerptDrift{}
-	for rows.Next() {
-		var document ExcerptDrift
-		if err := rows.Scan(&document.FromID, &document.Version, &document.BackedOff); err != nil {
-			return nil, fmt.Errorf("scan drifted reference excerpt: %w", err)
-		}
-		drifted = append(drifted, document)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list drifted reference excerpts: %w", err)
-	}
-	return drifted, nil
-}
-
-func mainClearExcerpts(b *store.WriteBatch, fromID string) {
-	b.Queue("mark the reference excerpts of "+fromID+" owed", `
-		update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1
-	`, fromID)
-}
-
-func mainMarkStaleExcerpts(ctx context.Context, q Execer) (int64, error) {
-	tag, err := q.Exec(ctx, `
-		update refs r set excerpt_version = null
-		where r.from_kind = 'artifact' and r.excerpt_version is not null
-		  and r.excerpt_version < (
-		    select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = r.from_id::uuid
-		  )
-	`)
-	if err != nil {
-		return 0, fmt.Errorf("mark stale reference excerpts: %w", err)
-	}
-	return tag.RowsAffected(), nil
 }
 
 type excerptBuild struct {
 	previous    bool
-	record      func(context.Context, store.Queryer, string, int, map[Target]model.GraphExcerpt) ([]Target, error)
+	frozen      bool
+	planned     func(context.Context, store.Queryer, Replacement, string, int, map[Target]model.GraphExcerpt, bool) ([]Target, func(*store.WriteBatch), error)
+	record      func(context.Context, BatchQueryer, string, int, map[Target]model.GraphExcerpt) ([]Target, error)
 	queueRecord func(*store.WriteBatch, string, int, map[Target]model.GraphExcerpt)
 	moved       func(context.Context, store.Queryer, string, int, []Target, map[Target]model.GraphExcerpt) ([]Target, error)
 	clear       func(*store.WriteBatch, string)
@@ -228,15 +146,35 @@ type excerptBuild struct {
 	mark        func(context.Context, Pool) (int64, error)
 }
 
+func (build excerptBuild) plan(ctx context.Context, q store.Queryer, replacement Replacement, document string, version int, excerpts map[Target]model.GraphExcerpt, queued bool) ([]Target, func(*store.WriteBatch), error) {
+	if build.planned != nil {
+		return build.planned(ctx, q, replacement, document, version, excerpts, queued)
+	}
+	moved, err := build.moved(ctx, q, document, version, replacement.Held(), excerpts)
+	return moved, func(b *store.WriteBatch) {
+		replacement.Queue(b)
+		build.queueRecord(b, document, version, excerpts)
+	}, err
+}
+
 var (
 	thisBuild = excerptBuild{
-		record: RecordExcerpts, queueRecord: QueueRecordExcerpts, moved: ExcerptsMoved,
-		clear: ClearExcerpts, stored: StoredExcerpts, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
+		planned: planVersionExcerpts,
+		record:  RecordExcerpts, queueRecord: QueueRecordExcerpts,
+		moved: func(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+			moved, _, err := ExcerptsMoved(ctx, q, fromID, version, held, excerpts)
+			return moved, err
+		},
+		clear: ClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 	mainBuild = excerptBuild{
 		previous: true, record: mainRecordExcerpts, queueRecord: mainQueueRecordExcerpts,
 		moved: mainExcerptsMoved, clear: mainClearExcerpts, stored: mainStoredExcerpts, drifted: mainDriftedExcerptsAt,
 		mark: func(ctx context.Context, pool Pool) (int64, error) { return mainMarkStaleExcerpts(ctx, pool) },
+	}
+	wholeBuild = excerptBuild{
+		frozen: true, record: RecordExcerpts, queueRecord: wholeQueueRecordExcerpts, moved: wholeExcerptsMoved,
+		clear: ClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 )
 
@@ -255,20 +193,12 @@ var oracleReaders = []struct {
 	who  model.Actor
 }{{"its author", privateAuthor}, {"another person", privateReader}}
 
-func issueTarget(key string) Target {
-	return Target{Kind: "issue", ID: key}
-}
-
-func compareTargets(a, b Target) int {
-	return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
-}
-
 type oracleText struct {
 	parts   []part
 	outside string
 }
 
-func (o oracleText) rendered() (string, []model.ArtifactBlock) {
+func (o oracleText) rendered() (string, []pmdoc.BlockOffset) {
 	markdown, blocks := documentOf(o.parts)
 	if o.outside != "" {
 		markdown += "\n\n" + o.outside
@@ -468,19 +398,16 @@ func (o *excerptOracle) version(s excerptSide, document string, number int, txt 
 		if err != nil {
 			o.t.Fatalf("%s: plan its references: %v", step, err)
 		}
+		write := func(b *store.WriteBatch) {
+			replacement.Queue(b)
+			s.build.clear(b, document)
+		}
 		if cut {
-			if moved, err = s.build.moved(ctx, tx, document, number, replacement.Held(), read.excerpts); err != nil {
+			if moved, write, err = s.build.plan(ctx, tx, replacement, document, number, read.excerpts, false); err != nil {
 				o.t.Fatalf("%s: work out what its record moves: %v", step, err)
 			}
 		}
-		writePhase(o.t, tx, step, func(b *store.WriteBatch) {
-			replacement.Queue(b)
-			if cut {
-				s.build.queueRecord(b, document, number, read.excerpts)
-			} else {
-				s.build.clear(b, document)
-			}
-		})
+		writePhase(o.t, tx, step, write)
 	})
 	db := o.databases[s.database]
 	db.texts[document] = txt
@@ -534,13 +461,11 @@ func (o *excerptOracle) replay(s excerptSide, document string) []Target {
 		if err != nil {
 			o.t.Fatalf("%s: plan its references: %v", step, err)
 		}
-		if moved, err = s.build.moved(ctx, tx, document, latest, replacement.Held(), read.excerpts); err != nil {
+		var write func(*store.WriteBatch)
+		if moved, write, err = s.build.plan(ctx, tx, replacement, document, latest, read.excerpts, false); err != nil {
 			o.t.Fatalf("%s: work out what its record moves: %v", step, err)
 		}
-		writePhase(o.t, tx, step, func(b *store.WriteBatch) {
-			replacement.Queue(b)
-			s.build.queueRecord(b, document, latest, read.excerpts)
-		})
+		writePhase(o.t, tx, step, write)
 	})
 	h := o.history(s.database, document)
 	h.recorded[latest] = true
@@ -806,16 +731,6 @@ func linesOf(reading []string, name string) []string {
 	return lines
 }
 
-func linesOnly(reading, other []string) []string {
-	lines := []string{}
-	for _, line := range reading {
-		if !slices.Contains(other, line) {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
 func listed(lines []string) string {
 	if len(lines) == 0 {
 		return "nothing"
@@ -841,7 +756,41 @@ func (o *excerptOracle) requireAlike(step string, sides ...excerptSide) {
 	}
 	for _, other := range sides[1:] {
 		o.requireDifference(step, sides[0], other, nil, nil)
+		if other.build.frozen {
+			o.requireSameRows(step, sides[0], other)
+		}
 	}
+}
+
+func (o *excerptOracle) requireSameRows(step string, a, b excerptSide) {
+	o.t.Helper()
+	for _, document := range slices.Sorted(maps.Keys(o.names)) {
+		rowsA, rowsB := excerptLines(o.t, a.database.Pool, document), excerptLines(o.t, b.database.Pool, document)
+		if !slices.Equal(rowsA, rowsB) {
+			o.t.Errorf("after %s, %s stores for %s: %s\n\tand %s: %s",
+				step, a.name, o.name(document), listed(linesOnly(rowsA, rowsB)), b.name, listed(linesOnly(rowsB, rowsA)))
+		}
+	}
+}
+
+func excerptLines(t *testing.T, q store.Queryer, document string) []string {
+	t.Helper()
+	rows, err := q.Query(context.Background(), `
+		select r.to_kind || '/' || r.to_id || ' ' || jsonb_build_object(
+		         'version', r.excerpt_version, 'block', r.excerpt_block_id, 'text', r.excerpt_text)::text
+		from refs r where r.from_kind = 'artifact' and r.from_id = $1::text
+		union all select 'freshness ' || f.version::text from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid
+		union all select 'owed ' || w.version::text from reference_excerpt_owed w where w.artifact_id = $1::text::uuid
+	`, document)
+	if err != nil {
+		t.Fatalf("read what is stored of the excerpts of %s: %v", document, err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read what is stored of the excerpts of %s: %v", document, err)
+	}
+	slices.Sort(lines)
+	return lines
 }
 
 func (o *excerptOracle) each(step string, write func(excerptSide) any) {
@@ -861,7 +810,7 @@ func (o *excerptOracle) each(step string, write func(excerptSide) any) {
 func (o *excerptOracle) routeEdges(s excerptSide, target Target, answered bool) []Edge {
 	o.t.Helper()
 	ctx := context.Background()
-	edges, err := Edges(ctx, s.database.Pool, privateAuthor, Query{Origins: testOrigins, Direction: "in", Kind: target.Kind, ID: target.ID})
+	edges, err := Edges(ctx, s.database.Pool, recordedReader(o.t, s.database.Pool, privateAuthor), Query{Origins: testOrigins, Direction: "in", Kind: target.Kind, ID: target.ID})
 	if err != nil {
 		o.t.Fatalf("%s's edges into %s/%s: %v", s.name, target.Kind, target.ID, err)
 	}
@@ -983,7 +932,8 @@ func TestTheExcerptStatementsAnswerAsMainOverEveryState(t *testing.T) {
 	ctx := context.Background()
 	ours := excerptSide{"this build", thisBuild, storetest.Open(t)}
 	mains := excerptSide{"main", mainBuild, storetest.Open(t)}
-	o := newExcerptOracle(t, ours, mains)
+	whole := excerptSide{"the build that sends every excerpt", wholeBuild, storetest.Open(t)}
+	o := newExcerptOracle(t, ours, mains, whole)
 	version := func(document string, number int, txt oracleText, cut bool) func(excerptSide) any {
 		return func(s excerptSide) any { return o.version(s, document, number, txt, cut) }
 	}
@@ -1163,6 +1113,7 @@ func TestTheExcerptStatementsAnswerAsMainOverEveryState(t *testing.T) {
 	if count != mainsCount {
 		t.Errorf("this build's MarkStaleExcerpts owed %d mentions; main's owed %d", count, mainsCount)
 	}
+	o.mark(whole, nil)
 	if batches != 3 || !mixed {
 		t.Errorf("the marking ran %d batches, and a read between two of them found some of %v owed and others served: %t; want 3 batches and such a read", batches, citing, mixed)
 	}
@@ -1995,4 +1946,416 @@ func TestADeferralAfterARuleOneSkipAnswersAsMainWithoutItsRace(t *testing.T) {
 		o.version(s, h.document, 3, third, true)
 	}
 	o.requireAlike("version 3")
+}
+
+func TestAVersionStoresWhatTheStatementOfEveryExcerptStores(t *testing.T) {
+	t.Parallel()
+	twins := excerptTwins{database: storetest.Open(t)}
+	writeInTx(t, context.Background(), twins.database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
+	t.Run("each state of a mention row, of the freshness and of the owed row", twins.everyState)
+	t.Run("generated histories", twins.histories)
+}
+
+type excerptTwins struct {
+	database *store.Store
+}
+
+type twinCut struct {
+	found    []text.Ref
+	excerpts map[Target]model.GraphExcerpt
+}
+
+func (twins excerptTwins) create(t *testing.T, tx pgx.Tx, slug string) (ours, whole string) {
+	t.Helper()
+	ours, _ = createReferenceArtifact(t, tx, "", "CORE", slug+"-ours")
+	whole, _ = createReferenceArtifact(t, tx, "", "CORE", slug+"-whole")
+	return ours, whole
+}
+
+func (twins excerptTwins) plan(t *testing.T, tx pgx.Tx, build excerptBuild, document string, version int, cut twinCut) ([]Target, func(*store.WriteBatch)) {
+	t.Helper()
+	ctx := context.Background()
+	replacement, err := PlanReplace(ctx, tx, "artifact", document, cut.found, nil)
+	if err != nil {
+		t.Fatalf("plan the references of version %d: %v", version, err)
+	}
+	moved, write, err := build.plan(ctx, tx, replacement, document, version, cut.excerpts, false)
+	if err != nil {
+		t.Fatalf("work out what version %d writes: %v", version, err)
+	}
+	return moved, write
+}
+
+func (twins excerptTwins) send(t *testing.T, tx pgx.Tx, writes ...func(*store.WriteBatch)) {
+	t.Helper()
+	if err := store.RunWrite(context.Background(), tx, func(b *store.WriteBatch) error {
+		for _, write := range writes {
+			write(b)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("send the writes: %v", err)
+	}
+}
+
+func (twins excerptTwins) everyState(t *testing.T) {
+	ctx := context.Background()
+	const version = 3
+	block, words, empty := "block-1", "one text", ""
+	type mentionState struct {
+		name        string
+		stored      bool
+		version     int
+		block, text *string
+	}
+	states := []mentionState{{name: "with no row"}}
+	for _, held := range []mentionState{
+		{name: "nothing"},
+		{name: "an excerpt", block: &block, text: &words},
+		{name: "empty strings", block: &empty, text: &empty},
+		{name: "a text alone", text: &words},
+		{name: "a block alone", block: &block},
+		{name: "an empty text alone", text: &empty},
+		{name: "an empty block alone", block: &empty},
+	} {
+		for _, stamp := range []int{0, 2, 3, 4} {
+			states = append(states, mentionState{
+				name: fmt.Sprintf("whose row at version %d holds %s", stamp, held.name), stored: true, version: stamp, block: held.block, text: held.text,
+			})
+		}
+	}
+	cuts := []struct {
+		name    string
+		excerpt *model.GraphExcerpt
+	}{
+		{"no excerpt", nil},
+		{"that excerpt", &model.GraphExcerpt{BlockID: block, Text: words}},
+		{"another block", &model.GraphExcerpt{BlockID: "block-2", Text: words}},
+		{"another text", &model.GraphExcerpt{BlockID: block, Text: "another text"}},
+		{"an empty excerpt", &model.GraphExcerpt{}},
+		{"that text with an empty block", &model.GraphExcerpt{Text: words}},
+		{"that block with an empty text", &model.GraphExcerpt{BlockID: block}},
+	}
+	mentions := []struct {
+		name, kind string
+		cited      bool
+	}{{"a cited mention", "issue", true}, {"a mention no longer cited", "issue", false}, {"a mention of a kind of a newer build", "future-node", false}}
+	for _, stored := range []bool{false, true} {
+		cut := twinCut{excerpts: map[Target]model.GraphExcerpt{}}
+		names := map[string]string{}
+		var kinds, ids []string
+		var versions []int
+		var blocks, texts []*string
+		for _, mention := range mentions {
+			for _, state := range states {
+				if state.stored && !stored {
+					continue
+				}
+				for _, cutTo := range cuts {
+					target := Target{Kind: mention.kind, ID: fmt.Sprintf("CORE-%d", len(names)+1)}
+					names[target.Kind+"/"+target.ID] = fmt.Sprintf("%s %s, cut to %s", mention.name, state.name, cutTo.name)
+					if mention.cited {
+						cut.found = append(cut.found, text.Ref{Kind: target.Kind, ID: target.ID})
+					}
+					if cutTo.excerpt != nil {
+						cut.excerpts[target] = *cutTo.excerpt
+					}
+					if state.stored {
+						kinds, ids, versions = append(kinds, target.Kind), append(ids, target.ID), append(versions, state.version)
+						blocks, texts = append(blocks, state.block), append(texts, state.text)
+					}
+				}
+			}
+		}
+		named := func(lines []string) []string {
+			described := make([]string, 0, len(lines))
+			for _, line := range lines {
+				target, _, _ := strings.Cut(line, " ")
+				described = append(described, line+": "+names[target])
+			}
+			return described
+		}
+		for _, freshness := range []int{0, 2, 3, 4} {
+			for _, owed := range []int{0, 2, 3, 4} {
+				step := fmt.Sprintf("version %d of a document with freshness %d, an owed row at %d and stored mentions %t", version, freshness, owed, stored)
+				writeInTx(t, ctx, twins.database.Pool, func(tx pgx.Tx) {
+					ours, whole := twins.create(t, tx, fmt.Sprintf("state-%d-%d-%t", freshness, owed, stored))
+					moved := map[string][]Target{}
+					for _, side := range []struct {
+						document string
+						build    excerptBuild
+					}{{ours, thisBuild}, {whole, wholeBuild}} {
+						writeExcerptState(t, tx, side.document, excerptState{freshness: freshness})
+						if owed > 0 {
+							writeOwedRow(t, tx, side.document, owed)
+						}
+						if _, err := tx.Exec(ctx, `
+							insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text)
+							select 'artifact', $1, m.kind, m.id, nullif(m.version, 0), m.block, m.text
+							from unnest($2::text[], $3::text[], $4::int[], $5::text[], $6::text[]) as m(kind, id, version, block, text)
+						`, side.document, kinds, ids, versions, blocks, texts); err != nil {
+							t.Fatalf("before %s, write its mentions: %v", step, err)
+						}
+						var write func(*store.WriteBatch)
+						moved[side.document], write = twins.plan(t, tx, side.build, side.document, version, cut)
+						twins.send(t, tx, write)
+					}
+					if !slices.Equal(moved[ours], moved[whole]) {
+						t.Errorf("%s names %v; the build that sends every excerpt names %v", step, moved[ours], moved[whole])
+					}
+					if got, want := excerptLines(t, tx, ours), excerptLines(t, tx, whole); !slices.Equal(got, want) {
+						t.Errorf("after %s this build stores: %s\n\tand the build that sends every excerpt: %s",
+							step, listed(named(linesOnly(got, want))), listed(named(linesOnly(want, got))))
+					}
+				})
+			}
+		}
+	}
+}
+
+func (twins excerptTwins) histories(t *testing.T) {
+	ctx := context.Background()
+	for seed := range uint64(24) {
+		random := rand.New(rand.NewPCG(seed, seed))
+		var ours, whole string
+		writeInTx(t, ctx, twins.database.Pool, func(tx pgx.Tx) {
+			ours, whole = twins.create(t, tx, fmt.Sprintf("history-%d", seed))
+			if _, err := tx.Exec(ctx, `
+				insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'future-node', 'held'), ('artifact', $2, 'future-node', 'held')
+			`, ours, whole); err != nil {
+				t.Fatalf("write a mention of a kind of a newer build: %v", err)
+			}
+		})
+		draw := func() twinCut {
+			cut := twinCut{excerpts: map[Target]model.GraphExcerpt{}}
+			for _, key := range citedIssues(1, 6) {
+				if random.IntN(4) == 0 {
+					continue
+				}
+				cut.found = append(cut.found, text.Ref{Kind: "issue", ID: key})
+				if random.IntN(5) > 0 {
+					cut.excerpts[issueTarget(key)] = model.GraphExcerpt{
+						BlockID: fmt.Sprintf("block-%d", random.IntN(2)), Text: []string{"", "one text", "another text"}[random.IntN(3)],
+					}
+				}
+			}
+			return cut
+		}
+		latest := 0
+		steps := []string{}
+		for range 24 {
+			type twinWrite func(tx pgx.Tx, build excerptBuild, document string) []Target
+			numbered := func(count int, write twinWrite) twinWrite {
+				latest += count
+				return func(tx pgx.Tx, build excerptBuild, document string) []Target {
+					if _, err := tx.Exec(ctx, `
+						insert into artifact_versions (artifact_id, number, markdown, authors)
+						select $1, number, 'A version.', '[]' from generate_series($2::int, $3::int) as number order by number
+					`, document, latest-count+1, latest); err != nil {
+						t.Fatalf("write version %d: %v", latest, err)
+					}
+					return write(tx, build, document)
+				}
+			}
+			cut, second, byRow := draw(), draw(), random.IntN(2) == 0
+			owing := func(replacement Replacement, document string, number int, byRow bool) func(*store.WriteBatch) {
+				return func(b *store.WriteBatch) {
+					replacement.Queue(b)
+					OweExcerpts(b, document, number)
+					if byRow {
+						ClearExcerpts(b, document)
+					}
+				}
+			}
+			var step string
+			var write twinWrite
+			switch choice := random.IntN(10); {
+			case choice == 0:
+				step = "a version with no record"
+				write = numbered(1, func(pgx.Tx, excerptBuild, string) []Target { return nil })
+			case choice == 1:
+				step = fmt.Sprintf("a version that owes its document, by row too: %t", byRow)
+				write = numbered(1, func(tx pgx.Tx, _ excerptBuild, document string) []Target {
+					replacement, err := PlanReplace(ctx, tx, "artifact", document, cut.found, nil)
+					if err != nil {
+						t.Fatalf("plan the references of version %d: %v", latest, err)
+					}
+					twins.send(t, tx, owing(replacement, document, latest, byRow))
+					return replacement.Changed()
+				})
+			case choice == 2:
+				step = "a version that the release before records"
+				write = numbered(1, func(tx pgx.Tx, _ excerptBuild, document string) []Target {
+					replacement, err := PlanReplace(ctx, tx, "artifact", document, cut.found, nil)
+					if err != nil {
+						t.Fatalf("plan the references of version %d: %v", latest, err)
+					}
+					twins.send(t, tx, replacement.Queue, func(b *store.WriteBatch) {
+						previousQueueRecordExcerpts(b, document, latest, cut.excerpts)
+					})
+					return replacement.Changed()
+				})
+			case choice == 3 && latest > 0:
+				step = "a replay of the latest version"
+				write = func(tx pgx.Tx, build excerptBuild, document string) []Target {
+					moved, record := twins.plan(t, tx, build, document, latest, cut)
+					twins.send(t, tx, record)
+					return moved
+				}
+			case choice == 4 && latest > 0:
+				number := max(1, latest-random.IntN(2))
+				step = fmt.Sprintf("the reconciliation's record of its read of version %d", number)
+				write = func(tx pgx.Tx, _ excerptBuild, document string) []Target {
+					moved, err := RecordExcerpts(ctx, tx, document, number, cut.excerpts)
+					if err != nil {
+						t.Fatalf("record version %d: %v", number, err)
+					}
+					return moved
+				}
+			case choice == 5:
+				owes := random.IntN(2) == 0
+				step = fmt.Sprintf("two versions in one transaction, the first owing its document: %t, by row too: %t", owes, owes && byRow)
+				write = numbered(2, func(tx pgx.Tx, build excerptBuild, document string) []Target {
+					replacement, err := PlanReplace(ctx, tx, "artifact", document, cut.found, nil)
+					if err != nil {
+						t.Fatalf("plan the references of version %d: %v", latest-1, err)
+					}
+					var moved []Target
+					first := owing(replacement, document, latest-1, byRow)
+					if !owes {
+						if moved, first, err = build.plan(ctx, tx, replacement, document, latest-1, cut.excerpts, false); err != nil {
+							t.Fatalf("work out what version %d writes: %v", latest-1, err)
+						}
+					}
+					following := PlanReplaceFrom(replacement.Held(), "artifact", document, second.found, nil)
+					movedNext, next, err := build.plan(ctx, tx, following, document, latest, second.excerpts, true)
+					if err != nil {
+						t.Fatalf("work out what version %d writes: %v", latest, err)
+					}
+					twins.send(t, tx, first, next)
+					return slices.Concat(moved, movedNext)
+				})
+			case choice == 6:
+				step = "MarkStaleExcerpts"
+			default:
+				step = "a version"
+				write = numbered(1, func(tx pgx.Tx, build excerptBuild, document string) []Target {
+					moved, record := twins.plan(t, tx, build, document, latest, cut)
+					twins.send(t, tx, record)
+					return moved
+				})
+			}
+			steps = append(steps, step)
+			var movedOurs, movedWhole []Target
+			if write == nil {
+				if _, err := MarkStaleExcerpts(ctx, twins.database.Pool); err != nil {
+					t.Fatalf("mark stale excerpts: %v", err)
+				}
+			} else {
+				writeInTx(t, ctx, twins.database.Pool, func(tx pgx.Tx) {
+					movedOurs, movedWhole = write(tx, thisBuild, ours), write(tx, wholeBuild, whole)
+				})
+			}
+			if !slices.Equal(movedOurs, movedWhole) {
+				t.Fatalf("history %d: after %s, this build names %v and the build that sends every excerpt %v", seed, listed(steps), movedOurs, movedWhole)
+			}
+			if got, want := excerptLines(t, twins.database.Pool, ours), excerptLines(t, twins.database.Pool, whole); !slices.Equal(got, want) {
+				t.Fatalf("history %d: after %s\n\tthis build stores: %s\n\tand the build that sends every excerpt: %s",
+					seed, listed(steps), listed(linesOnly(got, want)), listed(linesOnly(want, got)))
+			}
+		}
+	}
+}
+
+func mainExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+	type storedExcerpt struct {
+		version     *int
+		block, text *string
+	}
+	rows, err := q.Query(ctx, `
+		select to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text
+		from refs
+		where from_kind = 'artifact' and from_id = $1
+	`, fromID)
+	if err != nil {
+		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
+	}
+	defer rows.Close()
+	stored := make(map[Target]storedExcerpt)
+	for rows.Next() {
+		var target Target
+		var row storedExcerpt
+		if err := rows.Scan(&target.Kind, &target.ID, &row.version, &row.block, &row.text); err != nil {
+			return nil, fmt.Errorf("scan a reference excerpt of %s: %w", fromID, err)
+		}
+		stored[target] = row
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
+	}
+	moved := []Target{}
+	seen := make(map[Target]struct{}, len(held))
+	for _, target := range held {
+		if _, dup := seen[target]; dup {
+			continue
+		}
+		seen[target] = struct{}{}
+		row := stored[target]
+		if row.version != nil && *row.version >= version {
+			continue
+		}
+		servedBefore := row.version != nil && row.text != nil
+		var blockBefore, textBefore string
+		if servedBefore {
+			textBefore = *row.text
+			if row.block != nil {
+				blockBefore = *row.block
+			}
+		}
+		after, servedAfter := excerpts[target]
+		if servedBefore != servedAfter || (servedAfter && (blockBefore != after.BlockID || textBefore != after.Text)) {
+			moved = append(moved, target)
+		}
+	}
+	slices.SortFunc(moved, func(a, b Target) int {
+		return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
+	})
+	return moved, nil
+}
+
+const mainDriftedExcerptsAtQuery = `
+	select d.from_id,
+	       (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = d.from_id::uuid),
+	       exists (select 1 from reference_excerpt_backoff b where b.artifact_id = d.from_id::uuid)
+	from (
+		select distinct r.from_id from refs r
+		where r.from_kind = 'artifact' and r.excerpt_version is null
+		  and not exists (
+			select 1 from reference_excerpt_backoff b
+			where b.artifact_id = r.from_id::uuid and b.next_attempt_at > coalesce($2::timestamptz, now())
+			  and b.version = (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = b.artifact_id)
+		  )
+		order by r.from_id
+		limit $1
+	) d
+	order by d.from_id`
+
+func mainDriftedExcerptsAt(ctx context.Context, q store.Queryer, limit int, at *time.Time) ([]ExcerptDrift, error) {
+	rows, err := q.Query(ctx, mainDriftedExcerptsAtQuery, limit, at)
+	if err != nil {
+		return nil, fmt.Errorf("list drifted reference excerpts: %w", err)
+	}
+	defer rows.Close()
+	drifted := []ExcerptDrift{}
+	for rows.Next() {
+		var document ExcerptDrift
+		if err := rows.Scan(&document.FromID, &document.Version, &document.BackedOff); err != nil {
+			return nil, fmt.Errorf("scan drifted reference excerpt: %w", err)
+		}
+		drifted = append(drifted, document)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list drifted reference excerpts: %w", err)
+	}
+	return drifted, nil
 }

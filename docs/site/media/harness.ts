@@ -1,10 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
+import { keepTodaysConversation } from "@legion/dispatch-e2e/conversation-option";
 import type { Harness as E2eHarness, HarnessProcess } from "@legion/dispatch-e2e/harness-start";
 import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { SeededWorkspace } from "@legion/dispatch-e2e/workspace";
-import { type OwnDatabase, ownDatabase } from "@legion/test-fixtures/postgres";
+import { ownDatabase } from "@legion/test-fixtures/postgres";
 import {
   type Browser,
   type BrowserContext,
@@ -57,6 +58,32 @@ async function dumpGoroutines(dispatch: HarnessProcess): Promise<void> {
   console.error(`--- dispatch's goroutines at that moment end ${relative(REPO, dispatch.log)}`);
 }
 
+async function reportPostgresExtensions(url: string): Promise<void> {
+  const outputs = process.env.TEST_UNDECLARED_OUTPUTS_DIR;
+  if (!outputs) return;
+
+  const sql = new SQL(url);
+  try {
+    const extensions = await sql`
+      select current_database() as database, inet_server_port() as port,
+        current_setting('server_version') as postgres,
+        current_setting('shared_preload_libraries') as shared_preload_libraries,
+        extname, extversion
+      from pg_catalog.pg_extension
+      where extname in ('vector', 'pg_textsearch')
+      order by extname
+    `;
+    if (extensions.length !== 2) {
+      throw new Error(
+        `Screenshot database must have vector and pg_textsearch installed: ${JSON.stringify(extensions)}`
+      );
+    }
+    writeFileSync(join(outputs, "postgres-docs-extensions.log"), `${JSON.stringify(extensions)}\n`);
+  } finally {
+    await sql.close();
+  }
+}
+
 export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Promise<T> {
   if (!existsSync(WEB_DIST)) {
     throw new Error(
@@ -64,26 +91,10 @@ export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Pr
     );
   }
   const database = await ownDatabase("docs_media");
-  const drop = async (): Promise<void> => {
-    try {
-      await dropBrokerDatabase(database);
-    } finally {
-      await database.drop();
-    }
-  };
   try {
-    return await runHarness(database.url, drop, body);
+    return await runHarness(database.url, database.drop, body);
   } finally {
-    await drop();
-  }
-}
-
-async function dropBrokerDatabase(database: OwnDatabase): Promise<void> {
-  const client = new SQL(database.url);
-  try {
-    await client.unsafe(`drop database if exists ${database.name}_broker with (force)`);
-  } finally {
-    await client.close();
+    await database.drop();
   }
 }
 
@@ -94,6 +105,8 @@ async function runHarness<T>(
 ): Promise<T> {
   process.env.DATABASE_URL = url;
   delete process.env.DISPATCH_E2E_AGENT_SECRETS_URL;
+  // No docs capture runs the browser suite's real-broker approval cases.
+  process.env.DISPATCH_E2E_REAL_BROKER = "0";
   const { startHarness } = await import("@legion/dispatch-e2e/harness-start");
   const interrupted = new AbortController();
   const starting = startHarness({ logDir: join(WORK, "harness"), signal: interrupted.signal });
@@ -102,7 +115,14 @@ async function runHarness<T>(
     void starting
       .then(
         (started) => started.stop(),
-        () => undefined
+        (error: unknown) => {
+          try {
+            writeSync(
+              2,
+              `docs/site/media/harness.ts: the harness start ended: ${error instanceof Error ? error.message : String(error)}\n`
+            );
+          } catch {}
+        }
       )
       .finally(drop)
       .finally(() => process.exit(130));
@@ -113,6 +133,7 @@ async function runHarness<T>(
   try {
     started = await starting;
     Object.assign(process.env, started.env);
+    await reportPostgresExtensions(url);
     const { resetDatabase } = await import("@legion/dispatch-e2e/reset");
     return await body({
       baseURL: `http://127.0.0.1:${started.env.DISPATCH_E2E_PORT}`,
@@ -164,14 +185,11 @@ Each run starts from an empty database, so no run reads what the run before it l
 
 export async function seedDispatchWorkspace(): Promise<DispatchWorkspace> {
   const { seedWorkspace } = await import("@legion/dispatch-e2e/workspace");
-  const { seedMeasuresFixture, seedPipelineRows } = await import(
-    "@legion/dispatch-e2e/delivery-seed"
-  );
+  const { seedDeliverySettings } = await import("@legion/dispatch-e2e/delivery-seed");
   const { createComment, editArtifact, getIssue, getIssueCoverage } = await dispatchApi();
   const seedBoundMs = 15_000;
   const seeded = await seedWorkspace({ boundMs: seedBoundMs });
-  await seedMeasuresFixture();
-  await seedPipelineRows();
+  await seedDeliverySettings();
   const spec = (await getIssue(seeded.issues.workflow)).primary_artifact_id;
   await editArtifact(spec, {
     ops: [
@@ -249,6 +267,7 @@ export async function newViewerContext(
   await context.addCookies([
     { name: sessionCookieName, url: baseURL, value: cookie.slice(sessionCookieName.length + 1) },
   ]);
+  await keepTodaysConversation(context, VIEWER);
   return context;
 }
 

@@ -5,18 +5,18 @@ approval and its `artifact.approved` payload, and what the daemon's client sent 
 read of a document and decoded from its answer. A test writes each file; none is written by hand.
 
 `TestTheApprovalReaderFixturesAreThisBuildsAnswers`
-(`packages/envoy/internal/dispatch/api/approval_reader_fixtures_test.go`) writes the eight route
-files. It drives the real routes over a real Postgres, and without `-update` it requires each file
-to be this build's answer byte for byte. Run it from `packages/envoy`, with the test database in
-`DISPATCH_TEST_DATABASE_URL`, then once more without `-update`:
+(`packages/envoy/internal/dispatch/api/tests/documents/approval_reader_fixtures_test.go`) writes
+the eight route files. It drives the real routes over a real Postgres, and without `-update` it
+requires each file to be this build's answer byte for byte. Run it from `packages/envoy`, with the
+test database in `DISPATCH_TEST_DATABASE_URL`, then once more without `-update`:
 
 ```bash
-go test -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api -update
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api/tests/documents -update
 ```
 
 `TestBaselineApprovalReadReplaysTheCapturedAnswers`
 (`packages/daemon/internal/dispatch/approval_readers_test.go`) writes `daemon-approval-reads.json`
-from `v1-artifact.json`: the request the daemon's `HTTPClient.Approval` sends, and what it decodes
+from `v2-artifact.json`: the request the daemon's `HTTPClient.Approval` sends, and what it decodes
 from each answer. Run it from `packages/daemon` with `-update` after the route files, and only
 where the change is this client's own.
 
@@ -36,30 +36,33 @@ One issue, `READER-1`, holds a document in each approval state a reader is given
 - `awaiting`: `awaiting.md`, whose approval the agent requests.
 - `draft`: `draft.md`, which nobody reviewed.
 
+A child of `BRK-1` supplies the `parent_approved` event. Its parent architect approves the
+child's spec through `POST /api/v2/issues/{key}/parent-approvals`.
+
 ## The files
 
 Each route file is one JSON object of the answers by scenario, in the order the capture took them.
 
 | File | Route | Scenarios |
 | --- | --- | --- |
-| `v1-artifact.json` | `GET /api/v1/artifacts/{id}`, no query and no header that asks for another shape: the read `HTTPClient.Approval` makes | `stale`, `own`, `carried`, `plan_review`, `changes_requested`, `awaiting`, `draft` |
+| `v1-artifact.json` | `GET /api/v1/artifacts/{id}`, no query and no header that asks for another shape | `stale`, `own`, `carried`, `plan_review`, `changes_requested`, `awaiting`, `draft` |
 | `v1-artifact-trees.json` | the same read with `Dispatch-Trees: 1`, as the dashboard asks | as above |
-| `v2-artifact.json` | `GET /api/v2/artifacts/{id}` | as above |
+| `v2-artifact.json` | `GET /api/v2/artifacts/{id}`: the read `HTTPClient.Approval` makes | as above |
 | `v1-reviews.json` | `GET /api/v1/artifacts/{id}/reviews` | `own`, `carried`, `plan_review`, `changes_requested` |
 | `v1-reviews-trees.json` | the same read with `Dispatch-Trees: 1` | as above |
 | `v2-reviews.json` | `GET /api/v2/artifacts/{id}/reviews`, a page | as above |
 | `write-answers.json` | each review route's 201, and both answers of `POST /api/v1/artifacts/{id}/approval-requests` | `v1_reviews`, `v1_approval_requests_standing` (200 on the approved spec), `v1_version_reviews`, `v1_plan_reviews`, `v2_plan_reviews`, `v2_reviews`, `v1_approval_requests_open` (201 on `awaiting.md`) |
-| `events.json` | events of `GET /api/v1/issues/{key}/events`, the shape the daemon's catch-up decodes | `own_approved`, `carried_approved`, `plan_review_approved`, `changes_requested`, `carried_version` (`artifact.version` of notes version 3), `draft_created` (`artifact.created`) |
+| `events.json` | events of `GET /api/v1/issues/{key}/events`, the shape the daemon's catch-up decodes | `own_approved`, `carried_approved`, `plan_review_approved`, `changes_requested`, `carried_version` (`artifact.version` of notes version 3), `draft_created` (`artifact.created`), `parent_approved` |
 
 ## What the capture normalizes
 
 The capture replaces each value that two runs of the same writes answer apart with a value of its
 own kind. `readerNormalizer` and the patterns above it in
-`packages/envoy/internal/dispatch/api/approval_reader_fixtures_test.go` state which values and what
-replaces each.
+`packages/envoy/internal/dispatch/api/tests/documents/approval_reader_fixtures_test.go` state which
+values and what replaces each.
 
-`events.json` holds six events of the issue's log, so an event id elsewhere, such as the
-`opened_event_id` of the open approval request in `write-answers.json`, may name an event that file
+`events.json` holds selected events from the logs. An event id elsewhere, such as the
+`opened_event_id` of the open approval request in `write-answers.json`, can name an event the file
 does not hold.
 
 `daemon-approval-reads.json` normalizes nothing: it holds, by the scenario of `v1-artifact.json`,
@@ -70,11 +73,10 @@ bearer, its daemon contract and the client's unstamped `User-Agent` among the he
 
 ## Who replays them
 
-The readers with a replay test below replay these files, each test over the files it names; the
-approval reader inventory's other entries replay none of them.
+Each test below replays the files it names.
 
 - `packages/contracts/src/approval-readers.test.ts`: the contract parsers over `v1-artifact.json`,
-  `v1-artifact-trees.json`, `v2-artifact.json` and `events.json`.
+  `v2-artifact.json` and `events.json`.
 - `packages/envoy/internal/contracts/approval_frame_test.go`: the edge listener's frame check, over
   `events.json`.
 - `packages/daemon/internal/dispatch/approval_readers_test.go`: the daemon's approval read over
@@ -88,10 +90,7 @@ approval reader inventory's other entries replay none of them.
   `v2-artifact.json`, `v2-reviews.json`, `events.json` and the review routes' answers in
   `write-answers.json`.
 - `packages/envoy-client/src/__tests__/dispatch-write-rows.test.ts`: the keyed write rows over the
-  `v1_version_reviews`, `v1_plan_reviews`, `v1_approval_requests_open` and
+  `v2_reviews`, `v2_plan_reviews`, `v1_approval_requests_open` and
   `v1_approval_requests_standing` answers of `write-answers.json`.
 - `packages/envoy-client/src/__tests__/delivery.test.ts`: the inbound renderer over the
   `own_approved`, `carried_approved` and `changes_requested` events of `events.json`.
-- `packages/dispatch/web/src/api/approval-readers.test.ts`: the web app's client over
-  `v1-artifact-trees.json`, `v1-reviews-trees.json` and the `v1_reviews` answer of
-  `write-answers.json`.

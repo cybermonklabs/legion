@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -55,33 +56,22 @@ func OpenChildHolds(p phase.Phase) bool {
 	return false
 }
 
-func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, held []string, facts LineFacts,
+func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, facts LineFacts,
 	pass *passChain,
-) (childrenFirst, started, retroHeld map[string]ChildWait, err error) {
+) (childrenFirst, started map[string]ChildWait, err error) {
 	candidates := ChildrenFirstCandidates(pass.issues, facts.Gates)
 	parents := StartedParents(pass.issues, facts.Owed)
-	all := slices.Concat(candidates, parents, held)
+	all := slices.Concat(candidates, parents)
 	slices.Sort(all)
 	children, err := store.DispatchChildren(ctx, tx, slices.Compact(all))
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	waits, err := judgeChildren(ctx, tx, store, project, pass, children)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	return waitsOf(waits, candidates), waitsOf(waits, parents), waitsOf(waits, held), nil
-}
-
-func RetroHeldParents(issues []Issue) []string {
-	var keys []string
-	for _, issue := range issues {
-		if InWorkflow(issue) && HeldForChildren(issue) {
-			keys = append(keys, issue.Key)
-		}
-	}
-	slices.Sort(keys)
-	return keys
+	return waitsOf(waits, candidates), waitsOf(waits, parents), nil
 }
 
 func waitsOf(waits map[string]ChildWait, parents []string) map[string]ChildWait {
@@ -101,18 +91,26 @@ func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	return judgeChildren(ctx, tx, store, project, pass, children)
 }
 
+// ChildOpen judges work waits, not final close. A stop holds the child's work, not its parent's.
 func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	switch child.Status {
 	case "done", "icebox":
 		return false
 	}
-	if recorded != nil && recorded.Phase == phase.Verifying {
+	if recorded != nil && (recorded.Phase == phase.Verifying || recorded.StoppedBy != "") {
 		return false
 	}
 	if recorded != nil && (recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
 		return InWorkflow(*recorded)
 	}
-	if recorded != nil && recorded.Status == DoneStatus && child.Seq > 0 {
+	// A child the daemon closed on its checks has finished its work, and the daemon no longer
+	// commits done itself: its status stays at the phase it ended in until Dispatch's close
+	// arrives. Its parent is not held through that interval, unless the record has taken the child
+	// back into its work, or a row the record has not applied takes it back.
+	if recorded != nil && ClosedByItsRecord(*recorded) && child.Seq > 0 {
+		if backInItsWork(*recorded) {
+			return true
+		}
 		if child.Status == "todo" {
 			return ClosedMemberTodo(*recorded, child.Status, child.Seq)
 		}
@@ -126,17 +124,86 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	}
 }
 
+// ChildOpenForClose says whether a child holds its parent's close: each child that Dispatch shows at
+// a status but done does, as Dispatch's parent rule counts it, whatever work this daemon holds for
+// the child. Dispatch has no cancelled status: a cancel is done with a reason. The mirror's row says
+// what Dispatch shows unless the record took a newer Dispatch event than the row carries; a row read
+// with no sequence is Dispatch's own answer.
+func ChildOpenForClose(child DispatchIssueRow, recorded *Issue) bool {
+	return ChildShownStatus(child, recorded) != DoneStatus
+}
+
+func ChildShownStatus(child DispatchIssueRow, recorded *Issue) string {
+	if recorded != nil && child.Seq > 0 && child.Seq < recorded.LastDispatchSeq {
+		return recorded.DispatchStatus
+	}
+	return child.Status
+}
+
+// StopShownStatus is the status Dispatch shows for an issue a stop may reach, by the newest Dispatch
+// observation of it: the blockers mirror's row against the record's own, by the rule of
+// ChildShownStatus. With neither, the record's own status stands in.
+func StopShownStatus(recorded Issue, mirrored *DispatchIssueRow) string {
+	shown := recorded.DispatchStatus
+	if mirrored != nil && mirrored.Status != "" {
+		shown = ChildShownStatus(*mirrored, &recorded)
+	}
+	if shown == "" {
+		shown = recorded.Status
+	}
+	return shown
+}
+
 func closedByRecord(row DispatchIssueRow, child *Issue) bool {
 	return child != nil && OutOfWorkflow(child.Status) && !ClosedMemberTodo(*child, row.Status, row.Seq) &&
 		!(child.Behind(row.Seq) && row.Status != child.DispatchStatus)
 }
 
+// ClosedByItsRecord states the record of an issue that has finished its work: the daemon committed
+// done itself, or it closed the issue on its checks and keeps the status the issue ended in until
+// Dispatch's close arrives. ChildOpen's arm for such a child, ClosedMemberTodo and the listing
+// gates of the daemon read this one condition, since a recorded status of done no longer says on
+// its own that the daemon finished with the issue.
+func ClosedByItsRecord(recorded Issue) bool {
+	return recorded.Status == DoneStatus || recorded.Phase == phase.Done && recorded.ClosedOnChecksAt != nil
+}
+
+// backInItsWork states a child the daemon closed on its checks that a move which is not the
+// daemon's has since taken back into its work, so that its parent waits for it again. Two things
+// must hold:
+//
+//   - the status the record applied is inside the workflow. The record keeps the phase it ended
+//     in until Dispatch's close arrives, so the applied status, not the record's standing, says
+//     this: InWorkflow reads a phase-done record as out of the workflow whatever its status;
+//   - the stored wait carries a move past the close that was not the daemon's. closeOnChecks
+//     stamps the sequence it closed at (StoredWait.ClosedAtSeq), and the workflow's Dispatch-event
+//     path stamps StoredWait.PersonMovedAtSeq when it applies a status move whose actor is not the
+//     daemon (markPersonMovePastClose). Nothing read here can stand in for that stamp: the status
+//     a person's move applies and the status the child ended in are the same word, so sequence and
+//     status alone read the daemon's own echo as a person's move, and Issue.MovedAt reads the same
+//     way, because an admission pass stamps it for the daemon's listed echo too.
+//
+// A record whose stored wait carries no close sequence — one written before the close stamped it,
+// or one this reader cannot parse — answers false, so such a child reads as closed, which is what
+// the rules below it already say. ChildOpen answers a bool, so there is no error to carry out; a
+// stored wait that will not parse is read by the writers of close-wait.md, which do report it.
+func backInItsWork(recorded Issue) bool {
+	if recorded.ClosedOnChecksAt == nil || OutOfWorkflow(recorded.DispatchStatus) {
+		return false
+	}
+	var stored StoredWait
+	if len(recorded.CloseWait) == 0 || json.Unmarshal(recorded.CloseWait, &stored) != nil {
+		return false
+	}
+	return stored.ClosedAtSeq > 0 && stored.PersonMovedAtSeq > stored.ClosedAtSeq
+}
+
 func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {
-	return status == "todo" && recorded.Status == DoneStatus && recorded.HandedOverFrom == "" &&
+	return status == "todo" && ClosedByItsRecord(recorded) && recorded.HandedOverFrom == "" &&
 		!claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(seq)
 }
 
-func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue, blockers map[string]DispatchIssueRow) map[string]ChildWait {
+func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue) map[string]ChildWait {
 	own := pass.own()
 	waits := make(map[string]ChildWait, len(children))
 	for key, rows := range children {
@@ -157,7 +224,7 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 			}
 			var cycle string
 			if len(row.Blockers) > 0 {
-				cycle = cycleAncestor(row, parent, pass.chain(), blockers)
+				cycle = cycleAncestor(row, parent, pass.chain())
 			}
 			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child), Cycle: cycle})
 		}
@@ -168,7 +235,7 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 	return waits
 }
 
-func cycleAncestor(child DispatchIssueRow, parent Issue, byKey map[string]Issue, blockers map[string]DispatchIssueRow) string {
+func cycleAncestor(child DispatchIssueRow, parent Issue, byKey map[string]Issue) string {
 	if len(child.Blockers) == 0 {
 		return ""
 	}
@@ -182,14 +249,9 @@ func cycleAncestor(child DispatchIssueRow, parent Issue, byKey map[string]Issue,
 		}
 	}
 	for _, blocker := range child.Blockers {
-		if !above[blocker] || child.Accepted[blocker] != "" {
-			continue
+		if above[blocker] {
+			return blocker
 		}
-		row := blockers[blocker]
-		if row.Status == DoneStatus || row.Merge != nil && row.Merge.MergedAt(row.Merge.ReadAt) {
-			continue
-		}
-		return blocker
 	}
 	return ""
 }
@@ -198,18 +260,22 @@ func ChildWaitsOf(facts LineFacts) map[string]ChildWait {
 	return facts.childrenFirst
 }
 
+// SuppressImplicitChildWaits prevents open children from creating an issue-wide wait.
+// An existing wait still follows its own completion path.
+func (facts *LineFacts) SuppressImplicitChildWaits(issue Issue) {
+	delete(facts.childrenFirst, issue.Key)
+	if !issue.WaitsOnChildren() {
+		delete(facts.StartedParentWaits, issue.Key)
+	}
+}
+
 func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, pass *passChain,
 	children map[string][]DispatchIssueRow,
 ) (map[string]ChildWait, error) {
 	keys := make([]string, 0, len(children))
-	var linked []string
-	readMerges := store.BlockerMergesEnabled()
 	for _, rows := range children {
 		for _, row := range rows {
 			keys = append(keys, row.Key)
-			if readMerges && len(row.Blockers) != 0 {
-				linked = append(linked, row.Key)
-			}
 		}
 	}
 	if len(keys) == 0 {
@@ -220,19 +286,7 @@ func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if err != nil {
 		return nil, err
 	}
-	var blockers map[string]DispatchIssueRow
-	if len(linked) != 0 {
-		slices.Sort(linked)
-		mirrored, err := store.DispatchIssuesOf(ctx, tx, slices.Compact(linked))
-		if err != nil {
-			return nil, err
-		}
-		blockers = make(map[string]DispatchIssueRow, len(mirrored))
-		for _, row := range mirrored {
-			blockers[row.Key] = row
-		}
-	}
-	return childWaits(pass, children, byKey(rows), blockers), nil
+	return childWaits(pass, children, byKey(rows)), nil
 }
 
 func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {

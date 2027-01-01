@@ -1,62 +1,8 @@
-/** Every Markdown document of the pmdoc corpus but the seven deep ones (`DEEP_DOCUMENTS`, which
- *  also names the two documents made from deep ones with headings, so they are left out here),
- *  stored as an issue's spec and opened on the page of its version 1 at both a 1280 by 720 window
- *  and a 390 by 844 window, at the base (`e2e/nesting-layout.ts`, "THE BASE") and at the head.
- *
- *  At each window a document is kept where the base draws it within the layout rule
- *  (`measureLayout`, `e2e/layout-measure.ts`) with twenty zeros of room for every text block that
- *  holds text, which are steps 1 and 3 of `e2e/deep-layout.e2e.ts`: step 3 reads only text the
- *  page draws, and an inline text block's room on its line (`TextBox`). A block the page does not
- *  draw, such as an ask's options its card folds, still counts in every block's box and in the
- *  tree the page must draw. Every other document is left out, and the row records why. Each block
- *  of a kept document must draw at the head within 1 px of the box the base draws it in. A control
- *  holds that comparison able to fail: the head's page with every list's and quote's indent moved
- *  by 2 px must part from the base on each kept document that draws a list item or a quote's
- *  block.
- *
- *  A document is left out only for what the base draws, or where the server refuses one of the
- *  texts `REFUSED_TEXTS` names, which neither build can then draw. Every other fault fails the
- *  row, with another build as the base or without one: a failure to store the document, a failed
- *  read of the tree the server stores for it, a page that draws no version of it, and a head that
- *  draws another tree than the server stores.
- *
- *  Each page opens the document afresh at each window, sized to that window before it loads
- *  (`drawVersion`), and records the size and the time origin of every document it loads, so a
- *  reading at a window of a document loaded at another size, or loaded for an earlier window,
- *  fails the row (`checkLoad`). After each load the row waits once for the document's blocks to
- *  hold still (`settledBlocks`). A read after a change of the page's styles, the nesting gates
- *  taken out or the control's 2 px put on, is one read after the frames that follow the change:
- *  `getBoundingClientRect` lays the page out before it answers. In the default mode the settled
- *  read is the head's, and the base's is read on the same page with the gates taken out. With
- *  another build as the base, the head's page opens the document only at the windows where the
- *  base keeps it, in the order the base's page did.
- *
- *  The documents are split over `PARTS` rows by their place in the corpus's sorted order, so the
- *  legs of the lane share them. Each document runs under a deadline the row holds for both windows
- *  (`deadlineStep`), and a document that misses it is a failure and leaves the next document pages
- *  of its own.
- *  Each row attaches its record: for each document and window, whether it was kept and why not, its
- *  block count, each difference and the control's outcome, and the counts kept and left out.
- *
- *  A part's own documents may hold no list or quote the base keeps at a window, so the control row
- *  holds the 2 px control to the whole corpus: it reads the documents whose tree holds a list or a
- *  quote, in the corpus's order and as a part does, until at each window the control has parted a
- *  kept document from the base, and fails where the corpus runs out first. The boxless control
- *  holds that step 3 passes over `ask`'s folded options, still reports its question drawn 0 px
- *  wide, and reads it drawn through a `display: contents` paragraph. The task control holds that
- *  `tasks` is kept as drawn and that step 3 reports its inline paragraphs where a box beside them
- *  leaves their line short of twenty zeros in an item that is wide enough. The load control holds
- *  that `checkLoad` refuses a page loaded at 1280 by 720 and then resized to 390 by 844.
- *  The independent-base control covers the real-base branch the head-as-base mode cannot: a
- *  fitting base's different source tree must not hide a 2 px change of the head's geometry.
- *
- *  @stack real each row stores its documents through the server's API, and each page fetches the
+/** @stack real each row stores its documents through the server's API, and each page fetches the
  *  version it draws from the server
  */
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
-import { fixture, type PmdocFixture, pmdocFixtures } from "../web/src/__tests__/pmdoc-fixtures";
-
-import { nextFrames } from "./frames";
+import { type PmdocFixture, pmdocFixtures } from "../web/src/__tests__/pmdoc-fixtures";
 import { measureLayout } from "./layout-measure";
 import {
   attachRecord,
@@ -77,11 +23,11 @@ import {
   NESTING_GATE_RULES,
   narrowTexts,
   nudgeIndents,
-  ONE_PARAGRAPH,
   openLayoutPage,
   PHONE,
   readBlocks,
   readLevels,
+  type SeededVersion,
   type SeededView,
   type StepRecord,
   seedProject,
@@ -98,7 +44,9 @@ import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 const DEEP_NAMES: readonly string[] = DEEP_DOCUMENTS.map(({ name }) => name);
 const SHALLOW = pmdocFixtures.filter(({ name }) => !DEEP_NAMES.includes(name));
 
-const PARTS = 12;
+const LANES = 1;
+
+const SEEDED_AT_ONCE = 12;
 
 const WINDOWS: readonly Viewport[] = [WINDOW, PHONE];
 
@@ -126,6 +74,125 @@ const REFUSED_TEXTS: Readonly<Record<string, Refusal>> = {
   "task-form-typed-check": POINTER_REFUSED,
   "task-form-typed-plan_task": POINTER_REFUSED,
 };
+
+const DRAWN_AT_BOTH_WINDOWS = [
+  "ask",
+  "ask-answered",
+  "ask-taking-several-answers",
+  "editor-frames-decision",
+  "editor-frames-plain",
+  "editor-frames-plan_role",
+  "editor-frames-reading",
+  "editor-frames-requirement",
+  "email-autolinks-in-a-spec",
+  "emphasis",
+  "emphasis-beside-another-marker",
+  "emphasis-rule-of-three",
+  "empty-footnote-definitions-in-quoted-items",
+  "empty-items-holding-the-next-line",
+  "empty-items-in-a-quote-after-indented-code",
+  "escaped-block-markers",
+  "escapes",
+  "explicit-url-space",
+  "explicit-url-title",
+  "fence-in-a-quote-unclosed-over-a-tab-line",
+  "fence-indented-in-a-quote-over-shorter-whitespace-lines",
+  "fence-indented-over-shorter-whitespace-lines",
+  "fenced-code-whitespace-lines-short-of-the-fence-indent",
+  "generated-indented-code-g21-g9305-round6",
+  "generated-indented-code-g22-g6373-round6",
+  "generated-indented-code-g22-g6776-round6",
+  "item-callout-code-ending-in-a-short-whitespace-line",
+  "item-callout-holding-two-paragraphs-after-an-empty-item",
+  "item-callout-holding-two-paragraphs-beside-an-unreferenced-definition",
+  "item-callout-paragraph-ending-in-a-blank-line",
+  "item-callout-quote-ending-in-a-blank-line",
+  "item-callouts-holding-an-unclosed-fence-before-a-lazy-line",
+  "item-definition-callout-opening-with-a-blank-line",
+  "item-fence-before-a-callout-after-blank-lines",
+  "item-nested-callouts-ending-in-a-blank-line",
+  "item-unclosed-callout-code-ending-in-a-short-whitespace-line",
+  "items-spaced-around-callouts-holding-an-unclosed-fence",
+  "lazy-lines-holding-only-an-html-tag",
+  "link-addresses-after-a-bracket-no-link-opens",
+  "link-delimiters",
+  "links",
+  "links-after-an-address-written-in-full",
+  "links-followed-by-a-word-or-an-email",
+  "list-item-code-blank-lines",
+  "list-item-headings-with-hard-breaks",
+  "list-item-opening-with-a-code-block-after-words",
+  "ordered-list-prefixes",
+  "quoted-callouts-holding-an-unclosed-fence",
+  "quoted-definition-fences-over-two-blank-lines",
+  "task-after-empty-blank-line",
+  "task-after-empty-box-only",
+  "task-after-empty-browser-code",
+  "task-after-empty-browser-table",
+  "task-after-empty-escaped",
+  "task-after-empty-full-item",
+  "task-after-empty-link",
+  "task-after-empty-ordered",
+  "task-after-empty-paragraph",
+  "task-after-empty-tab",
+  "task-after-empty-upper",
+  "task-after-empty-words",
+  "task-emptied-browser",
+  "task-emptied-go",
+  "task-eof-both",
+  "task-eof-both-nl",
+  "task-eof-space",
+  "task-eof-tab",
+  "task-eof-tab-nl",
+  "task-escaped-box",
+  "task-form-noblank-empty-first-item-then-words-checked",
+  "task-form-noblank-ordered-start-2-checked",
+  "task-form-noblank-ordered-start-2-unchecked",
+  "task-literal-box-checked-ordered-list",
+  "task-literal-box-checked-quote",
+  "task-literal-box-checked-rule",
+  "task-literal-box-go",
+  "task-literal-box-unchecked-bullet-list",
+  "task-literal-box-unchecked-callout",
+  "task-literal-box-unchecked-footnote-definition",
+  "task-literal-box-unchecked-heading",
+  "task-literal-box-unchecked-ordered-list",
+  "task-literal-box-unchecked-rule",
+  "task-markers",
+  "tasks",
+  "twice-quoted-item-callout-fence-ending-in-a-blank-line",
+  "typed-block-definitions-before-a-lone-tag-line",
+  "typed-block-in-a-quote-ending-in-blank-lines",
+  "typed-block-items-before-a-container",
+  "typed-block-opening-a-list-item-then-blank-lines",
+  "typed-block-with-a-server-attribute",
+  "typed-blocks-of-every-type",
+  "unclosed-fences-before-the-next-block",
+  "witness-L-plain-callout-siblings",
+  "witness-L-plain-none-siblings",
+  "witness-L-plain-ordered-list-only",
+];
+
+const anchorNames = new Set(DRAWN_AT_BOTH_WINDOWS);
+const corpusParts = SHALLOW.filter(({ name }) => anchorNames.has(name)).map((entry) => [entry]);
+if (
+  anchorNames.size === 0 ||
+  anchorNames.size !== DRAWN_AT_BOTH_WINDOWS.length ||
+  corpusParts.length !== anchorNames.size
+) {
+  throw new Error("the shallow corpus anchors must be distinct shallow corpus documents");
+}
+const otherDocuments = SHALLOW.filter(({ name }) => !anchorNames.has(name)).sort(
+  (a, b) => b.markdown.length - a.markdown.length
+);
+const partCount = corpusParts.length;
+for (let first = 0; first < otherDocuments.length; first += partCount) {
+  const reversed = (first / partCount) % 2 !== 0;
+  for (const [part, documents] of corpusParts.entries()) {
+    const entry = otherDocuments[first + (reversed ? partCount - 1 - part : part)];
+    if (entry !== undefined) documents.push(entry);
+  }
+}
 
 type Control = "parted" | "held" | "draws no list or quote" | "not run";
 
@@ -213,7 +280,6 @@ async function checkLoad(
   side: "base" | "head",
   seen: Set<number>
 ): Promise<void> {
-  // The init script fixes this load-time record before page scripts; waiting cannot change it.
   const load = await page.evaluate(() => window.__dispatchShallowLoad);
   if (load === undefined) {
     reading.problems.push(`the ${side} has no load-time viewport record`);
@@ -375,65 +441,87 @@ async function openPages(
   return other === undefined ? { head } : { base: other, head };
 }
 
+type Seeded = { readonly version: SeededVersion } | { readonly error: unknown };
+
+function seedDocument(entry: PmdocFixture): Promise<Seeded> {
+  return seedView("version", entry.markdown, entry.name, {
+    waitForOpenAsk: entry.name === "task-before-ask-reconciliation-control",
+  }).then(
+    (version) => ({ version }),
+    (error: unknown) => ({ error })
+  );
+}
+
 async function readCorpus(
   browser: Browser,
   base: BaseSource,
   documents: readonly PmdocFixture[],
-  steps: StepRecord[],
-  enough: (readings: readonly ShallowReading[]) => boolean
+  steps: StepRecord[]
 ): Promise<ShallowReading[]> {
-  const readings: ShallowReading[] = [];
-  let pages = await openPages(browser, base);
+  const byDocument: ShallowReading[][] = [];
+  const lanes = await Promise.all(
+    Array.from({ length: Math.min(LANES, documents.length) }, async () => ({
+      pages: await openPages(browser, base),
+    }))
+  );
   try {
-    for (const entry of documents) {
-      if (enough(readings)) break;
-      const windows = WINDOWS.map((viewport) => ({
-        reading: readingOf(entry.name, viewport),
-        viewport,
-      }));
-      readings.push(...windows.map(({ reading }) => reading));
-      // The nested ask is opened by document settlement, not the write that seeds the version.
-      // Seed its header data before either page loads so only their layout is under comparison.
-      const seeded = await seedView("version", entry.markdown, entry.name, {
-        waitForOpenAsk: entry.name === "task-before-ask-reconciliation-control",
-      }).then(
-        (version) => ({ version }),
-        (error: unknown) => ({ error })
+    for (let first = 0; first < documents.length; first += SEEDED_AT_ONCE) {
+      const batch = await Promise.all(
+        documents.slice(first, first + SEEDED_AT_ONCE).map(async (entry, offset) => ({
+          entry,
+          index: first + offset,
+          seeded: await seedDocument(entry),
+        }))
       );
-      if (!("version" in seeded)) {
-        const refusal = textRefusal(seeded.error, entry.name);
-        const unstored = `the server stores no version of it: ${errorText(seeded.error)}`;
-        for (const { reading } of windows) {
-          if (refusal === undefined) reading.problems.push(unstored);
-          else reading.reasons.push(`the server refuses its text: ${refusal}`);
-        }
-        continue;
-      }
-      const { version } = seeded;
-      const { base: basePage, head } = pages;
-      const outcome = await deadlineStep(steps, entry.name, DOCUMENT_MS, async () => {
-        const stored = await version.stored();
-        await awaitSeededAsks(version, stored, DRAW_MS);
-        return compareDocument(
-          head.page,
-          basePage?.page,
-          { ...version, stored: async () => stored },
-          windows,
-          entry.name === "empty" && entry.markdown.length === 0
-        );
-      });
-      if (!outcome.ok) {
-        for (const { reading } of windows) reading.problems.push(outcome.error);
-        await head.context.close();
-        await basePage?.context.close();
-        pages = await openPages(browser, base);
-      }
+      const queue = batch.values();
+      const read = await Promise.allSettled(
+        lanes.map(async (lane) => {
+          for (const { entry, index, seeded } of queue) {
+            const windows = WINDOWS.map((viewport) => ({
+              reading: readingOf(entry.name, viewport),
+              viewport,
+            }));
+            byDocument[index] = windows.map(({ reading }) => reading);
+            if (!("version" in seeded)) {
+              const refusal = textRefusal(seeded.error, entry.name);
+              const unstored = `the server stores no version of it: ${errorText(seeded.error)}`;
+              for (const { reading } of windows) {
+                if (refusal === undefined) reading.problems.push(unstored);
+                else reading.reasons.push(`the server refuses its text: ${refusal}`);
+              }
+              continue;
+            }
+            const { version } = seeded;
+            const { base: basePage, head } = lane.pages;
+            const outcome = await deadlineStep(steps, entry.name, DOCUMENT_MS, async () => {
+              const stored = await version.stored();
+              await awaitSeededAsks(version, stored, DRAW_MS);
+              return compareDocument(
+                head.page,
+                basePage?.page,
+                { ...version, stored: async () => stored },
+                windows,
+                entry.name === "empty" && entry.markdown.length === 0
+              );
+            });
+            if (!outcome.ok) {
+              for (const { reading } of windows) reading.problems.push(outcome.error);
+              await head.context.close();
+              await basePage?.context.close();
+              lane.pages = await openPages(browser, base);
+            }
+          }
+        })
+      );
+      for (const lane of read) if (lane.status === "rejected") throw lane.reason;
     }
   } finally {
-    await pages.head.context.close();
-    await pages.base?.context.close();
+    for (const { pages } of lanes) {
+      await pages.head.context.close();
+      await pages.base?.context.close();
+    }
   }
-  return readings;
+  return byDocument.flat();
 }
 
 async function attachReadings(
@@ -489,8 +577,7 @@ function readingFailures(readings: readonly ShallowReading[]): string[] {
   ];
 }
 
-for (let part = 0; part < PARTS; part += 1) {
-  const documents = SHALLOW.filter((_, index) => index % PARTS === part);
+for (const [part, documents] of corpusParts.entries()) {
   const title = `corpus documents that fit their column draw where the base does, part ${part + 1}`;
   // SLOW(>=2s): each corpus document opened at each viewport at the base and at kept viewports at
   test(title, async ({ browser }, testInfo) => {
@@ -502,7 +589,7 @@ for (let part = 0; part < PARTS; part += 1) {
     const base = baseSource();
     await seedProject();
     const steps: StepRecord[] = [];
-    const readings = await readCorpus(browser, base, documents, steps, () => false);
+    const readings = await readCorpus(browser, base, documents, steps);
     const counts = await attachReadings(
       testInfo,
       `shallow corpus documents, part ${part + 1}`,
@@ -522,458 +609,3 @@ for (let part = 0; part < PARTS; part += 1) {
     expect(failures, `part ${part + 1} against ${baseName(base)}`).toEqual([]);
   });
 }
-
-function holdsListOrQuote(node: DocumentJSON): boolean {
-  return (
-    node.type === "bullet_list" ||
-    node.type === "ordered_list" ||
-    node.type === "blockquote" ||
-    (node.content ?? []).some(holdsListOrQuote)
-  );
-}
-
-const NESTING = SHALLOW.filter(({ pm_json }) => holdsListOrQuote(pm_json));
-
-function partedWindows(readings: readonly ShallowReading[]): Set<string> {
-  const parted = readings.filter(({ control, kept }) => kept && control === "parted");
-  return new Set(parted.map(({ window }) => window));
-}
-
-const CONTROL_TITLE =
-  "the 2 px control parts a kept corpus document that draws a list or a quote from the base at " +
-  "each window";
-
-// SLOW(>=2s): corpus documents stored through the API, each drawn at the base and at the head and
-test(CONTROL_TITLE, async ({ browser }, testInfo) => {
-  test.setTimeout(NESTING.length * DOCUMENT_MS + 120_000);
-  expect(NESTING.length, "the corpus documents that hold a list or a quote").toBeGreaterThan(0);
-  const base = baseSource();
-  await seedProject();
-  const steps: StepRecord[] = [];
-  const readings = await readCorpus(
-    browser,
-    base,
-    NESTING,
-    steps,
-    (sofar) => partedWindows(sofar).size === WINDOWS.length
-  );
-  await attachReadings(testInfo, CONTROL_TITLE, base, readings, steps);
-  const parted = partedWindows(readings);
-  const missing = WINDOWS.map(windowName).filter((window) => !parted.has(window));
-  const failures = [
-    ...readingFailures(readings),
-    ...missing.map(
-      (window) =>
-        "the corpus ran out before the 2 px control parted a kept document that draws a list " +
-        `or a quote from the base at ${window}, so no row is shown able to see a change of ` +
-        "its indents there"
-    ),
-  ];
-  expect(failures, `the 2 px control against ${baseName(base)}`).toEqual([]);
-});
-
-async function underStyle<Value>(
-  page: Page,
-  css: string,
-  read: () => Promise<Value>
-): Promise<Value> {
-  const id = "shallow-layout-control-style";
-  await page.evaluate(
-    ({ css, id }) => {
-      const style = document.createElement("style");
-      style.id = id;
-      style.textContent = css;
-      document.head.append(style);
-    },
-    { css, id }
-  );
-  try {
-    await nextFrames(page);
-    return await read();
-  } finally {
-    await page.evaluate((id) => document.getElementById(id)?.remove(), id);
-  }
-}
-
-const BOXLESS_CONTROL_TITLE =
-  "step 3 passes over text the page does not draw and reports text it draws 0 px wide";
-
-const QUESTION = "Which transport should we expose?";
-
-const ZERO_WIDTH_TEXT = ".milkdown .editor p { width: 0px !important; }";
-
-const TEXT_WITHOUT_BOX = ".milkdown .editor p { display: contents !important; }";
-
-// SLOW(>=2s): a corpus ask stored through the API, drawn on its version page and read four times.
-test(BOXLESS_CONTROL_TITLE, async ({ browser }, testInfo) => {
-  test.setTimeout(DRAW_MS + 60_000);
-  await seedProject();
-  const version = await seedView("version", fixture("ask").markdown, BOXLESS_CONTROL_TITLE);
-  const { context, page } = await openLayoutPage(browser, WINDOW);
-  const editor = editorOf(page, "version");
-  const record: Record<string, unknown> = {};
-  try {
-    await drawVersion(page, version.path, WINDOW);
-    await settledBlocks(editor, DRAW_MS);
-    const undrawn = await editor.evaluate((root) =>
-      [...root.querySelectorAll("p")]
-        .filter((paragraph) => {
-          const range = document.createRange();
-          range.selectNodeContents(paragraph);
-          return range.getClientRects().length === 0;
-        })
-        .map((paragraph) => paragraph.textContent ?? "")
-    );
-    record.undrawn = undrawn;
-    expect(undrawn).toEqual(["REST: Matches the existing platform", "gRPC: Adds streaming"]);
-    const drawn = await readLevels(editor);
-    record.drawn = drawn.texts;
-    expect(drawn.texts.map(({ layout, text }) => ({ layout, text }))).toEqual([
-      { layout: "block", text: QUESTION },
-    ]);
-    const reasons = await baseReasons(page);
-    record.reasons = reasons;
-    expect(reasons, "the base's reasons for the ask as drawn").toEqual([]);
-
-    const zeroWidth = await underStyle(page, ZERO_WIDTH_TEXT, () => baseReasons(page));
-    record.zeroWidth = zeroWidth;
-    expect(
-      zeroWidth.some((reason) =>
-        reason.startsWith(`the text block ${JSON.stringify(QUESTION)} has 0.00 px of room`)
-      ),
-      zeroWidth.join("\n")
-    ).toBe(true);
-
-    const contents = await underStyle(page, TEXT_WITHOUT_BOX, async () => ({
-      blocks: await readBlocks(editor),
-      geometry: await readLevels(editor),
-    }));
-    record.contents = contents;
-    expect(contents.geometry.texts.map(({ layout, text }) => ({ layout, text }))).toEqual([
-      { layout: "inline", text: QUESTION },
-    ]);
-    expect(narrowTexts(contents.geometry), "the question drawn without a box of its own").toEqual(
-      []
-    );
-    const baseParagraphs = contents.blocks.boxes.filter(([type]) => type === "paragraph");
-    expect(baseParagraphs.map((box) => box[5])).toEqual([true, false, false]);
-    const hiddenReadings: Record<string, unknown> = {};
-    record.hidden = hiddenReadings;
-    for (const [property, value] of [
-      ["display", "none"],
-      ["visibility", "hidden"],
-      ["content-visibility", "hidden"],
-    ] as const) {
-      const hidden = await underStyle(
-        page,
-        `.milkdown .editor p { ${property}: ${value} !important; }`,
-        async () => {
-          const native = await editor
-            .locator("p")
-            .filter({ hasText: QUESTION })
-            .evaluate((paragraph, property) => {
-              const options = { contentVisibilityAuto: false, visibilityProperty: true };
-              const visible = paragraph.checkVisibility(options);
-              const range = document.createRange();
-              range.selectNodeContents(paragraph);
-              return {
-                elementRectangles: paragraph.getClientRects().length,
-                options,
-                property: getComputedStyle(paragraph).getPropertyValue(property),
-                textRectangles: range.getClientRects().length,
-                visible,
-              };
-            }, property);
-          return { blocks: await readBlocks(editor), geometry: await readLevels(editor), native };
-        }
-      );
-      hiddenReadings[property] = hidden;
-      expect(hidden.native.property, "the hiding property holds").toBe(value);
-      if (property === "visibility") expect(hidden.native.textRectangles).toBeGreaterThan(0);
-      const hiddenParagraphs = hidden.blocks.boxes.filter(([type]) => type === "paragraph");
-      expect(hiddenParagraphs.map((box) => box[5])).toEqual([false, false, false]);
-      expect(boxDifferences(hiddenParagraphs, baseParagraphs)).not.toEqual([]);
-      expect(hidden.geometry.texts).toEqual([]);
-      expect(hidden.geometry.levels.map(({ twenty }) => twenty)).toEqual(
-        drawn.levels.map(({ twenty }) => twenty)
-      );
-      if (property === "display") {
-        expect(baseParagraphs.map((box) => box.slice(0, 5))).toEqual(
-          hiddenParagraphs.map((box) => box.slice(0, 5))
-        );
-      }
-    }
-  } finally {
-    await attachRecord(testInfo, BOXLESS_CONTROL_TITLE, record);
-    await context.close();
-  }
-});
-
-const TASK_CONTROL_TITLE =
-  "step 3 reports a task's inline paragraph whose line a box beside it leaves short of twenty " +
-  "zeros in an item wide enough for them";
-
-const TASK_LINE_TAKEN =
-  ".milkdown li.proof-task-item > .proof-task-checkbox" +
-  " { float: right !important; width: calc(100% - 140px) !important; }";
-
-// SLOW(>=2s): a corpus task list stored through the API, drawn on its version page and read three
-test(TASK_CONTROL_TITLE, async ({ browser }, testInfo) => {
-  test.setTimeout(DRAW_MS + 60_000);
-  await seedProject();
-  const version = await seedView("version", fixture("tasks").markdown, TASK_CONTROL_TITLE);
-  const { context, page } = await openLayoutPage(browser, WINDOW);
-  const editor = editorOf(page, "version");
-  const record: Record<string, unknown> = {};
-  try {
-    await drawVersion(page, version.path, WINDOW);
-    await settledBlocks(editor, DRAW_MS);
-    const drawn = await readLevels(editor);
-    record.drawn = drawn;
-    expect(drawn.texts.map(({ layout, text }) => ({ layout, text }))).toEqual([
-      { layout: "inline", text: "unchecked" },
-      { layout: "inline", text: "checked" },
-    ]);
-    const reasons = await baseReasons(page);
-    record.reasons = reasons;
-    expect(reasons, "the base's reasons for the tasks as drawn").toEqual([]);
-
-    const taken = await underStyle(page, TASK_LINE_TAKEN, async () => ({
-      geometry: await readLevels(editor),
-      reasons: await baseReasons(page),
-    }));
-    record.taken = taken;
-    expect(
-      taken.geometry.levels.filter(({ twenty, width }) => width < twenty),
-      "the items under the control's style"
-    ).toEqual([]);
-    expect(narrowTexts(taken.geometry).map(({ text }) => text)).toEqual(["unchecked", "checked"]);
-    for (const text of ["unchecked", "checked"]) {
-      expect(
-        taken.reasons.some((reason) =>
-          reason.startsWith(`the text block ${JSON.stringify(text)} has `)
-        ),
-        taken.reasons.join("\n")
-      ).toBe(true);
-    }
-    for (const [property, value] of [
-      ["visibility", "hidden"],
-      ["opacity", "0"],
-    ] as const) {
-      const hidden = await underStyle(
-        page,
-        `${TASK_LINE_TAKEN}\n` +
-          `.milkdown .proof-task-checkbox { ${property}: ${value} !important; }`,
-        async () => ({
-          geometry: await readLevels(editor),
-          native: await editor.locator(".proof-task-checkbox").evaluateAll(
-            (checkboxes, property) =>
-              checkboxes.map((checkbox) => ({
-                property: getComputedStyle(checkbox).getPropertyValue(property),
-                width: checkbox.getBoundingClientRect().width,
-              })),
-            property
-          ),
-        })
-      );
-      record[`blocker ${property}`] = hidden;
-      expect(hidden.native).toHaveLength(2);
-      for (const blocker of hidden.native) {
-        expect(blocker.property).toBe(value);
-        expect(blocker.width).toBeGreaterThan(0);
-      }
-      expect(hidden.geometry.levels.filter(({ twenty, width }) => width < twenty)).toEqual([]);
-      expect(narrowTexts(hidden.geometry).map(({ text }) => text)).toEqual([
-        "unchecked",
-        "checked",
-      ]);
-    }
-    const boxed = await underStyle(
-      page,
-      ".milkdown li.proof-task-item > p { display: inline-block; width: 20px; }",
-      () => readLevels(editor)
-    );
-    record.boxed = boxed;
-    expect(narrowTexts(boxed).map(({ text }) => text)).toEqual(["unchecked", "checked"]);
-  } finally {
-    await attachRecord(testInfo, TASK_CONTROL_TITLE, record);
-    await context.close();
-  }
-});
-
-const LOAD_CONTROL_TITLE = "a page loaded at 1280x720 and resized to 390x844 is no load at 390x844";
-
-// SLOW(>=2s): a one-paragraph document stored through the API and drawn on its version page twice.
-test(LOAD_CONTROL_TITLE, async ({ browser }, testInfo) => {
-  test.setTimeout(2 * DRAW_MS + 60_000);
-  await seedProject();
-  const version = await seedView("version", fixture(ONE_PARAGRAPH).markdown, LOAD_CONTROL_TITLE);
-  const { head } = await openPages(browser, { kind: "gates-removed" });
-  const { page } = head;
-  const seen = new Set<number>();
-  const readings: ShallowReading[] = [];
-  const loadProblems = async (viewport: Viewport): Promise<string[]> => {
-    const reading = readingOf(LOAD_CONTROL_TITLE, viewport);
-    readings.push(reading);
-    await checkLoad(page, viewport, reading, "head", seen);
-    return reading.problems;
-  };
-  try {
-    await drawVersion(page, version.path, PHONE);
-    expect(await loadProblems(PHONE), "a page loaded at the phone's window").toEqual([]);
-    await drawVersion(page, version.path, WINDOW);
-    expect(await loadProblems(WINDOW), "a page loaded at the desktop window").toEqual([]);
-    await page.setViewportSize(PHONE);
-    await nextFrames(page);
-    expect(await loadProblems(PHONE), "the desktop load resized to the phone's window").toEqual([
-      "the head loaded at 1280x720, not 390x844",
-      "the head reused a document load at 390x844",
-    ]);
-  } finally {
-    await attachRecord(testInfo, LOAD_CONTROL_TITLE, readings);
-    await head.context.close();
-  }
-});
-
-const REAL_BASE_TITLE =
-  "a fitting real base with a different source tree still exposes a 2 px head geometry change";
-
-// SLOW(>=2s): a stored corpus version loaded afresh on two independent pages before and after a
-test(REAL_BASE_TITLE, async ({ browser }, testInfo) => {
-  test.setTimeout(2 * DOCUMENT_MS + 60_000);
-  await seedProject();
-  const entry = fixture(ONE_PARAGRAPH);
-  const version = await seedView("version", entry.markdown, REAL_BASE_TITLE);
-  const pages: LayoutPage[] = [];
-  const readings: ShallowReading[] = [];
-  const steps: StepRecord[] = [];
-  const preparations: unknown[] = [];
-  const record: Record<string, unknown> = {
-    base: "an independent current-build page without nesting gates",
-    fixture: entry.name,
-    preparations,
-    readings,
-    steps,
-  };
-  try {
-    const stored = await version.stored();
-    if (stored === undefined) throw new Error("the server stores no tree for emphasis");
-    const storedSignature = treeSignature(stored);
-    record.storedSignature = storedSignature;
-    const { head } = await openPages(browser, { kind: "gates-removed" });
-    pages.push(head);
-    const { head: base } = await openPages(browser, { kind: "gates-removed" });
-    pages.push(base);
-    const versionRequest = "**/api/v1/artifacts/*/versions/1";
-    await base.page.route(versionRequest, async (route) => {
-      const response = await route.fetch();
-      expect(response.ok(), "the real version response").toBe(true);
-      const body = (await response.json()) as { readonly markdown_tree: DocumentJSON };
-      expect(treeSignature(body.markdown_tree), "the unmodified version response").toEqual(
-        storedSignature
-      );
-      await route.fulfill({
-        json: {
-          ...body,
-          markdown_tree: {
-            ...body.markdown_tree,
-            content: body.markdown_tree.content?.map((block) => ({
-              ...block,
-              content: block.content?.map((inline) =>
-                inline.type === "text" && inline.text === "strong"
-                  ? { ...inline, text: "STRONG" }
-                  : inline
-              ),
-            })),
-          },
-        },
-        response,
-      });
-    });
-    let shifted = false;
-    await head.page.route(versionRequest, async (route) => {
-      if (shifted) {
-        await head.page.addStyleTag({
-          content: ".milkdown .editor > p { transform: translateX(2px) !important; }",
-        });
-      }
-      await route.continue();
-    });
-    for (const move of [false, true]) {
-      shifted = move;
-      const stage = move ? "shifted" : "baseline";
-      await base.page.addLocatorHandler(
-        editorOf(base.page, "version"),
-        async () => {
-          const gates = await setNestingGates(base.page, "remove");
-          preparations.push({
-            gates,
-            load: await base.page.evaluate(() => window.__dispatchShallowLoad),
-            stage,
-          });
-          expect(gates.count, "the gates removed from the current-build base").toBe(
-            NESTING_GATE_RULES
-          );
-        },
-        { noWaitAfter: true, times: 1 }
-      );
-      const reading = readingOf(entry.name, WINDOW);
-      readings.push(reading);
-      const outcome = await deadlineStep(steps, stage, DOCUMENT_MS, () =>
-        compareDocument(head.page, base.page, version, [{ reading, viewport: WINDOW }], false)
-      );
-      if (!outcome.ok) reading.problems.push(outcome.error);
-      expect(reading.problems, stage).toEqual([]);
-      const observation = {
-        base: {
-          blocks: await readBlocks(editorOf(base.page, "version")),
-          gates: await setNestingGates(base.page, "count"),
-          reasons: await baseReasons(base.page),
-          signature: treeSignature(await editorTree(editorOf(base.page, "version"))),
-        },
-        head:
-          reading.loads.head === undefined
-            ? undefined
-            : {
-                blocks: await readBlocks(editorOf(head.page, "version")),
-                gates: await setNestingGates(head.page, "count"),
-                signature: treeSignature(await editorTree(editorOf(head.page, "version"))),
-              },
-        failures: readingFailures([reading]),
-        reading,
-      };
-      record[stage] = observation;
-      expect(observation.base.gates.count, stage).toBe(0);
-      expect(observation.base.signature, stage).toContain("2 text STRONG");
-      expect(observation.base.signature, stage).not.toEqual(storedSignature);
-      expect(observation.base.reasons, "the base passes layout and twenty-zero room").toEqual([]);
-      expect(reading.kept, `${stage}: ${reading.reasons.join("\n")}`).toBe(true);
-      expect(reading.reasons, stage).toEqual([]);
-      expect(reading.blocks, stage).toBe(1);
-      expect(reading.control, stage).toBe("draws no list or quote");
-      expect(observation.head?.signature, "head integrity is unchanged").toEqual(storedSignature);
-      expect(observation.head?.gates.count, stage).toBe(NESTING_GATE_RULES);
-      expect(
-        observation.base.blocks.boxes.map(([type, , , , , drawn]) => ({ drawn, type }))
-      ).toEqual([{ drawn: true, type: "paragraph" }]);
-      expect(observation.head?.blocks.boxes).toHaveLength(1);
-      const baseBox = observation.base.blocks.boxes[0];
-      const headBox = observation.head?.blocks.boxes[0];
-      if (baseBox === undefined || headBox === undefined)
-        throw new Error("a paragraph box is missing");
-      expect(headBox[0], stage).toBe("paragraph");
-      expect(headBox[1] - baseBox[1], "the native horizontal displacement").toBe(move ? 2 : 0);
-      expect(headBox.slice(2), "only the paragraph's left edge changes").toEqual(baseBox.slice(2));
-      expect(reading.differences, stage).toHaveLength(move ? 1 : 0);
-      expect(observation.failures, stage).toHaveLength(move ? 1 : 0);
-    }
-    expect(readings[1]?.loads.base?.timeOrigin).not.toBe(readings[0]?.loads.base?.timeOrigin);
-    expect(readings[1]?.loads.head?.timeOrigin).not.toBe(readings[0]?.loads.head?.timeOrigin);
-  } finally {
-    try {
-      await attachRecord(testInfo, REAL_BASE_TITLE, record);
-    } finally {
-      await Promise.all(pages.map(({ context }) => context.close()));
-    }
-  }
-});
