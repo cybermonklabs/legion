@@ -7,8 +7,9 @@ body: |-
   these tables, its answer no longer changes.
   Each process that runs `worker` now needs 49 lease connections, one fewer. At the default pool
   sizes it opens up to 139 connections to Postgres without `api`, and up to 140 with it.
-  An open Legion board now follows a parent issue that has no card on it: when someone moves that
-  parent to another tree, the board shows the cards below it in the new tree at once.
+  An open Legion board now follows an issue that has no card on it and stands above a card, as its
+  parent or as the tree that its daemon reports: when someone moves that issue to another tree, the
+  board shows the cards below it in the new tree at once.
 time: 2026-12-31T20:00:00Z
 custom:
   Issue: INFRA-7332

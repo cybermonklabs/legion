@@ -78,7 +78,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		items[item.kind] = id
 	}
 
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		Env: map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "1s"},
+	})
 	process.waitHealthy(t)
 
 	testwait.Until(t, "the server to index and window every fixture owner", func() (bool, bool) {
@@ -105,7 +107,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		return nil
 	}
 	h := freezetest.Harness{DB: database, Record: record}
-	if err := h.Warm(ctx, freezetest.Process{URL: process.url(""), Logs: process.Output.String}, "live-baseline"); err != nil {
+	if err := h.Warm(ctx, freezetest.Process{URL: process.url("")}, "live-baseline"); err != nil {
 		t.Fatalf("warm the real server's fills and queues: %v", err)
 	}
 	process.Terminate(t)

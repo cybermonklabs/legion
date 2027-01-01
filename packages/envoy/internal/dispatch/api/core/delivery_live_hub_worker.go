@@ -207,7 +207,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		}
 		view.settings, view.pop, view.pipe, view.readFrom = read.settings, read.pop, read.pipe, read.from
 		view.body, view.seq, view.changedAt = &read.body, read.seq, read.changedAt
-		view.from, view.at, view.expiry = read.from, read.at, read.expiry
+		view.unfetchable, view.from, view.at, view.expiry = read.unfetchable, read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		sending := time.Now()
 		sent = h.sendLocked(g, view, checked, now)
@@ -314,9 +314,12 @@ func (h *DeliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 		return nil, err
 	}
 	read.issues = board.issueKeys()
-	if read.ancestors, err = delivery.IssueAncestors(ctx, h.Server.Deps.Store.Pool, slices.Sorted(maps.Keys(read.issues)), ParentDepthCap); err != nil {
+	trees := board.reportedTrees()
+	climbed := slices.AppendSeq(slices.Sorted(maps.Keys(read.issues)), maps.Keys(trees))
+	if read.ancestors, err = delivery.IssueAncestors(ctx, h.Server.Deps.Store.Pool, climbed, ParentDepthCap); err != nil {
 		return nil, err
 	}
+	maps.Copy(read.ancestors, trees)
 	computing := time.Now()
 	body := LegionBoardCompute(board, now)
 	read.times.compute = time.Since(computing)
@@ -534,20 +537,28 @@ func (h *DeliveryHub) joinedUncheckedLocked(g *hubGeneration, sub *deliverySub, 
 
 func (h *DeliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	sent := h.answerBodyLocked(sub)
-	if sub.needsVerdict {
-		sub.needsVerdict = false
-		if g.known {
-			sub.conn.Send(g.freshnessFrameLocked(g.sent, g.missesLocked(sub.conn, sub.epoch)))
-		}
+	misses := g.missesLocked(sub.conn, sub.epoch)
+	owed := g.countAnsweredLocked(sub) && misses || sub.needsVerdict
+	sub.needsVerdict = false
+	if owed && g.known {
+		g.sendFreshnessLocked(sub.conn, misses)
 	}
 	return sent
+}
+
+func (sub *deliverySub) position() (seq int64, changedAt *time.Time) {
+	if sub.missesProject {
+		return 0, nil
+	}
+	return sub.view.seq, sub.view.changedAt
 }
 
 func (h *DeliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	view := sub.view
 	sub.told = apicode.Code{}
+	seq, changedAt := sub.position()
 	if sub.needsSnapshot {
-		sub.conn.Send(view.body.snapshot(sub.id, view.seq, view.changedAt))
+		sub.conn.Send(view.body.snapshot(sub.id, seq, changedAt))
 		sub.revs, sub.needsSnapshot = view.body.revs, false
 		return true
 	}
@@ -555,7 +566,7 @@ func (h *DeliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	if !changed {
 		return false
 	}
-	delta.Sub, delta.Seq, delta.ChangedAt = sub.id, strconv.FormatInt(view.seq, 10), view.changedAt
+	delta.Sub, delta.Seq, delta.ChangedAt = sub.id, strconv.FormatInt(seq, 10), changedAt
 	sub.conn.Send(delta)
 	sub.revs = view.body.revs
 	return true

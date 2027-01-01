@@ -1,0 +1,18 @@
+# nats-mailrules-merge-states-of-others-are-open: the merge states of another session are no closed lane.
+# package: ./internal/catchup/mailrules/
+# must fail: TestClosedLane
+# must fail: TestClosedLaneMatchesBusSubjects
+# must fail: TestRefusedTopics/merge_state
+# must fail: TestRefusedTopics/merge_state_to_a_full_member
+# must fail: TestRefusedTopics/all_merge_states
+--- a/packages/envoy/internal/catchup/mailrules/topics.go
++++ b/packages/envoy/internal/catchup/mailrules/topics.go
+@@ -35,7 +35,7 @@
+ 
+ const rateLane = "notifications.envoy.github_rate."
+ 
+-var closedLanes = []string{"notifications.role.", "notifications.legion.", "notifications.envoy.", native.DispatchAgentPrefix, native.GithubMergeStatePrefix}
++var closedLanes = []string{"notifications.role.", "notifications.legion.", "notifications.envoy.", native.DispatchAgentPrefix}
+ 
+ // ClosedLane reports whether topic lies wholly in a lane that belongs to a role, to Legion's daemons, to one session or
+ // to Envoy itself. notifications.envoy.github_rate.> is open, since nobody is its addressee. topic is a topic with or

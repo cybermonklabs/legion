@@ -199,6 +199,7 @@ func drive(args []string) error {
 	sum.BodyBytes, sum.BodyGzipBytes = len(body), gzipped(body)
 	r.result("board_body raw_bytes=%d gzip_bytes=%d (%.1f KB) bound_bytes=%d", sum.BodyBytes, sum.BodyGzipBytes,
 		float64(sum.BodyGzipBytes)/1024, firstPayloadBound)
+	judgeBody(r, o.arm, sum.BodyGzipBytes)
 	encoded, err := json.MarshalIndent(sum, "", "  ")
 	if err != nil {
 		return err
@@ -466,6 +467,12 @@ func judgeEvents(r *report, events []appended, frames []frame) float64 {
 	r.result("events count=%d first_push_median_ms=%.1f first_push_p90_ms=%.1f longest_gap_ms=%.1f over_bound=%d",
 		len(events), median(gaps), percentile(gaps, 0.9), longest, over)
 	return longest
+}
+
+func judgeBody(r *report, arm string, gzipBytes int) {
+	if arm == "head" && gzipBytes > firstPayloadBound {
+		r.fail("the board's body is %d bytes compressed, above the %d byte first-payload bound", gzipBytes, firstPayloadBound)
+	}
 }
 
 var recomputeLine = regexp.MustCompile(`^dispatch: delivery live recompute view=legion cause=(\S+) elapsed_ms=(\d+)`)

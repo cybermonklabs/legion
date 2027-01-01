@@ -70,7 +70,7 @@ const (
 
 	// DefaultTrees is how many trees a Spec that asks for no number writes. Each tree holds
 	// issuesPerTree issues and five of them carry Legion phase work, so the default answers
-	// facts for 210 issues, above the 200 the facts' own checks count.
+	// facts for 210 issues.
 	DefaultTrees = 42
 
 	// issuesPerTree is the root and the five children one tree writes. Every one of them but
@@ -83,9 +83,10 @@ const (
 	FinishedPerTree = 4
 
 	// treeSpan is how long before the history's end the first tree opens. Each later tree opens
-	// one hour (Spec.Spacing) before the tree before it, so the trees overlap as a project's trees
-	// do, and the whole window is treeSpan plus one hour per tree.
-	treeSpan = 60 * time.Hour
+	// treeSpacing before the tree before it, so the trees overlap as a project's trees do, and the
+	// whole window is treeSpan plus one treeSpacing per tree.
+	treeSpan    = 60 * time.Hour
+	treeSpacing = time.Hour
 
 	// slotCap is how many slot numbers the roots share out. A root takes index%slotCap and the
 	// child it files first takes slotCap plus that, so one tree holds two numbers and the
@@ -112,9 +113,6 @@ type Spec struct {
 	Trees   int
 	Now     time.Time
 
-	// Spacing is how long before the tree after it each tree opens: one hour where zero. A wider
-	// spacing spreads the same trees over more days.
-	Spacing time.Duration
 	// Unobserved is how many of the oldest trees the daemon's sampler never saw: their events
 	// and handoffs are written and no observation of them is, so the project's first
 	// observation falls partway through the history and the issues before it carry the event
@@ -187,14 +185,6 @@ type Spec struct {
 	CheckedTree bool
 }
 
-// spacing is how long before the tree after it each tree opens.
-func (s Spec) spacing() time.Duration {
-	if s.Spacing <= 0 {
-		return time.Hour
-	}
-	return s.Spacing
-}
-
 // Fixture is what Write wrote, in the terms a caller asserts against.
 type Fixture struct {
 	// Project is the project every issue below belongs to.
@@ -220,21 +210,11 @@ type Fixture struct {
 	// NoPhaseWork is the keys no Legion role ever worked, which get no facts entry: that is what
 	// makes "has an entry" mean "Legion worked it".
 	NoPhaseWork []string
-	// Planned is the keys of the issues of Spec.PlannedTree's tree that ran its plan, which are
-	// the ones of that tree that carry Legion phase work.
-	Planned []string
-	// Checked is the keys of the issues of Spec.CheckedTree's tree that ran its plan, which are
-	// the ones of that tree that carry Legion phase work.
-	Checked []string
-	// SlotHours is how long each issue that held an admission slot of its own held it, from the
-	// slot observations Write wrote as a history of taking one and giving it up.
-	SlotHours map[string]float64
 	// From and To are the two ends of the window the history falls in. To is the Spec's own Now.
-	From, To     time.Time
-	Observations int
+	From, To time.Time
 }
 
-// Summary is one line naming the history and its counts, which Seed logs and a command prints.
+// Summary is one line naming the history and its counts, which Seed logs.
 func (f Fixture) Summary() string {
 	return fmt.Sprintf("seeded %s: %d issues, %d with Legion phase work, %d open, %d with no measured work, from %s to %s",
 		f.Project, len(f.Keys), len(f.PhaseWork), len(f.Open), len(f.NoMeasuredWork),
@@ -282,10 +262,9 @@ func build(spec Spec) *seeding {
 		titles:    map[string]string{},
 		phaseWork: map[string]bool{},
 		fixture: Fixture{
-			Project:   spec.Project,
-			SlotHours: map[string]float64{},
-			From:      spec.Now.Add(-(treeSpan + time.Duration(spec.Trees)*spec.spacing())),
-			To:        spec.Now,
+			Project: spec.Project,
+			From:    spec.Now.Add(-(treeSpan + time.Duration(spec.Trees)*treeSpacing)),
+			To:      spec.Now,
 		},
 	}
 	for index := range spec.Trees {
@@ -301,7 +280,6 @@ func build(spec Spec) *seeding {
 	if spec.CheckedTree {
 		run.tree(index, checkedPlan)
 	}
-	run.readObservations()
 	return run
 }
 
@@ -387,10 +365,10 @@ type OneTreeCases struct {
 }
 
 // WriteOneTreeCases writes the events of the cases writeOneTreeCases names over SeedOneTree's
-// history fixture, as rows the history's own events are not: each is a row one of the four reads
-// of events that main's pass sends answers, or a row it must not answer, of a shape the history
-// does not hold. Each goes in at its issue's next seq, with the fields Write gives an event of its
-// kind (eventPayload), through insertEvents, in one transaction that also moves each issue's
+// history fixture, as rows the history's own events are not: each is a row that one of main's four
+// frozen reads of events answers, or a row it must not answer, of a shape the history does not hold.
+// Each goes in at its issue's next seq, with the fields Write gives an event of its kind
+// (eventPayload), through insertEvents, in one transaction that also moves each issue's
 // last_seq to its last event's seq. It uses only what this package and plain SQL had at
 // cybermonklabs/legion's 6fe28d84, as SeedOneTree does, and it answers what it wrote.
 func WriteOneTreeCases(t testing.TB, pool *store.Pool, fixture Fixture) OneTreeCases {
@@ -654,7 +632,7 @@ type phaseMark struct {
 // hours. The fifth is a follow-up a person filed and no Legion role worked, so it gets no facts
 // entry at all.
 func (s *seeding) tree(index int, plan treePlan) {
-	start := s.spec.Now.Add(-(treeSpan + time.Duration(index)*s.spec.spacing()))
+	start := s.spec.Now.Add(-(treeSpan + time.Duration(index)*treeSpacing))
 	at := func(hours float64) time.Time {
 		return start.Add(time.Duration(hours * float64(time.Hour)))
 	}
@@ -1088,10 +1066,8 @@ func (s *seeding) ran(issue string, at time.Time) {
 	switch s.plan {
 	case plannedPlan:
 		s.rows.planSteps = append(s.rows.planSteps, plannedSteps)
-		s.fixture.Planned = append(s.fixture.Planned, issue)
 	case checkedPlan:
 		s.rows.planSteps = append(s.rows.planSteps, checkedSteps)
-		s.fixture.Checked = append(s.fixture.Checked, issue)
 	default:
 		return
 	}
@@ -1155,25 +1131,6 @@ func (s *seeding) observe(issue, field, value string, at time.Time) {
 	s.rows.observeFields = append(s.rows.observeFields, field)
 	s.rows.observeValues = append(s.rows.observeValues, value)
 	s.rows.observeAt = append(s.rows.observeAt, at)
-}
-
-func (s *seeding) readObservations() {
-	r := &s.rows
-	s.fixture.Observations = len(r.observeAt)
-	taken := map[string]time.Time{}
-	for row, at := range r.observeAt {
-		issue, value := r.observeIssues[row], r.observeValues[row]
-		if r.observeFields[row] == legion.FieldSlot {
-			since, holds := taken[issue]
-			switch {
-			case value == "null" && holds:
-				s.fixture.SlotHours[issue] += at.Sub(since).Hours()
-				delete(taken, issue)
-			case value != "null" && !holds:
-				taken[issue] = at
-			}
-		}
-	}
 }
 
 // phases writes the phases the sampler recorded of one issue, in the order it recorded them. It,

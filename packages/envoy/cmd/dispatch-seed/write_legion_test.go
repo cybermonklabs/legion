@@ -245,7 +245,9 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 			}
 			switch {
 			case before == nil:
-			case legion.SameLine(before, block):
+			case slices.Equal(before.Waiting, block.Waiting) && slices.EqualFunc(before.Blocked, block.Blocked, func(x, y legion.BlockedIssue) bool {
+				return x.Issue == y.Issue && slices.Equal(x.BlockedBy, y.BlockedBy)
+			}):
 				stood++
 			default:
 				moved++

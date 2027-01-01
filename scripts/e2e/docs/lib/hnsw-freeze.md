@@ -92,7 +92,6 @@ The `search_indexes` probe calls `SearchIndexesReady`; it issues no HTTP search 
 Each Warm tick reads the real `/healthz` response once for its nullable commit, recorded as `health_commit`, and its decisions counter, which must be present, non-null and zero.
 After the high control stops gracefully and its unchanged-frozen-XID control passes, the low process starts and runs every Warm probe again.
 These observations write no marker, start no consumer and drain no work.
-Live Warm regression fixtures use the actual process's `Output.String` log callback.
 The observation cadence is one second; the [seed guide](../hnsw-freeze-seed.md) lists the complete barrier.
 A failed behavior is distinguished from a failed prerequisite in each `verdict.json`, so shell controls cannot accept an unrelated nonzero exit.
 An unfinished stage's begin line and latest labelled records identify where execution stopped; a silent interval alone is not evidence that seeding or VACUUM is slow.

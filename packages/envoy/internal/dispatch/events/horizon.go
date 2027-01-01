@@ -181,9 +181,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -845,7 +847,7 @@ func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		mark, err := h.mark(context.WithoutCancel(ctx), conn)
+		mark, err := h.mark(ctx, conn)
 		answered <- answer{mark, err}
 	}()
 	select {
@@ -856,9 +858,10 @@ func (h *Horizon) Mark(ctx context.Context) (Mark, error) {
 	}
 }
 
-// mark sends Mark's batch on conn, on ctx, reads its answer and releases conn.
-func (h *Horizon) mark(ctx context.Context, conn HorizonConn) (Mark, error) {
-	defer conn.Release()
+// mark sends Mark's batch on conn, on caller's values without its end, reads its answer and releases conn.
+func (h *Horizon) mark(caller context.Context, conn HorizonConn) (Mark, error) {
+	defer releaseHorizonConn(caller, conn)
+	ctx := context.WithoutCancel(caller)
 	batch := &pgx.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)
@@ -891,6 +894,14 @@ func (h *Horizon) mark(ctx context.Context, conn HorizonConn) (Mark, error) {
 		return Mark{}, fmt.Errorf("mark the event log: parse transaction id %q: %w", xidText, err)
 	}
 	return mark, nil
+}
+
+func releaseHorizonConn(caller context.Context, conn HorizonConn) {
+	if pooled, ok := conn.(*pgxpool.Conn); ok {
+		store.ReleaseAsNew(caller, pooled)
+		return
+	}
+	conn.Release()
 }
 
 // oldestEventWriterSQL answers the oldest transaction id held by an event writer of this
@@ -1109,7 +1120,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 		err = fmt.Errorf("observe event horizon: %w", err)
 	} else {
 		bound := h.clock.AfterFunc(horizonObservationBound, func() { h.expire(flight) })
-		observation, oldest, err = h.take(context.WithoutCancel(ctx), conn)
+		observation, oldest, err = h.take(context.WithoutCancel(ctx), ctx, conn)
 		bound.Stop()
 		took = h.clock.Now().Sub(acquired)
 	}
@@ -1187,7 +1198,7 @@ func (h *Horizon) observeAlone(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("observe event horizon: %w", err)
 	}
-	observation, oldest, err := h.take(ctx, conn)
+	observation, oldest, err := h.take(ctx, ctx, conn)
 	if err != nil {
 		return err
 	}
@@ -1242,16 +1253,16 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 	}
 }
 
-// take runs one observation on conn, on ctx, and releases conn: A with its event's created_at, the
-// log's identity and X, the observer's own transaction id (markSQL), then, after A's snapshot and in
-// the same transaction, the oldest transaction id an event writer of this database holds
+// take runs one observation on conn under ctx, and releases conn under caller: A with its event's
+// created_at, the log's identity and X, the observer's own transaction id (markSQL), then, after A's
+// snapshot and in the same transaction, the oldest transaction id an event writer of this database holds
 // (oldestEventWriterSQL, noEventWriter for none), which it answers beside the observation; and
 // whether that read proved A itself, which it did when it found no event writer below X (see the
 // package documentation's "Safe horizon" section). synchronous_commit is off for it alone, since
 // the observer writes nothing a crash could lose, and its commit need not wait for a WAL flush to
 // end its transaction id.
-func (h *Horizon) take(ctx context.Context, conn HorizonConn) (horizonObservation, uint64, error) {
-	defer conn.Release()
+func (h *Horizon) take(ctx, caller context.Context, conn HorizonConn) (horizonObservation, uint64, error) {
+	defer releaseHorizonConn(caller, conn)
 	batch := &pgx.Batch{}
 	batch.Queue(`begin`)
 	batch.Queue(`set local synchronous_commit = off`)

@@ -11,19 +11,16 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -124,13 +121,13 @@ type Pool struct {
 	repeatBacklogRead atomic.Bool
 }
 
-// Conn is what a Pool sends its statements through. BeginTx tracks the transaction it opens
-// (trackedTx), so a decorator that wraps the transaction wraps it outside the tracking. BeginRead
-// opens a read-only transaction on the pgx pool the Pool wraps, never the delivery relay's, that
-// marks no hold and takes no BeforeCommit step. On a request pool the transaction carries the
-// reader and the role that its context names, and the server's own work opens it on the system pool.
-// CheckContext refuses method, by which the pool is about to hand out a connection that sends
-// what its holder writes, under a context the decorator does not let such a connection serve.
+// Conn is what a Pool sends its statements through. BeginTx opens each transaction as the type that
+// records what it wrote (classedTx), so a decorator that wraps the transaction wraps it outside the
+// record. BeginRead opens a read-only transaction of the same type on the pgx pool the Pool wraps, never
+// the delivery relay's, that marks no hold and takes no BeforeCommit step. On a request pool a
+// transaction carries the reader and the role that its context names, and the server's own work opens it
+// on the system pool. CheckContext refuses method, by which the pool is about to hand out a connection
+// that sends what its holder writes, under a context the decorator does not let such a connection serve.
 type Conn interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -139,9 +136,46 @@ type Conn interface {
 	SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
 	SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
-	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+	BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, error)
 	BeginRead(ctx context.Context) (pgx.Tx, error)
 	CheckContext(ctx context.Context, method string) error
+}
+
+// BeginOptions is what a Pool asks its Conn for in a transaction. Settings, where it is not empty, goes in
+// one message behind the begin, and may end in a comment. AcquireBound, where it is not nil, asks for a
+// connection that nobody has to wait for or dial, before that context ends. AcquireWait, where it is not 0,
+// is the longest wait for the connection, which the begin does not share. Snapshot asks for a transaction
+// with the refusals of a Snapshot. Import, where it is not empty, is the id of an exported snapshot, which
+// the transaction takes as its own in the message of its begin.
+type BeginOptions struct {
+	pgx.TxOptions
+	Settings     string
+	AcquireBound context.Context
+	AcquireWait  time.Duration
+	Snapshot     bool
+	Import       string
+}
+
+func (o BeginOptions) begins(viewer *viewerSettings) pgx.TxOptions {
+	begin := o.TxOptions
+	if o.Import == "" && o.Settings == "" && viewer == nil {
+		return begin
+	}
+	query := beginText(begin)
+	if o.Import != "" {
+		query += "; set transaction snapshot " + QuoteLiteral(o.Import)
+	}
+	if o.Settings != "" {
+		query += "; " + o.Settings
+	}
+	if viewer != nil {
+		if o.Settings != "" {
+			query += "\n"
+		}
+		query += "; " + viewer.literalStatement()
+	}
+	begin.BeginQuery = query
+	return begin
 }
 
 // Decorator wraps a Conn, and passes each call on to it, changes it or refuses it.
@@ -177,71 +211,213 @@ func (p *Pool) under(decorators []Decorator) *Pool {
 type baseConn struct{ p *Pool }
 
 func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	target, settings, err := c.p.routeStatement(ctx, sql)
+	target, viewer, err := c.p.routeStatement(ctx, sql)
 	if err != nil {
-		return nil, err
+		return failedRows(err), err
 	}
-	if settings != nil {
-		return target.queryViewed(ctx, settings, sql, args)
+	if viewer != nil {
+		return target.queryViewed(ctx, viewer, sql, args)
 	}
-	return target.pgxFor(ctx).Query(ctx, sql, args...)
+	return queryOn(ctx, target.pgxFor(ctx), sql, args...)
+}
+
+func queryOn(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (pgx.Rows, error) {
+	conn, err := checkedConn(ctx, pool)
+	if err != nil {
+		return failedRows(err), err
+	}
+	if err := refuseWrittenArguments(conn.Conn(), args); err != nil {
+		conn.Release()
+		return failedRows(err), err
+	}
+	rows, err := conn.Query(ctx, sql, args...)
+	if err != nil {
+		conn.Release()
+		return failedRows(err), err
+	}
+	return &heldRows{trackedRows{Rows: rows, release: conn.Release}}, nil
+}
+
+type heldRows struct{ trackedRows }
+
+func (*heldRows) Conn() *pgx.Conn { panic(&RefusedMethodError{Method: "Rows.Conn"}) }
+
+func (r *heldRows) Scan(dest ...any) error {
+	return r.trackedRows.Scan(scanOver(dest, refusingRows)...)
 }
 
 func (c baseConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	target, settings, err := c.p.routeStatement(ctx, sql)
+	target, viewer, err := c.p.routeStatement(ctx, sql)
 	if err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
-	if settings != nil {
-		return target.queryRowViewed(ctx, settings, sql, args)
+	if viewer != nil {
+		return target.queryRowViewed(ctx, viewer, sql, args)
 	}
-	return target.pgxFor(ctx).QueryRow(ctx, sql, args...)
+	return queryRowOn(ctx, target.pgxFor(ctx), sql, args...)
+}
+
+func queryRowOn(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) pgx.Row {
+	conn, err := checkedConn(ctx, pool)
+	if err != nil {
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
+	}
+	if err := refuseWrittenArguments(conn.Conn(), args); err != nil {
+		conn.Release()
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
+	}
+	return heldRow{row: conn.QueryRow(ctx, sql, args...), release: conn.Release}
 }
 
 func (c baseConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	target, settings, err := c.p.routeStatement(ctx, sql)
+	target, viewer, err := c.p.routeStatement(ctx, sql)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	if settings != nil {
-		return target.execViewed(ctx, settings, sql, args)
+	if viewer != nil {
+		return target.execViewed(ctx, viewer, sql, args)
 	}
-	return target.pgxFor(ctx).Exec(ctx, sql, args...)
+	conn, err := checkedConn(ctx, target.pgxFor(ctx))
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	defer conn.Release()
+	if err := refuseWrittenArguments(conn.Conn(), args); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return conn.Exec(ctx, sql, args...)
 }
 
 func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	target, settings, err := c.p.route(ctx)
+	target, viewer, err := c.p.route(ctx)
 	if err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
-	if settings == nil {
-		return target.pgxFor(ctx).SendBatch(ctx, batch)
+	if viewer != nil {
+		return target.sendBatchViewed(ctx, viewer, batch)
 	}
-	if err := requireBatchRules(ctx, batch); err != nil {
+	conn, err := checkedConn(ctx, target.pgxFor(ctx))
+	if err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
-	return target.sendBatchViewed(ctx, settings, batch)
+	if err := refuseBatchMode(conn.Conn(), batch); err != nil {
+		conn.Release()
+		return pgx.FailedBatchResults(batch, err)
+	}
+	return heldResults{BatchResults: refusingResults(conn.SendBatch(ctx, batch)), release: conn.Release}
 }
 
-func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	return c.p.beginRouted(ctx, options)
+type heldRow struct {
+	row     pgx.Row
+	release func()
 }
 
-func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
-	target, settings, err := c.p.route(ctx)
+func (r heldRow) Scan(dest ...any) error {
+	defer r.release()
+	return r.row.Scan(scanOver(dest, refusingRows)...)
+}
+
+type heldResults struct {
+	pgx.BatchResults
+	release func()
+}
+
+func (r heldResults) Close() error {
+	defer r.release()
+	return r.BatchResults.Close()
+}
+
+func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, error) {
+	if err := refuseBeginOptions(options.TxOptions); err != nil {
+		return nil, err
+	}
+	target, viewer, source, err := c.p.routeTransaction(ctx, options.TxOptions)
 	if err != nil {
 		return nil, err
 	}
-	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
-	tx, err := beginStatement(ctx, target.pool, options, settings, beginSQL(options))
-	if err != nil || settings == nil {
-		return tx, err
-	}
-	return &requestTx{Tx: tx}, nil
+	return target.begin(ctx, options, viewer, source)
 }
 
-func (c baseConn) CheckContext(_ context.Context, method string) error {
-	return c.p.refuseOnRequest(method)
+func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource) (pgx.Tx, error) {
+	state := &transactionState{
+		fenceStep: FenceStepOf(ctx), beforeCommit: beforeCommitOf(ctx), turnRequest: turnRequestOf(ctx),
+		readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
+	}
+	state.runUnder(viewer)
+	class, err := state.admittedSettings(options.Settings)
+	if err != nil {
+		return nil, err
+	}
+	if !state.readOnly {
+		if state.committed, err = beforeWrite(ctx); err != nil {
+			return nil, err
+		}
+	}
+	conn, err := p.acquireToBegin(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := beginOn(ctx, conn, options.begins(viewer), state)
+	if err != nil {
+		return nil, err
+	}
+	state.forget = watchOpened(conn.Conn().PgConn())
+	state.release = poolguard.Hold(ctx)
+	state.record(options.Settings, class)
+	if viewer == nil {
+		return tx, nil
+	}
+	if err := state.root.takeViewer(ctx, options.TxOptions, viewer, source); err != nil {
+		RollbackDetached(ctx, tx)
+		return nil, err
+	}
+	return tx, nil
+}
+
+func (p *Pool) acquireToBegin(ctx context.Context, options BeginOptions) (*pgxpool.Conn, error) {
+	pool := p.pgxFor(ctx)
+	if options.AcquireBound != nil {
+		return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return acquireAtOnce(options.AcquireBound, pool) })
+	}
+	if options.AcquireWait == 0 {
+		return checkedConn(ctx, pool)
+	}
+	waiting, stopWaiting := context.WithTimeout(ctx, options.AcquireWait)
+	defer stopWaiting()
+	return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return pool.Acquire(waiting) })
+}
+
+func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
+	target, viewer, err := c.p.route(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return target.beginStatement(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}, viewer, "begin read only")
+}
+
+func beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOptions, state *transactionState) (pgx.Tx, error) {
+	inner, err := conn.BeginTx(ctx, options)
+	if err != nil {
+		conn.Release()
+		return nil, err
+	}
+	state.releaseConn = conn.Release
+	return newClassedTx(inner, state), nil
+}
+
+func beginText(options pgx.TxOptions) string {
+	var sent pgx.Batch
+	sent.BeginTx(options)
+	return sent.QueuedQueries[0].SQL
+}
+
+func (baseConn) CheckContext(context.Context, string) error { return nil }
+
+func (p *Pool) mayLend(ctx context.Context, method string) error {
+	if err := p.refuseOnRequest(method); err != nil {
+		return err
+	}
+	return p.conn.CheckContext(ctx, method)
 }
 
 func (p *Pool) Sizes() PoolLimits { return p.poolSizes.limits() }
@@ -427,14 +603,16 @@ var ErrPoolClosed = errors.New("connection pool is closed")
 // second connection from the shared pool is exactly what deadlocks it (poolguard.ErrNestedAcquire), so
 // the loads have their own, opened on demand and closed with this pool: one per store, not one
 // per caller who wants to read a document.
-func (p *Pool) Rooms() (*pgxpool.Pool, error) {
-	return p.separate(&p.rooms, roomsPool, nil)
+func (p *Pool) Rooms() (SeparatePool, error) {
+	pool, err := p.separate(&p.rooms, roomsPool, nil)
+	return SeparatePool{pool: pool}, err
 }
 
 // DocumentChecks is where a read of a document asks for its stored head or stamp, and fetches the
 // rows an open room lacks. DocumentChecksPoolSize says what a caller may do with a connection of it.
-func (p *Pool) DocumentChecks() (*pgxpool.Pool, error) {
-	return p.separate(&p.documentChecks, documentChecksPool, nil)
+func (p *Pool) DocumentChecks() (SeparatePool, error) {
+	pool, err := p.separate(&p.documentChecks, documentChecksPool, nil)
+	return SeparatePool{pool: pool}, err
 }
 
 // RoomAppends is where a document room stores its browser updates: a batch of one room's queued
@@ -666,7 +844,7 @@ const listenerPoolSize = 1
 // shared pool's configuration and hijacked, so it holds no shared connection. The caller closes it.
 // Use Dedicated for a production listener so its role and application name are set.
 func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
-	if err := p.conn.CheckContext(ctx, "Listener"); err != nil {
+	if err := p.mayLend(ctx, "Listener"); err != nil {
 		return nil, err
 	}
 	listen, err := p.listenerPool()
@@ -689,7 +867,7 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 // finds the other servers by its prefix (ListenerApplicationPrefix). Other production listeners
 // include the shared pool's application name, if set.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
-	if err := p.conn.CheckContext(ctx, "Dedicated"); err != nil {
+	if err := p.mayLend(ctx, "Dedicated"); err != nil {
 		return nil, err
 	}
 	if kind, known := listenerKind(applicationName); known {
@@ -741,7 +919,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     queues and one pass of each active queue per tick.
 //   - search-term-stats: the term-statistics refresh.
 //   - issue-ask-repair: the repair of closed and reopened issues' asks (api.RunIssueAskRepair).
-//   - suggestion-outcomes: the keyed writes' maintenance sweep (api.RunMaintenanceSweep).
+//   - suggestion-outcomes: the keyed writes' maintenance sweep (usecases.RunMaintenanceSweep).
 //   - delivery-resume: the resume of owed deliveries (api.RunDeliveryResume), apart from the
 //     maintenance sweep's lease.
 //   - settlement-resumption: the document settlement resumption
@@ -761,13 +939,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - delivery-consumer-delivery-events and delivery-consumer-legion-state-events: one per
 //     durable for its intake's take-over (delivery.consumerLease), the delivery intake's and the
 //     Legion state intake's.
-//   - key-fill: the fill of the rows' keys (api.RunKeyFill).
+//   - key-fill: the fill of the rows' keys (search.RunKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
-//   - search-items-fill: the BM25 counts fill (api.RunSearchCounts).
-//   - search-word-counts-fill: the search word counts' walk (api.RunSearchCounts), which
+//   - search-items-fill: the BM25 counts fill (search.RunSearchCounts).
+//   - search-word-counts-fill: the search word counts' walk (search.RunSearchCounts), which
 //     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
-//     (api.RunAnchorArtifactSpellingFill).
+//     (documents.RunAnchorArtifactSpellingFill).
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
 //     fill-review-content-hashes: the three sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
@@ -791,7 +969,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
-// (api/suggestion_outcomes.go).
+// (api/asks/suggestion_outcomes.go).
 //
 // The check states settler (api's runCheckStates) is one caller too, with leases of a name per
 // issue rather than one name: each settle of an issue holds that issue's lease
@@ -1372,8 +1550,9 @@ const compactionPoolSize = 2
 // on the rooms pool its read would queue a room's load behind a log it is folding; on a pool of
 // its own it takes neither. Like the rooms pool it is outside the nested-acquire guard, because a
 // separate pool cannot close the cycle the guard prevents.
-func (p *Pool) Compaction() (*pgxpool.Pool, error) {
-	return p.separate(&p.compaction, compactionPool, nil)
+func (p *Pool) Compaction() (SeparatePool, error) {
+	pool, err := p.separate(&p.compaction, compactionPool, nil)
+	return SeparatePool{pool: pool}, err
 }
 
 // compactionApplicationName is how a connection of the compaction pool (Pool.Compaction) names
@@ -1712,7 +1891,7 @@ func (p *Pool) RegistryConfig() (*pgxpool.Config, error) {
 func (p *Pool) refusePrepared(config *pgxpool.Config, name string) {
 	method, prepare := "Acquire from the "+name+" pool", config.PrepareConn
 	config.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
-		if err := p.conn.CheckContext(ctx, method); err != nil {
+		if err := p.mayLend(ctx, method); err != nil {
 			return true, err
 		}
 		if prepare == nil {
@@ -1966,6 +2145,9 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, er
 }
 
 func (p *Pool) query(ctx context.Context, sql string, args []any) (pgx.Rows, error) {
+	if _, err := admittedClass(sql, args); err != nil {
+		return nil, err
+	}
 	rows, err := p.conn.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -2019,6 +2201,13 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := p.guard(ctx); err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
+	return p.queryRow(ctx, sql, args)
+}
+
+func (p *Pool) queryRow(ctx context.Context, sql string, args []any) pgx.Row {
+	if _, err := admittedClass(sql, args); err != nil {
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
+	}
 	return p.conn.QueryRow(ctx, sql, args...)
 }
 
@@ -2027,29 +2216,39 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 	if err := p.guard(ctx); err != nil {
 		return pgconn.CommandTag{}, err
 	}
+	if _, err := admittedClass(sql, args); err != nil {
+		return pgconn.CommandTag{}, err
+	}
 	return p.conn.Exec(ctx, sql, args...)
 }
 
-// Acquire takes a pooled connection the caller holds until it releases it.
+// Acquire takes a pooled connection the caller holds until it releases it. No transaction and no statement
+// of the pool runs on that connection afterwards: the pool closes it and opens another. A background step
+// that gives it back with ReleaseAsNew, FreeLockAsNew or FreeUnlockAsNew spares the next begin that wait. On the path of a
+// request, take AcquireJudged or ReadSnapshot.
 func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	if err := p.conn.CheckContext(ctx, "Acquire"); err != nil {
+	if err := p.mayLend(ctx, "Acquire"); err != nil {
 		return nil, err
 	}
-	return p.pgxFor(ctx).Acquire(ctx)
+	conn, err := p.pgxFor(ctx).Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return lend(conn), nil
 }
 
-// AcquireFunc runs fn with a pooled connection.
+// AcquireFunc runs fn with a pooled connection, lent as Acquire lends one.
 func (p *Pool) AcquireFunc(ctx context.Context, fn func(*pgxpool.Conn) error) error {
 	if err := p.guard(ctx); err != nil {
 		return err
 	}
-	if err := p.conn.CheckContext(ctx, "AcquireFunc"); err != nil {
+	if err := p.mayLend(ctx, "AcquireFunc"); err != nil {
 		return err
 	}
-	return p.pgxFor(ctx).AcquireFunc(ctx, fn)
+	return p.pgxFor(ctx).AcquireFunc(ctx, func(conn *pgxpool.Conn) error { return fn(lend(conn)) })
 }
 
 // CopyFrom streams rows into a table on a pooled connection.
@@ -2062,18 +2261,28 @@ func (p *Pool) CopyFrom(
 	if err := p.guard(ctx); err != nil {
 		return 0, err
 	}
-	if err := p.conn.CheckContext(ctx, "CopyFrom"); err != nil {
+	if err := p.mayLend(ctx, "CopyFrom"); err != nil {
 		return 0, err
 	}
-	return p.pgxFor(ctx).CopyFrom(ctx, table, columns, source)
+	conn, err := checkedConn(ctx, p.pgxFor(ctx))
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Release()
+	return conn.CopyFrom(ctx, table, columns, source)
 }
 
-// SendBatch runs a batch on a pooled connection.
+// SendBatch runs a batch on a pooled connection. It refuses a statement that begins or ends a
+// transaction, but in a batch of reads and locks alone whose first item is begin and whose last is
+// commit.
 func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
-	return p.conn.SendBatch(ctx, batch)
+	if err := refuseBareBatch(batch); err != nil {
+		return pgx.FailedBatchResults(batch, err)
+	}
+	return p.conn.SendBatch(ctx, batchOver(batch, refusingResults))
 }
 
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone
@@ -2093,12 +2302,13 @@ func QueueExec(b *pgx.Batch, what, sql string, args ...any) {
 // whose client has ended it, the transaction's Rollback rolls back on a context of its own
 // (Rollback), and its Commit answers CommitNotSentError after the same rollback, so the
 // connection is kept; a write detached from the request (context.WithoutCancel), whose own
-// context does not end, commits.
+// context does not end, commits. The transactions of BeginTx, BeginTxWithAcquireBound, BeginSet and
+// Snapshot end by the same rule.
 func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.conn.BeginTx(ctx, pgx.TxOptions{})
+	return p.conn.BeginTx(ctx, BeginOptions{})
 }
 
 // BeginTx opens a transaction with options and marks the request as holding one.
@@ -2106,118 +2316,11 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.conn.BeginTx(ctx, options)
-}
-
-func (p *Pool) beginRouted(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	options = effectiveTransactionOptions(options)
-	var committed func()
-	if options.AccessMode != pgx.ReadOnly {
-		var err error
-		if committed, err = beforeWrite(ctx); err != nil {
-			return nil, err
-		}
-	}
-	source, _ := ctx.Value(transactionViewerSourceKey{}).(TransactionViewerSource)
-	if p.request != nil {
-		carried, _ := ctx.Value(scopeKey{}).(*scope)
-		if carried == nil {
-			return nil, ErrNoViewer
-		}
-		if !carried.system && (options.IsoLevel == pgx.RepeatableRead || options.IsoLevel == pgx.Serializable) {
-			if source == nil && !carried.fixed {
-				return nil, ErrNoTransactionViewer
-			}
-			if source != nil {
-				return p.begin(ctx, &viewerSettings{PreparedViewer: closedViewer, form: p.request.form}, options, source, committed)
-			}
-		}
-	}
-	target, settings, err := p.route(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if settings == nil {
-		source = nil
-	}
-	return target.begin(ctx, settings, options, source, committed)
-}
-
-var closedViewer, _ = Prepare(Viewer{})
-
-func effectiveTransactionOptions(options pgx.TxOptions) pgx.TxOptions {
-	if options.BeginQuery == "" {
-		return options
-	}
-	query := strings.Join(strings.Fields(strings.ToLower(options.BeginQuery)), " ")
-	if strings.Contains(query, "repeatable read") {
-		options.IsoLevel = pgx.RepeatableRead
-	} else if strings.Contains(query, "serializable") {
-		options.IsoLevel = pgx.Serializable
-	}
-	if strings.Contains(query, "read only") {
-		options.AccessMode = pgx.ReadOnly
-	}
-	return options
-}
-
-func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource, committed func()) (pgx.Tx, error) {
-	tx, releaseConn, err := beginBounded(ctx, p.pgxFor(ctx), options, settings)
-	if err != nil {
-		return nil, err
-	}
-	tx = watchOpened(tx)
-	var request *requestTx
-	if settings != nil {
-		request = &requestTx{Tx: tx}
-		if settings.form == asRequestRole {
-			request.role = &txRole{}
-		}
-		tx = request
-	}
-	readOnly := options.AccessMode == pgx.ReadOnly
-	beforeCommit, waits := beforeCommitOf(ctx, readOnly), turnRequestOf(ctx)
-	if readOnly {
-		waits = nil
-	}
-	if poolguard.Tracked(ctx) || beforeCommit != nil || committed != nil || accesslog.RouteOf(ctx) != "" || releaseConn != nil || waits != nil {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, committed: committed, releaseConn: releaseConn, request: waits}
-	}
-	if source != nil {
-		viewerContext, viewer, err := source(ctx, tx, options)
-		if err == nil && viewerContext == nil {
-			err = errors.New("store: the transaction viewer source returned no context")
-		}
-		if err == nil && viewer == nil {
-			err = ErrNoViewer
-		}
-		if err == nil {
-			err = ctx.Err()
-		}
-		if err == nil {
-			err = viewerContext.Err()
-		}
-		if err == nil && (settings.PreparedViewer == closedViewer || viewer != settings.PreparedViewer) {
-			started := time.Now()
-			err = installViewer(ctx, tx, &viewerSettings{PreparedViewer: viewer, form: settings.form})
-			accesslog.TimingOf(ctx).AddAccessCheck(time.Since(started))
-		}
-		if err != nil {
-			RollbackDetached(ctx, tx)
-			return nil, fmt.Errorf("store: resolve the transaction viewer: %w", err)
-		}
-		request.viewerContext = viewerContext
-	}
-	if settings == nil {
-		return tx, nil
-	}
-	return observeRequestViewer(ctx, tx, beginSQL(options))
+	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options})
 }
 
 // ErrAcquireWait reports that the pool waited for capacity or made a connection.
 var ErrAcquireWait = errors.New("pool acquisition waited or created a connection")
-
-type acquireBoundKey struct{}
 
 // BeginTxWithAcquireBound waits for a connection with acquireCtx and opens the
 // transaction with ctx. A pool wait releases the connection without beginning.
@@ -2225,249 +2328,34 @@ func (p *Pool) BeginTxWithAcquireBound(ctx, acquireCtx context.Context, options 
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.conn.BeginTx(context.WithValue(ctx, acquireBoundKey{}, acquireCtx), options)
+	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options, AcquireBound: acquireCtx})
 }
 
-func beginBounded(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, settings *viewerSettings) (pgx.Tx, func(), error) {
-	acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context)
-	if acquireCtx == nil {
-		tx, err := beginOn(ctx, pool, options, settings)
-		return tx, nil, err
-	}
-	return beginWithinAcquireBound(ctx, acquireCtx, pool, settings.begins(options))
-}
-
-func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool, options pgx.TxOptions) (pgx.Tx, func(), error) {
+func acquireAtOnce(acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
 	waited := pool.Stat().EmptyAcquireCount()
 	conn, err := pool.Acquire(acquireCtx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	release := conn.Release
-	defer func() {
-		if release != nil {
-			release()
-		}
-	}()
 	if err := acquireCtx.Err(); err != nil {
-		return nil, nil, err
+		conn.Release()
+		return nil, err
 	}
 	// The counter also includes other callers. Refresh when any wait overlaps
 	// this acquisition. Health pings and scheduling delays do not increment it.
 	if pool.Stat().EmptyAcquireCount() != waited {
-		return nil, nil, ErrAcquireWait
+		conn.Release()
+		return nil, ErrAcquireWait
 	}
-	tx, err := conn.BeginTx(ctx, options)
-	if err != nil {
-		return nil, nil, err
-	}
-	release = nil
-	return tx, conn.Release, nil
+	return conn, nil
 }
 
-// BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
-// An error rolls the transaction back, and Commit returns that error.
-// What a step writes commits with the transaction's own writes or not at all. A request's context
-// holds steps in four slots, which a transaction takes in this order: the Legion fence's
-// (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), the write check's
-// (WithBeforeWrite), which a read-only transaction does not take, and the ordinary steps
-// (WithBeforeCommit), the keyed layer's commit mark among them. The fence's and the request-write
-// steps can wait for a lock, and the write check judges what ended during those waits, so it
-// follows them. A ReadSnapshot takes none of them.
-// After an error no COMMIT is sent and no later step runs, and Commit returns the error wrapped in
-// a *BeforeCommitError.
-type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
-
-// BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
-// back and its COMMIT was never sent, so nothing it wrote is stored. Err is the step's own failure,
-// which errors.Is and errors.As reach and whose message it keeps. A step the caller's deadline
-// ended is still a COMMIT that never ran, though pgx reports the step's statement as sent. A caller
-// that must tell a write that may have landed from one that did not asks CommitStoredNothing.
-type BeforeCommitError struct {
-	Err error
-}
-
-func (e *BeforeCommitError) Error() string { return e.Err.Error() }
-
-func (e *BeforeCommitError) Unwrap() error { return e.Err }
-
-// CommitNotSentError proves COMMIT was not sent, so none of the transaction's writes can commit.
-// Err retains the cause and its message for callers that also handle cancellation.
-type CommitNotSentError struct {
-	Err error
-}
-
-func (e *CommitNotSentError) Error() string { return e.Err.Error() }
-
-func (e *CommitNotSentError) Unwrap() error { return e.Err }
-
-// CommitStoredNothing reports whether a Commit error proves that nothing of its transaction is
-// stored: COMMIT was never sent, or PostgreSQL answered it with an ERROR that can only come before it
-// records the commit: a deferred constraint or trigger that refuses the transaction, a serialization
-// failure, a deadlock, a lock_timeout or a cancel. A cancel proves it only because Commit answers no
-// error once PostgreSQL has answered COMMIT, since PostgreSQL can raise one after that answer. Every
-// other error leaves the outcome unknown, since this list names only errors that are known to come
-// before the commit's record: a session ended while it waits for a synchronous standby has committed
-// already, and a cancellation without PostgreSQL's answer says nothing.
-// Use it only on an error of Commit, or of a COMMIT whose tag was read the same way (AnsweredCommit),
-// not on an arbitrary statement error, whose transaction can still commit. The proof does not
-// authorize a retry.
-func CommitStoredNothing(err error) bool {
-	var notSent *CommitNotSentError
-	var stepFailed *BeforeCommitError
-	if errors.As(err, &notSent) || errors.As(err, &stepFailed) || pgconn.SafeToRetry(err) {
-		return true
+// BeginSet opens a transaction as BeginTx does and sends settings, such as StatementTimeoutSetting's,
+// in one message behind the begin, so each bound that they set holds from the start. settings is judged
+// as a statement of the transaction is.
+func (p *Pool) BeginSet(ctx context.Context, options pgx.TxOptions, settings string) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
 	}
-	state := ReadSQLState(err)
-	refused := state.PgError()
-	return refused != nil && refused.SeverityUnlocalized == "ERROR" &&
-		(state.IntegrityConstraintViolation() || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
-			pgerrcode.IsPLpgSQLError(refused.Code) || state.Is(pgerrcode.QueryCanceled))
-}
-
-type beforeCommitKey struct{}
-type beforeRequestWriteCommitKey struct{}
-
-func beforeCommitOf(ctx context.Context, readOnly bool) BeforeCommit {
-	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	steps := ordinary
-	if !readOnly {
-		steps = chainBeforeCommit(writeCheckOf(ctx).commit, steps)
-	}
-	return chainBeforeCommit(FenceStepOf(ctx), chainBeforeCommit(requestWrite, steps))
-}
-
-func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
-	if first == nil {
-		return then
-	}
-	if then == nil {
-		return first
-	}
-	return func(ctx context.Context, tx pgx.Tx) error {
-		if err := first(ctx, tx); err != nil {
-			return err
-		}
-		return then(ctx, tx)
-	}
-}
-
-// WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
-// context derived from it, but a ReadSnapshot, before the write check's and the ordinary steps.
-// Steps in this slot run in installation order. A side record of the request must omit them with
-// WithoutBeforeCommit, which omits the key's commit mark too: a record that marks the key would
-// have a repeat told that the write landed.
-func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
-	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
-}
-
-// WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
-// or a context derived from it, takes before it commits (BeforeCommit), but a ReadSnapshot, which
-// is read-only and takes none. A keyed write marks its Idempotency-Key committed this way, in the
-// transaction of the write itself (api/request_keys.go).
-// A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
-// a layer that installs its step inside another's keeps both. A transaction already failed when
-// its caller commits it skips the steps: pgx answers that commit with its own rollback error, as
-// it would without one.
-func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
-	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	step = chainBeforeCommit(earlier, step)
-	return context.WithValue(ctx, beforeCommitKey{}, step)
-}
-
-// WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, and with
-// them the write check of WithBeforeWrite, so nothing asks about the request's credential, for a
-// transaction that writes none of the request's own work, and whose commit leaves the limit on the
-// request's waits for its turn in force (WithTurnRequest). Where such a transaction commits before
-// the request's write, a crash between the two must leave the key for the repeat to run rather
-// than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
-// transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
-// of the request's write and no part of that write, so its transaction must not take the step
-// that marks the request's key committed.
-// The records of a write's related checks and suggestions (api's insertRelatedChecks and
-// persistSuggestions), of a going run's posts and of each search (api's ExecRecord) take it too.
-// It leaves the fence's step (WithFenceStep): the records' transactions still commit for the
-// request, so a daemon write's transaction of each kind checks the Legion fence before it commits.
-// The writing-check log uses a detached context without the request's fence.
-func WithoutBeforeCommit(ctx context.Context) context.Context {
-	ctx = WithoutBeforeWrite(WithoutTurnRequest(ctx))
-	ctx = context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
-	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
-}
-
-type commitCheckKey struct{}
-
-// WithCommitCheck returns ctx carrying check for the one Commit that ctx is given to. The pool's
-// transaction calls it after every BeforeCommit step, with only the database's COMMIT left to send,
-// since a step runs statements and what check compares can change while they run. An error rolls the
-// transaction back, and Commit returns it as a *BeforeCommitError. A transaction opened with no
-// BeforeCommit step on a context the pool does not track makes no such call: nothing runs between
-// its Commit and the database's, so its caller's own check there is already the last.
-func WithCommitCheck(ctx context.Context, check func() error) context.Context {
-	return context.WithValue(ctx, commitCheckKey{}, check)
-}
-
-type trackedTx struct {
-	pgx.Tx
-	release      func()
-	beforeCommit BeforeCommit
-	committed    func()
-	releaseConn  func()
-	request      *turnRequest
-	ended        bool
-}
-
-func (t *trackedTx) Commit(ctx context.Context) error {
-	if t.ended {
-		return t.Tx.Commit(ctx)
-	}
-	defer t.end()
-	if accesslog.ClientEnded(ctx) {
-		_ = Rollback(ctx, t.Tx)
-		return &CommitNotSentError{Err: ctx.Err()}
-	}
-	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
-		if err := t.beforeCommit(ctx, t.Tx); err != nil {
-			_ = Rollback(ctx, t.Tx)
-			return &BeforeCommitError{Err: err}
-		}
-	}
-	if check, held := ctx.Value(commitCheckKey{}).(func() error); held {
-		if err := check(); err != nil {
-			_ = Rollback(ctx, t.Tx)
-			return &BeforeCommitError{Err: err}
-		}
-	}
-	err := Commit(ctx, t.Tx)
-	if t.request != nil && !storedNothing(err) {
-		t.request.noteCommit()
-	}
-	if err == nil && t.committed != nil {
-		t.committed()
-	}
-	return err
-}
-
-func storedNothing(err error) bool {
-	return CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback)
-}
-
-func (t *trackedTx) Unwrapped() pgx.Tx { return t.Tx }
-
-func (t *trackedTx) Rollback(ctx context.Context) error {
-	defer t.end()
-	return Rollback(ctx, t.Tx)
-}
-
-func (t *trackedTx) end() {
-	t.ended = true
-	if t.release != nil {
-		t.release()
-	}
-	if t.releaseConn != nil {
-		t.releaseConn()
-		t.releaseConn = nil
-	}
+	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options, Settings: settings})
 }
