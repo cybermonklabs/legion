@@ -223,6 +223,35 @@ func TestTheStoreCensusAgreesOnABlockThatStatesItsParentAlone(t *testing.T) {
 	overtake(t, database, seeded.outer)
 	requireTheCensusAgrees(t, "the census of a block that left its first state out and is overtaken now", storeCensusOf(t, database))
 
+	var placedBy, another int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		with caused as (
+			insert into events (seq, type, actor, payload, notify) values (0, 'test.tuple', $1, '{}', false) returning id
+		)
+		select placed.source_event, caused.id from caused, graph_tuples placed
+		where placed.from_kind = 'block' and placed.from_id = $2 and placed.kind = 'part_of'
+	`, censusWriter, seeded.outer).Scan(&placedBy, &another); err != nil {
+		t.Fatalf("read the event of the part_of of %s and write another: %v", seeded.outer, err)
+	}
+	causeTheState := func(event int64) {
+		t.Helper()
+		if tag, err := database.Pool.Exec(context.Background(), `
+			update graph_tuples set source_event = $2
+			where from_kind = 'block' and from_id = $1 and kind = 'state' and to_id = 'overtaken'
+		`, seeded.outer, event); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("give the one state of %s the event %d: %d rows, %v", seeded.outer, event, tag.RowsAffected(), err)
+		}
+	}
+	causeTheState(another)
+	requireTheCensusAgrees(t, "the census of a block whose first state is overtaken, by another event than its part_of's", storeCensusOf(t, database))
+	causeTheState(placedBy)
+	lost := censusKind(t, storeCensusOf(t, database), refs.BlockNodeKind)
+	t.Logf("the census of a block whose first state is overtaken, by the event of its part_of: %d row difference(s) %+v", lost.RowDifferences, lost.ReportedRows)
+	if lost.RowDifferences != 1 || !hasDifference(lost.ReportedRows, "block "+seeded.outer, "the row and its node disagree") {
+		t.Fatalf("the census of a block that states no in_document, and whose first state is overtaken by the event of its part_of, reads %d row difference(s) %+v, want one at %s",
+			lost.RowDifferences, lost.ReportedRows, seeded.outer)
+	}
+
 	for _, block := range blocks {
 		appendTuple(t, database, graphstore.Tuple{
 			FromKind: refs.BlockNodeKind, FromID: block, Kind: refs.TupleInDocument,
