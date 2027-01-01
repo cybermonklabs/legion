@@ -95,6 +95,10 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 }
 
 func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) displaymodel.CheckPassStands {
+	if compared.namedReport != nil {
+		subject := compared.namedReport.Subject(basis)
+		return displaymodel.CheckPassStands{Answer: subject.Answer, Reason: subject.Reason, Roles: subject.Roles}
+	}
 	reason := ""
 	for head, ci := range compared.ci {
 		if head.commit == basis.Commit && ci != nil && ci.State == model.CIStateUnread {
@@ -172,8 +176,14 @@ func ciUnread(check displaymodel.CheckBlock, compared comparison) bool {
 func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, conflicted map[string]bool) displaymodel.CheckPassStands {
 	stands := displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: make([]model.PassStandsSubject, 0, len(compared.subjects))}
 	for _, head := range compared.subjects {
-		ci, read := compared.ci[ciHeadKeyOf(head.repo, head.basis.Commit)]
-		subject := SubjectState(check, head.basis, head.repo, read && ci == nil, conflicted, ci)
+		key := ciHeadKeyOf(head.repo, head.basis.Commit)
+		ci, read := compared.ci[key]
+		var subject model.PassStandsSubject
+		if evidence := compared.reports[key]; evidence != nil {
+			subject = evidence.Subject(head.basis)
+		} else {
+			subject = SubjectState(check, head.basis, head.repo, read && ci == nil, conflicted, ci)
+		}
 		stands.Subjects = append(stands.Subjects, subject)
 		switch {
 		case subject.Answer == model.PassStandsNo:
