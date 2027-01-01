@@ -59,10 +59,9 @@ import { nextFrames } from "./frames";
 import { inboxList, inboxPane, readingView, selectedRow, selectRow } from "./inbox-pane";
 import { INBOX, seedInbox } from "./inbox-reading-pane";
 import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
-import { gotoIssue, phase } from "./issue-page";
+import { gotoIssue, marginShell, phase } from "./issue-page";
 import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
-import { issueHeader } from "./issue-page-p";
 import { openView, viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
@@ -511,18 +510,21 @@ async function typeInTheRow(
   return transport;
 }
 
-// SLOW(>=2s): the outline page opens with a request for approval, and the connection closes.
+// SLOW(>=2s): the Spec tab opens with a request for approval, and the connection closes.
 test("a focus set on Approve or in a field ends no hold, and nothing is pressed or written there", async ({
   browser,
 }) => {
   await phase(browser, openRowSpec, async (page, seeded) => {
-    const transport = await typeInTheRow(page, seeded);
     const { artifactId, key } = seeded;
+    const { transport } = await openIssueWithCaret(page, {
+      key,
+      primary_artifact_id: artifactId,
+    });
     const before = await issueValues(key);
     await page.keyboard.down("Space");
     await loseTheEditor(page, transport);
 
-    const approve = issueHeader(page).getByRole("button", { exact: true, name: "Approve" });
+    const approve = marginShell(page).getByRole("button", { exact: true, name: "Approve" });
     await createNamedVersion(artifactId, "As typed");
     await expect(approve, "the typed text passed the request to its agent").toHaveCount(0);
     await requestApproval(artifactId, { summary: "Read it." });
@@ -535,7 +537,10 @@ test("a focus set on Approve or in a field ends no hold, and nothing is pressed 
     });
     expect((await getArtifact(artifactId)).approval?.state).toBe("awaiting");
 
-    const field = composerField(page);
+    await page
+      .getByRole("button", { name: "Edit title" })
+      .evaluate((button: HTMLElement) => button.click());
+    const field = page.getByLabel("Issue title");
     const cdp = await page.context().newCDPSession(page);
     for (const [name, write] of [
       ["keys", () => page.keyboard.type(SENTENCE)],
@@ -553,18 +558,23 @@ test("a focus set on Approve or in a field ends no hold, and nothing is pressed 
           expect(taken, "the browser may paste into the field").toBe(false);
         },
       ],
-      [
-        "a composition",
-        () =>
-          cdp.send("Input.imeSetComposition", { selectionEnd: 2, selectionStart: 2, text: "かな" }),
-      ],
     ] as const) {
       await field.evaluate((element: HTMLElement) => element.focus());
       await expect(field).toBeFocused();
       await write();
       await nextFrames(page);
-      await expect(field, `the field after ${name}`).toHaveValue("");
+      await expect(field, `the field after ${name}`).toHaveValue(TITLE);
     }
+    // The hold ends a composition by taking the focus away, which closes the title's box unsaved.
+    await field.evaluate((element: HTMLElement) => element.focus());
+    await expect(field).toBeFocused();
+    await cdp.send("Input.imeSetComposition", {
+      selectionEnd: 2,
+      selectionStart: 2,
+      text: "かな",
+    });
+    await expect(field, "the title's box after a composition").toHaveCount(0);
+    await expect(page.getByRole("heading", { exact: true, level: 1, name: TITLE })).toBeVisible();
     expect(await issueValues(key)).toEqual(before);
     await expectLine(page, lineWords.coming);
   });

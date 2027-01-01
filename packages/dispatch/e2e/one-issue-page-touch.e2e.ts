@@ -190,8 +190,8 @@ for (const { conversation, key, refused } of [
   },
   { conversation: "tree", key: "TOUCH-1", refused: ["/api/v2/issues/TOUCH-1/tree"] },
 ]) {
-  // SLOW(>=2s): a load by touch at each of two widths with the conversation's reads refused.
-  test(`on a touch screen each Retry of the conversation of ${conversation} whose reads are refused takes a 44 px press that covers no neighbour`, async ({
+  // SLOW(>=2s): a load by touch at each of two widths with the conversation's reads failing.
+  test(`on a touch screen each Retry of the conversation of ${conversation} whose reads fail takes a 44 px press that covers no neighbour`, async ({
     browser,
   }) => {
     await seedFilled();
@@ -200,8 +200,8 @@ for (const { conversation, key, refused } of [
         (url) => refused.includes(url.pathname),
         (route) =>
           route.fulfill({
-            json: { code: "FORBIDDEN", error: "this reader may not read them" },
-            status: 403,
+            json: { code: "INTERNAL", error: "the read failed" },
+            status: 500,
           })
       );
       for (const width of [1280, 390]) {

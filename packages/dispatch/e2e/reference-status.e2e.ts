@@ -11,7 +11,9 @@ import {
   createIssue,
   createProject,
   dashboardOrigin,
+  getIssue,
   patchIssue,
+  putIssueState,
 } from "./api";
 import { literal } from "./dashboard-support";
 import { documentEditor } from "./editor";
@@ -216,6 +218,7 @@ async function seedCited(status: Status = "todo"): Promise<Cited> {
     `Before the rollout, ${cited.key} waits on ${other.key}, as [${WORDS}](dispatch://${cited.key}) says.`,
     false
   );
+  await putIssueState(host.key, { last_read_seq: (await getIssue(host.key)).last_seq });
   return { cited, comment: placed, host, other };
 }
 
