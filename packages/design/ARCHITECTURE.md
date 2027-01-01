@@ -28,6 +28,7 @@ This package has no `AGENTS.md`.
   The person, priority and time displays use the shared tooltip from `@legion/design/ui`.
 
 - `@legion/design/compositions` builds `CardHeader`, `Row` and the empty state from the controls and forms.
+  `PropertyGroup` and `Property` draw the property groups of Dispatch's issue Details drawer: a heading, which folds the group when the caller holds the fold, over rows of a label and its value, whose label column is sized in rem and whose value stands under its label in a group narrower than 18rem.
   Callers map their records to the display values and supply links and action callbacks, so routing, data loading and writes stay in the application.
   The consumer page renders them all.
   `CardHeader` draws the parts of the Dispatch Inbox card's head in the card's order, on one line from 768 px.
