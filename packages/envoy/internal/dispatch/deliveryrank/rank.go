@@ -10,8 +10,6 @@ type Setting string
 
 const BoardRankAlone Setting = "board_rank_alone"
 
-var Settings = []Setting{"priority_first", BoardRankAlone, "one_board_order"}
-
 type Base struct {
 	Issue, Project string
 	Board          string

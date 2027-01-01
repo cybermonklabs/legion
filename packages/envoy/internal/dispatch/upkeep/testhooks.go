@@ -18,9 +18,9 @@ type runnerHooks struct {
 	beforeHeldRetry      func()
 }
 
-func (h runnerHooks) runAfterIssueMarks(ctx context.Context) error {
-	if h.afterIssueMarks == nil {
-		return nil
+func (h runnerHooks) runAfterIssueMarks(ctx context.Context, keys []string, err error) error {
+	if err != nil || len(keys) == 0 || h.afterIssueMarks == nil {
+		return err
 	}
 	return h.afterIssueMarks(ctx)
 }
@@ -32,25 +32,25 @@ func (h runnerHooks) runBeforeBatchCommit(ctx context.Context) error {
 	return h.beforeBatchCommit(ctx)
 }
 
-func (h runnerHooks) runBeforeActivationFill(ctx context.Context, tx pgx.Tx) error {
-	if h.beforeActivationFill == nil {
-		return nil
+func (h runnerHooks) runBeforeActivationFill(ctx context.Context, tx pgx.Tx, err error) error {
+	if err != nil || h.beforeActivationFill == nil {
+		return err
 	}
 	return h.beforeActivationFill(ctx, tx)
 }
 
-func (h runnerHooks) runBeforeReconcileWrite(ctx context.Context) error {
-	if h.beforeReconcileWrite == nil {
-		return nil
+func (h runnerHooks) runBeforeReconcileWrite(ctx context.Context, err error) error {
+	if err != nil || h.beforeReconcileWrite == nil {
+		return err
 	}
 	return h.beforeReconcileWrite(ctx)
 }
 
-func (h runnerHooks) runAfterPendingBatch(ctx context.Context, at pgtype.Timestamptz, kind, id string) error {
-	if h.afterPendingBatch == nil {
-		return nil
+func (h runnerHooks) runAfterPendingBatch(ctx context.Context, last pendingKey, page []item, err error) error {
+	if err != nil || len(page) == 0 || h.afterPendingBatch == nil {
+		return err
 	}
-	return h.afterPendingBatch(ctx, at, kind, id)
+	return h.afterPendingBatch(ctx, last.at, last.kind, last.id)
 }
 
 func (h runnerHooks) runBeforeHeldRetry() {

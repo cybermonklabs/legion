@@ -10,9 +10,12 @@ package safedeletehooks
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 // Switches is one server's switches. Each is read on its own, as the code it steers reads it.
@@ -92,6 +95,17 @@ func (s *Switches) FailNextAppend(artifactID string) bool {
 	return armed != nil && *armed != "" && *armed == artifactID && s.failNextAppend.CompareAndSwap(armed, nil)
 }
 
+var errFailNextAppend = errors.New("the safe-delete switch fail_next_append failed this append")
+
+// BeforeAppend is the error that the append of the document artifactID's edits about to run fails
+// with: one where FailNextAppend says so, and nil otherwise.
+func (s *Switches) BeforeAppend(artifactID string) error {
+	if s.FailNextAppend(artifactID) {
+		return errFailNextAppend
+	}
+	return nil
+}
+
 // StoreDelay is how long each store of a room's edits waits before it runs
 // (Settings.StoreDelayMS): none for a nil Switches.
 func (s *Switches) StoreDelay() time.Duration {
@@ -99,6 +113,13 @@ func (s *Switches) StoreDelay() time.Duration {
 		return 0
 	}
 	return time.Duration(s.storeDelay.Load())
+}
+
+// AwaitStoreDelay waits StoreDelay on clk, or until ctx ends.
+func (s *Switches) AwaitStoreDelay(ctx context.Context, clk clock.Clock) {
+	if delay := s.StoreDelay(); delay > 0 {
+		_ = clk.Sleep(ctx, delay)
+	}
 }
 
 // ObserverDelay is how long a room's persistence observer waits after the room applies an update
@@ -110,6 +131,13 @@ func (s *Switches) ObserverDelay() time.Duration {
 	return time.Duration(s.observerDelay.Load())
 }
 
+// DelayObserver waits ObserverDelay.
+func (s *Switches) DelayObserver() {
+	if delay := s.ObserverDelay(); delay > 0 {
+		time.Sleep(delay)
+	}
+}
+
 // HoldOn reports whether the sockets of the document artifactID wait for its edits to be stored
 // before they receive a document message (Settings.HoldOffArtifact): every document but the one
 // the switch names, and every document for a nil Switches.
@@ -119,6 +147,15 @@ func (s *Switches) HoldOn(artifactID string) bool {
 	}
 	off := s.holdOffArtifact.Load()
 	return off == nil || *off == "" || *off != artifactID
+}
+
+// AroundHold gives back hold, or a hold that keeps nothing back where HoldOn is off for the document
+// artifactID.
+func (s *Switches) AroundHold(artifactID string, hold func() <-chan struct{}) func() <-chan struct{} {
+	if s.HoldOn(artifactID) {
+		return hold
+	}
+	return func() <-chan struct{} { return nil }
 }
 
 // EarlierPageClosedWith4410 reports whether a delete's close of its document's room closes an

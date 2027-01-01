@@ -88,15 +88,13 @@ type startupState struct {
 	natsAccess       natsAccesses
 	roleSender       rolesend.Sender
 
-	database             *store.Store
-	mergeWindow          []string
-	attributor           *delivery.Attributor
-	intakeLimits         delivery.IntakeLimits
-	githubRateFirstAfter time.Duration
-	webDistDir           string
-	release              readiness.Build
-	dashboardEntry       string
-	fileStore            files.Store
+	database       *store.Store
+	mergeWindow    []string
+	attributor     *delivery.Attributor
+	webDistDir     string
+	release        readiness.Build
+	dashboardEntry string
+	fileStore      files.Store
 
 	signIn                 *oidc.CodeFlow
 	people                 *peoplestore.PgPeopleStore

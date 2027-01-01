@@ -7,7 +7,15 @@ body: |-
   keyed write's refusal under an invocation lists the invocation's steps under `invocation_steps`.
   The Legion board, daemon and observations operations of a project, the delivery settings
   operations and the test hooks keep `ErrorBody` under `application/json`.
-  `GET /api/v2/reference-rows` lists `DOC_SERVICE_UNAVAILABLE`.
+  `GET /api/v2/issues/{key}/decisions` and
+  `PUT /api/v2/issues/{key}/decisions/{block_id}/state` no longer list `DOC_SERVICE_UNAVAILABLE`,
+  `DOCUMENT_UNLOADABLE`, `DOC_NEWER_CONTENT` and `DOC_SCHEMA`, which they never answer, and
+  `POST /api/v2/projects/{key}/legion-outages` lists `DOCUMENT_UNLOADABLE` and `DOC_SCHEMA`.
+  Each operation that reads a stored document lists `INVALID_MARKDOWN` at 400, which it answered
+  before without naming it, and `GET /api/v2/reference-rows` lists `DOC_SERVICE_UNAVAILABLE`.
+  `PUT /api/v2/issues/{key}/plans/{id}` lists `DOC_SERVICE_UNAVAILABLE` and `DOCUMENT_UNLOADABLE`.
+  The writes of an issue's constraints, risks, findings, pointers and node states, the write and the
+  removal of a spec source, and `PUT /api/v2/going-runs/{id}/reversal` list `EDIT_QUEUE_FULL` at 429.
 time: 2026-12-30T18:00:00Z
 custom:
     Issue: every-v2-refusal-a-problem

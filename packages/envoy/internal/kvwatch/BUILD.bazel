@@ -74,6 +74,7 @@ go_test(
         "settle_test.go",
         "subscription_end_test.go",
         "unchanged_record_test.go",
+        "unreadable_record_test.go",
         "waitcomplete_test.go",
         "warmup_test.go",
         "window_write_test.go",

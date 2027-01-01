@@ -8,8 +8,8 @@ body: |-
   envelope source. Dispatch's NATS grant holds the info, unfiltered create, pull and
   acknowledgements of `dispatch-ci`, and no delete of it; it is not in `DispatchDurables()`.
   `natsgrant.DispatchReservedDurables()` (and `core.DispatchReservedDurables()`) lists every
-  durable Dispatch binds, `DispatchDurables()` then `dispatch-ci` and `merge-bot-runner-events`,
-  and a `gcp:NatsHub` reserves that list for its `dispatchMachineId` user.
+  durable reserved for Dispatch, `DispatchDurables()` then `dispatch-ci`, `dispatch-ci-notifications`
+  and `merge-bot-runner-events`, and a `gcp:NatsHub` reserves that list for its `dispatchMachineId` user.
 time: 2026-12-19T05:36:42Z
 custom:
   Issue: INFRA-3663
