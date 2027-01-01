@@ -28,6 +28,11 @@ import type {
 } from "../../api/types";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
+import {
+  askSendReadKey,
+  useInboxAskForm,
+  useInboxSendHold,
+} from "../../components/list-pane/own-send-landing";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
@@ -112,7 +117,6 @@ import {
   type OutstandingAnswerWrite,
   useOutstandingAnswerWrite,
 } from "./outstanding-answers";
-import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
