@@ -15,7 +15,7 @@ export function useLandingLifecycle({
   drawn: string;
   find: (id: string) => HTMLElement | null;
   id: string | undefined;
-  place: (row: HTMLElement) => void;
+  place: (row: HTMLElement, signal: AbortSignal | undefined) => void;
 }): void {
   const following = useFollowing();
   const taken = useRef<string | undefined>(undefined);
@@ -27,8 +27,9 @@ export function useLandingLifecycle({
     const row = find(id);
     if (row === null) return;
     taken.current = landingKey;
-    if (acts?.current?.signal.aborted === true) return;
-    place(row);
+    const signal = acts?.current?.signal;
+    if (signal?.aborted === true) return;
+    place(row, signal);
   }, [acts, drawn, find, following, id, place]);
 }
 
@@ -48,12 +49,9 @@ export function useAddressLanding({
   const held = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => held.current?.abort(), []);
   const find = useCallback((item: string) => treeItemOf(tree.current, item), [tree]);
-  const place = useCallback(
-    (row: HTMLElement) => {
-      landOnRow(row, held, undefined, acts?.current?.signal);
-    },
-    [acts]
-  );
+  const place = useCallback((row: HTMLElement, signal: AbortSignal | undefined) => {
+    landOnRow(row, held, undefined, signal);
+  }, []);
   useLandingLifecycle({ acts, drawn, find, id, place });
   return held;
 }
