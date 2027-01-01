@@ -17,6 +17,7 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
+import { answerDraft } from "./answer-drafts";
 import {
   answeredAsk,
   firstAnswer,
@@ -217,6 +218,74 @@ test("the answerer takes back an answer: the question opens with the answer's wo
     view.unmount();
     reads.mockRestore();
   }
+});
+
+function resolvedAfterTakeBack(): AskRead {
+  return thread(
+    answeredAsk({
+      answer: null,
+      resolution: {
+        actor: { id: "session-1", kind: "session" },
+        at: "2026-10-08T03:00:00Z",
+        kind: "retracted",
+        reason: "A newer question supersedes this one.",
+      },
+      state: "resolved",
+    }),
+    [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }]
+  );
+}
+
+async function takeBackThenResolve(
+  typed: string,
+  check: (view: RenderResult) => void
+): Promise<void> {
+  const user = userEvent.setup();
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  answerAskStates().mockResolvedValue(askWritten(reopened));
+  const reads = spyOn(api, "getAsk").mockResolvedValue(
+    thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
+  );
+  const { queryClient, view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
+  try {
+    await user.click(await view.findByRole("button", { name: "Take back answer" }));
+    const box = await view.findByRole("textbox", { name: "Ask a question back" });
+    await waitFor(() => expect(box).toHaveValue("First note"));
+    if (typed !== "") {
+      await user.click(box);
+      await user.keyboard(typed);
+    }
+    reads.mockResolvedValue(resolvedAfterTakeBack());
+    act(() => {
+      queryClient.setQueryData<AskRead>(["ask-thread", before.id], resolvedAfterTakeBack());
+    });
+    await waitFor(() =>
+      expect(view.getByTestId("ask-resolution-badge").textContent).toBe("Retracted")
+    );
+    check(view);
+  } finally {
+    view.unmount();
+    reads.mockRestore();
+  }
+}
+
+test("a question closed after a take-back, with only the taken-back words in the box, says nothing was left unsent and drops those words", async () => {
+  await takeBackThenResolve("", (view) => {
+    expect(view.queryByTestId("ask-unsent-answer")).not.toBeInTheDocument();
+    expect(answerDraft("ask-1")).toBe("");
+  });
+});
+
+test("a question closed after a take-back keeps the not-sent notice for words changed since the take-back", async () => {
+  await takeBackThenResolve(", then hold for the audit", (view) => {
+    const unsent = view.getByTestId("ask-unsent-answer");
+    expect(unsent).toHaveTextContent("First note, then hold for the audit");
+    expect(unsent).toHaveTextContent(
+      "This question closed before you sent your answer, so it was not sent."
+    );
+    expect(answerDraft("ask-1")).toBe("First note, then hold for the audit");
+  });
 });
 
 test("Take back answer is offered only to the person who gave a non-approval answer", async () => {

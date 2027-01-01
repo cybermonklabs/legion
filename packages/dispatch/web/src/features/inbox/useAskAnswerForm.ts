@@ -276,6 +276,15 @@ function withAnswerTakenBack(
     : [...answers.slice(0, later), taken, ...answers.slice(later)];
 }
 
+function lastTakenBackWords(answers: readonly AskAnswer[]): string {
+  let last: AskAnswer | undefined;
+  for (const answer of answers) {
+    if (answer.withdrawn_at == null) continue;
+    if (last === undefined || editedAfter(answer.at, last.at)) last = answer;
+  }
+  return (last?.text ?? "").trim();
+}
+
 export function useAnswerWords(words: AnswerWords): string {
   return useSyncExternalStore(words.subscribe, words.read);
 }
@@ -1012,9 +1021,26 @@ export function useAskAnswerForm({
     if (completed !== null && answerReadAgain) spendAnswer();
   }, [answerReadAgain, completed, spendAnswer]);
   const answeredText = justAnswered?.answer?.text ?? "";
+  const takenBackWords = lastTakenBackWords(answers);
+  const holdsOnlyTakenBack = (text: string) =>
+    takenBackWords !== "" && text.trim() === takenBackWords;
   const unsentAnswer = useWordsFact(words, (text) =>
-    completed !== null && (justAnswered === null || text.trim() !== answeredText.trim()) ? text : ""
+    completed !== null &&
+    (justAnswered === null || text.trim() !== answeredText.trim()) &&
+    !holdsOnlyTakenBack(text)
+      ? text
+      : ""
   );
+  const closedOnTakenBack = useWordsFact(
+    words,
+    (text) => completed !== null && !changing && holdsOnlyTakenBack(text)
+  );
+  useEffect(() => {
+    if (!closedOnTakenBack) return;
+    if (clearAnswerDraft(ask.id, takenBackWords)) {
+      resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "answer" }), "");
+    }
+  }, [ask.id, closedOnTakenBack, takenBackWords]);
   const reasonFieldShownBefore = useRef(false);
   const upload = useDraftUploadWithCounter<string>({
     add: (count, askId) => startDraftUploads(`answer:${askId}`, count),
