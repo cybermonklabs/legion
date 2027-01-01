@@ -53,11 +53,9 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	}()
 	if held >= 0 {
 		testwait.Receive(t, "the search's query embedding to start", e.entered)
-		testwait.Until(t, "the search's capped count to answer while its query embedding is held", func() (string, bool) {
-			counted := slices.ContainsFunc(statements.Statements()[mark:], func(statement apitest.BackendStatement) bool {
-				return strings.HasPrefix(statement.Sql, bm25CountSQLStart)
-			})
-			return "the count has not answered", counted
+		testwait.Until(t, "the search's BM25 read to answer while its query embedding is held", func() (string, bool) {
+			read := slices.ContainsFunc(statements.Statements()[mark:], func(statement apitest.BackendStatement) bool { return isBM25ReadSQL(statement.Sql) })
+			return "the read has not answered", read
 		})
 		testwait.Quiet(t, "the full search answering while its query embedding is held", answered, held,
 			"no state the test can read shows the search waiting in collect, synctest cannot bubble its Postgres I/O, "+
@@ -77,31 +75,26 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	}
 }
 
-func pageAfterTheCount(t *testing.T, seen []apitest.BackendStatement) (countAt, pageAt, reads int) {
+func pageAfterTheRead(t *testing.T, seen []apitest.BackendStatement) (readAt, pageAt int) {
 	t.Helper()
-	countAt = slices.IndexFunc(seen, func(statement apitest.BackendStatement) bool {
-		return strings.HasPrefix(statement.Sql, bm25CountSQLStart)
+	readAt = slices.IndexFunc(seen, func(statement apitest.BackendStatement) bool { return isBM25ReadSQL(statement.Sql) })
+	if readAt < 0 {
+		t.Fatalf("the search ran no BM25 read")
+	}
+	pageAt = slices.IndexFunc(seen[readAt+1:], func(statement apitest.BackendStatement) bool {
+		return strings.Contains(statement.Sql, searchkit.SearchHeadlineSelectSQLForTest)
 	})
-	if countAt < 0 {
-		t.Fatalf("the search ran no capped count")
-	}
-	pageAt = slices.IndexFunc(seen[countAt:], func(statement apitest.BackendStatement) bool { return strings.Contains(statement.Sql, "with q as") })
 	if pageAt < 0 {
-		t.Fatalf("the search ran no page statement after its capped count")
+		t.Fatalf("the search ran no page statement after its BM25 read")
 	}
-	for _, statement := range seen {
-		if strings.HasPrefix(statement.Sql, bm25ReadSQLStart) {
-			reads++
-		}
-	}
-	return countAt, countAt + pageAt, reads
+	return readAt, readAt + 1 + pageAt
 }
 
-func lastBoundBefore(t *testing.T, seen []apitest.BackendStatement, countAt, pageAt int) int64 {
+func lastBoundBefore(t *testing.T, seen []apitest.BackendStatement, readAt, pageAt int) int64 {
 	t.Helper()
 	const prefix = "set local statement_timeout = "
 	var left int64
-	for at := countAt + 1; at < pageAt; at++ {
+	for at := readAt + 1; at < pageAt; at++ {
 		if seen[at].Pid != seen[pageAt].Pid {
 			continue
 		}
@@ -129,24 +122,24 @@ func stepUS(t *testing.T, what string, record testserver.StoredSearchRecord, nam
 
 func requireWithinTheBound(t *testing.T, what string, seen []apitest.BackendStatement, record testserver.StoredSearchRecord, bound time.Duration) {
 	t.Helper()
-	countAt, pageAt, _ := pageAfterTheCount(t, seen)
-	if why := boundLeftBetween(seen, countAt, pageAt, searchCountName); why != "" {
+	readAt, pageAt := pageAfterTheRead(t, seen)
+	if why := boundLeftBetween(seen, readAt, pageAt, searchReadName); why != "" {
 		t.Errorf("%s: %s", what, why)
 	}
 	read, wait := stepUS(t, what, record, searchkit.SearchStepBM25ReadForTest), stepUS(t, what, record, searchkit.SearchStepEmbedWaitForTest)
-	left := lastBoundBefore(t, seen, countAt, pageAt)
+	left := lastBoundBefore(t, seen, readAt, pageAt)
 	if limit := (bound.Microseconds()-read-wait)/1000 + 1; left > limit {
 		t.Errorf("%s: the page statement ran under a statement_timeout of %d ms after a %d ms read and a %d ms wait for the embedding, want at most %d ms, the %s bound less both",
 			what, left, read/1000, wait/1000, limit, bound)
 	}
 	const setting = "set local "
 	boundAt := -1
-	for at := countAt + 1; at < pageAt; at++ {
+	for at := readAt + 1; at < pageAt; at++ {
 		if seen[at].Pid == seen[pageAt].Pid && strings.Contains(seen[at].Sql, "set local statement_timeout = ") {
 			boundAt = at
 		}
 	}
-	for at := max(boundAt, countAt) + 1; at < pageAt; at++ {
+	for at := max(boundAt, readAt) + 1; at < pageAt; at++ {
 		if statement := strings.TrimSpace(seen[at].Sql); seen[at].Pid == seen[pageAt].Pid && !strings.HasPrefix(statement, setting) {
 			t.Errorf("%s: the page statement's statement_timeout was set before this statement of its transaction ran, so the page statement had its time as well:\n%.300s", what, statement)
 		}
@@ -226,7 +219,7 @@ func TestThePageStatementAfterAWaitForTheEmbeddingTakesOnlyWhatTheBoundLeft(t *t
 	}
 	waitAt := slices.Index(searchStepNames(got.record.Steps), searchkit.SearchStepEmbedWaitForTest)
 	if waitAt < 0 || got.record.Steps[waitAt].Outcome != core.SearchOutcomeOKForTest || got.record.Steps[waitAt].US < held.Microseconds()/2 {
-		t.Fatalf("the record's steps are %+v, want an embed_wait step of at least half the %s the embedding was held after the count", got.record.Steps, held)
+		t.Fatalf("the record's steps are %+v, want an embed_wait step of at least half the %s the embedding was held after the read", got.record.Steps, held)
 	}
 	requireWithinTheBound(t, "a search that waited for its embedding", got.seen, got.record, searchkit.SearchStatementBound)
 }
