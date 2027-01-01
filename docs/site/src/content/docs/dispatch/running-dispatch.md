@@ -1251,9 +1251,7 @@ unfinished or unpriced judged-caller attempts and unbounded timeout penalties le
 `UNKNOWN`, without a passing budget verdict. Boundary uncertainty is reported as lower/upper
 amounts: PASS requires every upper amount within budget; FAIL requires a lower amount above
 budget with complete evidence. Sampled installation usage is never a caller charge or budget,
-and reading-only historical inputs remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md`
-publishes the complete schemas, membership rules, JSON result fields and reusable
-PASS/FAIL/UNKNOWN fixtures.
+and reading-only historical inputs remain `UNKNOWN`.
 
 ## GitHub API use
 
@@ -1733,7 +1731,6 @@ Below-threshold heaps get no run line.
 Only `dispatchd-test`, the build with `-tags testhooks`, takes them; the production build refuses each by name.
 Neither belongs in a deployment.
 The scenario and seed proof driver independently requires a loopback PostgreSQL address.
-The actual-server proofs and their controls are documented in the [scenario proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-scenarios.md) and the [seed proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-seed.md).
 
 ## Embedding write counts
 
