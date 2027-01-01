@@ -145,10 +145,8 @@ A block-reference batch's read again under its locks checks each row's block nod
 Without the four indexes that the command requires, a seeded block pass took 43.9 minutes over 270,529 blocks and 64,460 events, against 20.7 seconds over a tenth of that: repeated full scans made the cost grow with the square of the data.
 The block and block-reference walks need ordered indexes because their hash indexes cannot support a key-ordered batch.
 If `envoy-dispatch backfill-graph-store` refuses an absent or invalid index, it prints `backfill-graph-store: refused: the index(es) … are absent or invalid` and its remedy, and exits 1 before it writes any node or tuple.
-The command migrates the database and raises event ids before it runs, so by then each index's version is recorded: an index the refusal names is owed, its marked build recorded without its build on a table above 64 MiB, cut short, failed, or dropped since its migration ran (its down file run by hand).
-The remedy is the background index build of a serving Dispatch process, which drops an INVALID index of the owed name and builds the index by its migration's own statement ([Background index builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/background-index-builds.md)); run the backfill again once the catalog reads the index valid.
-No statement is run by hand, which would race that build.
-An index owed for more than six hours writes `dispatch: an index build is overdue` in every process, and a build that fails for good writes `dispatch: an index build failed`.
+The newest baseline makes each of these indexes, so the background index build of a serving Dispatch process builds none of them again ([Background index builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/background-index-builds.md)).
+The remedy is to drop an INVALID index of the name, to build the index by its definition in that baseline, and to run the backfill again once the catalog reads the index valid.
 
 A block's parent comes from the document's rendered nesting, which its stored markdown cannot identify for an untyped paragraph.
 The backfill therefore leaves placement to block-index reconciliation.
