@@ -306,8 +306,6 @@ function heldFollowSaves(configDir: string) {
     },
     reached: (save: string) => waitFor(async () => held.length > 0, save),
     letThrough: () => held.shift()?.resolve(undefined),
-    // Each held save is answered "unavailable", as the store hold answers a save after 5 s of
-    // silence. Its retry is held again.
     refuse: () => {
       for (const turn of held.splice(0)) turn.resolve(refused)
     },
@@ -415,17 +413,12 @@ async function changeBehindASave(
       waiting,
       async clear() {
         if (change === "unfollow") {
-          // The unfollow keeps the registry chain until the save of its release, which waits
-          // behind the held save. The /clear comes once the listener has the release.
           await waitFor(
             async () => first.releases.some((topics) => topics.includes(TEAM)),
             "the release of the unfollow at the listener",
           )
         }
         await writeSessionHandoff(handoff, NEXT)
-        // The /clear moves the session in that same chain. The refused save lets the unfollow
-        // end its wait, as 5 s of the store's silence would, and the move comes while the
-        // release is still unsaved.
         if (change === "unfollow") saves.refuse()
         await waitFor(
           async () => nats.subscriptions.has(deliverSubject(NEXT)),
