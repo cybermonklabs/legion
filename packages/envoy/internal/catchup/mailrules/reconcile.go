@@ -114,6 +114,7 @@ type WholeWanted struct {
 }
 
 // ReconcileFacts contains the finished copy and separately read log and fan-out facts.
+// RowExpired says that Row is below the log's first number, and Copied that the records hold a copy, be it one without a list.
 type ReconcileFacts struct {
 	LogID             string
 	RecordLogID       string
@@ -126,6 +127,7 @@ type ReconcileFacts struct {
 	RowID             string
 	AtRow             *ListEntry
 	RowExpired        bool
+	Copied            bool
 	Fanout            LogPosition
 	Base              *LogPosition
 	WholeWanted       *WholeWanted
@@ -367,7 +369,8 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 	}
 	if selected == nil {
 		out.Status = "no_list"
-		if f.Row.LogSeq != 0 || !f.RecordsCurrent {
+		outlived := f.RowExpired && f.Copied
+		if f.Row.LogSeq != 0 && !outlived || !f.RecordsCurrent {
 			gap = gap.join(unknownListGap(f.Now))
 		}
 		return out, gap

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -2104,7 +2104,6 @@
+ 
+ func (c *Client) discard(nc *nats.Conn) {
+ 	nc.SetClosedHandler(func(nc *nats.Conn) {
+-		c.heard.forget(nc)
+ 		c.connFlagMu.Lock()
+ 		defer c.connFlagMu.Unlock()
+ 		delete(c.connReports, nc)

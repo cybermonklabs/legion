@@ -1,0 +1,14 @@
+# nats-duties-finished-list-is-written-again: a pass that has finished the open entry of a list writes that list once more.
+# package: ./internal/catchup/duties/
+# must fail: TestAListThatANewLoginCutsIsFinishedInTheSamePass
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -72,7 +72,7 @@
+ 			return c.took, ErrBeingWritten
+ 		}
+ 		facts.LastWritten, facts.WholeWanted = state.Copy.Newest.LoggedAt, state.Mark
+-		if mailrules.RenewList(facts) {
++		if due {
+ 			if _, err := k.write(ctx, c, state, Next{List: state.NewestList, Kind: "list", Why: Renewal}); err != nil {
+ 				if !errors.Is(err, ErrChanged) {
+ 					k.countOld(ctx, c, session, facts, err)

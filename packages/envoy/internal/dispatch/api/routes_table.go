@@ -62,7 +62,6 @@ func countAsFrequency(n int) string {
 	}
 }
 
-// the limited-token gate (refuseLimitedToken); it does not refuse one of those routes without the
 func readClassRefusals(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
@@ -126,25 +125,11 @@ func (s *server) routes() []core.ApiRoute {
 }
 
 func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
-	declared := s.servedDeclarations()
+	declared := s.servedDeclarations(s.Registries().SortedDeclarations())
 	rows := s.registeredRows()
-	size := 2 * len(rows)
-	for index := range declared {
-		if declared[index].Decl.TestHook.Marked() {
-			size += 2
-		} else {
-			size++
-		}
-	}
-	routes := make([]core.ApiRoute, 0, size)
+	routes := make([]core.ApiRoute, 0, len(declared)+2*len(rows))
 	for _, declaration := range declared {
-		if !declaration.Decl.TestHook.Marked() {
-			route := core.V1Route(s.Server, declaration.Decl)
-			route.Ref = declaration.Ref
-			routes = append(routes, route)
-			continue
-		}
-		for _, route := range testHookRoutes(s, declaration.Decl) {
+		for _, route := range testHookRoutes(declaration.Decl, core.V1Route(s.Server, declaration.Decl)) {
 			route.Ref = declaration.Ref
 			routes = append(routes, route)
 		}
