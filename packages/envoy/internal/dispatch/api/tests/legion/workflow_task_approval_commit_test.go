@@ -466,37 +466,45 @@ func TestAMergeOfMainHoldsTheMergerOnceTheSettingIsOff(t *testing.T) {
 // the carry of the delivery's receipt at the merge of main F, as proof waits there for its decider
 // (R41). A plan change that changes a join's work ends its kept carry, whether or not an approval
 // stood behind it, and keeps the kept carry of a delivery of one task. Which of the two a carry is
-// comes from its receipt's stored attempt inputs, as the gate's MergeContributors reads them, under
-// the plan before the change and under the new plan, not from a walk of the plan: an attests edge
-// from join's attempt to an attempt of other, a task that produces work and does not merge
-// separately, makes join a join though no need in the plan names other; an input that merged
-// separately by default under the old plan joins when the new plan makes join need it; a delivered
-// input joins nothing; and a plan that makes join need other keeps the kept carry of the receipt
-// that joined nothing.
+// comes from its receipt's stored attempt inputs and their stored definitions, as the gate's
+// MergeContributors reads them, under the plan before the change and under the new plan, not from a
+// walk of the plan: an attests edge from join's attempt to an attempt of other, a task that produces
+// work and does not merge separately, makes join a join though no need in the plan names other; an
+// input that merged separately by default under the old plan joins when the new plan makes join
+// need it, also where the new plan sets other to merge separately, since the stored attempt has no
+// such flag; an input whose stored attempt merges separately joins nothing, also where the new plan
+// sets other to join; a delivered input joins nothing; and a plan that makes join need other keeps
+// the kept carry of the receipt that joined nothing. Each row also reads the stored workflow as the
+// gate does after the change, and finds join's attempt a join exactly where the kept carry ends.
 func TestAPlanChangeEndsTheKeptCarryOfAJoinByItsStoredInputs(t *testing.T) {
 	t.Parallel()
+	joinedOther := map[string]any{"id": "other", "role": "implementer", "merges": false}
+	otherAloneByDefault := map[string]any{"id": "other", "role": "implementer"}
+	otherAlone := map[string]any{"id": "other", "role": "implementer", "merges": true}
+	needsOther := apitest.WithFields(apitest.JoinedTask(), map[string]any{"needs": []string{"other"}})
 	for _, row := range []struct {
-		name           string
-		storedInput    bool
-		inputDelivered bool
-		mergesAlone    bool
-		next           []map[string]any
-		wantKept       int64
+		name             string
+		storedInput      bool
+		inputDelivered   bool
+		other, nextOther map[string]any
+		next             []map[string]any
+		joined           bool
 	}{
-		{"a review added to a join by its stored input", true, false, false, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 0},
-		{"a review added to the stored input alone", true, false, false, []map[string]any{apitest.JoinedTask(), {"id": "other-review", "role": "reviewer", "attests": []string{"other"}}}, 0},
-		{"a plan that makes the delivery need its stored input, which merged alone, and adds a review", true, false, true,
-			[]map[string]any{apitest.WithFields(apitest.JoinedTask(), map[string]any{"needs": []string{"other"}}), apitest.ReviewOfJoin("late-review")}, 0},
-		{"a review added to a delivery of one task", false, false, false, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 1},
-		{"a review added to a delivery of one task whose stored input was delivered", true, true, false, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 1},
-		{"a plan that makes the delivery's task need other", false, false, false, []map[string]any{apitest.WithFields(apitest.JoinedTask(), map[string]any{"needs": []string{"other"}})}, 1},
+		{"a review added to a join by its stored input", true, false, joinedOther, nil, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, true},
+		{"a review added to the stored input alone", true, false, joinedOther, nil, []map[string]any{apitest.JoinedTask(), {"id": "other-review", "role": "reviewer", "attests": []string{"other"}}}, true},
+		{"a plan that makes the delivery need its stored input, which merged alone, and adds a review", true, false, otherAloneByDefault, nil,
+			[]map[string]any{needsOther, apitest.ReviewOfJoin("late-review")}, true},
+		{"a plan that makes the delivery need its stored input, which merged alone by default, sets that input to merge alone, and adds a review", true, false, otherAloneByDefault, otherAlone,
+			[]map[string]any{needsOther, apitest.ReviewOfJoin("late-review")}, true},
+		{"a review added to a delivery whose stored input merges alone, with that input set to join", true, false, otherAlone, joinedOther,
+			[]map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, false},
+		{"a review added to a delivery of one task", false, false, joinedOther, nil, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, false},
+		{"a review added to a delivery of one task whose stored input was delivered", true, true, joinedOther, nil, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, false},
+		{"a plan that makes the delivery's task need other", false, false, joinedOther, nil, []map[string]any{needsOther}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			other := map[string]any{"id": "other", "role": "implementer", "merges": false}
-			if row.mergesAlone {
-				other = map[string]any{"id": "other", "role": "implementer"}
-			}
+			other := row.other
 			r := newApprovalCommitRigWith(t, true)
 			f := r.f
 			plan := func(tasks ...map[string]any) {
@@ -539,9 +547,27 @@ func TestAPlanChangeEndsTheKeptCarryOfAJoinByItsStoredInputs(t *testing.T) {
 				r.h.Exec(`insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2::uuid, $3::uuid, true)`,
 					f.Issue.Key, r.join, input)
 			}
+			if row.nextOther != nil {
+				other = row.nextOther
+			}
 			plan(row.next...)
-			if _, kept := r.sourceCarries(t, r.forward); kept != row.wantKept {
-				t.Fatalf("%s: %d kept carries of %s at %s after the plan change; want %d", row.name, kept, r.receipt, r.forward, row.wantKept)
+			stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := stored.Attempt(r.join)
+			if source == nil {
+				t.Fatalf("%s: the stored workflow has no attempt %s of join", row.name, r.join)
+			}
+			wantContributors, wantKept := 1, int64(1)
+			if row.joined {
+				wantContributors, wantKept = 2, 0
+			}
+			if contributors := stored.MergeContributors(source); len(contributors) != wantContributors {
+				t.Errorf("%s: after the plan change the gate reads %d merge contributors of join's attempt %s; want %d", row.name, len(contributors), r.join, wantContributors)
+			}
+			if _, kept := r.sourceCarries(t, r.forward); kept != wantKept {
+				t.Errorf("%s: %d kept carries of %s at %s after the plan change; want %d", row.name, kept, r.receipt, r.forward, wantKept)
 			}
 		})
 	}
