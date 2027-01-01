@@ -28,8 +28,8 @@ create constraint trigger item_guard_insert after insert on public.comments
   execute function public.comments_guard();
 create constraint trigger item_guard_update after update on public.comments
   deferrable initially deferred for each row
-  when ((old.id, old.author, old.created_at, old.artifact_id, old.anchor ->> 'artifact_id')
-    is distinct from (new.id, new.author, new.created_at, new.artifact_id, new.anchor ->> 'artifact_id'))
+  when ((old.id, old.node_kind, old.node_address, old.author, old.created_at, old.artifact_id, old.anchor ->> 'artifact_id')
+    is distinct from (new.id, new.node_kind, new.node_address, new.author, new.created_at, new.artifact_id, new.anchor ->> 'artifact_id'))
   execute function public.comments_guard();
 
 create trigger item_fill before insert on public.asks
@@ -40,8 +40,8 @@ create constraint trigger item_guard_insert after insert on public.asks
   execute function public.asks_guard();
 create constraint trigger item_guard_update after update on public.asks
   deferrable initially deferred for each row
-  when ((old.id, old.author, old.created_at, old.artifact_id, old.block_artifact_id, old.anchor ->> 'artifact_id')
-    is distinct from (new.id, new.author, new.created_at, new.artifact_id, new.block_artifact_id, new.anchor ->> 'artifact_id'))
+  when ((old.id, old.node_kind, old.node_address, old.author, old.created_at, old.artifact_id, old.block_artifact_id, old.anchor ->> 'artifact_id')
+    is distinct from (new.id, new.node_kind, new.node_address, new.author, new.created_at, new.artifact_id, new.block_artifact_id, new.anchor ->> 'artifact_id'))
   execute function public.asks_guard();
 
 create constraint trigger item_guard_update after update on public.graph_nodes

@@ -5,12 +5,14 @@ package asks_test
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type pastAnswer struct {
@@ -21,6 +23,20 @@ type pastAnswer struct {
 		Act  *struct{ Session string }
 	}
 	Resolution *struct{ Kind, Reason string }
+}
+
+func answersAt(t *testing.T, rig *testserver.BrokerTokenRig, of answeredProject, pasts ...string) map[string]string {
+	t.Helper()
+	bodies := map[string]string{}
+	for _, asked := range slices.Concat(answerListsOfEveryProject, answerListsOf(of)) {
+		for _, past := range pasts {
+			if asked.atPast {
+				target := testserver.WithAsOfValue(t, asked.target, past)
+				bodies[target] = comparableAnswer(t, rig, target)
+			}
+		}
+	}
+	return bodies
 }
 
 func TestAnAnswerAtAPastTime(t *testing.T) {
@@ -69,9 +85,9 @@ func TestAnAnswerAtAPastTime(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, rig.AsPerson(t, http.MethodGet, "/api/v1/issues/"+project.Issue, nil)).PrimaryArtifactID
 	apitest.FillTextVersionsPast(t, rig.Database, apitest.DatabaseCut(t, rig.Database))
-	before := answerLists(t, rig, of, opened, settled, changed)
-	clearAnswersOfRows(t, rig.Database)
-	requireSameLists(t, before, answerLists(t, rig, of, opened, settled, changed))
+	before := answersAt(t, rig, of, opened, settled, changed)
+	facts.EmptyAnswers(t, rig.Database.Pool)
+	requireSameAnswers(t, before, answersAt(t, rig, of, opened, settled, changed))
 
 	for _, past := range []struct{ name, at, answered, declined, reopened string }{
 		{"before the answer", opened, "open", "open", "open"},

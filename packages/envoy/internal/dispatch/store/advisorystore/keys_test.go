@@ -43,7 +43,7 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 		_, err := pool.Exec(t.Context(), `
 			create table public.schema_migrations (version bigint primary key);
 			create table public.artifacts (id uuid, ref_key text);
-			create table public.graph_tuples (from_kind text, from_id text, kind text, to_kind text, to_id text)`)
+			create table public.graph_tuples (seq bigint, from_kind text, from_id text, kind text, to_kind text, to_id text, asserted boolean)`)
 		must(t, err)
 		for _, name := range []string{
 			"0093_delivery_session_groups", "0100_delivery_changes", "0104_delivery_session_groups_changes",
@@ -66,11 +66,12 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 			{"20261203101732_priority_members", "priority_members_lock"},
 			{"20261206010100_priority_members_fields", "priority_members_lock_shared"},
 			{"20261230193000_command_bar_follows_graph", "going_copies_lock"},
+			{"20270101000050_items_follow_graph_functions", "item_addresses"},
 			{"20270101000050_items_follow_graph_functions", "item_copies_lock"},
 		} {
 			p, err := fs.ReadFile(Migrations, "migrations/"+lock.migration+".up.sql")
 			must(t, err)
-			function := regexp.MustCompile(`(?s)create (?:or replace )?function (?:public\.)?` + lock.function + `\(.*?\bend\s\$\$;`).Find(p)
+			function := regexp.MustCompile(`(?s)create (?:or replace )?function (?:public\.)?` + lock.function + `\(.*?(?:\bend\s|\n)\$\$;`).Find(p)
 			if function == nil {
 				t.Fatalf("%s defines no %s", lock.migration, lock.function)
 			}

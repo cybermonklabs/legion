@@ -31,8 +31,9 @@ const (
 type readSource string
 
 const (
-	fromFacts  readSource = "facts"
-	fromEvents readSource = "events"
+	fromFacts    readSource = "facts"
+	fromEvents   readSource = "events"
+	fromDocument readSource = "document"
 )
 
 type copiedRead struct {
@@ -112,6 +113,32 @@ var (
 	ofOneAnswersPoll = regexp.MustCompile(`"(from|since)":"[^"]*"`)
 )
 
+func comparableAnswer(t *testing.T, rig *testserver.BrokerTokenRig, target string) string {
+	t.Helper()
+	body := apitest.WantStatus(t, "GET "+target, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, apitest.SightControl), http.StatusOK).Body.String()
+	body = ofOneRequest.ReplaceAllString(body, "")
+	if strings.HasPrefix(target, "/api/v1/agents/") || strings.HasPrefix(target, "/api/v2/agents/") {
+		body = ofOneAnswersPoll.ReplaceAllString(body, "")
+	}
+	return body
+}
+
+func requireSameAnswers(t *testing.T, before, after map[string]string) {
+	t.Helper()
+	for _, target := range slices.Sorted(maps.Keys(before)) {
+		want, got := before[target], after[target]
+		if got == want {
+			continue
+		}
+		at := 0
+		for at < min(len(got), len(want)) && got[at] == want[at] {
+			at++
+		}
+		from := max(0, at-120)
+		t.Errorf("GET %s reads a copy: with the copies changed it answers\n%.400s\nand before\n%.400s", target, got[from:], want[from:])
+	}
+}
+
 func requireNothingReadsTheCopies(t *testing.T, readsOf func(of answeredProject) []copiedRead) {
 	t.Helper()
 	rig, project := askingProject(t)
@@ -151,29 +178,15 @@ func requireNothingReadsTheCopies(t *testing.T, readsOf func(of answeredProject)
 		round++
 		for _, target := range targets {
 			notKeptInMemory := strings.Replace(target, "limit=200", "limit="+strconv.Itoa(200-round), 1)
-			body := apitest.WantStatus(t, "GET "+target, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, notKeptInMemory, nil, apitest.SightControl), http.StatusOK).Body.String()
-			body = ofOneRequest.ReplaceAllString(body, "")
-			if strings.HasPrefix(target, "/api/v1/agents/") || strings.HasPrefix(target, "/api/v2/agents/") {
-				body = ofOneAnswersPoll.ReplaceAllString(body, "")
-			}
-			bodies[target] = body
+			bodies[target] = comparableAnswer(t, rig, notKeptInMemory)
 		}
 		return bodies
 	}
 
-	want := answers()
+	before := answers()
 	withNoTrigger(t, rig.Database, wrongCopies...)
 	got := answers()
-	for _, target := range targets {
-		if got[target] != want[target] {
-			at := 0
-			for at < min(len(got[target]), len(want[target])) && got[target][at] == want[target][at] {
-				at++
-			}
-			from := max(0, at-120)
-			t.Errorf("GET %s reads a copy: with wrong copies it answers\n%.400s\nand before\n%.400s", target, got[target][from:], want[target][from:])
-		}
-	}
+	requireSameAnswers(t, before, got)
 	for _, step := range []struct {
 		source readSource
 		wrong  []statement
@@ -211,8 +224,9 @@ func TestNothingReadsACopyThatGoesInAListOfQuestions(t *testing.T) {
 				"/api/v2"+issue+"/tree?view=conversation", "/api/v2"+issue+"/workflow",
 				"/api/v1"+issue+"/decisions", "/api/v2"+issue+"/decisions?include=open_questions",
 				"/api/v1/issues/"+of.closed+"/asks?state=all", "/api/v1/issues/"+of.reopened+"/asks?state=all",
-				"/api/v2/asks?state=answered&source=artifact:"+of.spec, text,
+				"/api/v1/artifacts/"+of.Document+"/asks?state=all", "/api/v2/asks?state=answered&source=artifact:"+of.spec, text,
 				"/api/v2/asks?state=answered&project="+of.Key, "/api/v2/asks?state=resolved&project="+of.Key),
+			readsNow(fromDocument, "/api/v1/artifacts/"+of.spec+"/blocks"),
 			readsInThePast(fromEvents,
 				"/api/v1"+issue+"/asks?state=all", "/api/v1"+issue+"/asks?state=all&thread=1",
 				"/api/v1/issues/"+of.closed+"/asks?state=all",
