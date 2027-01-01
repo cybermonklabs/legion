@@ -944,12 +944,12 @@ type pagedMarks struct {
 var pagedMarksOf = map[string]pagedMarks{
 	"issue": {
 		id: "issue_key", idType: "text", columns: "pinned, last_read_seq, dismissed, seq",
-		from: `from user_issue_state where login = $1`,
+		from: `from user_issue_state where login || '' = $1`,
 		seen: func(viewer string) string { return access.ProjectClause(access.KeyProjectSQL("issue_key"), viewer) },
 	},
 	"document": {
 		id: "r.artifact_id", idType: "uuid", columns: "version, read_at",
-		from: `from user_document_reads r where r.login = $1
+		from: `from user_document_reads r where r.login || '' = $1
 		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)`,
 		seen: func(viewer string) string {
 			return `exists (select 1 from artifacts marked where marked.id = r.artifact_id and ` + access.DocumentClause("marked", viewer) + ` offset 0)`
@@ -957,12 +957,12 @@ var pagedMarksOf = map[string]pagedMarks{
 	},
 	"thread": {
 		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version",
-		from: `from user_threads where login = $1`,
+		from: `from user_threads where login || '' = $1`,
 		seen: func(viewer string) string { return access.ProjectClause("project_key", viewer) },
 	},
 	"ask": {
 		id: "s.ask_id", idType: "uuid", columns: "snoozed_until",
-		from: `from ` + askrows.SnoozedUnchecked + ` s where s.login = $1`,
+		from: `from ` + askrows.SnoozedUnchecked + ` s where s.login || '' = $1`,
 		seen: func(viewer string) string {
 			return `exists (select 1 from ` + askrows.Seen(viewer, askrows.ID) + ` marked where marked.id = s.ask_id offset 0)`
 		},
