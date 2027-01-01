@@ -242,12 +242,6 @@ var SearchBM25OwnerFilterForTest = searchBM25OwnerFilter
 
 var SearchBM25OwnerFilterOfForTest = searchBM25OwnerFilterOf
 
-func SearchBM25ParamsCountForTest(v *searchBM25Params) int { return v.count }
-
-var SearchBM25ParamsForForTest = searchBM25ParamsFor
-
-type SearchBM25ParamsForTest = searchBM25Params
-
 func SearchBM25ParamsMustOfForTest(v searchBM25Params) int { return v.must }
 
 func SearchBM25ParamsSeenOfForTest(v searchBM25Params) int { return v.seen }
