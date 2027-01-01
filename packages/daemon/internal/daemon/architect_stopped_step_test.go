@@ -8,8 +8,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -157,6 +159,24 @@ func TestAnArchitectsNextStepThatWaitsOutlivesTheEndOfItsSession(t *testing.T) {
 		"the death of the process": func(r *waitingStepRig) {
 			r.asks(supervise.RuntimeObservation{Observation: runtime.Observation{
 				Locator: *r.machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}})
+		},
+		"a pause of the project, and its resume": func(r *waitingStepRig) {
+			st := r.sup.deps.Store.(*store.Store)
+			held, _, err := st.Pause(r.ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator,
+				Reason: "the model provider is down", At: time.Now(), StopRow: pause.StopRow})
+			if err != nil {
+				r.t.Fatalf("pause the project: %v", err)
+			}
+			r.asks(supervise.RequestEnd{Claim: r.token, Pause: held.ID, Reason: "the project is paused"})
+			r.runs(record.OutboxKindSupervise)
+			if state := r.machine.Claim().State; state != supervise.StateQueued || r.waitingSteps() != 1 {
+				r.t.Fatalf("UNKNOWN: under the pause the architect is %s, and %d starts of step 3 wait; want it queued, and the start held", state, r.waitingSteps())
+			}
+			ended, err := st.Resume(r.ctx, store.ResumeRequest{Project: "LEGION", By: pauseOperator, At: time.Now()})
+			if err != nil {
+				r.t.Fatalf("resume the project: %v", err)
+			}
+			r.asks(supervise.ResumePause{Claim: r.token, Pause: ended.Pause.ID})
 		},
 		"a restart of the daemon": func(r *waitingStepRig) {
 			r.restartDaemon()
