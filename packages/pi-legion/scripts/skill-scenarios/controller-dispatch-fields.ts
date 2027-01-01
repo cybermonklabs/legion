@@ -313,6 +313,17 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([["POST", "/api/v2/issues/{key}/role-failures"]]),
+    fields: exclusions(
+      ["at", "timestamps and cursors"],
+      ["cause kind", "state or routing tags"],
+      ["detail", "the Legion daemon's own sentence about a failure; no agent writes to this route"],
+      ["role", "agent, model and role selectors"],
+      ["session", "attribution or recipients"],
+      ["task", "references to other records"]
+    ),
+  },
+  {
     match: routes([["POST", "/api/v2/issues/{key}/parent-approvals"]]),
     fields: exclusions([
       "carries.* divides.*",

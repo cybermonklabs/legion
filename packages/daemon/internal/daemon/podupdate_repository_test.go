@@ -72,28 +72,15 @@ func TestRepositoryCorrectionOpensAnUpdateRoundNamingBothRepositories(t *testing
 		if c.UpdateReasons != podUpdateRepositoryReason {
 			t.Errorf("%s UpdateReasons = %q, want %q", role, c.UpdateReasons, podUpdateRepositoryReason)
 		}
-	}
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		rig.awaitAsked(role, podUpdateRound)
-	}
-	asked := map[claim.Role]int{}
-	for _, ask := range rig.asks() {
-		asked[ask.Role]++
-		text := supervise.UpdateTask(podUpdateRound, podUpdateRepositoryReason, podUpdateStart.Add(podUpdateGrace), false)
-		if ask.Round != podUpdateRound || ask.Text != text {
-			t.Errorf("the ask to the %s = %+v, want round %s with the text:\n%s", ask.Role, ask, podUpdateRound, text)
+		if !strings.Contains(c.UpdateReasons, podUpdateRepo) || !strings.Contains(c.UpdateReasons, podUpdateCorrectedRepo) {
+			t.Errorf("the %s's round says %q, want it to name both %s and %s", role, c.UpdateReasons, podUpdateRepo, podUpdateCorrectedRepo)
 		}
-		if !strings.Contains(ask.Text, podUpdateRepo) || !strings.Contains(ask.Text, podUpdateCorrectedRepo) {
-			t.Errorf("the ask to the %s says %q, want it to name both %s and %s", ask.Role, ask.Text, podUpdateRepo, podUpdateCorrectedRepo)
+		if c.Pending != nil {
+			t.Errorf("the %s holds %+v, want no task queued for the round", role, c.Pending)
 		}
 	}
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		if asked[role] != 1 {
-			t.Errorf("the %s was asked %d times, want once", role, asked[role])
-		}
-		if p := rig.claimOf(role).Pending; p != nil {
-			t.Errorf("the %s holds %+v, want no task queued for the round", role, p)
-		}
+	if asks := rig.asks(); len(asks) != 0 {
+		t.Errorf("the round queued update asks %+v, want none", asks)
 	}
 }
 
@@ -462,7 +449,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			}
 			rig.drifts(roundBreakingDrift)
 			rig.tick()
-			rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+			rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 			rig.awaitRound(claim.RolePlanner, podUpdateRound)
 			switch tc.destination {
 			case podUpdateCorrectedRepo:
@@ -484,7 +471,6 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 				line["reasons"] != roundBreakingDrift || line["repository"] != podUpdateRepo {
 				t.Fatalf("replacement identified the wrong issue, round, pod, reason or original repository: %+v", line)
 			}
-			wantField(t, line, "notWaitedFor", claim.RolePlanner)
 			wantRetainedVolume(t, line, tc.kept)
 			guidance := fmt.Sprint(line["recoveryGuidance"])
 			switch tc.destination {
@@ -551,7 +537,7 @@ func TestAReplacementSettlesWhenItsRepositoryBecomesUnreadable(t *testing.T) {
 	rig.drifts(roundBreakingDrift)
 
 	rig.tick()
-	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RolePlanner, podUpdateRound)
 	rig.s.plan.recordedRepository = func(context.Context, string) (string, error) {
 		if len(rig.replacements()) > 0 {
@@ -567,7 +553,6 @@ func TestAReplacementSettlesWhenItsRepositoryBecomesUnreadable(t *testing.T) {
 	if lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(lines) != 1 {
 		t.Fatalf("replacement lines = %+v, want one", lines)
 	} else {
-		wantField(t, lines[0], "notWaitedFor", claim.RolePlanner)
 		if lines[0]["repository"] != podUpdateRepo || lines[0]["pod"] != podUpdatePod {
 			t.Errorf("replacement identifies the wrong original repository or pod: %+v", lines[0])
 		}
@@ -593,24 +578,23 @@ func TestARepositoryCorrectionBreaksItsPodButAnExplicitRequestDoesNot(t *testing
 			} else {
 				newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
 			}
+			for _, role := range roles {
+				rig.reportsBackgroundWork(role, "subagent")
+			}
 			rig.tick()
 			for _, role := range roles {
-				if c := rig.awaitAsked(role, podUpdateRound); runtime.Breaks(c.UpdateReasons) != tc.corrected {
+				if c := rig.awaitInRound(role, podUpdateRound); runtime.Breaks(c.UpdateReasons) != tc.corrected {
 					t.Fatalf("the %s's round records the reasons %q, want them to break the pod only for a correction", role, c.UpdateReasons)
 				}
 			}
 			rig.tick()
-			if calls := rig.replacements(); len(calls) != 0 {
-				t.Fatalf("the open round replaced its pod before both roles answered: %+v", calls)
-			}
 			for _, role := range roles {
 				rig.signal(role, "a1b2c3d")
 			}
 			rig.settleAll()
-			rig.awaitReplacement(1, "once both roles answered")
+			rig.awaitReplacement(1, "once nothing holds the pod")
 			rig.awaitClaim(claim.RoleImplementer, "the replacement to end its round", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-			line := scopedReplacementOutcome(t, rig)
-			wantField(t, line, "notWaitedFor")
+			scopedReplacementOutcome(t, rig)
 			if messages := rig.messages(); len(messages) != 0 {
 				t.Errorf("confirmed replacement sent an unexpected departure report: %q", messages)
 			}
@@ -626,7 +610,7 @@ func TestARepositoryCorrectionSettlesItsRecordedTargetAfterRestart(t *testing.T)
 	rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
 	rig.tick()
 	for _, role := range landedRoles {
-		rig.awaitAsked(role, podUpdateRound)
+		rig.awaitInRound(role, podUpdateRound)
 	}
 	for _, role := range landedRoles {
 		rig.signal(role, "a1b2c3d")

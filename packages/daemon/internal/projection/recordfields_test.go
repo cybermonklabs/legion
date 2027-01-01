@@ -204,7 +204,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	working := ghrepo.MustParse("acme/widgets")
 	current := supervise.Claim{
 		Token: token, Project: "OTHER", Tree: root, Issue: root, Role: claim.RoleImplementer,
-		Generation: 3, TreeEpoch: 2, NativeTaskStartBinding: "164de72a-b13f-4d13-a0a5-95b262676f8a",
+		Generation: 3, OperatorTree: true, NativeTaskStartBinding: "164de72a-b13f-4d13-a0a5-95b262676f8a",
 		WakePlace: &wakepace.SavedPlace{Boot: 4, Sequence: 9, Queue: wakepace.Second, JoinedAt: queuedAt, Joined: 1},
 		Session:   "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
 		AnsweredModel:  "anthropic/claude-sonnet-4-5",

@@ -2001,27 +2001,12 @@ test("what a claim owes may name its work by a workId, and only owed work carrie
 test("the state goldens carry the pause that stands and the last pause, and both keys may be absent", () => {
   const paused = LegionStateResponse.parse(fixture("state-paused.json"));
   const asked = "2126-09-22T09:18:00Z";
-  const stop = (issue: string, role: "architect" | "implementer" | "reviewer") => ({
-    claim: `legion-legion-${issue.toLowerCase()}-${role}`,
-    issue,
-    role,
-    askedAt: asked,
-  });
   expect(paused.paused).toEqual({
     id: 1,
     since: asked,
     by: { kind: "controller", session: "ses_controller" },
     reason: "the model provider is refusing every turn",
-    waitsOn: [
-      stop("LEGION-207", "implementer"),
-      stop("LEGION-208", "architect"),
-      stop("LEGION-208", "implementer"),
-      stop("LEGION-218", "implementer"),
-      stop("LEGION-218", "reviewer"),
-      stop("LEGION-219", "implementer"),
-      stop("LEGION-219", "reviewer"),
-      stop("LEGION-220", "implementer"),
-    ],
+    waitsOn: [],
     held: [
       {
         id: 4,
