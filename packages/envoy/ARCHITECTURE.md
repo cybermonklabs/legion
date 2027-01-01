@@ -259,6 +259,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Of those that the former reader had in its own mailbox as well it can be more, above all while the service answers none of its receipts.
   What the former reader handles in another mailbox after that sign-in does not count: from then on two sessions run that follow one topic.
   `former_handled` goes out once the session's own place has reached it.
+
 - After a loss of the session records or of the mailboxes, nobody knows any more how far a replaced session or its reader had come.
   So the first write of the session's record under the new stores notes the newest number of the mailboxes as `maybe_up_to`, also where the record is gone and the service takes the session's list back out of the log.
   Whoever reads the mailbox of a replaced session gets each copy up to there with `maybe`, and later ones with `no`.
