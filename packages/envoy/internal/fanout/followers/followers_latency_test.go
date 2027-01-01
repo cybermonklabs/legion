@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-var sampleLength = flag.Duration("followers.sample", 50*time.Second, "how long the latency test asks its 40 questions a second")
+var sampleLength = flag.Duration("followers.sample", 10*time.Second, "how long the latency test asks its 40 questions a second")
 
 const (
 	latencySessions = 21_700

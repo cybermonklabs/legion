@@ -22,6 +22,6 @@ diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/inte
 +			if s.held.Untold == 0 && untold(asked) {
 +				s.held.Untold++
 +			}
- 			c, err := msg.copyFor(id, r.judge, answer == Cut, text)
+ 			c, err := msg.copyFor(id, r, answer == Cut, text)
  			if err != nil {
  				verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropUnreadable, Err: err})
