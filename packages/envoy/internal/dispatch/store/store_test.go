@@ -295,6 +295,9 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"asks_open",
 		"comments_ask_id",
 		"refs_to",
+		"refs_to_on_purpose",
+		"refs_from_on_purpose",
+		"comment_block_refs_to_on_purpose",
 		"graph_tuples_placed_in",
 		"refs_excerpt_drift",
 		"events_outbox_fresh",
@@ -383,6 +386,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_workflow_report_receipt",
 		"user_threads_login_thread_project",
 		"artifact_versions_without_words",
+		"comments_artifact_created",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
