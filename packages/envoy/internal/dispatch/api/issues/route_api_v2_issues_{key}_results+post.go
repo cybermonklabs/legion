@@ -16,7 +16,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Record one result of one check, a bearer naming its session in actor. " +
 			"{key} is the issue the result is recorded on; check names a check block of its Verification document or " +
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
-			"reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK. " +
+			"reference (409 CHECK_AMBIGUOUS), or a check node of the conversation tree of the issue or of one of its ancestors, " +
+			"proposed or settled, by its address dispatch://check/<id> (any case, no pin), recorded against its accepted version; " +
+			"any other is 400 UNKNOWN_CHECK. " +
 			"Dispatch accepts an agent's result only when it verifies that the named CI job had no runs or only skipped runs at the tested repository and commit. " +
 			checkkit.WholeCIJobAbsentText +
 			"For a check with a named CI job, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record an absent-job result. " +
@@ -55,7 +57,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its failure: one whose negative_control is absent, empty or whitespace alone is 400 " +
 			"NEGATIVE_CONTROL_REQUIRED, naming the field and the check's block id, asked after 400 UNKNOWN_CHECK and " +
 			"the closed-issue refusal; a fail may leave it empty. A check reworded by a document " +
-			"version at each of the two attempts this write makes " +
+			"version, or a check node whose accepted version changes, at each of the two attempts this write makes " +
 			"is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. Answers 201, " +
 			"line the result line Dispatch writes for the result, and appends result.recorded on the " +
 			"check's issue; the answer carries role_notice where the request named a role, saying which role " +

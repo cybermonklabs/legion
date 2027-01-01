@@ -10725,6 +10725,54 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  test("dispatch_results lists the check nodes of an issue with no Verification document", async () => {
+    const address = "dispatch://check/3f0c8a6e-2b1d-4c5e-9f7a-0b1c2d3e4f50";
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42/results") {
+        return response({
+          issue: "DSP-42",
+          verification_artifact_id: "",
+          checks: [
+            {
+              artifact_id: "",
+              block_id: address,
+              issue_key: "DSP-42",
+              ref: address,
+              sha256: "d1",
+              version: 0,
+              state: "settled",
+              revision: 412,
+              when: "after_merge",
+              text: "Production answers at the merged commit.",
+              surface: "",
+              run: "",
+              negative_control: "",
+              serves: ["dispatch://requirement/9a1e6b2c-3d4f-4a5b-8c6d-7e8f9a0b1c2d"],
+              compared_with: [],
+              pass_stands: { answer: "unknown" },
+              results: [],
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected request: ${target.pathname}`);
+    };
+    const result = await executeDispatchTool({
+      tool: "dispatch_results",
+      args: { issue: "DSP-42" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(result.text).toStartWith("Checks of DSP-42:");
+    expect(result.text).toContain(address);
+    expect(result.text).not.toContain("has no Verification document");
+  });
+
   test("dispatch_results escapes the issue key of an issue with no Verification document", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));

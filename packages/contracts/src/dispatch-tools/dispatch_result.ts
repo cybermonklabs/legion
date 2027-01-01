@@ -87,7 +87,7 @@ export function dispatch_result() {
       check: z
         .string()
         .describe(
-          "For an issue, use the check block ID from its Verification document or an ancestor's. Use dispatch://KEY/artifact/verification-md#b-<id> if the ID is ambiguous. For a project, use the check ID from the spec files."
+          "For an issue, use the check block ID from its Verification document or an ancestor's. Use dispatch://KEY/artifact/verification-md#b-<id> if the ID is ambiguous. For a check node of the issue's conversation tree or an ancestor's, use its address, dispatch://check/<id>. For a project, use the check ID from the spec files."
         )
         .optional(),
       role: z

@@ -28,6 +28,7 @@
 ["TestACheckNamingItsRepositoryStandsOnThatRepositorysHeadAlone"]	300
 ["TestACheckNamingItsRepositoryWithAGitSuffixReadsItsRows"]	300
 ["TestACheckNamingNoRepositoryReadsEveryRepositorysOpenHead"]	300
+["TestACheckNodeTakesAResultFromItsIssueAndFromAnIssueBelow"]	300
 ["TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches"]	300
 ["TestACheckOfAnotherJobIsRefused"]	300
 ["TestACheckRunOfAnotherCommitIsRefused"]	300
@@ -142,6 +143,8 @@
 ["TestARequestRefusesALineOutsideTermsThatItsOtherDocumentDefines"]	300
 ["TestARequestRefusesATermLineUnderAnotherHeadingThatNamesAListedTerm"]	300
 ["TestAResolveThatDidNotAnswerIsUnknownAndNotAVerdict"]	300
+["TestAResultAgainstACheckNodeChangedAtEveryAttemptIsContended"]	300
+["TestAResultAgainstACheckNodeIsRefusedAsOneAgainstABlockIs"]	300
 ["TestAResultAtTheHeadOfALinkedPullRequestFollowsThatHead"]	300
 ["TestAResultAtTheHeadOfAPullRequestInAnotherRepository"]	300
 ["TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsAtIt"]	300
@@ -153,9 +156,11 @@
 ["TestAResultIsAppendedAndNeverEdited"]	300
 ["TestAResultLineDropsAWordHoldingAServedOrFormerHost"]	300
 ["TestAResultNamesItsRunAndNoPerson"]	300
+["TestAResultOfAMovedBlockCountsOnceForTheNode"]	300
 ["TestAResultStandsAtItsCommitOnceAPullRequestOpensThere"]	300
 ["TestAResultStandsOnlyAtAHeadOfItsOwnRepository"]	300
 ["TestAResultTakesItsRoleFromTheBySessionSet"]	300
+["TestAResultWhileAChangeWaitsIsRecordedAgainstTheSettledWords"]	300
 ["TestAResultsDryRunAnswersTheLineAndRecordsNothing"]	300
 ["TestAResultsDryRunJudgesALinkedCommitAsTheRecordDoes"]	300
 ["TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone"]	300
@@ -239,6 +244,7 @@
 ["TestArchitectureSourceWithoutAppKeyAnswers409"]	300
 ["TestArchitectureSourcesListAddAndChangeBranch"]	300
 ["TestArchitectureSourcesSyncEverySource"]	300
+["TestAttemptsAtACheckNodeAreNumberedUnderItsAddress"]	300
 ["TestBeforeMergeResultFollowsTheHeadAndTheChecksWords"]	300
 ["TestBeforeMergeResultIsUnknownWhenDispatchCannotSeeTheRepository"]	300
 ["TestBeforeMergeResultStaysUnknownAtAnotherRepositorysHead"]	300
@@ -340,7 +346,9 @@
 ["TestTheCheckRowsAgreeWithValidDelivery"]	300
 ["TestTheCheckRowsAgreeWithValidMessageUrgency"]	300
 ["TestTheCheckRowsAgreeWithValidSpecCheckResultInput"]	300
+["TestTheChecksReadListsEachCheckNodeAsItListsABlock"]	300
 ["TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith"]	300
+["TestTheChecksReadSendsNoStatementACheckNode"]	300
 ["TestTheDaemonWritesAnAttestationAndAReaderListsIt"]	300
 ["TestTheDaemonsRatingAndExperimentWritesSetNoEndCommit"]	300
 ["TestTheDryRunPrintsTheRoleTheSessionHolds"]	300

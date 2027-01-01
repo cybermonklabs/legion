@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/checknodes"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -125,27 +126,39 @@ func (s *Server) DiscoverIssueChecks(
 		return IssueCheckResults{}, nil, err
 	}
 	body := IssueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
-	if !held {
+	var nodes []checknodes.Node
+	if !atCut {
+		if nodes, err = checknodes.OfIssue(ctx, s.Deps.Store.Pool, issueKey); err != nil {
+			return IssueCheckResults{}, nil, err
+		}
+	}
+	if !held && len(nodes) == 0 {
 		return body, nil, nil
 	}
 	var checks []displaymodel.CheckBlock
-	if atCut {
+	switch {
+	case !held:
+	case atCut:
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
-	} else {
+	default:
 		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
 	}
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
+	for _, node := range nodes {
+		checks = append(checks, node.Block())
+	}
 	narrowed, selected := view.Standing || view.Check != "", CheckResultSelect
 	if narrowed {
 		selected = core.CheckResultSelectWithoutObserved
 	}
-	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, selected)
+	filter := checknodes.FilterOf(nodes)
+	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, selected, filter)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
-	retracted, err := LoadCheckResultRetractions(ctx, s.Deps.Store.Pool, artifact.ID)
+	retracted, err := loadCheckResultRetractions(ctx, s.Deps.Store.Pool, artifact.ID, filter)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}

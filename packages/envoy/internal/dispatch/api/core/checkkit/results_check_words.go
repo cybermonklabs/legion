@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/checknodes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -55,6 +56,9 @@ func (m *CheckWordsMemo) Annotate(ctx context.Context, q store.Queryer, check *d
 }
 
 func (m *CheckWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, result *displaymodel.CheckResult) (bool, error) {
+	if check.ArtifactID == "" {
+		return m.nodeWordsMoved(ctx, q, check, result)
+	}
 	if check.SHA256 == result.CheckSHA256 || check.Version == result.CheckVersion {
 		return false, nil
 	}
@@ -88,6 +92,21 @@ func (m *CheckWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, c
 		history.moved[stamp] = moved
 	}
 	return moved, nil
+}
+
+// nodeWordsMoved is checkWordsMoved for a check node: a result of the node recorded other words
+// where it names another digest of the node's words, and one of a block moved to the node where
+// the block's words it was recorded against are not the node's words now.
+func (m *CheckWordsMemo) nodeWordsMoved(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, result *displaymodel.CheckResult) (bool, error) {
+	if result.CheckArtifactID == "" {
+		return result.CheckSHA256 != check.SHA256, nil
+	}
+	text, err := m.recordedCheckText(ctx, q, result.CheckArtifactID, result.CheckBlockID, result.CheckVersion, result.CheckSHA256)
+	if err != nil {
+		return false, err
+	}
+	digest, ok := checknodes.BlockWordsDigest(text)
+	return !ok || digest != check.SHA256, nil
 }
 
 // Recovered Markdown is evidence only if it matches the digest recorded with the result.

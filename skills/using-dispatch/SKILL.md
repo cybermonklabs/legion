@@ -68,6 +68,7 @@ For comments to your role, match `mentions[].target` to `role:<name>`.
 4. **Record check results.**
    Put results on the issue that owns the work.
    Use `dispatch result` for the requested check rather than its prerequisites.
+   Its `--check` takes a check block's id, or a check node's address, `dispatch://check/<id>`.
    Record a pass only after the named check finishes and passes at the revision you tested.
    While it is pending, record the wait on that issue without calling `dispatch result`.
 

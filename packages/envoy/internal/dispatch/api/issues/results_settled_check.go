@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/checknodes"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -30,7 +31,7 @@ func (s *Server) resolveCheck(ctx context.Context, q core.Queryer, issueKey stri
 	if err != nil {
 		return ResolvedCheck{}, err
 	}
-	if check.Pin != 0 || check.ApprovedDocumentVersion != 0 {
+	if check.Pin != 0 || check.ApprovedDocumentVersion != 0 || check.Node() {
 		return check, nil
 	}
 	if check.Attributes, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
@@ -40,6 +41,9 @@ func (s *Server) resolveCheck(ctx context.Context, q core.Queryer, issueKey stri
 }
 
 func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey string, caller core.ProjectTie, value string) (ResolvedCheck, error) {
+	if checknodes.NamesNode(value) {
+		return s.resolveCheckNode(ctx, q, issueKey, caller, value)
+	}
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
 		return ResolvedCheck{}, err
