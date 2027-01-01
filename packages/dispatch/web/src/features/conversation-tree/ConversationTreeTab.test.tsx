@@ -43,6 +43,7 @@ import {
   treeNode,
 } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
+import { CursorsRefusedError } from "./useConversationTree";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -233,18 +234,18 @@ const drawnRows = () =>
     each.getAttribute("data-tree-row")
   );
 
-test("a later read with no answer leaves the tree as it is, and a refused one gives its place to the error, whose Retry brings the rows, the fold and the words being typed back", async () => {
+test("a later read with no answer leaves the tree as it is, and a refused one gives its place to the error, with no Retry, until a later read brings the rows, the fold and the words being typed back", async () => {
   const given = server();
   await withTree(given, async ({ client, row, user }) => {
-    const readAgain = async (fails: ApiError) => {
+    const readAgain = async (fails?: ApiError) => {
       given.fails = fails;
       await act(() => client.refetchQueries({ queryKey: conversationTreeKey(KEY) }));
     };
-    const retry = async () => {
+    const comeBack = async () => {
       expect(await screen.findByText(TREE_WORDS.failed)).not.toBeNull();
       expect(drawnRows()).toEqual([]);
-      given.fails = undefined;
-      await user.click(screen.getByRole("button", { name: "Retry" }));
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      await readAgain();
       await waitFor(() => expect(screen.queryByText(TREE_WORDS.failed)).toBeNull());
     };
     const noAnswer = new ApiError(503, { code: "DATABASE_BUSY" });
@@ -262,7 +263,7 @@ test("a later read with no answer leaves the tree as it is, and a refused one gi
 
     act(() => row(R3).blur());
     await readAgain(refusal);
-    await retry();
+    await comeBack();
     expect(drawnRows()).toEqual(folded);
 
     await user.click(row(R1));
@@ -273,7 +274,7 @@ test("a later read with no answer leaves the tree as it is, and a refused one gi
     const typed = words();
     expect(typed).toEndWith(" And it says why.");
     await readAgain(refusal);
-    await retry();
+    await comeBack();
     expect(words()).toBe(typed);
     expect(given.sent, "the refused read saved nothing").toEqual([]);
   });
@@ -1401,6 +1402,41 @@ test("a first read of the tree that fails shows the error in the tree's place wi
     { waitForTree: false }
   );
 });
+
+for (const [named, failure, retries] of [
+  [
+    "whose cursor was refused to the last",
+    new CursorsRefusedError(new ApiError(400, { code: "INVALID_QUERY" })),
+    1,
+  ],
+  ["whose first page was refused", new ApiError(400, { code: "INVALID_QUERY" }), 0],
+  ["that Dispatch refuses the reader", new ApiError(403, { code: "FORBIDDEN" }), 0],
+] as const) {
+  test(`a read of the tree ${named} ${retries === 1 ? "offers Retry in the tree's place, and a later one leaves the rows" : "offers no Retry, and a later one takes the rows away"}`, async () => {
+    const given = server();
+    given.fails = failure;
+    await withTree(
+      given,
+      async () => {
+        await screen.findByText(TREE_WORDS.failed);
+        expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(retries);
+      },
+      { waitForTree: false }
+    );
+    const later = server();
+    await withTree(later, async ({ client }) => {
+      const rows = drawnRows();
+      later.fails = failure;
+      await act(() => client.refetchQueries({ queryKey: conversationTreeKey(KEY) }));
+      expect(client.getQueryState(conversationTreeKey(KEY))?.status, "the read did not fail").toBe(
+        "error"
+      );
+      expect(drawnRows()).toEqual(retries === 1 ? rows : []);
+      expect(screen.queryAllByText(TREE_WORDS.failed)).toHaveLength(retries === 1 ? 0 : 1);
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    });
+  });
+}
 
 test("an open question whose answer box could not be read says so where the box stands, with Retry, and Retry draws the box and keeps the focus in the question", async () => {
   const given = server();

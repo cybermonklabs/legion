@@ -371,26 +371,30 @@ test("the Members pager keeps focus while loading an unread page", async () => {
   }
 });
 
-test("Members that Dispatch refuses to read again give way, pager and all, to its words, until Retry reads them", async () => {
+test("Members that Dispatch refuses to read again give way, pager and all, to its words with no Retry, and a later read with no answer brings Retry, which reads them", async () => {
   const user = userEvent.setup();
   const unrelated = stubUnrelatedQueries(true);
   const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   let member = { email: "first@example.com", member_kind: "full" };
-  let broken = false;
+  let broken: 400 | 503 | undefined;
   answerRequests(
     http.get("/api/v2/members", () =>
-      broken
-        ? Response.json({ code: "INVALID", error: "the members are out of reach" }, { status: 400 })
+      broken !== undefined
+        ? Response.json(
+            { code: "UNAVAILABLE", error: "the members are out of reach" },
+            { status: broken }
+          )
         : Response.json({ items: [member], total: 101, offset: 0, limit: 100 })
     ),
     http.put("/api/v2/members/:email", () => {
-      broken = true;
+      broken = 400;
       member = { ...member, member_kind: "restricted" };
       return Response.json(member);
     })
   );
   try {
-    renderPage();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPage(queryClient);
     const name = `Member kind for ${member.email}`;
     const kind = await screen.findByRole("combobox", { name });
     await pickIn(user, () => kind, "Limited member");
@@ -400,8 +404,12 @@ test("Members that Dispatch refuses to read again give way, pager and all, to it
       expect(screen.queryByRole("button", { name: step })).not.toBeInTheDocument();
     }
 
-    broken = false;
-    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    broken = 503;
+    await act(() => queryClient.refetchQueries({ queryKey: ["members"] }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    broken = undefined;
+    await user.click(retry);
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(screen.getByRole("combobox", { name })).toHaveTextContent(/^Limited member$/);
     const previous = screen.getByRole("button", { name: "Previous members" });

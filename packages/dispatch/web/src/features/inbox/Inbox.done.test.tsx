@@ -1558,17 +1558,40 @@ test("a refused read of the Agree marks offers Retry, which reads the marks agai
   }
 });
 
+test("the answers and their Agree marks that Dispatch refuses to read stand in lines without Retry", async () => {
+  const refused = new ApiError(403, { error: "You may not read this" });
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]), marks: refused });
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  const lines = () => [
+    ...document.querySelectorAll<HTMLElement>(
+      "[data-done-answers-failed], [data-done-marks-failed]"
+    ),
+  ];
+  try {
+    await waitFor(() => expect(lines()).toHaveLength(1));
+    spyOn(api, "listMyAnswers").mockRejectedValue(refused);
+    await act(() => queryClient.invalidateQueries({ queryKey: myAnswersQuery().queryKey }));
+    await waitFor(() => expect(lines()).toHaveLength(2));
+    for (const line of lines()) {
+      expect(line).toHaveTextContent("You may not read this");
+      expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
+    }
+  } finally {
+    unmount();
+  }
+});
+
 test.each(["answers", "dismissed", "marks"] as const)(
   "Done's %s Retry keeps focus through a paused read, refuses another press, survives another failure and lands after recovery",
   async (failed) => {
     const user = userEvent.setup();
-    const refused = Promise.withResolvers<void>();
+    const failedAgain = Promise.withResolvers<void>();
     const answered = Promise.withResolvers<void>();
     let reads = 0;
     const read = async () => {
       reads += 1;
-      if (reads === 1) throw new ApiError(403, { code: "TEST_REFUSED" });
-      if (reads === 2) await refused.promise;
+      if (reads === 1) throw new ApiError(503, { code: "TEST_NO_ANSWER" });
+      if (reads === 2) await failedAgain.promise;
       if (reads === 3) await answered.promise;
     };
     restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
@@ -1623,7 +1646,7 @@ test.each(["answers", "dismissed", "marks"] as const)(
       expect(retry).toHaveFocus();
       expect(retry.isConnected).toBe(true);
       await act(async () =>
-        refused.reject(new ApiError(403, { code: "TEST_REFUSED", error: "Still refused" }))
+        failedAgain.reject(new ApiError(503, { code: "TEST_NO_ANSWER", error: "Still no answer" }))
       );
       await waitFor(() => expect(retry).toHaveTextContent(/^Retry$/u));
       await afterFrameAndTasks();
@@ -1649,7 +1672,7 @@ test.each(["answers", "dismissed", "marks"] as const)(
 test("Done does not say nothing is there while Retry reads answers that failed without data", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<MyAnswersResponse>();
-  const reads = doneReads({ answers: async () => Promise.reject(new ApiError(403, {})) });
+  const reads = doneReads({ answers: async () => Promise.reject(new ApiError(503, {})) });
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -1715,7 +1738,7 @@ test("Done's Agree marks Retry owns both failed pages until the last held read e
     spyOn(api, "listMyAgreements").mockImplementation(async ({ ask }) => {
       const side = ask === "ask-last" ? "last" : "first";
       counts[side] += 1;
-      if (counts[side] === 1) throw new ApiError(403, {});
+      if (counts[side] === 1) throw new ApiError(503, {});
       await (side === "first" ? first.promise : last.promise);
       return NO_MARKS;
     })

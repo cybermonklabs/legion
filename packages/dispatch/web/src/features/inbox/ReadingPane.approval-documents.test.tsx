@@ -689,8 +689,7 @@ for (const [read, key, refuse, restore, words] of [
     DOCUMENT_READ_FAILED,
   ],
 ] as const) {
-  test(`a later read of ${read} that Dispatch refuses takes the drawn document away and says so with Retry, and Retry draws it again`, async () => {
-    const user = userEvent.setup();
+  test(`a later read of ${read} that Dispatch refuses takes the drawn document away and says so with no Retry, and the next read draws it again`, async () => {
     const { client, view } = renderApproval(twoDocumentApproval());
 
     try {
@@ -704,9 +703,10 @@ for (const [read, key, refuse, restore, words] of [
 
       expect(await screen.findByText(words)).toBeInTheDocument();
       expect(screen.queryByLabelText("Document version 4")).toBeNull();
+      expect(within(readFailure(words)).queryByRole("button", { name: "Retry" })).toBeNull();
 
       restore();
-      await user.click(within(readFailure(words)).getByRole("button", { name: "Retry" }));
+      await act(() => client.refetchQueries({ exact: true, queryKey: [...key] }));
 
       expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
       expect(screen.queryByText(words)).toBeNull();
