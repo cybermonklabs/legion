@@ -153,7 +153,30 @@ func TakeItems(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]int, erro
 	if err != nil {
 		return nil, err
 	}
+	if len(kinds) == 2 && len(taken) == 0 || len(kept) != len(kinds) {
+		probeTaken(ctx, tx, kinds, ids, kept, taken)
+	}
 	return pick(kept, taken), nil
+}
+
+func probeTaken(ctx context.Context, tx pgx.Tx, kinds, ids []string, owned, taken []int) {
+	rows, err := tx.Query(ctx, `select concat_ws(' ', 'slot', s.slot, 'xmin', s.xmin, 'xmax', s.xmax, 'touched', s.touched, 'now', pg_current_xact_id_if_assigned())
+		from unnest($1::text[], $2::text[]) k(kind, id) join search_upkeep_window_slots s on s.slot = public.search_upkeep_slot(k.kind, split_part(k.id, '#', 1))
+		union all select concat_ws(' ', 'asked', k.id, public.search_upkeep_slot(k.kind, split_part(k.id, '#', 1))) from unnest($1::text[], $2::text[]) k(kind, id)
+		union all select concat_ws(' | ', 'session', a.pid, a.backend_type, a.application_name, a.state, l.locks, left(regexp_replace(a.query, '\s+', ' ', 'g'), 200))
+		from pg_stat_activity a
+		left join lateral (select string_agg(concat_ws('/', locktype, mode, classid, objid, relation::regclass), ',') as locks
+			from pg_locks l where l.pid = a.pid and l.granted and l.locktype in ('advisory', 'tuple', 'transactionid', 'extend')) l on true
+		where a.datname = current_database() and a.pid <> pg_backend_pid()`, kinds, ids)
+	if err != nil {
+		fmt.Printf("PROBE error %v\n", err)
+		return
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	fmt.Printf("PROBE TAKE ids=%v owned=%v taken=%v err=%v\n", ids, owned, taken, err)
+	for _, line := range lines {
+		fmt.Printf("PROBE   %s %s\n", ids[0][:8], line)
+	}
 }
 
 func pick[T any](values []T, indices []int) []T {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -461,13 +462,53 @@ func TestAMixedEmbeddingUpdateTouchesOnlyChangedKeys(t *testing.T) {
 // leaves a held one to the recount, which repairs every window whose age is missing.
 func TestTheAgeFillLeavesAHeldWindow(t *testing.T) {
 	t.Parallel()
-	for _, held := range []string{"owner", "slot"} {
-		t.Run(held+" held", func(t *testing.T) {
+	began := time.Now()
+	for lane := range 12 {
+		t.Run(fmt.Sprintf("lane %d", lane), func(t *testing.T) {
 			t.Parallel()
-			ageFillBesideAHeldWindow(t, held == "owner")
+			ctx := t.Context()
+			f := openFixture(t, false)
+			f.api(t)
+			w, _ := f.worker(t)
+			rounds, failed := 0, 0
+			for time.Since(began) < 30*time.Second {
+				rounds++
+				free := f.create(t, "An issue whose window the age fill fills", "A paragraph of the free document.")
+				held := f.create(t, "An issue whose document a pass windows", "A paragraph of the held document.")
+				freeWindow, heldWindow := free.PrimaryArtifactID+"#b1", held.PrimaryArtifactID+"#b1"
+				exec(t, f.Pool, `delete from embeddings`)
+				for _, window := range []string{freeWindow, heldWindow} {
+					exec(t, f.Pool, `select embeddings_enqueue_window('document_block', $1, $2, array['b1'])`, window, "The text of "+window)
+				}
+				exec(t, f.Pool, `update embeddings set embedding = $1::text::vector, embedded_hash = content_hash, model = 'test-model'
+					where embedded_hash is distinct from content_hash`, vector)
+				exec(t, f.Pool, `delete from embedding_queue`)
+				exec(t, f.Pool, `delete from search_upkeep_window_ages`)
+				exec(t, f.Pool, `update search_upkeep_state set marking = false, activated_at = null, ages_filled_at = null, ages_cursor = null, holder = null where id`)
+				before := number(t, f, `select count(*) from search_upkeep_window_slots where slot = search_upkeep_slot('document_block', $1)`, free.PrimaryArtifactID)
+				pass, err := f.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+				must(t, err)
+				storetest.HoldUpkeepSlot(t, pass, "document_block", held.PrimaryArtifactID)
+				treatAsAutovacuum(t, w, pass)
+				must(t, w.Activate(ctx))
+				aged := number(t, f, `select count(*) from search_upkeep_window_ages where kind = 'document_block' and id = $1`, freeWindow)
+				if aged != 1 {
+					failed++
+					fmt.Printf("PROBE FAILED lane=%d round=%d free=%s held=%s slot_before=%d rows=%d matched=%d queued=%d slots=%d ages=%d\n", lane, rounds, freeWindow, heldWindow, before,
+						number(t, f, `select count(*) from embeddings where id = $1`, freeWindow),
+						number(t, f, `select count(*) from embeddings where id = $1 and embedding is not null and embedded_hash = content_hash`, freeWindow),
+						number(t, f, `select count(*) from embedding_queue where id = $1`, freeWindow),
+						number(t, f, `select count(*) from search_upkeep_window_slots where slot = search_upkeep_slot('document_block', $1)`, free.PrimaryArtifactID),
+						number(t, f, `select count(*) from search_upkeep_window_ages`))
+				}
+				must(t, pass.Rollback(ctx))
+			}
+			t.Errorf("PROBE DONE lane=%d rounds=%d failed=%d", lane, rounds, failed)
 		})
 	}
 }
+
+func TestProbeUnusedAgeFill(t *testing.T) { t.Skip(); ageFillBesideAHeldWindow(t, false) }
 
 func ageFillBesideAHeldWindow(t *testing.T, owner bool) {
 	t.Helper()
