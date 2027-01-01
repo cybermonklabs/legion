@@ -201,8 +201,10 @@ func dialBeside(dialer nats.CustomDialer) func(ctx context.Context, network, add
 // DefiniteOn may send it again (sendsSafelyTwice names which).
 func SendsSafelyTwice(msg *nats.Msg) bool { return sendsSafelyTwice(msg) }
 
-// AskDefinitely sends msg on nc, a connection of DefiniteOn, with a reply subject of nc's inbox and a
-// PING behind it, and returns the first reply; a refusal before the PING's answer is ErrPublishDenied.
+// AskDefinitely sends msg on nc, a connection of DefiniteOn, with a PING behind it, and returns the
+// first reply; a refusal before the PING's answer is ErrPublishDenied. Its reply subject has the form of
+// the one nats.go gives a request (the inbox prefix, an id and a token), so a grant of a connection's
+// request replies admits it.
 func AskDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
-	return askDefinitely(ctx, nc, msg, nil)
+	return askDefinitely(ctx, nc, msg, func(nc *nats.Conn) string { return nc.NewInbox() + "." })
 }

@@ -65,6 +65,7 @@ _REPEATS = [
     "TestLiveARefusedReadEndsWhereAnotherErrorTookTheRefusalsPlace",
     "TestLiveAStreamNotFoundAnswersTheRepeatOfARequest",
     "TestLiveAnOpenThatFailsAfterACreateDeletesItsConsumer",
+    "TestLiveAnOpenWhoseCallerEndsAsItsDeleteGoesOutStillSendsTheDelete",
     "TestLiveAnOpenWhoseCallerEndsDuringItsCreateSendsTheDeleteWithoutWaiting",
     "TestLiveAnOpenWhoseCreateRepeatFailsDeletesTheConsumerItsCreateMade",
     "TestLiveAnotherSubscribersOrSendersRefusalEndsNoPermittedReadOrPull",

@@ -76,7 +76,7 @@ type Info struct {
 
 // Open owns an ephemeral reading from from, inclusive; CheckSettings is separate. It refuses a stream
 // name that the JetStream client refuses before it sends anything. Where it fails after a create of the
-// reader's consumer that may have made it, it sends the delete of that consumer before it returns, and
+// reader's consumer that may have made it, it sends the delete of that consumer, whatever ctx holds, and
 // waits for the delete's answer only while ctx lasts.
 func Open(ctx context.Context, js jetstream.JetStream, stream string, from uint64, opts ...Option) (*Reader, error) {
 	if from == 0 {
@@ -289,16 +289,21 @@ func (r *Reader) Close() error {
 }
 
 func (r *Reader) deleteConsumer(ctx context.Context, name string) error {
-	if ctx.Err() != nil {
-		conn := r.js.Conn()
-		return conn.PublishRequest(r.api("CONSUMER.DELETE."+r.stream+"."+name), conn.NewInbox(), nil)
+	deleted := make(chan error, 1)
+	go func() {
+		wait, cancel := context.WithTimeout(context.Background(), r.js.Options().DefaultTimeout)
+		defer cancel()
+		deleted <- r.js.DeleteConsumer(wait, r.stream, name)
+	}()
+	select {
+	case err := <-deleted:
+		if err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, r.js.Options().DefaultTimeout)
-	defer cancel()
-	if err := r.js.DeleteConsumer(ctx, r.stream, name); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return err
-	}
-	return nil
 }
 
 // Info reads the log's identity, bounds and settings at its leader.

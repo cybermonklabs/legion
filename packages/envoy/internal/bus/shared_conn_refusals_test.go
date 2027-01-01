@@ -426,3 +426,32 @@ func TestDefiniteCallsOfOneDialWithAClientDialerKeepEachOthersConnections(t *tes
 		t.Fatalf("the outer call after an inner call of the same DialWith answered %v, %v, want its answer", got.reply, got.err)
 	}
 }
+
+// TestADefiniteAskTakesAReplySubjectThatAGrantOfRequestRepliesAdmits asks on a connection whose user may
+// subscribe to _INBOX.*.* alone of the inbox, the form of nats.go's request replies. A request of that
+// user gets its answer, and so must the ask. It catches an ask whose reply subject is a bare inbox,
+// whose subscription that grant refuses, so that the repeat of a request that the user may send ends as
+// refused.
+func TestADefiniteAskTakesAReplySubjectThatAGrantOfRequestRepliesAdmits(t *testing.T) {
+	t.Parallel()
+	seed, user := testnats.User(t)
+	_, url := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: user, Permissions: `{ subscribe: { allow: ["_INBOX.*.*", "definite.shape"] } }`})
+	responder, err := natsconn.Connect(url, testnats.SeedOption(t, seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(responder.Close)
+	if _, err := responder.Subscribe("definite.shape", func(msg *nats.Msg) { _ = msg.Respond([]byte("shaped")) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := responder.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := responder.Request("definite.shape", nil, connectBudget); err != nil || string(reply.Data) != "shaped" {
+		t.Fatalf("a request of the user answered %v, %v, want its answer, so the test proves nothing", reply, err)
+	}
+	got := definiteWithin(t, connectBudget, DialWith(url, testnats.SeedOption(t, seed)), askFor("definite.shape"))
+	if got.err != nil || got.reply == nil || string(got.reply.Data) != "shaped" {
+		t.Fatalf("the definite ask of the user answered %v, %v, want its answer", got.reply, got.err)
+	}
+}

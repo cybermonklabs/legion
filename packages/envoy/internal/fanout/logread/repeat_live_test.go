@@ -274,6 +274,46 @@ func TestLiveAnOpenWhoseCallerEndsDuringItsCreateSendsTheDeleteWithoutWaiting(t 
 	})
 }
 
+// TestLiveAnOpenWhoseCallerEndsAsItsDeleteGoesOutStillSendsTheDelete loses the answer to a reader's
+// create of its consumer, which the server makes all the same, and ends Open's context as the JetStream
+// client sends the delete, before its publish. The stream soon holds no consumer. It catches an Open
+// whose delete goes out under its caller's context, which the client then drops unsent.
+func TestLiveAnOpenWhoseCallerEndsAsItsDeleteGoesOutStillSendsTheDelete(t *testing.T) {
+	t.Parallel()
+	rig := newOneServerRig(t)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	var created atomic.Int32
+	conn := rig.conn
+	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
+		if !strings.HasPrefix(target, apiCreate) {
+			return false
+		}
+		created.Add(1)
+		answerNobody(conn, target, req)
+		return true
+	})
+	js, err := jetstream.NewWithAPIPrefix(conn, "standin.API", jetstream.WithDefaultTimeout(clientsLimit), jetstream.WithClientTrace(&jetstream.ClientTrace{
+		RequestSent: func(subject string, _ []byte) {
+			if strings.Contains(subject, ".CONSUMER.DELETE.") {
+				cancel()
+			}
+		},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, js, "LOG", 1); !unanswered.Is(err) {
+		t.Fatalf("Open whose create nobody answered: %v, want a missing answer", err)
+	}
+	if created.Load() == 0 {
+		t.Fatal("the reader sent no create, so the test proves nothing")
+	}
+	testwait.WithinPolling(t, goesOnWithin, 50*time.Millisecond, "the stream to hold no consumer after the delete that Open sent", func() bool {
+		return len(consumersOf(t, rig)) == 0
+	})
+}
+
 // TestLiveAnOpenWhoseCreateRepeatFailsDeletesTheConsumerItsCreateMade loses the answer to a reader's
 // create of its consumer, which the server makes all the same, and has the create's repeat on a
 // connection of its own refused by the server or answered with a JetStream error, as a limit that the
