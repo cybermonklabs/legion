@@ -471,9 +471,10 @@ func joinedCallback(schedule func(run func()) (stop func() bool), callback func(
 	}
 }
 
-// GoReadWorker runs work on ReadWork, which a shutdown joins, and no new attempt of ctx's request starts
-// before work ends. ReadWorkers counts it too, for the tests that wait for the read workers alone: ReadWork
-// also holds work that lasts as long as the server. It reports false, and runs nothing, once a stop began.
+// GoReadWorker runs work on ReadWork, which a shutdown joins. No new attempt of ctx's request follows one
+// that ends while work still runs. ReadWorkers counts it too, for the tests that wait for the read workers
+// alone: ReadWork also holds work that lasts as long as the server. It reports false, and runs nothing, once
+// a stop began.
 func (s *Server) GoReadWorker(ctx context.Context, work func()) bool {
 	ended := store.RoomAttemptFrom(ctx).StartRead()
 	s.ReadWorkers.Begin(1)
