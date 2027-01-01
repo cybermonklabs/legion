@@ -18,8 +18,7 @@ import (
 )
 
 // TestARerankedSearchFindsATitleWordWrittenBetweenSlashes: a reranked search finds an issue by a word
-// that its title holds only between slashes, as an unreranked search does, and the reranker gets that
-// issue with its title.
+// that its title holds only between slashes, and the reranker gets that issue with its title.
 func TestARerankedSearchFindsATitleWordWrittenBetweenSlashes(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})

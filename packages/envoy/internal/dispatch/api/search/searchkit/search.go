@@ -308,7 +308,7 @@ var searchRerankTexts = strings.Replace(searchPresentTexts, "\n    end as text\n
 
 const searchRerankPlanTaskOpening = `'(:::plan_task)[ \t]*\{[^\r\n]*', '\1', 'g'`
 
-const searchRerankFirstAsk = `':{3,}ask(?:\{|[ \t]*(?:[\r\n]|$)).*$', ''`
+const searchRerankFirstAsk = `':{3,}ask.*$', ''`
 
 func searchRerankCut(text string) string {
 	return fmt.Sprintf("case when length(left(%[1]s, %[2]d)) > %[3]d then regexp_replace(left(%[1]s, %[3]d), %[4]s) else %[1]s end",

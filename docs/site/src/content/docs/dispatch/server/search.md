@@ -512,7 +512,7 @@ An uploaded text file's text there is its name, its slug and its file text, as f
 In the part of a document's, a file's or an issue's text that is sent, each plan task keeps its words and leaves out its attribute set (its id, its role and its `needs` and `issue` values), for every caller.
 The statement converts only the first 65,536 characters of a document's, a file's, an issue's or a post's text, the bound a block's rank reads, so no passage past that bound is sent.
 In a document's, a file's or an issue's text the conversion takes out each ask that opens with `:::ask{` as the indexed text does, from its opening to the next `:::`; an ask that is itself a hit sends its own text.
-Such a text longer than that bound is cut before its first ask opening, `:::ask{` or `:::ask` at the end of a line, with three colons or more, wherever it stands, so the cut leaves no such ask open; the text loses every word after that opening, and the reranker reads less of it.
+Such a text longer than that bound is cut before its first `:::ask`, with three colons or more, wherever it stands, so the cut leaves no ask open, whatever its label or attributes; the text loses every word after that point, and the reranker reads less of it.
 The name and slug or the key and title before a text do not count toward the bound.
 The length test reads at most one character past the bound, and the snippet reads each whole text of every hit the reranker is given, where a page without the reranker reads only its own hits.
 The step cuts each text at its blank lines into passages of at most 1,600 characters.

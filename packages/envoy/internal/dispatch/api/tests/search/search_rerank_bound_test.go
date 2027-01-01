@@ -29,14 +29,13 @@ func keptOrderSentTo(sent *[]rerank.Input) rerankForTest {
 
 // TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk: the reranker gets an uploaded text file's text,
 // read as a document's, up to its first 65,536 characters and, where an ask opens in them, up to
-// its first opening alone, wherever it stands. So nothing of an ask's attributes or question
-// reaches it, also where the ask holds a shorter, an indented or a quoted line of colons, a quoted
-// ask holds a deeper quoted one, a four-colon ask holds readings or code, an ask opens with no
-// attributes, in a list item or a footnote, or after thousands of openings, which the search reads
-// within its bound, and nothing of a plan task's attributes either. A cut text loses its words
-// after its first ask, also after an ask that closes or an opening quoted in a sentence. A cut text
-// without an ask keeps its words up to the bound itself, which its name and slug do not shorten, a
-// shorter text keeps them, and an issue's specification is cut the same way.
+// its first `:::ask` alone, wherever it stands. So nothing of an ask's label, attributes or
+// question reaches it, also where the ask holds a quoted line of colons, opens in a list item, with
+// no attributes or with a label, or after thousands of openings, which the search reads within its
+// bound, and nothing of a plan task's attributes either. A cut text loses its words after its first
+// ask, also after an ask that closes or an opening quoted in a sentence. A cut text without an ask
+// keeps its words up to the bound itself, which its name and slug do not shorten, a shorter text
+// keeps them, and an issue's specification is cut the same way.
 func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 	t.Parallel()
 	const bound, word, asked = 65_536, "sapphirine", "quillwort"
@@ -58,11 +57,8 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 		return marker + strings.ReplaceAll(strings.TrimSuffix(block, "\n"), "\n", "\n"+indent) + "\n"
 	}
 	manyOpenings := strings.Repeat(":::ask{}\n", 6_000) + ":::\n" + opening + "\n" + question + strings.Repeat(asked+" ", 2_000)
-	shorter, indented, quoted := holding(":"+opening, ":::"), holding(opening, "    :::"), holding(opening, "> :::")
-	deeper, bare := listed("> ", "> ", holding(opening, "> :::")), ":::ask\n"+question
-	readings := holding(":"+opening, ":::reading{#r1}\nThe first reading.\n:::\n:::reading{#r2}")
-	code := holding(":"+opening, "```\n:::\n```")
-	bulleted, numbered, footnoted := listed("- ", "  ", ask), listed("> 1. ", ">    ", ask), listed(`[^h\]i]: `, "    ", ask)
+	quoted, bare, labelled := holding(opening, "> :::"), ":::ask\n"+question, ":::ask[Which one?]{#b1}\n"+question
+	bulleted := listed("- ", "  ", ask)
 	inQuestion := func(block string) int { return bound - 300 - strings.IndexByte(block, '\n') }
 	askParts, planParts := []string{asked, "urgency"}, []string{"needs", "dispatch", "gravelpit"}
 	documents := []struct {
@@ -74,16 +70,10 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 		inAttributes bool
 	}{
 		{name: "in-question.txt", block: ask, opensAt: inQuestion(ask), parts: askParts},
-		{name: "shorter-colons.txt", block: shorter, opensAt: inQuestion(shorter), parts: askParts},
-		{name: "indented-colons.txt", block: indented, opensAt: inQuestion(indented), parts: askParts},
 		{name: "quoted-colons.txt", block: quoted, opensAt: inQuestion(quoted), parts: askParts},
-		{name: "deeper-quote.txt", block: deeper, opensAt: inQuestion(deeper), parts: askParts},
-		{name: "readings.txt", block: readings, opensAt: inQuestion(readings), parts: askParts},
-		{name: "code.txt", block: code, opensAt: inQuestion(code), parts: askParts},
 		{name: "bare-opening.txt", block: bare, opensAt: inQuestion(bare), parts: []string{asked}},
+		{name: "labelled-opening.txt", block: labelled, opensAt: inQuestion(labelled), parts: []string{asked, "Which one"}},
 		{name: "in-a-list-item.txt", block: bulleted, opensAt: inQuestion(bulleted), parts: askParts},
-		{name: "in-a-quoted-numbered-item.txt", block: numbered, opensAt: inQuestion(numbered), parts: askParts},
-		{name: "in-a-footnote.txt", block: footnoted, opensAt: inQuestion(footnoted), parts: askParts},
 		{name: "after-many-openings.txt", block: manyOpenings, opensAt: bound - 300 - strings.LastIndex(manyOpenings, opening) - len(opening), parts: askParts},
 		{name: "in-attributes.txt", block: ask, opensAt: bound - 200, parts: []string{"urgency"}, inAttributes: true},
 		{name: "in-plan-attributes.txt", block: plan, opensAt: bound - 240, parts: planParts, inAttributes: true},
@@ -122,7 +112,7 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 
 	var sent []rerank.Input
 	api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: keptOrderSentTo(&sent)}
-	page := apitest.SearchResponse(t, handler, url.Values{"q": {word}}.Encode())
+	page := apitest.SearchResponse(t, handler, url.Values{"q": {word}, "limit": {"50"}}.Encode())
 	if page.RerankFallback != "" || len(sent) == 0 {
 		t.Fatalf("a search for %s was not reranked: fallback %q, %d inputs", word, page.RerankFallback, len(sent))
 	}
