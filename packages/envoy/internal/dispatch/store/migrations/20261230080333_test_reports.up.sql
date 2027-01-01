@@ -18,7 +18,6 @@ create table test_reports (
     run_id bigint not null check (run_id > 0),
     run_attempt bigint not null check (run_attempt > 0),
     run_kind text not null check (run_kind in ('pull_request', 'group', 'main')),
-    dispatch_mode text check (dispatch_mode in ('full', 'labels')),
     branch text not null,
     pull_request bigint check (pull_request > 0),
     payload_sha256 text not null,
@@ -64,7 +63,7 @@ do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (id, project, repository, repository_id, repository_owner_id, commit_sha, tested_sha, workflow, publisher,
-      event, ref, check_run_id, run_id, run_attempt, run_kind, dispatch_mode, branch, pull_request, payload_sha256, payload,
+      event, ref, check_run_id, run_id, run_attempt, run_kind, branch, pull_request, payload_sha256, payload,
       receipt, received_at)
       on test_reports to dispatch_reader;
     grant select (report_id, issue_key, block_id, revision, test_id, outcome, branch, project_key, target_project_key,

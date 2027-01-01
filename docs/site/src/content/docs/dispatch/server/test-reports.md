@@ -89,7 +89,8 @@ The `inventory` holds every declaration in the tested tree, including targets th
 
 - `tree` is the tested Git tree.
 
-- `files` lists each file that holds a declaration, with its Git blob, and `file_count` counts them.
+- `files` lists each file that the producer read for declarations, with its Git blob, and `file_count` counts them.
+  A file that it read and that holds no declaration belongs in the list too: a list without a file says that the file is not in the tree, and Dispatch then takes each declaration that an earlier list found in that file as removed.
 
 - `declarations` lists each test with its `test_id`, its `file` and the `checks` it proves.
   Each check names its `issue`, `block` and `revision`.

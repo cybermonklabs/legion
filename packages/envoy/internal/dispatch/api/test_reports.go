@@ -499,19 +499,20 @@ func (s *server) replayedTestReport(ctx context.Context, source testReportSource
 }
 
 // testReportMarks marks each issue whose check states a new report can change: each issue it
-// binds, the issue of the pull request head it was bound to, and the issue of each member of the
-// merge bot staging whose push it tested.
+// binds, the issue of the pull request it was bound to, whose check states are kept at each of its
+// heads and not only its current one, and the issue of each member of the merge bot staging whose
+// push it tested.
 const testReportMarks = `select check_states_owe(issue_key) from (
 	select b.issue_key from test_report_bindings b where b.report_id = $1
 	union
 	select h.issue_key from pull_request_heads h
-	where $2 = 'pull_request' and lower(h.repo) = lower($3) and h.number = $4 and h.head_sha = $5
+	where $2 = 'pull_request' and lower(h.repo) = lower($3) and h.number = $4
 	union
 	select h.issue_key from merge_bot_staging_pushes p
 	join merge_bot_stagings s on s.repo = p.repo and s.id = p.staging
 	cross join lateral jsonb_array_elements(s.members) m
 	join pull_request_heads h on lower(h.repo) = lower(s.repo) and h.number = (m->>'number')::int and h.head_sha = m->>'head'
-	where $2 = 'group' and lower(p.repo) = lower($3) and p.ref = $6 and s.sha = $7
+	where $2 = 'group' and lower(p.repo) = lower($3) and p.ref = $5 and s.sha = $6
 ) issues where issue_key is not null`
 
 // testReportLock is the lock of a repository's test reports, which a report's write takes before
@@ -524,7 +525,8 @@ func testReportLock(repository string) store.AdvisoryLock {
 // test_report.recorded events the report causes, or answers the receipt of the same report that a
 // concurrent delivery stored. The transaction opens in the write's turn (store.Pool.BeginInTurn),
 // holding the lock of its repository's test reports and then the lock of each issue the report can
-// append test_report.recorded on (testReportEventIssues); the events go on those issues alone.
+// append test_report.recorded on (testReportEventIssues); the events go on those issues alone, and
+// are published once the transaction commits.
 func (s *server) storeTestReport(ctx context.Context, actor model.Actor, source testReportSource, input cireportwire.TestReportInput,
 	tests []cireportwire.ReportedTest,
 ) (cireportwire.TestReportReceipt, error) {
@@ -534,6 +536,7 @@ func (s *server) storeTestReport(ctx context.Context, actor model.Actor, source 
 	}
 	receipt := cireportwire.TestReportReceipt{Refused: []cireportwire.TestReportRefusal{}}
 	var issues []string
+	var appended []model.Event
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if err := store.LockAdvisory(ctx, tx, testReportLock(source.run.Repository)); err != nil {
 			return err
@@ -573,17 +576,18 @@ func (s *server) storeTestReport(ctx context.Context, actor model.Actor, source 
 		return receipt, err
 	}
 	if inserted {
-		if _, err := tx.Exec(ctx, testReportMarks, id, source.kind, source.run.Repository, source.pullRequest, source.commit,
+		if _, err := tx.Exec(ctx, testReportMarks, id, source.kind, source.run.Repository, source.pullRequest,
 			strings.TrimPrefix(source.run.Ref, "refs/heads/"), source.run.SHA); err != nil {
 			return receipt, fmt.Errorf("mark the issues of test report %d: %w", id, err)
 		}
-		if err := s.appendTestReportRecorded(ctx, tx, actor, source, report, id, issues, before); err != nil {
+		if appended, err = s.appendTestReportRecorded(ctx, tx, actor, source, report, id, issues, before); err != nil {
 			return receipt, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return receipt, err
 	}
+	s.Publish(ctx, appended...)
 	receipt.ReportID = id
 	return receipt, nil
 }

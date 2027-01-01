@@ -3,6 +3,7 @@ package cireport
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 )
 
@@ -28,9 +29,7 @@ func (basis Basis) WithProject(project string) Basis {
 }
 
 func (basis Basis) matches(o Observation) bool {
-	return o.RunKind == basis.kind &&
-		(basis.kind != "main" || o.DispatchMode == "" || o.DispatchMode == "full") &&
-		(basis.kind != "group" || (o.RunID == basis.runID && o.RunAttempt == basis.attempt))
+	return o.RunKind == basis.kind && (basis.kind != "group" || (o.RunID == basis.runID && o.RunAttempt == basis.attempt))
 }
 
 type Test struct {
@@ -64,7 +63,6 @@ type Observation struct {
 	RunID             int64
 	RunAttempt        int
 	RunKind           string
-	DispatchMode      string
 	TestedCommit      string
 	Workflow          string
 	Publisher         string
@@ -75,24 +73,28 @@ type Observation struct {
 	Applicable        bool
 }
 
-const observationsAt = `
+const reportsAt = `
 select r.id, r.repository_id, r.repository_owner_id, r.run_id, r.run_attempt, r.run_kind,
-       coalesce(r.dispatch_mode, ''), r.tested_sha, r.workflow, r.publisher, r.branch, r.project, r.repository, r.payload->'inventory',
+       r.tested_sha, r.workflow, r.publisher, r.branch, r.project, r.repository, r.payload->'inventory',
        scope.compatible, scope.compatible and exists (select 1 from test_reports other
                where other.project = r.project and lower(other.repository) = lower(r.repository)
                  and (other.repository_id, other.repository_owner_id) = (r.repository_id, r.repository_owner_id)
                  and other.workflow = r.workflow and other.run_id = r.run_id and other.run_attempt = r.run_attempt
-                 and other.payload_sha256 <> r.payload_sha256),
-       b.test_id, b.outcome, b.revision, b.branch
+                 and other.payload_sha256 <> r.payload_sha256)
 from test_reports r
-left join test_report_bindings b on b.report_id = r.id and b.issue_key = $3 and b.block_id = $4
 cross join lateral (
-    select ($6::bigint = 0 or r.repository_id = $6) and ($7::bigint = 0 or r.repository_owner_id = $7) as compatible
+    select ($4::bigint = 0 or r.repository_id = $4) and ($5::bigint = 0 or r.repository_owner_id = $5) as compatible
 ) scope
 where lower(r.repository) = lower($1) and r.commit_sha = $2
-  and ($5 = '' or r.project = $5)
-  and (r.run_kind <> 'pull_request' or $8::bigint = 0 or r.pull_request = $8)
-order by r.run_id desc, r.run_attempt desc, r.id desc, b.test_id, b.revision, b.outcome, b.branch`
+  and ($3 = '' or r.project = $3)
+  and (r.run_kind <> 'pull_request' or $6::bigint = 0 or r.pull_request = $6)
+order by r.run_id desc, r.run_attempt desc, r.id desc`
+
+const bindingsAt = `
+select b.report_id, b.block_id, b.test_id, b.outcome, b.revision, b.branch
+from test_report_bindings b
+where b.report_id = any($1::bigint[]) and b.issue_key = $2
+order by b.report_id, b.block_id, b.test_id, b.revision, b.outcome, b.branch`
 
 type attemptKey struct {
 	project           string
@@ -103,73 +105,205 @@ type attemptKey struct {
 	attempt           int
 }
 
-type observedReport struct {
+// Evidence is one read of the test reports at a basis's commit, with each report's declaration
+// list read once, and of their bindings to the checks of one issue. Its Decide and Declarations
+// answer every check of that issue from the one read.
+type Evidence struct {
+	basis   Basis
+	reports []reportAt
+}
+
+type reportAt struct {
 	Observation
 	key        attemptKey
 	compatible bool
-	scoped     []Test
 	repository string
 	files      declaringFiles
+	bound      map[string][]binding
 }
 
-func readObservations(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) ([]observedReport, error) {
-	rows, err := q.Query(ctx, observationsAt, basis.repository, basis.commit, issueKey, checkID, basis.project,
+type binding struct {
+	testID, outcome, branch string
+	revision                int
+}
+
+// ReadEvidence reads the reports at basis's commit that its project and pull request admit, newest
+// run first, and their bindings to issueKey's checks.
+func ReadEvidence(ctx context.Context, q Querier, issueKey string, basis Basis) (Evidence, error) {
+	reports, err := readReports(ctx, q, basis)
+	if err == nil && len(reports) != 0 {
+		err = readBindings(ctx, q, issueKey, reports)
+	}
+	if err != nil {
+		return Evidence{}, fmt.Errorf("read test reports at %s: %w", basis.commit, err)
+	}
+	return Evidence{basis: basis, reports: reports}, nil
+}
+
+func readReports(ctx context.Context, q Querier, basis Basis) ([]reportAt, error) {
+	rows, err := q.Query(ctx, reportsAt, basis.repository, basis.commit, basis.project,
 		basis.repositoryID, basis.repositoryOwnerID, basis.pullRequest)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var reports []observedReport
-	var current *observedReport
+	var reports []reportAt
 	for rows.Next() {
-		var header Observation
-		var project, repository string
+		var r reportAt
+		var project string
 		var inventory []byte
-		var testID, outcome, branch *string
-		var taggedRevision *int
-		var compatible bool
-		if err := rows.Scan(&header.ReportID, &header.RepositoryID, &header.RepositoryOwnerID, &header.RunID, &header.RunAttempt, &header.RunKind,
-			&header.DispatchMode, &header.TestedCommit, &header.Workflow, &header.Publisher,
-			&header.Branch, &project, &repository, &inventory, &compatible, &header.AttemptConflict, &testID, &outcome, &taggedRevision, &branch); err != nil {
+		if err := rows.Scan(&r.ReportID, &r.RepositoryID, &r.RepositoryOwnerID, &r.RunID, &r.RunAttempt, &r.RunKind,
+			&r.TestedCommit, &r.Workflow, &r.Publisher, &r.Branch, &project, &r.repository, &inventory,
+			&r.compatible, &r.AttemptConflict); err != nil {
 			return nil, err
 		}
-		if current == nil || current.ReportID != header.ReportID {
-			files, err := readDeclaringFiles(inventory)
-			if err != nil {
-				return nil, fmt.Errorf("read the declaration list of test report %d: %w", header.ReportID, err)
-			}
-			reports = append(reports, observedReport{
-				Observation: header,
-				key:         attemptKey{project, header.RepositoryID, header.RepositoryOwnerID, header.Workflow, header.RunID, header.RunAttempt},
-				compatible:  compatible,
-				repository:  repository,
-				files:       files,
-			})
-			current = &reports[len(reports)-1]
+		if r.files, err = readDeclaringFiles(inventory); err != nil {
+			return nil, fmt.Errorf("read the declaration list of test report %d: %w", r.ReportID, err)
 		}
-		if testID == nil {
+		r.key = attemptKey{project, r.RepositoryID, r.RepositoryOwnerID, r.Workflow, r.RunID, r.RunAttempt}
+		reports = append(reports, r)
+	}
+	return reports, rows.Err()
+}
+
+func readBindings(ctx context.Context, q Querier, issueKey string, reports []reportAt) error {
+	index := make(map[int64]int, len(reports))
+	for i, r := range reports {
+		index[r.ReportID] = i
+	}
+	rows, err := q.Query(ctx, bindingsAt, slices.Collect(maps.Keys(index)), issueKey)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var block string
+		var b binding
+		if err := rows.Scan(&id, &block, &b.testID, &b.outcome, &b.revision, &b.branch); err != nil {
+			return err
+		}
+		r := &reports[index[id]]
+		if r.bound == nil {
+			r.bound = map[string][]binding{}
+		}
+		r.bound[block] = append(r.bound[block], b)
+	}
+	return rows.Err()
+}
+
+// Decide answers checkID at revision from the reports of basis, reading them once (ReadEvidence).
+func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) (Answer, error) {
+	evidence, err := ReadEvidence(ctx, q, issueKey, basis)
+	if err != nil {
+		return Answer{}, err
+	}
+	return evidence.Decide(checkID, revision), nil
+}
+
+// Decide answers from one report at a time. A report passes only where it holds every test that
+// the basis's declaration list gives the check (Declarations), and each of them passed at
+// revision. Stale declarations stay in the list, but their failures cannot veto another report.
+// Two reports at the commit whose lists of the check differ, where the two lists do not show that
+// the declaring file changed, conflict: neither gives the check a pass.
+func (e Evidence) Decide(checkID string, revision int) Answer {
+	declared, _ := e.follow(nil, checkID)
+	expected := slices.Sorted(maps.Keys(declared[checkID]))
+	conflicted := e.listConflicts(checkID)
+
+	type view struct {
+		Observation
+		scoped []Test
+	}
+	views := make([]view, len(e.reports))
+	conflictsWithCheck := map[attemptKey]struct{}{}
+	for i, r := range e.reports {
+		v := view{Observation: r.Observation}
+		for _, b := range r.bound[checkID] {
+			test := Test{TestID: b.testID, Outcome: b.outcome, Revision: b.revision, Freshness: "fresh"}
+			if test.Revision != revision {
+				test.Freshness = "stale"
+			}
+			v.Tests = appendTest(v.Tests, test)
+			if r.compatible && (e.basis.branchApplies == nil || e.basis.branchApplies(b.branch)) {
+				v.scoped = appendTest(v.scoped, test)
+			}
+		}
+		if r.AttemptConflict && len(v.Tests) != 0 {
+			conflictsWithCheck[r.key] = struct{}{}
+		}
+		views[i] = v
+	}
+
+	var answer Answer
+	var failedAtRevision bool
+	for i, v := range views {
+		r := e.reports[i]
+		v.State, _ = testState(v.Tests, nil)
+		v.Applicable = len(v.scoped) != 0
+		if _, conflict := conflictsWithCheck[r.key]; len(v.Tests) != 0 || conflict {
+			answer.Observations = append(answer.Observations, v.Observation)
+		}
+		if !v.Applicable {
 			continue
 		}
-		test := Test{TestID: *testID, Outcome: *outcome, Revision: *taggedRevision, Freshness: "fresh"}
-		if test.Revision != revision {
-			test.Freshness = "stale"
+		state, freshFailure := testState(v.scoped, expected)
+		failedAtRevision = failedAtRevision || freshFailure
+		if !e.basis.matches(v.Observation) || len(expected) == 0 {
+			continue
 		}
-		current.Tests = appendTest(current.Tests, test)
-		if basis.branchApplies != nil && current.compatible && basis.branchApplies(*branch) {
-			current.scoped = appendTest(current.scoped, test)
+		reason := stateReason(state)
+		if v.AttemptConflict {
+			state, reason = "unknown", "different reports were received for the same run attempt"
+		} else if state == "pass" && conflicted[v.ReportID] {
+			state, reason = "unknown", "another report at this commit lists the check's declarations differently, and the two lists do not show that the declaring file changed"
+		}
+		if stateOrder(state) > stateOrder(answer.State) {
+			answer.State, answer.Reason = state, reason
+			answer.RunID, answer.RunAttempt, answer.RunKind = v.RunID, v.RunAttempt, v.RunKind
+			answer.Repository = r.repository
+			answer.TestedCommit, answer.Workflow, answer.Publisher = v.TestedCommit, v.Workflow, v.Publisher
+			answer.Tests = v.scoped
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	if answer.State == "" {
+		answer.State, answer.Reason = "none", "no report in this basis declares the check"
 	}
-	if basis.branchApplies == nil {
-		for i := range reports {
-			if reports[i].compatible {
-				reports[i].scoped = reports[i].Tests
+	if answer.State == "pass" && failedAtRevision {
+		answer.State, answer.Reason = "unknown", "an applicable report at the same commit failed the current check revision"
+	} else if answer.State != "pass" && answer.RunID != 0 {
+		for _, id := range expected {
+			if !slices.ContainsFunc(answer.Tests, func(test Test) bool { return test.TestID == id }) {
+				answer.MissingTests = append(answer.MissingTests, id)
 			}
 		}
 	}
-	return reports, nil
+	return answer
+}
+
+func (e Evidence) listConflicts(checkID string) map[int64]bool {
+	conflicted := map[int64]bool{}
+	for i, a := range e.reports {
+		if !a.compatible {
+			continue
+		}
+		for _, b := range e.reports[i+1:] {
+			if b.compatible && (a.bindsUnshown(b, checkID) || b.bindsUnshown(a, checkID)) {
+				conflicted[a.ReportID], conflicted[b.ReportID] = true, true
+			}
+		}
+	}
+	return conflicted
+}
+
+func (r reportAt) bindsUnshown(other reportAt, checkID string) bool {
+	for _, b := range r.bound[checkID] {
+		held := slices.ContainsFunc(other.bound[checkID], func(o binding) bool { return o.testID == b.testID && o.revision == b.revision })
+		if !held && !fileChanged(r.files, other.files, b.testID) {
+			return true
+		}
+	}
+	return false
 }
 
 func appendTest(tests []Test, test Test) []Test {
@@ -179,120 +313,9 @@ func appendTest(tests []Test, test Test) []Test {
 	return tests
 }
 
-// Decide answers from one report at a time. The inventory belongs to the exact checkout, so
-// another report can expose a missing declaration, but only a single complete report can pass.
-// Stale declarations stay in the inventory, but their failures cannot veto another report. A
-// report that a later list of the same basis contradicts by leaving out one of its declarations
-// passes nothing, and neither does that later report.
-func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) (Answer, error) {
-	reports, err := readObservations(ctx, q, issueKey, checkID, revision, basis)
-	if err != nil {
-		return Answer{}, fmt.Errorf("read test reports at %s: %w", basis.commit, err)
-	}
-
-	omitted := omissionConflicts(reports, basis)
-	expected := map[string]struct{}{}
-	conflictsWithCheck := map[attemptKey]struct{}{}
-	for _, r := range reports {
-		for _, test := range r.scoped {
-			expected[test.TestID] = struct{}{}
-		}
-		if r.AttemptConflict && len(r.Tests) != 0 {
-			conflictsWithCheck[r.key] = struct{}{}
-		}
-	}
-
-	var answer Answer
-	var failedAtRevision bool
-	for i := range reports {
-		r := &reports[i]
-		r.State, _ = testState(r.Tests, 0)
-		r.Applicable = len(r.scoped) != 0
-		if _, conflict := conflictsWithCheck[r.key]; len(r.Tests) != 0 || conflict {
-			answer.Observations = append(answer.Observations, r.Observation)
-		}
-		if !r.Applicable {
-			continue
-		}
-		state, freshFailure := testState(r.scoped, len(expected))
-		failedAtRevision = failedAtRevision || freshFailure
-		if !basis.matches(r.Observation) {
-			continue
-		}
-		reason := stateReason(state)
-		if r.AttemptConflict {
-			state, reason = "unknown", "different reports were received for the same run attempt"
-		} else if state == "pass" && omitted[r.ReportID] {
-			state, reason = "unknown", "a later declaration list of this basis leaves out a declaring test of the check and does not show that its declaring file changed"
-		}
-		if stateOrder(state) > stateOrder(answer.State) {
-			answer.State, answer.Reason = state, reason
-			answer.RunID, answer.RunAttempt, answer.RunKind = r.RunID, r.RunAttempt, r.RunKind
-			answer.Repository = r.repository
-			answer.TestedCommit, answer.Workflow, answer.Publisher = r.TestedCommit, r.Workflow, r.Publisher
-			answer.Tests = r.scoped
-		}
-	}
-	if answer.State == "" {
-		answer.State, answer.Reason = "none", "no report in this basis declares the check"
-	}
-	if answer.State == "pass" && failedAtRevision {
-		answer.State, answer.Reason = "unknown", "an applicable report at the same commit failed the current check revision"
-	} else if answer.State != "pass" && answer.RunID != 0 {
-		for _, test := range answer.Tests {
-			delete(expected, test.TestID)
-		}
-		if len(expected) != 0 {
-			answer.MissingTests = make([]string, 0, len(expected))
-			for id := range expected {
-				answer.MissingTests = append(answer.MissingTests, id)
-			}
-			slices.Sort(answer.MissingTests)
-		}
-	}
-	return answer, nil
-}
-
-// omissionConflicts names each report of the basis that a later one contradicts, and that later
-// one: the earlier report holds an applicable declaration of the check that the later list leaves
-// out, and the later list does not show that the declaring file changed. Two payloads of one
-// attempt are the attempt conflict instead.
-func omissionConflicts(reports []observedReport, basis Basis) map[int64]bool {
-	conflicted := map[int64]bool{}
-	for _, earlier := range reports {
-		if !earlier.compatible || !basis.matches(earlier.Observation) {
-			continue
-		}
-		for _, later := range reports {
-			if !later.compatible || !basis.matches(later.Observation) || !later.after(earlier.Observation) {
-				continue
-			}
-			for _, test := range earlier.scoped {
-				held := slices.ContainsFunc(later.Tests, func(other Test) bool { return other.TestID == test.TestID })
-				if !held && !fileChanged(earlier.files, later.files, test.TestID) {
-					conflicted[earlier.ReportID], conflicted[later.ReportID] = true, true
-					break
-				}
-			}
-		}
-	}
-	return conflicted
-}
-
-// after answers whether o is of a later run, or a later attempt of the same run, than earlier.
-func (o Observation) after(earlier Observation) bool {
-	return o.RunID > earlier.RunID || o.RunID == earlier.RunID && o.RunAttempt > earlier.RunAttempt
-}
-
-func testState(tests []Test, expected int) (state string, freshFailure bool) {
+func testState(tests []Test, expected []string) (state string, freshFailure bool) {
 	var failure, stale, notRun bool
-	var previous string
-	var declared int
 	for _, test := range tests {
-		if declared == 0 || test.TestID != previous {
-			declared++
-			previous = test.TestID
-		}
 		switch test.Outcome {
 		case "fail":
 			failure = true
@@ -302,14 +325,17 @@ func testState(tests []Test, expected int) (state string, freshFailure bool) {
 		}
 		stale = stale || test.Freshness == "stale"
 	}
+	holdsEvery := !slices.ContainsFunc(expected, func(id string) bool {
+		return !slices.ContainsFunc(tests, func(test Test) bool { return test.TestID == id })
+	})
 	switch {
-	case declared == 0:
+	case len(tests) == 0:
 		return "none", false
 	case failure:
 		return "fail", freshFailure
 	case stale:
 		return "stale", false
-	case notRun || declared < expected:
+	case notRun || !holdsEvery:
 		return "not_run", false
 	default:
 		return "pass", false

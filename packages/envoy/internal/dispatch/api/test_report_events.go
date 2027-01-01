@@ -13,10 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// testReportOpenHeadIssues are the issues of the open pull request whose current head a
-// pull_request report is bound to.
-const testReportOpenHeadIssues = `select distinct h.issue_key from pull_request_heads h
-	where lower(h.repo) = lower($1) and h.number = $2 and h.head_sha = $3 and h.state = 'open' and h.issue_key is not null
+// testReportOpenHeadIssues are the issues of the report's project of the open pull request whose
+// current head a pull_request report is bound to, for the reason testReportMergedIssues gives.
+const testReportOpenHeadIssues = `select distinct h.issue_key from pull_request_heads h join issues i on i.key = h.issue_key
+	where lower(h.repo) = lower($1) and h.number = $2 and h.head_sha = $3 and h.state = 'open' and i.project_key = $4
 	order by 1`
 
 // testReportMergedIssues are the issues of the report's project of each pull request whose
@@ -34,6 +34,7 @@ type headEvidence struct {
 }
 
 type decidingEvidence struct {
+	State      string          `json:"state"`
 	Workflow   string          `json:"workflow"`
 	RunID      int64           `json:"run_id"`
 	RunAttempt int             `json:"run_attempt"`
@@ -47,7 +48,7 @@ type decidingEvidence struct {
 func testReportEventIssues(ctx context.Context, tx pgx.Tx, source testReportSource) ([]string, error) {
 	switch source.kind {
 	case testReportPullRequest:
-		issues, err := issueKeys(ctx, tx, testReportOpenHeadIssues, source.run.Repository, source.pullRequest, source.commit)
+		issues, err := issueKeys(ctx, tx, testReportOpenHeadIssues, source.run.Repository, source.pullRequest, source.commit, source.project)
 		if err != nil {
 			return nil, fmt.Errorf("read the issues of pull request %d's head: %w", source.pullRequest, err)
 		}
@@ -63,8 +64,9 @@ func testReportEventIssues(ctx context.Context, tx pgx.Tx, source testReportSour
 }
 
 // openHeadEvidence answers, for each of issues of the open pull request head that a pull_request
-// report is bound to (testReportEventIssues), the head's evidence as one comparable string. Other
-// reports have none.
+// report is bound to (testReportEventIssues), the head's evidence as one comparable string, from
+// one read of the head's reports for each issue (cireport.ReadEvidence). No report and an
+// accepted list that declares nothing are the same evidence. Other reports have none.
 func (s *server) openHeadEvidence(ctx context.Context, tx pgx.Tx, source testReportSource, issues []string) (map[string]string, error) {
 	if source.kind != testReportPullRequest {
 		return nil, nil
@@ -72,21 +74,22 @@ func (s *server) openHeadEvidence(ctx context.Context, tx pgx.Tx, source testRep
 	basis := cireport.PullRequestHead(source.run.Repository, source.pullRequest, source.commit).WithProject(source.project)
 	evidence := make(map[string]string, len(issues))
 	for _, issue := range issues {
-		declared, err := cireport.SelectDeclarations(ctx, tx, issue, []cireport.Basis{basis})
+		read, err := cireport.ReadEvidence(ctx, tx, issue, basis)
 		if err != nil {
 			return nil, err
 		}
-		checks, err := s.testReportChecksOf(ctx, tx, source.project, issue)
-		if err != nil {
-			return nil, err
-		}
-		held := headEvidence{Declared: declared, Deciding: make(map[string]decidingEvidence, len(declared))}
-		for block := range declared {
-			answer, err := cireport.Decide(ctx, tx, issue, block, checks[block].Version, basis)
+		held := headEvidence{Deciding: map[string]decidingEvidence{}}
+		if declared := read.Declarations(); len(declared) != 0 {
+			checks, err := s.testReportChecksOf(ctx, tx, source.project, issue)
 			if err != nil {
 				return nil, err
 			}
-			held.Deciding[block] = decidingEvidence{Workflow: answer.Workflow, RunID: answer.RunID, RunAttempt: answer.RunAttempt, Tests: answer.Tests}
+			held.Declared = declared
+			for block := range declared {
+				answer := read.Decide(block, checks[block].Version)
+				held.Deciding[block] = decidingEvidence{State: answer.State, Workflow: answer.Workflow, RunID: answer.RunID,
+					RunAttempt: answer.RunAttempt, Tests: answer.Tests}
+			}
 		}
 		raw, err := json.Marshal(held)
 		if err != nil {
@@ -100,26 +103,30 @@ func (s *server) openHeadEvidence(ctx context.Context, tx pgx.Tx, source testRep
 // appendTestReportRecorded appends test_report.recorded on each of issues, the issues the write
 // locked (testReportEventIssues): for a pull_request report, on each whose open head's evidence the
 // stored report changed (before is openHeadEvidence before the insert), and for a main report, on
-// each, since each one's pull request merged at the tested commit.
+// each, since each one's pull request merged at the tested commit. It answers the appended events,
+// which the caller publishes once its transaction commits.
 func (s *server) appendTestReportRecorded(ctx context.Context, tx pgx.Tx, actor model.Actor, source testReportSource,
 	report cireport.Report, id int64, issues []string, before map[string]string,
-) error {
+) ([]model.Event, error) {
 	if source.kind == testReportPullRequest {
 		after, err := s.openHeadEvidence(ctx, tx, source, issues)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		issues = slices.DeleteFunc(slices.Clone(issues), func(issue string) bool { return before[issue] == after[issue] })
 	}
+	appended := make([]model.Event, 0, len(issues))
 	for _, issue := range issues {
-		if _, err := s.AppendEvent(ctx, tx, model.TestReportRecorded.New(core.IssueOwner(issue).Event(actor), actor, model.TestReportRecordedEventPayload{
+		event, err := s.AppendEvent(ctx, tx, model.TestReportRecorded.New(core.IssueOwner(issue).Event(actor), actor, model.TestReportRecordedEventPayload{
 			ReportID: id, Repository: report.Repository, RunKind: report.RunKind, RunID: report.RunID, RunAttempt: report.RunAttempt,
 			CommitSHA: source.commit, PullRequest: source.pullRequest,
-		})); err != nil {
-			return fmt.Errorf("append test_report.recorded on %s: %w", issue, err)
+		}))
+		if err != nil {
+			return nil, fmt.Errorf("append test_report.recorded on %s: %w", issue, err)
 		}
+		appended = append(appended, event)
 	}
-	return nil
+	return appended, nil
 }
 
 func issueKeys(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]string, error) {

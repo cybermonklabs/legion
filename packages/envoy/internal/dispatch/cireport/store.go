@@ -31,7 +31,6 @@ type Report struct {
 	RunID             int64
 	RunAttempt        int
 	RunKind           string
-	DispatchMode      string
 	Branch            string
 	PullRequest       int64
 	PayloadSHA256     string
@@ -56,17 +55,17 @@ with added as (
     insert into test_reports (
         project, repository, repository_id, repository_owner_id, commit_sha, tested_sha,
         workflow, publisher, event, ref, check_run_id, run_id, run_attempt, run_kind,
-        branch, pull_request, payload_sha256, payload, receipt, dispatch_mode
+        branch, pull_request, payload_sha256, payload, receipt
     )
     values ($1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10, $11, $12, $13, $14,
-        $15, nullif($16::bigint, 0), $17, $18::jsonb, coalesce($19::jsonb, '{}'::jsonb), nullif($20::text, ''))
+        $15, nullif($16::bigint, 0), $17, $18::jsonb, coalesce($19::jsonb, '{}'::jsonb))
     on conflict (project, lower(repository), repository_id, repository_owner_id, workflow, run_id, run_attempt, payload_sha256) do nothing
     returning id
 ), bindings as (
     insert into test_report_bindings (report_id, issue_key, block_id, revision, test_id, outcome, branch)
     select added.id, binding.*
-    from added cross join unnest($21::text[], $22::text[], $23::bigint[], $24::text[], $25::text[], $26::text[]) as binding
+    from added cross join unnest($20::text[], $21::text[], $22::bigint[], $23::text[], $24::text[], $25::text[]) as binding
 )
 select id from added`
 
@@ -82,7 +81,7 @@ func Insert(ctx context.Context, q Querier, report Report, bindings []Binding) (
 	err = q.QueryRow(ctx, insertReport,
 		report.Project, report.Repository, report.RepositoryID, report.RepositoryOwnerID, report.Commit, report.TestedCommit,
 		report.Workflow, report.Publisher, report.Event, report.Ref, report.CheckRunID, report.RunID, report.RunAttempt, report.RunKind,
-		report.Branch, report.PullRequest, report.PayloadSHA256, report.Payload, report.Receipt, report.DispatchMode,
+		report.Branch, report.PullRequest, report.PayloadSHA256, report.Payload, report.Receipt,
 		issues, blocks, revisions, tests, outcomes, branches,
 	).Scan(&id)
 	if err == nil {
