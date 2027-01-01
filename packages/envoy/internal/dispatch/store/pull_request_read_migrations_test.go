@@ -13,6 +13,8 @@ import (
 // pull_request_texts.
 const pullRequestTextsRepositoryIDsVersion = 20261130131134
 
+const attributionReadingVersion = 20261130131127
+
 // pullRequestReadMigrations are the migrations of the pull request heads' reads of GitHub, from
 // the mark of a row a read wrote to the repository ids of the texts, in version order.
 var pullRequestReadMigrations = []int{

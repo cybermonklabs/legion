@@ -40,7 +40,6 @@
 ["TestARedeployOfTheRevertRunsTheDownFilesWithoutTheDelete"]	1800
 ["TestARefusalStampLogsNoDeliveryChange"]	1800
 ["TestAReleasedConnectionKeepsNoLargeArguments"]	1800
-["TestARenameMovesTheTexts"]	1800
 ["TestARepairBehindAnOldSnapshotEndsWithItsLockTimeout"]	1800
 ["TestARequestsLineCountsEveryStatementItRanAndTheirTime"]	1800
 ["TestARequestsLineCountsItsWaitForAPooledConnection"]	1800
@@ -449,8 +448,6 @@
 ["TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch"]	1800
 ["TestTheTablesThisChildsMigrationsTouch"]	1800
 ["TestTheTemplateDropsEndByTheirDeadlineWhenTheServerNeverAnswers"]	1800
-["TestTheTextsGoWithTheirResultsRow"]	1800
-["TestTheTextsTriggerReadsTheKeysFromTheTexts"]	1800
 ["TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock"]	1800
 ["TestTheTriggerStoresTheTitleTheEventsReadAnswered"]	1800
 ["TestTheValidationsRollbackMakesTheCheckNotValidAgainReadingNoRow"]	1800

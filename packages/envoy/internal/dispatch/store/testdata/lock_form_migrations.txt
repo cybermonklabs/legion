@@ -163,3 +163,7 @@
 20270101082501_drop_event_notifications.up.sql
 20270101114856_check_ins.up.sql
 20270101125500_insert_pass.up.sql
+20270101141501_drop_merge_bot_claim_tables.up.sql
+20270101141502_drop_merge_window_queues.up.sql
+20270101141503_drop_merge_bot_staging_prefixes.up.sql
+20270101141504_drop_pull_request_texts.up.sql
