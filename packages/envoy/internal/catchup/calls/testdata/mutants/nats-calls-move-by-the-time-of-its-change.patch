@@ -4,13 +4,13 @@
 # must fail: TestALossSinceTheMoveBringsItsGap/between_the_opening_and_the_change
 --- a/packages/envoy/internal/catchup/calls/move.go
 +++ b/packages/envoy/internal/catchup/calls/move.go
-@@ -66,9 +66,6 @@
+@@ -65,9 +65,6 @@
  	if start := change.Start; start != nil {
  		record.log, record.start, record.startKnown, record.topics = start.Log, start.Seq, start.Reason == "", start.Topics
  		record.began = change.At
 -		if opened.Before(record.began) {
 -			record.began = opened
 -		}
- 	}
- 	return record
- }
+ 		if !start.At.IsZero() {
+ 			record.began = start.At
+ 		}

@@ -204,9 +204,7 @@ test("general Row draws a bullet, a named check status, or a named kind mark", (
 
   rerender(<Row mark={{ kind: "requirement", word: "Requirement" }} title="Words" />);
   const kind = within(mark).getByRole("img", { name: "Requirement" });
-  expect(kind.querySelector('[data-kind-mark="requirement"]')?.getAttribute("aria-hidden")).toBe(
-    "true"
-  );
+  expect(kind.getAttribute("data-kind-mark")).toBe("requirement");
   expect(screen.queryByRole("button")).toBeNull();
 });
 
