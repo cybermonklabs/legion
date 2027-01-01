@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"time"
 )
 
 type options struct {
@@ -22,6 +23,7 @@ type options struct {
 	refPrefix, since, until                                              string
 	sharedCache                                                          string
 	stagingChecks                                                        []string
+	checkWait                                                            time.Duration
 	githubTokenCommand                                                   string
 	mainRef                                                              string
 	sourceManifest                                                       string

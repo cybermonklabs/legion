@@ -594,7 +594,7 @@ func TestStagingRetainsLegEvidenceWhenCIOKIsPresent(t *testing.T) {
 			r.Jobs[i].Conclusion = "failure"
 		}
 	}
-	r.Checks = stagingChecksOf(t, r.Jobs, r.ExpectedSHA)
+	r.Checks = stagingChecksOf(t, r.Jobs, r.ExpectedSHA, r.Run)
 	r.Caches["bazel-bep"] = stagingCache{}
 	out := checkStaging(&r, options{})
 	if len(out.unknown) != 0 || len(out.failures) != 1 || !strings.Contains(out.failures[0], "listed check ci-ok failed at staging commit") {

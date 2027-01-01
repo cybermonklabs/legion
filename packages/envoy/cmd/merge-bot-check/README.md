@@ -4,7 +4,8 @@ Run from `packages/envoy`.
 
 ```sh
 go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json --run "$run" --sha "$staged_sha" \
-  --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" [--shared-cache required|none] [--staging-check NAME]...
+  --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" [--shared-cache required|none] [--staging-check NAME]... \
+  [--check-wait DURATION]
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
   --before ruleset-before.json --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
   --window-app-id "$WINDOW_APP_ID" --window-check merge-window
@@ -52,15 +53,39 @@ the checks Dispatch posts itself: `merge-window`, `Legion merge order`, Dispatch
 verification, and `merge-bot` unless the rules also take it from an App other than the bot's.
 Each listed check is found by name and by the App the rules take it from, with the newest status
 of the name beside its runs. A check run whose `head_sha` is another commit, or a status whose
-`url` names another commit or none, counts as absent. A check that failed, is absent or ended with
-no result fails the staging; one that still runs is UNKNOWN; and one listed check must end with
-success. A record keeps the list and what it read, so a record taken before this reading cannot
-pass. In a window, the journal's verdict of each staging that a run gives is compared with this
-reading at the commit of the run the staging ended on. `passed` needs every listed check to pass.
-`lands`, `leaves`, `splits` and `unknown` need a listed check that failed: a check that is absent
-or ended with no result, or a list with no success, is no result for the bot, not a failure. The
-one exception is a run that ended at a job's time limit (cancelled, with a job `timed_out`), which
-the bot takes for the failure.
+`url` names another commit or none, counts as absent. A check that failed, or ended with no
+result, fails the staging, and one listed check must end with success. A check that is absent,
+still runs or completed with no conclusion is one the bot waits for: until twice the deployment's
+wait for a listed check (`--check-wait`, the bot's `DISPATCH_MERGE_BOT_CHECK_WAIT`, 10 minutes by
+default, above zero and under 15 minutes) after the staging run completed, by GitHub's
+`updated_at` of the completed run. Read before that end, such a check is UNKNOWN, as the bot still
+waits; read at or after it, it fails the staging with no result. Beside a failed listed check the
+bot waits for nothing, and such a check is UNKNOWN. A record keeps the list, the wait, the time the
+checks were read and what it read, so a record taken before this reading cannot pass; a replay
+refuses another `--check-wait`, and gives its wait to a record that holds none.
+
+A staging pushed more than once tests the same commit on each push's branch, and the commit keeps
+every push's checks; after a landing, main's runs test it too. The bot counts the push's own: a
+check run of GitHub Actions whose check suite ran on the push's branch, by GitHub's list of the
+Actions runs at the commit, which each read of the checks records; another App's check run that
+GitHub neither started nor completed before the push was intended; and a status that GitHub did
+not set before then. A single run counts the Actions checks of its run's branch, the newest of
+each name there, so a later push's run or main's does not hide the push's. Its record holds no
+time of its push, so for a later push (the last part of the branch is above 1) another App's check
+or a status is UNKNOWN; the window reads that time from the journal.
+
+In a window (`--ref-prefix`, which refuses `--check-wait`), the journal's verdict of each staging
+that a run gives is compared with this reading at the commit of the run the staging ended on, of
+the push that run tested, as the checks stood at the journal's time of the verdict, the staging's
+`ended_at`: the newest check run of each name and App that had started by then, one not completed
+by then (with one second for the clocks) still running, and the statuses set by then. The checks
+must have been read after that time, and each check run of the list must give its start; else the
+comparison is UNKNOWN. The window reads the repository's rules once. The bot gives a run's verdict
+only once it waits for no listed check, so `passed` needs every listed check to pass, and any
+verdict beside an absent or running check fails. `lands`, `leaves`, `splits` and `unknown` need a
+listed check that failed: a check that ended with no result, or a list with no success, is no
+result for the bot, not a failure. The one exception is a run that ended at a job's time limit
+(cancelled, with a job `timed_out`), which the bot takes for the failure.
 
 New records keep their selectors.
 For older records, use the same selector flags with `--from-file`.

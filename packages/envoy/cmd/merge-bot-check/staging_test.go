@@ -102,7 +102,7 @@ func TestStagingPackageJobsInRunAndWindow(t *testing.T) {
 				tc.edit(entry)
 			}
 			entry.JobsTotal = new(len(entry.Jobs))
-			entry.Checks = stagingChecksOf(t, entry.Jobs, windowSHA)
+			entry.Checks = stagingChecksOf(t, entry.Jobs, windowSHA, entry.Run)
 			cache := *entry.BazelBEP
 			record := stagingRecord{
 				Run: entry.Run, ExpectedSHA: windowSHA, LatestAttempt: 1, Bot: &stagingBot,
@@ -562,7 +562,7 @@ func TestStagingNativeReplayNeedsTheJobCount(t *testing.T) {
 			record := stagingRecord{
 				Run: fixture.Run, ExpectedSHA: fixture.ExpectedSHA, LatestAttempt: 1, Bot: fixture.Bot,
 				Caches: map[string]stagingCache{"bazel-bep": evidence}, Jobs: tc.jobs, JobsTotal: tc.total,
-				Checks: stagingChecksOf(t, tc.jobs, fixture.ExpectedSHA),
+				Checks: stagingChecksOf(t, tc.jobs, fixture.ExpectedSHA, fixture.Run),
 			}
 			out := checkStaging(&record, options{actions: fixtureActions(t)})
 			found := slices.ContainsFunc(out.unknown, func(line string) bool { return tc.want != "" && strings.Contains(line, tc.want) })

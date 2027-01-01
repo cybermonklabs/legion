@@ -105,9 +105,13 @@ func collectStagingWindow(ctx context.Context, c *apiClient, o options, w *stagi
 	if err := readWindowActivity(ctx, c, w); err != nil {
 		return err
 	}
-	// The checks at each commit a run of the workflow tested, read once per commit: the verdict of
-	// spec R21 that the journal's verdict is compared with.
+	// The checks at each commit a run of the workflow tested, read once per commit under the rules
+	// read once for the window: the verdict of spec R21 that the journal's verdict is compared with.
 	checks := map[string]*stagingChecks{}
+	var branch string
+	var rules []branchRule
+	var rulesErr error
+	rulesRead := false
 	for i := range w.Pushes {
 		if w.Pushes[i].Runs, w.Pushes[i].RunsTotal, err = c.windowRuns(ctx, w.Repo, *w.Actions, w.Pushes[i]); err != nil {
 			return err
@@ -119,7 +123,11 @@ func collectStagingWindow(ctx context.Context, c *apiClient, o options, w *stagi
 				continue
 			}
 			if checks[sha] == nil {
-				checks[sha] = c.readStagingChecks(ctx, w.Repo, sha)
+				if !rulesRead {
+					branch, rules, rulesErr = c.readStagingRules(ctx, w.Repo)
+					rulesRead = true
+				}
+				checks[sha] = c.readCommitChecks(ctx, w.Repo, sha, branch, rules, rulesErr)
 			}
 			r.Checks = checks[sha]
 		}
@@ -619,41 +627,58 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		if r.Run.HeadSHA == s.SHA {
 			timedOut := cievidence.Conclusion(r.Run.Conclusion) == cievidence.ConclusionCancelled &&
 				slices.ContainsFunc(r.Jobs, func(j job) bool { return cievidence.Conclusion(j.Conclusion).IsExactTimeout() })
-			checkWindowVerdict(out, s, id, r.Checks, list, s.SHA, timedOut)
+			checkWindowVerdict(out, s, at.push, id, r.Checks, list, s.SHA, timedOut)
 		}
 	}
 }
 
 // checkWindowVerdict compares the verdict the bot's journal records for staging s with the verdict
-// of spec R21 at the commit of run id, the run the staging ended on: the checks of the list at that
-// commit (readListedChecks), not the run's conclusion or its verdict job's. A passed staging needs
-// each of them to pass and one to succeed. Any other verdict a run gives (lands, leaves, splits or
-// unknown) is a failure of the group, and needs one of them to fail: one that is absent or ended
-// with no result, or a list with no success, is no failure, and the bot gives such a run no result
-// (#20564 mergebot.judgeStagingChecks), which sends no pull request out of its group. The one
-// exception is a run that ended at a job's time limit, timedOut: the run concluded cancelled with a
-// job timed_out, and the bot takes that for the failure where no listed check still runs and not
-// each passed (mergebot judgeStagingChecksRun's stored timeout). Checks that still run, or that
-// were not read, leave the comparison unread.
-func checkWindowVerdict(out *result, s *stagingRead, id int64, checks *stagingChecks, list []string, sha string, timedOut bool) {
-	listed := readListedChecks(checks, list, sha)
-	passed := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed
-	failed, noPass, running := listed.of(listedFailed), listed.of(listedNoPass), listed.of(listedRunning)
+// of spec R21 at the commit of run id, the run of push the staging ended on: the checks of the list
+// at that commit as they stood at the journal's time of the verdict, the staging's ended_at, and,
+// where the staging pushed more than once, those of push (readListedChecks), not the run's
+// conclusion or its verdict job's. The bot gives a run's verdict only once no listed check is one
+// it waits for, absent or still running (#20564 mergebot githubGroupTester.step). A passed staging
+// needs each of them to pass and one to succeed. Any other verdict a run gives (lands, leaves,
+// splits or unknown) is a failure of the group, and needs one of them to fail: one that ended with
+// no result, or a list with no success, is no failure, and the bot gives such a run no result
+// (mergebot.judgeStagingChecks), which sends no pull request out of its group. The one exception is
+// a run that ended at a job's time limit, timedOut: the run concluded cancelled with a job
+// timed_out, and the bot takes that for the failure where no listed check still runs and not each
+// passed (mergebot judgeStagingChecksRun's stored timeout). Checks that were not read, or that the
+// reading cannot tell, leave the comparison unread.
+func checkWindowVerdict(out *result, s *stagingRead, push stagingPushRead, id int64, checks *stagingChecks, list []string, sha string, timedOut bool) {
 	unread := func(reasons ...string) {
 		for _, reason := range reasons {
 			out.unread("the verdict of staging %s is unread at run %d's commit: %s", s.ID, id, reason)
 		}
 	}
+	if s.EndedAt == nil {
+		unread("the journal records no time of the verdict")
+		return
+	}
+	scope := checksScope{at: *s.EndedAt}
+	if len(s.Pushes) >= 2 {
+		scope.branch, scope.since = push.Ref, push.IntendedAt
+		if scope.since.IsZero() && push.SentAt != nil {
+			scope.since = *push.SentAt
+		}
+	}
+	listed := readListedChecks(checks, list, sha, scope)
+	passed := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed
+	failed, noPass := listed.of(listedFailed), listed.of(listedNoPass)
+	waiting, unreadLines := listed.of(listedAbsent, listedRunning), listed.of(listedUnread)
 	switch {
-	case passed && len(failed)+len(noPass) > 0:
+	case passed && len(failed)+len(noPass)+len(waiting) > 0:
 		out.fail("the journal records staging %s's verdict %s, but run %d's commit has no pass by its listed checks: %s", s.ID, s.Verdict, id,
-			strings.Join(listed.of(listedFailed, listedNoPass), "; "))
+			strings.Join(listed.of(listedFailed, listedNoPass, listedAbsent, listedRunning), "; "))
 	case listed.unread() != "":
 		unread(listed.unread())
-	case passed, len(running) > 0 && len(failed) == 0:
-		unread(running...)
-	case len(failed) > 0:
-		// A failed listed check fails the group; the bot waits for no check that still runs.
+	case len(unreadLines) > 0 && (passed || len(failed) == 0):
+		unread(unreadLines...)
+	case passed, len(failed) > 0:
+		// A failed listed check fails the group; the bot waits for no check once one failed.
+	case len(waiting) > 0:
+		out.fail("the journal records staging %s's verdict %s, but no listed check failed at run %d's commit %s: %s", s.ID, s.Verdict, id, sha, strings.Join(waiting, "; "))
 	case timedOut && len(noPass) > 0:
 		// The run ended at a job's time limit, and the bot takes that for the failure.
 	case len(noPass) > 0:

@@ -535,6 +535,13 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 				pushJSON(fixture.Pushes[2]),
 				activity("refs/heads/automation/merge-bot/"+windowS0+"/1", "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "branch_creation", "2026-12-19T22:01:05Z"),
 			})
+		case r.URL.Path == "/repos/acme/widgets/actions/runs" && query.Get("branch") == "":
+			// GitHub's list of the Actions runs at a commit, of any branch, as the fixture records it.
+			list := []actionsRunAt{}
+			if c := checks[query.Get("head_sha")]; c != nil && c.ActionsRuns != nil {
+				list = c.ActionsRuns
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "workflow_runs": list})
 		case r.URL.Path == "/repos/acme/widgets/actions/runs":
 			s.mu.Lock()
 			s.runsReads = append(s.runsReads, query.Get("branch")+"@"+query.Get("head_sha"))
@@ -635,6 +642,11 @@ func TestStagingWindowConfiguredRepository(t *testing.T) {
 					r := &p.Runs[j]
 					r.Run.Path, r.Run.HeadBranch, r.Run.Actor = workflow, replace(r.Run.HeadBranch), &bot
 					r.Run.HeadRepository.FullName = "acme/widgets"
+					if r.Checks != nil {
+						for k := range r.Checks.ActionsRuns {
+							r.Checks.ActionsRuns[k].HeadBranch = replace(r.Checks.ActionsRuns[k].HeadBranch)
+						}
+					}
 					r.Jobs[0].Name = jobName
 					for k := range r.Jobs[0].Steps {
 						if r.Jobs[0].Steps[k].Name == "Build and test" {
@@ -767,6 +779,21 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 			}
 			if recorded.ActivityReadTo == nil || !recorded.ActivityReadTo.Equal(time.Date(2026, 12, 19, 22, 1, 5, 0, time.UTC)) {
 				t.Errorf("recorded activity read to %v, want the first entry before the window's start", recorded.ActivityReadTo)
+			}
+			// The live read stamps the checks with the clock as it read them; the fixture holds the
+			// time of its own read. Each run's checks must hold a time, and the rest must be the
+			// fixture's.
+			for i := range recorded.Pushes {
+				for j := range recorded.Pushes[i].Runs {
+					checks := recorded.Pushes[i].Runs[j].Checks
+					if checks == nil || i >= len(fixture.Pushes) || j >= len(fixture.Pushes[i].Runs) || fixture.Pushes[i].Runs[j].Checks == nil {
+						continue
+					}
+					if checks.ReadAt == nil || checks.ReadAt.IsZero() {
+						t.Errorf("the checks of run %d record no time of their read", recorded.Pushes[i].Runs[j].Run.ID)
+					}
+					checks.ReadAt = fixture.Pushes[i].Runs[j].Checks.ReadAt
+				}
 			}
 			for _, part := range []struct {
 				name      string

@@ -134,9 +134,13 @@ type stagingRecord struct {
 	// StagingChecks is the deployment's own list of the checks a staging commit must pass
 	// (--staging-check); nil is the default list, from the rules. Checks is what spec R21's verdict
 	// reads at the staging commit.
-	StagingChecks []string             `json:"staging_checks,omitempty"`
-	Checks        *stagingChecks       `json:"checks,omitempty"`
-	Window        *stagingWindowRecord `json:"-"`
+	StagingChecks []string       `json:"staging_checks,omitempty"`
+	Checks        *stagingChecks `json:"checks,omitempty"`
+	// CheckWait is the deployment's wait for a listed check (--check-wait, the bot's
+	// DISPATCH_MERGE_BOT_CHECK_WAIT) as a Go duration: the bot waits twice that from the run's
+	// completion for a listed check to end.
+	CheckWait string               `json:"check_wait,omitempty"`
+	Window    *stagingWindowRecord `json:"-"`
 }
 
 type pullRequest struct {
