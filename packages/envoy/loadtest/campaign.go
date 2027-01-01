@@ -8234,10 +8234,9 @@ In order:
      DISPATCH_MEANING_GRAPH_BUILD_CPUS an eighth of its vCPUs (at least 1),
      DISPATCH_MEANING_GRAPH_BUILD_WORKERS 0, DISPATCH_MEANING_PREWARM_SCOPE the shape's scope and
      DISPATCH_MEANING_PREWARM_SESSIONS the session count below at that scope. Every run, the base's
-     control too, and every prepared copy also take DISPATCH_VERSION_PASS at -version-pass:
-     production's value on the day of the calibration, or another for the reason that
-     -version-pass-reason gives. The campaign does not read production's value, so run.json's rule
-     for it is "the value given with -version-pass", then that reason or, without one, the
+     control too, and every prepared copy also take DISPATCH_VERSION_PASS at -version-pass, off, so
+     that no server packs stored versions in a measured hour. run.json's rule for it is "the value
+     given with -version-pass", then -version-pass-reason's reason or, without one, the
      rehearsal's reason or "for a dry run". The base's control also takes
      DISPATCH_FILE_SEARCH all, as every shape's dispatch_env must give it: the record of each prepared
      copy has file_search all, and a new campaign refuses a table with a shape that gives another
@@ -8614,7 +8613,7 @@ A common defect stays held until -first-passed.`)
 	degradedEvidence := fs.String("degraded-mark-evidence", "", "request lines of the head's build, a log of a run of it while a meaning graph was cold, of which a search answer must carry search_degraded= (required)")
 	rulesSeed := fs.String("rules-seed-dsn-file", "", "a file holding the DSN of a seed the run's build migrated, on which each dump's check for tables with no copy rule runs (required)")
 	namedChanges := fs.String("named-changes", "", "judge -named-changes's file of the named changes the head's build carries, given to the judge of every run but the base's control (required)")
-	versionPass := fs.String("version-pass", "", "on or off, the value of DISPATCH_VERSION_PASS: production's on the day of the calibration, or another for a -version-pass-reason (required, with no default; the whole campaign keeps it): each copy is prepared and each run made with it, the base's control too, each run's run.json records it, and a run whose record lacks it does not count")
+	versionPass := fs.String("version-pass", "", "off, the value of DISPATCH_VERSION_PASS on every copy, so that no server packs stored versions in a measured hour (required, with no default; on is refused): each copy is prepared and each run made with it, the base's control too, each run's run.json records it, and a run whose record lacks it does not count")
 	versionPassReason := fs.String("version-pass-reason", "", "why -version-pass has its value whatever production's is, which each run's run.json gives as its rule (default: none, and the rule names the flag, and a dry run as one)")
 	serverCommit := fs.String("server-commit", "", "the commit of the head's Dispatch build, at which meaning-bounds reads each kind's exact-read bound and the depth constants (required; with -resume, the next dump's server commit where the architect and the check's owner gave one after a recall check missed, whatever its depths, or a server-code fix's)")
 	repo := fs.String("repo", "", "the git repository holding -server-commit, which meaning-bounds reads (required)")
@@ -9235,8 +9234,8 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 			return fmt.Errorf("-%s is empty: the guard and the recall check take a literal prefix, never an empty one", p.flag)
 		}
 	}
-	if cfg.VersionPass != "on" && cfg.VersionPass != "off" {
-		return fmt.Errorf("-version-pass %q is neither on nor off, the two values of %s", cfg.VersionPass, tableVersionPassEnv)
+	if cfg.VersionPass != "off" {
+		return fmt.Errorf("-version-pass %q: every copy runs with %s=off, so that no server packs stored versions in a measured hour", cfg.VersionPass, tableVersionPassEnv)
 	}
 	var err error
 	if cfg.StorageCap, cfg.StorageCapSource, err = campaignStorageCap(in.storageCap, in.storageCapSource); err != nil {

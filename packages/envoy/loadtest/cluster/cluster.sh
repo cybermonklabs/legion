@@ -148,6 +148,9 @@
 #       define; a NAME both flags give is refused. state.json's production_env keeps each, NAME:
 #       {value, set} and, where set is false, why (the build and the count of settings it lists),
 #       which up also says; dispatch_env takes those set.
+#       One of the two flags has to give DISPATCH_VERSION_PASS=off, and up refuses a run with
+#       another value or none: a build that has the version pass runs it where no value is given,
+#       and a server that packs stored versions in a measured hour changes what the hour measures.
 #       With --database cloudsql, the database is one outside the pod that the run names by
 #       address and login, such as a scratch regional copy of production, rather than a Postgres pod:
 #   cluster.sh up ... --database cloudsql --db-host HOST --db-instance INSTANCE --db-login-secret NAME
@@ -2174,7 +2177,7 @@
 # memory, pools}], pods: [{pod, deployment, roles}], version_pass: {flag, value, set}}, each Dispatch
 # Deployment with its pod size and the pool sizes the run set (by setting), each Dispatch pod the step
 # saw, and the DISPATCH_VERSION_PASS that the servers got: the flag that gave it, its value and whether
-# the build took it, with why where it did not or no flag gave it; background-start.json
+# the build took it, with why where it did not; background-start.json
 # and background-end.json, loadgen background's counts of each loop's owed work (see `loadgen
 # background -h`), and for a run of --background-multiple the pre-window phase's phase.json
 # ({multiple, duration, embed_pending, stub_embed, pods: [{pod, deployment, scaled_at,
@@ -4671,9 +4674,15 @@ dispatch_env_split() {
   dispatch_env_compatible "$(jq -c --argjson p "$PRODUCTION_ENV_JSON" '. + $p' <<<"$DISPATCH_ENV_JSON")" "$CMD"
 }
 
-version_pass_said() {
-  jq -en --argjson d "$DISPATCH_ENV_JSON" --argjson p "$PRODUCTION_ENV_JSON" '$d + $p | has("DISPATCH_VERSION_PASS")' >/dev/null ||
-    note "$CMD: neither --production-env nor --dispatch-env gives DISPATCH_VERSION_PASS, so the run's record will hold no value of DISPATCH_VERSION_PASS; its servers run the default of their build"
+# version_pass_off refuses a run whose servers may run the version pass. derive and calibrate start
+# no server and take neither flag.
+version_pass_off() {
+  local given
+  case $CMD in derive | calibrate) return 0 ;; esac
+  given=$(jq -rn --argjson d "$DISPATCH_ENV_JSON" --argjson p "$PRODUCTION_ENV_JSON" '$d + $p | .DISPATCH_VERSION_PASS // ""') ||
+    die "$CMD: reading DISPATCH_VERSION_PASS from the run's settings failed"
+  [ "$given" = off ] ||
+    die "$CMD: DISPATCH_VERSION_PASS is '$given': give --production-env DISPATCH_VERSION_PASS=off. A build that has the version pass runs it where no value is given, and a server that packs stored versions in a measured hour changes what the hour measures"
 }
 
 dispatch_env_compatible() {
@@ -8478,6 +8487,7 @@ up_run() {
       die "all: LOADTEST_REPLAY_ISSUE is not set: set it to the issue the replay's parts are file artifacts of (the manifest names none)"
   fi
 
+  version_pass_off
   [ -z "${UP_CHECK_ONLY:-}" ] || return 0
   set_run "lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)"
   kube_lock_take
@@ -9791,8 +9801,7 @@ replay_layout_json() {
   for pod in $REPLAY_LOG_SEEN; do printf '%s\t%s\n' "$pod" "${REPLAY_POD_DEPLOYMENT[$pod]:-}"; done |
     deployments_jq '{layout: (.layout // "all"), deployments: [deployments[] | {name, roles, replicas, cpu, memory, pools}],
         version_pass: ("DISPATCH_VERSION_PASS" as $n | (.production_env // {})[$n] as $p | (.dispatch_env // {})[$n] as $e
-          | if $p != null then {flag: "--production-env"} + $p elif $e != null then {flag: "--dispatch-env", value: $e, set: true}
-            else {flag: null, value: null, set: false, why: "neither --production-env nor --dispatch-env gives \($n), so the servers run the default of their build"} end)}
+          | if $p != null then {flag: "--production-env"} + $p else {flag: "--dispatch-env", value: $e, set: true} end)}
       | .deployments as $d | . + {pods: [$seen | split("\n")[] | select(. != "") | split("\t") | {pod: .[0], deployment: .[1]} as $p
         | $p + {roles: ([$d[] | select(.name == $p.deployment) | .roles][0] // [])}]}' \
       --rawfile seen /dev/stdin >"$dir/layout.json"
@@ -10617,7 +10626,8 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" "$@"
+  dispatch_env_split "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-} why
   case ${OPT[profile]:-} in
@@ -11143,7 +11153,6 @@ cmd_tenfold() {
   HUB_CLAIM_GI=$HUB_NEED_GI HUB_CLAIM_WHY="; $HUB_NEED_WORDS"
   hub_claim_given tenfold "$HUB_NEED_GI" "$HUB_NEED_WORDS"
   note "tenfold: each hub claim is ${HUB_CLAIM_GI}Gi: $HUB_NEED_WORDS"
-  version_pass_said
   RUN_TAKEN=""
   trap tenfold_exit EXIT
   exit_on_signal

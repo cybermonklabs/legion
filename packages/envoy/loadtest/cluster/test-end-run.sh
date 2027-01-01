@@ -289,6 +289,7 @@ main() { echo 1800000000 >"$FAKE_DIR/clock"; PREPARE_M1=test-m1 PREPARE_M1_DELET
 }
 
 part_named_derive() {
+  local up_args=("${no_server_args[@]}")
   local prep=${cloudsql_prefix}prep1-a1b2c3
   reset_fake
   export LOADTEST_CLUSTER_ROOT=$tmp/root-named-derive FAKE_FAST_SLEEP='300 70 30 10'
