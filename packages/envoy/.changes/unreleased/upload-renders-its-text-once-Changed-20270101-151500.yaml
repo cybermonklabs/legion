@@ -3,4 +3,4 @@ body: |-
   **An upload that replaces a document writes each of its two texts once.** The server wrote the uploaded document and the document before it as Markdown twice each. A heading that an upload leaves as it is also keeps the id that an open page gave it, so the page does not write that id again.
 time: 2027-01-01T15:15:00Z
 custom:
-  Issue: INFRA-7430
+  Issue: upload-renders-its-text-once
