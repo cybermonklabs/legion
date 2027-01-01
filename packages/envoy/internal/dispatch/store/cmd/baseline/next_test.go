@@ -205,7 +205,7 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
 
 	full := recordOf(nextName, 1, 1_000_000)
-	full.Set.Time = 12 * time.Second
+	full.Set.Time = 13 * time.Second
 	c.hold(calibration.Path, string(full.Text()))
 	c.goesOn([]string{"rm -f " + migrationsPath + "/" + nextName}, []string{commitRecordLine, addEntryLine, runTestsLine, "gh pr create"})
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
