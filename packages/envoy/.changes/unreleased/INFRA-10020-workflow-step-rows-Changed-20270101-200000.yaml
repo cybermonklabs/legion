@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Once Dispatch's row security is on, the order and the counts of an issue's workflow steps follow the issue's project. Until then no answer changes, and the key fill has one more table, `workflow_step_order`, to end before row security can be turned on.
+time: 2027-01-01T20:00:00Z
+custom:
+  Issue: INFRA-10020

@@ -804,6 +804,7 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_run_launch_seals":    {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true},
 	"workflow_run_launches":        {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true},
 	"workflow_run_reports":         {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true, KeyOrder: []string{"id"}, LockOrder: 850},
+	"workflow_step_order":          {Class: RowSecurityProject, Parents: from{issueOf("issue")}, Surface: "relationships", Activated: true},
 
 	"answer_agreements":              {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"artifact_deletions":             {Class: RowSecurityOwned, Key: "subject_project", Parents: from{documentOf("artifact_id")}, Unkeyed: true},
@@ -1108,6 +1109,7 @@ var RowSecurityClasses = RowSecurityList{
 	"text_tree_rebuild":                    {Class: RowSecurityServer, Holds: "the text that a rebuild reached", Requests: true},
 	"text_trees":                           {Class: RowSecurityServer, Holds: "parsed text; requests read only authorized hashes through dispatch_read_display_trees", Requests: true},
 	"text_trees_legacy":                    {Class: RowSecurityServer, Holds: "a text, as its parsed tree", Requests: true, PartitionOf: "text_trees", Retirable: true},
+	"workflow_step_fill":                   {Class: RowSecurityServer, Holds: "the step that the first filling of the order of steps reached", Surface: "relationships", Activated: true},
 	"writing_check_events":                 {Class: RowSecurityServer, Holds: "a write that the writing checks judged, with its actor and project", Requests: true},
 
 	"access_group_members":                     {Class: RowSecurityNone},
@@ -1186,6 +1188,8 @@ var RowSecurityClasses = RowSecurityList{
 	"graph_edges":                        {Class: RowSecurityLink, View: true},
 	"merge_window_current_file_lists":    {Class: RowSecurityLink, View: true},
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},
+	"workflow_step_counts":               {Class: RowSecurityProject, View: true},
+	"workflow_step_groups":               {Class: RowSecurityProject, View: true},
 
 	// Whose rows these hold has to be decided before a project can be private.
 	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
@@ -1206,10 +1210,6 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_review_checks_owed":            {Class: RowSecurityOpen, View: true},
 	"workflow_run_report_acceptances":        {Class: RowSecurityOpen},
 	"workflow_run_report_refusals":           {Class: RowSecurityOpen},
-	"workflow_step_counts":                   {Class: RowSecurityOpen, View: true},
-	"workflow_step_fill":                     {Class: RowSecurityOpen},
-	"workflow_step_groups":                   {Class: RowSecurityOpen, View: true},
-	"workflow_step_order":                    {Class: RowSecurityOpen},
 	"workflow_task_attempt_inputs":           {Class: RowSecurityOpen},
 	"workflow_task_attempt_keys":             {Class: RowSecurityOpen},
 	"workflow_task_attempt_keys_fill":        {Class: RowSecurityOpen},

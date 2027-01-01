@@ -761,6 +761,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"workflow_run_launch_seals":   {"issue_key": issue},
 		"workflow_run_launches":       {"issue_key": issue},
 		"workflow_run_reports":        {"issue_key": issue},
+		"workflow_step_order":         {"issue": issue},
 		"word_questions":              {"source": "'define'", "event_id": "null", "state": "'pending'", "verdict": "null", "text_key": "'define:' || (select id::text from definitions order by id limit 1)", "project": "null"},
 		"write_suggestions":           {"source_kind": "'issue'", "source_issue_key": issue, "source_artifact_id": "null", "source_ask_id": "null", "actor_kind": "'user'", "actor_id": "'carol'", "suggested_kind": "'issue'", "suggested_id": issue, "suggested_issue_key": issue, "suggested_project_key": "'SEEDA'"},
 		"user_threads":                {"kind": "'comment'", "thread_id": comment, "project_key": "'SEEDA'", "login": "'carol'"},
