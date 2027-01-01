@@ -531,10 +531,19 @@ type issueStepsFacts struct {
 	versions     []workflowstore.MadePlan
 	selectedPlan *workflowstore.MadePlan
 	doneAt       map[string]*time.Time
+	privatePulls map[string][]workflowstore.StepPullRequest
 }
 
 func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDoneAt bool) (issueStepsFacts, error) {
-	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx))
+	var facts issueStepsFacts
+	var hiddenPull func(string, workflowstore.StepPullRequest)
+	if includeDoneAt {
+		facts.privatePulls = make(map[string][]workflowstore.StepPullRequest)
+		hiddenPull = func(task string, pull workflowstore.StepPullRequest) {
+			facts.privatePulls[task] = append(facts.privatePulls[task], pull)
+		}
+	}
+	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx), hiddenPull)
 	if err != nil {
 		return issueStepsFacts{}, err
 	}
@@ -544,7 +553,7 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 	}
 	held := plans[key]
 	versions := held.Versions
-	facts := issueStepsFacts{versions: versions}
+	facts.versions = versions
 	toRedact := versions
 	if includeDoneAt {
 		facts.selectedPlan = held.SelectedPlan()
@@ -555,7 +564,7 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 	if err := RedactVisiblePlanVersions(ctx, q, toRedact); err != nil {
 		return issueStepsFacts{}, err
 	}
-	native, nativeDoneAt, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx), includeDoneAt)
+	native, nativeDoneAt, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx), includeDoneAt, hiddenPull)
 	if err != nil {
 		return issueStepsFacts{}, err
 	}

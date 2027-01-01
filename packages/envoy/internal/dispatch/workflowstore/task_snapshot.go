@@ -389,7 +389,7 @@ func IssueHasTaskAttempts(ctx context.Context, q store.Queryer, issue string) (b
 
 // IssueNativeSteps reads the native attempt records used by the mounted Steps
 // routes, and optionally the dates of the passes that still stand in the selected plan.
-func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, includeDoneAt bool) ([]model.StepRecord, map[string]*time.Time, error) {
+func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, includeDoneAt bool, hiddenPull func(string, StepPullRequest)) ([]model.StepRecord, map[string]*time.Time, error) {
 	held, err := IssueHasTaskAttempts(ctx, q, issue)
 	if err != nil || !held {
 		return nil, nil, err
@@ -405,6 +405,19 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 	}
 	if err := w.ProjectNativeSteps(ctx, q, plans, visible); err != nil {
 		return nil, nil, err
+	}
+	if hiddenPull != nil {
+		for i := range w.Attempts {
+			attempt := &w.Attempts[i]
+			if attempt.PlanID == "" || w.nativeStepVisible(attempt, visible) {
+				continue
+			}
+			if launch := nativeStepLaunch(attempt); launch != nil && launch.Session != "" {
+				if pull := nativeStepPull(attempt, launch); pull != nil {
+					hiddenPull(attempt.Task, *pull)
+				}
+			}
+		}
 	}
 	steps := make([]model.StepRecord, 0, len(w.Attempts))
 	var doneAt map[string]*time.Time
@@ -422,12 +435,15 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 	return steps, doneAt, nil
 }
 
+func (w *TaskWorkflow) nativeStepVisible(attempt *TaskAttempt, visible func(string) bool) bool {
+	return attempt.TeamProject == "" || attempt.TeamProject == w.Project || visible(attempt.TeamProject)
+}
+
 // ProjectNativeSteps adds Step records for views of native attempts. It uses
 // each attempt's own plan and the event that accepted its exact report.
 func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, plans []MadePlan, visible func(string) bool) error {
 	expose := func(attempt *TaskAttempt) bool {
-		return attempt.Step == nil && attempt.PlanID != "" && len(attempt.Launches) != 0 &&
-			(attempt.TeamProject == "" || attempt.TeamProject == w.Project || visible(attempt.TeamProject))
+		return attempt.Step == nil && attempt.PlanID != "" && len(attempt.Launches) != 0 && w.nativeStepVisible(attempt, visible)
 	}
 	if !slices.ContainsFunc(w.Attempts, func(attempt TaskAttempt) bool { return expose(&attempt) }) {
 		return nil
@@ -495,6 +511,30 @@ func nativeStepPlacement(taskKey string) (kind string, place int) {
 	return StepKindStep, 1
 }
 
+func nativeStepLaunch(attempt *TaskAttempt) *AttemptLaunch {
+	if attempt.Report == nil {
+		return attempt.LatestLaunch()
+	}
+	at := slices.IndexFunc(attempt.Launches, func(launch AttemptLaunch) bool {
+		return uint64(launch.Number) == attempt.Report.Launch && launch.Session == attempt.Report.Session
+	})
+	if at < 0 {
+		return nil
+	}
+	return &attempt.Launches[at]
+}
+
+func nativeStepPull(attempt *TaskAttempt, launch *AttemptLaunch) *StepPullRequest {
+	if attempt.Report != nil && attempt.Report.PullRequest != nil {
+		pull := attempt.Report.PullRequest
+		return &StepPullRequest{Repo: pull.Repository, Number: pull.Number}
+	}
+	if placement := launch.Placement; placement != nil && placement.PullRequest > 0 {
+		return &StepPullRequest{Repo: placement.Repository, Number: placement.PullRequest}
+	}
+	return nil
+}
+
 func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]time.Time, expose func(*TaskAttempt) bool) {
 	type planVersion struct {
 		id      string
@@ -519,16 +559,7 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 		if !known || plan.Generation <= 0 {
 			continue
 		}
-		launch := a.LatestLaunch()
-		if a.Report != nil {
-			at := slices.IndexFunc(a.Launches, func(l AttemptLaunch) bool {
-				return uint64(l.Number) == a.Report.Launch && l.Session == a.Report.Session
-			})
-			if at < 0 {
-				continue
-			}
-			launch = &a.Launches[at]
-		}
+		launch := nativeStepLaunch(a)
 		if launch == nil || launch.Session == "" {
 			continue
 		}
@@ -548,9 +579,9 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 		}
 		if placement := launch.Placement; placement != nil {
 			step.StartCommit = textOrNull(placement.Revision)
-			if placement.PullRequest > 0 {
-				step.Repo, step.PullRequest = textOrNull(placement.Repository), new(placement.PullRequest)
-			}
+		}
+		if pull := nativeStepPull(a, launch); pull != nil {
+			step.Repo, step.PullRequest = textOrNull(pull.Repo), &pull.Number
 		}
 		if r := a.Report; r != nil {
 			if at, known := accepted[r.ID]; known {
@@ -558,9 +589,6 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 			}
 			step.Report, step.EndCommit = textOrNull(r.Summary), textOrNull(r.Commit)
 			step.Rating, step.RatingReason = r.Rating, r.RatingReason
-			if pull := r.PullRequest; pull != nil {
-				step.Repo, step.PullRequest = textOrNull(pull.Repository), new(pull.Number)
-			}
 			switch w.byAttempt[a.ID].decision {
 			case report.TaskPass:
 				step.Result = "passed"

@@ -53,7 +53,7 @@ func timelineDoneAt(recorded *time.Time, roles []string, generation int64, steps
 
 func timelineRunStartedAfter(steps []model.StepRecord, at time.Time) bool {
 	return slices.ContainsFunc(steps, func(step model.StepRecord) bool {
-		return step.StartedAt != nil && step.StartedAt.After(at)
+		return step.Kind != workflowstore.StepKindRetro && step.StartedAt != nil && step.StartedAt.After(at)
 	})
 }
 
@@ -71,6 +71,9 @@ func timelinePlannedPass(roles []string, generation int64, steps []model.StepRec
 	newest := make([]*model.StepRecord, len(planned))
 	for i := range steps {
 		step := &steps[i]
+		if step.Kind == workflowstore.StepKindRetro {
+			continue
+		}
 		if step.EndedAt == nil {
 			return nil
 		}

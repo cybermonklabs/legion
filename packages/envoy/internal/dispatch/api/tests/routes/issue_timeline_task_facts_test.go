@@ -116,8 +116,16 @@ func TestIssueTimelineDatesRecordedPositionalCompletion(t *testing.T) {
 	if err := json.Unmarshal(finished.DoneAt, &doneAt); err != nil || doneAt == nil || !doneAt.Equal(ended) {
 		t.Errorf("the positional task's done_at is %s, want its recorded merge end %s (decode error %v)", finished.DoneAt, ended, err)
 	}
+	retro := uuid.NewString()
+	tour.WriteStep(t, issue, retro, apitest.WithFields(apitest.TourRetroStart(), map[string]any{
+		"task": "work", "started_at": ended.Add(time.Second),
+	}))
+	if task := read(); string(task.DoneAt) != string(finished.DoneAt) {
+		t.Errorf("a retrospective after the merge must preserve the recorded completion: %+v", task)
+	}
+	tour.WriteStep(t, issue, retro, map[string]any{"result": "passed", "ended_at": ended.Add(2 * time.Second)})
 	timelineRun(t, tour, issue, "work", "positional-replacement", ended.Add(time.Minute), nil)
-	if task := read(); len(task.Runs) != 3 || string(task.DoneAt) != "null" {
+	if task := read(); len(task.Runs) != 4 || string(task.DoneAt) != "null" {
 		t.Fatalf("a step that begins after the merge puts the task back at work: %+v", task)
 	}
 }
@@ -230,6 +238,46 @@ func TestIssueTimelineCompletionUsesHiddenPullStateWithoutItsClock(t *testing.T)
 		`update pull_request_heads set state = 'closed', merged_at = null where repo = $1 and number = 22`, repo)
 	check("every pull closed without a merge", "alice", nil, 2)
 	check("every pull closed without a merge", "bob", nil, 1)
+}
+
+func TestIssueTimelineUsesPullTiedByAnUnreadableRun(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	issue, private := tour.Issue(t), tour.Issue(t)
+	privateProject := tour.ProjectOf(t, private)
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, privateProject)
+	tour.WritePlan(t, issue, uuid.NewString(), map[string]any{"source": "default", "generation": 1,
+		"tasks": []map[string]any{{"id": "widget", "steps": []string{"implementer"}}}})
+	const repo = "example/widgets"
+	start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
+	old := timelineRun(t, tour, issue, "widget", "private-worker", start,
+		map[string]any{"repo": repo, "pull_request": 41})
+	tour.WriteStep(t, issue, old, map[string]any{"result": "failed", "ended_at": start.Add(time.Minute)})
+	apitest.SeedExec(t, tour.Database, "the first run was written by a private project", `
+		update workflow_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'private-worker', 'project', $2::text)
+		where kind = 'step' and id = $1`, old, privateProject)
+	next := timelineRun(t, tour, issue, "widget", "public-worker", start.Add(2*time.Minute), nil)
+	passed, merged := start.Add(3*time.Minute), start.Add(4*time.Minute)
+	tour.WriteStep(t, issue, next, map[string]any{"result": "passed", "ended_at": passed})
+	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: repo, Number: 41, State: "open"})
+
+	check := func(reader string, wantAt *time.Time, runs, outputs int) {
+		t.Helper()
+		answer := timelineAnswer(t, tour, issue.Key, reader)
+		task := timelineTaskByKey(t, answer, "widget")
+		var at *time.Time
+		if err := json.Unmarshal(task.DoneAt, &at); err != nil || (at == nil) != (wantAt == nil) ||
+			at != nil && wantAt != nil && !at.Equal(*wantAt) || len(task.Runs) != runs || len(task.Outputs) != outputs ||
+			slices.ContainsFunc(answer.Outputs, func(output timelineTestOutput) bool { return output.Number == 41 }) {
+			t.Errorf("%s: task %+v, issue outputs %+v, want date %v, %d runs and %d pull outputs", reader, task, answer.Outputs, wantAt, runs, outputs)
+		}
+	}
+	check("alice", nil, 2, 1)
+	check("bob", nil, 1, 0)
+	apitest.SeedExec(t, tour.Database, "merge the pull tied by the private run",
+		`update pull_request_heads set state = 'merged', merged_at = $2 where repo = $1 and number = 41`, repo, merged)
+	check("alice", &merged, 2, 1)
+	check("bob", &passed, 1, 0)
 }
 
 func TestIssueTimelineReadsWhenWorkflowAsksFail(t *testing.T) {

@@ -33,13 +33,20 @@ func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead,
 	return reads[issue], nil
 }
 
-// IssueStepsByWriter numbers the visible positional records after dropping hidden writers.
-func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visible func(model.Actor) bool) ([]StepRead, error) {
+// IssueStepsByWriter numbers visible positional records. If held, hiddenPull
+// receives the pull associations of runs that the caller cannot see.
+func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visible func(model.Actor) bool, hiddenPull func(string, StepPullRequest)) ([]StepRead, error) {
 	read, err := readSteps(ctx, q, []string{issue}, false)
 	if err != nil {
 		return nil, err
 	}
-	return withAttempts(slices.DeleteFunc(read[issue].Steps, func(step Step) bool { return !visible(step.MadeBy) })), nil
+	return withAttempts(slices.DeleteFunc(read[issue].Steps, func(step Step) bool {
+		hidden := !visible(step.MadeBy)
+		if hidden && hiddenPull != nil && step.PullRequest != nil {
+			hiddenPull(step.Task, *step.PullRequest)
+		}
+		return hidden
+	})), nil
 }
 
 // IssuesStepReads answers, by issue, each issue of keys as IssueSteps answers one, an issue Legion

@@ -131,15 +131,22 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 	pulls := make(map[delivery.PullRequestKey]map[int]bool)
 	for _, task := range selected.Plan.Tasks {
 		if i, ok := index[task.ID]; ok {
-			addTimelinePull(pulls, i, task.Repository, task.PullRequest)
+			addTimelinePull(pulls, i, task.Repository, task.PullRequest, true)
 		}
 	}
 	for _, task := range facts.steps.Tasks {
 		if i, ok := index[task.Task]; ok {
 			for _, step := range task.Steps {
 				if step.Repo != nil && step.PullRequest != nil {
-					addTimelinePull(pulls, i, *step.Repo, *step.PullRequest)
+					addTimelinePull(pulls, i, *step.Repo, *step.PullRequest, true)
 				}
+			}
+		}
+	}
+	for task, hiddenPulls := range facts.privatePulls {
+		if i, ok := index[task]; ok {
+			for _, pull := range hiddenPulls {
+				addTimelinePull(pulls, i, pull.Repo, pull.Number, false)
 			}
 		}
 	}

@@ -64,7 +64,7 @@ type timelineDocument struct {
 	At   time.Time `json:"at"`
 }
 
-func addTimelinePull(pulls map[delivery.PullRequestKey]map[int]bool, task int, repo string, number int) {
+func addTimelinePull(pulls map[delivery.PullRequestKey]map[int]bool, task int, repo string, number int, showAssociation bool) {
 	if repo == "" || number <= 0 {
 		return
 	}
@@ -72,7 +72,7 @@ func addTimelinePull(pulls map[delivery.PullRequestKey]map[int]bool, task int, r
 	if pulls[key] == nil {
 		pulls[key] = make(map[int]bool)
 	}
-	pulls[key][task] = true
+	pulls[key][task] = pulls[key][task] || showAssociation
 }
 
 const timelinePullDraft = `coalesce(h.state = 'open' and coalesce(
@@ -80,10 +80,12 @@ const timelinePullDraft = `coalesce(h.state = 'open' and coalesce(
 	case when f.head_sha = h.head_sha then f.draft end), false)`
 
 const timelinePulls = `
-	with wanted as (
-		select * from unnest($2::text[], $3::int[]) as refs(repo, number)
-		union select lower(h.repo), h.number from pull_request_heads h where h.issue_key = $1 and ` + delivery.HeadWinsItsSpellings + `
-		union select lower(d.repo), d.number from delivery_pull_requests d where d.issue_key = $1
+	with pull_keys as (
+		select repo, number, false as credited from unnest($2::text[], $3::int[]) as refs(repo, number)
+		union all select lower(h.repo), h.number, true from pull_request_heads h where h.issue_key = $1 and ` + delivery.HeadWinsItsSpellings + `
+		union all select lower(d.repo), d.number, true from delivery_pull_requests d where d.issue_key = $1
+	), wanted as (
+		select repo, number, bool_or(credited) as credited from pull_keys group by repo, number
 	)
 	select coalesce(h.repo, d.repo), w.number, coalesce(nullif(h.title, ''), d.title, ''),
 		coalesce(nullif(h.url, ''), nullif(d.url, ''), 'https://github.com/' || coalesce(h.repo, d.repo) || '/pull/' || w.number),
@@ -96,7 +98,7 @@ const timelinePulls = `
 			and not exists (
 				select 1 from pull_request_reviews r where r.repo = any(array[w.repo, config.repo]) and r.number = w.number
 			), false),
-		coalesce(h.merged_at, d.merged_at), h.closed_at
+		coalesce(h.merged_at, d.merged_at), h.closed_at, w.credited
 	from wanted w
 	left join lateral (
 		select repo, title, url, state, opened_at, merged_at, closed_at, head_sha from pull_request_heads h
@@ -130,10 +132,14 @@ func (answer *issueTimeline) readPulls(ctx context.Context, q store.Queryer, vie
 	if err != nil {
 		return nil, err
 	}
-	pulls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (timelinePullRequest, error) {
-		var pull timelinePullRequest
+	type heldPull struct {
+		timelinePullRequest
+		credited bool
+	}
+	pulls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (heldPull, error) {
+		var pull heldPull
 		err := row.Scan(&pull.Repo, &pull.Number, &pull.Title, &pull.URL, &pull.State, &pull.Draft,
-			&pull.OpenedAt, &pull.FirstReviewAt, &pull.AwaitsFirstReview, &pull.MergedAt, &pull.ClosedAt)
+			&pull.OpenedAt, &pull.FirstReviewAt, &pull.AwaitsFirstReview, &pull.MergedAt, &pull.ClosedAt, &pull.credited)
 		return pull, err
 	})
 	if err != nil {
@@ -150,20 +156,20 @@ func (answer *issueTimeline) readPulls(ctx context.Context, q store.Queryer, vie
 	for i, pull := range pulls {
 		owners := tasks[delivery.PullRequestKey{Repo: strings.ToLower(pull.Repo), Number: pull.Number}]
 		visible := !sights[keys[i]].Hidden
-		for i := range owners {
+		output := timelineOutput{Kind: "pull_request", timelinePullRequest: &pull.timelinePullRequest}
+		credited := pull.credited
+		for i, showAssociation := range owners {
+			show := visible && showAssociation
 			facts := completion[i]
-			facts.record(pull, visible)
+			facts.record(pull.timelinePullRequest, show)
 			completion[i] = facts
+			if show {
+				answer.Tasks[i].Outputs = append(answer.Tasks[i].Outputs, output)
+				credited = false
+			}
 		}
-		if !visible {
-			continue
-		}
-		output := timelineOutput{Kind: "pull_request", timelinePullRequest: &pull}
-		if len(owners) == 0 {
+		if visible && credited {
 			answer.Outputs = append(answer.Outputs, output)
-		}
-		for i := range owners {
-			answer.Tasks[i].Outputs = append(answer.Tasks[i].Outputs, output)
 		}
 	}
 	return completion, nil
