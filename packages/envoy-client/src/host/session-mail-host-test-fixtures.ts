@@ -297,8 +297,8 @@ export class World {
   isNeverShown = false;
   readonly rejectsOnce = new Set<string>();
   readonly drops = new Map<string, Promise<void>>();
-  wasRead = true;
   mayHaveSeen: boolean | Promise<boolean> = false;
+  knowsHandOver = false;
   stillHandling: SessionMailHarness["stillHandling"] = () => undefined;
   takesBack: "as it is" | "not-known" | "seen" = "as it is";
   readonly askedBackForStop: boolean[] = [];
@@ -770,9 +770,9 @@ export class Process {
           throw new DispatchServiceError("REPLY_FORBIDDEN", 403, "the attempt was not accepted");
         world.posts.push({ id: delivery.id, result });
       },
+      knowsHandOver: () => world.knowsHandOver,
       mayHaveSeen: async () => world.mayHaveSeen,
       stillHandling: (identity) => world.stillHandling(identity),
-      wasRead: async () => world.wasRead,
     };
   }
 }
