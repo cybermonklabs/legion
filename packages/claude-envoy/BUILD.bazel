@@ -596,13 +596,9 @@ bun_test(
         name = name,
         size = "small",
         srcs = test_files,
-        bun_args = [
-            "--timeout=60000",
-            "--preload",
-            "@legion/test-fixtures/row-deadline",
-        ],
         data = _TEST_MAIN_DATA,
-        script = None,
+        script = "test:main",
+        tags = ["cpu:4"],
         tmpdir_left_empty = True,
     )
     for name, test_files in _NATIVE_TESTS.items()
