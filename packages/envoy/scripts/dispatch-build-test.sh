@@ -68,9 +68,7 @@ while (($# > 0)); do
   *) break ;;
   esac
 done
-if [[ -n "$guard" ]]; then
-  [[ -n "${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}" ]] || usage
-else
+if [[ -z "$guard" ]]; then
   (($# >= 1)) && [[ -n "$wrapper" ]] || usage
   inner=$1
   shift
@@ -116,8 +114,12 @@ dedicated=${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}
 total=${guard:-${TEST_TOTAL_SHARDS:-0}}
 index=${TEST_SHARD_INDEX:-}
 [[ -z "$guard" ]] || index=0
-if [[ -n "$dedicated" && $total != 0 ]]; then
-  [[ -z "$test" && -n "$tag" && $dedicated =~ ^Test[A-Za-z0-9_]+([,+]Test[A-Za-z0-9_]+)*$ &&
+checked=$guard
+[[ -z "$dedicated" || $total == 0 ]] || checked=1
+[[ -z "$tag" || -n "$test" || $total == 0 || $total == 1 ]] || checked=1
+if [[ -n "$checked" ]]; then
+  group_pattern='^Test[A-Za-z0-9_]+([,+]Test[A-Za-z0-9_]+)*$'
+  [[ -z "$test" && -n "$tag" && (-z "$dedicated" || $dedicated =~ $group_pattern) &&
     $total =~ ^[1-9][0-9]*$ && $index =~ ^(0|[1-9][0-9]*)$ ]] || usage
   skip_pattern='^\^[(](Test[A-Za-z0-9_]+([|]Test[A-Za-z0-9_]+)*)[)][$]$'
   skipped=
@@ -178,8 +180,8 @@ if [[ -n "$dedicated" && $total != 0 ]]; then
     filter=(-test.run "^($names)\$")
   else
     export TEST_TOTAL_SHARDS=$((total - count)) TEST_SHARD_INDEX=$((index - count))
-    names=${dedicated//[,+]/|}
-    filter=(-test.skip "^($names${skipped:+|$skipped})\$")
+    names=${dedicated//[,+]/|}${dedicated:+${skipped:+|}}$skipped
+    [[ -z "$names" ]] || filter=(-test.skip "^($names)\$")
   fi
 fi
 exec "$wrapper" ${wrapper_args[@]+"${wrapper_args[@]}"} "$inner" ${filter[@]+"${filter[@]}"} "$@"

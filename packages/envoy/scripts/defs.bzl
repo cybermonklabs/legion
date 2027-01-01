@@ -17,29 +17,31 @@ block-network, composed as every shell service owner's is (service_runner_test,
 //bazel/sh:defs.bzl). with-tools.sh readies any declared runtime tools before the runner.
 The deadline bounds service startup and the test run.
 
-A sharded scenario may set DISPATCH_TWOBUILD_DEDICATED_TESTS in env: dedicated shard groups, the
-groups apart by commas and the tests of one group joined by "+", as
+A scenario with a tag and a shard_count above 1 may set DISPATCH_TWOBUILD_DEDICATED_TESTS in env:
+dedicated shard groups, the groups apart by commas and the tests of one group joined by "+", as
 "TestA+TestB,TestC". Shard i of the first groups runs group i and nothing else; the other shards
 share the remaining tests as rules_go shards them, less every dedicated name and the names of the
 inner's own -test.skip in args, which the runner merges into one skip. Such a run accepts at most
 one skip in args, as the two arguments `-test.skip` and `^(TestA|TestB)$` (anchored writes the
 second), or `--test.skip` and the same pattern, and it takes shard_count above the number of
-groups: each group takes one shard, and the rest share the pool, which needs one at least. Put
-each top-level test that does not begin with t.Parallel in a group: rules_go moves a pool test to
-another shard whenever a test is added before it, and a pool shard runs its sequential tests one
-after another, so two of them can push it past its deadline on one commit and not the next. The
-runner asks //tools/tagged-tests which of the tag's tests those are (--sequential): the tests
-whose first statement is not `t.Parallel()` on the test's own t (a call after another statement,
-which can return first, or in a branch, a loop or a function literal does not count), and runs no
-test while one of them is in neither a group nor the skip. A pool shard of parallel tests takes
-about as long as its longest test. A parallel test that needs a shard apart from the pool can
-join a light group: it starts once the group's sequential tests end, and runs alone when it is
-the group's only parallel test.
+groups: each group takes one shard, and the rest share the pool, which needs one at least. An
+empty DISPATCH_TWOBUILD_DEDICATED_TESTS fails at load. Put each top-level test that does not begin
+with t.Parallel in a group: rules_go moves a pool test to another shard whenever a test is added
+before it, and a pool shard runs its sequential tests one after another, so two of them can push it
+past its deadline on one commit and not the next. The runner asks //tools/tagged-tests which of
+the tag's tests those are (--sequential): the tests whose first statement is not `t.Parallel()` on
+the test's own t (a call after another statement, which can return first, or in a branch, a loop
+or a function literal does not count). In each shard of a scenario with a tag and a shard_count
+above 1, with groups or without, it runs no test while one of them is in neither a group nor the
+skip. A pool shard of parallel tests takes about as long as its longest test. A parallel test that
+needs a shard apart from the pool can join a light group: it starts once the group's sequential
+tests end, and runs alone when it is the group's only parallel test.
 
 Such a scenario is medium, and the pull request's CI runs small tests, so the macro also writes
 `<name less _test>_groups_test`, a small test of the runner's checks alone (--guard): the same
-tagged-tests, the package's _test.go files, the groups and shard_count. A sequential test in no
-group then fails the pull request, not the next run of the scenario on main.
+tagged-tests, the package's _test.go files, the groups and shard_count. It fails where a test
+that does not begin with t.Parallel is in no group, with a list or without one, so such a change
+fails the pull request, not the next run of the scenario on main.
 
 No test depends on another having run, and no two write one directory.
 
@@ -173,9 +175,9 @@ def dispatch_build_test(
         `-test.skip ^(A|B)$` of the tests apart at the head of this scenario's args, so that only
         their targets run them, and fails where args hold a skip of their own, in any spelling Go
         reads (`-test.skip`, `--test.skip`, either with `=`), or `--`.
-      **kwargs: passed to sh_test (timeout, size and env among them). Where env sets
-        DISPATCH_TWOBUILD_DEDICATED_TESTS, the scenario gives tag and shard_count, and the macro
-        writes its small `<name less _test>_groups_test` too.
+      **kwargs: passed to sh_test (timeout, size and env among them). A scenario with a tag and a
+        shard_count above 1 gets its small `<name less _test>_groups_test` too; a scenario whose env
+        sets DISPATCH_TWOBUILD_DEDICATED_TESTS gives both, and a nonempty value.
     """
     if apart and tag == None:
         fail("%s: only a scenario with a tag runs a test apart" % name)
@@ -207,17 +209,21 @@ def dispatch_build_test(
         tools = tools,
         **kwargs
     )
-    groups = (kwargs.get("env") or {}).get("DISPATCH_TWOBUILD_DEDICATED_TESTS")
-    if groups:
-        if tag == None or not kwargs.get("shard_count"):
-            fail("%s: DISPATCH_TWOBUILD_DEDICATED_TESTS groups a tag's tests over shards, so the scenario gives tag and shard_count" % name)
+    env = kwargs.get("env") or {}
+    shard_count = kwargs.get("shard_count") or 0
+    if "DISPATCH_TWOBUILD_DEDICATED_TESTS" in env and not env["DISPATCH_TWOBUILD_DEDICATED_TESTS"]:
+        fail("%s: DISPATCH_TWOBUILD_DEDICATED_TESTS is empty, so it groups no test: give its groups" % name)
+    groups = env.get("DISPATCH_TWOBUILD_DEDICATED_TESTS")
+    if groups and (tag == None or shard_count < 2):
+        fail("%s: DISPATCH_TWOBUILD_DEDICATED_TESTS groups a tag's tests over shards, so the scenario gives tag and a shard_count above 1" % name)
+    if tag != None and shard_count > 1:
         harness_test(
             name = name.removesuffix("_test") + "_groups_test",
             size = "small",
             src = _RUNNER,
-            args = ["--guard", str(kwargs["shard_count"]), "--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name(), "--"] + own_args,
+            args = ["--guard", str(shard_count), "--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name(), "--"] + own_args,
             data = [_TAGGED_TESTS] + native.glob(["*_test.go"], exclude = [".*_test.go"], allow_empty = True),
-            env = {"DISPATCH_TWOBUILD_DEDICATED_TESTS": groups},
+            env = {"DISPATCH_TWOBUILD_DEDICATED_TESTS": groups} if groups else {},
             tags = ["block-network"],
         )
     for target, given in apart.items():

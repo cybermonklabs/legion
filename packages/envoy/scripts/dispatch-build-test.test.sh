@@ -199,6 +199,29 @@ sharded TestDedicated 2 3 SEQUENTIAL_REFUSED=1 || code=$?
 expect_refusal a-refusal-of-tagged-tests-runs-nothing 1 "tagged-tests could not name the tests" "$code"
 expect_status_file a-refusal-of-tagged-tests-writes-the-shard-status-file
 
+for unset_or_empty in "" DISPATCH_TWOBUILD_DEDICATED_TESTS=; do
+  label=${unset_or_empty:+an-empty}
+  label=${label:-no}
+  code=0
+  rm -f "$work/status"
+  run ${unset_or_empty:+"$unset_or_empty"} TEST_TOTAL_SHARDS=3 TEST_SHARD_INDEX=1 TEST_SHARD_STATUS_FILE="$work/status" \
+    SEQUENTIAL="TestLoneA" "${tagged[@]}" || code=$?
+  expect_refusal "a-sharded-run-with-$label-group-list-refuses-a-sequential-test" 1 \
+    "TestLoneA of packages/envoy/cmd/dispatch tagged twobuild do not begin with t.Parallel" "$code"
+  expect_status_file "a-sharded-run-with-$label-group-list-writes-the-shard-status-file"
+
+  code=0
+  run ${unset_or_empty:+"$unset_or_empty"} TEST_TOTAL_SHARDS=3 TEST_SHARD_INDEX=1 TEST_SHARD_STATUS_FILE="$work/status" \
+    "${tagged[@]}" || code=$?
+  expect_run "a-sharded-run-with-$label-group-list-shards-every-test-with-the-inners-skip" "total=3 index=1" "$code" \
+    -test.skip '^(TestSkipped)$'
+done
+inner_args=()
+code=0
+run TEST_TOTAL_SHARDS=3 TEST_SHARD_INDEX=1 TEST_SHARD_STATUS_FILE="$work/status" "${tagged[@]}" || code=$?
+expect_run a-sharded-run-without-groups-or-a-skip-skips-nothing "total=3 index=1" "$code"
+inner_args=(-test.skip '^(TestSkipped)$')
+
 guard() {
   local -a environment=()
   while [[ $1 == *=* ]]; do
@@ -210,19 +233,26 @@ guard() {
     bash "$script" "$@" > "$work/out" 2>&1
 }
 
-code=0
-guard DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated+TestPartner SEQUENTIAL="TestDedicated TestPartner TestSkipped" \
-  --guard 3 "${tagged[@]}" -- --test.skip '^(TestSkipped)$' || code=$?
-if ((code != 0)); then
-  fail a-guard-passes-when-each-sequential-test-is-in-a-group-or-the-skip "exit $code, want 0"
-elif [[ -e $record || -e $work/status ]]; then
-  fail a-guard-passes-when-each-sequential-test-is-in-a-group-or-the-skip "it ran the wrapper or wrote a shard status file"
-elif ! grep -qF "is in a group or the skip, and 3 shards leave 2 to the pool" "$work/out"; then
-  fail a-guard-passes-when-each-sequential-test-is-in-a-group-or-the-skip "the output does not say what it checked"
-else
-  echo "ok a-guard-passes-when-each-sequential-test-is-in-a-group-or-the-skip"
-  passed=$((passed + 1))
-fi
+guard_passes() {
+  local name=$1 message=$2 code=0
+  shift 2
+  guard "$@" || code=$?
+  if ((code != 0)); then
+    fail "$name" "exit $code, want 0"
+  elif [[ -e $record || -e $work/status ]]; then
+    fail "$name" "it ran the wrapper or wrote a shard status file"
+  elif ! grep -qF "$message" "$work/out"; then
+    fail "$name" "the output does not say: $message"
+  else
+    echo "ok $name"
+    passed=$((passed + 1))
+  fi
+}
+
+guard_passes a-guard-passes-when-each-sequential-test-is-in-a-group-or-the-skip \
+  "is in a group or the skip, and 3 shards leave 2 to the pool" \
+  DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated+TestPartner SEQUENTIAL="TestDedicated TestPartner TestSkipped" \
+  --guard 3 "${tagged[@]}" -- --test.skip '^(TestSkipped)$'
 
 code=0
 guard DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated SEQUENTIAL="TestDedicated TestLoneA" \
@@ -234,9 +264,16 @@ code=0
 guard DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated --guard 1 "${tagged[@]}" -- || code=$?
 expect_refusal a-guard-refuses-a-layout-with-no-pool-shard 2 "usage: dispatch-build-test.sh" "$code"
 
-code=0
-guard --guard 3 "${tagged[@]}" -- || code=$?
-expect_refusal a-guard-refuses-a-scenario-without-groups 2 "usage: dispatch-build-test.sh" "$code"
+for unset_or_empty in "" DISPATCH_TWOBUILD_DEDICATED_TESTS=; do
+  label=${unset_or_empty:+an-empty}
+  label=${label:-no}
+  code=0
+  guard ${unset_or_empty:+"$unset_or_empty"} SEQUENTIAL="TestLoneA" --guard 3 "${tagged[@]}" -- || code=$?
+  expect_refusal "a-guard-with-$label-group-list-refuses-a-sequential-test" 1 \
+    "TestLoneA of packages/envoy/cmd/dispatch tagged twobuild do not begin with t.Parallel" "$code"
+  guard_passes "a-guard-with-$label-group-list-passes-when-no-test-is-sequential" "and 3 shards leave 3 to the pool" \
+    ${unset_or_empty:+"$unset_or_empty"} --guard 3 "${tagged[@]}" --
+done
 
 usage="usage: dispatch-build-test.sh"
 refuse() {
