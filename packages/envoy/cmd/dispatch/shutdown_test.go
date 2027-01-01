@@ -1335,34 +1335,43 @@ func TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs(t *testing.T) {
 		})
 	}
 
+	wait := func(s *stop, joins *shutdownJoins, end *joinEnd) <-chan struct{} {
+		return begin(func() {
+			*end = waitUntilIdle(s.fake, joins, shutdownPlan{pool: s.pool, running: noneRunning, probes: s.bounds}, s.began.Add(stopGrace))
+		})
+	}
+
 	for _, row := range []struct {
 		name string
-		hold func(t *testing.T, pool *store.Pool, drained chan struct{}) (comeBack func())
+		hold func(t *testing.T, pool *store.Pool, drained chan struct{}) (steps []stopStep, comeBack func())
 	}{
-		{"the last connection comes back", func(t *testing.T, pool *store.Pool, drained chan struct{}) func() {
+		{"the last connection comes back", func(t *testing.T, pool *store.Pool, drained chan struct{}) ([]stopStep, func()) {
 			close(drained)
-			return takeConnection(t, pool).Release
+			return nil, takeConnection(t, pool).Release
 		}},
-		{"the last request ends and held no connection", func(_ *testing.T, _ *store.Pool, drained chan struct{}) func() {
-			return func() { close(drained) }
+		{"the last request ends and held no connection", func(_ *testing.T, _ *store.Pool, drained chan struct{}) ([]stopStep, func()) {
+			return nil, func() { close(drained) }
+		}},
+		{"the last step of the joined work ends", func(_ *testing.T, _ *store.Pool, drained chan struct{}) ([]stopStep, func()) {
+			close(drained)
+			held := make(chan struct{})
+			return []stopStep{{"a step that ends late", func() { <-held }}}, func() { close(held) }
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool, relay := relayedPool(t)
 			drained := make(chan struct{})
-			comeBack := row.hold(t, pool, drained)
+			steps, comeBack := row.hold(t, pool, drained)
 			s := freeze(t, pool, relay)
-			joins := startJoins(s.fake, drained, nil)
-			testwait.Receive(t, "the joins of a stop with no step", joins.joined)
+			joins := startJoins(s.fake, drained, steps)
 			var end joinEnd
-			returned := begin(func() {
-				end = waitUntilIdle(s.fake, joins, shutdownPlan{pool: pool, running: noneRunning, probes: s.bounds}, s.began.Add(stopGrace))
-			})
+			returned := wait(s, joins, &end)
 			for failed := 1; failed < silentProbes; failed++ {
 				step(t, s, returned, fmt.Sprintf("probe %d's bound", failed), s.bounds.probeTimeout)
 				step(t, s, returned, fmt.Sprintf("the pause after probe %d", failed), s.bounds.pause)
 			}
 			comesBackBetweenLooks(t, s, returned, comeBack)
+			testwait.Receive(t, "every step of the joined work to end", joins.joined)
 			testwait.Eventually(t, "every connection to be back", func() bool { return pool.Use().InUse == 0 })
 			step(t, s, returned, "the next look", s.bounds.pause)
 			requireWentOn(t, s, returned, "waitUntilIdle")
@@ -1379,6 +1388,28 @@ func TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs(t *testing.T) {
 			requireWentOn(t, s, returned, "closePool")
 		})
 	}
+
+	t.Run("a step of the joined work never ends", func(t *testing.T) {
+		pool, relay := relayedPool(t)
+		drained, held := make(chan struct{}), make(chan struct{})
+		close(drained)
+		t.Cleanup(func() { close(held) })
+		s := freeze(t, pool, relay)
+		joins := startJoins(s.fake, drained, []stopStep{{"a step that never ends", func() { <-held }}})
+		var end joinEnd
+		returned := wait(s, joins, &end)
+		for failed := 1; failed < silentProbes; failed++ {
+			step(t, s, returned, fmt.Sprintf("probe %d's bound", failed), s.bounds.probeTimeout)
+			step(t, s, returned, fmt.Sprintf("the pause after probe %d", failed), s.bounds.pause)
+		}
+		step(t, s, returned, "the last probe's bound", s.bounds.probeTimeout)
+		if !awaitArmedUnlessReturned(t, s.fake, returned, "waitUntilIdle to return, or to wait for one more pause", s.at.Add(s.bounds.pause)) {
+			t.Fatalf("waitUntilIdle waits on %v after the stop began, though %d probes in a row got no answer", s.at.Sub(s.began), silentProbes)
+		}
+		if end != databaseSilent {
+			t.Errorf("waitUntilIdle = %v, want databaseSilent: %d probes in a row got no answer", end, silentProbes)
+		}
+	})
 
 	t.Run("the last connection comes back while the pool closes", func(t *testing.T) {
 		pool, relay := relayedPool(t)
