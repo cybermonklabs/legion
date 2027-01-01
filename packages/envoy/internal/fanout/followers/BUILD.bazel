@@ -54,6 +54,7 @@ go_test(
     ],
 )
 
+# Its bound is on time, so it runs alone (exclusive-if-local): nothing else loads its machine.
 # keep
 go_test(
     name = "followers_latency_test",
@@ -67,6 +68,10 @@ go_test(
     deadline = 60,
     embed = [":followers"],
     gotags = ["natslive"],
+    tags = [
+        "cpu:4",
+        "exclusive-if-local",
+    ],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/fanout/route",

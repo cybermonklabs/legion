@@ -98,8 +98,6 @@ func (c *core) mailAt(ctx context.Context, raw *nats.RawStreamMsg) (mailEntry, e
 	if damaged != nil {
 		return mailEntry{session: name, damaged: damaged}, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
 	entry, err := c.withSource(ctx, raw, r, walk{read: []copywrite.Result{r}})
 	return mailEntry{session: name, entry: entry}, err
 }
@@ -118,7 +116,7 @@ func (c *core) found(seq uint64, mail mailEntry) {
 		return
 	}
 	if mail.damaged != nil {
-		slog.ErrorContext(c.ctx, "fanout: a stored copy is not readable", "slice", c.cfg.Slice, "session", mail.session, "copy", seq, "error", mail.damaged)
+		c.entries.judgedMissing(c.ctx, seq, mail.damaged)
 		return
 	}
 	if seq <= c.compared {
