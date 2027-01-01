@@ -77,8 +77,9 @@ func AccountsOf(authConf []byte) (string, error) {
 	return natslayout.DeclaredGraphDigestOf(authConf)
 }
 
-// Refusal is what is wrong with one input.
-type Refusal struct{ Input, Problem string }
+// Refusal is what is wrong with one input. Field is the part of the input that is wrong, and is empty where
+// the input has no parts.
+type Refusal struct{ Input, Field, Problem string }
 
 // Refusals are all that is wrong with r, before anything of the hub is read.
 func (r Request) Refusals() (refusals []Refusal) {
@@ -86,12 +87,12 @@ func (r Request) Refusals() (refusals []Refusal) {
 		wrong bool
 		Refusal
 	}{
-		{!accountsForm.MatchString(r.Accounts), Refusal{"accounts", "it is the digest that declaredGraphDigest gives of the hub's file, or " + NoAccounts + " for a hub without accounts"}},
-		{r.FileConfigMap == "", Refusal{"fileConfigMapName", "it is the output fileConfigMapName of the hub, and is not empty"}},
-		{r.RollPartition < 0, Refusal{"rollPartition", "it is 0 or more"}},
-		{!imageForm.MatchString(r.Job.Image), Refusal{"compareJob", "its image is pinned by digest, as <name>@sha256:<64 lowercase hex digits>"}},
-		{r.Stores != nil && r.Stores.Hash == "", Refusal{"storesJob", "its hash is empty, and it changes with all that the Job is told to make"}},
-		{r.Stores != nil && !imageForm.MatchString(r.Stores.Image), Refusal{"storesJob", "its image is the one that the Job runs, pinned by digest, as <name>@sha256:<64 lowercase hex digits>"}},
+		{!accountsForm.MatchString(r.Accounts), Refusal{"accounts", "", "it is the digest that declaredGraphDigest gives of the hub's file, or " + NoAccounts + " for a hub without accounts"}},
+		{r.FileConfigMap == "", Refusal{"fileConfigMapName", "", "it is the output fileConfigMapName of the hub, and is not empty"}},
+		{r.RollPartition < 0, Refusal{"rollPartition", "", "it is 0 or more"}},
+		{!imageForm.MatchString(r.Job.Image), Refusal{"compareJob", "image", "its image is pinned by digest, as <name>@sha256:<64 lowercase hex digits>"}},
+		{r.Stores != nil && r.Stores.Hash == "", Refusal{"storesJob", "hash", "its hash is empty, and it changes with all that the Job is told to make"}},
+		{r.Stores != nil && !imageForm.MatchString(r.Stores.Image), Refusal{"storesJob", "image", "its image is the one that the Job runs, pinned by digest, as <name>@sha256:<64 lowercase hex digits>"}},
 	} {
 		if rule.wrong {
 			refusals = append(refusals, rule.Refusal)

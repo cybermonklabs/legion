@@ -33,15 +33,15 @@ func object(values map[string]property.Value) property.Value {
 }
 
 func accountGateStores(hash property.Value) property.Value {
-	return accountGateStoresOf(accountgatetest.StoresImage, hash)
+	return accountGateStoresOf(property.New(accountgatetest.StoresImage), hash)
 }
 
-func accountGateStoresOf(image string, hash property.Value) property.Value {
-	return object(map[string]property.Value{"namespace": property.New("example"), "name": property.New("example"), "image": property.New(image), "hash": hash})
+func accountGateStoresOf(image, hash property.Value) property.Value {
+	return object(map[string]property.Value{"namespace": property.New("example"), "name": property.New("example"), "image": image, "hash": hash})
 }
 
-func accountGateStoresWithoutImage(hash string) property.Value {
-	return object(map[string]property.Value{"namespace": property.New("example"), "name": property.New("example"), "hash": property.New(hash)})
+func accountGateStoresWithoutImage(hash property.Value) property.Value {
+	return object(map[string]property.Value{"namespace": property.New("example"), "name": property.New("example"), "hash": hash})
 }
 
 func makeStores(hub *accountgatetest.Hub, hash string) {
@@ -55,10 +55,14 @@ func accountGateInputs(kubeconfig, accounts, file string) property.Map {
 		"kubeconfig": property.New(kubeconfig).WithSecret(true), "namespace": property.New(accountgatetest.Namespace),
 		"statefulSetName": property.New(accountgatetest.StatefulSet), "serviceName": property.New(accountgatetest.Service),
 		"accounts": property.New(accounts), "fileConfigMapName": property.New(file), "rollPartition": property.New(0.0),
-		"compareJob": object(map[string]property.Value{
-			"namespace": property.New(accountgatetest.JobNamespace), "serviceAccountName": property.New(accountgatetest.JobAccount),
-			"image": property.New(accountgatetest.Image), "podLabels": object(map[string]property.Value{"example": property.New("label")}),
-		}),
+		"compareJob": accountGateCompareJob(property.New(accountgatetest.Image), property.New("label")),
+	})
+}
+
+func accountGateCompareJob(image, label property.Value) property.Value {
+	return object(map[string]property.Value{
+		"namespace": property.New(accountgatetest.JobNamespace), "serviceAccountName": property.New(accountgatetest.JobAccount),
+		"image": image, "podLabels": object(map[string]property.Value{"example": label}),
 	})
 }
 
@@ -170,8 +174,8 @@ func TestAccountGateReadersAreLookedForAfterAStateWithoutTheImage(t *testing.T) 
 	created, err := server.Create(p.CreateRequest{Urn: accountGateURN, Properties: inputs})
 	require.NoError(t, err)
 	hub.Jobs()
-	earlierInputs := inputs.Set("storesJob", accountGateStoresWithoutImage("example"))
-	earlier := created.Properties.Set("storesJob", accountGateStoresWithoutImage("example"))
+	earlierInputs := inputs.Set("storesJob", accountGateStoresWithoutImage(property.New("example")))
+	earlier := created.Properties.Set("storesJob", accountGateStoresWithoutImage(property.New("example")))
 
 	diff, err := server.Diff(p.DiffRequest{ID: created.ID, Urn: accountGateURN, State: earlier, Inputs: inputs, OldInputs: earlierInputs})
 	require.NoError(t, err)
@@ -206,8 +210,13 @@ func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 		{"storesJob", accountGateStores(property.New(property.Computed)), false},
 		{"storesJob", property.New(property.Computed), false},
 		{"storesJob", accountGateStores(property.New("")), true},
-		{"storesJob", accountGateStoresOf("example.invalid/envoy:example", property.New("example")), true},
-		{"storesJob", accountGateStoresWithoutImage("example"), true},
+		{"storesJob", accountGateStoresOf(property.New("example.invalid/envoy:example"), property.New("example")), true},
+		{"storesJob", accountGateStoresOf(property.New(property.Computed), property.New("example")), false},
+		{"storesJob", accountGateStoresOf(property.New(""), property.New(property.Computed)), true},
+		{"storesJob", accountGateStoresWithoutImage(property.New("example")), true},
+		{"storesJob", accountGateStoresWithoutImage(property.New(property.Computed)), true},
+		{"compareJob", accountGateCompareJob(property.New(property.Computed), property.New("example")), false},
+		{"compareJob", accountGateCompareJob(property.New("example.invalid/envoy:example"), property.New(property.Computed)), true},
 	} {
 		checked, err := server.Check(p.CheckRequest{Urn: accountGateURN, Inputs: accountGateInputs(kube.Kubeconfig, accountgate.NoAccounts, "example").Set(row.input, row.value)})
 		require.NoError(t, err)

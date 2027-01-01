@@ -70,14 +70,19 @@ func (*AccountGate) Annotate(annotation infer.Annotator) {
 	annotation.SetToken("index", "AccountGate")
 }
 
-// Check refuses an input that no hub can have.
+// Check refuses an input that no hub can have. A preview can lack values: a refusal waits for the update only
+// where the refused value itself is unknown, and not where another part of the same input is.
 func (*AccountGate) Check(ctx context.Context, request infer.CheckRequest) (infer.CheckResponse[AccountGateInputs], error) {
 	inputs, failures, err := infer.DefaultCheck[AccountGateInputs](ctx, request.NewInputs)
 	if err != nil || len(failures) != 0 {
 		return infer.CheckResponse[AccountGateInputs]{Inputs: inputs, Failures: failures}, err
 	}
 	for _, refusal := range requestOf(inputs).Refusals() {
-		if !request.NewInputs.Get(refusal.Input).HasComputed() {
+		refused := request.NewInputs.Get(refusal.Input)
+		if refusal.Field != "" && refused.IsMap() {
+			refused = refused.AsMap().Get(refusal.Field)
+		}
+		if !refused.HasComputed() {
 			failures = append(failures, p.CheckFailure{Property: refusal.Input, Reason: refusal.Problem})
 		}
 	}

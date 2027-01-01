@@ -2825,7 +2825,7 @@ So the look counts the subjects of a store in each account that has a store of t
 A store that the deploy makes in another account while the old one still stands is not looked at in its new account.
 The notification stream is not in that list.
 In each account that has this stream, the look adds the subjects that the release of `compareJob.image` gives it.
-The list also leaves out each store that the operator or a listener makes, such as the bucket `envoy_interests`.
+The list also leaves out stores such as the bucket `envoy_interests`, which the operator or a listener makes.
 The look counts such a store only in an account that has it already, so a deploy passes with a reader that delivers to one that is still to come.
 A change of `compareJob.image` alone starts no comparison, so give both images from one release.
 
