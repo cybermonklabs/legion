@@ -240,12 +240,6 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	access, err := sessionClientAccess(ctx, c.client, lookup)
 	c.trading.Store(nil)
 	if err != nil {
-		if held := c.held; held != nil && IsFinalRefusal(err) {
-			c.forget(held.token.AccessToken)
-			if cache != nil {
-				cache.drop(held.token.AccessToken)
-			}
-		}
 		return nil, err
 	}
 	c.held = access
