@@ -829,6 +829,8 @@ test("an answer that grows with no new words, as its chips fill in, is still fol
   }
 });
 
+const FOOT_HIGH = 60;
+
 interface Resizable {
   above: number;
   high: number;
@@ -851,6 +853,10 @@ function resizableView(shape: Resizable): () => void {
     configurable: true,
     get: () => shape.reach + shape.high,
   });
+  Object.defineProperty(HTMLDivElement.prototype, "clientHeight", {
+    configurable: true,
+    get: () => shape.high,
+  });
   const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
@@ -859,12 +865,14 @@ function resizableView(shape: Resizable): () => void {
       return { ...rect(0, shape.high), right: shape.wide, width: shape.wide };
     }
     if (this.hasAttribute("data-plan-turn")) return rect(shape.above - (view?.scrollTop ?? 0), 40);
+    if (this.hasAttribute("data-plan-foot")) return rect(shape.high - FOOT_HIGH, FOOT_HIGH);
     return rect(0, 0);
   });
   return () => {
     place.mockRestore();
     Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
     Reflect.deleteProperty(HTMLDivElement.prototype, "scrollHeight");
+    Reflect.deleteProperty(HTMLDivElement.prototype, "clientHeight");
   };
 }
 
@@ -902,6 +910,76 @@ test("a resize of the view while an answer streams is no scroll of the person's,
     });
     expect(view.scrollTop).toBe(700);
     expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
+test("growth while the view shows the end of the conversation draws no New reply over it, since nothing new is below", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const shape: Resizable = { above: 800, high: 600, reach: 2000, wide: 400 };
+  const restore = resizableView(shape);
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    view.scrollTop = 2000;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest." });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(screen.getByRole("button", { name: "New reply" })).toBeTruthy();
+    view.scrollTop = 2000;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
+test("New reply over a waiting plan stands above the plan's foot, so it covers none of its words", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const shape: Resizable = { above: 800, high: 600, reach: 2000, wide: 400 };
+  const restore = resizableView(shape);
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "set DEMO-15 to P1");
+    await planned(shell, "run-2", changePlan([planRow(0), planRow(1)], { run: "run-2" }));
+    const view = within(panel()).getByTestId("plan-run");
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => {
+      resizes.grow();
+    });
+    const pill = panel().querySelector<HTMLElement>("[data-new-reply]")?.parentElement;
+    expect(pill?.style.bottom).toBe(`${FOOT_HIGH + 8}px`);
   } finally {
     restore();
     resizes.restore();
@@ -988,14 +1066,7 @@ test("a turn above that settles by a pixel or two as the follow-up starts does n
 test("new output while the person reads higher up shows New reply, which brings the newest turn back", async () => {
   const shell = openShell();
   const resizes = holdResizes();
-  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
-    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
-    if (this.hasAttribute("data-plan-turn")) return rect(800 - (view?.scrollTop ?? 0), 40);
-    return rect(0, 0);
-  });
+  const restore = resizableView({ above: 800, high: 600, reach: 2000, wide: 400 });
   try {
     await askAtTheSide();
     await answered(shell, "run-1", "Two are open.");
@@ -1014,7 +1085,7 @@ test("new output while the person reads higher up shows New reply, which brings 
     expect(view.scrollTop).toBe(800);
     expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
   } finally {
-    place.mockRestore();
+    restore();
     resizes.restore();
     shell.restore();
   }

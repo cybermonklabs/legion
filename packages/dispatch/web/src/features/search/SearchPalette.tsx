@@ -1302,7 +1302,7 @@ function PaletteDialog({
           {changeBar.view === undefined || runView === undefined ? null : (
             <div className="relative flex min-h-0 flex-1 flex-col">
               <runView.RunView {...changeBar.view} />
-              <NewReply onClick={changeBar.newReply} />
+              <NewReply reply={changeBar.newReply} />
             </div>
           )}
           {changeBar.view === undefined ? null : <QueuedWords queued={changeBar.queued} />}
