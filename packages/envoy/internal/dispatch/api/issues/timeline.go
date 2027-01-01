@@ -53,6 +53,7 @@ type timelineTask struct {
 	EstimateMinutes *int             `json:"estimate_minutes"`
 	Needs           []string         `json:"needs" nullable:"false"`
 	InPlan          bool             `json:"in_plan"`
+	Done            *bool            `json:"done,omitempty" description:"Completion when task progress is known. A done task can have no visible completion time."`
 	DoneAt          *time.Time       `json:"done_at"`
 	Runs            []timelineRun    `json:"runs" nullable:"false"`
 	Outputs         []timelineOutput `json:"outputs" nullable:"false"`
@@ -62,13 +63,14 @@ type timelineTask struct {
 }
 
 type timelineRun struct {
-	Role      string     `json:"role" enum:"plan,implement,test,review,accept,merge"`
-	Attempt   int        `json:"attempt"`
-	StartedAt *time.Time `json:"started_at"`
-	EndedAt   *time.Time `json:"ended_at"`
-	Result    *string    `json:"result" enum:"passed,failed,stopped"`
-	SessionID string     `json:"session_id"`
-	Agent     string     `json:"agent"`
+	Role          string     `json:"role" enum:"plan,implement,test,review,accept,merge"`
+	Attempt       int        `json:"attempt"`
+	StartedAt     *time.Time `json:"started_at"`
+	EndedAt       *time.Time `json:"ended_at"`
+	Result        *string    `json:"result" enum:"passed,failed,stopped"`
+	SessionID     string     `json:"session_id"`
+	Agent         string     `json:"agent"`
+	Retrospective bool       `json:"retrospective,omitempty"`
 }
 
 func (s *Server) getIssueTimeline(w http.ResponseWriter, r *http.Request) {
@@ -87,15 +89,19 @@ func (s *Server) getIssueTimeline(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		var project, title string
-		if err := tx.QueryRow(ctx, `select project_key, title, to_char(due_date, 'YYYY-MM-DD'), closed_at, transaction_timestamp() from issues where key = $1`, key).
-			Scan(&project, &title, &answer.DueDate, &answer.ClosedAt, &answer.AsOf); err != nil {
+		var project, title, status string
+		if err := tx.QueryRow(ctx, `select project_key, title, status, to_char(due_date, 'YYYY-MM-DD'), closed_at, transaction_timestamp() from issues where key = $1`, key).
+			Scan(&project, &title, &status, &answer.DueDate, &answer.ClosedAt, &answer.AsOf); err != nil {
 			return err
 		}
 		if !core.ProjectSeen(ctx)(project) {
 			return pgx.ErrNoRows
 		}
-		if err := answer.readFacts(legionkit.TaskDependencyContext(ctx, tie), tx, viewer, s.Deps.MergeWindowRepos, title); err != nil {
+		var issueDoneAt *time.Time
+		if status == "done" {
+			issueDoneAt = answer.ClosedAt
+		}
+		if err := answer.readFacts(legionkit.TaskDependencyContext(ctx, tie), tx, viewer, s.Deps.MergeWindowRepos, title, issueDoneAt); err != nil {
 			return err
 		}
 		var ratio *timelineEstimateRatio
@@ -165,7 +171,7 @@ func (q timelineSignsQueryer) QueryRow(ctx context.Context, sql string, args ...
 	return q.tx.QueryRow(ctx, sql, args...)
 }
 
-func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer model.Viewer, reviewRepos []string, title string) error {
+func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer model.Viewer, reviewRepos []string, title string, issueDoneAt *time.Time) error {
 	key := answer.IssueKey
 	facts, err := issueStepFacts(ctx, q, key, true)
 	if err != nil {
@@ -188,9 +194,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 		return err
 	}
 	index := answer.addRuns(facts.steps.Tasks, labels)
-	plannedRoles := make(map[string][]string, len(selected.Plan.Tasks))
 	for _, task := range selected.Plan.Tasks {
-		plannedRoles[task.ID] = task.Steps
 		if _, present := index[task.ID]; !present && overtaken[task.ID] && task.PullRequest > 0 && task.Repository != "" {
 			index[task.ID] = len(answer.Tasks)
 			answer.Tasks = append(answer.Tasks, newTimelineTask(task.ID, labels[task.ID], false))
@@ -202,8 +206,10 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 			addTimelinePull(pulls, i, task.Repository, task.PullRequest, true)
 		}
 	}
+	visibleRuns := make(map[string][]model.StepRecord, len(facts.steps.Tasks))
 	for _, task := range facts.steps.Tasks {
 		if i, ok := index[task.Task]; ok {
+			visibleRuns[task.Task] = task.Steps
 			for _, step := range task.Steps {
 				if step.Repo != nil && step.PullRequest != nil {
 					addTimelinePull(pulls, i, *step.Repo, *step.PullRequest, true)
@@ -222,11 +228,12 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 	if err != nil {
 		return err
 	}
-	for _, records := range facts.steps.Tasks {
-		if i, ok := index[records.Task]; ok {
-			answer.Tasks[i].DoneAt = timelineDoneAt(facts.doneAt[records.Task], plannedRoles[records.Task],
-				selected.Plan.Generation, records.Steps, completion[i])
-		}
+	plannedTasks := retainedTimelinePlanTasks(selected.Plan, facts.versions)
+	for i := range answer.Tasks {
+		task := &answer.Tasks[i]
+		done, at := timelineCompletion(facts.passes[task.Key], plannedTasks[task.Key],
+			facts.allRuns[task.Key], visibleRuns[task.Key], completion[i], issueDoneAt)
+		task.Done, task.DoneAt = new(done), at
 	}
 	if err := answer.readDocuments(ctx, q, planDocument); err != nil {
 		return err
@@ -288,13 +295,7 @@ func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected wo
 		if doc != nil && !unmarked[task.ID] {
 			continue
 		}
-		label := contracts.FirstNonEmptyLine(task.Text)
-		if label == "" {
-			label = labels[task.ID]
-			if unmarked[task.ID] && len(unmarked) == 1 && (label == "" || label == task.ID) {
-				label = title
-			}
-		}
+		label := timelineGeneratedTaskLabel(task, labels[task.ID], title, unmarked[task.ID] && len(unmarked) == 1)
 		answer.Tasks = append(answer.Tasks, timelineStoredPlanTask(task, label))
 	}
 	for i := range answer.Tasks {
@@ -410,7 +411,8 @@ func (answer *issueTimeline) addRuns(steps []model.StepTask, labels map[string]s
 		var runs []timelineRun
 		for _, step := range records.Steps {
 			if role := workflowstore.StepPhase(step.Kind, step.Role, step.Type); role != "" {
-				run := timelineRun{Role: role, Attempt: step.Attempt, StartedAt: step.StartedAt, EndedAt: step.EndedAt, SessionID: step.Session, Agent: step.Agent}
+				run := timelineRun{Role: role, Attempt: step.Attempt, StartedAt: step.StartedAt, EndedAt: step.EndedAt,
+					SessionID: step.Session, Agent: step.Agent, Retrospective: step.Kind == workflowstore.StepKindRetro}
 				if step.Result != "" {
 					run.Result = &step.Result
 				}

@@ -387,9 +387,15 @@ func IssueHasTaskAttempts(ctx context.Context, q store.Queryer, issue string) (b
 	return held, err
 }
 
-// IssueNativeSteps reads the native attempt records used by the mounted Steps
-// routes, and optionally the dates of the passes that still stand in the selected plan.
-func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, includeDoneAt bool, hiddenPull func(string, StepPullRequest)) ([]model.StepRecord, map[string]*time.Time, error) {
+// RecordedStepPass is a task's standing passing decision and its stored clocks.
+type RecordedStepPass struct {
+	RunID        string
+	At, ClosedAt *time.Time
+}
+
+// IssueNativeSteps returns the caller's visible attempts. When observe is set,
+// it also observes every projected run and returns the standing pass of each task.
+func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, observe func(model.StepRecord), hiddenPull func(string, StepPullRequest)) ([]model.StepRecord, map[string]RecordedStepPass, error) {
 	held, err := IssueHasTaskAttempts(ctx, q, issue)
 	if err != nil || !held {
 		return nil, nil, err
@@ -398,12 +404,16 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 	if err != nil {
 		return nil, nil, err
 	}
-	if includeDoneAt && w.Plan.TaskForm() {
+	if observe != nil && w.Plan.TaskForm() {
 		if err := w.deriveSelectedTaskStanding(ctx, q); err != nil {
 			return nil, nil, err
 		}
 	}
-	if err := w.ProjectNativeSteps(ctx, q, plans, visible); err != nil {
+	projectionSight := visible
+	if observe != nil {
+		projectionSight = func(string) bool { return true }
+	}
+	if err := w.ProjectNativeSteps(ctx, q, plans, projectionSight); err != nil {
 		return nil, nil, err
 	}
 	if hiddenPull != nil {
@@ -420,19 +430,37 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 		}
 	}
 	steps := make([]model.StepRecord, 0, len(w.Attempts))
-	var doneAt map[string]*time.Time
-	for _, attempt := range w.Attempts {
-		if attempt.PlanID != "" && attempt.Step != nil {
-			steps = append(steps, *attempt.Step)
-			if includeDoneAt && attempt.PassStands && attempt.Step.EndedAt != nil {
-				if doneAt == nil {
-					doneAt = make(map[string]*time.Time)
+	var passes map[string]RecordedStepPass
+	ordinals := make(map[nativeStepOrdinal]int)
+	for i := range w.Attempts {
+		attempt := &w.Attempts[i]
+		if attempt.PlanID == "" {
+			continue
+		}
+		if observe != nil {
+			if attempt.Step != nil {
+				observe(*attempt.Step)
+			}
+			if slot := w.Slot(attempt.TaskKey); attempt.PassStands && slot != nil {
+				if passes == nil {
+					passes = make(map[string]RecordedStepPass)
 				}
-				doneAt[w.Slot(attempt.TaskKey).ID] = attempt.Step.EndedAt
+				pass := RecordedStepPass{RunID: attempt.ID, ClosedAt: slot.ClosedAt}
+				if attempt.Step != nil {
+					pass.At = attempt.Step.EndedAt
+				}
+				passes[slot.ID] = pass
 			}
 		}
+		if attempt.Step != nil && w.nativeStepVisible(attempt, visible) {
+			step := *attempt.Step
+			key := nativeStepOrdinal{step.Generation, step.Task, step.Kind}
+			ordinals[key]++
+			step.Attempt = ordinals[key]
+			steps = append(steps, step)
+		}
 	}
-	return steps, doneAt, nil
+	return steps, passes, nil
 }
 
 func (w *TaskWorkflow) nativeStepVisible(attempt *TaskAttempt, visible func(string) bool) bool {

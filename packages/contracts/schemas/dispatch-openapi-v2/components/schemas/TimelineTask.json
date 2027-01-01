@@ -1,6 +1,10 @@
 {
   "additionalProperties": false,
   "properties": {
+    "done": {
+      "description": "Completion when task progress is known. A done task can have no visible completion time.",
+      "type": "boolean"
+    },
     "done_at": {
       "format": "date-time",
       "type": [

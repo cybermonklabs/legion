@@ -530,20 +530,39 @@ type issueStepsFacts struct {
 	steps        model.IssueSteps
 	versions     []workflowstore.MadePlan
 	selectedPlan *workflowstore.MadePlan
-	doneAt       map[string]*time.Time
+	passes       map[string]workflowstore.RecordedStepPass
+	allRuns      map[string][]model.StepRecord
 	privatePulls map[string][]workflowstore.StepPullRequest
 }
 
 func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDoneAt bool) (issueStepsFacts, error) {
 	var facts issueStepsFacts
+	var observePositional func(workflowstore.StepRead, bool)
+	var observeNative func(model.StepRecord)
 	var hiddenPull func(string, workflowstore.StepPullRequest)
+	nativeTasks := make(map[string]bool)
 	if includeDoneAt {
+		facts.allRuns = make(map[string][]model.StepRecord)
 		facts.privatePulls = make(map[string][]workflowstore.StepPullRequest)
+		positionalIDs := make(map[string]bool)
 		hiddenPull = func(task string, pull workflowstore.StepPullRequest) {
 			facts.privatePulls[task] = append(facts.privatePulls[task], pull)
 		}
+		observePositional = func(step workflowstore.StepRead, visible bool) {
+			facts.allRuns[step.Task] = append(facts.allRuns[step.Task], step.Record())
+			positionalIDs[step.ID] = true
+			if !visible && step.PullRequest != nil {
+				hiddenPull(step.Task, *step.PullRequest)
+			}
+		}
+		observeNative = func(step model.StepRecord) {
+			nativeTasks[step.Task] = true
+			if !positionalIDs[step.ID] {
+				facts.allRuns[step.Task] = append(facts.allRuns[step.Task], step)
+			}
+		}
 	}
-	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx), hiddenPull)
+	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx), observePositional)
 	if err != nil {
 		return issueStepsFacts{}, err
 	}
@@ -564,27 +583,24 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 	if err := RedactVisiblePlanVersions(ctx, q, toRedact); err != nil {
 		return issueStepsFacts{}, err
 	}
-	native, nativeDoneAt, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx), includeDoneAt, hiddenPull)
+	native, nativePasses, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx), observeNative, hiddenPull)
 	if err != nil {
 		return issueStepsFacts{}, err
 	}
 	read := IssueStepTasks(key, versions, steps)
 	if includeDoneAt {
-		facts.doneAt = make(map[string]*time.Time)
-		for _, task := range read.Tasks {
-			if at := positionalTaskDoneAt(task.Steps); at != nil {
-				facts.doneAt[task.Task] = at
+		facts.passes = make(map[string]workflowstore.RecordedStepPass)
+		for task, steps := range facts.allRuns {
+			if pass := positionalTaskPass(steps); pass != nil && !nativeTasks[task] {
+				facts.passes[task] = workflowstore.RecordedStepPass{RunID: pass.ID, At: pass.EndedAt}
 			}
 		}
 		if selected := facts.selectedPlan; selected != nil && selected.Plan.TaskForm() {
 			for _, task := range selected.Plan.Tasks {
-				delete(facts.doneAt, task.ID)
+				delete(facts.passes, task.ID)
 			}
 		}
-		for _, step := range native {
-			delete(facts.doneAt, step.Task)
-		}
-		maps.Copy(facts.doneAt, nativeDoneAt)
+		maps.Copy(facts.passes, nativePasses)
 	}
 	if len(native) != 0 {
 		recorded := make(map[string]bool, len(steps))
@@ -598,20 +614,21 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 	return facts, nil
 }
 
-func positionalTaskDoneAt(steps []model.StepRecord) *time.Time {
-	var mergedAt *time.Time
-	for _, step := range steps {
+func positionalTaskPass(steps []model.StepRecord) *model.StepRecord {
+	var merged *model.StepRecord
+	for i := range steps {
+		step := &steps[i]
 		if step.Kind == workflowstore.StepKindMerge && step.Result == workflowstore.ResultPassed && step.EndedAt != nil &&
-			(mergedAt == nil || step.EndedAt.After(*mergedAt)) {
-			mergedAt = step.EndedAt
+			(merged == nil || step.EndedAt.After(*merged.EndedAt)) {
+			merged = step
 		}
 	}
-	if mergedAt != nil && slices.ContainsFunc(steps, func(step model.StepRecord) bool {
-		return step.Kind == workflowstore.StepKindStep && step.StartedAt != nil && step.StartedAt.After(*mergedAt)
+	if merged != nil && slices.ContainsFunc(steps, func(step model.StepRecord) bool {
+		return step.Kind == workflowstore.StepKindStep && step.StartedAt != nil && step.StartedAt.After(*merged.EndedAt)
 	}) {
 		return nil
 	}
-	return mergedAt
+	return merged
 }
 
 func appendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []model.StepTask {

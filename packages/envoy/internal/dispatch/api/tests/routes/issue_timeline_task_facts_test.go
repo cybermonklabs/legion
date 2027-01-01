@@ -125,8 +125,22 @@ func TestIssueTimelineDatesRecordedPositionalCompletion(t *testing.T) {
 	}
 	tour.WriteStep(t, issue, retro, map[string]any{"result": "passed", "ended_at": ended.Add(2 * time.Second)})
 	timelineRun(t, tour, issue, "work", "positional-replacement", ended.Add(time.Minute), nil)
-	if task := read(); len(task.Runs) != 4 || string(task.DoneAt) != "null" {
+	task := read()
+	if len(task.Runs) != 4 || string(task.DoneAt) != "null" {
 		t.Fatalf("a step that begins after the merge puts the task back at work: %+v", task)
+	}
+	var marked int
+	for _, run := range task.Runs {
+		if run.Retrospective != nil {
+			var at time.Time
+			if err := json.Unmarshal(run.EndedAt, &at); err != nil || !*run.Retrospective || !at.Equal(ended.Add(2*time.Second)) {
+				t.Errorf("the retrospective flag must mark only the retrospective run: %+v", run)
+			}
+			marked++
+		}
+	}
+	if marked != 1 {
+		t.Errorf("want one retrospective among the four returned runs, got %d", marked)
 	}
 }
 

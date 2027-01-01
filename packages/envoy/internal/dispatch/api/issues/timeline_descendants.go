@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -31,12 +30,12 @@ type timelineChildIssue struct {
 
 var timelineChildIssues = `
 	select i.key, i.title, i.status, i.closed_at
-	from ` + refs.IssuesUnder("$1") + ` subtree join issues i on i.key = subtree.key
-	where i.key <> $1 and ` + refs.VisibleKind("issue", "i.key", "$2") + ` and ` + access.ProjectClause("i.project_key", "$3") + `
+	from ` + refs.VisibleIssuesUnder("$1", "$2", "$3") + ` subtree join issues i on i.key = subtree.key
+	where i.key <> $1
 	order by i.closed_at is not null or i.status = 'done', i.key`
 
 var timelineChildPlanDocuments = `
-	select wanted.issue, a.id::text, a.ref_key
+	select wanted.issue, a.id::text, a.ref_key, ` + refs.VisibleKind("artifact", "a.ref_key", "$3") + `
 	from unnest($1::text[], $2::text[]) wanted(issue, selected_artifact)
 	cross join lateral (
 		select artifacts.id, artifacts.ref_key
@@ -45,7 +44,6 @@ var timelineChildPlanDocuments = `
 		  and not exists (select from artifact_retirements r where r.artifact_id = artifacts.id)
 		  and (case when wanted.selected_artifact <> '' then artifacts.id::text = wanted.selected_artifact
 		            else ` + inboxsql.DocumentRolePredicate("", model.ArtifactRolePlan) + ` end)
-		  and ` + refs.VisibleKind("artifact", "artifacts.ref_key", "$3") + `
 		order by (artifacts.role = 'plan') desc nulls last, artifacts.created_at desc, artifacts.id limit 1
 	) a`
 
@@ -71,16 +69,25 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 	for _, child := range children {
 		keys = append(keys, child.key)
 	}
-	plans, err := workflowstore.NewestPlans(ctx, q, keys)
+	plans, err := workflowstore.IssuesPlans(ctx, q, keys)
 	if err != nil {
 		return err
 	}
-	documents, err := readTimelineChildPlanDocuments(ctx, q, actor, keys, plans)
+	selected := make(map[string]*workflowstore.MadePlan, len(plans))
+	for issue, held := range plans {
+		if plan := held.SelectedPlan(); plan != nil {
+			selected[issue] = plan
+		}
+	}
+	documents, err := readTimelineChildPlanDocuments(ctx, q, actor, keys, selected)
 	if err != nil {
 		return err
 	}
 	var addresses []string
 	for _, doc := range documents {
+		if !doc.readable {
+			continue
+		}
 		for _, block := range doc.Blocks {
 			if block.Type == "plan_task" {
 				addresses = append(addresses, refs.BlockAddress(doc.RefKey, block.ID))
@@ -91,28 +98,13 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 	if err != nil {
 		return err
 	}
+	generated, err := readTimelineChildGeneratedTasks(ctx, q, selected, documents)
+	if err != nil {
+		return err
+	}
 	for _, child := range children {
-		roster := issueTimeline{IssueKey: child.key}
-		if doc := documents[child.key]; doc != nil {
-			suppressed := make(map[string]bool)
-			for _, block := range doc.Blocks {
-				if excluded[refs.BlockAddress(doc.RefKey, block.ID)] {
-					suppressed[block.ID] = true
-				}
-			}
-			roster.addDocumentTasks(doc, make(map[string]string), suppressed)
-		} else if plan := plans[child.key]; plan != nil && plan.Document == nil {
-			for _, task := range plan.Tasks {
-				if task.BlockID == "" {
-					label := contracts.FirstNonEmptyLine(task.Text)
-					if len(plan.Tasks) == 1 {
-						label = cmp.Or(label, child.title)
-					}
-					roster.Tasks = append(roster.Tasks, timelineStoredPlanTask(task, label))
-				}
-			}
-		}
-		for _, task := range roster.Tasks {
+		tasks := timelineChildPlanTasks(child, plans[child.key], selected[child.key], documents[child.key], excluded, generated[child.key])
+		for _, task := range tasks {
 			if len(answer.Tasks) >= timelineTaskLimit {
 				answer.OmittedTasks++
 				continue
@@ -128,21 +120,27 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 	return nil
 }
 
-func readTimelineChildPlanDocuments(ctx context.Context, q pgx.Tx, actor any, keys []string, plans map[string]*workflowstore.Plan) (map[string]*documentkit.IssuePlanDocument, error) {
+type timelineChildPlanDocument struct {
+	documentkit.IssuePlanDocument
+	readable bool
+	version  int
+}
+
+func readTimelineChildPlanDocuments(ctx context.Context, q pgx.Tx, actor any, keys []string, plans map[string]*workflowstore.MadePlan) (map[string]*timelineChildPlanDocument, error) {
 	selected := make([]string, len(keys))
 	for i, key := range keys {
-		if plan := plans[key]; plan != nil && plan.Document != nil {
-			selected[i] = plan.Document.ArtifactID
+		if plan := plans[key]; plan != nil && plan.Plan.Document != nil {
+			selected[i] = plan.Plan.Document.ArtifactID
 		}
 	}
 	rows, err := q.Query(ctx, timelineChildPlanDocuments, keys, selected, actor)
 	if err != nil {
 		return nil, fmt.Errorf("read descendant plan documents for timeline: %w", err)
 	}
-	documents := make(map[string]*documentkit.IssuePlanDocument)
+	documents := make(map[string]*timelineChildPlanDocument)
 	var issue string
-	var doc documentkit.IssuePlanDocument
-	_, err = pgx.ForEachRow(rows, []any{&issue, &doc.ID, &doc.RefKey}, func() error {
+	var doc timelineChildPlanDocument
+	_, err = pgx.ForEachRow(rows, []any{&issue, &doc.ID, &doc.RefKey, &doc.readable}, func() error {
 		documents[issue] = new(doc)
 		return nil
 	})
@@ -151,18 +149,24 @@ func readTimelineChildPlanDocuments(ctx context.Context, q pgx.Tx, actor any, ke
 	}
 	ids := make([]string, 0, len(documents))
 	for _, doc := range documents {
-		ids = append(ids, doc.ID)
+		if doc.readable {
+			ids = append(ids, doc.ID)
+		}
 	}
 	stored, err := versions.NewestTexts(ctx, q, ids)
 	if err != nil {
 		return nil, err
 	}
 	for issue, doc := range documents {
+		if !doc.readable {
+			continue
+		}
 		version, hasVersion := stored[doc.ID]
 		if !hasVersion {
 			delete(documents, issue)
 			continue
 		}
+		doc.version = version.Number
 		doc.Markdown, doc.Blocks, err = docs.VersionBlocks(doc.ID, version)
 		if err != nil {
 			return nil, err

@@ -26,6 +26,9 @@
         "string"
       ]
     },
+    "retrospective": {
+      "type": "boolean"
+    },
     "role": {
       "enum": [
         "plan",

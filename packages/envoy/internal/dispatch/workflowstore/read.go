@@ -33,19 +33,21 @@ func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead,
 	return reads[issue], nil
 }
 
-// IssueStepsByWriter numbers visible positional records. If held, hiddenPull
-// receives the pull associations of runs that the caller cannot see.
-func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visible func(model.Actor) bool, hiddenPull func(string, StepPullRequest)) ([]StepRead, error) {
+// IssueStepsByWriter numbers visible positional records. If held, observe receives
+// every record with its full attempt number and whether the caller may see it.
+func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visible func(model.Actor) bool, observe func(StepRead, bool)) ([]StepRead, error) {
 	read, err := readSteps(ctx, q, []string{issue}, false)
 	if err != nil {
 		return nil, err
 	}
-	return withAttempts(slices.DeleteFunc(read[issue].Steps, func(step Step) bool {
-		hidden := !visible(step.MadeBy)
-		if hidden && hiddenPull != nil && step.PullRequest != nil {
-			hiddenPull(step.Task, *step.PullRequest)
+	steps := read[issue].Steps
+	if observe != nil {
+		for _, step := range withAttempts(steps) {
+			observe(step, visible(step.MadeBy))
 		}
-		return hidden
+	}
+	return withAttempts(slices.DeleteFunc(steps, func(step Step) bool {
+		return !visible(step.MadeBy)
 	})), nil
 }
 

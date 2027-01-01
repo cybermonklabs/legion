@@ -2,6 +2,7 @@ kind: Added
 body: |-
   `GET /api/v2/issues/{key}/timeline` returns an issue's plan and historical tasks, their runs, and visible pull requests and documents. It includes recorded estimates, the due date, and the issue's current closure time. Pull request outputs include the recorded first review time and whether Dispatch is waiting for a first review.
   The response also includes the project's historical ratio of hours used to the estimate written before the work began, when enough finished tasks are visible. If the history read fails or exceeds its one-second budget, the response still includes the timeline and marks the estimate history as unavailable.
+  Task completion uses every run. The response gives a date only from visible runs, pull requests, or recorded task and issue closure. It marks retrospective runs so the chart can leave them out of hours used.
 time: 2027-01-01T03:19:27Z
 custom:
     Issue: issue-timeline

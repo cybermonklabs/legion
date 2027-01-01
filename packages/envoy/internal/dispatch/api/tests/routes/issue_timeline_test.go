@@ -32,12 +32,13 @@ type timelineTestOutput struct {
 }
 
 type timelineTestRun struct {
-	Role    string          `json:"role"`
-	Attempt int             `json:"attempt"`
-	EndedAt json.RawMessage `json:"ended_at"`
-	Result  json.RawMessage `json:"result"`
-	Session string          `json:"session_id"`
-	Agent   string          `json:"agent"`
+	Role          string          `json:"role"`
+	Attempt       int             `json:"attempt"`
+	EndedAt       json.RawMessage `json:"ended_at"`
+	Result        json.RawMessage `json:"result"`
+	Session       string          `json:"session_id"`
+	Agent         string          `json:"agent"`
+	Retrospective *bool           `json:"retrospective"`
 }
 
 type timelineTestTask struct {
@@ -48,6 +49,7 @@ type timelineTestTask struct {
 	TaskStateKnown *bool                `json:"task_state_known"`
 	Label          string               `json:"label"`
 	Estimate       *int                 `json:"estimate_minutes"`
+	Done           *bool                `json:"done"`
 	Needs          []string             `json:"needs"`
 	InPlan         bool                 `json:"in_plan"`
 	DoneAt         json.RawMessage      `json:"done_at"`

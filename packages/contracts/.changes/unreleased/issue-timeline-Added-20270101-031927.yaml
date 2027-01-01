@@ -2,6 +2,7 @@ kind: Added
 body: |-
   The Dispatch v2 API contract describes the issue timeline, including the issue's current closure time, tasks, runs, and outputs. Pull request outputs include `awaits_first_review`.
   `estimate_ratio` describes the project's usable estimate history. `signs_incomplete` distinguishes a failed or timed-out optional read from a completed history read with too few samples.
+  A task with known progress also has `done`, even when `done_at` is null. A retrospective run has `retrospective: true`.
 time: 2027-01-01T03:19:27Z
 custom:
     Issue: issue-timeline

@@ -38,7 +38,10 @@ func TestPositionalTaskDoneAt(t *testing.T) {
 		{"a later passing merge finishes reopened work", []model.StepRecord{passed(10), step(11), passed(12)}, at(12)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := positionalTaskDoneAt(tc.steps)
+			var got *time.Time
+			if pass := positionalTaskPass(tc.steps); pass != nil {
+				got = pass.EndedAt
+			}
 			if (got == nil) != (tc.want == nil) || got != nil && !got.Equal(*tc.want) {
 				t.Errorf("positional completion = %v, want %v", got, tc.want)
 			}

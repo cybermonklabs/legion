@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -12,7 +13,6 @@ import (
 type timelineTaskPulls struct {
 	associated, settled int
 	merged              bool
-	lastMerge           *time.Time
 	lastVisibleMerge    *time.Time
 }
 
@@ -23,7 +23,6 @@ func (pulls *timelineTaskPulls) record(pull timelinePullRequest, visible bool) {
 	case "merged":
 		pulls.settled++
 		pulls.merged = true
-		pulls.lastMerge = latestTimelineTime(pulls.lastMerge, pull.MergedAt)
 		if visible {
 			pulls.lastVisibleMerge = latestTimelineTime(pulls.lastVisibleMerge, pull.MergedAt)
 		}
@@ -37,18 +36,67 @@ func latestTimelineTime(a, b *time.Time) *time.Time {
 	return a
 }
 
-func timelineDoneAt(recorded *time.Time, roles []string, generation int64, steps []model.StepRecord, pulls timelineTaskPulls) *time.Time {
-	if recorded != nil && !timelineRunStartedAfter(steps, *recorded) {
-		return recorded
+func timelineCompletion(pass workflowstore.RecordedStepPass, plan timelinePlannedTask, allRuns, visibleRuns []model.StepRecord, pulls timelineTaskPulls, issueClosedAt *time.Time) (bool, *time.Time) {
+	if pass.RunID != "" && (pass.At == nil || !timelineRunStartedAfter(allRuns, *pass.At)) {
+		if pass.At != nil && slices.ContainsFunc(visibleRuns, func(step model.StepRecord) bool { return step.ID == pass.RunID }) {
+			return true, pass.At
+		}
+		return true, cmp.Or(lastVisiblePassingEnd(visibleRuns, pass.At), pass.ClosedAt, issueClosedAt)
 	}
 	if pulls.associated != pulls.settled || pulls.associated != 0 && !pulls.merged {
-		return nil
+		return false, nil
 	}
-	passed := timelinePlannedPass(roles, generation, steps)
-	if passed == nil || timelineRunStartedAfter(steps, *latestTimelineTime(passed, pulls.lastMerge)) {
-		return nil
+	passed := timelinePlannedPass(plan, allRuns)
+	if passed == nil || timelineRunStartedAfter(allRuns, *passed) {
+		return false, nil
 	}
-	return latestTimelineTime(passed, pulls.lastVisibleMerge)
+	visibleAt := latestTimelineTime(lastVisiblePassingEnd(visibleRuns, passed), pulls.lastVisibleMerge)
+	return true, cmp.Or(visibleAt, issueClosedAt)
+}
+
+func lastVisiblePassingEnd(steps []model.StepRecord, through *time.Time) *time.Time {
+	var at *time.Time
+	for _, step := range steps {
+		if step.Kind != workflowstore.StepKindRetro && step.Result == workflowstore.ResultPassed &&
+			step.EndedAt != nil && (through == nil || !step.EndedAt.After(*through)) {
+			at = latestTimelineTime(at, step.EndedAt)
+		}
+	}
+	return at
+}
+
+type timelinePlannedTask struct {
+	task                        workflowstore.PlanTask
+	firstGeneration, generation int64
+}
+
+func retainedTimelinePlanTasks(selected workflowstore.Plan, versions []workflowstore.MadePlan) map[string]timelinePlannedTask {
+	tasks := make(map[string]timelinePlannedTask, len(selected.Tasks))
+	for _, task := range selected.Tasks {
+		tasks[task.ID] = timelinePlannedTask{task: task, firstGeneration: selected.Generation, generation: selected.Generation}
+	}
+	earlier := make(map[int64]workflowstore.MadePlan)
+	for _, version := range versions {
+		generation := version.Plan.Generation
+		if version.Plan.Source == selected.Source && generation < selected.Generation && version.Made.After(earlier[generation].Made) {
+			earlier[generation] = version
+		}
+	}
+	for generation := selected.Generation - 1; generation > 0; generation-- {
+		prior, held := earlier[generation]
+		if !held {
+			break
+		}
+		for _, task := range prior.Plan.Tasks {
+			current, present := tasks[task.ID]
+			if present && current.firstGeneration == generation+1 && current.task.TaskKey() == task.TaskKey() &&
+				slices.Equal(current.task.Steps, task.Steps) {
+				current.firstGeneration = generation
+				tasks[task.ID] = current
+			}
+		}
+	}
+	return tasks
 }
 
 func timelineRunStartedAfter(steps []model.StepRecord, at time.Time) bool {
@@ -57,9 +105,9 @@ func timelineRunStartedAfter(steps []model.StepRecord, at time.Time) bool {
 	})
 }
 
-func timelinePlannedPass(roles []string, generation int64, steps []model.StepRecord) *time.Time {
+func timelinePlannedPass(plan timelinePlannedTask, steps []model.StepRecord) *time.Time {
 	var planned []string
-	for _, joined := range roles {
+	for _, joined := range plan.task.Steps {
 		for _, word := range workflowstore.JoinedSteps(joined) {
 			role, _, _ := strings.Cut(word, ":")
 			planned = append(planned, role)
@@ -78,7 +126,8 @@ func timelinePlannedPass(roles []string, generation int64, steps []model.StepRec
 			return nil
 		}
 		place := step.Step - 1
-		if step.Generation != generation || step.Kind != workflowstore.StepKindStep || place < 0 || place >= len(planned) || step.Role != planned[place] {
+		if step.Generation < plan.firstGeneration || step.Generation > plan.generation ||
+			step.Kind != workflowstore.StepKindStep || place < 0 || place >= len(planned) || step.Role != planned[place] {
 			continue
 		}
 		if prior := newest[place]; prior == nil || newerTimelineAttempt(step, prior) {
