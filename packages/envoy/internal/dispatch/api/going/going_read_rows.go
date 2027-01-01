@@ -295,7 +295,7 @@ func withGoingReadViewer(ctx context.Context, viewer model.Viewer) context.Conte
 
 var goingHiddenRowNamesSQL = `/* going rows hidden */ with pairs as (` + access.SessionProjectsSQL("$2::text[]") + `), hidden as (
 		select p.key::text as key from projects p
-		where p.visibility = 'private' and not ` + access.ProjectClause("p.key", "$3") + `
+		where ` + access.HiddenProjectClause("p.key", "$3") + `
 	)
 	select key from hidden where key = any($1::text[])
 	union select pairs.session_id from pairs join hidden on hidden.key = pairs.project_key

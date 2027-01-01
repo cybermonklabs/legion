@@ -1183,12 +1183,6 @@
   },
   {
     "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/api/page-read-refresh.ts",
-    "to": "packages/dispatch/web/src/features/going/plan-card/run-reads.ts",
-    "owner": "INFRA-7103"
-  },
-  {
-    "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/api/queries.ts",
     "to": "packages/dispatch/web/src/features/project/issues-table-data.ts",
     "owner": "INFRA-7103"

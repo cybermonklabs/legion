@@ -9,7 +9,6 @@ go_library(
         "check_run.go",
         "client.go",
         "commits.go",
-        "conclusion.go",
         "conditional.go",
         "conditional_held.go",
         "contents_token.go",
@@ -34,7 +33,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/githubrate",

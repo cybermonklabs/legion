@@ -3,17 +3,17 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/openapi", Caller: core.CallerRule{Kind: core.CallerNoneForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodGet, Pattern: "/openapi", Caller: routing.Caller{Kind: routing.CallerNone}, Versions: routing.OnlyV2,
+		Sight: routing.SightDeployment,
 		Going: goingapi.Declared{LeftOut: "it describes the route table, which the bar reads from the table itself"},
-		Sight: core.SightDeploymentForAPI,
 		Read:  core.ReadNoHistory, CallerIntrospection: true,
 		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes, from the emitter that " +
 			"writes the committed entries. It lists no test hook in any build: dispatchd-test's hooks are in the test " +
@@ -46,12 +46,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			s.OpenAPIV2Handler(w, r)
 		},
-		Resource: "openapi", Kind: core.KindBytesForAPI,
+		Resource: "openapi", Kind: routing.KindBytes,
 		Shape: core.RouteShape{
 			Status:             http.StatusOK,
 			Opaque:             "the pre-rendered OpenAPI document is written as JSON bytes",
 			OpaqueContentTypes: []string{"application/json"},
-			Also:               []core.RouteAnswer{{Status: http.StatusNotModified}},
+			Also:               []routing.StatusBody{{Status: http.StatusNotModified}},
 		},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}

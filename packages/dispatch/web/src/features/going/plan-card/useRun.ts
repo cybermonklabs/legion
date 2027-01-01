@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ApiError, isRefusal } from "../../../api/client";
 import { goingCapabilityQuery, inboxKey, myInboxKey } from "../../../api/queries";
 import { askSignInAgain } from "../../../api/query-client";
+import { RUN_READS } from "../../../api/run-refresh";
 import type { GoingBlockData } from "../../../api/types";
 import { endedWithoutVerdict } from "../../writes/keyed-write";
 import { useWrites } from "../../writes/write-store";
@@ -44,7 +45,7 @@ import {
   unanswered,
   undoChangeRun,
 } from "./run-api";
-import { CONVERSATION_READS, RUN_READS, runQuery } from "./run-reads";
+import { CONVERSATION_READS, runQuery } from "./run-reads";
 import { keepChoices, keptChoices, stopChangeRun, subscribeKeptRuns } from "./run-store";
 import { type RunStep, stepKind } from "./step-words";
 

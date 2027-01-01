@@ -55,9 +55,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going:    goingapi.Declared{Of: "/issues/{key}/decisions/{block_id}", Noun: "decision", Label: "heading"},
 		Handler:  (&Server{Server: s}).listIssueDecisionsV2,
 		Resource: "decisions", Kind: core.KindCollectionForAPI, Key: "{block_id}",
-		Query:       apiissues.IssueDecisionsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueDecisionsV2{}},
-		Refusals:    core.DocumentRefusals(core.ListRefusals(documentkit.IssueMissingRefusal)...),
-		RefusalForm: core.RefusalProblem,
+		Query:    apiissues.IssueDecisionsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueDecisionsV2{}},
+		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),
 	}
 })

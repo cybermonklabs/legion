@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -36,13 +37,21 @@ func applyRoomSettings(bootConfig, *docs.Service) error { return nil }
 
 func appTestHooks(bootConfig, *routes.AppContextOptions) {}
 
-func processIDTestHook(func() string, *routes.AppContextOptions) {}
+func processIDTestHook(*startupState, *routes.AppContextOptions) {}
 
-func registrationTestHooks(*processes.Registration) {}
+func registrationTestHooks(registration *processes.Registration, err error) (*processes.Registration, error) {
+	return registration, err
+}
 
 func testHookAgentClock(settingValues) clock.Clock { return nil }
 
-func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer) error { return nil }
+func testHookShapeAgent(*goingagent.Agent) {}
+
+func agentTestSettings() []string { return nil }
+
+func testHookWrapServed(handler http.Handler) http.Handler { return handler }
+
+func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer, func()) {}
 
 func recordRequestStarts(handler http.Handler) http.Handler { return handler }
 
@@ -52,7 +61,7 @@ func logOutsideTurns() {}
 
 func applyMigrateRetryBudget(*store.Store, bootConfig) {}
 
-func testHookIntakeOptions(bootConfig) []delivery.IntakeOption { return nil }
+func testHookIntakeOptions(bootConfig, testHolds) []delivery.IntakeOption { return nil }
 
 func reserveExtraLeaseCaller(bootConfig, *store.LeaseCallers) {}
 

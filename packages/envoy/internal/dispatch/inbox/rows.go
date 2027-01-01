@@ -27,8 +27,6 @@ const (
 	TypeQuestion = "question"
 	TypeDecision = "decision"
 	TypeApproval = "approval"
-	TypeThread   = "thread"
-	TypePlan     = "plan"
 )
 
 // The kinds of entry: an ask that waits on somebody, a thread the reader takes part in
