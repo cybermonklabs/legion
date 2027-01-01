@@ -218,7 +218,7 @@ func defaultsFor(port int) Config {
 		WorkerBootTimeout:                       120 * time.Second,
 		WorkerBootRegistrationDeadlineIntervals: 3,
 		WorkerRPCTimeout:                        5 * time.Second,
-		WorkerStopTimeout:                       10 * time.Second,
+		WorkerStopTimeout:                       20 * time.Second,
 		TreeStopTimeout:                         60 * time.Second,
 		SlowCommandTimeout:                      300 * time.Second,
 		ProbeInterval:                           30 * time.Second,
