@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -972,7 +973,7 @@ func TestTheCountKeepsAFullPageThatChargesUnderTheShareOfAPage(t *testing.T) {
 }
 
 // Where the count must evict and none of the pages it may evict is evictable, it evicts the page
-// used least recently of them all, never the page saved (validatorPages's proposed named limit).
+// used least recently of them all, never the page saved (validatorPages's named limit).
 // Here place runs with a ceiling of 2 pages and validatorBytes over an index of 2 pages, neither
 // evictable, the one used more recently first, and a Save of a third, not evictable either: it
 // must keep exactly the saved page then the page used more recently, and evict exactly the page
@@ -991,6 +992,67 @@ func TestTheCountEvictsThePageUsedLeastRecentlyWhereNoneIsEvictable(t *testing.T
 	}
 	if want := []validatorEntry{least}; !slices.Equal(evicted, want) {
 		t.Errorf("the count evicts %+v, want %+v, the page used least recently", evicted, want)
+	}
+}
+
+// A page the count evicts where none of the pages kept is evictable (validatorPages's named limit)
+// costs at most 1 charged full GET, at its next read, once, and no other page costs one. Here the
+// count is 3 pages, and 4 full pages that each name a next page, none of them evictable, are read
+// through the client. The first listener reads p1, p2, p3 and p4 in full: its Save of p4 must
+// leave the index naming exactly p4, p3 and p2, in that order, p1 evicted, the page used least
+// recently. A listener started later, with the same count, reads p2, p3 and p4, then p1: it must
+// send exactly p2, p3 and p4 with their ETags, each answered 304, then p1 with none, answered 200,
+// the 1 charged full GET the eviction costs; its Save of p1 evicts p2, the page then used least
+// recently. A third listener then reads p1, p3 and p4: it must send each with its ETag, answered
+// 304. Over both later listeners exactly p1 is answered in full, once. Fails with the control that
+// evicts the page used most recently of those the count may evict
+// (controls/round6/validator-count-fallback-most-recent.patch): p3 is evicted, and the later
+// listener reads it in full; and with the control whose count evicts one page more than it must
+// (controls/round7/validator-count-evicts-one-more.patch): p1 and p2 are evicted, and the later
+// listener reads p2 in full too.
+func TestAPageTheCountEvictsWhereNoneIsEvictableIsReadInFullOnce(t *testing.T) {
+	t.Parallel()
+	state, _ := validatorBucket(t)
+	_, pemText := githubtest.Key(t)
+	github := newPagedListing(t, servedPage{cursor: "p1", attempts: 100, next: "p1-next"}, servedPage{cursor: "p2", attempts: 100, next: "p2-next"},
+		servedPage{cursor: "p3", attempts: 100, next: "p3-next"}, servedPage{cursor: "p4", attempts: 100, next: "p4-next"})
+	validator := func() *listingValidator {
+		v := ListingValidator(func(context.Context) (bus.KeyValue, error) { return state, nil }, "").(*listingValidator)
+		v.maxPages, v.usedEvery = 3, 0
+		return v
+	}
+	first := validator()
+	saves := &savedAnswers{DurableRead: first}
+	readPages(t, github, listingReader(t, pemText, github.server.URL, saves), "p1", "p2", "p3", "p4")
+	cursors := savedCursors(t, saves, "p1", "p2", "p3", "p4")
+	for _, entry := range indexEntries(t, first) {
+		if entry.evictable {
+			t.Fatalf("UNKNOWN: the index marks %s evictable, so the count evicts it, not by its fallback", cursors[entry.page])
+		}
+	}
+	if got, want := indexCursors(t, first, cursors), []string{"p4", "p3", "p2"}; !slices.Equal(got, want) {
+		t.Errorf("after p4's Save the index names %q, want %q: p1, the page used least recently, evicted", got, want)
+	}
+
+	later := readPages(t, github, listingReader(t, pemText, github.server.URL, validator()), "p2", "p3", "p4", "p1")
+	if want := []pageAsk{
+		{cursor: "p2", sent: `"p2"`, status: http.StatusNotModified},
+		{cursor: "p3", sent: `"p3"`, status: http.StatusNotModified},
+		{cursor: "p4", sent: `"p4"`, status: http.StatusNotModified},
+		{cursor: "p1", status: http.StatusOK},
+	}; !slices.Equal(later, want) {
+		t.Errorf("the later listener's requests were %+v, want %+v: p1, which the count evicted, alone read in full", later, want)
+	}
+	third := readPages(t, github, listingReader(t, pemText, github.server.URL, validator()), "p1", "p3", "p4")
+	if want := []pageAsk{
+		{cursor: "p1", sent: `"p1"`, status: http.StatusNotModified},
+		{cursor: "p3", sent: `"p3"`, status: http.StatusNotModified},
+		{cursor: "p4", sent: `"p4"`, status: http.StatusNotModified},
+	}; !slices.Equal(third, want) {
+		t.Errorf("the third listener's requests were %+v, want %+v: p1 kept after its one full GET", third, want)
+	}
+	if got, want := fullGets(append(later, third...)), map[string]int{"p1": 1}; !maps.Equal(got, want) {
+		t.Errorf("the later listeners' full GETs per page were %v, want %v: 1 for the page the count evicted, none for the others", got, want)
 	}
 }
 
@@ -1212,7 +1274,7 @@ func TestASaveCannotNameAPageWithdrawnBeforeItsIndexWrite(t *testing.T) {
 // A stale entry, which the index keeps where a Save's index write fails and then the clean-up's one
 // index write fails too (limit C, ListingValidator's named limits), displaces at the byte bound,
 // at a Save, pages that, but the first of them, charge less in all than it does: its bound in
-// bytes, a proposal for the architect. Here the byte bound is 64 KiB, and values the client did not
+// bytes, a named limit. Here the byte bound is 64 KiB, and values the client did not
 // pack charge their read key, their bytes and validatorEntryBytes. Pages d, c, b and a are saved at
 // 8 KiB each, then X at 32 KiB, so the index names X, a, b, c and d, 64 KiB; then a Save of X at
 // 8 KiB, over X's revision, whose index write fails, a write that does not land, withdraws X; then
@@ -1301,6 +1363,131 @@ func TestAStaleIndexEntryDisplacesPagesWithinItsCharge(t *testing.T) {
 			}
 			if !slices.Equal(evicted, row.evicted) {
 				t.Errorf("Y's Save of 24 KiB evicted %q, want %q", evicted, row.evicted)
+			}
+		})
+	}
+}
+
+// A stale entry (limit C, ListingValidator's named limits) costs, by its bound in bytes
+// (ListingValidator's named limit, the stale entry's bound in bytes), at most 1 charged full GET
+// per page it displaces, at that page's next read, each page at most once, and no other page costs
+// one. Here pages d, c, b and a, of 30 attempts each, then X, of 100, are read in full through the
+// client, past the byte bound, so the index names X, a, b, c and d; the bound is then set to what
+// those 5 pages charge. A Save of X over its revision, whose index write fails, a write that does
+// not land, withdraws X; then Y, of 85 attempts, which must charge more than c and d and no more
+// than b, c and d, or than X, is read in full. Where the clean-up's index write fails too, exactly
+// 2 index writes fail, the index still names X after the failed Save, and Y's Save must leave it
+// naming exactly Y, X and a, b, c and d displaced; where it lands, exactly 1 fails, the index no
+// longer names X, and Y's Save must leave it naming Y, a, b, c and d. A listener started later,
+// with the same bound, then reads a, b, c and d: where X's entry stayed it must send a with its
+// ETag, answered 304, then b, c and d with none, each answered 200; where it did not, each with its
+// ETag, answered 304. A third listener then reads a, b, c, d and Y, each with its ETag, answered
+// 304. Over both later listeners exactly b, c and d are answered in full, once each, where X's
+// entry stayed, and no page where it did not. Fails with the control whose clean-up tries its index
+// write a second time (controls/round6/validator-drop-tries-twice.patch): where the first clean-up
+// write fails the second lands, so no stale entry stays and no page is read in full; with the
+// control that withdraws the page and leaves the index as it is
+// (controls/round5/validator-withdraw-leaves-the-index.patch): where the clean-up's write lands X's
+// entry stays, and b, c and d are read in full; and with the control whose byte bound evicts one
+// page more than it must (controls/round7/validator-byte-cut-one-more.patch): where X's entry
+// stayed, Y's Save evicts a too, which the later listener reads in full.
+func TestAPageAStaleEntryDisplacesIsReadInFullOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		faults int64
+		stale  bool
+		index  []string
+		later  []pageAsk
+		full   map[string]int
+	}{
+		{name: "the clean-up's index write fails too", faults: 2, stale: true, index: []string{"Y", "X", "a"}, later: []pageAsk{
+			{cursor: "a", sent: `"a"`, status: http.StatusNotModified},
+			{cursor: "b", status: http.StatusOK},
+			{cursor: "c", status: http.StatusOK},
+			{cursor: "d", status: http.StatusOK},
+		}, full: map[string]int{"b": 1, "c": 1, "d": 1}},
+		{name: "the clean-up's index write lands", faults: 1, stale: false, index: []string{"Y", "a", "b", "c", "d"}, later: []pageAsk{
+			{cursor: "a", sent: `"a"`, status: http.StatusNotModified},
+			{cursor: "b", sent: `"b"`, status: http.StatusNotModified},
+			{cursor: "c", sent: `"c"`, status: http.StatusNotModified},
+			{cursor: "d", sent: `"d"`, status: http.StatusNotModified},
+		}, full: map[string]int{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			state, _ := validatorBucket(t)
+			_, pemText := githubtest.Key(t)
+			github := newPagedListing(t, servedPage{cursor: "a", attempts: 30, next: "a-next"}, servedPage{cursor: "b", attempts: 30, next: "b-next"},
+				servedPage{cursor: "c", attempts: 30, next: "c-next"}, servedPage{cursor: "d", attempts: 30, next: "d-next"},
+				servedPage{cursor: "X", attempts: 100, next: "X-next"}, servedPage{cursor: "Y", attempts: 85, next: "Y-next"})
+			var faults, failed atomic.Int64
+			store := ListingValidator(faultyIndexBucket(state, func(write func() (uint64, error)) (uint64, error) {
+				if faults.Load() > 0 {
+					faults.Add(-1)
+					failed.Add(1)
+					return 0, errLostWriteReply
+				}
+				return write()
+			}), "").(*listingValidator)
+			store.usedEvery = 0
+			saves := &savedAnswers{DurableRead: store}
+			first := listingReader(t, pemText, github.server.URL, saves)
+			readPages(t, github, first, "d", "c", "b", "a", "X")
+			cursors := savedCursors(t, saves, "d", "c", "b", "a", "X")
+			if got, want := indexCursors(t, store, cursors), []string{"X", "a", "b", "c", "d"}; !slices.Equal(got, want) {
+				t.Fatalf("UNKNOWN: after the first reads the index names %q, want %q", got, want)
+			}
+			charge := map[string]int64{}
+			var bound int64
+			for _, entry := range indexEntries(t, store) {
+				charge[cursors[entry.page]] = int64(entry.charge)
+				bound += int64(entry.charge)
+			}
+			store.maxBytes = bound
+			x := saves.all()[4].key
+			faults.Store(row.faults)
+			if _, err := store.Save(t.Context(), x, []byte("X again"), indexEntry(t, store, x).revision); err == nil {
+				t.Fatalf("the Save of X whose index write failed answered no error")
+			}
+			if got := failed.Load(); got != row.faults {
+				t.Fatalf("UNKNOWN: %d index writes failed, want %d: the test injected other failures than it meant", got, row.faults)
+			}
+			stale := slices.ContainsFunc(indexEntries(t, store), func(entry validatorEntry) bool { return entry.page == readID(x) })
+			if stale != row.stale {
+				t.Errorf("after the failed Save of X the index names X: %t, want %t", stale, row.stale)
+			}
+			readPages(t, github, first, "Y")
+			cursors = savedCursors(t, saves, "d", "c", "b", "a", "X", "Y")
+			if y := int64(indexEntry(t, store, saves.all()[5].key).charge); y <= charge["c"]+charge["d"] || y > charge["b"]+charge["c"]+charge["d"] || y > charge["X"] {
+				t.Fatalf("UNKNOWN: Y charges %d, where b, c, d and X charge %d, %d, %d and %d: want more than c and d and no more than b, c and d, or than X, or the byte bound evicts other pages than the test means",
+					y, charge["b"], charge["c"], charge["d"], charge["X"])
+			}
+			if got := indexCursors(t, store, cursors); !slices.Equal(got, row.index) {
+				t.Errorf("after Y's Save the index names %q, want %q", got, row.index)
+			}
+
+			listener := func() *githubapp.Client {
+				v := ListingValidator(func(context.Context) (bus.KeyValue, error) { return state, nil }, "").(*listingValidator)
+				v.maxBytes, v.usedEvery = bound, 0
+				return listingReader(t, pemText, github.server.URL, v)
+			}
+			later := readPages(t, github, listener(), "a", "b", "c", "d")
+			if !slices.Equal(later, row.later) {
+				t.Errorf("the later listener's requests were %+v, want %+v", later, row.later)
+			}
+			third := readPages(t, github, listener(), "a", "b", "c", "d", "Y")
+			if want := []pageAsk{
+				{cursor: "a", sent: `"a"`, status: http.StatusNotModified},
+				{cursor: "b", sent: `"b"`, status: http.StatusNotModified},
+				{cursor: "c", sent: `"c"`, status: http.StatusNotModified},
+				{cursor: "d", sent: `"d"`, status: http.StatusNotModified},
+				{cursor: "Y", sent: `"Y"`, status: http.StatusNotModified},
+			}; !slices.Equal(third, want) {
+				t.Errorf("the third listener's requests were %+v, want %+v: each page kept after at most one full GET", third, want)
+			}
+			if got := fullGets(append(later, third...)); !maps.Equal(got, row.full) {
+				t.Errorf("the later listeners' full GETs per page were %v, want %v: 1 for each page the stale entry displaced, none for the others", got, row.full)
 			}
 		})
 	}
@@ -1536,6 +1723,136 @@ func TestAPageReadBeforeARestartKeepsItsPlaceAtTheByteBound(t *testing.T) {
 	}
 	if got := github.asked()[before:]; !slices.Equal(got, want) {
 		t.Errorf("the third listener's requests were %+v, want %+v: p1, read before the restart, kept its place, and p2, read least recently, was evicted", got, want)
+	}
+}
+
+// A page whose place a stop of its listener loses (ListingValidator's named limit, recency) costs
+// at most 1 charged full GET, at its next read, once, and no other page costs one. Here a first
+// listener reads 3 full pages, p1, p2 and p3, in full, then reads again, each answered 304, the
+// pages the row names, and stops. Where it reads p1 again less than validatorUsedEvery before the
+// stop, here an hour, its write of validator.used has not run: it must have noted p1 alone, and
+// validator.used must hold nothing. Where it reads p1 and then p2 again with validatorUsedPages
+// lowered to 1, validator.used must come to name p2 alone, the newest. A listener started later,
+// whose byte bound is what the 3 pages charge, then reads p4, of 50 attempts, which charges no
+// more than p2: its Save must leave the index naming exactly p4 and then the 2 pages other than p1
+// in the row's order, p1 evicted, since it keeps the place its first read gave it, and
+// validator.used deleted. A third listener, with the same bound, then reads p2 and p3, each with
+// its ETag, answered 304, and p1 with none, answered 200, the 1 charged full GET the stop costs;
+// and a fourth reads p1, p2 and p3, each with its ETag, answered 304. Over the third and fourth
+// listeners exactly p1 is answered in full, once. Fails with the control whose byte bound evicts
+// one page more than it must (controls/round7/validator-byte-cut-one-more.patch): p4's Save
+// evicts the page before p1 too, which the third listener reads in full; and, where
+// validatorUsedPages is lowered, with the control that writes the oldest pages noted to
+// validator.used, not the newest (controls/round7/validator-used-keeps-the-oldest.patch):
+// validator.used names p1, never p2 alone.
+func TestAPageWhoseRecencyAStopLosesIsReadInFullOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		usedEvery time.Duration
+		usedPages int
+		again     []string
+		used      []string
+		index     []string
+	}{
+		{name: "p1 read again less than usedEvery before the stop", usedEvery: time.Hour, again: []string{"p1"},
+			index: []string{"p4", "p3", "p2"}},
+		{name: "p1 then p2 read again past usedPages", usedEvery: 10 * time.Millisecond, usedPages: 1, again: []string{"p1", "p2"},
+			used: []string{"p2"}, index: []string{"p4", "p2", "p3"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			state, raw := validatorBucket(t)
+			open := func(context.Context) (bus.KeyValue, error) { return state, nil }
+			_, pemText := githubtest.Key(t)
+			github := newPagedListing(t, servedPage{cursor: "p1", attempts: 100, next: "p1-next"}, servedPage{cursor: "p2", attempts: 100, next: "p2-next"},
+				servedPage{cursor: "p3", attempts: 100, next: "p3-next"}, servedPage{cursor: "p4", attempts: 50, next: "p4-next"})
+			first := ListingValidator(open, "").(*listingValidator)
+			first.usedEvery, first.usedPages = row.usedEvery, row.usedPages
+			t.Cleanup(func() {
+				first.mu.Lock()
+				defer first.mu.Unlock()
+				if first.flush != nil {
+					first.flush.Stop()
+				}
+			})
+			saves := &savedAnswers{DurableRead: first}
+			readPages(t, github, listingReader(t, pemText, github.server.URL, saves), append([]string{"p1", "p2", "p3"}, row.again...)...)
+			cursors := savedCursors(t, saves, "p1", "p2", "p3")
+			ids := map[string]uint64{}
+			for id, cursor := range cursors {
+				ids[cursor] = id
+			}
+			if row.used == nil {
+				first.mu.Lock()
+				noted := slices.Clone(first.used)
+				first.mu.Unlock()
+				if want := []uint64{ids["p1"]}; !slices.Equal(noted, want) {
+					t.Fatalf("UNKNOWN: the first listener noted %x as used, want %x, p1 read again", noted, want)
+				}
+				if _, err := raw.Get(first.usedKey()); !errors.Is(err, nats.ErrKeyNotFound) {
+					t.Fatalf("UNKNOWN: validator.used reads %v, want no key: the first listener's write has run, so its stop loses no place", err)
+				}
+			} else {
+				var want []uint64
+				for _, cursor := range row.used {
+					want = append(want, ids[cursor])
+				}
+				testwait.Eventually(t, "the first listener to write the newest usedPages pages it noted to validator.used", func() bool {
+					entry, err := raw.Get(first.usedKey())
+					return err == nil && slices.Equal(decodeUsed(entry.Value()), want)
+				})
+			}
+			charge := map[string]int64{}
+			var bound int64
+			for _, entry := range indexEntries(t, first) {
+				charge[cursors[entry.page]] = int64(entry.charge)
+				bound += int64(entry.charge)
+			}
+			if len(charge) != 3 {
+				t.Fatalf("UNKNOWN: the index names %d pages after the first listener, want 3", len(charge))
+			}
+
+			later := ListingValidator(open, "").(*listingValidator)
+			later.maxBytes, later.usedEvery = bound, 0
+			laterSaves := &savedAnswers{DurableRead: later}
+			readPages(t, github, listingReader(t, pemText, github.server.URL, laterSaves), "p4")
+			maps.Copy(cursors, savedCursors(t, laterSaves, "p4"))
+			if p4 := int64(indexEntry(t, later, laterSaves.all()[0].key).charge); p4 > charge["p2"] {
+				t.Fatalf("UNKNOWN: p4 charges %d, past p2's %d: the byte bound could evict more than p1", p4, charge["p2"])
+			}
+			if got := indexCursors(t, later, cursors); !slices.Equal(got, row.index) {
+				t.Errorf("after p4's Save the index names %q, want %q: p1 evicted at the place its first read gave it", got, row.index)
+			}
+			if _, err := raw.Get(first.usedKey()); !errors.Is(err, nats.ErrKeyNotFound) {
+				t.Errorf("after p4's Save validator.used reads %v, want no key", err)
+			}
+
+			listener := func() *githubapp.Client {
+				v := ListingValidator(open, "").(*listingValidator)
+				v.maxBytes, v.usedEvery = bound, 0
+				return listingReader(t, pemText, github.server.URL, v)
+			}
+			third := readPages(t, github, listener(), "p2", "p3", "p1")
+			if want := []pageAsk{
+				{cursor: "p2", sent: `"p2"`, status: http.StatusNotModified},
+				{cursor: "p3", sent: `"p3"`, status: http.StatusNotModified},
+				{cursor: "p1", status: http.StatusOK},
+			}; !slices.Equal(third, want) {
+				t.Errorf("the third listener's requests were %+v, want %+v: p1, whose place the stop lost, alone read in full", third, want)
+			}
+			fourth := readPages(t, github, listener(), "p1", "p2", "p3")
+			if want := []pageAsk{
+				{cursor: "p1", sent: `"p1"`, status: http.StatusNotModified},
+				{cursor: "p2", sent: `"p2"`, status: http.StatusNotModified},
+				{cursor: "p3", sent: `"p3"`, status: http.StatusNotModified},
+			}; !slices.Equal(fourth, want) {
+				t.Errorf("the fourth listener's requests were %+v, want %+v: p1 kept after its one full GET", fourth, want)
+			}
+			if got, want := fullGets(append(third, fourth...)), map[string]int{"p1": 1}; !maps.Equal(got, want) {
+				t.Errorf("the later listeners' full GETs per page were %v, want %v: 1 for the page whose place the stop lost, none for the others", got, want)
+			}
+		})
 	}
 }
 
@@ -2110,6 +2427,62 @@ func (g *pagedListing) asked() []pageAsk {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.asks)
+}
+
+// readPages reads each cursor's page of github's listing through client, in order, and answers the
+// requests GitHub was sent for them.
+func readPages(t *testing.T, github *pagedListing, client *githubapp.Client, cursors ...string) []pageAsk {
+	t.Helper()
+	before := len(github.asked())
+	for _, cursor := range cursors {
+		if _, err := client.DeliveryPage(t.Context(), github.server.URL+"/app/hook/deliveries?cursor="+cursor); err != nil {
+			t.Fatalf("the listing's page %s: %v", cursor, err)
+		}
+	}
+	return github.asked()[before:]
+}
+
+// fullGets counts, for each page, the requests of asks GitHub answered in full, a 200, which counts
+// against the App's rate limit; a 304 does not.
+func fullGets(asks []pageAsk) map[string]int {
+	full := map[string]int{}
+	for _, ask := range asks {
+		if ask.status == http.StatusOK {
+			full[ask.cursor]++
+		}
+	}
+	return full
+}
+
+// savedCursors names each answer saves kept by the cursor of its page, one cursor an answer, in the
+// order they were kept, and answers the cursor of each page's ID. It fails the test where saves
+// kept other than one answer a cursor.
+func savedCursors(t *testing.T, saves *savedAnswers, cursors ...string) map[uint64]string {
+	t.Helper()
+	kept := saves.all()
+	if len(kept) != len(cursors) {
+		t.Fatalf("UNKNOWN: %d answers were kept, want %d, one for each of %q", len(kept), len(cursors), cursors)
+	}
+	named := make(map[uint64]string, len(kept))
+	for i, cursor := range cursors {
+		named[readID(kept[i].key)] = cursor
+	}
+	return named
+}
+
+// indexCursors answers the cursor of each page v's index names, in the index's order, "?" for a
+// page cursors does not name.
+func indexCursors(t *testing.T, v *listingValidator, cursors map[uint64]string) []string {
+	t.Helper()
+	var named []string
+	for _, entry := range indexEntries(t, v) {
+		cursor, found := cursors[entry.page]
+		if !found {
+			cursor = "?"
+		}
+		named = append(named, cursor)
+	}
+	return named
 }
 
 // attemptsJSON is a listing page of count attempts, IDs from first, with the fields GitHub lists

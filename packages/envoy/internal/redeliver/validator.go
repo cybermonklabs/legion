@@ -48,12 +48,18 @@ const (
 	// most 1 charged full GET per evicted last or partly filled page at its next read, on the
 	// listing's App JWT (TestAPartlyFilledLastPageEvictedAtThePageCeilingIsReadInFull,
 	// TestTheCountEvictsAPartlyFilledPageBeforeAFullOneUsedLessRecently,
-	// TestTheCountKeepsAFullPageThatChargesUnderTheShareOfAPage). Named limit, a proposal for the
-	// architect: where the pages kept number more than 65,536, none of them evictable, within
-	// validatorBytes, the count evicts the page used least recently of them all: at most 1 charged
-	// full GET per page so evicted at its next read, on the listing's App JWT
-	// (TestTheCountEvictsThePageUsedLeastRecentlyWhereNoneIsEvictable). More than 65,536 pages
-	// within validatorBytes charge 16 KiB a page or less on average.
+	// TestTheCountKeepsAFullPageThatChargesUnderTheShareOfAPage). Named limit: where the pages kept
+	// number more than 65,536, none of them evictable, within validatorBytes, the count evicts the
+	// page used least recently of them all: at most 1 charged full GET per page so evicted at its
+	// next read, on the listing's App JWT
+	// (TestTheCountEvictsThePageUsedLeastRecentlyWhereNoneIsEvictable,
+	// TestAPageTheCountEvictsWhereNoneIsEvictableIsReadInFullOnce). More than 65,536 pages within
+	// validatorBytes charge 16 KiB a page or less on average. Main shares this event only where those
+	// pages' charge, with the other conditional reads of main's Dispatch, passed main's byte bound,
+	// memorybudget.Share(limit, 64 MiB, Ceiling), min(max(limit/16, 64 MiB), 1 GiB), 256 MiB for a
+	// Dispatch of 4 GiB: main's byte LRU then evicted its least recently used answers too, and each
+	// such page's next read was a full GET on main as well. Main does not share it where its bound
+	// held them all: main counted no pages.
 	validatorPages = 1 << 16
 	// validatorFullPage is the count of deliveries a full page of the listing holds: the per_page
 	// each read of it asks for (githubapp's deliveriesPerPage).
@@ -225,24 +231,33 @@ var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps
 // (TestASaveCannotNameAPageWithdrawnBeforeItsIndexWrite); it is logged, and the index names the
 // page, whose keys are gone, until a Save of the page replaces the entry, the byte bound or the
 // count evicts it or 72 hours pass, holding one place and its charge, at most what main charged one
-// answer. Proposal for the architect, the stale entry's bound in bytes: at the count it displaces
-// one page; at the byte bound it displaces, at a Save, pages that, but the first of them, charge
-// less in all than it does, so that in a 64 KiB bound a stale entry of 32 KiB ahead of four pages
-// of 8 KiB displaces three of them at a Save of 24 KiB, where none is displaced without it
+// answer. Named limit, the stale entry's bound in bytes: at the count it displaces one page; at
+// the byte bound it displaces, at a Save, pages that, but the first of them, charge less in all
+// than it does, so that in a 64 KiB bound a stale entry of 32 KiB ahead of four pages of 8 KiB
+// displaces three of them at a Save of 24 KiB, where none is displaced without it
 // (TestAStaleIndexEntryDisplacesPagesWithinItsCharge); at most 1 charged full GET per page it
 // displaces, each page at most once, since a page read again is placed ahead of the entry, on the
-// listing's App JWT. Recency, a proposal for the architect: a page loaded less than
+// listing's App JWT (TestAPageAStaleEntryDisplacesIsReadInFullOnce). Main shares no such event:
+// main kept its answers in the memory of its Dispatch, with no store whose write could fail, so no
+// entry there named an answer main did not hold. Named limit, recency: a page loaded less than
 // validatorUsedEvery, 10 seconds, before its listener stops, and not loaded since, and, of more
 // than validatorUsedPages, 32,767, pages loaded since the last Save, each but the newest
 // validatorUsedPages, keep the places the last Save gave them: at most 1 charged full GET per such
 // page at its next read, only where the byte bound or the count evicts it before that read, on the
-// listing's App JWT (TestAPageReadBeforeARestartKeepsItsPlaceAtTheByteBound). Keys a writer could
-// not delete, because it stopped mid-Save or the delete failed, and the later keys of a first key's
-// write whose outcome was unknown and that did not land, stay until the TTL. The handle open
-// answers is kept until a read or write of it fails.
+// listing's App JWT (TestAPageReadBeforeARestartKeepsItsPlaceAtTheByteBound,
+// TestAPageWhoseRecencyAStopLosesIsReadInFullOnce). Main shares neither case while its Dispatch,
+// which ran the sweep, runs on: main's Dispatch kept its memory, and each place in it, across a stop
+// of the listener, and main's LRU noted each read as it was made, any number of them. A stop of
+// main's Dispatch lost every answer main kept, so each page's next read after it was a full GET on
+// main; the bucket keeps the answers and their places across a stop of Dispatch. So main shares a
+// stop of the listener only where its Dispatch stopped too, and there main lost more: the answer of
+// every page, not these places alone. Keys a writer could not delete, because it stopped mid-Save
+// or the delete failed, and the later keys of a first key's write whose outcome was unknown and
+// that did not land, stay until the TTL. The handle open answers is kept until a read or write of
+// it fails.
 func ListingValidator(open func(context.Context) (bus.KeyValue, error), hook string) githubapp.DurableRead {
 	return &listingValidator{open: open, key: (&Sweeper{Hook: hook}).key(validatorKey), maxPages: validatorPages, maxBytes: validatorBytes,
-		refreshAge: validatorRefreshAge, usedEvery: validatorUsedEvery, now: time.Now}
+		refreshAge: validatorRefreshAge, usedEvery: validatorUsedEvery, usedPages: validatorUsedPages, now: time.Now}
 }
 
 type listingValidator struct {
@@ -257,6 +272,9 @@ type listingValidator struct {
 	// usedEvery is validatorUsedEvery; where it is 0 the pages loaded since the last Save are noted
 	// in memory alone.
 	usedEvery time.Duration
+	// usedPages is the most pages a write of validator.used names, the newest: validatorUsedPages,
+	// which a test lowers, and validatorUsedPages where it is 0 or less (encodeUsed).
+	usedPages int
 	// log is where the validator logs, slog.Default where nil.
 	log *slog.Logger
 
@@ -450,7 +468,7 @@ func (v *listingValidator) writeUsed(ctx context.Context, noted []uint64) error 
 		ours[page] = true
 	}
 	pages := slices.DeleteFunc(decodeUsed(value), func(page uint64) bool { return ours[page] })
-	_, err = v.swap(ctx, kv, v.usedKey(), encodeUsed(append(pages, noted...)), revision)
+	_, err = v.swap(ctx, kv, v.usedKey(), encodeUsed(append(pages, noted...), v.usedPages), revision)
 	return err
 }
 
@@ -466,9 +484,13 @@ func (v *listingValidator) readUsed(ctx context.Context, kv bus.KeyValue) ([]uin
 }
 
 // encodeUsed encodes the pages validator.used names, the oldest first: validatorUsedVersion, then
-// each page's 8-byte ID, at most validatorUsedPages, the newest.
-func encodeUsed(pages []uint64) []byte {
-	pages = pages[max(0, len(pages)-validatorUsedPages):]
+// each page's 8-byte ID, at most limit, the newest, and at most validatorUsedPages, which one key
+// holds; validatorUsedPages where limit is 0 or less.
+func encodeUsed(pages []uint64, limit int) []byte {
+	if limit <= 0 || limit > validatorUsedPages {
+		limit = validatorUsedPages
+	}
+	pages = pages[max(0, len(pages)-limit):]
 	out := make([]byte, 1, 1+8*len(pages))
 	out[0] = validatorUsedVersion
 	for _, page := range pages {
