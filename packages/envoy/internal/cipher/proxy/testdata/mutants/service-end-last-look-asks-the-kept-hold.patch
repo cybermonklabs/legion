@@ -1,0 +1,22 @@
+# service-end-last-look-asks-the-kept-hold: the last look goes by the hold's kept answer.
+# package: ./internal/cipher/proxy/
+# must fail: TestARequestIsCheckedAgainBeforeItLeaves
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -16,7 +16,6 @@
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/clock"
+-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+ 	"github.com/sjawhar/envoy/internal/cipher/requests"
+ 	"github.com/sjawhar/envoy/internal/metrics"
+ )
+@@ -585,7 +584,7 @@
+ 		}
+ 	}
+ 	if askHold {
+-		if status, code, why := s.holdRefusal(projectaccess.Fresh(reads), operator); status != 0 {
++		if status, code, why := s.holdRefusal(reads, operator); status != 0 {
+ 			return &readRefusal{cut: cutCall{status, code, why}}
+ 		}
+ 	}

@@ -339,7 +339,7 @@ func TestAResultStandsOnlyAtAHeadOfItsOwnRepository(t *testing.T) {
 	handler, database := github.Serve(t)
 	issue := testserver.IssueInRepository(t, handler, "ACME", "acme/app", "A commit two repositories hold")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", otherRepositoryVerification)
-	own := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", otherRepositoryS, map[string]any{"role": "tester"}))
+	own := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("k1", "pass", otherRepositoryS, nil))
 	if own.Code != http.StatusCreated {
 		t.Fatalf("the tester's pass of k1 at S: status=%d body=%s", own.Code, own.Body.String())
 	}
@@ -354,7 +354,7 @@ func TestAResultStandsOnlyAtAHeadOfItsOwnRepository(t *testing.T) {
 		t.Fatalf("#9's head reads %q, want no: the one pass at its commit is of acme/app", got)
 	}
 
-	linked := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", otherRepositoryS, map[string]any{"role": "tester"}))
+	linked := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("k1", "pass", otherRepositoryS, nil))
 	if linked.Code != http.StatusCreated {
 		t.Fatalf("the tester's pass of k1 at #9's head: status=%d body=%s", linked.Code, linked.Body.String())
 	}

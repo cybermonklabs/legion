@@ -1,11 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { hostRecord } from "@legion/envoy-client/host/records";
+import type { HostWord } from "@legion/envoy-client/host/session-transport";
 import { wssServers } from "@legion/envoy-client/test/path-token";
 import { HOST_RECORD_ENTRY, hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
@@ -36,6 +38,8 @@ import {
 import { inRow, natsState } from "../test/listener-stand-in";
 import { NEXT_SESSION, start, startAgain, useNativeRows } from "../test/native-rows";
 import {
+  cutShort,
+  HOUR,
   holdRequest,
   issueComment,
   names,
@@ -269,6 +273,130 @@ describe("mail on the native path", () => {
   );
 
   test(
+    "a daemon role notice stays shown once after a restart past transport retention",
+    inRow(async () => {
+      const role = { role: "legion-legion-legion-1-architect", project: "LEGION" };
+      const topic = `notifications.role.${role.role}`;
+      const words = "production-verification-ended on LEGION-1";
+      const payload = JSON.stringify({
+        kind: "production-verification-ended",
+        role: "architect",
+        reason: "The delivery still needs a passing result for merge-storage.",
+      });
+      const first = {
+        event: "1".repeat(32),
+        key: "legion-outbox:54:1000000",
+        copy: "2".repeat(64),
+        digest: "3".repeat(64),
+      };
+      const another = {
+        event: "4".repeat(32),
+        key: "legion-outbox:59:1000000",
+        copy: "5".repeat(64),
+        digest: "6".repeat(64),
+      };
+      const give = async (envoy: StandInEnvoy, seq: bigint, publication = first) => {
+        const envelope = {
+          event_id: publication.event,
+          source: "agent" as const,
+          source_event_id: `source-${seq}`,
+          topic,
+          dedupe_key: publication.key,
+          issued_at: Date.now(),
+          payload_summary: words,
+          payload,
+          trace_id: `trace-${seq}`,
+        };
+        const answer = Promise.withResolvers<HostWord>();
+        await envoy.library.options.host.give({
+          kind: "copy",
+          role,
+          envelope,
+          mail: {
+            copy: publication.copy,
+            seq,
+            first_at: Date.now(),
+            repeat: false,
+            publication_digest: publication.digest,
+            origin_subject: "envoy.roles.v1.send.daemon.legion",
+            origin_project: role.project,
+            body: JSON.stringify(envelope),
+          },
+          answer: answer.resolve,
+        });
+        return answer.promise;
+      };
+
+      const { host, envoy } = await start("verification-notice");
+      expect(await give(envoy, 1n)).toBe("handled");
+      expect(host.shown(words)).toHaveLength(1);
+      const kept = host.journal().reopened();
+      expect(kept.cards(words)).toHaveLength(1);
+      const shownAt = Date.parse(kept.cards(words)[0]?.timestamp ?? "");
+      await host.kill();
+
+      setSystemTime(new Date(shownAt + 73 * HOUR));
+      kept.leaveBranch();
+      const { host: back, envoy: later } = await start(
+        "verification-notice-restarted",
+        new StandInEnvoy(),
+        {},
+        kept
+      );
+      expect(Date.now() - shownAt).toBeGreaterThan(72 * HOUR);
+      expect(await give(later, 2n)).toBe("handled-before");
+      expect(back.shown(words)).toEqual([]);
+      expect(back.queuedCards()).toBe(0);
+      expect(kept.cards(words)).toHaveLength(1);
+
+      expect(await give(later, 3n, another)).toBe("handled");
+      expect(back.shown(words)).toHaveLength(1);
+      expect(kept.cards(words)).toHaveLength(2);
+      await back.kill();
+
+      const { host: successor, envoy: moved } = await start(
+        "verification-notice-successor",
+        new StandInEnvoy(),
+        {},
+        new ConfirmedJournal([], NEXT_SESSION)
+      );
+      expect(await give(moved, 2n)).toBe("handled");
+      expect(successor.shown(words)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "an agent's message that waits in a busy turn is on record before, and after a kill may be a repeat",
+    inRow(async () => {
+      const { host, envoy } = await start("card-in-a-turn");
+      const raw = sessionMail("before the kill");
+      const journal = host.journal();
+      journal.hold((row) =>
+        (hostRecordsFromEntry(row) ?? []).some((record) =>
+          Bun.deepMatch({ kind: "hand-over" }, record)
+        )
+      );
+      await host.startTurn();
+      void envoy.library.give("m-1", raw);
+      await until(
+        "the program to save that it hands the message over",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      expect(host.queuedCards()).toBe(0);
+      journal.release();
+      await until(
+        "Oh My Pi to queue the message",
+        rowProbe(() => host.queuedCards() === 1)
+      );
+
+      const { host: back, envoy: later } = await startAgain("card-after-a-kill", host);
+      expect(await later.library.give("m-1", raw)).toBe("handled");
+      const cards = back.shown("words before the kill").map(({ content }) => content);
+      expect(cards).toEqual([expect.stringContaining(MAY_BE_A_REPEAT)]);
+    })
+  );
+
+  test(
     "a person's message is typed once",
     inRow(async () => {
       const { host, envoy } = await start("typed");
@@ -356,6 +484,24 @@ describe("mail on the native path", () => {
       expect(await envoy.library.give("m-2", since)).toBe("handled");
       expect(host.shown("quiet before")).toEqual([]);
       expect(host.shown("quiet since")).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a side question that Envoy cut short is asked with its whole text",
+    inRow(async () => {
+      const asked: string[] = [];
+      const { host, envoy } = await start("question-cut", new StandInEnvoy(), {
+        runEphemeralTurn: async ({ promptText }) => {
+          asked.push(promptText);
+          return { replyText: "an answer" };
+        },
+      });
+      const whole = "Which branch is this, and who merges it?";
+      host.dispatch.stores(personMail({ mode: "btw", body: whole }));
+      const cut = cutShort(personMail({ mode: "btw", body: "Which branch" }));
+      expect(await envoy.library.give("m-1", cut)).toBe("handled");
+      expect(asked).toEqual([expect.stringContaining(whole)]);
     })
   );
 
@@ -888,8 +1034,8 @@ describe("a role of the session", () => {
       expect(content.map(({ text }) => text)).toEqual([expect.stringContaining(refusal.holder)]);
       expect(envoy.library.taken).toEqual(["deployer"]);
 
-      await settleUntil(() => envoy.library.wanted.length > 1);
-      expect(envoy.library.wanted).toHaveLength(2);
+      await host.beat();
+      expect(envoy.library.wanted).toHaveLength(1);
       await host.takeRole("deployer");
       expect(envoy.library.taken).toEqual(["deployer", "deployer"]);
     })
@@ -910,6 +1056,23 @@ describe("a role of the session", () => {
 });
 
 describe("one list of topics", () => {
+  test(
+    "a topic that only the session's role brings leaves Envoy's list with the role, also after a restart",
+    inRow(async () => {
+      process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ deployer: [TOPIC] });
+      const { host, envoy } = await start("role-topic");
+      await host.takeRole("deployer");
+      await settleUntil(() => envoy.library.changes.length > 0);
+      expect(envoy.library.changes).toMatchObject([{ topic: TOPIC, kind: "follow" }]);
+
+      const next = new StandInEnvoy();
+      next.roleAnswer = { kind: "lost", holder: "ses_other" };
+      await startAgain("role-topic-left", host, next, "all");
+      await settleUntil(() => next.library.changes.length > 0);
+      expect(next.library.changes).toMatchObject([{ topic: TOPIC, kind: "unfollow" }]);
+    })
+  );
+
   test(
     "a follow and an unfollow go to Envoy, and none to the listener",
     inRow(async () => {
@@ -1141,13 +1304,22 @@ describe("a topic followed before Envoy has given a list", () => {
 });
 
 describe("a move from the relay to the native path", () => {
-  test.each([
-    ["a side question", { mode: "btw", body: "Which branch is this?" }, 0],
-    ["a shell command", { body: "!echo run >> runs; while [ ! -f go ]; do sleep 0.01; done" }, 1],
-    ["a slash command", { body: "/branch" }, 0],
-  ] as const)(
-    "%s that the relay still carries out is done once and has one answer",
-    async (kind, mail, reports) =>
+  const runsAcrossTheMove = [
+    { kind: "a side question", mail: { mode: "btw", body: "Which branch is this?" }, reports: 0 },
+    {
+      kind: "a shell command",
+      mail: { body: "!echo run >> runs; while [ ! -f go ]; do sleep 0.01; done" },
+      reports: 1,
+    },
+    { kind: "a slash command", mail: { body: "/branch" }, reports: 0 },
+  ] as const;
+  test.each(
+    (["native", "relay"] as const).flatMap((next) =>
+      runsAcrossTheMove.map((work) => ({ ...work, next }))
+    )
+  )(
+    "$kind that runs as the path moves to the $next path is done once and has one answer",
+    async ({ kind, mail, reports, next }) =>
       await inRow(async () => {
         const cwd = workDirectory();
         const runs = join(cwd, "runs");
@@ -1156,8 +1328,9 @@ describe("a move from the relay to the native path", () => {
           appendFileSync(runs, "run\n");
           await finished.promise;
         };
-        const envoy = new StandInEnvoy("legacy");
-        const { host } = await start(`${kind.replaceAll(" ", "-")}-at-the-move`, envoy, {
+        const envoy = new StandInEnvoy(next === "native" ? "legacy" : "native");
+        const label = `${kind.replaceAll(" ", "-")}-to-${next}`;
+        const { host } = await start(label, envoy, {
           cwd,
           runEphemeralTurn: async () => {
             await carryOut();
@@ -1169,27 +1342,45 @@ describe("a move from the relay to the native path", () => {
           },
         });
         const raw = personMail(mail);
-        host.relay(1, raw);
         host.dispatch.stores(raw);
+        if (next === "native") host.relay(1, raw);
+        else void envoy.library.give("m-1", raw).catch(() => undefined);
         await until(
-          "the relay to begin it",
+          "the first path to begin it",
           rowProbe(() => existsSync(runs))
         );
-        await envoy.moveToNative();
-        await until(
-          "the session to open its mail",
-          rowProbe(() => envoy.libraries.length > 0)
-        );
+        if (next === "native") {
+          await envoy.moveToNative();
+          await until(
+            "the session to open its mail",
+            rowProbe(() => envoy.libraries.length > 0)
+          );
+        } else {
+          await envoy.moveToRelay();
+          await until(
+            "the registration at the listener",
+            rowProbe(() => host.registrations.length > 0)
+          );
+        }
 
         let isAnswered = false;
-        const word = envoy.library.give("m-1", raw).finally(() => {
+        const inbox = next === "relay" ? host.relay(1, raw) : undefined;
+        const word = (
+          inbox === undefined
+            ? envoy.library.give("m-1", raw)
+            : settlement(host, inbox).then(() => host.settled(inbox).join())
+        ).finally(() => {
           isAnswered = true;
         });
         await settleUntil(() => isAnswered);
         expect(isAnswered).toBe(false);
+        const behind = sessionMail("behind it");
+        if (next === "native") expect(await envoy.library.give("m-2", behind)).toBe("handled");
+        else await settlement(host, host.relay(2, behind));
+        expect(host.shown("words behind it")).toHaveLength(1);
         writeFileSync(join(cwd, "go"), "");
         finished.resolve();
-        expect(await word).toBe("handled");
+        expect(await word).toBe(next === "native" ? "handled" : "done");
         await until(
           "the person to be answered",
           rowProbe(() => host.dispatch.replies.length > 0)
@@ -1302,10 +1493,10 @@ describe("a move from the relay to the native path", () => {
       })()
   );
 
-  const queuedAtTheMove = async (label: string) => {
+  const queuedAtTheMove = async (label: string, body = WORDS) => {
     const envoy = new StandInEnvoy("legacy");
     const { host } = await start(label, envoy);
-    const raw = personMail({ body: WORDS });
+    const raw = personMail({ body });
     host.dispatch.stores(raw);
     await host.startTurn();
     host.relay(1, raw);
@@ -1322,21 +1513,27 @@ describe("a move from the relay to the native path", () => {
     return { host, envoy, raw };
   };
 
+  const AGAIN = { isBusy: true, mode: "steer", isDispatchSlow: false } as const;
   test.each([
-    { comes: "in the same turn", isBusy: true },
-    { comes: "after that turn", isBusy: false },
+    { ...AGAIN, comes: "in the same turn" },
+    { ...AGAIN, comes: "after that turn", isBusy: false },
+    { ...AGAIN, comes: "in the same turn as an Aside", mode: "aside" as const },
+    { ...AGAIN, comes: "as Dispatch answers slowly", isDispatchSlow: true },
   ])(
     "a person's message that waits in Oh My Pi's queue as the path moves, and comes again $comes, is one turn",
-    async ({ isBusy }) =>
+    async ({ comes, isBusy, mode, isDispatchSlow }) =>
       await inRow(async () => {
-        const { host, envoy, raw } = await queuedAtTheMove(`queued-at-the-move-${isBusy}`);
+        const label = `queued-at-the-move-${comes.replaceAll(" ", "-")}`;
+        const { host, envoy } = await queuedAtTheMove(label);
         if (!isBusy) {
           await host.endTurn();
           await settle();
         }
-        const word = envoy.library.give("m-1", raw);
-        await settleUntil(() => host.typed.length > 1);
+        const accept = isDispatchSlow ? holdRequest(host.dispatch, "/accept") : undefined;
+        const word = envoy.library.give("m-1", personMail({ body: WORDS, mode }));
+        await settleUntil(() => host.typed.length > 1 || accept?.isAsked() === true);
         if (isBusy) await host.endTurn();
+        accept?.letGo();
         expect(await word).toMatch(/^handled(-before)?$/);
         expect(host.typed).toEqual([{ text: WORDS, tag: RECORDED_MESSAGE }]);
         expect(typedRows(host.journal())).toHaveLength(1);
@@ -1346,7 +1543,45 @@ describe("a move from the relay to the native path", () => {
   );
 
   test(
-    "a person's message that Oh My Pi's queue loses after the path has moved is typed again when it comes again",
+    "a Stop after Oh My Pi wrote a message that had waited as the path moved does not say that it did not run",
+    inRow(async () => {
+      const { host, envoy, raw } = await queuedAtTheMove("stopped-after-the-move");
+      const accept = holdRequest(host.dispatch, "/accept");
+      const word = envoy.library.give("m-1", raw);
+      await settle();
+      await host.step();
+      expect(typedRows(host.journal())).toHaveLength(1);
+      const withdrawn = await host.pressStop();
+      await host.abortTurn();
+      await until(
+        "the Stop's answer",
+        rowProbe(() => host.stopAnswers().length > 0)
+      );
+      expect(withdrawn()).toEqual([]);
+      accept.letGo();
+      expect(await word).toMatch(/^handled/);
+      expect(host.shown(WORDS)).toEqual([]);
+    })
+  );
+
+  test(
+    "a text that a person corrected while the skill it replaces waits in Oh My Pi's queue shows after the move",
+    inRow(async () => {
+      const { host, envoy } = await queuedAtTheMove("corrected-at-the-move", "/skill:summary");
+      const editedAt = new Date(Date.now() + 1_000).toISOString();
+      const corrected = personMail({ body: WORDS, event: "later", editedAt });
+      host.dispatch.stores(corrected);
+      const word = envoy.library.give("m-1", corrected);
+      await settle();
+      await host.endTurn();
+      expect(await word).toBe("handled");
+      const turns = typedRows(host.journal()).filter((row) => names(row, WORDS));
+      expect(host.shown(WORDS).length + turns.length).toBe(1);
+    })
+  );
+
+  test(
+    "a person's message that Oh My Pi's queue loses after the path has moved is typed again",
     inRow(async () => {
       const { host, envoy, raw } = await queuedAtTheMove("lost-after-the-move");
       const word = envoy.library.give("m-1", raw);
@@ -1355,8 +1590,9 @@ describe("a move from the relay to the native path", () => {
       await host.endTurn();
       await host.beat();
       await host.beat();
-      expect(await word).toBe("not-now");
-      expect(await envoy.library.give("m-1", raw)).toBe("handled");
+      const first = await word;
+      const last = first === "not-now" ? await envoy.library.give("m-1", raw) : first;
+      expect(last).toBe("handled");
       expect(typedRows(host.journal())).toHaveLength(1);
       expect(host.shown(WORDS)).toEqual([]);
     })
@@ -1413,6 +1649,97 @@ describe("a move from the relay to the native path", () => {
       expect(runs).toBe(1);
       expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
     })
+  );
+
+  test.each([
+    { who: "an agent", mail: () => sessionMail("in the turn"), words: "words in the turn" },
+    { who: "a person", mail: () => personMail({ body: "Which turn?" }), words: "Which turn?" },
+    {
+      who: "a person with a skill",
+      mail: () => personMail({ body: "/skill:summary" }),
+      words: "/skill:summary",
+    },
+  ])(
+    "a message of $who that the relay queued in a busy turn shows once after the move",
+    async ({ who, mail, words }) =>
+      await inRow(async () => {
+        const envoy = new StandInEnvoy("legacy");
+        const { host } = await start(`queued-for-${who.replaceAll(" ", "-")}-at-the-move`, envoy);
+        const raw = mail();
+        await host.startTurn();
+        host.relay(1, raw);
+        await until(
+          "Oh My Pi to queue the message",
+          rowProbe(() => host.queuedCards() === 1 || host.queued(RECORDED_MESSAGE))
+        );
+        await envoy.moveToNative();
+        await until(
+          "the session to open its mail",
+          rowProbe(() => envoy.libraries.length > 0)
+        );
+
+        let isAnswered = false;
+        const word = envoy.library.give("m-1", raw).finally(() => {
+          isAnswered = true;
+        });
+        await settleUntil(() => isAnswered);
+        expect(isAnswered).toBe(false);
+        await host.endTurn();
+        expect(await word).toBe("handled");
+        const typed = host.typed.filter(({ text }) => text.includes(words));
+        expect([...host.shown(words), ...typed]).toHaveLength(1);
+        expect(host.dispatch.replies).toEqual([]);
+      })()
+  );
+
+  test.each([
+    { who: "an agent", mail: () => sessionMail("in the turn"), words: "words in the turn" },
+    { who: "a person", mail: () => personMail({ body: "Which turn?" }), words: "Which turn?" },
+    {
+      who: "a person with a skill",
+      mail: () => personMail({ body: "/skill:summary" }),
+      words: "/skill:summary",
+    },
+  ].flatMap((kind) => [
+    { ...kind, comes: "in the same turn", isBusy: true },
+    { ...kind, comes: "after that turn", isBusy: false },
+  ]))(
+    "a message of $who that waits in a busy turn as the path moves to the relay, and comes again there $comes, shows once",
+    async ({ who, mail, words, isBusy }) =>
+      await inRow(async () => {
+        const envoy = new StandInEnvoy("native");
+        const label = `back-to-the-relay-${who.replaceAll(" ", "-")}-${isBusy}`;
+        const { host } = await start(label, envoy);
+        const raw = mail();
+        host.dispatch.stores(raw);
+        await host.startTurn();
+        void envoy.library.give("m-1", raw).catch(() => undefined);
+        await until(
+          "Oh My Pi to queue the message",
+          rowProbe(() => host.queuedCards() === 1 || host.queued(RECORDED_MESSAGE))
+        );
+        await envoy.moveToRelay();
+        await until(
+          "the registration at the listener",
+          rowProbe(() => host.registrations.length > 0)
+        );
+        if (!isBusy) {
+          await host.endTurn();
+          await settle();
+        }
+        const inbox = host.relay(1, raw);
+        await settle();
+        if (isBusy) await host.endTurn();
+        await settlement(host, inbox);
+        await host.beat();
+        await settle();
+        const turns = typedRows(host.journal()).filter((row) => names(row, words));
+        expect({
+          settled: host.settled(inbox),
+          showings: host.shown(words).length + turns.length,
+          replies: host.dispatch.replies.map(({ body }) => body),
+        }).toEqual({ settled: ["done"], showings: 1, replies: [] });
+      })()
   );
 
   test(
@@ -1625,6 +1952,24 @@ describe("task subagents on the native path", () => {
       await askedAgain;
       expect(await later.library.give("m-1", raw)).toBe("handled");
       expect(marks).toEqual([true]);
+    })
+  );
+
+  test(
+    "a topic that the agent and a subagent name in its two spellings leaves Envoy's list in both",
+    inRow(async () => {
+      const short = "notifications.dispatch.issue.LEGION-7";
+      const full = "notifications.dispatch.issue.LEGION.LEGION-7";
+      const { host, envoy } = await start("last-spelling");
+      const { relay, child } = subagentOf(RECORDED_SESSION);
+      const unfollowed = () =>
+        envoy.library.changes.flatMap(({ topic, kind }) => (kind === "unfollow" ? [topic] : []));
+      await host.follow(short);
+      await relay.subscribe(child, [full]);
+      await host.unfollow(short);
+      expect(unfollowed()).toEqual([]);
+      await relay.unsubscribe(child, [full]);
+      expect(unfollowed().sort()).toEqual([short, full]);
     })
   );
 

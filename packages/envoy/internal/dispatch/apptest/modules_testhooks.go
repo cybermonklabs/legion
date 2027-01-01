@@ -49,7 +49,7 @@ func modules(hooks bool) []app.Module {
 func composedOver(hooks bool) []app.ComposedRoute { return composedOf(modules(hooks), hooks) }
 
 func composedOf(modules []app.Module, hooks bool) []app.ComposedRoute {
-	composed, faults := app.Compose(modules, core.Deps{TestHooks: testHooks(hooks)})
+	composed, faults := app.Compose(modules, core.Deps{TestHooks: core.TestHooks{Enabled: hooks}})
 	if len(faults) > 0 {
 		panic("the composition refused the module list: " + strings.Join(faults, "; "))
 	}
@@ -83,7 +83,7 @@ func tableOf(composed []app.ComposedRoute) []core.ApiRouteForTest {
 // does not hold.
 func ReadOnlyTable() []core.ApiRouteForTest {
 	own := map[string]int{}
-	for index, route := range api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: testHooks(true)}})) {
+	for index, route := range api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})) {
 		own[RouteName(route)] = index
 	}
 	position := func(route core.ApiRouteForTest) int {

@@ -239,10 +239,13 @@ var keptAnswerCuts = map[reflect.Type]keptAnswerCut{
 	reflect.TypeFor[model.StepRecord](): {"a run of a step", func(ctx context.Context, s *Server, stored []byte) ([]byte, error) {
 		return apiissues.ProjectKeptRun(ctx, s.Deps.Store.Pool, stored)
 	}},
-	documents.KeptApprovalRequest: {"an approval request", func(ctx context.Context, s *Server, stored []byte) ([]byte, error) {
-		return (&documents.Server{Server: s.Server}).ProjectKeptApprovalRequest(ctx, stored)
-	}},
+	documents.KeptApprovalRequest:                  keptApprovalRequestCut,
+	reflect.TypeFor[documents.ApprovalRequestV2](): keptApprovalRequestCut,
 }
+
+var keptApprovalRequestCut = keptAnswerCut{"an approval request", func(ctx context.Context, s *Server, stored []byte) ([]byte, error) {
+	return (&documents.Server{Server: s.Server}).ProjectKeptApprovalRequest(ctx, stored)
+}}
 
 // KeptCutsOf names each cut that keptAnswerFor and the sight of issues make in a kept answer of this
 // form. Two rows of one name keep their answers under one key, so a form with other cuts would give

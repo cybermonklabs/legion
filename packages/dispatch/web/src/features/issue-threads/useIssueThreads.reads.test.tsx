@@ -1,5 +1,18 @@
 import { afterEach, describe, expect, jest, spyOn } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type {
+  AskRead,
+  CommentRead,
+  CommentThreadPage,
+  DispatchEvent,
+  Handoff,
+  HandoffSummary,
+  IssueDetails,
+  MessageRead,
+  MessageThreadPage,
+  MyReplyRow,
+  MyReplyThreadRow,
+  UserIssueState,
+} from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -43,18 +56,7 @@ import {
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { readContext } from "../../api/read-purpose";
-import type {
-  AskRead,
-  CommentRead,
-  DispatchEvent,
-  Handoff,
-  HandoffSummary,
-  IssueDetails,
-  MessageRead,
-  MyReplyRow,
-  MyReplyThreadRow,
-  UserIssueState,
-} from "../../api/types";
+import { PanelShown } from "../../components/KeptPanel";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import askBody from "../issue-page/threads/fixtures/ask.json";
@@ -65,7 +67,6 @@ import messagesInBody from "../issue-page/threads/fixtures/messages-in.json";
 import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
-import { PanelShown } from "../shell/KeptPanel";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { issueThreadRow } from "./issue-thread-rows";
@@ -124,6 +125,8 @@ function handoff(id: string, created_at: string, issue_key = ISSUE.key): Handoff
 }
 
 function seededClient(seed: {
+  readonly agentComments?: CommentThreadPage["threads"];
+  readonly agentMessages?: MessageThreadPage["threads"];
   readonly asks?: readonly AskRead[];
   readonly comments?: CommentThreadPage["threads"];
   readonly events?: readonly DispatchEvent[];
@@ -150,12 +153,16 @@ function seededClient(seed: {
     page(seed.comments ?? [], seed.more ?? false)
   );
   client.setQueryData(
+    issueCommentThreadsQuery(ISSUE.key, undefined, "none").queryKey,
+    page(seed.agentComments ?? [], false)
+  );
+  client.setQueryData(
     issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
     page([], false)
   );
   client.setQueryData(
     issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey,
-    page(AGENT_MESSAGES, false)
+    page(seed.agentMessages ?? AGENT_MESSAGES, false)
   );
   client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, page([], false));
   client.setQueryData(handoffsQuery(ISSUE.key).queryKey, [...(seed.handoffs ?? [])]);
@@ -599,7 +606,7 @@ test("Agents keeps its agent threads when its handoff read fails, says so in one
     await waitFor(() => expect(drawn()).toContain("handoff:handoff-back"));
     expect(
       document.querySelector(
-        '[data-inbox-row="handoff:handoff-back"] [role="img"] svg[data-kind-glyph="handoff"]'
+        '[data-inbox-row="handoff:handoff-back"] [role="img"] svg[data-sign="handoff"]'
       )
     ).not.toBeNull();
     expect(screen.queryByText("Couldn't load some of this issue's threads.")).toBeNull();
@@ -1159,6 +1166,52 @@ test("with every page read, Show more counts the threads left to draw", () => {
   expect(list.left).toBe(5);
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+      <QueryClientProvider client={client}>
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  expect(screen.getByRole("button", { name: /^Show more/u }).textContent).toBe(
+    "Show more (5 left)"
+  );
+});
+
+test("Agents lists the agents' own comment threads beside their messages by last activity, 20 at a time, and Show more counts both", () => {
+  const message = AGENT_MESSAGES[0];
+  if (message === undefined) throw new Error("the recorded page holds no agent thread");
+  const agentComment = (index: number) => {
+    const thread = commentThread(`agent-comment-${index}`, 59 - 2 * index);
+    return {
+      ...thread,
+      comment: { ...thread.comment, author: { id: "implementer", kind: "session" as const } },
+    };
+  };
+  const agentMessage = (index: number) => ({
+    ...message,
+    last_activity_at: new Date(Date.UTC(2026, 10, 26, 12, 58 - 2 * index)).toISOString(),
+    message: { ...message.message, id: `agent-message-${index}` },
+  });
+  const client = seededClient({
+    agentComments: Array.from({ length: 15 }, (_, index) => agentComment(index)),
+    agentMessages: Array.from({ length: 10 }, (_, index) => agentMessage(index)),
+  });
+
+  const list = hookOf("agents", client).current;
+
+  expect(list.rows.map(entryRecord)).toEqual(
+    Array.from({ length: 10 }, (_, index) => [
+      `agent-comment-${index}`,
+      `agent-message-${index}`,
+    ]).flat()
+  );
+  expect(list.left).toBe(5);
+  render(
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents`]}>
       <QueryClientProvider client={client}>
         <ThreadsTab
           issueKey={ISSUE.key}

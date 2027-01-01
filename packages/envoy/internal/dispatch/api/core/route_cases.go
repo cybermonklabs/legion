@@ -272,6 +272,9 @@ func (route *ApiRoute) MountCases() {
 			entry := CaseEntry{Name: name, DryRun: len(route.Entries) >= len(route.Cases), Path: map[string]string{}, Takes: held.Takes}
 			entry.Route = ApiRoute{RouteRow: held.Entry, Version: ApiV2, Columns: true, Ref: RouteRef{Entry: true}, Called: RowAddress{Method: route.Method, Pattern: route.Pattern}}
 			entry.Route.CalledCase = entry.Title()
+			if entry.Route.Handler == nil {
+				entry.Route.Handler = held.Entry.Recovery.Handler
+			}
 			entry.Route.Versions = OnlyV2
 			entry.Route.ProjectOf = ProjectPathOf(held.Entry.ProjectOf, held.Entry.Pattern)
 			entry.Route.Pattern = VersionPrefix(ApiV2) + held.Entry.Pattern
@@ -384,6 +387,20 @@ func (route ApiRoute) TableName() string {
 		return route.Called.Method + " " + route.Called.Pattern + " (" + route.CalledCase + ")"
 	}
 	return route.Method + " " + route.Pattern
+}
+
+// AddressesOf is each address, as in "GET /api/v2/issues", at which a client reaches a route that holds
+// what holds asks, in the order of routes and once. A route with cases is reached there where one of
+// its cases holds it.
+func AddressesOf(routes []ApiRoute, holds func(*ApiRoute) bool) []string {
+	var addresses []string
+	for route := range AnsweringRoutes(routes) {
+		method, pattern := route.CalledAddress()
+		if address := method + " " + pattern; holds(route) && !slices.Contains(addresses, address) {
+			addresses = append(addresses, address)
+		}
+	}
+	return addresses
 }
 
 // AuthForAPI is what the descriptions of the routes say of the caller, and for a route with cases

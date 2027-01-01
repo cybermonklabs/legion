@@ -80,12 +80,7 @@ func limitedGateActor(caller core.RuleCaller) model.Actor {
 // caller-introspection routes the server mounts, which each of them may also call. The same
 // message names both sets of routes on every refusal, /api/v1 and GET /ws/live included.
 func CallerIntrospectionRefusalSuffix(routes []core.ApiRoute) string {
-	var names []string
-	for _, route := range routes {
-		if route.CallerIntrospection {
-			names = append(names, route.Method+" "+route.Pattern)
-		}
-	}
+	names := core.AddressesOf(routes, func(route *core.ApiRoute) bool { return route.CallerIntrospection })
 	if len(names) == 0 {
 		return ": nothing ran"
 	}

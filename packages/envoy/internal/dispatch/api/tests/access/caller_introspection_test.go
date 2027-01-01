@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -81,7 +83,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		rig := testserver.NewBrokerTokenRig(t)
 		caller := testserver.NewBrokerCaller(t)
 		rig.Broker.Says("deploys-only", apitest.DeploysOnlyToken(caller.Jkt))
-		credential := &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}
+		credential := &model.Credential{DeploysOnly: true, ProjectScope: cipheroauth.ProjectScopeDeploys}
 		actor := model.Actor{Service: new(apitest.DeploysTokenService), Credential: credential}
 		judgedCaller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Credential: credential, Broker: true})
 		requireCaller(t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", "deploys-only", nil)),
@@ -296,7 +298,11 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("refusals-name-the-routes", func(t *testing.T) {
-		rig := testserver.NewBrokerTokenRig(t)
+		const madeUp = "GET /api/v2/_test/made-up-readings"
+		registries := testserver.RegistriesWithRows(madeUpReadingOfLimitedTokens)
+		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+			return api.RegisterWithForTest(mux, lifetime, deps, registries)
+		}})
 		caller := testserver.NewBrokerCaller(t)
 		routeNames := regexp.MustCompile(`(?:GET|POST|PUT|PATCH|DELETE) /[^ ,;)]+`)
 		for _, row := range []struct {
@@ -318,14 +324,18 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				rig.Broker.Says(row.name, row.answer)
 				var listed, introspection []string
-				for _, route := range api.ServerRoutesForTest(rig.Served) {
-					name := route.Method + " " + route.Pattern
-					if row.listed(route) {
+				for route := range core.AnsweringRoutes(api.ServerRoutesForTest(rig.Served)) {
+					method, pattern := route.CalledAddress()
+					name := method + " " + pattern
+					if row.listed(*route) && !slices.Contains(listed, name) {
 						listed = append(listed, name)
 					}
-					if route.CallerIntrospection {
+					if route.CallerIntrospection && !slices.Contains(introspection, name) {
 						introspection = append(introspection, name)
 					}
+				}
+				if !slices.Contains(listed, madeUp) {
+					t.Errorf("no case of %s holds the right of the token", madeUp)
 				}
 				var wantDeployMessage string
 				if row.name == "deploys-only" {
@@ -366,7 +376,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		}
 		t.Run("read-only", func(t *testing.T) {
 			const want = "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads" +
-				" (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history)" +
+				" (all but " + madeUp + ", GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history)" +
 				" and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran"
 			rig.Broker.Says("read-only", apitest.ReadOnlyToken(caller.Jkt))
 			for _, named := range []string{"POST /api/v2/issues", "POST /api/v1/issues", "GET /api/v2/agents/a-session/stream/history"} {
@@ -378,6 +388,12 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				if got := apitest.GateRefusalOf(response).Error; got != want {
 					t.Errorf("%s refusal message %q, want %q", named, got, want)
 				}
+			}
+		})
+		t.Run("publisher", func(t *testing.T) {
+			const want = "this credential is Legion's staging publisher token, which must be read-only and may call only " + madeUp + ", "
+			if got := *api.ServerPublisherRefusalForTest(rig.Served); !strings.HasPrefix(got, want) {
+				t.Errorf("the refusal is %q, want it to open %q", got, want)
 			}
 		})
 		t.Run("mounted-route-omitted", func(t *testing.T) {
@@ -411,6 +427,15 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			}
 		})
 	})
+}
+
+func madeUpReadingOfLimitedTokens(s *core.Server) core.RouteRow {
+	row := testserver.MadeUpRows(&api.ServerForTest{Server: s})[0]
+	mine, issue := row.Cases["mine"], row.Cases["issue"]
+	mine.Entry.Read.RefuseReadOnly = true
+	issue.Entry.ResultsScope, issue.Entry.DeploysScope, issue.Entry.ApproveOnly, issue.Entry.PublisherReads = true, true, true, true
+	row.Cases = core.Cases{"mine": mine, "issue": issue}
+	return row
 }
 
 func driveCallerIntrospectionAdmission(t *testing.T, routes []core.ApiRouteForTest) {

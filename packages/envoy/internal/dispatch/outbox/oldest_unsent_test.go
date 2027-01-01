@@ -74,7 +74,7 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 	requireOldestUnsent(t, unsent, 12, true, "one event owed for 12 s")
 	step(18*time.Second, `update event_delivery_state set next_attempt_at = now() + interval '30 seconds', attempt_count = 1 where id = $1`)
 	requireOldestUnsent(t, unsent, 18, true, "the only owed event backed off 30 s ahead")
-	step(24*time.Second, `update event_delivery_state set published_destinations = array['notifications.dispatch.issue.T-1.message.created'] where id = $1`)
+	step(24*time.Second, `update event_delivery_state set published_destinations = array['notifications.dispatch.issue.TT.T-1.message.created'] where id = $1`)
 	requireOldestUnsent(t, unsent, 24, true, "an event that reached one destination and owes another")
 	step(28*time.Second, `update event_delivery_state set published_at = now(), next_attempt_at = null where id = $1`)
 	requireOldestUnsent(t, unsent, 0, true, "the outbox drained, read 4 s after the read before it")

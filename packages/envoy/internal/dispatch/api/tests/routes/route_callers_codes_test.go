@@ -11,36 +11,40 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
 
 type callerCodeChange struct{ was, is string }
 
 var callerCodeChanges = map[callerCodeChange]bool{}
 
-func (was callerReply) movesTo(is callerReply, named map[callerCodeChange]bool) bool {
+func callerReplyMovesTo(was, is callerfixture.CallerReply, named map[callerCodeChange]bool) bool {
 	if was == is {
 		return true
 	}
-	if was.status < http.StatusBadRequest || is.status < http.StatusBadRequest || !named[callerCodeChange{was.code, is.code}] {
+	if was.Status < http.StatusBadRequest || is.Status < http.StatusBadRequest || !named[callerCodeChange{was.Code, is.Code}] {
 		return false
 	}
-	is.status, is.code = was.status, was.code
+	is.Status, is.Code = was.Status, was.Code
 	return was == is
 }
 
-func changedCaseAnswers(want map[callerRow]callerAnswer, mounts []callerMount, named map[callerCodeChange]bool) []string {
+func changedCaseAnswers(want map[callerRow]callerAnswer, mounts []callerfixture.CallerMount, named map[callerCodeChange]bool) []string {
 	var changed []string
 	for _, mount := range mounts {
-		if mount.at == nil {
+		if mount.At == nil {
 			continue
 		}
 		entry := mount
-		entry.at = nil
+		entry.At = nil
 		for _, server := range callerServers {
-			for _, kind := range capturedCallers() {
-				was, stood := want[entry.answer(server, kind.id).row()]
-				is, stands := want[mount.answer(server, kind.id).row()]
-				if stood && stands && !was.Reply().movesTo(is.Reply(), named) {
+			for _, kind := range callerfixture.CapturedCallers() {
+				was, stood := want[callerMountAnswer(entry, server, kind.Id).row()]
+				is, stands := want[callerMountAnswer(mount, server, kind.Id).row()]
+				if was.CacheControl == "" {
+					was.CacheControl = is.CacheControl
+				}
+				if stood && stands && !callerReplyMovesTo(was.Reply(), is.Reply(), named) {
 					changed = append(changed, fmt.Sprintf("%s is answered %s, and at its entry's own address, %s, %s: "+
 						"a case answers as its entry does, but for a code that callerCodeChanges renames", is.where(), is.Reply(), entry.Name(), was.Reply()))
 				}
@@ -51,36 +55,40 @@ func changedCaseAnswers(want map[callerRow]callerAnswer, mounts []callerMount, n
 }
 
 // A caller whom an address refused is refused by its case too, with the same answer but for a code
-// that the list renames, and nobody else is.
+// that the list renames, and nobody else is. The older rows name no Cache-Control, and callerRun.Take
+// judges that header for both.
 func TestACaseAnswersAsItsEntryButForTheNamedCodes(t *testing.T) {
 	t.Parallel()
 	mounts := callerHoldMounts(t, &core.Server{})
-	at := slices.IndexFunc(mounts, func(mount callerMount) bool { return mount.at.entry.Name == "claim" })
+	at := slices.IndexFunc(mounts, func(mount callerfixture.CallerMount) bool { return mount.At.Entry.Name == "claim" })
 	entry := mounts[at]
-	entry.at = nil
+	entry.At = nil
 	named := map[callerCodeChange]bool{{"INVALID_QUERY", "INVALID_INPUT"}: true, {"CLOSE_REVISION_STALE", "PRECONDITION_FAILED"}: true}
 	for _, row := range []struct {
 		name    string
-		was, is callerReply
+		was, is callerfixture.CallerReply
 		moves   bool
 	}{
-		{"the same answer", callerReply{status: 200, namesKey: true}, callerReply{status: 200, namesKey: true}, true},
-		{"a named pair", callerReply{status: 400, code: "INVALID_QUERY"}, callerReply{status: 400, code: "INVALID_INPUT"}, true},
-		{"a named pair with a status of its own", callerReply{status: 409, code: "CLOSE_REVISION_STALE"}, callerReply{status: 412, code: "PRECONDITION_FAILED"}, true},
-		{"an unnamed pair", callerReply{status: 403, code: "ACCEPT_FORBIDDEN"}, callerReply{status: 403, code: "ACTOR_SESSION_MISMATCH"}, false},
-		{"a named pair the other way round", callerReply{status: 400, code: "INVALID_INPUT"}, callerReply{status: 400, code: "INVALID_QUERY"}, false},
-		{"a named pair and one thing more", callerReply{status: 400, code: "INVALID_QUERY", namesKey: true}, callerReply{status: 400, code: "INVALID_INPUT"}, false},
-		{"the code of a pair and another status alone", callerReply{status: 400, code: "INVALID_QUERY"}, callerReply{status: 422, code: "INVALID_QUERY"}, false},
-		{"a caller who was refused and is let in", callerReply{status: 403, code: "RESTRICTED_MEMBER"}, callerReply{status: 200}, false},
-		{"a caller who was let in and is refused", callerReply{status: 200}, callerReply{status: 403, code: "RESTRICTED_MEMBER"}, false},
+		{"the same answer", callerfixture.CallerReply{Status: 200, NamesKey: true}, callerfixture.CallerReply{Status: 200, NamesKey: true}, true},
+		{"a named pair", callerfixture.CallerReply{Status: 400, Code: "INVALID_QUERY"}, callerfixture.CallerReply{Status: 400, Code: "INVALID_INPUT"}, true},
+		{"a named pair with a status of its own", callerfixture.CallerReply{Status: 409, Code: "CLOSE_REVISION_STALE"}, callerfixture.CallerReply{Status: 412, Code: "PRECONDITION_FAILED"}, true},
+		{"an unnamed pair", callerfixture.CallerReply{Status: 403, Code: "ACCEPT_FORBIDDEN"}, callerfixture.CallerReply{Status: 403, Code: "ACTOR_SESSION_MISMATCH"}, false},
+		{"a named pair the other way round", callerfixture.CallerReply{Status: 400, Code: "INVALID_INPUT"}, callerfixture.CallerReply{Status: 400, Code: "INVALID_QUERY"}, false},
+		{"a named pair and one thing more", callerfixture.CallerReply{Status: 400, Code: "INVALID_QUERY", NamesKey: true}, callerfixture.CallerReply{Status: 400, Code: "INVALID_INPUT"}, false},
+		{"the code of a pair and another status alone", callerfixture.CallerReply{Status: 400, Code: "INVALID_QUERY"}, callerfixture.CallerReply{Status: 422, Code: "INVALID_QUERY"}, false},
+		{"an older row that names no Cache-Control", callerfixture.CallerReply{Status: 200}, callerfixture.CallerReply{Status: 200, CacheControl: "private, no-cache"}, true},
+		{"a case that names no Cache-Control", callerfixture.CallerReply{Status: 200, CacheControl: "private, no-cache"}, callerfixture.CallerReply{Status: 200}, false},
+		{"another Cache-Control", callerfixture.CallerReply{Status: 200, CacheControl: "private, no-store"}, callerfixture.CallerReply{Status: 200, CacheControl: "private, no-cache"}, false},
+		{"a caller who was refused and is let in", callerfixture.CallerReply{Status: 403, Code: "RESTRICTED_MEMBER"}, callerfixture.CallerReply{Status: 200}, false},
+		{"a caller who was let in and is refused", callerfixture.CallerReply{Status: 200}, callerfixture.CallerReply{Status: 403, Code: "RESTRICTED_MEMBER"}, false},
 	} {
 		want := map[callerRow]callerAnswer{}
 		for _, held := range []struct {
-			mount callerMount
-			reply callerReply
+			mount callerfixture.CallerMount
+			reply callerfixture.CallerReply
 		}{{entry, row.was}, {mounts[at], row.is}} {
-			answer := held.mount.answer(callerServers[0], "restricted")
-			answer.Status, answer.Code, answer.NamesKey = held.reply.status, held.reply.code, held.reply.namesKey
+			answer := callerMountAnswer(held.mount, callerServers[0], "restricted")
+			answer.Status, answer.Code, answer.NamesKey, answer.CacheControl = held.reply.Status, held.reply.Code, held.reply.NamesKey, held.reply.CacheControl
 			want[answer.row()] = answer
 		}
 		changed := changedCaseAnswers(want, mounts, named)
@@ -90,7 +98,7 @@ func TestACaseAnswersAsItsEntryButForTheNamedCodes(t *testing.T) {
 		if !row.moves && (len(changed) != 1 || !strings.HasPrefix(changed[0], "DELETE /api/v2/made-up-holds (claim) as restricted, ")) {
 			t.Errorf("%s is refused with %q, want the case and the caller named", row.name, changed)
 		}
-		if unnamed := changedCaseAnswers(want, mounts, nil); row.was != row.is && len(unnamed) != 1 {
+		if unnamed := changedCaseAnswers(want, mounts, nil); (row.was.Code != row.is.Code || !row.moves) && len(unnamed) != 1 {
 			t.Errorf("%s passes with no pair named: %q", row.name, unnamed)
 		}
 		maps.DeleteFunc(want, func(held callerRow, _ callerAnswer) bool { return held.caseName == "" })

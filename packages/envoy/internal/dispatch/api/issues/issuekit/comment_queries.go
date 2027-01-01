@@ -21,7 +21,7 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 			return
 		}
 		var err error
-		page, err = threadpage.Parse(r.URL.Query(), "in")
+		page, err = threadpage.Parse(r.URL.Query(), "in", "none")
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
