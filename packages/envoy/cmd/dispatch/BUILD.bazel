@@ -1199,7 +1199,6 @@ go_test(
         "//packages/envoy/dispatchlog",
         "//packages/envoy/dispatchlog/dispatchlogtest",
         "//packages/envoy/dispatchwire",
-        "//packages/envoy/dispatchwire/live",
         "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
