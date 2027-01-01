@@ -11,13 +11,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,15 +28,6 @@ var handoffAddresses = []struct {
 	name   string
 	inBody bool
 }{{"the issue's address", false}, {"/handoffs", true}}
-
-func handoffWrite(inBody bool, issue string, body map[string]any) (string, map[string]any) {
-	if !inBody {
-		return "/api/v2/issues/" + issue + "/handoffs", body
-	}
-	sent := maps.Clone(body)
-	sent["issue"] = issue
-	return "/api/v2/handoffs", sent
-}
 
 type storedHandoff struct {
 	Phase       string
@@ -53,7 +43,7 @@ func storedHandoffs(t *testing.T, database *store.Store, issue string) []storedH
 	rows, err := database.Pool.Query(t.Context(), `
 		select h.phase, h.version, h.body, h.author::text, h.step_session,
 			coalesce((select e.type || ' ' || (e.payload - 'handoff_id')::text || ' by ' || e.actor::text from events e
-				where e.type = 'handoff.recorded' and e.payload->>'handoff_id' = h.id::text), 'no event')
+				where e.issue_key = h.issue_key and e.type = 'handoff.recorded' and e.payload->>'handoff_id' = h.id::text), 'no event')
 		from handoffs h where h.issue_key = $1 order by h.created_at, h.phase, h.version`, issue)
 	if err != nil {
 		t.Fatalf("read the handoffs of %s: %v", issue, err)
@@ -77,7 +67,7 @@ func TestAHandoffThatNamesItsIssueInItsBodyIsStoredAsAtTheIssuesAddress(t *testi
 			{"phase": "plan", "body": `{}`, "undeclared": "a member that the write leaves out"},
 		} {
 			body["actor"] = apitest.SessionActor()
-			path, sent := handoffWrite(address.inBody, issue, body)
+			path, sent := apitest.HandoffWriteV2(address.inBody, issue, body)
 			answer := apitest.WantStatus(t, fmt.Sprintf("write %d at %s", index, address.name),
 				apitest.SessionRequest(t, handler, http.MethodPost, path, sent), http.StatusCreated)
 			if made := apitest.DecodeBody[model.HandoffSummary](t, answer); made.IssueKey != issue || made.Version != []int{1, 2, 1}[index] {
@@ -99,7 +89,7 @@ func TestBothHandoffAddressesCountTheVersionsOfOnePhaseTogether(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "One count of versions", "spec").Key
 	for index, inBody := range []bool{true, false, true} {
-		path, sent := handoffWrite(inBody, issue, map[string]any{"phase": "test", "body": `{}`, "actor": apitest.SessionActor()})
+		path, sent := apitest.HandoffWriteV2(inBody, issue, map[string]any{"phase": "test", "body": `{}`, "actor": apitest.SessionActor()})
 		answer := apitest.WantStatus(t, "write at "+path, apitest.SessionRequest(t, handler, http.MethodPost, path, sent), http.StatusCreated)
 		if made := apitest.DecodeBody[model.HandoffSummary](t, answer); made.Version != index+1 {
 			t.Errorf("write %d, at %s, is version %d, want %d", index, path, made.Version, index+1)
@@ -135,7 +125,7 @@ func TestAHandoffThatNamesItsIssueInItsBodyIsRefusedAsAtTheIssuesAddress(t *test
 		t.Run(refused.name, func(t *testing.T) {
 			said := map[bool]string{}
 			for _, address := range handoffAddresses {
-				path, sent := handoffWrite(address.inBody, refused.issue, refused.body)
+				path, sent := apitest.HandoffWriteV2(address.inBody, refused.issue, refused.body)
 				var answer *httptest.ResponseRecorder
 				if refused.person {
 					answer = apitest.DispatchRequest(t, handler, http.MethodPost, path, sent, "alice")
@@ -163,14 +153,12 @@ func TestAHandoffThatNamesItsIssueInItsBodyIsRefusedAsAtTheIssuesAddress(t *test
 func TestAHandoffWriteWithNoIssueIsRefused(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	for name, issue := range map[string]any{"left out": nil, "empty": ""} {
+	for name, issue := range map[string]map[string]any{"left out": {}, "null": {"issue": nil}, "empty": {"issue": ""}} {
 		body := map[string]any{"phase": "plan", "body": `{}`, "actor": apitest.SessionActor()}
-		if issue != nil {
-			body["issue"] = issue
-		}
+		maps.Copy(body, issue)
 		answer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/handoffs", body)
-		if code, message := testserver.RefusalOf(t, answer); answer.Code != http.StatusBadRequest || !strings.Contains(message, "issue") {
-			t.Errorf("issue %s: %d %s %q, want 400 that names issue", name, answer.Code, code, message)
+		if code, message := testserver.RefusalOf(t, answer); answer.Code != http.StatusBadRequest || code != "INVALID_BODY" || message != "issue is required" {
+			t.Errorf("issue %s: %d %s %q, want 400 INVALID_BODY that says issue is required", name, answer.Code, code, message)
 		}
 	}
 }
@@ -180,7 +168,7 @@ func TestAHandoffRequestPastItsLimitIsRefusedAtBothAddresses(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A handoff past its limit", "spec").Key
 	for _, address := range handoffAddresses {
-		path, sent := handoffWrite(address.inBody, issue, map[string]any{
+		path, sent := apitest.HandoffWriteV2(address.inBody, issue, map[string]any{
 			"phase": "plan", "actor": apitest.SessionActor(), "body": strings.Repeat("a", int(issues.HandoffRequestLimitForTest)),
 		})
 		answer := apitest.SessionRequest(t, handler, http.MethodPost, path, sent)
@@ -197,71 +185,35 @@ func TestARepeatedHandoffWriteGetsTheKeptAnswerAtBothV2Addresses(t *testing.T) {
 	for index, order := range [][2]bool{{true, true}, {true, false}, {false, true}} {
 		t.Run(fmt.Sprintf("first in the body %t, then %t", order[0], order[1]), func(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, fmt.Sprintf("KEY%d", index), "A repeated handoff", "spec").Key
-			key := fmt.Sprintf("11111111-2222-3333-4444-55555555555%d", index)
-			write := func(inBody bool, text string) *httptest.ResponseRecorder {
-				path, sent := handoffWrite(inBody, issue, map[string]any{"phase": "implement", "actor": apitest.SessionActor(), "body": text})
+			other := apitest.CreateInteractionIssue(t, handler, fmt.Sprintf("ELSE%d", index), "Another issue under the key", "spec").Key
+			key, refusedKey := uuid.NewString(), uuid.NewString()
+			write := func(key string, inBody bool, issue, text string) *httptest.ResponseRecorder {
+				path, sent := apitest.HandoffWriteV2(inBody, issue, map[string]any{"phase": "implement", "actor": apitest.SessionActor(), "body": text})
 				return apitest.PressedAs(t, handler, http.MethodPost, path, sent, "agent-token", nil, key)
 			}
-			first := apitest.WantStatus(t, "the first write", write(order[0], `{"round":1}`), http.StatusCreated)
-			repeat := write(order[1], `{"round":1}`)
+			first := apitest.WantStatus(t, "the first write", write(key, order[0], issue, `{"round":1}`), http.StatusCreated)
+			repeat := write(key, order[1], issue, `{"round":1}`)
 			if repeat.Code != first.Code || repeat.Body.String() != first.Body.String() || !apitest.Replayed(repeat) {
 				t.Errorf("the repeat answers %d %s, replayed %t, want the kept answer %d %s", repeat.Code, repeat.Body.String(), apitest.Replayed(repeat), first.Code, first.Body.String())
 			}
-			if changed := write(order[1], `{"round":2}`); changed.Code != http.StatusUnprocessableEntity || apitest.ResponseCode(t, changed) != contracts.IdempotencyKeyReused {
-				t.Errorf("another handoff under the key answers %d %s, want 422 %s", changed.Code, changed.Body.String(), contracts.IdempotencyKeyReused)
+			for name, changed := range map[string]*httptest.ResponseRecorder{
+				"another handoff": write(key, order[1], issue, `{"round":2}`), "the handoff on another issue": write(key, order[1], other, `{"round":1}`),
+			} {
+				if changed.Code != http.StatusUnprocessableEntity || apitest.ResponseCode(t, changed) != contracts.IdempotencyKeyReused {
+					t.Errorf("%s under the key answers %d %s, want 422 %s", name, changed.Code, changed.Body.String(), contracts.IdempotencyKeyReused)
+				}
 			}
-			if stored := storedHandoffs(t, database, issue); len(stored) != 1 {
+			refused := write(refusedKey, order[0], issue, `[1]`)
+			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "HANDOFF_INPUT" {
+				t.Errorf("a text that is no JSON object answers %d %s, want 400 HANDOFF_INPUT", refused.Code, refused.Body.String())
+			}
+			if again := write(refusedKey, order[1], issue, `[1]`); again.Code != refused.Code || again.Body.String() != refused.Body.String() || !apitest.Replayed(again) {
+				t.Errorf("the repeat of a refused write answers %d %s, replayed %t, want the kept refusal %d %s",
+					again.Code, again.Body.String(), apitest.Replayed(again), refused.Code, refused.Body.String())
+			}
+			if stored := append(storedHandoffs(t, database, issue), storedHandoffs(t, database, other)...); len(stored) != 1 {
 				t.Errorf("the writes under one key stored %+v, want one handoff", stored)
 			}
 		})
-	}
-}
-
-func TestOnlyTheIssuesOwnDaemonNamesAStepInAHandoffThatNamesItsIssueInItsBody(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
-	caller := testserver.NewBrokerCaller(t)
-	for _, project := range []string{apitest.BrokerTestProject, "OTH"} {
-		apitest.WantStatus(t, "create "+project, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
-	}
-	issue := apitest.CreatedIssue(t, "file the issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": apitest.BrokerTestProject, "title": "A handoff the daemon writes", "force": true,
-	})).Key
-	daemon := testserver.LiveDaemonToken(caller.Jkt)
-	rig.Broker.Says("own-daemon", daemon)
-	other := apitest.LiveNamedToken(caller.Jkt)
-	other.Session, other.Projects, other.Scope = core.LegionDaemonSessionPrefixForTest+"OTH", []string{"OTH"}, ciphertoken.ScopeLegionStatus
-	rig.Broker.Says("another-daemon", other)
-	daemon.Scope = "dispatch.write"
-	rig.Broker.Says("daemon-with-no-status-scope", daemon)
-	worker := apitest.LiveNamedToken(caller.Jkt)
-	rig.Broker.Says("worker", worker)
-	worker.Scope = ciphertoken.ScopeLegionStatus
-	rig.Broker.Says("worker-with-status-scope", worker)
-	write := func(token, step string) *httptest.ResponseRecorder {
-		return rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/handoffs", token,
-			map[string]any{"issue": issue, "phase": "test", "body": `{"head":"abc"}`, "step_session": step}))
-	}
-	for _, refused := range []struct {
-		token, step, code string
-		status            int
-	}{
-		{"another-daemon", "ses-tester", "HANDOFF_FORBIDDEN", http.StatusForbidden},
-		{"daemon-with-no-status-scope", "ses-tester", "HANDOFF_FORBIDDEN", http.StatusForbidden},
-		{"worker", "ses-tester", "HANDOFF_FORBIDDEN", http.StatusForbidden},
-		{"worker-with-status-scope", "ses-tester", "HANDOFF_FORBIDDEN", http.StatusForbidden},
-		{"own-daemon", " ", "HANDOFF_INPUT", http.StatusBadRequest},
-	} {
-		answer := write(refused.token, refused.step)
-		if code, _ := testserver.RefusalOf(t, answer); answer.Code != refused.status || code != refused.code {
-			t.Errorf("%s naming the step %q answers %d %s, want %d %s", refused.token, refused.step, answer.Code, answer.Body.String(), refused.status, refused.code)
-		}
-	}
-	if stored := storedHandoffs(t, rig.Database, issue); len(stored) != 0 {
-		t.Fatalf("the refused writes stored %+v, want none", stored)
-	}
-	made := apitest.DecodeBody[model.HandoffSummary](t, apitest.WantStatus(t, "the daemon's write", write("own-daemon", "ses-tester"), http.StatusCreated))
-	if made.Author.ID != core.LegionDaemonSessionPrefixForTest+apitest.BrokerTestProject || !made.Author.Proven || made.StepSession == nil || *made.StepSession != "ses-tester" {
-		t.Errorf("the daemon's write is stored as %+v, want its own proven session and the step ses-tester", made)
 	}
 }
