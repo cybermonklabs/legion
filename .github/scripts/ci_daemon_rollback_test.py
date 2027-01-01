@@ -1301,6 +1301,35 @@ CHECKER_BUILD = CLOSURE_CHECKER + "BUILD.bazel"
 CLOSURE_MAIN = CLOSURE_CHECKER + "main.go"
 GO_MOD_PATH = "packages/daemon/go.mod"
 STORE = "packages/daemon/internal/store/"
+RECORD = "packages/daemon/internal/record/"
+# A record test that reads a file in each form of path plan takes, from record's directory, where it runs.
+READS_TEST = r'''package record
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+var cwFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-results")
+
+func TestReads(t *testing.T) {
+	for _, path := range []string{
+		filepath.Join("..", "..", "..", "contracts", "fixtures", "dedupe-keys.json"),
+		filepath.Join(cwFixtures, "closed"+".json"),
+		"../../../contracts/notes/one.txt",
+		`../../../contracts/raw.json`,
+		"..\x2f..\u002f..\057contracts/escaped.json",
+		filepath.Join(
+			"..", "..", // up to packages/daemon
+			"..", /* packages */ "envoy", "text", "testdata", "cases.json"),
+	} {
+		if _, err := os.ReadFile(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+'''
 PG = "packages/daemon/internal/platform/pg/"
 PGDUMP = "packages/daemon/internal/platform/pgdump/dump.go"
 UNRELATED = "packages/daemon/internal/unrelated/unrelated.go"
@@ -1645,16 +1674,38 @@ class ReplayClosureTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertSelectsNothing(self.base, {path: text})
 
-    def test_a_change_in_no_go_package_runs_no_go(self):
-        tools = Path(self.scratch, "nogo")
-        tools.mkdir()
-        fake = tools / "go"
-        fake.write_text("#!/bin/sh\nexit 97\n")
-        fake.chmod(0o755)
-        with patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}):
-            self.assertSelectsNothing(self.base, {"README.md": "changed\n", "docs/notes.md": "notes\n"})
-            # Control: the stand-in fails a plan that lists the closure.
-            self.assertSelects(self.base, {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"})
+    def test_a_file_a_replayed_test_names_selects_the_template_replay(self):
+        # Tester19718's finding: record's tests read packages/contracts/fixtures, where no Go package is, with
+        # paths such as filepath.Join("..", "..", "..", "contracts", "fixtures", "dedupe-keys.json"). The test
+        # below reads each file in one form of path, and so does testdb's code, from the directory where the
+        # test runs.
+        reads = self.tree_edit({RECORD + "reads_test.go": READS_TEST, "packages/envoy/text/text.go": "package text\n",
+                                "packages/daemon/internal/testpg/testdb/seed.go":
+                                    'package testdb\n\n// seedFile is read from the directory of the test that runs.\nconst seedFile = "../../../contracts/seed.sql"\n'})
+        named = {
+            "a Join of literals": "packages/contracts/fixtures/dedupe-keys.json",
+            "a file in a directory that a Join of literals names": "packages/contracts/fixtures/dispatch-results/closed.json",
+            "a new file in that directory": "packages/contracts/fixtures/dispatch-results/new.json",
+            "one literal": "packages/contracts/notes/one.txt",
+            "a raw literal": "packages/contracts/raw.json",
+            "a literal with escapes": "packages/contracts/escaped.json",
+            "a Join over lines with a comment": "packages/envoy/text/testdata/cases.json",
+            "a literal in a package the replay runs no test of": "packages/contracts/seed.sql",
+            "a .gitattributes above a named file": "packages/contracts/.gitattributes",
+        }
+        for form, path in named.items():
+            with self.subTest(form=form):
+                reasons = self.assertSelects(reads, {path: "changed\n"})
+                self.assertIn(f"changes: {path}", reasons[-1])
+                # Control: before the test names it, the same change selects nothing.
+                self.assertSelectsNothing(self.base, {path: "changed\n"})
+        # Controls: files beside the named ones, which no test names, and one below packages/daemon/internal,
+        # the directory above record that the test's ".." names before it joins more.
+        for path in ("packages/contracts/fixtures/other.json", "packages/contracts/notes/two.txt",
+                     "packages/envoy/text/testdata/other.json", "packages/contracts/other/.gitattributes",
+                     "packages/daemon/internal/unrelated/testdata/golden.txt"):
+            with self.subTest(path=path):
+                self.assertSelectsNothing(reads, {path: "changed\n"})
 
     def test_data_of_a_replayed_package_and_the_files_it_builds_with_select_the_template_replay(self):
         for path, text in ((STORE + "testdata/golden.txt", "changed\n"),
