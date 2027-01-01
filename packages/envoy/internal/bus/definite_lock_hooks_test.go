@@ -726,3 +726,55 @@ func (c *replyCutConn) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// TestARefusedReplySubscriptionOfTheDefiniteRepeatLeavesTheSendUncertain repeats an uncertain send on a
+// connection of its own whose user may publish to the send's subject but may not subscribe to the reply
+// subject of the repeat. The server's refusal of that subscription says nothing of what became of the
+// first send, which may be stored. The send must keep its uncertainty. It catches a repeat that gives
+// the refusal of its reply subscription as the send's answer, which would take a stored publish's
+// uncertainty from its caller.
+func TestARefusedReplySubscriptionOfTheDefiniteRepeatLeavesTheSendUncertain(t *testing.T) {
+	t.Parallel()
+	client := connectRefused(t, refusingGrant("_INBOX.>"))
+	const subject = "notifications.replies-refused"
+	sent := func() *nats.Msg { return &nats.Msg{Subject: subject, Data: []byte("{}")} }
+	admitted := func() (func(), error) { return func() {}, nil }
+	for _, row := range []struct {
+		name   string
+		repeat func(context.Context, *nats.Conn) (any, error)
+	}{
+		{"stored publish", func(ctx context.Context, nc *nats.Conn) (any, error) {
+			ack, err := publishDefinitely(ctx, nc, sent())
+			return ack, err
+		}},
+		{"request", func(ctx context.Context, nc *nats.Conn) (any, error) {
+			reply, err := askDefinitely(ctx, nc, sent(), nil)
+			return reply, err
+		}},
+		{"window send", func(ctx context.Context, nc *nats.Conn) (any, error) {
+			reply, err := askAdmitted(ctx, nc, sent(), nil, admitted)
+			return reply, err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var refused atomic.Pointer[error]
+			repeat := func(ctx context.Context, nc *nats.Conn) (any, error) {
+				answer, err := row.repeat(ctx, nc)
+				refused.Store(&err)
+				return answer, err
+			}
+			_, err := answeredDefinitely(testnats.Context(t), client, any(nil), probeUncertainty(subject), repeat)
+			seen := refused.Load()
+			if seen == nil {
+				t.Fatalf("the %s's repeat never ran", row.name)
+			}
+			if !errors.Is(*seen, nats.ErrPermissionViolation) || errors.Is(*seen, ErrPublishDenied) || !strings.Contains((*seen).Error(), "Subscription") {
+				t.Fatalf("the %s's repeat ended with %v, want the refusal of its reply subscription alone, so the row tested no such refusal", row.name, *seen)
+			}
+			if !errors.Is(err, ErrPublishUncertain) || strings.Contains(err.Error(), "Subscription") {
+				t.Fatalf("the %s whose repeat only had its reply subscription refused = %v, want the send's uncertainty", row.name, err)
+			}
+		})
+	}
+}

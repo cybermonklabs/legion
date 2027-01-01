@@ -608,7 +608,7 @@ func definiteRepeat[T any](ctx context.Context, owner *Client, err error, repeat
 		return none, false, nil
 	}
 	answer, verdict := definiteCall(ctx, owner, repeat)
-	if errors.Is(verdict, errNoDefiniteAnswer) {
+	if errors.Is(verdict, errNoDefiniteAnswer) || onlyRepliesRefused(verdict) {
 		return none, false, nil
 	}
 	var rejected *repeatRejected
@@ -619,6 +619,10 @@ func definiteRepeat[T any](ctx context.Context, owner *Client, err error, repeat
 		owner.backOffBucketRefusal(verdict)
 	}
 	return answer, true, verdict
+}
+
+func onlyRepliesRefused(err error) bool {
+	return errors.Is(err, nats.ErrPermissionViolation) && !errors.Is(err, ErrPublishDenied)
 }
 
 func askBeside[T any](parent context.Context, ask func(context.Context) T) (<-chan T, context.CancelFunc) {

@@ -3,7 +3,7 @@
 @@ -609,6 +609,9 @@
  	}
  	answer, verdict := definiteCall(ctx, owner, repeat)
- 	if errors.Is(verdict, errNoDefiniteAnswer) {
+ 	if errors.Is(verdict, errNoDefiniteAnswer) || onlyRepliesRefused(verdict) {
 +		if uncertain, ok := errors.AsType[*publishUncertain](err); ok {
 +			return none, true, deniedPublishError(uncertain.subject, uncertain.violation)
 +		}
