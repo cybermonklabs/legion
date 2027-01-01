@@ -236,7 +236,10 @@ test("a document opened at a comment draws its diagram and shows the comment's w
     await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
     for (const { anchor, id } of roots) {
-      for (const address of [inboxAt(replyRowId(id)), `/issues/${issue.key}/threads/${id}`]) {
+      for (const address of [
+        inboxAt(replyRowId(id)),
+        `/issues/${issue.key}/threads/${id}?threads=1`,
+      ]) {
         await page.goto(address);
         const pane = inboxPane(page);
         await expect(
