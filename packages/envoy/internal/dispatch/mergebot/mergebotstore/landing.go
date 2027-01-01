@@ -240,7 +240,10 @@ func (s *Store) RecordLayerMerges(ctx context.Context, id int64, layers []mergeb
 	})
 }
 
-// RecordTestedTrees records the tree that the staging tested for each layer of the confirmed merge id.
+const mergesGivenAt = `coalesce(a.confirmed_at,case when a.action='failure_posted' and a.refused_kind<>'merged_outside_landing' then a.failure_posted_at end)`
+
+// RecordTestedTrees records the tree that the staging tested for each merged layer of the merge id,
+// which is confirmed, or of whose stack GitHub merged only a part.
 // Each pull request that this record finds merged with another tree is owed a notice from then on. The
 // bot compares with no lease, so the write takes no fence: a layer's first record stands, and only that
 // one owes its notice.
@@ -255,21 +258,21 @@ func (s *Store) RecordTestedTrees(ctx context.Context, id int64, layers []mergeb
 					owed = append(owed, written[i].Number)
 				}
 			}
-			tag, err := tx.Exec(ctx, `update merge_bot_merges set layers=$2::jsonb,untold_layers=untold_layers||$3::bigint[]
-				where id=$1 and confirmed_at is not null`, id, written, owed)
-			return oneRow(tag, err, fmt.Sprintf("merge %d is absent or not confirmed", id))
+			tag, err := tx.Exec(ctx, `update merge_bot_merges a set layers=$2::jsonb,untold_layers=untold_layers||$3::bigint[]
+				where id=$1 and `+mergesGivenAt+` is not null`, id, written, owed)
+			return oneRow(tag, err, fmt.Sprintf("merge %d is absent, or gave the default branch nothing", id))
 		})
 	})
 }
 
 const uncomparedFor = 24 * time.Hour
 
-// UncomparedStagings is each staging of repo that holds a merge which the bot has not compared with the
-// change that the staging tested, oldest first. A merge that could not be compared for a
+// UncomparedStagings is each staging of repo that holds a merge, or the merged part of a stack, which
+// the bot has not compared with the change that the staging tested, oldest first. A merge that could not be compared for a
 // day, such as one of a release that recorded no commit of its staging, is not compared at all.
 func (s *Store) UncomparedStagings(ctx context.Context, repo string) ([]uuid.UUID, error) {
 	rows, err := s.pool.Query(ctx, `select a.staging from merge_bot_merges a
-		where a.repo=$1 and a.staging is not null and a.confirmed_at > clock_timestamp()-$2::bigint*interval '1 microsecond'
+		where a.repo=$1 and a.staging is not null and `+mergesGivenAt+` > clock_timestamp()-$2::bigint*interval '1 microsecond'
 		and exists (select 1 from jsonb_array_elements(a.layers) l
 			where l->>'tree'<>'' and l->>'parent'<>'' and coalesce(l->>'tested_tree','')='')
 		group by a.staging order by min(a.id)`, repo, uncomparedFor.Microseconds())

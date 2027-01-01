@@ -286,8 +286,16 @@ func (l *landing) askGitHub(ctx context.Context, known gitHubAnswers, awaited Me
 	}
 	kept := gitHubAnswers{fact: fact, asked: known.asked, any: known.any, silent: map[int]time.Time{awaited.Number: now}}
 	maps.Copy(kept.silent, known.silent)
-	if now.Sub(kept.asked) < MergeCallWait {
-		return kept, nil
+	if fact != factStored {
+		for _, m := range l.s.Members {
+			if m.Number == awaited.Number {
+				break
+			}
+			delete(kept.silent, m.Number)
+		}
+		if now.Sub(kept.asked) < MergeCallWait {
+			return kept, nil
+		}
 	}
 	members, err := l.unmergedMembers(ctx)
 	if err != nil {
@@ -436,7 +444,7 @@ func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult in
 	}
 	now, top := l.b.now(), unit[len(unit)-1]
 	if calls, sent := unansweredCalls(merges, unit); calls > 0 && now.Sub(sent) < MergeCallWait<<min(calls-1, 3) {
-		return mergeNotAnswered(top, nil)
+		return mergeNotAnswered(top, calls, nil)
 	}
 	if refusals > 0 && l.clock.notDone.IsZero() {
 		l.clock.notDone = now
@@ -461,7 +469,7 @@ func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult in
 
 func mergeRefused(top Member, last MergeAction) *landWait {
 	wait := memberWait(top, last.refusal(), nil)
-	wait.named = nil
+	wait.named, wait.stays = nil, true
 	return wait
 }
 
@@ -487,8 +495,10 @@ func unansweredCalls(merges []MergeAction, unit []Member) (int, time.Time) {
 	return calls, sent
 }
 
-func mergeNotAnswered(top Member, cause error) *landWait {
-	return memberWait(top, fmt.Sprintf("GitHub gave no answer to the merge call of #%d, and did not merge it", top.Number), cause)
+func mergeNotAnswered(top Member, calls int, cause error) *landWait {
+	wait := memberWait(top, fmt.Sprintf("GitHub gave no answer to the merge call of #%d, and did not merge it", top.Number), cause)
+	wait.stays = calls < 2
+	return wait
 }
 
 func mergeCallNotSent(top Member, cause error) *landWait {

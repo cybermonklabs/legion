@@ -81,7 +81,7 @@ func TestMergeBotCountsAnAutoMergeAfterADefiniteDirectRefusal(t *testing.T) {
 				}
 				return
 			}
-			r.landSteps(t, g, 2)
+			r.landSteps(t, g, 3)
 			rows, err = r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 			if err != nil || len(rows) != 4 || rows[1].Action != mergebot.MergeFoundDone ||
 				rows[1].ConfirmedAt.IsZero() || rows[1].Layers[0].Commit != g.pulls[2].mergeCommit ||
@@ -246,6 +246,7 @@ func TestMergeBotKeepsUnresolvedDirectAttemptAcrossJournalRows(t *testing.T) {
 		}
 	}
 	r.later(mergebot.MergeCallWait)
+	r.step(t)
 	r.step(t)
 	rows, err = r.s.Merges(t.Context(), stagingRepo, id)
 	if err != nil || len(rows) != 2 || !rows[1].ConfirmedAt.IsZero() || rows[1].RefusedKind != mergebot.RefusedMergedOutside ||

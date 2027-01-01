@@ -341,6 +341,9 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	merged := 0
 	for i, m := range unit {
 		pull, err := l.reads.PullRequest(ctx, l.s.Repo, m.Number)
+		if layer, recorded := recordedMerge(merges, unit, i); err != nil && recorded {
+			pull, err = PullRequestState{Head: m.Head, Closed: true, Merged: true, MergeCommit: layer.Commit, MergedAt: layer.LandedAt}, nil
+		}
 		if err != nil {
 			return unitOpen, "", nil, l.readFailed(m, factPullRequest, err)
 		}
@@ -441,6 +444,15 @@ func recoveredLandTrailers(ctx context.Context, s Staging, action MergeAction, l
 		return fmt.Sprintf("#%d's observed squash %s does not match the direct merge reply %s", layers[0].Number, layers[0].Commit, reply), nil
 	}
 	return invalidLandTrailers(ctx, s, layers, commits, action.ID != 0 && !directTrailers)
+}
+
+func recordedMerge(merges []MergeAction, unit []Member, index int) (MergeLayer, bool) {
+	for _, a := range merges {
+		if a.of(unit) && a.Layers[index].ObservedMerged && a.Layers[index].Commit != "" {
+			return a.Layers[index], true
+		}
+	}
+	return MergeLayer{}, false
 }
 
 func confirmedIn(merges []MergeAction, unit []Member) (MergeAction, bool) {
@@ -716,6 +728,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err := guard(send); err != nil {
 		return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", err)
 	}
+	l.clock.notDone = time.Time{}
 	if stack {
 		return l.mergeStack(ctx, send, unit, id, mainAt, workflows)
 	}
@@ -924,7 +937,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, err 
 		l.clock.notDone = l.b.now()
 		return mergeCallNotSent(top, notSent)
 	default:
-		return l.revokeAfter(ctx, id, "the merge's outcome is unknown, and it did not merge", mergeNotAnswered(top, err))
+		return l.mergeUnanswered(ctx, unit, id, err)
 	}
 	if err := l.revokeAfter(ctx, id, "GitHub refused the merge: "+refusal.Reason, nil); err != nil {
 		return err
@@ -937,6 +950,19 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, err 
 	refusals, last := refusalsOf(merges, unit)
 	l.b.log().Warn("dispatch: merge bot: GitHub refused a merge call", "repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "refusals", refusals, "reason", last.refusal())
 	return mergeRefused(top, last)
+}
+
+func (l *landing) mergeUnanswered(ctx context.Context, unit []Member, id int64, cause error) error {
+	top := unit[len(unit)-1]
+	if err := l.revokeAfter(ctx, id, "the merge's outcome is unknown, and it did not merge", nil); err != nil {
+		return errors.Join(mergeNotAnswered(top, 1, cause), err)
+	}
+	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
+	if err != nil {
+		return errors.Join(mergeNotAnswered(top, 1, cause), err)
+	}
+	calls, _ := unansweredCalls(merges, unit)
+	return mergeNotAnswered(top, calls, cause)
 }
 
 func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, cause error) error {
@@ -1305,7 +1331,31 @@ func (b *Bot) postPlannedFailure(ctx context.Context, store LandStore, reads Lan
 			return false, err
 		}
 	}
+	if err := readMergedPart(ctx, reads, repo, a); err != nil {
+		return false, err
+	}
 	return true, store.PostedFailure(ctx, a.ID, a.Layers)
+}
+
+func readMergedPart(ctx context.Context, reads LandReads, repo string, a MergeAction) error {
+	merged := 0
+	for merged < len(a.Layers) && a.Layers[merged].Commit != "" {
+		merged++
+	}
+	if merged == 0 || merged == len(a.Layers) {
+		return nil
+	}
+	commits, reason, err := readChain(ctx, reads, repo, a.Main, a.Layers[:merged])
+	if err != nil {
+		layer := a.Layers[merged-1]
+		wait := memberWait(Member{Number: layer.Number, Head: layer.Head}, fmt.Sprintf("GitHub does not answer the merge bot's read of the merge of #%d", layer.Number), err)
+		wait.stays = true
+		return wait
+	}
+	if reason == "" {
+		bindLayerCommits(a.Layers, commits)
+	}
+	return nil
 }
 
 func refreshPlannedHead(ctx context.Context, store LandStore, reads LandReads, repo string, a MergeAction, head string) (bool, error) {

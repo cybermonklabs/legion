@@ -326,6 +326,7 @@ func TestALandingThatEveryMemberLeftOwesNoSecondNotice(t *testing.T) {
 	w.stepAfter(t, mergebot.MergeCallWait)
 	w.stepAfter(t, mergebot.MergeCallWait)
 	w.step(t)
+	w.step(t)
 	left := departures(t, w.stagingRig, w.staging)
 	if w.open(t) || len(left) != 2 || !left[1].told || !left[2].told {
 		t.Fatalf("setup: open=%t left=%+v\n%s", w.open(t), left, w.logs.String())
@@ -585,6 +586,142 @@ func TestEachMemberThatGitHubDidNotAnswerForLeavesInOneStep(t *testing.T) {
 	w.landSteps(t, w.g, 2)
 	if !landed(t, w.stagingRig) || !slices.Equal(w.g.applied, []int{3, 4}) {
 		t.Fatalf("the others did not merge: %v\n%s", w.g.calls, w.logs.String())
+	}
+}
+
+// A member that gave a fact half a minute ago was not silent for 10 minutes, also where the bot did not
+// ask for it in between. It stays, whichever of two members the landing waited for in that step.
+func TestAMemberWhoseFactCameBackOnceBeginsItsSilenceAgain(t *testing.T) {
+	review := func(w *waitingLanding, number int, lacks bool) {
+		o := *w.pull(number).GitHubReadiness
+		o.Review = "APPROVED"
+		if lacks {
+			o.Review = ""
+		}
+		w.pull(number).GitHubReadiness = &o
+	}
+	pulls := map[int]*landingPull{}
+	read := func(w *waitingLanding, number int, lacks bool) {
+		if lacks {
+			pulls[number] = w.g.pulls[number]
+			delete(w.g.pulls, number)
+			return
+		}
+		w.g.pulls[number] = pulls[number]
+	}
+	for _, row := range []struct {
+		name          string
+		lacks         func(*waitingLanding, int, bool)
+		stack         []int
+		silent, other int
+	}{
+		{"a stored fact of the first member", review, nil, 1, 2},
+		{"a stored fact of the second member", review, nil, 2, 1},
+		{"a read of the lower layer", read, []int{1, 2}, 1, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := newWaitingLanding(t, 3, row.stack...)
+			row.lacks(w, row.silent, true)
+			w.step(t)
+			for range 9 {
+				w.stepAfter(t, time.Minute)
+			}
+			row.lacks(w, row.silent, false)
+			row.lacks(w, row.other, true)
+			w.stepAfter(t, 30*time.Second)
+			row.lacks(w, row.other, false)
+			row.lacks(w, row.silent, true)
+			w.stepAfter(t, 30*time.Second)
+			w.requireOpen(t, "after 10 minutes in which the fact came back once")
+		})
+	}
+}
+
+// The bot sends a merge call once more before a member leaves for it, also where the landing waited for
+// something else for the whole limit and the next group goes without that member.
+func TestAMemberStaysForItsSecondCallAfterALongWaitForSomethingElse(t *testing.T) {
+	for _, row := range []struct {
+		name, left string
+		hold       func(*landingGitHub)
+	}{
+		{"GitHub refuses the calls", "GitHub refused the merge of #1", func(g *landingGitHub) { g.refuse[1] = notMergeable }},
+		{"GitHub does not answer the calls", "no merge for 10 minutes: GitHub gave no answer to the merge call of #1", func(g *landingGitHub) { g.fail[1] = true }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 3)
+			w.readiness.Snapshot.Rules.MergeQueue = true
+			w.step(t)
+			w.nextGroup(t, 2, 3)
+			w.stepAfter(t, mergebot.LandingWaitLimit+time.Minute)
+			w.readiness.Snapshot.Rules.MergeQueue = false
+			row.hold(w.g)
+			w.step(t)
+			w.requireOpen(t, "after the first merge call")
+			if got := w.g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+				t.Fatalf("setup: the bot made the calls %v, want the first one of #1\n%s", got, w.logs.String())
+			}
+			row.hold(w.g)
+			w.stepAfter(t, mergebot.MergeCallWait)
+			w.step(t)
+			if got := w.g.merges(); len(got) < 2 || got[1] != "merge #1 head-1" {
+				t.Fatalf("the bot made the calls %v, want a second one of #1\n%s", got, w.logs.String())
+			}
+			w.requireLeft(t, 1, row.left)
+		})
+	}
+}
+
+// A merge that the journal holds needs no second answer of GitHub. The landing counts it and goes on.
+func TestAMergeThatTheJournalHoldsCountsWhileGitHubDoesNotAnswer(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	w.g.autoMerge[1] = true
+	w.step(t)
+	delete(w.g.pulls, 1)
+	for range 12 {
+		w.stepAfter(t, time.Minute)
+	}
+	w.requireOpen(t, "while GitHub does not answer for a member that merged")
+	w.landSteps(t, w.g, 3)
+	if !landed(t, w.stagingRig) || len(departures(t, w.stagingRig, w.staging)) != 0 || !slices.Equal(w.g.applied, []int{1, 2, 3}) {
+		t.Fatalf("the landing did not go on after the merge that it holds: applied=%v left=%+v calls=%v\n%s",
+			w.g.applied, departures(t, w.stagingRig, w.staging), w.g.calls, w.logs.String())
+	}
+}
+
+// stackCallsThatFail gives no stack merge: the first call does not reach GitHub, and GitHub fails each
+// later one after it took the request.
+type stackCallsThatFail struct {
+	*landingGitHub
+	sent *int
+}
+
+func (g stackCallsThatFail) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
+	if *g.sent++; *g.sent == 1 {
+		return "", &mergebot.MergeNotSent{Reason: "no route to the proxy"}
+	}
+	return g.landingGitHub.MergeStack(ctx, repo, top, head, message, workflows)
+}
+
+func (stackCallsThatFail) StackMerge(context.Context, string, int, string) (mergebot.StackMerge, error) {
+	return mergebot.StackMerge{Status: mergebot.StackMergeFailed, Message: notMergeable}, nil
+}
+
+// The minute before the second call of a refused stack counts from the refusal, not from an earlier call
+// that did not reach GitHub.
+func TestARefusedStackWaitsItsMinuteAfterACallThatWasNotSent(t *testing.T) {
+	w := newWaitingLanding(t, 2, 1, 2)
+	sent := 0
+	w.b.Writes = stackCallsThatFail{w.g, &sent}
+	w.step(t)
+	w.stepAfter(t, mergebot.MergeCallWait)
+	w.step(t)
+	if sent != 2 {
+		t.Fatalf("the bot sent %d stack calls, want the one that did not reach GitHub and the one that GitHub failed: %v\n%s", sent, w.g.calls, w.logs.String())
+	}
+	w.stepAfter(t, mergebot.MergeCallWait)
+	if sent != 3 {
+		t.Fatalf("a minute after the refusal the bot had sent %d stack calls, want 3: %v\n%s", sent, w.g.calls, w.logs.String())
 	}
 }
 

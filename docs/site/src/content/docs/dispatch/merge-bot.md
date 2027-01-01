@@ -760,8 +760,8 @@ a duplicate comment. A pull request without an issue gets the comment on the pul
 Dispatch's GitHub App with a token of `pull_requests: write`, and a marker with a null comment ID.
 That comment leaves out the log line and the cause details, which stay in Dispatch, since the
 repository can be public. The bot sends that comment with no transaction open, and commits the marker
-once GitHub took the comment. So no comment is lost, and a lost answer, or a bot that stops between the
-two, can repeat it. Where GitHub refuses it for good, for example on a locked pull request, the bot logs a warning
+once GitHub took the comment. So no comment is lost. A comment can repeat after a lost answer, after a
+bot that stops between the two, or where two bot processes take the same step at one time. Where GitHub refuses it for good, for example on a locked pull request, the bot logs a warning
 and does not send it again. An `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
 test. A `not_ready` departure names the fact that held the member in place of a test.
 
@@ -882,10 +882,11 @@ the two trees. A difference stops nothing: the bot logs the error
 `dispatch: merge bot: a merge gave an untested tree`, tells that pull request's issue, and merges the
 rest of the group. One different tree makes the trees of the later merges different too. So after it
 the bot compares each later merge as after a departure, by its own change, and reports each one that
-differs. It does so too after a merge that it could not compare yet. The comparison holds no merge
+differs. It does so too after a merge that it could not compare yet. Where GitHub merged only the lower
+layers of a stack, the bot compares those layers too. The comparison holds no merge
 and no landing. Each staging step makes the comparisons that are owed, also after their landing
-ended. One minute after a comparison that failed, the bot tries again. It gives up on a merge that
-it could not compare for 24 hours.
+ended. One minute after a comparison that failed, the bot tries again, and first takes the merges that
+it did not try the last time. It gives up on a merge that it could not compare for 24 hours.
 
 On a failed landing, the bot posts failure on unmerged heads, including units it never attempted.
 The main failure record can use a squash GitHub made outside the landing when the journal
@@ -1002,12 +1003,16 @@ A member leaves:
   member and the group that the bot recorded last, in the same mode and on the same base, goes
   without it. A member for which GitHub has not given a fact in those 10 minutes also leaves, if GitHub
   gives that fact for another member. While GitHub gives it for none, nobody leaves. While the landing
-  waits for such a fact, the bot asks for it of each other member once a minute, so all members that
-  lack it leave in one step. It asks them side by side, and a member for which no answer comes within 5
-  seconds (`mergebot.GitHubAskLimit`) lacks the fact. The count is for one fact: it begins again where
-  the landing waits for something else. It is also the process's own: a restart begins it again. The delivery
+  waits for such a fact, the bot asks for it of each other member, so all members that lack it leave in
+  one step. It asks once a minute where it must read GitHub, and at each step for a fact that Dispatch
+  stores. It asks the members side by side, and a member for which no answer comes within 5 seconds
+  (`mergebot.GitHubAskLimit`) lacks the fact. The count is for one fact: it begins again where the
+  member had the fact in between, or where the landing waits for something else. It is also the
+  process's own: a restart begins it again. The delivery
   rank, the results of the issue and the own `ci` of a pull request are no such facts, since Dispatch
-  judges them: for these only the bot's next group counts.
+  judges them: for these only the bot's next group counts. A member does not leave by this rule before
+  the second call of its merge, and it does not leave once the journal holds its merge: the landing then
+  counts that merge, also while GitHub does not answer for the pull request;
 
 Where every member left and none merged, the bot discards the staging, which ends `not_ready`. The
 bot can then test the same group again on the same base, without the heads that it excludes or that

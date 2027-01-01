@@ -153,6 +153,10 @@ func (a MergeAction) settled() bool {
 	return !a.ConfirmedAt.IsZero() || a.Action == MergeFailurePosted || a.Action == MergeDrained
 }
 
+func (a MergeAction) givesMerges() bool {
+	return !a.ConfirmedAt.IsZero() || a.Action == MergeFailurePosted && a.RefusedKind != RefusedMergedOutside
+}
+
 func (a MergeAction) top() MergeLayer { return a.Layers[len(a.Layers)-1] }
 
 func inDoubt(a MergeAction) bool {

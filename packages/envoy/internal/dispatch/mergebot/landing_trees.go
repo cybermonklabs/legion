@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,9 +27,23 @@ func (b *Bot) compareMerges(ctx context.Context, repo string) error {
 	ctx, cancel := context.WithTimeout(ctx, landUnitBudget)
 	defer cancel()
 	owed, err := store.UncomparedStagings(ctx, repo)
-	for _, id := range owed {
-		err = errors.Join(err, b.compareStaging(ctx, store, reads, repo, id))
+	last, tried := b.comparedLast[repo], map[string]bool{}
+	for _, again := range []bool{false, true} {
+		turn := func(commit string) bool {
+			if ctx.Err() != nil || last[commit] != again {
+				return false
+			}
+			tried[commit] = true
+			return true
+		}
+		for _, id := range owed {
+			err = errors.Join(err, b.compareStaging(ctx, store, reads, repo, id, turn))
+		}
 	}
+	if b.comparedLast == nil {
+		b.comparedLast = map[string]map[string]bool{}
+	}
+	b.comparedLast[repo] = tried
 	if err != nil {
 		if b.compareAfter == nil {
 			b.compareAfter = map[string]time.Time{}
@@ -38,7 +53,7 @@ func (b *Bot) compareMerges(ctx context.Context, repo string) error {
 	return err
 }
 
-func (b *Bot) compareStaging(ctx context.Context, store LandStore, reads LandReads, repo string, id uuid.UUID) error {
+func (b *Bot) compareStaging(ctx context.Context, store LandStore, reads LandReads, repo string, id uuid.UUID, turn func(commit string) bool) error {
 	s, found, err := b.Stagings.Staging(ctx, repo, id)
 	if err != nil || !found {
 		return err
@@ -51,17 +66,17 @@ func (b *Bot) compareStaging(ctx context.Context, store LandStore, reads LandRea
 	if _, err := l.remainingMembers(ctx); err != nil {
 		return err
 	}
-	if err := l.compareTestedTrees(ctx, merges); err != nil {
+	if err := l.compareTestedTrees(ctx, merges, turn); err != nil {
 		return fmt.Errorf("compare the merges of staging %s with the trees that it tested: %w", id, err)
 	}
 	return nil
 }
 
-func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) error {
+func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction, turn func(commit string) bool) error {
 	var failed error
-	differs := false
+	differs, known := false, map[string]string{}
 	for _, a := range merges {
-		if a.ConfirmedAt.IsZero() {
+		if !a.givesMerges() {
 			continue
 		}
 		layers, compared := slices.Clone(a.Layers), false
@@ -70,18 +85,24 @@ func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) 
 			if layer.Tree == "" || layer.Parent == "" {
 				continue
 			}
-			if layer.TestedTree == "" {
+			tested := cmp.Or(layer.TestedTree, known[layer.Commit])
+			if tested == "" {
+				if !turn(layer.Commit) {
+					differs = true
+					continue
+				}
 				tree, err := l.testedTree(ctx, *layer, differs)
 				if err != nil {
 					failed, differs = errors.Join(failed, err), true
 					continue
 				}
-				layer.TestedTree, compared = tree, true
+				layer.TestedTree, tested, compared = tree, tree, true
 				if layer.Tree != tree {
 					l.untestedTree(*layer)
 				}
 			}
-			differs = differs || layer.Tree != layer.TestedTree
+			known[layer.Commit] = tested
+			differs = differs || layer.Tree != tested
 		}
 		if compared {
 			failed = errors.Join(failed, l.recordTestedTrees(ctx, a.ID, layers))

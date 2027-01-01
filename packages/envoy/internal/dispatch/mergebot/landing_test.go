@@ -777,7 +777,7 @@ func TestMergeBotLandsDirectSayingWhichMergesCarryNoTrailers(t *testing.T) {
 			commit.Message += "\n\nTrain-Run: wrong-run"
 			g.commits[g.main] = commit
 		}
-		r.landSteps(t, g, 2)
+		r.landSteps(t, g, 3)
 		failure := landingFailure(t, r)
 		if landed(t, r) || !slices.Contains(g.calls, "auto-merge #2") ||
 			!strings.Contains(failure, "#2's squash "+g.pulls[2].mergeCommit+" "+noTrailers+" for run "+run) {
@@ -1031,7 +1031,7 @@ func TestMergeBotLandsDirectCountingAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
 	t.Run("main at the auto-merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.autoMerge[2] = true
-		r.landSteps(t, g, 4)
+		r.landSteps(t, g, 5)
 		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) ||
 			landingFailure(t, r) != "" || !slices.Contains(g.calls, "auto-merge #2") {
@@ -1054,7 +1054,7 @@ func TestMergeBotLandsDirectCountingAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
 				g.main = sha
 			}
 		}
-		r.landSteps(t, g, 2)
+		r.landSteps(t, g, 3)
 		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || landed(t, r) || landingFailure(t, r) == "" {
 			t.Fatalf("auto-merge then a push: merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
 		}

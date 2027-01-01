@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 const untestedTreeLine = "a merge gave an untested tree"
@@ -171,6 +173,122 @@ func TestAStacksDifferenceIsToldOnceWhileAnotherLayerIsUnread(t *testing.T) {
 	}
 }
 
+// GitHub can merge the lower layer of a stack and refuse the rest. That layer is a merge of the bot, so
+// it is compared and told once, also where the rest merges later and a second row holds both layers. A
+// layer that merged on another parent than the bot's is none of its merges.
+func TestAStacksPartThatMergedAloneIsComparedOnce(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		differs   int
+		onPost    func(*landingGitHub)
+		afterCall func(*landingGitHub)
+	}{
+		{"and the rest stays open", 1, nil, nil},
+		{"and the rest merges later", 1, nil, func(g *landingGitHub) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.apply(3)
+		}},
+		{"on another parent", 0, func(g *landingGitHub) {
+			g.onPost = func(post githubapp.CheckRunPost) {
+				if post.HeadSHA == "head-2" && post.Conclusion == "success" {
+					g.commitN++
+					sha := fmt.Sprintf("outside-%d", g.commitN)
+					g.commits[sha] = mergebot.Commit{Tree: "outside", Parents: []string{g.main}}
+					g.main = sha
+				}
+			}
+		}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newStagingRig(t)
+			r.builder.memberCommits = true
+			r, g := finishLandingRig(t, r, 3, 2, 3)
+			g.commits["member-commit-1"] = mergebot.Commit{Tree: "partial-1", Parents: []string{"base"}}
+			g.commits["member-commit-2"] = mergebot.Commit{Tree: "tested-2", Parents: []string{"base"}}
+			g.autoMerge[2] = true
+			w := waitingLandingOn(t, r, g)
+			w.b.Writes = refusedStackAnswer{g}
+			holdNewStagings(w.stagingRig)
+			if row.onPost != nil {
+				row.onPost(g)
+			}
+			w.landSteps(t, g, 2)
+			if !slices.Contains(g.merges(), "merge-async #3 head-3") || !g.pulls[2].merged || g.pulls[3].merged {
+				t.Fatalf("setup: GitHub did not merge #2 alone: %v\n%s", g.calls, w.logs.String())
+			}
+			if row.afterCall != nil {
+				row.afterCall(g)
+			}
+			w.landSteps(t, g, 2)
+			for range 4 {
+				w.stepAfter(t, mergebot.MergeCallWait)
+			}
+			got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine)
+			if len(got) != row.differs || len(w.told) != row.differs || row.differs == 1 && (w.told[0].Number != 2 || w.told[0].Tree != "partial-2" || w.told[0].TestedTree != "tested-2") {
+				t.Fatalf("told=%+v and %d errors, want %d of each, of #2:\n%s", w.told, len(got), row.differs, w.logs.String())
+			}
+		})
+	}
+}
+
+// slowBuilder cannot build a member alone until ready, and ends the step's time at its second try.
+type slowBuilder struct {
+	*stagingBuilder
+	ready map[int]bool
+	tries []int
+	end   func()
+}
+
+func (b *slowBuilder) Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
+	if req.Push {
+		return b.stagingBuilder.Stage(ctx, req)
+	}
+	number := req.Members[0].Number
+	b.tries = append(b.tries, number)
+	if b.ready[number] {
+		return b.stagingBuilder.Stage(ctx, req)
+	}
+	if len(b.tries) == 2 {
+		b.end()
+	}
+	return conflicts.StageAnswer{}, context.DeadlineExceeded
+}
+
+// Comparisons that take all the time of a step come after the others in the next one.
+func TestTheBotComparesFirstWhatItDidNotTryLastTime(t *testing.T) {
+	r := newStagingRig(t)
+	r, g := finishLandingRig(t, r, 4)
+	w := waitingLandingOn(t, r, g)
+	kept := w.b.Stagings.(landingStore)
+	w.b.Stagings = &unrecordedTrees{landingStore: kept, fails: 1000}
+	w.landSteps(t, g, 4)
+	w.step(t)
+	if !landed(t, w.stagingRig) {
+		t.Fatalf("setup: the landing did not end: %v\n%s", g.calls, w.logs.String())
+	}
+	w.b.Stagings = kept
+	w.b.StagingGitHub = &endingReads{landingGitHub: g, last: "sha-1", end: func() {}}
+	holdNewStagings(w.stagingRig)
+	builder := &slowBuilder{stagingBuilder: w.builder, ready: map[int]bool{4: true}}
+	w.b.Builder = builder
+	for range 2 {
+		ctx, cancel := context.WithCancel(t.Context())
+		builder.end = cancel
+		w.now = w.now.Add(mergebot.MergeCallWait)
+		w.evaluate(t, w.b)
+		mergebot.StagingStepForTest(ctx, w.b, stagingRepo)
+		cancel()
+	}
+	if len(builder.tries) < 3 || !slices.Equal(builder.tries[:3], []int{2, 3, 4}) {
+		t.Fatalf("the bot built the members %v, want #2 and #3 in the first step, and #4 first in the second\n%s", builder.tries, w.logs.String())
+	}
+	rows, err := w.s.Merges(t.Context(), stagingRepo, w.staging)
+	if err != nil || len(rows) != 4 || rows[3].Layers[0].TestedTree == "" {
+		t.Fatalf("the merges = %+v (%v), want #4 compared\n%s", rows, err, w.logs.String())
+	}
+}
+
 type endingReads struct {
 	*landingGitHub
 	last string
@@ -191,6 +309,7 @@ func TestTheBotKeepsEachComparisonThatItMadeBeforeItsTimeEnded(t *testing.T) {
 	r := newStagingRig(t)
 	r.builder.memberCommits = true
 	r, g := finishLandingRig(t, r, 3, 1, 2)
+	g.commits["member-commit-1"] = mergebot.Commit{Tree: "partial-1", Parents: []string{"base"}}
 	w := waitingLandingOn(t, r, g)
 	reads := &endingReads{landingGitHub: g, last: "member-commit-2"}
 	w.b.StagingGitHub = reads
