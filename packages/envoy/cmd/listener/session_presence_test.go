@@ -43,7 +43,7 @@ const (
 
 	presenceUnwrittenLine = "listener could not write a session's presence record; if this lasts, check that the bucket exists and that this user may write it"
 	presenceWritesLine    = "listener writes presence records again"
-	presenceUnstoppedLine = "listener could not delete a stopped process's presence record; the process reads as live until the record ages"
+	presenceUnstoppedLine = "listener does not know that a stopped process's presence record is deleted; while the record stands, the process reads as live until the record ages"
 )
 
 type presenceHookClock struct {

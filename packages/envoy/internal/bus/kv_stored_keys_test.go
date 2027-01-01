@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +36,28 @@ func TestAListOfSubjectsTakesNoAnswerToAnotherRequest(t *testing.T) {
 		if _, err := decodeSubjectsPage([]byte(row.answer), "S"); !errors.Is(err, row.want) || errors.Is(err, nats.ErrStreamNotFound) && row.want == ErrOtherAnswer {
 			t.Errorf("%s: the list of S's subjects answered %v, want %v", name, err, row.want)
 		}
+	}
+}
+
+func TestTheStateOfABucketTakesNoAnswerAboutAnotherStream(t *testing.T) {
+	t.Parallel()
+	const asked, other = "kv_answer_asked", "kv_answer_other"
+	uri, _ := leaderReadBucket(t, asked)
+	leaderReadBucket(t, other)
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.INFO", "KV_"+asked))
+	client, err := Connect([]string{relay.URL()})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	misled, err := OpenKeyValue(ctx, client.Conn, client.JS(), asked)
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	relay.Misdirect(0, math.MaxInt, jsAPI("STREAM.INFO", "KV_"+other))
+	if state, err := misled.ReadStreamState(ctx); !errors.Is(err, ErrOtherAnswer) || !strings.Contains(err.Error(), "KV_"+other) {
+		t.Fatalf("the read answered %+v, %v; want ErrOtherAnswer that names the other stream", state, err)
 	}
 }
 

@@ -1906,6 +1906,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The read of a session's stored copy (`StoredCopyAt`) asks that state before it searches the subjects that its caller names, so only a copy that stands and that no read by number returns costs a search.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.
   A member of a stream's several copies whose Raft node does not run yet names itself as the leader, gives no time since when, and can hold less than the stream, so its answer is not the leader's (`bus.AnsweredByLeader`).
+  An answer about another stream is no answer either: a key list, the state of a bucket's stream, a page of `presence.ReadSession`'s key list and each read of session mail's stores end there as unavailable.
   A server whose copy had a write error stays in the stream's group, knows no leader and answers at once, beside the leader, until it is restarted.
   A client takes the first answer to a request.
   So a key list, the read of a listed key, the state that a listing of the private projects or a read of the webhook marks starts from, the stored header of the private projects' completion marker and each read of session mail's stores (`internal/catchup/stores`) are asked again where the first answer is not the leader's, for up to a second.
@@ -3089,7 +3090,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Fan-out's copy headers and bodies, gap entries and checkpoint values are generated from `packages/contracts`, with shared vectors that both languages read.
   `presence` writes presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
   `internal/kvpublish` takes an acknowledgement only if it names the stream of the write and, for a write at a stated revision, a number above that revision.
-  Any other answer that is no refusal leaves it unknown whether the write was stored, as no answer does.
+  It takes a refusal only if that names the stream of the write or no stream, and it sends no write whose stream it does not know.
+  Any other answer leaves it unknown whether the write was stored, as no answer does.
   The listener writes one presence record before it answers a registration it accepts, and deletes a stopped process's; the role service reads them to decide whether a role's holder is alive and which delivery modes it takes, so a failed write is logged and counted but refuses no registration.
   Dispatch's NATS user may read the records and write none.
   `presence.ReadSession` and `ReadSessions` read named sessions from the stream's leader, and only their answer without an error says that a session has no record; `ListSessions` reads every session that has not gone, from any copy of the stream, for a list that may be a moment behind.

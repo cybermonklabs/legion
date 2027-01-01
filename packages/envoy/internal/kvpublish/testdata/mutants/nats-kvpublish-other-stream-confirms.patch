@@ -1,0 +1,20 @@
+# nats-kvpublish-other-stream-confirms: a write to a bucket, or of a list whose stream its caller names, takes the confirmation of another stream.
+# package: ./internal/kvpublish/
+# must fail: TestAWriteToABucketTakesOnlyItsStream/update
+# must fail: TestAWriteToABucketTakesOnlyItsStream/update_with_headers
+# must fail: TestAWriteToABucketTakesOnlyItsStream/delete
+# must fail: TestAWriteToABucketTakesOnlyItsStream/put
+# must fail: TestAWriteToABucketTakesOnlyItsStream/remove
+# package: ./internal/catchup/stores/
+# must fail: TestAFirstListTakesOnlyAConfirmationOfTheLog/ENVOY_MAILBOXES
+--- a/packages/envoy/internal/kvpublish/kvpublish.go
++++ b/packages/envoy/internal/kvpublish/kvpublish.go
+@@ -114,7 +114,7 @@
+ 		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %w", subject, jetstream.ErrInvalidJSAck, err)}
+ 	}
+ 	switch {
+-	case ack.Stream != "" && ack.Stream != stream, ack.Error == nil && (ack.Stream == "" || ack.Sequence <= revision):
++	case ack.Error != nil && ack.Stream != "" && ack.Stream != stream, ack.Error == nil && (ack.Stream == "" || ack.Sequence <= revision):
+ 		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %q", subject, jetstream.ErrInvalidJSAck, data)}
+ 	case ack.Error != nil && wrongLastSequence(ack.Error.ErrorCode):
+ 		return 0, fmt.Errorf("publish to %s: %w: %w", subject, ack.Error, jetstream.ErrKeyRevisionMismatch)

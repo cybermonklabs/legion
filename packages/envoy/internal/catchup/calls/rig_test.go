@@ -166,9 +166,9 @@ func moveOfSession(t *testing.T, session string) string {
 
 func (r *rig) put(subject string, value []byte) uint64 {
 	r.t.Helper()
-	seq, err := kvpublish.Put(testnats.Context(r.t), r.admin, subject, value)
+	ack, err := r.js.Publish(subject, value, nats.Context(testnats.Context(r.t)))
 	require.NoError(r.t, err, subject)
-	return seq
+	return ack.Sequence
 }
 
 func (r *rig) putFanout(key string, keyErr error, encode func() ([]byte, error)) {

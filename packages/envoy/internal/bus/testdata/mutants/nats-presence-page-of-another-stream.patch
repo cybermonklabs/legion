@@ -1,0 +1,15 @@
+# nats-presence-page-of-another-stream: a page of the presence keys is taken from an answer about another stream, so a session reads as absent.
+# package: ./presence/
+# must fail: TestReadSessionUnderTheKVReadGrant/a_page_about_another_stream_is_an_outage_and_not_an_absent_session
+--- a/packages/envoy/presence/read.go
++++ b/packages/envoy/presence/read.go
+@@ -209,9 +209,6 @@
+ 			eventline.APIError("leaderPage", "STREAM.INFO", page.Error)
+ 			return streamInfoPage{}, page.Error
+ 		}
+-		if page.Config.Name != presenceStream {
+-			return streamInfoPage{}, fmt.Errorf("%w: the question for stream %s was answered with stream %q", bus.ErrOtherAnswer, presenceStream, page.Config.Name)
+-		}
+ 		return page, nil
+ 	}, func(page streamInfoPage) (*jetstream.ClusterInfo, int) { return page.Cluster, page.Config.Replicas })
+ }

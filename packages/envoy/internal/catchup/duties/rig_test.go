@@ -96,9 +96,9 @@ func (h *hub) connect(t *testing.T, url string) *nats.Conn {
 
 func (h *hub) put(t *testing.T, subject string, body []byte) uint64 {
 	t.Helper()
-	seq, err := kvpublish.Put(testnats.Context(t), h.admin, subject, body)
+	ack, err := h.js.Publish(subject, body, nats.Context(testnats.Context(t)))
 	require.NoError(t, err, subject)
-	return seq
+	return ack.Sequence
 }
 
 func (h *hub) logLast(t *testing.T) uint64 {

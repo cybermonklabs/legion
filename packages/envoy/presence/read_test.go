@@ -269,6 +269,14 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		}
 	})
 
+	t.Run("a page about another stream is an outage and not an absent session", func(t *testing.T) {
+		session, err := standInRead(t, "ses_a", infoPageOf("KV_another", streamState{}, 0, 0, subjectsPerPage, "n1"))
+		var outage *presence.Outage
+		require.ErrorAs(t, err, &outage, "the read answered %+v", session)
+		require.ErrorIs(t, err, bus.ErrOtherAnswer)
+		require.ErrorContains(t, err, "KV_another")
+	})
+
 	t.Run("an unanswered read is an outage beside a refusal of another request of the stream", func(t *testing.T) {
 		s := startStandIn(t)
 		asked := make(chan struct{}, 1)

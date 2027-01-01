@@ -1392,6 +1392,9 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return StreamState{}, err
 	}
 	info := stream.CachedInfo()
+	if info.Config.Name != "KV_"+kv.Bucket() {
+		return StreamState{}, fmt.Errorf("%w: the question for the stream of KV bucket %s was answered with stream %q", ErrOtherAnswer, kv.Bucket(), info.Config.Name)
+	}
 	return StreamState{
 		Name:       info.Config.Name,
 		FirstSeq:   info.State.FirstSeq,

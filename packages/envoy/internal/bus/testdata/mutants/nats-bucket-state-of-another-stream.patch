@@ -1,0 +1,15 @@
+# nats-bucket-state-of-another-stream: the state of a bucket's stream is taken from an answer about another stream.
+# package: ./internal/bus/
+# must fail: TestTheStateOfABucketTakesNoAnswerAboutAnotherStream
+--- a/packages/envoy/internal/bus/kv.go
++++ b/packages/envoy/internal/bus/kv.go
+@@ -1392,9 +1392,6 @@
+ 		return StreamState{}, err
+ 	}
+ 	info := stream.CachedInfo()
+-	if info.Config.Name != "KV_"+kv.Bucket() {
+-		return StreamState{}, fmt.Errorf("%w: the question for the stream of KV bucket %s was answered with stream %q", ErrOtherAnswer, kv.Bucket(), info.Config.Name)
+-	}
+ 	return StreamState{
+ 		Name:       info.Config.Name,
+ 		FirstSeq:   info.State.FirstSeq,

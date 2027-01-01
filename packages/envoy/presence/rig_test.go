@@ -464,12 +464,17 @@ func infoPage(total, offset, limit int, leader string, keys ...string) string {
 }
 
 func infoPageIn(state streamState, total, offset, limit int, leader string, keys ...string) string {
+	return infoPageOf(presenceStream, state, total, offset, limit, leader, keys...)
+}
+
+func infoPageOf(stream string, state streamState, total, offset, limit int, leader string, keys ...string) string {
 	subjects := make(map[string]uint64, len(keys))
 	for _, key := range keys {
 		subjects["$KV."+native.PresenceBucket+"."+key] = 1
 	}
 	page, _ := json.Marshal(map[string]any{
 		"type":    "io.nats.jetstream.api.v1.stream_info_response",
+		"config":  map[string]any{"name": stream},
 		"total":   total,
 		"offset":  offset,
 		"limit":   limit,

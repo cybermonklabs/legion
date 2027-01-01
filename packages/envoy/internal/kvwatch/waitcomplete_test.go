@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -88,36 +87,31 @@ func TestWaitCompleteReturnsOnAFailedFirstStart(t *testing.T) {
 type recreatedStreams struct {
 	jetstream.JetStream
 
-	other     string
 	recreated *atomic.Bool
 }
 
 func (s recreatedStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	if s.recreated.Load() {
-		name = s.other
+	stream, err := s.JetStream.Stream(ctx, name)
+	if err != nil || !s.recreated.Load() {
+		return stream, err
 	}
-	return s.JetStream.Stream(ctx, name)
+	return laterStream{stream}, nil
 }
 
-func anotherBucketsStream(t *testing.T, conn *natsgo.Conn) string {
-	t.Helper()
-	const bucket = "kvwatch-test-other-stream"
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	if _, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{Bucket: bucket}); err != nil {
-		t.Fatalf("create %s: %v", bucket, err)
-	}
-	return "KV_" + bucket
+type laterStream struct{ jetstream.Stream }
+
+func (s laterStream) CachedInfo() *jetstream.StreamInfo {
+	info := *s.Stream.CachedInfo()
+	info.Created = info.Created.Add(time.Second)
+	return &info
 }
 
 func TestWaitCompleteReturnsWhenCheckFindsTheBucketRecreated(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	conn, kv := bucket(t, uri)
+	_, kv := bucket(t, uri)
 	recreated := &atomic.Bool{}
-	streams := recreatedStreams{JetStream: kv.Streams(), other: anotherBucketsStream(t, conn), recreated: recreated}
+	streams := recreatedStreams{JetStream: kv.Streams(), recreated: recreated}
 	w, _ := refillingWatcher(t, bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), streams))
 
 	ctx := t.Context()

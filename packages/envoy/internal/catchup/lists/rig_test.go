@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -145,9 +144,9 @@ func (r *rig) losing(subject string, pass int) service {
 
 func (r *rig) put(subject string, body []byte) uint64 {
 	r.t.Helper()
-	seq, err := kvpublish.Put(r.ctx(), r.admin, subject, body)
+	ack, err := r.js.Publish(subject, body, nats.Context(r.ctx()))
 	require.NoError(r.t, err)
-	return seq
+	return ack.Sequence
 }
 
 func (r *rig) logID() string {

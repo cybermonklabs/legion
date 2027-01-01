@@ -180,7 +180,8 @@ type streamInfoPage struct {
 	Offset int                 `json:"offset"`
 	Limit  int                 `json:"limit"`
 	Config struct {
-		Replicas int `json:"num_replicas"`
+		Name     string `json:"name"`
+		Replicas int    `json:"num_replicas"`
 	} `json:"config"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	State   struct {
@@ -207,6 +208,9 @@ func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byt
 		if page.Error != nil {
 			eventline.APIError("leaderPage", "STREAM.INFO", page.Error)
 			return streamInfoPage{}, page.Error
+		}
+		if page.Config.Name != presenceStream {
+			return streamInfoPage{}, fmt.Errorf("%w: the question for stream %s was answered with stream %q", bus.ErrOtherAnswer, presenceStream, page.Config.Name)
 		}
 		return page, nil
 	}, func(page streamInfoPage) (*jetstream.ClusterInfo, int) { return page.Cluster, page.Config.Replicas })

@@ -3,6 +3,7 @@ package kvpublish_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -68,6 +69,7 @@ func requireUnknown(t *testing.T, conn *nats.Conn, do write, answer string) {
 }
 
 func TestAWriteAtARevisionTakesOnlyANumberAboveIt(t *testing.T) {
+	t.Parallel()
 	for name, do := range atRevision {
 		t.Run(name, func(t *testing.T) {
 			conn := connected(t)
@@ -79,6 +81,7 @@ func TestAWriteAtARevisionTakesOnlyANumberAboveIt(t *testing.T) {
 }
 
 func TestAWriteToABucketTakesOnlyItsStream(t *testing.T) {
+	t.Parallel()
 	for _, writes := range []map[string]write{atRevision, atNoRevision} {
 		for name, do := range writes {
 			t.Run(name, func(t *testing.T) {
@@ -91,7 +94,51 @@ func TestAWriteToABucketTakesOnlyItsStream(t *testing.T) {
 	}
 }
 
+func TestARefusalOfAnotherStreamLeavesTheWriteUnknown(t *testing.T) {
+	t.Parallel()
+	refusal := func(stream string) string {
+		return `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 8"}` + stream + `}`
+	}
+	for _, writes := range []map[string]write{atRevision, atNoRevision} {
+		for name, do := range writes {
+			t.Run(name, func(t *testing.T) {
+				conn := connected(t)
+				requireUnknown(t, conn, do, refusal(`,"stream":"KV_MARKS_OF_OTHERS","seq":0`))
+				for _, own := range []string{refusal(`,"stream":"KV_MARKS","seq":0`), refusal("")} {
+					_, err := answered(t, conn, do, own)
+					require.ErrorIs(t, err, jetstream.ErrKeyRevisionMismatch, own)
+					require.False(t, kvpublish.IsOutage(err), own)
+				}
+			})
+		}
+	}
+}
+
+func TestAWriteThatNamesNoStreamIsNotSent(t *testing.T) {
+	t.Parallel()
+	writes := maps.Clone(atRevision)
+	maps.Copy(writes, atNoRevision)
+	writes["update_with_headers"] = func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
+		return kvpublish.UpdateHeaders(ctx, conn, "", subject, []byte("x"), nil, 7)
+	}
+	for name, do := range writes {
+		t.Run(name, func(t *testing.T) {
+			conn := connected(t)
+			sent, err := conn.SubscribeSync("mailbox.ses_a")
+			require.NoError(t, err)
+			_, err = do(testnats.Context(t), conn, "mailbox.ses_a")
+			require.ErrorContains(t, err, "names no stream")
+			require.False(t, kvpublish.IsOutage(err))
+			require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+			waiting, _, err := sent.Pending()
+			require.NoError(t, err)
+			require.Zero(t, waiting)
+		})
+	}
+}
+
 func TestAnAnswerThatConfirmsNothingLeavesTheWriteUnknown(t *testing.T) {
+	t.Parallel()
 	for _, writes := range []map[string]write{atRevision, atNoRevision} {
 		for name, do := range writes {
 			t.Run(name, func(t *testing.T) {

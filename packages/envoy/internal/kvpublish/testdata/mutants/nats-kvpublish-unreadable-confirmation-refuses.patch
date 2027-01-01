@@ -1,0 +1,18 @@
+# nats-kvpublish-unreadable-confirmation-refuses: a write reads an answer that it cannot decode as a refusal, though the write may stand.
+# package: ./internal/kvpublish/
+# must fail: TestAnAnswerThatConfirmsNothingLeavesTheWriteUnknown/update
+# must fail: TestAnAnswerThatConfirmsNothingLeavesTheWriteUnknown/update_with_headers
+# must fail: TestAnAnswerThatConfirmsNothingLeavesTheWriteUnknown/delete
+# must fail: TestAnAnswerThatConfirmsNothingLeavesTheWriteUnknown/put
+# must fail: TestAnAnswerThatConfirmsNothingLeavesTheWriteUnknown/remove
+--- a/packages/envoy/internal/kvpublish/kvpublish.go
++++ b/packages/envoy/internal/kvpublish/kvpublish.go
+@@ -111,7 +111,7 @@
+ func acknowledged(subject, stream string, revision uint64, data []byte) (uint64, error) {
+ 	var ack pubAck
+ 	if err := json.Unmarshal(data, &ack); err != nil {
+-		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %w", subject, jetstream.ErrInvalidJSAck, err)}
++		return 0, fmt.Errorf("publish to %s: %w: %w", subject, jetstream.ErrInvalidJSAck, err)
+ 	}
+ 	switch {
+ 	case ack.Stream != "" && ack.Stream != stream, ack.Error == nil && (ack.Stream == "" || ack.Sequence <= revision):

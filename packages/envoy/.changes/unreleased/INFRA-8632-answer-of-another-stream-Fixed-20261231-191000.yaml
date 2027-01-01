@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A read of the state of a bucket's stream and a read of a session's presence take no answer about
+  another stream. Until now such an answer could make a present session read as absent. Each of the two
+  now ends with an error that names the other stream, and the presence read ends as unavailable.
+  A write of a presence, a session position, the read service's own record or a record or list of
+  session mail takes no refusal by another stream: it is unknown whether the write was stored, as when
+  no answer comes. So the stop of a session's process no longer reports a newer record on such a refusal.
+  A refusal that names no stream still counts as the write's own.
+  A write whose subject lies outside the key-value buckets, and that names no stream, is refused before it
+  is sent.
+  Two log lines of a failed presence write or delete now say that it is not confirmed, because the
+  change may have been stored.
+time: 2026-12-31T19:10:00Z
+custom:
+  Issue: INFRA-8632

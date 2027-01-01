@@ -5,12 +5,12 @@
 # must fail: TestAWriteAtARevisionTakesOnlyANumberAboveIt/delete
 --- a/packages/envoy/internal/kvpublish/kvpublish.go
 +++ b/packages/envoy/internal/kvpublish/kvpublish.go
-@@ -117,7 +117,7 @@
- 		return 0, &outage{err: fmt.Errorf("publish to %s: %w", subject, ack.Error)}
- 	case ack.Error != nil:
- 		return 0, fmt.Errorf("publish to %s: %w", subject, ack.Error)
--	case ack.Stream == "", ack.Sequence <= revision, stream != "" && ack.Stream != stream:
-+	case ack.Stream == "", ack.Sequence == 0, stream != "" && ack.Stream != stream:
- 		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %q", subject, jetstream.ErrInvalidJSAck, data)}
+@@ -114,7 +114,7 @@
+ 		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %w", subject, jetstream.ErrInvalidJSAck, err)}
  	}
- 	return ack.Sequence, nil
+ 	switch {
+-	case ack.Stream != "" && ack.Stream != stream, ack.Error == nil && (ack.Stream == "" || ack.Sequence <= revision):
++	case ack.Stream != "" && ack.Stream != stream, ack.Error == nil && (ack.Stream == "" || ack.Sequence == 0):
+ 		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %q", subject, jetstream.ErrInvalidJSAck, data)}
+ 	case ack.Error != nil && wrongLastSequence(ack.Error.ErrorCode):
+ 		return 0, fmt.Errorf("publish to %s: %w: %w", subject, ack.Error, jetstream.ErrKeyRevisionMismatch)

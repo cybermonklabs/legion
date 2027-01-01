@@ -1,0 +1,20 @@
+# nats-kvpublish-other-stream-refuses: a write takes the refusal of another stream, so a stop reads a newer write where nothing is known.
+# package: ./internal/kvpublish/
+# must fail: TestARefusalOfAnotherStreamLeavesTheWriteUnknown/update
+# must fail: TestARefusalOfAnotherStreamLeavesTheWriteUnknown/update_with_headers
+# must fail: TestARefusalOfAnotherStreamLeavesTheWriteUnknown/delete
+# must fail: TestARefusalOfAnotherStreamLeavesTheWriteUnknown/put
+# must fail: TestARefusalOfAnotherStreamLeavesTheWriteUnknown/remove
+# package: ./presence/
+# must fail: TestAStopThatTheStreamDidNotAnswerIsAnOutageAndNotANewerWrite/another_stream_refused_it
+--- a/packages/envoy/internal/kvpublish/kvpublish.go
++++ b/packages/envoy/internal/kvpublish/kvpublish.go
+@@ -114,7 +114,7 @@
+ 		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %w", subject, jetstream.ErrInvalidJSAck, err)}
+ 	}
+ 	switch {
+-	case ack.Stream != "" && ack.Stream != stream, ack.Error == nil && (ack.Stream == "" || ack.Sequence <= revision):
++	case ack.Error == nil && (ack.Stream != stream || ack.Sequence <= revision):
+ 		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %q", subject, jetstream.ErrInvalidJSAck, data)}
+ 	case ack.Error != nil && wrongLastSequence(ack.Error.ErrorCode):
+ 		return 0, fmt.Errorf("publish to %s: %w: %w", subject, ack.Error, jetstream.ErrKeyRevisionMismatch)

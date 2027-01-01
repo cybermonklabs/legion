@@ -29,9 +29,9 @@ func Update(ctx context.Context, conn *nats.Conn, subject string, value []byte, 
 	return publish(ctx, conn, streamOf(subject), revision, &nats.Msg{Subject: subject, Data: value, Header: expectedAt(revision)})
 }
 
-// UpdateHeaders conditionally stores value and the writer's headers in stream, and takes no other stream's
-// acknowledgement. Headers in the server's Nats- namespace and KV-Operation are refused, so they cannot
-// replace the condition or remove another key.
+// UpdateHeaders conditionally stores value and the writer's headers in stream, which it has to name, and takes
+// no other stream's answer. Headers in the server's Nats- namespace and KV-Operation are refused, so they
+// cannot replace the condition or remove another key.
 func UpdateHeaders(ctx context.Context, conn *nats.Conn, stream, subject string, value []byte, fields map[string][]string, revision uint64) (uint64, error) {
 	header := expectedAt(revision)
 	for name, values := range fields {
@@ -72,6 +72,9 @@ func streamOf(subject string) string {
 }
 
 func publish(ctx context.Context, conn *nats.Conn, stream string, revision uint64, msg *nats.Msg) (uint64, error) {
+	if stream == "" {
+		return 0, fmt.Errorf("publish to %s: the write names no stream", msg.Subject)
+	}
 	if _, bounded := ctx.Deadline(); !bounded {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, defaultTimeout)
@@ -104,14 +107,14 @@ func acknowledged(subject, stream string, revision uint64, data []byte) (uint64,
 		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %w", subject, jetstream.ErrInvalidJSAck, err)}
 	}
 	switch {
+	case ack.Stream != "" && ack.Stream != stream, ack.Error == nil && (ack.Stream == "" || ack.Sequence <= revision):
+		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %q", subject, jetstream.ErrInvalidJSAck, data)}
 	case ack.Error != nil && wrongLastSequence(ack.Error.ErrorCode):
 		return 0, fmt.Errorf("publish to %s: %w: %w", subject, ack.Error, jetstream.ErrKeyRevisionMismatch)
 	case ack.Error != nil && Unavailable(uint16(ack.Error.ErrorCode)):
 		return 0, &outage{err: fmt.Errorf("publish to %s: %w", subject, ack.Error)}
 	case ack.Error != nil:
 		return 0, fmt.Errorf("publish to %s: %w", subject, ack.Error)
-	case ack.Stream == "", ack.Sequence <= revision, stream != "" && ack.Stream != stream:
-		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %q", subject, jetstream.ErrInvalidJSAck, data)}
 	}
 	return ack.Sequence, nil
 }
