@@ -466,7 +466,7 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if err := r.checkScopedDisk(s); err != nil {
 		return fmt.Errorf("replace %s's pod: %w", of, err)
 	}
-	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
+	if err := r.startHeld("replace " + of + "'s pod"); err != nil {
 		return err
 	}
 	if err := due(ctx); err != nil {

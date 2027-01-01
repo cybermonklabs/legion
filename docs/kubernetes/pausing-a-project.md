@@ -3,24 +3,58 @@
 A project can be paused and resumed as a whole.
 During Pause the daemon holds new admissions, launches and task delivery.
 The controller can still launch and receive work during a pause it made.
-Running sessions keep their processes and conversations, and their pods stay.
+Running sessions keep their processes and conversations, and their pods stay, unless the pause suspends the project's running Sandboxes (`suspendRunning`, below).
 The daemon spreads the released work out only when a positive wake rate is configured.
 Move an issue to `backlog` in Dispatch to stop its work.
 Move it back to `todo` to make that work eligible again.
 Run `legion claims stop --claim <token>` to stop one agent.
 
-Two callers pause and resume, and neither names a project, because each acts on the project of the daemon it calls:
+Three callers pause and resume, and none names a project, because each acts on the project of the daemon it calls:
 
 - the project's controller, with the `pause` operation of its `legion` tool, which takes a `reason`, and the `resume` operation.
   They post `POST /legion/v1/project/pause` and `POST /legion/v1/project/resume` with a controller grant, and any other grant is refused 403 `CONTROLLER_REQUIRED`;
 
 - the operator, with `legion project pause --reason <text> --operator-token-file <file>` and `legion project resume --operator-token-file <file>`.
   They post `POST /legion/v1/operator/project/pause` and `POST /legion/v1/operator/project/resume` with the operator's bearer.
-  Each also takes `--config` and `--port`, and `--json`, which prints the daemon's answer as it served it.
+  Each also takes `--config` and `--port`, and `--json`, which prints the daemon's answer as it served it;
+
+- a person or a program with a Dispatch token that holds the settings scope, such as a personal agent token minted with `settings`.
+  It posts `POST /legion/v1/project/pause` with `Authorization: Bearer <token>` and the body `{"reason": "<text>"}`, and `POST /legion/v1/project/resume` with the same header and the body `{}`, to the daemon's API port (`port`, 13370 by default).
+  A body with a `grantId` key, whatever its value, takes the controller's path instead.
+  The daemon asks its `dispatch_url` `GET /api/v2/me` with that token and none of its own, follows no redirect, and takes the call only when Dispatch answers 200 with a `scopes` list of strings that holds `settings` and a `project` that is null or the daemon's own.
+  No Dispatch route shows the projects a personal token lists, so that list does not limit the call, as it does not limit the token's writes to a public project in Dispatch.
+  Otherwise it refuses and changes nothing: 403 `DISPATCH_TOKEN_REFUSED` when Dispatch refuses the token, 403 `SETTINGS_SCOPE_REQUIRED` when the token lacks the scope or is limited to another project, and 502 `DISPATCH_UNVERIFIED` when Dispatch gives no answer within the client's bound, another status, or a body that is not the route's JSON.
+  The pause or resume is recorded as the operator's.
+  Neither the daemon's API nor Dispatch's check of a personal token uses the Envoy hub, so a daemon that is already serving takes the call while NATS is down or full, as long as Dispatch answers.
+  A daemon that starts while NATS is down does not serve its API, and launches nothing, until NATS answers.
+
+**Suspending the running Sandboxes.**
+The body of `POST /legion/v1/project/pause`, from the controller's grant or from a settings token, also takes the optional boolean `suspendRunning`, false by default; the operator's route does not take it.
+With `true`, the pause also sets `operatingMode: Suspended` on each Sandbox of the project (label `legion.dev/project`) that is not Suspended, one whose role is in a turn included, so that turn stops with its pod (`SuspendProject`, `internal/runtime/sandbox/project_suspend.go`).
+The same write names the pause on the Sandbox in the annotation `legion.dev/suspended-by-pause`.
+That annotation is the record of what the pause suspended, and it is on the Sandbox itself, so it holds across a daemon restart.
+The pause's row keeps `suspend_running`.
+While such a pause stands, the daemon holds the controller as under an operator's pause, and it makes or starts no pod of the project: a launch or relaunch, a repository cache's pod, a round's replacement pod and the warm pool are each refused or skipped (`startHeld`, `internal/runtime/sandbox/sandbox.go`).
+Suspending a Sandbox ends its pod, and a disk that the pod owns goes with it ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), so work that the pod did not push is lost, as when an issue stops.
+The resume first sets `Running` again each Sandbox whose annotation names the pause and that is still Suspended, takes the annotation off in the same write, and only then ends the pause.
+A Sandbox that was Suspended before the pause stays Suspended, and one that is gone stays gone.
+Each stopped role comes back by the daemon's usual relaunch once the pause has ended, in the pod that Agent Sandbox makes again.
+When a write fails, the pause stands, and the call answers 502 `SANDBOXES_NOT_SUSPENDED` (the pause) or 502 `SANDBOXES_NOT_RESTORED` (the resume), with the `pause` and an error that names each Sandbox it could not write; a later resume tries the restore again.
+On a daemon whose runtime runs no Kubernetes Sandboxes, such as tmux, a pause with `suspendRunning` stands and answers 502 `SANDBOXES_NOT_SUSPENDED`.
+A pause without `suspendRunning` does not become one: resume, then pause again with it.
+Its limits:
+
+- after a rollback to a release that lacks `suspend_running`, whose way back drops the column, that release's resume leaves the suspended Sandboxes Suspended;
+
+- a Sandbox that the daemon suspends for another cause while the pause stands, and that keeps the annotation, is set `Running` by the resume;
+
+- a warm-pool pass or a repository cache write that read no hold just before the pause set it can still make a pod, and so can the warm pool at a boot before the daemon reads the open pause;
+
+- the boot's probe Sandbox is not held, so a daemon can boot during such a pause.
 
 The daemon's store keeps one row for each pause (`project_pauses`): when it began, who paused and why, and when it ended and who ended it.
 Who is the controller, with the session it acted from, or the operator.
-A project has at most one open pause, and either caller may end a pause that the other made.
+A project has at most one open pause, and any caller may end a pause that another made.
 The record is in the store, so a pause holds across a daemon restart, and only a resume ends it.
 
 **What the pause holds.**
@@ -42,7 +76,7 @@ Four gates hold the project's work:
 **What still runs.**
 An operator's pause holds new controller launches and tasks until Resume, while the controller's running process and turn continue.
 The controller keeps its own launches and deliveries available during a pause it made, so it can answer people and resume the project (`supervise.Deps.PausedController`).
-Other running roles finish their turns and continue background work.
+Other running roles finish their turns and continue background work, unless the pause suspended their Sandboxes.
 During Pause, `POST /legion/v1/claims/task` can still remind a live role of the task it already took or an architect of its open acceptance.
 Under `controller: operator` the daemon holds no controller claim, so nothing of this changes there.
 Every outbox row outside the list above runs as before:
@@ -72,7 +106,7 @@ This includes a launch recorded after Resume when an earlier stop cut the worker
 For a task worker, the roster reads the queued claim before starting the owed launch.
 
 **The pods.**
-The pause neither deletes a pod nor saves its workspace.
+The pause neither deletes a pod nor saves its workspace, unless it suspends the running Sandboxes.
 Pods retain the work on their disks.
 The [repository cache sweep](the-repository-cache.md#the-repository-cache) stops when it observes the pause, so the resume can reuse the caches.
 While the project is paused, the close of a left pod takes no pod (`paused`, [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), and no update round opens over a pod or replaces one:
@@ -124,11 +158,15 @@ The summary of the controller's `read_state` prints each line in the same words,
 Its times are the daemon's own strings, where `legion state` prints each time at whole seconds.
 A caller from a pod whose plugin speaks a contract below the one that added the two keys is served the state with neither (`withoutPause`, `internal/api/shaping.go`).
 
-The daemon logs four messages, each with the claim it is about where it has one:
+The daemon logs these messages, each with the claim it is about where it has one:
 
-- `pause: the project is paused`, with the pause, who paused and the reason;
+- `pause: the project is paused`, with the pause, who paused, the reason and `suspend_running`;
+
+- `pause: suspended the project's running Sandboxes`, with the pause and the Sandboxes it suspended, and a warning where a write failed;
 
 - `outbox pause stop ended its stop row`, for a pending row left by an earlier daemon, with its cancellation;
+
+- `pause: set running again the Sandboxes the pause suspended`, with the pause and those Sandboxes, before the resume ends the pause, and a warning where a write failed;
 
 - `pause: the project is resumed`, with the pause, who ended it and how many rows it held;
 
@@ -139,6 +177,8 @@ The daemon logs four messages, each with the claim it is about where it has one:
 - A pause with a blank reason answers 400 `PAUSE_REASON_REQUIRED`.
 
 - A second pause answers 409 `PROJECT_ALREADY_PAUSED`, with the pause that stands.
+
+- A pause with `suspendRunning` whose suspension fails answers 502 `SANDBOXES_NOT_SUSPENDED`, and a resume whose restore fails 502 `SANDBOXES_NOT_RESTORED`, each with the pause that stands (**Suspending the running Sandboxes**, above).
 
 - A resume of a project that runs answers 409 `PROJECT_NOT_PAUSED`, with the project's last pause where one has ended.
 

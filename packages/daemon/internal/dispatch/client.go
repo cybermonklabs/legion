@@ -948,6 +948,49 @@ func (c *HTTPClient) Whoami(ctx context.Context) (Caller, error) {
 	return caller, nil
 }
 
+// TokenHolder is what Dispatch's GET /api/v2/me says of a token: the project the token names, nil
+// where it names none, and the scopes the token holds.
+type TokenHolder struct {
+	Project *string
+	Scopes  []string
+}
+
+// CallerOf asks the Dispatch at baseURL who holds token: GET /api/v2/me with token as its bearer and
+// no credential of the daemon's, bounded as every request of the client is. It follows no redirect,
+// takes no answer but 200 OK, and takes scopes only as a list of strings.
+func CallerOf(ctx context.Context, baseURL string, contract int, token string) (TokenHolder, error) {
+	const path = "/api/v2/me"
+	c := New(baseURL, contract, onlyOK{BearerTransport(token, nil)})
+	var answer struct {
+		Project *string   `json:"project"`
+		Scopes  []*string `json:"scopes"`
+	}
+	if _, err := c.exchange(ctx, c.readBack, http.MethodGet, path, "", nil, &answer); err != nil {
+		return TokenHolder{}, err
+	}
+	holder := TokenHolder{Project: answer.Project}
+	for _, scope := range answer.Scopes {
+		if scope == nil {
+			return TokenHolder{}, InvalidRead(path, "the response's scopes holds a null")
+		}
+		holder.Scopes = append(holder.Scopes, *scope)
+	}
+	return holder, nil
+}
+
+type onlyOK struct {
+	base http.RoundTripper
+}
+
+func (o onlyOK) RoundTrip(r *http.Request) (*http.Response, error) {
+	response, err := o.base.RoundTrip(r)
+	if err != nil || response.StatusCode == http.StatusOK || response.StatusCode/100 != 2 {
+		return response, err
+	}
+	_ = response.Body.Close()
+	return nil, &Error{Status: response.StatusCode, Message: "Dispatch answered " + response.Status + ", not 200 OK"}
+}
+
 // CheckProjectRead verifies project visibility without relying on the issue list.
 // The route returns null when no daemon setting exists. A proxy's successful response
 // or a redirect does not prove access.

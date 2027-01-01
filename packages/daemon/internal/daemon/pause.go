@@ -54,6 +54,10 @@ func (f *pauseFlag) paused() bool {
 	return paused
 }
 
+func (f *pauseFlag) holdsSandboxes() bool {
+	return f.service != nil && f.service.HoldsSandboxes()
+}
+
 func (p *projectPause) Paused(_ context.Context, held store.Pause, asked []store.PauseStopClaim) {
 	lanes := make(map[string]bool, len(asked))
 	for _, stop := range asked {

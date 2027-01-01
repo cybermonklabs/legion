@@ -299,7 +299,7 @@ func (r *Runtime) storedGuests() []*sandbox {
 // issue that finds none ready gets a pod of its own. Passes never overlap (keepWarmPoolEvery), so
 // no pass sees another's make half done.
 func (r *Runtime) keepWarmPool(ctx context.Context) {
-	if !r.synced() {
+	if !r.synced() || r.pauseHolds() {
 		return
 	}
 	type pool struct {

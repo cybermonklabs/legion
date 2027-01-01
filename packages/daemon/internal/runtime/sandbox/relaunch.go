@@ -351,7 +351,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	kind := launchReplacement
 	if !taskPod && !spec.WaitForPodRound && !replace && covered && r.roundPodEnds != nil {
-		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
+		if err := r.startHeld("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
 		ends, err := r.roundPodEnds(bounded, spec.Claim, string(pod.UID), l.spec.Repository)
@@ -478,7 +478,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return fail("keep the live issue pod for its reports", err)
 			}
 		}
-		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
+		if err := r.startHeld("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
 		if live && kind == launchReplacement {
@@ -560,7 +560,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("settle its gateway-class mark", err)
 		}
 		r.holdLaunch(bounded, r.launchBeforeRunning, l, s)
-		if err := r.releaseHolds("launch " + string(spec.Claim) + ": set its sandbox running"); err != nil {
+		if err := r.startHeld("launch " + string(spec.Claim) + ": set its sandbox running"); err != nil {
 			return runtime.Locator{}, err
 		}
 		running, err := r.setLaunchRunning(bounded, l, last, want)
@@ -621,7 +621,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried, spec.RoleProfile()); err != nil {
 		return fail("record the addresses its generation is handed", err)
 	}
-	if err := r.releaseHolds("launch " + string(spec.Claim) + ": start its role"); err != nil {
+	if err := r.startHeld("launch " + string(spec.Claim) + ": start its role"); err != nil {
 		return runtime.Locator{}, err
 	}
 	session, err := r.launchers.serveLeakCheck(starting, spec.Claim, string(pod.UID),
@@ -1591,7 +1591,7 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 }
 
 func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error) {
-	if err := r.releaseHolds("create sandbox " + l.name); err != nil {
+	if err := r.startHeld("create sandbox " + l.name); err != nil {
 		return nil, err
 	}
 	want, err := r.readGatewayMark(ctx, &l)

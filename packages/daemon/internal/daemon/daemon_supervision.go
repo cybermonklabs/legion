@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -322,6 +323,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
 		sup.deps.PauseStands, sup.deps.PauseLaunchOwed = pauses.pauseStands, pauses.launchOwed
 		pauses.supervisor = sup
+		if sandboxes, ok := rt.(pause.Sandboxes); ok {
+			pauses.service.SetSandboxes(sandboxes)
+		}
 	}
 	stopping, beginStop := context.WithCancel(background)
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
