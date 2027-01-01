@@ -2,12 +2,9 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -157,10 +154,7 @@ func TestTheRankReadersOfTheOwnerAreClosedToOtherLogins(t *testing.T) {
 	for signature, call := range rankOwnerReaders {
 		var revision int64
 		err := rankReader{role: login}.read(t, tx, call, &revision)
-		var refused *pgconn.PgError
-		if !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
-			t.Errorf("a read login calls %s: %v, want SQLSTATE %s", signature, err, pgerrcode.InsufficientPrivilege)
-		}
+		wantInsufficientPrivilege(t, "a read login calls "+signature, err)
 		rankReadersExec(t, tx, `grant execute on function public.`+signature+` to `+judgedByNoPolicy)
 	}
 	rankReader{role: login}.wantRevisions(t, tx, "a read login", "", "")

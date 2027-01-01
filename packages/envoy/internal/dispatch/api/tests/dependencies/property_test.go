@@ -18,7 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -164,7 +165,7 @@ func (roles dependencyRoles) crossing(random *rand.Rand) []drawnWrite {
 
 func runTogether(t *testing.T, rig *dependencyRig, writes []drawnWrite) []*httptest.ResponseRecorder {
 	t.Helper()
-	holder := hold(t, rig.Database, core.LockDeploymentIssueDependenciesForTest)
+	holder := hold(t, rig.Database, issuekit.LockDeploymentIssueDependenciesForTest)
 	running := make([]*writing, len(writes))
 	for i, write := range writes {
 		running[i] = start(t, rig.Handler, write.request, nil)

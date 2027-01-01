@@ -38,7 +38,7 @@ import (
 // `envoy-dispatch census --store --sizing` runs it, and returns everything it printed.
 func sizingCensus(t *testing.T, database *store.Store) string {
 	t.Helper()
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true)
 	if err != nil {
 		t.Fatalf("take the store census with its growth pass: %v", err)
 	}
@@ -1148,7 +1148,7 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("take the store out of the database: %v", err)
 	}
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true)
 	if err != nil {
 		t.Fatalf("take the sizing of a database with no store: %v", err)
 	}
@@ -1185,7 +1185,7 @@ func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := before.Pool.Exec(ctx, view); err != nil {
+	if err := storetest.RunScript(ctx, before.Pool, view); err != nil {
 		t.Fatalf("make document_block_history in the database before the version form: %v", err)
 	}
 	for _, c := range []struct {

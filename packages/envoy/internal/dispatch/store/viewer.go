@@ -156,27 +156,10 @@ func (s *viewerSettings) statement() *pgx.QueuedQuery {
 	return &pgx.QueuedQuery{SQL: settingsSQL[s.form], Arguments: s.args}
 }
 
-func (s *viewerSettings) beginQuery(options pgx.TxOptions) string {
+func (s *viewerSettings) literalStatement() string {
 	literals := make([]string, 0, 2*settingCount)
 	for index, value := range s.settings {
 		literals = append(literals, "$"+strconv.Itoa(index+1), QuoteLiteral(value))
 	}
-	return beginSQL(options) + "; " + strings.NewReplacer(literals...).Replace(settingsSQL[s.form])
-}
-
-func beginSQL(options pgx.TxOptions) string {
-	if options.BeginQuery != "" {
-		return options.BeginQuery
-	}
-	begin := "begin"
-	if options.IsoLevel != "" {
-		begin += " isolation level " + string(options.IsoLevel)
-	}
-	if options.AccessMode != "" {
-		begin += " " + string(options.AccessMode)
-	}
-	if options.DeferrableMode != "" {
-		begin += " " + string(options.DeferrableMode)
-	}
-	return begin
+	return strings.NewReplacer(literals...).Replace(settingsSQL[s.form])
 }

@@ -266,33 +266,19 @@ func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.Repare
 	if err != nil || issue == nil || issue.ToldParent != fact.Parent {
 		return intake.Result{}, err
 	}
-	version := fact.BasisVersion
-	parent, err := e.store.Issue(ctx, tx, fact.Parent)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if parent != nil && record.Accepted(*parent) {
-		version = 0
-	}
-	told := reparentedWords(fact.Issue, fact.Parent, fact.Tree, fact.Ran, version)
+	told := reparentedWords(fact.Issue, fact.Parent, fact.Tree, fact.Ran)
 	if err := e.enqueue(ctx, tx, fact.Issue, record.MessagePost{Body: told}); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: a re-parented root that ran is told it stays its own tree", "issue", fact.Issue,
-		"parent", fact.Parent, "tree", fact.Tree, "basis_version", version)
+		"parent", fact.Parent, "tree", fact.Tree)
 	return intake.Result{}, e.notice(ctx, tx, fact.Tree, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: told})
 }
 
-func reparentedWords(issue, parent, tree, ran string, version int) string {
-	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it is a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
-		issue, parent, ran, tree)
-	if version == 0 {
-		return stays + fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", tree)
-	}
-	return stays + fmt.Sprintf(" It runs under its own architect. %s carries the legion label and marks requirement blocks in its primary document. "+
-		"A person's approval of that document stands for its version %d, which is its latest version. So the architect of %s can write it as a view on %s. "+
-		"Then that architect can register the design gate of %s on that approval, with no approval of its own, "+
-		"with register_gate's basis.", parent, version, issue, parent, issue)
+func reparentedWords(issue, parent, tree, ran string) string {
+	return fmt.Sprintf("%s is now a child of %s in Dispatch, and it is a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
+		issue, parent, ran, tree) +
+		fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", tree)
 }
 
 func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue, child intake.AdoptedChild) error {
@@ -306,9 +292,6 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue,
 		}
 	}
 	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
-		return err
-	}
-	if err := e.notice(ctx, tx, issue.Key, joinedTheTree(issue.Key, root.Key, "the admission queue")); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a queued root joined a live tree", "issue", issue.Key, "tree", root.Tree, "generation", issue.Generation+1)
@@ -355,11 +338,6 @@ func (e *Engine) StopLeftTree(ctx context.Context, tx pgx.Tx, left record.Issue)
 	return e.everyClaim(ctx, tx, left, "end_session", false, fmt.Sprintf("%s left tree %s", left.Key, left.Tree))
 }
 
-func joinedTheTree(issue, root, from string) record.Notice {
-	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s joined the tree of %s from %s", issue, root, from)}
-}
-
 func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	decisions, approval, err := e.store.UnclaimedKept(ctx, tx, root.Tree)
 	if err != nil {
@@ -384,12 +362,9 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member record.Issue
 	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
 		return err
 	}
-	from, logged := "the closed tree of "+member.Tree, "workflow: a closed tree's member joined a live tree"
+	logged := "workflow: a closed tree's member joined a live tree"
 	if parked {
-		from, logged = "the parked tree of "+member.Tree, "workflow: a parked tree's member joined a live tree with the records beneath it"
-	}
-	if err := e.notice(ctx, tx, member.Key, joinedTheTree(member.Key, root.Key, from)); err != nil {
-		return err
+		logged = "workflow: a parked tree's member joined a live tree with the records beneath it"
 	}
 	e.logOnCommit(ctx, logged, "issue", member.Key, "tree", root.Tree, "from", member.Tree, "moved", len(moving),
 		"generation", member.Generation+1)

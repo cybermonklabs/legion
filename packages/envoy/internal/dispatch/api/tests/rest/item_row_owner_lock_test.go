@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -40,7 +41,7 @@ func (c itemRowLockCase) Writer() string { return c.file + " " + c.function }
 var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
-		file:     "internal/dispatch/api/core/comment_create.go",
+		file:     "internal/dispatch/api/core/conversationkit/comment_create.go",
 		function: "WriteComment",
 		ready:    readyCommentCreate,
 	},
@@ -112,13 +113,13 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the issue message route",
-		file:     "internal/dispatch/api/core/messages.go",
+		file:     "internal/dispatch/api/core/conversationkit/messages.go",
 		function: "PrepareStoredMessage",
 		ready:    readyIssueMessage,
 	},
 	{
 		name:     "the task workflow notice",
-		file:     "internal/dispatch/api/core/task_dependent_notices.go",
+		file:     "internal/dispatch/api/core/legionkit/task_dependent_notices.go",
 		function: "AppendTaskNoticeMessages",
 		ready:    readyTaskWorkflowNotice,
 	},
@@ -284,13 +285,13 @@ func TestCurrentResolveAndLabelWritesTakeNoReadPhaseIssueRowLock(t *testing.T) {
 							where id = $2::uuid and xmax::text = a.backend_xid::text
 						)
 					from pg_stat_activity a where a.pid = $1
-				`, write.Pid, comment.ID).Scan(&statement, &state, &waitType, &waitEvent, &xid,
+				`, write.Pid(), comment.ID).Scan(&statement, &state, &waitType, &waitEvent, &xid,
 					&direct, &rowWait, &commentWritten); err != nil {
 					t.Fatalf("read %s's active wait before releasing its blocker: %v", name, err)
 				}
 				rig := testserver.StoreWriterRig{Database: fixture.Database}
-				held := rig.LocksHeld(t, t.Context(), write.Pid)
-				waits, err := storetest.LockWaitsOf(t.Context(), holder, write.Pid)
+				held := rig.LocksHeld(t, t.Context(), write.Pid())
+				waits, err := storetest.LockWaitsOf(t.Context(), holder, write.Pid())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -647,7 +648,7 @@ func readyTaskWorkflowNotice(t *testing.T) apitest.LockedItemWrite {
 		Writes:   "the issue's task notice message",
 		Call: func() string {
 			appended, err = testserver.WriteTaskNoticeBatch(t.Context(), database, fixture.Deps.Events, &fixture.IssueKey,
-				graphstore.LatestEvent, []core.TaskNoticeMessageForTest{*core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s1", Body: body})})
+				graphstore.LatestEvent, []legionkit.TaskNoticeMessageForTest{*legionkit.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s1", Body: body})})
 			return fmt.Sprint(err)
 		},
 		Wrote: func(t *testing.T) {
@@ -846,7 +847,7 @@ func decodeApprovalAskID(t *testing.T, answer *httptest.ResponseRecorder) string
 	}](t, answer).Ask.ID
 }
 
-func oneConnectionDocs(t *testing.T, deps core.Deps) (*docs.Service, uint32) {
+func oneConnectionDocs(t *testing.T, deps core.Deps) (*docs.Service, storetest.CurrentPID) {
 	t.Helper()
 	callStore, pid := testserver.OneConnectionStore(t, deps)
 	service := docs.New(docs.Deps{

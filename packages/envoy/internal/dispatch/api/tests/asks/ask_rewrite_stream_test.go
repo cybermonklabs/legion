@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -119,6 +121,61 @@ func TestARewriteStreamOfAnAskWithNoRunEndsAtOnce(t *testing.T) {
 	}
 }
 
+func TestARewriteStreamReadsOnlyTheRequestedRun(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, []string{"steer"})
+	id := rig.Ask(apitest.RewriteQuestion)
+	rig.PressStopped(id)
+	first := rig.RunRow(id).StartedAt
+	rig.AgeHeartbeat(id, askrows.RewriteHeartbeatLapse+time.Second)
+	rig.PressStopped(id)
+	second := rig.RunRow(id).StartedAt
+	if !second.After(first) {
+		t.Fatalf("retry started at %v, want it later than the first run at %v", second, first)
+	}
+	if _, err := rig.Database.Pool.Exec(context.Background(), `
+		update ask_rewrites set draft = 'The second run' where ask_id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+
+	served := httptest.NewServer(rig.Handler)
+	testcleanup.Add(t, served.Close)
+	client := &http.Client{Timeout: 5 * time.Second}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, trial := range []struct{ query, frame string }{
+			{"?at=" + url.QueryEscape(second.Format(time.RFC3339Nano)), `draft {"body":"The second run"}`},
+			{"?at=" + url.QueryEscape(first.Format(time.RFC3339Nano)), "end {}"},
+			{"?at=invalid", "end {}"},
+			{"?at=", "end {}"},
+			{"", `draft {"body":"The second run"}`},
+		} {
+			request, err := http.NewRequest(http.MethodGet, served.URL+version+"/asks/"+id+"/rewrites/stream"+trial.query, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("X-Dispatch-User", "alice")
+			response, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader := bufio.NewReader(response.Body)
+			var frame strings.Builder
+			for range 2 {
+				line, readErr := reader.ReadString('\n')
+				frame.WriteString(line)
+				if readErr != nil {
+					break
+				}
+			}
+			response.Body.Close()
+			received := apitest.StreamFrames(frame.String())
+			if response.StatusCode != http.StatusOK || len(received) != 1 || received[0] != trial.frame {
+				t.Errorf("%s%s: status %d, frames %q, want 200 and %q", version, trial.query, response.StatusCode, received, trial.frame)
+			}
+		}
+	}
+}
+
 // The stream reads as the ask reads: once the ask's project is private and the shared token does
 // not read it, the token's read of the stream answers exactly as an ask that does not exist, and
 // the project's owner still reads it.
@@ -142,6 +199,35 @@ func TestARewriteStreamIsRefusedToACallerWhoCannotReadTheAsk(t *testing.T) {
 	owner := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+id+"/rewrites/stream", nil, "alice")
 	if frames := apitest.StreamFrames(owner.Body.String()); owner.Code != http.StatusOK || len(frames) != 1 || frames[0] != "end {}" {
 		t.Fatalf("the owner's stream answered %d with frames %q, want one end frame", owner.Code, frames)
+	}
+}
+
+// While a Rewrite runs, its stream carries the words of the ask. A caller who does not read the
+// ask's project gets what an ask that does not exist answers, and the project's owner gets the draft.
+func TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk(t *testing.T) {
+	t.Parallel()
+	rest, release := apitest.HeldReply(t)
+	rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{
+		Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), ChunkDelay: 250 * time.Millisecond, Rest: rest},
+	})
+	id := rig.Ask(apitest.RewriteQuestion)
+	rig.Rewrite(id)
+	if _, err := rig.Database.Pool.Exec(context.Background(), `
+		update projects set owner = 'alice', visibility = 'private' where key = (select project_key from issues where key = $1)`,
+		rig.Issue); err != nil {
+		t.Fatalf("make the ask's project private: %v", err)
+	}
+	const missing = "00000000-0000-4000-8000-000000000001"
+	absent := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+missing+"/rewrites/stream", nil, "bob")
+	hidden := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+id+"/rewrites/stream", nil, "bob")
+	if want := strings.ReplaceAll(absent.Body.String(), missing, id); absent.Code != http.StatusNotFound ||
+		hidden.Code != absent.Code || hidden.Body.String() != want {
+		t.Errorf("the running stream of an ask bob cannot read: %d %s, want what a missing ask answers: %d %s",
+			hidden.Code, hidden.Body.String(), absent.Code, want)
+	}
+	owner := apitest.StreamUntilDrafted(t, rig.Handler, "/api/v2/asks/"+id+"/rewrites/stream", "alice", release)
+	if frames := apitest.StreamFrames(owner.Body.String()); owner.Code != http.StatusOK || len(frames) < 2 || !strings.HasPrefix(frames[0], "draft ") {
+		t.Fatalf("the owner's running stream answered %d with frames %q, want a draft first", owner.Code, frames)
 	}
 }
 
@@ -308,7 +394,7 @@ func TestARunOfTheBuildBeforeStillReadsByItsAge(t *testing.T) {
 	}
 	if _, err := rig.Database.Pool.Exec(context.Background(), `
 		update ask_rewrites set started_at = started_at - $2::interval where ask_id = $1::uuid`,
-		id, core.IntervalOfForTest(core.AskRewriteBoundForTest()+time.Minute)); err != nil {
+		id, conversationkit.IntervalOfForTest(core.AskRewriteBoundForTest()+time.Minute)); err != nil {
 		t.Fatalf("date the run back: %v", err)
 	}
 	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); rewrite == nil ||
@@ -356,7 +442,7 @@ func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing
 			question_message = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
 			first_text_at = null, refined_at = null
 		where ask_rewrites.state <> 'rewriting' or ask_rewrites.started_at <= now() - $5::interval`,
-		id, uuid.NewString(), person, original, core.IntervalOfForTest(core.AskRewriteBoundForTest())); err != nil || tag.RowsAffected() != 1 {
+		id, uuid.NewString(), person, original, conversationkit.IntervalOfForTest(core.AskRewriteBoundForTest())); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("start a run as the build before starts one: %d rows, %v", tag.RowsAffected(), err)
 	}
 	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
@@ -372,12 +458,12 @@ func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing
 	)
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		update ask_rewrites set started_at = started_at - $2::interval, heartbeat_at = heartbeat_at - $2::interval
-		where ask_id = $1::uuid returning started_at, heartbeat_at`, id, core.IntervalOfForTest(back)).Scan(&startedAt, &heartbeatAt); err != nil {
+		where ask_id = $1::uuid returning started_at, heartbeat_at`, id, conversationkit.IntervalOfForTest(back)).Scan(&startedAt, &heartbeatAt); err != nil {
 		t.Fatalf("date the run back past its bound: %v", err)
 	}
 	if _, err := rig.Database.Pool.Exec(context.Background(), `
 		update events set created_at = created_at - $2::interval where type = 'ask.edited' and payload->>'id' = $1`,
-		id, core.IntervalOfForTest(back)); err != nil {
+		id, conversationkit.IntervalOfForTest(back)); err != nil {
 		t.Fatalf("date the finished run's edit back with the run: %v", err)
 	}
 	want := startedAt.Add(core.AskRewriteBoundForTest())

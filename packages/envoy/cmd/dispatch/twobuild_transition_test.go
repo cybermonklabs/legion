@@ -21,6 +21,8 @@ const (
 	transitionRender = transitionSeed + "\n"
 )
 
+const quickFleetHeartbeat = 2 * quickProcessHeartbeat
+
 func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters, want string) *docstest.Peer {
 	t.Helper()
 	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
@@ -155,6 +157,7 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
+	builds.heartbeat = quickFleetHeartbeat
 	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
@@ -194,6 +197,7 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			b := newTwoBuilds(t)
+			b.heartbeat = quickFleetHeartbeat
 			dispatchSlots.reserve(t, 2)
 			b.startPrevious(t, nil)
 			b.startCurrent(t, nil)
@@ -264,13 +268,15 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 // document open when its first linked picture arrives writes on, and the picture keeps its link
 // beside what the page types, until the page connects again. A page that knows the link writes
 // there, before and after. A page that does not know it stands beside those of the two builds,
-// since the previous release can know the link.
+// since the previous release can know the link. This build serves alone: the rule is its own, and
+// what the previous release's page sends stands in the files of that build.
 func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItConnects(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
-	dispatchSlots.reserve(t, 2)
-	builds.startPrevious(t, nil)
-	current := builds.startCurrent(t, nil)
+	builds := &twoBuilds{dispatchPair: newPair(t), build: openPreviousBuild(t)}
+	dispatchSlots.reserve(t, 1)
+	builds.b = builds.startProcess(t, map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": quickFleetHeartbeat.String()})
+	current := builds.current()
+	current.waitHealthy(t)
 	project := uniqueProjectKey(t, "LPG")
 	current.createProject(t, project, "A linked picture and two pages")
 	const linked = "[![x](i.png \"t\")](https://u.com \"lt\")"

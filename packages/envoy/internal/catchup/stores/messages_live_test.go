@@ -33,7 +33,7 @@ func putList(t *testing.T, conn *nats.Conn, entry listentry.Entry) uint64 {
 	t.Helper()
 	header, body, err := listentry.Encode(entry)
 	require.NoError(t, err)
-	seq, err := kvpublish.UpdateHeaders(testnats.Context(t), conn, native.SessionListPrefix+"ses_a", body, header, entry.Before)
+	seq, err := kvpublish.UpdateHeaders(testnats.Context(t), conn, bus.Stream, native.SessionListPrefix+"ses_a", body, header, entry.Before)
 	require.NoError(t, err)
 	return seq
 }

@@ -15,6 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -28,9 +33,9 @@ func readAs[T any](t *testing.T, handler http.Handler, target string) T {
 	return apitest.DecodeBody[T](t, response)
 }
 
-func readArtifact(t *testing.T, handler http.Handler, artifactID string) core.ArtifactRead {
+func readArtifact(t *testing.T, handler http.Handler, artifactID string) documentkit.ArtifactRead {
 	t.Helper()
-	return readAs[core.ArtifactRead](t, handler, "/api/v1/artifacts/"+artifactID)
+	return readAs[documentkit.ArtifactRead](t, handler, "/api/v1/artifacts/"+artifactID)
 }
 
 func readIssueEvents(t *testing.T, handler http.Handler, issueKey string) []core.ScopedEvent {
@@ -92,7 +97,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		}
 
 		reference := "dispatch://" + issue.Key + "/artifact/" + document.Slug
-		node := apitest.DecodeBody[core.GraphReferencesReadForTest](t, apitest.WantStatus(t, "read "+reference,
+		node := apitest.DecodeBody[graph.GraphReferencesReadForTest](t, apitest.WantStatus(t, "read "+reference,
 			apitest.GraphRequest(t, handler, url.Values{"to": {reference}}), http.StatusOK)).Node
 		if node.Kind != "artifact" || node.ID != document.ID {
 			t.Fatalf("%s answers %#v, want the corrected document %s", reference, node, document.ID)
@@ -102,11 +107,11 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		if bySlug.Code != http.StatusOK {
 			t.Fatalf("read %s by its first title's slug: status=%d body=%s", document.ID, bySlug.Code, bySlug.Body.String())
 		}
-		if read := apitest.DecodeBody[core.ArtifactRead](t, bySlug); read.ID != document.ID || read.Name != "Launch notes" {
+		if read := apitest.DecodeBody[documentkit.ArtifactRead](t, bySlug); read.ID != document.ID || read.Name != "Launch notes" {
 			t.Fatalf("the read by slug = %#v, want the corrected document %s", read, document.ID)
 		}
 
-		anchored := readAs[core.CommentRead](t, handler, "/api/v1/comments/"+comment.ID).Comment
+		anchored := readAs[conversationkit.CommentRead](t, handler, "/api/v1/comments/"+comment.ID).Comment
 		if anchored.Anchor == nil || anchored.Anchor.ArtifactID != document.ID || anchored.Anchor.Orphaned {
 			t.Fatalf("the anchored comment after the correction = %#v, want its anchor in %s", anchored.Anchor, document.ID)
 		}
@@ -151,7 +156,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		if corrected.Name != "The plan" || corrected.Slug != "plan-md" || corrected.Role != model.ArtifactRolePlan {
 			t.Fatalf("the corrected plan = %#v, want it under the slug plan-md still playing the plan role", corrected)
 		}
-		if roles := readAs[core.IssueDetail](t, handler, "/api/v1/issues/"+issue.Key); roles.PlanArtifactID != plan.ID {
+		if roles := readAs[issues.IssueDetail](t, handler, "/api/v1/issues/"+issue.Key); roles.PlanArtifactID != plan.ID {
 			t.Fatalf("the issue's plan document = %q, want %q, the row whose title was corrected", roles.PlanArtifactID, plan.ID)
 		}
 
@@ -371,10 +376,10 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 
 	t.Run("the next upload goes by the new title", func(t *testing.T) {
 		issue := apitest.TitleIssue(t, handler, "Uploads after a correction")
-		upload := func(name, content string) core.ArtifactUploadResponseForTest {
+		upload := func(name, content string) apidocuments.ArtifactUploadResponseForTest {
 			t.Helper()
 			documents := "/api/v1/issues/" + issue.Key + "/artifacts"
-			return apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, apitest.Created(t, "upload "+name,
+			return apitest.DecodeBody[apidocuments.ArtifactUploadResponseForTest](t, apitest.Created(t, "upload "+name,
 				apitest.DispatchRequest(t, handler, http.MethodPost, documents, map[string]any{
 					"name": name, "content": content, "precondition": apitest.UploadBaseNamed(t, handler, documents, name),
 				}, "alice")))

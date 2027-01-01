@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
@@ -27,7 +27,7 @@ import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
-import type { Thread as CommentThread } from "../margin/useMarginItems";
+import { type Thread as CommentThread, useMarginCommentEdit } from "../margin/useMarginItems";
 import { AgentName, type AgentPart, type AgentText, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
@@ -541,20 +541,15 @@ export function CommentTurn({
 }): ReactNode {
   const queryClient = useQueryClient();
   const agentText = useAgentText(item);
-  const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
-  const editComment = useCallback<SaveCommentEdit>(
+  const saveComment = useCallback<SaveCommentEdit>(
     async (id, save) => {
-      setSavingCommentEditId(id);
-      try {
-        const comment = await save();
-        await readAfterOwnEdit(queryClient, ["comments", issueKey], id);
-        return comment;
-      } finally {
-        setSavingCommentEditId(undefined);
-      }
+      const comment = await save();
+      await readAfterOwnEdit(queryClient, ["comments", issueKey], id);
+      return comment;
     },
     [issueKey, queryClient]
   );
+  const { onEdit, savingCommentEditId } = useMarginCommentEdit(saveComment);
   const replySendKey = useMemo(
     () => threadReplySendKey(sendKey, item.root.id),
     [item.root.id, sendKey]
@@ -626,7 +621,7 @@ export function CommentTurn({
         editingCommentId={editingCommentId}
         savingCommentEditId={savingCommentEditId}
         onAction={onAction}
-        onEdit={editComment}
+        onEdit={onEdit}
         onEditingChange={onEditingChange}
         onRetryAction={onRetryAction}
         onQuoteReply={replyDisabled ? null : quoteReply}

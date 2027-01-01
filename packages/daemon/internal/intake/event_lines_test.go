@@ -202,6 +202,10 @@ func TestTheReadThatSettlesALostUpdateWritesTheLineOfItsAnswer(t *testing.T) {
 // take it, with the acknowledgement of the next delivery after it. A notification of the daemon's
 // issue that names no event is acknowledged with one line and is not offered.
 //
+// This test and the two others of this file that compare the intake's answer lines set spec.AckWait to
+// testwait.Remaining(t). In five runs of the three on a pod with 2 processors that built Go beside
+// them, the slowest took 20.8 s and most took less than 3 s, far below the window.
+//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAnEventForTheIssueWorkerWritesOneLineForEachAnswer(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)

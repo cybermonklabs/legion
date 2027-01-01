@@ -42,3 +42,25 @@ test("a held radio, checkbox or switch takes the focus, and no press, Space or E
   await expect(status).toHaveText("Presses: 1. Changes: 1. Sent: 1.");
   expect(await seriousAxeFindings(page)).toEqual([]);
 });
+
+test("a held or a disabled radio, checkbox or switch is pale, and a free one is not", async ({
+  page,
+}) => {
+  await openPage(page, {
+    hash: "held-choices",
+    heading: "Held choices",
+    scheme: "light",
+    width: 1440,
+  });
+  for (const [role, name, opacity] of [
+    ["radio", "In a week", "0.6"],
+    ["checkbox", "Read issues", "0.6"],
+    ["switch", "Live", "0.6"],
+    ["radio", "For a year", "0.6"],
+    ["checkbox", "Archive", "0.6"],
+    ["switch", "Paused", "0.6"],
+    ["checkbox", "Free", "1"],
+  ] as const) {
+    await expect(page.getByRole(role, { exact: true, name }), name).toHaveCSS("opacity", opacity);
+  }
+});

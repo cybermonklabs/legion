@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -211,7 +212,7 @@ func (a waitAccess) checkSubject(ctx context.Context, subject string) error {
 	if !a.edge {
 		return nil
 	}
-	owner, name, single := githubSubjectRepository(subject)
+	owner, name, single := copyrules.GithubSubjectRepository(subject)
 	if !single {
 		return errEventWaitSubject
 	}
@@ -227,7 +228,7 @@ func (a waitAccess) shows(ctx context.Context, subject string, data []byte) (boo
 	if contracts.IsGithubCIKindSubject(subject) && a.repositories != nil {
 		subject = a.repositories.renames.CanonicalTopic(subject)
 	}
-	owner, name, named, err := eventRepository(subject, data)
+	owner, name, named, err := copyrules.EventRepository(subject, data)
 	if err != nil || !named {
 		return false, nil
 	}

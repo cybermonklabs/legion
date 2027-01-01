@@ -212,7 +212,7 @@ func gitLines(ctx context.Context, repo string, args ...string) ([]string, error
 
 func gitText(ctx context.Context, repo string, args ...string) (string, error) {
 	var stderr strings.Builder
-	command := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	command := exec.CommandContext(ctx, "git", append([]string{"-C", repo, "-c", "core.quotePath=false"}, args...)...)
 	command.Stderr = &stderr
 	out, err := command.Output()
 	if err != nil {

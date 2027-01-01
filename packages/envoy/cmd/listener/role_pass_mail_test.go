@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -42,8 +43,8 @@ func TestDispatchSendsToARoleOfAPrivateProjectWhileTheListCannotBeRead(t *testin
 	offset.Store(int64(privateProjectsStale + time.Minute))
 	refused := rig.send(t, passOf(t, passSession(passSender, "INFRA"), passEnvelope(passPrivateRole, "agent", passSender, "unread-"+id.New(), "a session's words"))).
 		require(t, "a session's send while the list cannot be read", http.StatusServiceUnavailable)
-	if !strings.Contains(refused.body, privateProjectsUnknown) {
-		t.Fatalf("the session's send answered %s, want the reason %s", refused.body, privateProjectsUnknown)
+	if !strings.Contains(refused.body, refusal.PrivateProjectsUnknown.String()) {
+		t.Fatalf("the session's send answered %s, want the reason %s", refused.body, refusal.PrivateProjectsUnknown.String())
 	}
 	for _, item := range []contracts.Envelope{passPost(passPrivateRole), passEvent(passPrivateRole)} {
 		rig.send(t, passOf(t, passDispatch(), item)).require(t, item.PayloadSummary+" of Dispatch's while the list cannot be read", http.StatusAccepted)
@@ -73,18 +74,23 @@ func TestARepeatOverTheHandOverShowsNoCopyThatWentToARoleItsProjectsNoLongerName
 			first := rig.send(t, passOf(t, passSession(passSender, "INFRA", "PRIV"), passEnvelope(passPrivateRole, "agent", passSender, key, words))).
 				require(t, "the send to the private project's role", http.StatusOK)
 
-			repeat := rig.send(t, passOf(t, passSession(passSender, row.projects...), passEnvelope(sharedRole, "agent", passSender, key, "words for the shared role")))
-
+			repeat := func(text string) passedAs {
+				return rig.send(t, passOf(t, passSession(passSender, row.projects...), passEnvelope(sharedRole, "agent", passSender, key, text)))
+			}
 			if row.shown {
-				repeat.requireOwnRepeat(t, "the repeat", first.taken.EventID)
-				if !strings.Contains(repeat.body, words) {
-					t.Errorf("the repeat answered %s, want the caller's own stored words", repeat.body)
+				answer := repeat(words)
+				answer.requireOwnRepeat(t, "the repeat", first.taken.EventID)
+				if !strings.Contains(answer.body, words) {
+					t.Errorf("the repeat answered %s, want the caller's own stored words", answer.body)
 				}
 				return
 			}
-			repeat.requireKeyTaken(t, "the repeat", words)
-			if repeat.taken.EventID != first.taken.EventID || strings.Contains(repeat.body, passPrivateRole) {
-				t.Errorf("the repeat answered %s, want the first send's event %s and no name of the private project's role", repeat.body, first.taken.EventID)
+			for _, text := range []string{words, "words for the shared role"} {
+				answer := repeat(text)
+				answer.requireKeyTaken(t, "the repeat with "+text, words)
+				if answer.taken.EventID != first.taken.EventID || strings.Contains(answer.body, passPrivateRole) {
+					t.Errorf("the repeat with %s answered %s, want the first send's event %s and no name of the private project's role", text, answer.body, first.taken.EventID)
+				}
 			}
 		})
 	}

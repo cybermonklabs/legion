@@ -216,6 +216,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 				Role: "implementer", Token: "legion-test-test-1-implementer", Harness: runtime.BackendOmp, StartedAt: time.Now(), RecordedAt: time.Now()}})
 			return err
 		},
+		"store Store.GatewayClassesOf": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.GatewayClassesOf(ctx, testpg.Project, []string{"A-1"})
+			return err
+		},
 		"store Store.BindTaskProcessAt": func(ctx context.Context, _ pgx.Tx) error {
 			return st.BindTaskProcessAt(ctx, launch, locator)
 		},
@@ -330,6 +334,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			}
 			return nil
 		},
+		"store Store.RetireObsoleteWorkAtBoot": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RetireObsoleteWorkAtBoot(ctx, "TEST", time.Now())
+		},
 		"store Store.ShownIssuesTx": func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, selectedClaimSeed); err != nil {
 				return err
@@ -396,6 +403,7 @@ var silentRefusals = []string{
 	"record Postgres.KeepLateCount",
 	"record Postgres.KeepLaunch",
 	"record Postgres.KeepRead",
+	"record Postgres.KeepPendingStartTotals",
 	"record Postgres.KeepStartTotals",
 	"record Postgres.LandOwnWriteAsker",
 	"record Postgres.LatestRunPullRequest",

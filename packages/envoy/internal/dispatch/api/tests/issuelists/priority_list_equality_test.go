@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -49,10 +49,10 @@ func TestAPriorityListAnswersEachFiltersTotalOrderAndPages(t *testing.T) {
 	trace := &testserver.SpeedTrace{}
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Tracer: trace, Identity: apitest.HeaderIdentity(database)})
 	for _, check := range []struct{ target, called, text string }{
-		{"/api/v1/issues?advances=" + listGraphLargest, "the keys of one priority's issues", apiMoveIssues.PriorityListingTextsKeysForTest(&apiMoveIssues.PriorityListingsForTest)},
-		{"/api/v1/issues?advances=" + listGraphLargest + "&limit=50", "the keys of its page", apiMoveIssues.PriorityListingTextsAtOffsetForTest(&apiMoveIssues.PriorityListingsForTest)},
-		{"/api/v1/issues?limit=50", "the general page", apiMoveIssues.ListingTextPageForTest(apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest)))},
-		{"/api/v1/issues?own=true&limit=50", "the general page", apiMoveIssues.ListingTextPageForTest(apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest)))},
+		{"/api/v1/issues?advances=" + listGraphLargest, "the keys of one priority's issues", apiissues.PriorityListingTextsKeysForTest(&apiissues.PriorityListingsForTest)},
+		{"/api/v1/issues?advances=" + listGraphLargest + "&limit=50", "the keys of its page", apiissues.PriorityListingTextsAtOffsetForTest(&apiissues.PriorityListingsForTest)},
+		{"/api/v1/issues?limit=50", "the general page", apiissues.ListingTextPageForTest(apiissues.ListingTextPairEveryForTest(apiissues.ListingTextsNowForTest(&apiissues.ListingTextsV1ForTest)))},
+		{"/api/v1/issues?own=true&limit=50", "the general page", apiissues.ListingTextPageForTest(apiissues.ListingTextPairEveryForTest(apiissues.ListingTextsNowForTest(&apiissues.ListingTextsV1ForTest)))},
 	} {
 		if _, sent := listingRequest(t, handler, trace, check.target); sent.Sql != check.text {
 			t.Fatalf("%s sent a statement that is not %s", check.target, check.called)
@@ -116,9 +116,9 @@ func TestAPriorityListAnswersEachFiltersTotalOrderAndPages(t *testing.T) {
 			}
 			return got.issues[at]
 		}
-		movedAt := listGraphStart.Add(time.Minute)
-		if got := find(target + "&moved=true"); got.MovedAt == nil || !got.MovedAt.Equal(movedAt) || got.MovedBy == nil || got.MovedBy.ID != "alice" {
-			t.Errorf("%s&moved=true says %s was moved at %v by %v, want its event's %v by alice", target, got.Key, got.MovedAt, got.MovedBy, movedAt)
+		movedAt, movedBy := listGraphStart.Add(time.Minute), model.Actor{Kind: "user", ID: "alice"}
+		if got := find(target + "&moved=true"); got.MovedAt == nil || !got.MovedAt.Equal(movedAt) || got.MovedBy == nil || *got.MovedBy != movedBy {
+			t.Errorf("%s&moved=true says %s was moved at %v by %+v, want its event's %v by %+v", target, got.Key, got.MovedAt, got.MovedBy, movedAt, movedBy)
 		}
 		if got := find(target); got.MovedAt != nil || got.MovedBy != nil {
 			t.Errorf("%s says %s was moved at %v by %v, want neither unless the request asks", target, got.Key, got.MovedAt, got.MovedBy)
@@ -206,7 +206,7 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 
 const valuesPastTheCapProject = "DEEPV"
 
-// chain that deep (refuseParentTooDeep), so the rows go in as SQL, as a direct database write
+// chain that deep (RefuseParentTooDeep), so the rows go in as SQL, as a direct database write
 func seedValuesPastTheCap(t *testing.T, database *store.Store, priority string) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -271,7 +271,7 @@ func refuseRepoPastTheCap(t *testing.T, database *store.Store, handler http.Hand
 	}
 }
 
-// the priority, and `own=true` keeps it. No write builds a chain that deep (refuseParentTooDeep),
+// the priority, and `own=true` keeps it. No write builds a chain that deep (RefuseParentTooDeep),
 func seedOriginPastTheCap(t *testing.T, database *store.Store, priority string) (deepest, parent string) {
 	t.Helper()
 	ctx := context.Background()
@@ -374,9 +374,9 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 				target += "?" + both
 			}
 			want, sent := compareWithMergeBase(t, tracedHandler, trace, mergeBase, generic, target)
-			text := apiMoveIssues.ListingTextPageForTest(apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest)))
+			text := apiissues.ListingTextPageForTest(apiissues.ListingTextPairEveryForTest(apiissues.ListingTextsNowForTest(&apiissues.ListingTextsV1ForTest)))
 			if paging == "" {
-				text = apiMoveIssues.ListingTextKeysForTest(apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest)))
+				text = apiissues.ListingTextKeysForTest(apiissues.ListingTextPairEveryForTest(apiissues.ListingTextsNowForTest(&apiissues.ListingTextsV1ForTest)))
 			}
 			if sent.Sql != text {
 				t.Fatalf("%s sent a statement that is not the text it must send", target)
@@ -462,7 +462,7 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *testserver.
 	if err != nil {
 		t.Fatalf("parse %s: %v", target, err)
 	}
-	page, err := apiMoveIssues.ParseIssuePageForTest(parsed.Query())
+	page, err := apiissues.ParseIssuePageForTest(parsed.Query())
 	if err != nil {
 		t.Fatalf("read the page of %s: %v", target, err)
 	}
@@ -478,22 +478,22 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *testserver.
 	return want, listing
 }
 
-func readKeyedListing(ctx context.Context, s *api.ServerForTest, statement string, arguments []any, page *apiMoveIssues.IssuePageForTest) ([]displaymodel.IssueSummary, int, error) {
+func readKeyedListing(ctx context.Context, s *api.ServerForTest, statement string, arguments []any, page *apiissues.IssuePageForTest) ([]displaymodel.IssueSummary, int, error) {
 	var issues []displaymodel.IssueSummary
 	total := 0
 	err := api.ServerDepsForTest(s).Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		keys, err := apiMoveIssues.ReadIssueKeysForTest(ctx, tx, statement, arguments...)
+		keys, err := apiissues.ReadIssueKeysForTest(ctx, tx, statement, arguments...)
 		if err != nil {
 			return err
 		}
 		total = len(keys)
 		if page != nil {
-			keys = keys[:min(len(keys), apiMoveIssues.IssuePageLimitForTest(page))]
+			keys = keys[:min(len(keys), apiissues.IssuePageLimitForTest(page))]
 			if err := tx.QueryRow(ctx, keyedListingCounts[statement], arguments[:len(arguments)-2]...).Scan(&total); err != nil {
 				return err
 			}
 		}
-		moved := len(arguments) >= apiMoveIssues.IssueListFiltersParametersForTest && arguments[issueListMovedArgument].(bool)
+		moved := len(arguments) >= apiissues.IssueListFiltersParametersForTest && arguments[issueListMovedArgument].(bool)
 		issues, err = issuestest.ReadIssuesByKey(ctx, tx, keys, moved)
 		return err
 	})
@@ -502,7 +502,7 @@ func readKeyedListing(ctx context.Context, s *api.ServerForTest, statement strin
 
 const issueListMovedArgument = 13
 
-func listStatementAnswer(t *testing.T, s *api.ServerForTest, statement string, arguments []any, page *apiMoveIssues.IssuePageForTest, nextAfter bool) listAnswer {
+func listStatementAnswer(t *testing.T, s *api.ServerForTest, statement string, arguments []any, page *apiissues.IssuePageForTest, nextAfter bool) listAnswer {
 	t.Helper()
 	var (
 		issues []displaymodel.IssueSummary
@@ -535,9 +535,9 @@ func listStatementAnswer(t *testing.T, s *api.ServerForTest, statement string, a
 	}
 	response := httptest.NewRecorder()
 	if page != nil {
-		answer := apiMoveIssues.IssuePageHoldingForTest(*page, issues, total)
-		if nextAfter && apiMoveIssues.IssuePageOffsetForTest(page)+len(issues) < total && len(issues) > 0 {
-			answer.NextAfter = apiMoveIssues.PriorityPageCursorOfForTest(issues[len(issues)-1])
+		answer := apiissues.IssuePageHoldingForTest(*page, issues, total)
+		if nextAfter && apiissues.IssuePageOffsetForTest(page)+len(issues) < total && len(issues) > 0 {
+			answer.NextAfter = apiissues.PriorityPageCursorOfForTest(issues[len(issues)-1])
 		}
 		core.WriteJSON(response, http.StatusOK, answer)
 	} else {

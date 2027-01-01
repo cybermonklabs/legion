@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -87,6 +88,7 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 				{"status": "done", "folded_into": carrier, "fold_reason": reason, "parent": previous, "expected_sequence": originalSeq},
 				{"status": "done", "folded_into": carrier, "fold_reason": reason, "labels": []string{"legion"}, "expected_sequence": originalSeq},
 				{"status": "done", "folded_into": carrier, "fold_reason": reason},
+				{"status": "done", "fold_reason": reason, "expected_sequence": originalSeq},
 			} {
 				response := owner.Send(t, http.MethodPatch, path, invalid)
 				if response.Code != http.StatusBadRequest {
@@ -482,7 +484,7 @@ func TestAFoldRunAgainAfterADeadlockRefusesATargetCreatedSinceItsFirstRead(t *te
 		}
 		locked := make(chan error, 1)
 		go func() {
-			locked <- core.LockDeploymentIssueDependenciesForTest(ctx, gate)
+			locked <- issuekit.LockDeploymentIssueDependenciesForTest(ctx, gate)
 		}()
 		if err := testwait.Receive(t, "the test's transaction to take the dependency lock", locked); err != nil {
 			if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {

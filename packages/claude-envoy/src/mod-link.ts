@@ -644,6 +644,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     }
     poll.timer.unref()
     polls.add(poll)
+    readsSoon()
     response.on("close", () => {
       if (polls.delete(poll)) clearTimeout(poll.timer)
     })

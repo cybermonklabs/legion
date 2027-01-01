@@ -396,13 +396,14 @@ describe("a not now", () => {
 });
 
 describe("a gap", () => {
-  test("R8: one gap_at is given once, and a newer one again", () => {
+  test("R8: one gap_at is given once, whichever page shows it again, and a newer or an older one is another", () => {
     const row = new Row().store("m1");
-    row.gapAt = 7;
-    row.run().answer("gap 7", "handled").push();
-    row.gapAt = 9;
-    row.push();
-    expect(row.given.filter((name) => name.startsWith("gap"))).toEqual(["gap 7", "gap 9"]);
+    for (const at of [7, 7, 9, 7, 5, 9]) {
+      row.gapAt = at;
+      row.push().answer(`gap ${at}`, "handled");
+    }
+    const gaps = row.given.filter((name) => name.startsWith("gap"));
+    expect(gaps).toEqual(["gap 7", "gap 9", "gap 5"]);
   });
 
   test("G1: it starts at the next free place, and comes again after a lost connection until it is saved", () => {

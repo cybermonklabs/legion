@@ -82,7 +82,7 @@ type shortRead struct {
 type shortReadFixture struct {
 	reader *Service
 	writer *PgVersioned
-	rooms  *pgxpool.Pool
+	rooms  store.SeparatePool
 	gate   *rowFetchGate
 	reads  []shortRead
 	big    []shortRead

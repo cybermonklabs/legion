@@ -36,8 +36,6 @@ func (p *slowEnd) Ending(response acp.PromptResponse, failure error) journal.End
 	return p.Program.Ending(response, failure)
 }
 
-// savesTheEnd says whether the saver of a turn's end asks. The watch for the prompt asks the same with the
-// same words, so only the stack tells them apart.
 func savesTheEnd() bool {
 	callers := make([]uintptr, 32)
 	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers)])
@@ -52,7 +50,7 @@ func savesTheEnd() bool {
 	}
 }
 
-func (p *slowEnd) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (p *slowEnd) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	if p.over.Load() && savesTheEnd() && p.held.CompareAndSwap(false, true) {
 		close(p.reached)
 		<-p.save

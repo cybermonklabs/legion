@@ -107,7 +107,7 @@ codex_start_real() {
     codex_install_plugin "$label" "$base/codex-home" "$base/home" "$base/tmp" "$work/logs/$label-install.log"
     sock=$codex_tmux_dir/$label
     (isolated PATH="$PATH" HOME="$base/home" CODEX_HOME="$base/codex-home" TMPDIR="$base/tmp" \
-      TERM=xterm-256color LANG=C.UTF-8 NCS_CODEX_MODEL_KEY="$(<"$work/codex-model-key")" \
+      TERM=xterm-256color LANG=C.UTF-8 NCS_CODEX_MODEL_KEY="$(<"$secrets/codex-model-key")" \
       ENVOY_HEARTBEAT_MS="$heartbeat_ms" "${broker_env[@]}" "${dial_env[@]}" "${told_env[@]}" -- \
       "$tmux_bin" -S "$sock" -f /dev/null new-session -d -s codex -x 200 -y 50 -c "$base/cwd" \
       "$codex_bin" --dangerously-bypass-hook-trust) >>"$work/logs/$label-tmux.log" 2>&1 ||
