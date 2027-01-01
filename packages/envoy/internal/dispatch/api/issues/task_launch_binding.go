@@ -86,7 +86,8 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 			return nil, err
 		}
 	}
-	if a.LatestLaunch() == nil && placement.Repository != "" && task.ProducesWork() {
+	mergePull := placement.PullRequest > 0 && task.Merges != nil && *task.Merges
+	if a.LatestLaunch() == nil && placement.Repository != "" && (task.ProducesWork() || mergePull) {
 		if err := write.anchorTaskPlacement(placement); err != nil {
 			return nil, err
 		}

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
 // The kinds of MissingEvidence. Each kind is the word that the merge gate's Failing list uses for it.
@@ -501,19 +502,16 @@ func (w *TaskWorkflow) savedResultPullIdentity(attempt *TaskAttempt) ReportPullI
 	if identity.Known() {
 		return identity
 	}
-	reported := ResultPullRequest(attempt)
-	if reported == nil {
-		return ReportPullIdentity{}
-	}
 	launch := reportingTaskLaunch(attempt)
-	if launch != nil && launch.Placement != nil {
-		placement := launch.Placement
-		if strings.EqualFold(placement.Repository, reported.Repository) && placement.PullRequest == reported.Number &&
-			reported.MatchesIdentity(placement.RepositoryID, placement.PullID) {
-			return ReportPullIdentity{RepositoryID: placement.RepositoryID, PullID: placement.PullID}
-		}
+	if launch != nil && resultPullMatchesPlacement(ResultPullRequest(attempt), launch.Placement) {
+		return ReportPullIdentity{RepositoryID: launch.Placement.RepositoryID, PullID: launch.Placement.PullID}
 	}
 	return ReportPullIdentity{}
+}
+
+func resultPullMatchesPlacement(pull *report.ResultPullRequest, placement *report.Placement) bool {
+	return pull != nil && placement != nil && pull.Number == placement.PullRequest &&
+		strings.EqualFold(pull.Repository, placement.Repository) && pull.MatchesIdentity(placement.RepositoryID, placement.PullID)
 }
 
 func (w *TaskWorkflow) resultBindsPull(a *TaskAttempt, repo string, number int) bool {
@@ -544,7 +542,9 @@ func (w *TaskWorkflow) resultMergeTask(a *TaskAttempt, selected *PlanTask) PlanT
 	definition.Merges = selected.Merges
 	if len(definition.Attests) != 0 && definition.Merges != nil && *definition.Merges {
 		pull := ResultPullRequest(a)
-		if pull == nil || !slices.ContainsFunc(a.Inputs, func(input AttemptInput) bool {
+		launch := reportingTaskLaunch(a)
+		assignedPull := launch != nil && resultPullMatchesPlacement(pull, launch.Placement)
+		if pull == nil || !assignedPull && !slices.ContainsFunc(a.Inputs, func(input AttemptInput) bool {
 			return input.Attests && resultNamesPull(w.Attempt(input.Attempt), pull.Repository, pull.Number)
 		}) {
 			definition.Merges = nil
