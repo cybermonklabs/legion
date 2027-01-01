@@ -105,8 +105,8 @@ A later try leaves that time unchanged, including one held back by another build
 A search index pass records each missing index it would build before it reads a key or another build.
 A meaning-vector pass has many graphs to build, one or a few at a time, so a graph's first try is its first turn: the pass records the graph when it is the next to build, before it reads the owed set, a key or another build for it.
 So a graph does not count the time of the graphs before it, and a long queue that moves is not overdue.
-A pass builds no graph without its row: where a write of the project keeps the row from being written within 500 ms, the pass leaves the graph out, says so at INFO and goes on to the next one, and a later pass takes it up.
-Any other failure to write the row ends the pass.
+A pass builds no graph without its row: where the project stays busy for 1 s, or the graph's partition for 500 ms, the pass leaves the graph out, says so at INFO and goes on to the next one, and a later pass takes it up.
+The pass ends where no connection comes for the row within that second, and at any other failure to write it.
 A search index whose definition changes is recorded under the name its replacement is built by, `<name>_next`, and the swap of the names deletes that row in its own transaction.
 Where a finished `<name>_next` of another definition stands, the pass drops it and writes the row right after, before the new build, so the time before that drop is not counted.
 The task and each process's overdue check delete the row once the catalog reads its index valid; a try after a later drop starts its own time.

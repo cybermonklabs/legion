@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type sessionMoveCurrent struct {
@@ -22,7 +23,7 @@ func (current sessionMoveCurrent) MatchesAssignment(sandbox string, generation t
 	return current.Sandbox == sandbox && current.Generation.Equal(generation)
 }
 
-func CurrentSessionMove(ctx context.Context, q Queryer, session string) (sessionMoveCurrent, error) {
+func CurrentSessionMove(ctx context.Context, q store.Queryer, session string) (sessionMoveCurrent, error) {
 	var current sessionMoveCurrent
 	var submicro int16
 	err := q.QueryRow(ctx, `
