@@ -1,12 +1,12 @@
 import type { PlanFacts, PlanRecord } from "@legion/contracts/dispatch-api-v2";
 import { durationText } from "@legion/contracts/elapsed-text";
 import { LEGION_PLAN_RATING_MOST } from "@legion/contracts/legion-roles";
+import { Count } from "@legion/design/ui";
 import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, type ReactNode, useContext, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { FactsByKey } from "../../api/done-issues";
-import { AttentionBadge } from "../../components/Badge";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import {
   linkHoverText,
@@ -204,7 +204,7 @@ export function TwoLineTitle({ issue }: { issue: Item["issue"] }): ReactNode {
         <>
           <span aria-hidden className="float-right h-5 w-0" />
           <span className="clear-both float-right flex h-5 items-center gap-1 pl-2">
-            {issue.open_asks > 0 ? <AttentionBadge count={issue.open_asks} /> : null}
+            {issue.open_asks > 0 ? <Count attention value={issue.open_asks} /> : null}
             <ProgressChips progress={issue.progress} />
             <UnreachableRouteMarker issue={issue} />
             {issue.parent === null ? null : (

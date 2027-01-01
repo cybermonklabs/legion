@@ -106,7 +106,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, "0s", privateProjects.MaxAge)
 	require.Equal(t, 3, privateProjects.Replicas)
 	require.Empty(t, privateProjects.Consumers)
-	ci := listed.Stores[5]
+	ci := listed.Stores[4]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, "stream", ci.Kind)
 	require.Equal(t, "72h0m0s", ci.MaxAge)
@@ -249,10 +249,10 @@ func TestTopologyApplyRefusesGoogleAudienceWithAnyOtherCredential(t *testing.T) 
 func TestTopologyListPrintsTheCIEventsRowAtBothKindsLimit(t *testing.T) {
 	t.Parallel()
 	listed := listTopology(t)
-	ci := listed.Stores[5]
+	ci := listed.Stores[4]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, int64(134_836_387_840), ci.MaxBytes)
-	listed.Stores[5].MaxBytes = 106_184_048_640
+	listed.Stores[4].MaxBytes = 106_184_048_640
 	require.Equal(t, int64(31_517_573_120), listed.FileStore-reportedFileStore(listed.Stores))
 }
 
