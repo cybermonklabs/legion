@@ -3,7 +3,6 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { BroadcastChannel, isMainThread } from "node:worker_threads";
 import { grownWalk } from "@legion/pi-shared/grown-fold";
 import { readOnce } from "@legion/pi-shared/read-once";
-import type { RecordedTrial } from "./vendor-base-trial";
 
 const manifestSuffix = ".arms.json";
 
@@ -358,10 +357,6 @@ export function latestVendorBaseRecord(entries: readonly unknown[]): unknown {
   return trialJournal(entries).findLast(
     (row) => recordOf(recordOf(row.data)?.live)?.transform === "vendor-base"
   )?.data;
-}
-
-export function recordedVendorBase(entries: readonly unknown[]): RecordedTrial | undefined {
-  return recordOf(recordOf(latestVendorBaseRecord(entries))?.live);
 }
 
 export function readLaunchTrialPrompt(

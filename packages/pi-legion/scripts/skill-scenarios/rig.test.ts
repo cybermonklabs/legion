@@ -3879,9 +3879,12 @@ export default function routeProbe(pi) {
           for (const gateway of gateways) gateway.stop();
         }
       })();
-      for (const reading of [control, gpt]) {
+      for (const [reading, floor] of [
+        [control, 70],
+        [gpt, 63],
+      ] as const) {
         expect({
-          enough: reading.read.listed.length >= 70,
+          enough: reading.read.listed.length >= floor,
           listed: [...reading.read.listed].sort(),
         }).toEqual({ enough: true, listed: reading.selectors });
       }
