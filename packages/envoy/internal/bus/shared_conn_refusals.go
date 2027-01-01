@@ -230,9 +230,6 @@ func AskDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg
 // only the version of the server nc reaches, so the second copy is safe only where each server of the
 // cluster runs 2.10 or later.
 func CreateDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
-	if version := nc.ConnectedServerVersion(); !natsServerMinVersion(version, 2, 10, 0) {
-		return nil, fmt.Errorf("%w: %w, and the server is %q", errNoDefiniteAnswer, errCreateActionUnread, version)
-	}
 	return AskDefinitely(ctx, nc, msg)
 }
 
