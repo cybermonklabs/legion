@@ -3,6 +3,7 @@
 package slice
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -75,11 +76,28 @@ func TestAMoveStartsAtItsRecordedNumberUnderEachIdentity(t *testing.T) {
 	}
 }
 
+type beforeMark struct {
+	State
+	marks func(session string)
+}
+
+func (b beforeMark) WriteBehind(ctx context.Context, slice int, session string, mark native.FanoutBehind, owner state.Owner) (state.Answer, error) {
+	b.marks(session)
+	return b.State.WriteBehind(ctx, slice, session, mark, owner)
+}
+
 func TestAMoveMissesOnlyMailThatEndedAfterItsStart(t *testing.T) {
 	rig := newRig(t)
 	names := []string{rig.name(0), rig.name(1), rig.name(2)}
 	now := rig.identities(0, 0)
-	run := rig.served(rig.take("first"), nil)
+	stood := make(chan int, 64)
+	run := rig.served(rig.take("first"), func(_ *Config, d *Dependencies) {
+		d.State = beforeMark{d.State, func(session string) {
+			if session == names[2] {
+				stood <- len(rig.copies(session))
+			}
+		}}
+	})
 	run.begin()
 	whole := rig.mail(names[0], "the log's first message")
 	rig.moved(names[0], 2, look.Known{LogID: now})
@@ -91,6 +109,9 @@ func TestAMoveMissesOnlyMailThatEndedAfterItsStart(t *testing.T) {
 	rig.moved(names[1], 2, look.Known{LogID: now, Seq: left})
 	rig.moved(names[2], 2, look.Known{LogID: now, Seq: left - 1})
 	rig.untilEntries(names[1], jsonNumber(kept[0]))
+	if entries := testwait.Receive(t, "the mark of the third session", stood); entries != 1 {
+		t.Fatalf("the mark of a moved session is written over %d entries of its mailbox, want its gap to stand first", entries)
+	}
 	rig.untilEntries(names[2], native.FanoutGapBeforeFirstCopy, jsonNumber(kept[1]))
 }
 
@@ -234,6 +255,7 @@ func TestAStopWithinAMovesStartLosesNothingAndAppliesNoLaterFollow(t *testing.T)
 
 func TestARowsListOfAnEarlierLogIsNoSign(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session := rig.name(0)
 	rig.mail(rig.foreign(), "the last message that both logs hold")
 	now := rig.identities(0, 1)

@@ -36,7 +36,9 @@ func TestNumber(t *testing.T) {
 	}{
 		{"same-stored-time", known(50, hour), new(known(50, hour)), bounds(10, 90), NoLoss},
 		{"same-stored-time-100-hours", known(50, 100*hour), new(known(50, 100*hour)), bounds(10, 90), NoLoss},
+		{"same-stored-time-with-finer-digits", known(50, hour), new(known(50, hour-999_999)), bounds(10, 90), NoLoss},
 		{"another-stored-time", known(50, hour), new(known(50, 2*hour)), bounds(10, 90), Sign},
+		{"another-stored-time-by-one-millisecond", known(50, hour), new(known(50, hour-time.Millisecond)), bounds(10, 90), Sign},
 		{"another-stored-time-100-hours", known(50, 100*hour), new(known(50, hour)), bounds(10, 90), Sign},
 		{"above-last", known(91, hour), nil, bounds(10, 90), Sign},
 		{"above-last-100-hours", known(91, 100*hour), nil, bounds(10, 90), Sign},
@@ -128,6 +130,7 @@ func TestSameNumber(t *testing.T) {
 	}{
 		{"one-number-two-times", known(50, time.Hour), known(50, 2*time.Hour), Sign},
 		{"one-number-one-time", known(50, time.Hour), known(50, time.Hour), NoLoss},
+		{"one-number-one-time-with-finer-digits", known(50, time.Hour), known(50, time.Hour-999_999), NoLoss},
 		{"two-numbers", known(50, time.Hour), known(51, 2*time.Hour), NoLoss},
 		{"another-identity", known(50, time.Hour), Known{LogID: otherID, Seq: 50, StoredAt: ago(2 * time.Hour)}, Uncounted},
 	} {

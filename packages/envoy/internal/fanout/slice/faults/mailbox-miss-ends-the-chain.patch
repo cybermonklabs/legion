@@ -1,18 +1,18 @@
-diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
---- a/packages/envoy/internal/fanout/slice/session.go
-+++ b/packages/envoy/internal/fanout/slice/session.go
-@@ -315,7 +315,13 @@
- 
- func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywrite.Result) (storedEntry, error) {
- 	entry := storedEntry{Result: c.sourceUnderPresent(r), named: namedBy(r, raw.Data, c.logID)}
--	floor, gaps, err := copywrite.Floor(raw, func(seq uint64) (*nats.RawStreamMsg, error) { return c.entries.at(ctx, seq) })
-+	floor, gaps, err := copywrite.Floor(raw, func(seq uint64) (*nats.RawStreamMsg, error) {
-+		reads, err := bus.JetStreamOn(c.d.Mailboxes.Conn(), nats.APIPrefix(c.d.Mailboxes.Options().APIPrefix))
-+		if err != nil {
-+			return nil, err
-+		}
-+		return reads.GetMsg(native.MailboxStream, seq, nats.Context(ctx))
-+	})
- 	entry.gaps = gaps
- 	if err == nil && floor != nil && floor.Header.Kind == native.SessionLiveGap {
- 		var below []copywrite.Result
+diff --git a/packages/envoy/internal/fanout/slice/entries.go b/packages/envoy/internal/fanout/slice/entries.go
+--- a/packages/envoy/internal/fanout/slice/entries.go
++++ b/packages/envoy/internal/fanout/slice/entries.go
+@@ -136,13 +136,7 @@
+ func (e *entries) at(ctx context.Context, seq uint64) (*nats.RawStreamMsg, error) {
+ 	var found *nats.RawStreamMsg
+ 	take := func(raw *nats.RawStreamMsg) { found = raw }
+-	missing, err := e.once(ctx, numbers(seq, seq), take)
+-	if err == nil && len(missing) > 0 {
+-		store, stateErr := storeOf(ctx, e.js, native.MailboxStream)
+-		if err = stateErr; err == nil && seq >= store.first {
+-			err = e.again(ctx, missing, take)
+-		}
+-	}
++	_, err := e.once(ctx, numbers(seq, seq), take)
+ 	if err == nil && found == nil {
+ 		err = nats.ErrMsgNotFound
+ 	}

@@ -15,6 +15,7 @@ import (
 
 func TestAFirstRowAfterALostBucketKeepsTheUnreadCopiesInTheChain(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session := rig.name(0)
 	var unread uint64
 	for _, id := range []string{"ab", "cd"} {
