@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -193,6 +194,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		lostCreate = s.UID
 	}
 	pod := r.storedPod(s.Name)
+	if s.mode() != modeSuspended && ownedBy(pod, s.UID) && frozen(pod) {
+		if pod, err = r.apiPod(bounded, s.Name); err != nil {
+			return fail("read its pod, whose launcher no longer answers", err)
+		}
+		if ownedBy(pod, s.UID) && frozen(pod) {
+			if s, err = r.endFrozenPod(bounded, s, pod); err != nil {
+				return fail("end its pod, whose launcher no longer answers", err)
+			}
+		}
+	}
 	if spec.WaitForPodRound && !taskPod {
 		pod, err = r.pinnedIssuePod(bounded, s)
 		if err != nil {
@@ -525,6 +536,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		old, err := r.awaitPodGone(bounded, s, replacement == "")
 		if err != nil {
+			r.podFailed(ctx, s, r.storedPod(s.Name), spec.Claim, err)
 			return fail("wait out its previous pod", err)
 		}
 		if replacement != "" {
@@ -577,6 +589,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		pod, err = r.awaitNewPod(bounded, running, old)
 		if err != nil {
+			r.podFailed(ctx, running, r.storedPod(s.Name), spec.Claim, err)
 			r.suspendFailedLaunch(ctx, spec.Claim, s)
 			return fail("wait for its new pod", err)
 		}
@@ -592,11 +605,17 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s)
 	if err != nil {
-		return fail("wait for its role launcher", err)
+		if !podServes(r.storedPod(s.Name)) {
+			r.podFailed(ctx, s, r.storedPod(s.Name), spec.Claim, err)
+		}
+		return fail("wait for its role launcher", errors.Join(err, r.endAfterFailedStart(ctx, loc, err)))
 	}
 	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
 	defer cancel()
 	if ended {
+		if cause := endedInStart(r.storedPod(s.Name), loc.Sandbox.PodUID); cause != nil {
+			r.podFailed(ctx, s, r.storedPod(s.Name), spec.Claim, cause)
+		}
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
@@ -773,10 +792,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		return fail("start through its authenticated launcher", errors.Join(err, stopErr))
 	}
-	if len(l.codexArms.notCarried) > 0 {
+	if len(l.codexArms.NotCarried) > 0 {
 		r.log.Warn("sandbox runtime: Codex starts without the Oh My Pi overlays its assigned experiment arms require",
 			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
-			"leftOut", l.codexArms.leftOut, "notCarried", l.codexArms.notCarried)
+			"leftOut", l.codexArms.LeftOut, "notCarried", l.codexArms.NotCarried)
 	} else if l.kept != nil && len(l.kept.leftOut) > 0 {
 		r.log.Warn("sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced",
 			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
@@ -964,7 +983,7 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 		tell(entry)
 	}
 	for _, variant := range l.spec.Variants {
-		field, whole := armOverlaysField(variant), true
+		field, whole := rolestart.ArmOverlaysField(variant), true
 		for _, file := range variant.ConfigFiles {
 			whole = tell(overlayEntry{source: field, file: file, inRecord: state == overlaysRecorded && slices.Contains(arms, file)}) && whole
 		}
@@ -979,13 +998,6 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 			leave(entry, overlayNotRecorded)
 		}
 	}
-}
-
-func armOverlaysField(variant runtime.Variant) string {
-	if variant.MemoryBlock {
-		return memoryOverlayField
-	}
-	return variant.ConfigFilesField
 }
 
 func (r *Runtime) dispatchCredential(l *launch, pod *corev1.Pod) error {
@@ -1204,6 +1216,9 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 		}
 		if blocked := r.keptPodBlocked(view.pod); blocked != "" {
 			return false, errors.New(blocked)
+		}
+		if frozen(view.pod) {
+			return false, fmt.Errorf("the launcher of its pod %s on node %s no longer answers", view.pod.Name, view.pod.Spec.NodeName)
 		}
 		if _, ready := r.launchers.State(loc.Claim, loc.Sandbox.PodUID); ready {
 			return true, nil

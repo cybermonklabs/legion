@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -202,9 +204,10 @@ var rootHistories = []rootHistory{
 
 type historyBoard struct {
 	*xpBoard
-	closes    int
-	reads     atomic.Int64
-	workflows atomic.Int64
+	closes        int
+	reads         atomic.Int64
+	workflows     atomic.Int64
+	omitLifecycle bool
 }
 
 func (b *historyBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
@@ -230,25 +233,60 @@ func (b *historyBoard) WorkflowSnapshot(ctx context.Context, key string) (dispat
 		return snapshot, err
 	}
 	snapshot.People = &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: snapshot.Status, IssueRevision: snapshot.Revision}}
+	var fold report.TaskLifecycleFold
 	for _, raw := range page.Events {
 		var event struct {
-			ID      int64          `json:"id"`
-			Seq     int64          `json:"seq"`
-			Type    string         `json:"type"`
-			At      time.Time      `json:"created_at"`
-			Actor   dispatch.Actor `json:"actor"`
-			Payload struct {
-				Changed []string `json:"changed"`
-			} `json:"payload"`
+			report.TaskLifecycleInput
+			At time.Time `json:"created_at"`
 		}
 		if err := json.Unmarshal(raw, &event); err != nil {
 			return snapshot, err
 		}
-		if event.Seq <= snapshot.Revision && (event.Type == "issue.closed" || slices.Contains(event.Payload.Changed, "status")) {
-			snapshot.People.Status.Changed = &dispatch.WorkflowPeopleSource{EventID: event.ID, Sequence: event.Seq, At: event.At, Actor: event.Actor}
+		if event.Seq > snapshot.Revision {
+			continue
+		}
+		if !b.omitLifecycle {
+			if err := fold.Apply(key, event.TaskLifecycleInput); err != nil {
+				return snapshot, err
+			}
+		}
+		var payload struct {
+			Changed []string `json:"changed"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			return snapshot, err
+		}
+		if event.Type == "issue.closed" || slices.Contains(payload.Changed, "status") {
+			actor := dispatch.Actor{Kind: event.Actor.Kind, ID: event.Actor.ID}
+			snapshot.People.Status.Changed = &dispatch.WorkflowPeopleSource{EventID: event.ID, Sequence: event.Seq, At: event.At, Actor: actor}
 		}
 	}
+	if !b.omitLifecycle {
+		snapshot.Lifecycle = &fold.TaskLifecycle
+	}
 	return snapshot, nil
+}
+
+func TestAHistoryBoardProjectsItsStoredLifecycleEvents(t *testing.T) {
+	t.Parallel()
+	h := newHistoryRig(t, linkUnderALiveTree)
+	h.served.omitLifecycle = false
+	park := h.store(parkRoot.withEdit())
+	todo := h.store(todoRoot)
+	notice := h.store(stopFromAbove)
+	snapshot, err := h.served.WorkflowSnapshot(t.Context(), xpRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle := snapshot.Lifecycle
+	if lifecycle == nil || lifecycle.Last == nil || lifecycle.Holding == nil || lifecycle.Resumed == nil {
+		t.Fatalf("want the later stop from above and the Todo that followed the park, got %+v", lifecycle)
+	}
+	if lifecycle.Last.ID != notice.Event || lifecycle.Holding.By != liveParent || lifecycle.HoldSeq != notice.Revision ||
+		lifecycle.Resumed.ID != todo.Event || lifecycle.Resumed.ClearsSeq != park.Revision || lifecycle.Resumed.Parent != liveParent {
+		t.Fatalf("stop %+v, hold %+v at %d, Todo %+v; want notice %d at %d and Todo %d clearing the park at %d",
+			lifecycle.Last, lifecycle.Holding, lifecycle.HoldSeq, lifecycle.Resumed, notice.Event, notice.Revision, todo.Event, park.Revision)
+	}
 }
 
 func (b *historyBoard) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -290,7 +328,7 @@ func historyRigOf(t *testing.T, edit rootEdit, shape xpShape) *historyRig {
 			t.Fatal(err)
 		}
 	}
-	h.served = &historyBoard{xpBoard: h.board}
+	h.served = &historyBoard{xpBoard: h.board, omitLifecycle: os.Getenv("LEGION_TEST_OMIT_LIFECYCLE") == "1"}
 	h.w.dispatch, h.queue.client, h.queue.apply = h.served, h.served, h.wakeForAdmission
 	h.board.put(liveParent, "in_progress", "", true)
 	h.board.put(idleParent, "in_progress", "", false)

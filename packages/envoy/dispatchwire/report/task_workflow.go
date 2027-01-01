@@ -95,6 +95,46 @@ type WorkflowIssueFacts struct {
 	Parent    *WorkflowParentTask     `json:"parent"`
 	Children  []WorkflowChildSnapshot `json:"children" nullable:"false"`
 	Admission WorkflowAdmissionFacts  `json:"admission"`
+	Lifecycle *TaskLifecycle          `json:"lifecycle,omitempty"`
+}
+
+// TaskLifecycle shows the stop boundary and whether that stop still holds the issue.
+type TaskLifecycle struct {
+	Last             *TaskLifecycleEvent    `json:"last"`
+	Holding          *TaskLifecycleEvent    `json:"holding"`
+	Resumed          *TaskLifecycleEvent    `json:"resumed"`
+	HoldSeq          int64                  `json:"hold_sequence,omitempty"`
+	CloseSeq         int64                  `json:"close_sequence,omitempty"`
+	UnattributedTodo *TaskLifecycleEventRef `json:"unattributed_todo,omitempty"`
+}
+
+// TaskLifecycleEventRef names the stored event without assigning it an effect on the hold.
+type TaskLifecycleEventRef struct {
+	ID  int64 `json:"event_id"`
+	Seq int64 `json:"sequence"`
+}
+
+// TaskLifecycleEvent identifies the committed stop or Todo in the issue's own sequence.
+type TaskLifecycleEvent struct {
+	ID           int64              `json:"event_id"`
+	Seq          int64              `json:"sequence"`
+	Cause        string             `json:"cause,omitempty"`
+	By           string             `json:"by,omitempty"`
+	BySeq        int64              `json:"by_seq,omitempty"`
+	Actor        TaskLifecycleActor `json:"actor"`
+	WriterRole   string             `json:"writer_role,omitempty"`
+	Status       string             `json:"status,omitempty" closedset:"issue_status"`
+	Parent       string             `json:"parent,omitempty"`
+	Labeled      bool               `json:"labeled"`
+	StopProof    int64              `json:"todo_after_stop,omitempty"`
+	ExplicitStop bool               `json:"explicit_stop,omitempty"`
+	ClearsSeq    int64              `json:"clears_sequence,omitempty"`
+}
+
+// TaskLifecycleActor identifies the person or session that wrote a stop or Todo.
+type TaskLifecycleActor struct {
+	Kind string `json:"kind,omitempty"`
+	ID   string `json:"id,omitempty"`
 }
 
 // WorkflowParentTask identifies the task that owns this issue.
@@ -241,6 +281,7 @@ type TaskAttempt struct {
 	Definition        AttemptPlanTask        `json:"definition"`
 	RoleType          string                 `json:"role_type,omitempty"`
 	Previous          string                 `json:"previous_attempt,omitempty"`
+	HeldWork          *string                `json:"held_work,omitempty" description:"For a merger's attempt: the attempt id of the work that the merger holds from a separate CI fix now, or empty when it holds none. Absent for any other attempt."`
 	CustodyPrevious   *string                `json:"custody_previous,omitempty"`
 	StartedAt         *time.Time             `json:"started_at,omitempty"`
 	FixCheck          string                 `json:"fix_check,omitempty"`

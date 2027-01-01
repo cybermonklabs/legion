@@ -125,6 +125,7 @@ func TestAListingReadsTheLogOnlyOfAWaitingRootAndOnceForEachChange(t *testing.T)
 			return h
 		}
 	}
+	const parked = "a root in the backlog"
 	for name, tc := range map[string]struct {
 		stands       func(*testing.T, rootEdit) *historyRig
 		first, again int64
@@ -144,13 +145,17 @@ func TestAListingReadsTheLogOnlyOfAWaitingRootAndOnceForEachChange(t *testing.T)
 		}, 1, 0},
 		"a running root": {stands(), 0, 0},
 		"a running root that Dispatch shows at todo": {stands(todoRoot), 1, 0},
-		"a root in the backlog":                      {stands(parkRoot), 1, 1},
-		"a done root":                                {stands(provenClose), 0, 0},
+		parked:        {stands(parkRoot), 1, 1},
+		"a done root": {stands(provenClose), 0, 0},
 	} {
 		for _, edit := range []rootEdit{renameOfAFreeRoot, {name: "a rename of a linked root", field: "title", before: idleParent, after: idleParent}} {
 			t.Run(name+", "+edit.name, func(t *testing.T) {
 				t.Parallel()
 				h := tc.stands(t, edit)
+				first, again := tc.first, tc.again
+				if name == parked && !h.served.omitLifecycle {
+					first, again = 0, 0
+				}
 				listing := func() int64 {
 					before := h.served.reads.Load()
 					h.list(false)
@@ -158,11 +163,16 @@ func TestAListingReadsTheLogOnlyOfAWaitingRootAndOnceForEachChange(t *testing.T)
 				}
 				listing()
 				h.store(editRoot)
-				if got := listing(); got != tc.first {
-					t.Errorf("the first listing after a change reads the root's event log %d times, want %d; root %+v", got, tc.first, h.end())
+				if got := listing(); got != first {
+					t.Errorf("the first listing after a change reads the root's event log %d times, want %d; root %+v", got, first, h.end())
 				}
-				if got := listing(); got != tc.again {
-					t.Errorf("a second listing with nothing changed reads the root's event log %d times, want %d; root %+v", got, tc.again, h.end())
+				if got := listing(); got != again {
+					t.Errorf("a second listing with nothing changed reads the root's event log %d times, want %d; root %+v", got, again, h.end())
+				}
+				if name == parked {
+					if got := h.issue(); got.StoppedBy != xpRoot || got.Generation != 1 {
+						t.Errorf("listing a rename left the parked root held by %q in generation %d", got.StoppedBy, got.Generation)
+					}
 				}
 			})
 		}

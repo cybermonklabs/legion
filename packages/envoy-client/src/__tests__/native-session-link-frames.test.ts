@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { SESSION } from "../../test/native/hub-bench";
 import { linked } from "../../test/native/mail-link-bench";
+import type { SessionRequest } from "../../test/native/session-judge/types";
 import { readRequest, requestRightsFit, wireFaults } from "../../test/native/session-judge/wire";
-import type { SessionRequest } from "../native/session";
 
 const LEVEL = 0;
 const CALLS: readonly SessionRequest[] = [
