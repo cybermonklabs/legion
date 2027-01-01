@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 var errListUnread = errors.New("the table of the lists cannot be read")
@@ -120,7 +121,7 @@ func TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow(t *testing.T) {
 			Claims: oauthwire.Claims{Session: "Ada-Box-1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project},
 				Path: "native", PathProblem: "another_list", Programs: []string{"legacy", "native"}}}
 		change(&grant)
-		token, err := f.provider.MintGrantToken(t.Context(), grant, "example-key-"+grant.ID)
+		token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, grant), "example-key-"+grant.ID)
 		if err != nil {
 			t.Fatalf("mint the token: %v", err)
 		}

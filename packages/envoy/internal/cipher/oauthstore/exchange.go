@@ -315,24 +315,40 @@ func (s *Store) bindPodSessionName(ctx context.Context, registrar, session strin
 // (PodSessionRegistered), and a revoked token introspects inactive, so the instance the session
 // moved away from is refused before the new one can trade. A token that names no instance, a pod's
 // or any other caller's, is not touched, and the registration of a Kubernetes pod never comes here,
-// so a pod's registration releases nothing.
+// so a pod's registration releases nothing. The tokens end in the order of their signatures, plain
+// ones first and then narrowed ones, as each statement does that ends several tokens (EndTokensSQL),
+// so that the fence and a loss that end the same tokens never wait for each other.
 func (s *Store) fenceOtherInstances(ctx context.Context, podUID, session string, generation int64) error {
-	_, err := s.db(ctx).Exec(ctx, `with released as (
-			update oauth_pod_sessions set released_at = now()
-			where session = $1 and pod_uid <> $2 and released_at is null and generation <= $3
-			returning pod_uid),
-		plain as (
-			update oauth_access_tokens set active = false
-			where request #>> '{session,extra,session}' = $1 and active
-				and request #>> '{session,extra,instance}' in (select pod_uid from released))
-		update oauth_narrowed_access_tokens set active = false
-		where request #>> '{session,extra,session}' = $1 and active
-			and request #>> '{session,extra,instance}' in (select pod_uid from released)`, session, podUID, generation)
+	db := s.db(ctx)
+	rows, err := db.Query(ctx, `update oauth_pod_sessions set released_at = now()
+		where session = $1 and pod_uid <> $2 and released_at is null and generation <= $3
+		returning pod_uid`, session, podUID, generation)
 	if err != nil {
-		return fmt.Errorf("release the session's other instances and revoke their tokens: %w", err)
+		return fmt.Errorf("release the session's other instances: %w", err)
+	}
+	released, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("release the session's other instances: %w", err)
+	}
+	if len(released) == 0 {
+		return nil
+	}
+	if _, err := db.Exec(ctx, EndTokensSQL(releasedInstanceTokens), session, released); err != nil {
+		return fmt.Errorf("revoke the tokens of the session's released instances: %w", err)
+	}
+	if _, err := db.Exec(ctx, endReleasedNarrowedTokens, session, released); err != nil {
+		return fmt.Errorf("revoke the narrowed tokens of the session's released instances: %w", err)
 	}
 	return nil
 }
+
+// releasedInstanceTokens names the tokens of session $1 whose instance is one of $2.
+const releasedInstanceTokens = `request #>> '{session,extra,session}' = $1 and request #>> '{session,extra,instance}' = any($2::text[])`
+
+// endReleasedNarrowedTokens is EndTokensSQL(releasedInstanceTokens) for oauth_narrowed_access_tokens.
+const endReleasedNarrowedTokens = `with named as materialized (select signature from oauth_narrowed_access_tokens
+		where active and ` + releasedInstanceTokens + ` order by signature for no key update)
+	update oauth_narrowed_access_tokens t set active = false from named where t.signature = named.signature`
 
 func (s *Store) writePodSession(ctx context.Context, registrar, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
 	locked, found, err := s.lockPodSession(ctx, podUID, session)

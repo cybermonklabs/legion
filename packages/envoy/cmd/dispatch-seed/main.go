@@ -74,6 +74,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -311,7 +312,10 @@ func withLaterObjects(ctx context.Context, database *store.Store, fill func() er
 		if err != nil {
 			return err
 		}
-		if _, err := database.Pool.Exec(ctx, statements); err != nil {
+		if err := database.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+			_, err := conn.Exec(ctx, statements)
+			return err
+		}); err != nil {
 			return fmt.Errorf("make the %s %s for the seed: %w", object.kind, object.name, err)
 		}
 		made = append(made, object)

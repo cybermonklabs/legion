@@ -1,0 +1,17 @@
+# nats-topics-reading-outlives-its-minute: a project that turned private stays open for as long as the connection stands.
+# package: ./internal/catchup/topics/
+# must fail: TestAReadingCountsForAMinuteAndForItsConnection
+# must fail: TestWhereAndHowLongAReadingCounts/after_more_than_a_minute
+# must fail: TestWhereAndHowLongAReadingCounts/after_the_machine_slept
+--- a/packages/envoy/internal/catchup/topics/private.go
++++ b/packages/envoy/internal/catchup/topics/private.go
+@@ -79,9 +79,6 @@
+ 	if r.conn != conn || r.reconnects != reconnects {
+ 		return false
+ 	}
+-	if max(now.Sub(r.began), now.Round(0).Sub(r.began.Round(0))) > PrivateFor {
+-		return false
+-	}
+ 	select {
+ 	case <-r.ended:
+ 		return r.list.State == visible.ListWhole

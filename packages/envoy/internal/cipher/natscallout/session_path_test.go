@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
@@ -295,6 +296,10 @@ func hangingDispatch(t *testing.T, asked chan<- struct{}) string {
 type notHeldKeeper struct {
 	projectaccess.Keeper
 	asOf time.Time
+}
+
+func (notHeldKeeper) AccessCounts(context.Context, []accesscount.Name) (accesscount.Counts, error) {
+	return accesscount.Counts{}, nil
 }
 
 func (k notHeldKeeper) PersonStanding(context.Context, string) (store.Standing, bool, error) {
