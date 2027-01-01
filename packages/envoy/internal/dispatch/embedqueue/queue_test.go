@@ -109,15 +109,15 @@ func seedIssue(t *testing.T, database *store.Store, projectKey, issueKey, title 
 	}
 }
 
-func contentHashOf(t *testing.T, database *store.Store, kind, id string) string {
+func queuedRow(t *testing.T, database *store.Store, kind, id string) pendingRow {
 	t.Helper()
-	var hash string
+	row := pendingRow{kind: kind, id: id}
 	if err := database.Pool.QueryRow(context.Background(),
-		`select content_hash from embeddings where kind = $1 and id = $2`, kind, id,
-	).Scan(&hash); err != nil {
-		t.Fatalf("read content_hash for %s %s: %v", kind, id, err)
+		`select content_hash, pending_since from embedding_queue where kind = $1 and id = $2`, kind, id,
+	).Scan(&row.contentHash, &row.pendingSince); err != nil {
+		t.Fatalf("read the queued row of %s %s: %v", kind, id, err)
 	}
-	return hash
+	return row
 }
 
 func pendingCount(t *testing.T, database *store.Store) int {
@@ -383,10 +383,7 @@ func TestRetryRowsMarksARowDeadAfterRepeatedPermanentFailuresAndStopsRetrying(t 
 	ctx := context.Background()
 	embedder := &fakeEmbedder{}
 	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: embedder}))
-	row := pendingRow{kind: "issue", id: "DEAD-1"}
-	if err := database.Pool.QueryRow(ctx, `select content_hash from embeddings where kind = 'issue' and id = 'DEAD-1'`).Scan(&row.contentHash); err != nil {
-		t.Fatalf("read content_hash: %v", err)
-	}
+	row := queuedRow(t, database, "issue", "DEAD-1")
 	for row.attempts, row.confirmedFailures = 0, 0; row.confirmedFailures < retry.DeadLetterAttempts; row.attempts, row.confirmedFailures = row.attempts+1, row.confirmedFailures+1 {
 		retryRows(ctx, deps, []pendingRow{row}, true)
 	}
