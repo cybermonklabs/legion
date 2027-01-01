@@ -8,6 +8,7 @@ import type { Ask, InboxRow, MyRepliesResponse, MyReplyThreadRow } from "../../a
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { openAsk } from "../inbox/ask-card-fixture";
 import { IssueTabs } from "../issue/IssueTabs";
+import { issue } from "../margin/margin-fixture";
 import { threadsTabOn } from "../refs/page-routes";
 
 afterEach(() => {
@@ -97,11 +98,16 @@ function drawTabs(client: QueryClient, path: string) {
       <QueryClientProvider client={client}>
         <IssueTabs
           activeTab="spec"
-          artifactCount={0}
-          issueKey="CORE-1"
+          issue={{ ...issue, artifacts: [] }}
           onBeforeTabChange={() => {}}
           onSelect={() => {}}
-          threads={threadsTabOn(search)}
+          page={{
+            threads: threadsTabOn(search),
+            tree: false,
+            views: "today",
+            works: false,
+            written: true,
+          }}
         />
       </QueryClientProvider>
     </MemoryRouter>

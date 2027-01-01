@@ -3,8 +3,26 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { inboxQuery, whoAmIQuery } from "../../api/queries";
+import {
+  artifactBlocksQuery,
+  inboxQuery,
+  issueCoverageQuery,
+  standingResultsQuery,
+  whoAmIQuery,
+} from "../../api/queries";
+import type {
+  ArtifactBlock,
+  IssueCheckResults,
+  IssueCoverage,
+  IssueDecisions,
+  IssueDetails,
+} from "../../api/types";
+import { conversationPage, sampleNodes } from "../conversation-tree/tree-fixtures";
+import type { TreeViewsDrawn } from "../conversation-tree/tree-here";
+import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
+import { issueDecisionsQuery } from "../doc/spec-marks";
+import { issue, specArtifact } from "../margin/margin-fixture";
 import type { IssueTab } from "../refs/page-routes";
 import { NewIssueTabs } from "./NewIssueTabs";
 
@@ -14,7 +32,22 @@ const { happyDOM, innerWidth } = window as unknown as {
 };
 afterEach(() => act(() => happyDOM.setViewport({ width: innerWidth })));
 
-function drawRow(width: number, onSelect: (tab: IssueTab) => void = () => {}) {
+const PLAN = { ...specArtifact, id: "plan-1", primary: false, slug: "plan" };
+const planned: IssueDetails = {
+  ...issue,
+  artifact_count: 2,
+  artifacts: [specArtifact, PLAN],
+  plan_artifact_id: PLAN.id,
+};
+const block = (id: string, type: string) => ({ id, type }) as unknown as ArtifactBlock;
+
+function drawRow(
+  width: number,
+  {
+    onSelect = () => {},
+    views = "tree",
+  }: { onSelect?: (tab: IssueTab) => void; views?: TreeViewsDrawn } = {}
+) {
   happyDOM.setViewport({ width });
   const client = new QueryClient({
     defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY } },
@@ -28,15 +61,32 @@ function drawRow(width: number, onSelect: (tab: IssueTab) => void = () => {}) {
     rows: [],
     total: 0,
   });
+  client.setQueryData(conversationTreeQuery("CORE-1").queryKey, {
+    pageParams: [null],
+    pages: [conversationPage(sampleNodes())],
+  });
+  client.setQueryData(issueCoverageQuery("CORE-1").queryKey, {
+    requirements: Array.from({ length: 10 }, (_, index) => ({ block_id: `r-${index}` })),
+  } as unknown as IssueCoverage);
+  client.setQueryData(standingResultsQuery("CORE-1", false).queryKey, {
+    checks: Array.from({ length: 20 }, (_, index) => ({ id: `c-${index}` })),
+  } as unknown as IssueCheckResults);
+  client.setQueryData(issueDecisionsQuery("CORE-1", true).queryKey, {
+    entries: Array.from({ length: 4 }, (_, index) => ({ ref: `d-${index}` })),
+  } as unknown as IssueDecisions);
+  client.setQueryData(artifactBlocksQuery(PLAN.id).queryKey, [
+    block("p-1", "plan_task"),
+    block("p-2", "paragraph"),
+    block("p-3", "plan_task"),
+  ]);
   return render(
     <QueryClientProvider client={client}>
       <NewIssueTabs
         activeTab="spec"
-        artifactCount={2}
-        issueKey="CORE-1"
+        issue={planned}
         onBeforeTabChange={() => {}}
         onSelect={onSelect}
-        threads
+        page={{ threads: true, tree: true, views, works: true, written: views !== "tree" }}
       />
     </QueryClientProvider>
   );
@@ -53,10 +103,10 @@ const inTheMenu = async () =>
 const EIGHT = [
   "Dashboard",
   "Conversation",
-  "Spec",
-  "Verification",
-  "Decisions",
-  "Plan",
+  "Spec 3",
+  "Verification 2",
+  "Decisions 4",
+  "Plan 2",
   "Threads",
   "Artifacts 2",
 ];
@@ -65,7 +115,7 @@ const KEPT = ["Activity", "Collaborators"];
 test("above 1024 px the row's eight tabs stand in their order, and the menu keeps the two that leave the page", async () => {
   const user = userEvent.setup();
   const chosen: IssueTab[] = [];
-  drawRow(1025, (tab) => chosen.push(tab));
+  drawRow(1025, { onSelect: (tab) => chosen.push(tab) });
   expect(inTheRow()).toEqual(EIGHT);
   await user.click(screen.getByRole("button", { name: "More" }));
   expect(await inTheMenu()).toEqual(KEPT);
@@ -77,6 +127,16 @@ test("at 1024 px one control reads the open tab and holds every tab", async () =
   const user = userEvent.setup();
   drawRow(1024);
   expect(inTheRow()).toEqual([]);
-  await user.click(screen.getByRole("button", { name: "Spec" }));
+  await user.click(screen.getByRole("button", { name: "Spec 3" }));
   expect(await inTheMenu()).toEqual([...EIGHT, ...KEPT]);
+});
+
+test.each([
+  ["the tree", "tree", ["Spec 3", "Verification 2"]],
+  ["the written documents", "today", ["Spec 10", "Verification 20"]],
+  ["both", "both", ["Spec 13", "Verification 22"]],
+  ["a view it does not know yet", "wait", ["Spec", "Verification"]],
+] as const)("Spec and Verification count the entries of %s", (_, views, counted) => {
+  drawRow(1025, { views });
+  expect(inTheRow().slice(2, 4)).toEqual([...counted]);
 });

@@ -4,6 +4,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { issue } from "../margin/margin-fixture";
 import { buildIssuePath, type IssueTab } from "../refs/page-routes";
 import { IssueTabs } from "./IssueTabs";
 import { issueTabs } from "./issue-tab-list";
@@ -15,10 +16,10 @@ function TabsHarness() {
     <>
       <IssueTabs
         activeTab={location.pathname.split("/").at(-1) as IssueTab}
-        artifactCount={2}
-        issueKey="CORE-1"
+        issue={{ ...issue, artifact_count: 2 }}
         onBeforeTabChange={() => {}}
         onSelect={(kind) => navigate(buildIssuePath({ key: "CORE-1", kind }))}
+        page={{ threads: false, tree: false, views: "today", works: false, written: true }}
       />
       <output data-testid="location">{location.pathname}</output>
     </>
@@ -27,7 +28,7 @@ function TabsHarness() {
 
 test("the one row holds the conversation and its four documents after Dashboard, then Threads where the issue has them, then the rest", () => {
   const labels = (threads: boolean, waiting = 0) =>
-    issueTabs(0, threads, waiting).map((tab) =>
+    issueTabs(threads, { threads: waiting }).map((tab) =>
       tab.count === undefined ? tab.label : `${tab.label} ${tab.count}`
     );
   const before = ["Dashboard", "Conversation", "Spec", "Verification", "Decisions", "Plan"];

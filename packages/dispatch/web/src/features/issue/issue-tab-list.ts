@@ -1,60 +1,58 @@
 import { useMemo } from "react";
 
+import type { IssueDetails } from "../../api/types";
 import type { TabDefinition } from "../../components/Tabs";
 import { useThreadsWaiting } from "../issue-threads/waiting";
 import type { IssueTab } from "../refs/page-routes";
+import type { ConversationPage } from "./conversation-switch";
 
 export interface IssueTabRowProps {
   readonly activeTab: IssueTab;
-  readonly artifactCount: number;
-  readonly issueKey: string;
+  readonly issue: IssueDetails;
   readonly onBeforeTabChange: () => void;
   readonly onSelect: (tab: IssueTab) => void;
-  readonly threads?: boolean;
+  readonly page: ConversationPage;
 }
+
+export type TabCounts = { readonly [Tab in IssueTab]?: number | undefined };
+
+const TABS: readonly TabDefinition<IssueTab>[] = [
+  { id: "dashboard", label: "Dashboard" },
+  { id: "conversation", label: "Conversation" },
+  { id: "spec", label: "Spec" },
+  { id: "verification", label: "Verification" },
+  { id: "decisions", label: "Decisions" },
+  { id: "plan", label: "Plan" },
+  { id: "threads", label: "Threads" },
+  { id: "artifacts", label: "Artifacts" },
+  { id: "children", label: "Children" },
+  { id: "activity", label: "Activity" },
+  { id: "collaborators", label: "Collaborators" },
+];
+
+export const ISSUE_TAB_LABELS: readonly string[] = issueTabs(false).map((tab) => tab.label);
 
 /** The one list of the issue's tabs, whatever row the frame draws them in. */
-export function useIssueTabs({
-  artifactCount,
-  issueKey,
-  threads = false,
-}: Pick<
-  IssueTabRowProps,
-  "artifactCount" | "issueKey" | "threads"
->): readonly TabDefinition<IssueTab>[] {
-  const waiting = useThreadsWaiting(issueKey, threads);
+export function issueTabs(
+  threads: boolean,
+  counts: TabCounts = {}
+): readonly TabDefinition<IssueTab>[] {
+  return TABS.filter(({ id }) => threads || id !== "threads").map((tab) => {
+    const count = counts[tab.id] ?? 0;
+    return count === 0 ? tab : { ...tab, count };
+  });
+}
+
+/** `views` must be held by its caller from one draw to the next. */
+export function useIssueTabs(
+  { issue, page }: Pick<IssueTabRowProps, "issue" | "page">,
+  views?: TabCounts
+): readonly TabDefinition<IssueTab>[] {
+  const shown = page.threads === true;
+  const threads = useThreadsWaiting(issue.key, shown);
+  const artifacts = issue.artifact_count ?? issue.artifacts?.length;
   return useMemo(
-    () => issueTabs(artifactCount, threads, waiting),
-    [artifactCount, threads, waiting]
+    () => issueTabs(shown, { ...views, artifacts, threads }),
+    [artifacts, shown, threads, views]
   );
 }
-
-export function issueTabs(
-  artifactCount: number,
-  threads = false,
-  waiting = 0
-): readonly TabDefinition<IssueTab>[] {
-  return [
-    { id: "dashboard", label: "Dashboard" },
-    { id: "conversation", label: "Conversation" },
-    { id: "spec", label: "Spec" },
-    { id: "verification", label: "Verification" },
-    { id: "decisions", label: "Decisions" },
-    { id: "plan", label: "Plan" },
-    ...(threads
-      ? [
-          waiting === 0
-            ? ({ id: "threads", label: "Threads" } as const)
-            : ({ count: waiting, id: "threads", label: "Threads" } as const),
-        ]
-      : []),
-    artifactCount === 0
-      ? { id: "artifacts", label: "Artifacts" }
-      : { id: "artifacts", label: "Artifacts", count: artifactCount },
-    { id: "children", label: "Children" },
-    { id: "activity", label: "Activity" },
-    { id: "collaborators", label: "Collaborators" },
-  ];
-}
-
-export const ISSUE_TAB_LABELS: readonly string[] = issueTabs(0).map((tab) => tab.label);

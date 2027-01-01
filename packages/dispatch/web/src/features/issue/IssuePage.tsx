@@ -568,11 +568,10 @@ function IssueDetail({
     <>
       <TabRow
         activeTab={activeTab}
-        artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
-        issueKey={issueKey}
+        issue={issue.data}
         onBeforeTabChange={keepScroll}
         onSelect={showTab}
-        threads={conversationPage.threads === true}
+        page={conversationPage}
       />
       {issue.isError || state.isError ? (
         <div className={BELOW_THE_TABS}>
