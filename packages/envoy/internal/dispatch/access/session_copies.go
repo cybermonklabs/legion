@@ -19,6 +19,16 @@ func SomebodyMissesSQL(keyExpr string) string {
 	or exists (select from public.people where member_kind is distinct from 'full'))`
 }
 
+// ProjectIsPrivate says whether project is private now. One that is not there, and no project, are not.
+func ProjectIsPrivate(ctx context.Context, q store.Queryer, project string) (private bool, err error) {
+	err = q.QueryRow(ctx, Marker+`ProjectIsPrivate */
+		select exists (select from public.projects named where named.key = $1 and named.visibility = 'private')`, project).Scan(&private)
+	if err != nil {
+		return false, fmt.Errorf("read whether project %q is private: %w", project, err)
+	}
+	return private, nil
+}
+
 // SessionCopy is the copy of an event that goes to a session, and the project of that event.
 type SessionCopy struct{ Session, Project string }
 

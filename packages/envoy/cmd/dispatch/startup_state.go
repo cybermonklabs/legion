@@ -85,6 +85,7 @@ type startupState struct {
 	agentStream      agentstream.Source
 	agentPublisher   core.AgentPublisher
 	natsAccess       natsAccesses
+	envoyDirectory   func(*dispatchenvoy.Client) dispatchenvoy.Directory
 	roleSender       rolesend.Sender
 
 	database                  *store.Store
