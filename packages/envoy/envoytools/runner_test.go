@@ -326,17 +326,13 @@ func TestEachAddedToolServesItsFixtureSchemaAndRefusesItsBadCall(t *testing.T) {
 			}
 			sameJSON(t, want.Name+" input schema without descriptions", string(got), string(want.Schema))
 			before := len(r.Listener.Requests())
-			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: want.Name, Arguments: want.Bad.Arguments})
-			if err != nil {
-				t.Fatalf("%s bad call: protocol error %v; want a tool error", want.Name, err)
-			}
-			text := result.Content[0].(*mcp.TextContent).Text
+			text, failed := call(t, session, want.Name, want.Bad.Arguments)
 			header := fmt.Sprintf("%s was not called: %d problem", want.Name, want.Bad.Problems)
 			if want.Bad.Problems != 1 {
 				header += "s"
 			}
-			if !result.IsError || strings.Split(text, "\n")[0] != header {
-				t.Errorf("%s bad call: %q (error %t); want an error result that starts %q", want.Name, text, result.IsError, header)
+			if !failed || strings.Split(text, "\n")[0] != header {
+				t.Errorf("%s bad call: %q (error %t); want an error result that starts %q", want.Name, text, failed, header)
 			}
 			if n := len(r.Listener.Requests()) - before; n != 0 {
 				t.Errorf("%s bad call made %d listener requests, want none", want.Name, n)

@@ -279,7 +279,8 @@ func TestSessionsSelectAMachineByIDHostOrLabel(t *testing.T) {
 	}
 	var ids []string
 	for _, item := range items {
-		ids = append(ids, item["session_id"].(string))
+		id, _ := item["session_id"].(string)
+		ids = append(ids, id)
 		for name := range item {
 			if !slices.Contains(todaysSessionMembers, name) {
 				t.Errorf("member %s is not one of today's session members", name)
