@@ -95,7 +95,6 @@ type turn struct {
 	found   map[turnLock]bool
 
 	aged     bool
-	sharedAt turnLock
 	released map[turnLock]turnMode
 
 	gaveBack    uint64
@@ -202,7 +201,7 @@ func (q *turnQueue) mayTry(t *turn, inLine bool) bool {
 func (q *turnQueue) mayStand(t *turn) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return len(t.known) > 0 && !t.yields() && q.mayGo(t, true)
+	return len(t.known) > 0 && !slices.ContainsFunc(t.order, t.yieldsAt) && q.mayGo(t, true)
 }
 
 func (q *turnQueue) claimKnown(t *turn, inLine bool) bool {
@@ -266,43 +265,42 @@ func (q *turnQueue) keepBusyAlone(t *turn) {
 	if busy == (turnLock{}) && !t.found[turnLock{rows: true}] && len(t.order) > 0 {
 		busy = t.order[0]
 	}
-	var kept, left []turnLock
-	for _, lock := range t.order {
-		if lock.isOf(busy) {
-			kept = append(kept, lock)
-		} else {
-			left = append(left, lock)
-			t.released[lock] = max(t.released[lock], t.known[lock])
-		}
+	left := t.besides(busy)
+	for _, lock := range left {
+		t.released[lock] = max(t.released[lock], t.known[lock])
 	}
-	t.order = kept
+	t.order = slices.DeleteFunc(t.order, func(lock turnLock) bool { return !lock.isOf(busy) })
 	q.leave(t, left)
-	if len(kept) == 0 {
+	if len(t.order) == 0 {
 		q.turns = slices.DeleteFunc(q.turns, func(other *turn) bool { return other == t })
 	}
-	if busy.owner == (Owner{}) && t.known[busy] == turnExclusive {
-		t.known[busy], t.sharedAt = turnShared, busy
-	}
+}
+
+func (t *turn) besides(busy turnLock) []turnLock {
+	return slices.DeleteFunc(slices.Clone(t.order), func(lock turnLock) bool { return lock.isOf(busy) })
 }
 
 func (l turnLock) isOf(busy turnLock) bool {
 	return l == busy || l.owner != (Owner{}) && l.owner == busy.owner
 }
 
-func (t *turn) yields() bool { return t.aged && t.known[t.sharedAt] == turnShared }
+func (t *turn) needsAloneWhatOthersShare(lock turnLock) bool {
+	return lock.owner == (Owner{}) && t.known[lock] == turnExclusive
+}
 
-func (q *turnQueue) yields(t *turn) bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return t.yields()
+func (t *turn) yieldsAt(lock turnLock) bool { return t.aged && t.needsAloneWhatOthersShare(lock) }
+
+func (t *turn) stopsOthersAs(lock turnLock) turnMode {
+	if t.yieldsAt(lock) {
+		return turnShared
+	}
+	return t.known[lock]
 }
 
 func (q *turnQueue) hasToRelease(t *turn) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	first := t.order[0]
-	return first.owner == (Owner{}) && t.known[first] == turnExclusive ||
-		slices.ContainsFunc(t.order, func(lock turnLock) bool { return !lock.isOf(first) })
+	return t.needsAloneWhatOthersShare(t.order[0]) || len(t.besides(t.order[0])) > 0
 }
 
 func (q *turnQueue) endRound(t *turn) {
@@ -501,7 +499,7 @@ func (q *turnQueue) knownInOrder(t *turn) []turnWant {
 	wants := make([]turnWant, 0, len(t.order))
 	firsts, places := map[turnWant]int{}, map[turnLock]int{}
 	for place, lock := range t.order {
-		if lock.load != "" || t.yields() {
+		if lock.load != "" {
 			continue
 		}
 		want := turnWant{lock: lock, mode: t.known[lock], turnAsk: t.asks[lock]}

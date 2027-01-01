@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/notice/schedule.go b/packages/envoy/internal/fanout/notice/schedule.go
+--- a/packages/envoy/internal/fanout/notice/schedule.go
++++ b/packages/envoy/internal/fanout/notice/schedule.go
+@@ -165,7 +165,7 @@
+ 
+ func (s *schedule) passed(now time.Time, logSeq uint64, storedAt int64) {
+ 	s.place = logSeq
+-	s.hasPassedBorder = s.hasPassedBorder || !s.border.IsZero() && storedAt >= s.border.UnixNano()
++	s.hasPassedBorder = s.hasPassedBorder || !s.border.IsZero()
+ 	s.release(now)
+ }
+ 

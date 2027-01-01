@@ -419,6 +419,7 @@ func (m *sessionRelays) expiryCreating(sessionID string) (start bus.SessionConsu
 		return bus.SessionConsumerStart{}, false
 	}
 	entry, state := m.sessions.Lookup(sessionID)
+	entry = m.delivery.ofStay(sessionID, entry)
 	start, creating = m.delivery.startInFlight(sessionID)
 	if !creating && state == session.Live {
 		start, creating = m.delivery.consumers.StartUnderWay(sessionID)
@@ -426,7 +427,7 @@ func (m *sessionRelays) expiryCreating(sessionID string) (start bus.SessionConsu
 	if entry.ConsumerCreatedAt.After(start.PriorCreated) {
 		return bus.SessionConsumerStart{}, false
 	}
-	return startNoLater(start, entry.PromisedStart()), creating
+	return m.delivery.toldStart(sessionID, start, entry.PromisedStart()), creating
 }
 
 func (m *sessionRelays) expiryStarted(sessionID string) (started, relayed bool) {

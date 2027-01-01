@@ -86,7 +86,7 @@ func TestGoalRunSliceRequiresACompletePopulation(t *testing.T) {
 			defer server.Close()
 			client := apiClient{http: server.Client(), github: server.URL}
 			start := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
-			_, err := client.goalRunSlice(t.Context(), "acme/widgets", "merge_group", start, start.Add(24*time.Hour))
+			_, err := client.goalRunSlice(t.Context(), "acme/widgets", "ci.yaml", "merge_group", start, start.Add(24*time.Hour))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected %s, got %v", tc.want, err)
 			}
@@ -96,6 +96,7 @@ func TestGoalRunSliceRequiresACompletePopulation(t *testing.T) {
 
 func TestGoalRunsListTheBotsPushRuns(t *testing.T) {
 	t.Parallel()
+	const workflow = "verify-repository.yml"
 	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	staging := "automation/merge-bot/019404f0-0000-7000-8000-000000000001/1"
 	runs := []workflowRun{
@@ -104,10 +105,20 @@ func TestGoalRunsListTheBotsPushRuns(t *testing.T) {
 		{ID: 3, Event: "workflow_dispatch", HeadBranch: staging, CreatedAt: at},
 		{ID: 4, Event: "merge_group", HeadBranch: "gh-readonly-queue/main/pr-1-abc", CreatedAt: at},
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serveCappedGoalRuns(t, w, r, runs) }))
+	for i := range runs {
+		runs[i].Path = ".github/workflows/" + workflow
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/actions/workflows/verify-repository.yml/runs" {
+			t.Errorf("requested %s, want the configured workflow", r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		serveCappedGoalRuns(t, w, r, runs)
+	}))
 	defer server.Close()
 	client := apiClient{http: server.Client(), github: server.URL}
-	got, err := client.goalRuns(t.Context(), "acme/widgets", at.Add(-time.Hour), at.Add(time.Hour))
+	got, err := client.goalRuns(t.Context(), "acme/widgets", workflow, at.Add(-time.Hour), at.Add(time.Hour))
 	ids := []int64{}
 	for _, run := range got {
 		ids = append(ids, run.ID)
@@ -129,10 +140,13 @@ func TestGoalJudgesAWindowOfStagingPushRunsAlone(t *testing.T) {
 		{ID: 4, Event: "push", HeadBranch: staging(4), Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: at.Add(48 * time.Hour)},
 		{ID: 5, Event: "push", HeadBranch: "feature", Attempt: 1, Status: "completed", Conclusion: "cancelled", CreatedAt: at},
 	}
+	for i := range runs {
+		runs[i].Path = ".github/workflows/ci.yaml"
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serveCappedGoalRuns(t, w, r, runs) }))
 	defer server.Close()
 	client := apiClient{http: server.Client(), github: server.URL}
-	got, err := client.goalRuns(t.Context(), "acme/widgets", goalWeekStart, goalWeekStart.Add(7*24*time.Hour))
+	got, err := client.goalRuns(t.Context(), "acme/widgets", "ci.yaml", goalWeekStart, goalWeekStart.Add(7*24*time.Hour))
 	ids := []int64{}
 	for _, run := range got {
 		ids = append(ids, run.ID)
