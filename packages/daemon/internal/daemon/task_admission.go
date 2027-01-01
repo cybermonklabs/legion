@@ -265,6 +265,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			w.oweListed(*records[fact.Key], fact, err)
 		}
 	}
+	if candidates, summaries, err = w.leaveOutUnderUnreadStop(ctx, records, ancestry, candidates, summaries); err != nil {
+		return err
+	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
 	ctx, err = w.readTaskGrantChecks(ctx)
 	if err != nil {
@@ -319,6 +322,39 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		w.admission.QueueRetainedListings(ctx, retained)
 		return nil
 	})
+}
+
+func (w *workflowRuntime) leaveOutUnderUnreadStop(ctx context.Context, records map[string]*record.Issue, shown ancestry,
+	candidates []intake.DispatchIssue, summaries []dispatch.IssueSummary) ([]intake.DispatchIssue, []dispatch.IssueSummary, error) {
+	if w.taskIssues == nil || w.engine == nil {
+		return candidates, summaries, nil
+	}
+	left := map[string]string{}
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		for _, fact := range candidates {
+			if records[fact.Key] != nil || len(fact.Ancestry) == 0 {
+				continue
+			}
+			unread, err := w.ancestorThatLeftUnread(ctx, tx, record.Issue{Key: fact.Key, Project: w.dispatchProject}, fact.Ancestry, shown)
+			if err != nil {
+				return err
+			}
+			if unread != "" {
+				left[fact.Key] = unread
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, nil, err
+	}
+	for key, unread := range left {
+		w.log.Info("workflow: an issue seen for the first time joins no tree that has left the workflow, so it is read again after that tree",
+			"issue", key, "left", unread)
+		w.wakeIssueReconcile(unread)
+		w.wakeIssueReconcile(key)
+	}
+	return slices.DeleteFunc(candidates, func(fact intake.DispatchIssue) bool { return left[fact.Key] != "" }),
+		slices.DeleteFunc(summaries, func(summary dispatch.IssueSummary) bool { return left[summary.Key] != "" }), nil
 }
 
 func rootLostItsLabel(recorded *record.Issue, listed intake.DispatchIssue) bool {
