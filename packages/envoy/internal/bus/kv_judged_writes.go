@@ -9,6 +9,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
+var errCreateOptions = errors.New("no create of a key takes an option")
+
 type judgedWrites struct {
 	jetstream.KeyValue
 	streams      jetstream.JetStream
@@ -29,7 +31,7 @@ func (w judgedWrites) Update(ctx context.Context, key string, value []byte, last
 
 func (w judgedWrites) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
 	if len(opts) > 0 {
-		return w.KeyValue.Create(ctx, key, value, opts...)
+		return 0, errCreateOptions
 	}
 	return createOverMarker(
 		func(last uint64) (uint64, error) { return w.Update(ctx, key, value, last) },
