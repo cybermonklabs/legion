@@ -212,6 +212,8 @@ func TestAChainMadeByHandIsNotJudgedByTheReviewDecisionOfItsBaseBranch(t *testin
 			[]func(*mergewindow.PullRequest){decision("APPROVED"), reviewsRequired(mergewindow.ReviewRules{Approvals: 2})}, awaits},
 		{"approved, where main's rules require a code owner's review",
 			[]func(*mergewindow.PullRequest){decision("APPROVED"), reviewsRequired(mergewindow.ReviewRules{CodeOwners: true})}, awaits},
+		{"approved, where main's rules require a team's review",
+			[]func(*mergewindow.PullRequest){decision("APPROVED"), reviewsRequired(mergewindow.ReviewRules{RequiredReviewers: true})}, awaits},
 		{"approved, with a required check that failed", []func(*mergewindow.PullRequest){decision("APPROVED"), failing},
 			mergewindow.Readiness{Failed: "ci-ok"}},
 		{"unanswered, where main's rules require no review", []func(*mergewindow.PullRequest){decision("NONE"), noReview},
