@@ -171,3 +171,18 @@ test("a page of a read from before a put-off copy began the reading anew brings 
   b.answer(b.send(read), { ...page([copy(1)]), gaps: [gap] });
   expect(rests(b)).toEqual([waits]);
 });
+
+test("a put-off copy that another program of the host has handled holds what stands behind it, and one handled here does not", () => {
+  for (const isHere of [false, true]) {
+    const b = begins(1, 2);
+    gives(b, item(1));
+    gives(b, item(2));
+    says(b, item(2), "not-now");
+    if (!isHere) b.host = { ...b.host, handled: new Set([ID(1)]) };
+    b.now += 5_000;
+    says(b, item(1), isHere ? "done" : "not-now");
+    expect(rests(b)).toEqual(isHere ? [late] : []);
+    b.now += 5_000;
+    expect(rests(b)).toEqual([late]);
+  }
+});

@@ -198,8 +198,8 @@ export const FOUND_CONTROLS: readonly Control[] = [
     /^calls: a read asks which mailbox stands, and no other one has been named/,
     [
       "session-answers.ts",
-      ' || ("refusal" in answer && mailbox_id === naming?.store)) return;',
-      ") return;",
+      "|| mailbox_id === naming?.store) return;",
+      '|| ("result" in answer && mailbox_id === naming?.store)) return;',
     ]
   ),
   only(

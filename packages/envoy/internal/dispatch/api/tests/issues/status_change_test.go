@@ -398,7 +398,7 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	ctx := context.Background()
 	for _, project := range []string{"ALPHA", "BETA"} {
-		if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+		if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}
@@ -541,7 +541,7 @@ func (server statusChangeServer) Seed(t *testing.T, title, status, parent string
 
 func (server statusChangeServer) createProject(t *testing.T) {
 	t.Helper()
-	if created := server.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": server.project, "name": server.project}); created.Code != http.StatusCreated {
+	if created := server.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": server.project, "name": server.project}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project %s on %s: status=%d body=%s", server.project, server.name, created.Code, created.Body.String())
 	}
 }
@@ -1067,7 +1067,7 @@ func TestTheOptionsRideARouteOfTheirOwn(t *testing.T) {
 			rig := testserver.NewRuleRig(t, on)
 			parent := rig.File(t, "Parent patched with an option", "in_progress", "")
 			child := rig.File(t, "Child the option would move", "todo", parent)
-			write := apitest.PatchOf(parent, map[string]any{"status": "done", "include_children": true})
+			write := apitest.RuleWrite{Method: http.MethodPatch, Path: "/api/v1/issues/" + parent, Body: map[string]any{"status": "done", "include_children": true}}
 			response := rig.Send(t, write)
 			if on {
 				requireRuleRefusal(t, write.String(), response, []ruleHolder{

@@ -399,3 +399,29 @@ func TestACanceledSessionPullSendsNoRequest(t *testing.T) {
 		t.Fatalf("the live Next answered sequence %d, %v; want %d", got.msg.StreamSeq, got.err, stored)
 	}
 }
+
+func TestAPullOnTheClientsDefaultsExpiresAfter30SecondsWithAHeartbeatEach15(t *testing.T) {
+	t.Parallel()
+	_, consumers := sessionConsumersOnStream(t)
+	const session = "ses_pull_defaults"
+	if _, err := consumers.Ensure(context.Background(), session, []string{contracts.LegacyAgentSubject(session)}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	name, _ := SessionConsumerName(session)
+	tap := tapRequests(t, consumerAPI("MSG.NEXT", name))
+	pull, err := consumers.Pull(testwait.Context(t), session, fixedName(t, session))
+	if err != nil {
+		t.Fatalf("pull %s: %v", session, err)
+	}
+	t.Cleanup(pull.Stop)
+	var asked struct {
+		Expires   time.Duration `json:"expires"`
+		Heartbeat time.Duration `json:"idle_heartbeat"`
+	}
+	if err := json.Unmarshal(tap.next(t, "the pull's first request").Data, &asked); err != nil {
+		t.Fatalf("decode the pull's first request: %v", err)
+	}
+	if asked.Expires != 30*time.Second || asked.Heartbeat != 15*time.Second {
+		t.Fatalf("the pull asked for an expiry of %s and a heartbeat of %s, want 30 s and 15 s", asked.Expires, asked.Heartbeat)
+	}
+}

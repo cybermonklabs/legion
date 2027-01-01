@@ -24,6 +24,7 @@ type connectionState struct {
 	issue         issueRead
 	added         bool
 	admission     *schemaAdmission
+	config        websocket.ConnectionConfig
 	page          *pageAwareness
 	held          *roomState
 	previousHolds []*roomState
@@ -443,7 +444,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			return err
 		}
 	}
-	owed, _, err := readOwedSettlement(ctx, rooms, room)
+	owed, err := settlementPending(ctx, rooms, room)
 	if err != nil {
 		return err
 	}
@@ -641,17 +642,27 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		return false, false, false
 	}
 	origin, published := logged.Origin.(*liveWriteOrigin)
-	_, remote := logged.Origin.(*remoteUpdateOrigin)
+	others, remote := logged.Origin.(*remoteUpdateOrigin)
+	if remote {
+		instance.cursor.othersMeasured.Store(others.through)
+	}
+	othersMeasured := instance.cursor.othersMeasured.Load()
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
 	if !published && !remote && held {
 		var entries []parkedBytes
+		var credit *UpdateCredit
+		if wroteWhileWaiting(logged.Parked, logged.Guarded) {
+			credit = s.unchangedCredit(room, logged.Origin, &instance.hold)
+		}
 		if len(logged.Parked) > 0 {
 			seq, admission := instance.queueParked(logged.Origin)
-			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: seq, admission: admission})
+			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: seq, admission: admission,
+				othersMeasured: othersMeasured, credit: credit})
 		}
 		if len(logged.Guarded) > 0 {
 			seq, admission := instance.queueParked(logged.Origin)
-			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, origin: logged.Origin, admission: admission, seq: seq})
+			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, origin: logged.Origin, admission: admission, seq: seq,
+				othersMeasured: othersMeasured, credit: credit})
 		}
 		state := s.lockState(room)
 		state.parked = append(state.parked, entries...)
@@ -667,6 +678,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		resident:       instance.resident,
 		observed:       time.Now(),
 		admission:      instance.senderAdmission(logged.Origin),
+		othersMeasured: othersMeasured,
 	}
 	if _, landing := logged.Origin.(*crdt.GuardedLanding); landing {
 		if ranges, err := insertedRanges(logged.Update); err == nil {
@@ -765,9 +777,6 @@ func (s *Service) unchangedCredit(room string, origin any, hold *roomHold) *Upda
 	}
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
-	if state.liveWriter == nil {
-		return nil
-	}
 	return &UpdateCredit{service: s, room: room, state: state, record: connectedCreditLocked(state), hold: hold}
 }
 

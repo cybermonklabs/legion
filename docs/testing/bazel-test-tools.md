@@ -27,7 +27,7 @@ Neither target carries a `manual`, `ci-excluded` or `ci-inner` tag: `bazel test`
 The `sh_binary` runs `bazel/go/by-hand.sh`, which sets `TEST_SRCDIR`, `TEST_WORKSPACE` and `GO_TEST_RUN_FROM_BAZEL`, so the binary runs from its package's directory as it does under `bazel test`.
 The base test target `of` leaves those tests out with its `-test.skip`, as `refs_test` does with `anchored(MEASUREMENTS)`.
 `bazel/go/go_name_lists.py` reads `name` as the public owner of the tests it selects, so the base target's `-test.skip` of them names no test without an owner, and the daemon Go Job prints `NOT RUN BY CI` with `name` for each of them that a step runs.
-`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` alone; a package elsewhere first widens it.
+`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` and to `packages/envoy/cmd/dispatch`; a package elsewhere first widens it.
 A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.
@@ -85,9 +85,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   That action runs the pinned GNU tar binary without the package's shell wrapper and keys on `host-runtime.json`, the Debian repository's record of the libraries resolved on the Bazel client.
   The execution image supplies the dynamic loader and shared libraries.
 
-  Register `pmdoc_comparison_proxy` after the existing `use_repo_rule` declarations in `MODULE.bazel` to preserve their canonical repository names.
+  Register `pmdoc_comparison_proxy` and `skew_packs` (`bazel/skew_packs.bzl`) after the existing `use_repo_rule` declarations in `MODULE.bazel` to preserve their canonical repository names.
   Bazel 8.9 assigns those names in declaration order.
-  Moving the comparison proxy ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
+  Moving either of them ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
 
 - `go_sdk` is the same Go SDK with no module source, no `//:go_work` and no caches of its own: a target that loads or builds packages with it sets `GOCACHE`, `GOMODCACHE` and `GOPATH` under `TEST_TMPDIR`, or also names `go_stdlib`, which sets all three.
   Without them, `ci` hands the test the runner's own caches.

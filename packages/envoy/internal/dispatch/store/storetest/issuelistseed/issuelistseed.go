@@ -15,10 +15,12 @@
 // newest event id, and it writes last_seq, last_event_at and last_event_at_seq as the broker's
 // append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
 // progress as the boot's reconciliation leaves it (issueColumns). Production, Tenth, Scale, Sized
-// and AccessTree fill issue_resolved and priority_members through the functions their triggers
-// call, in batches, and session_titles in one statement, and the three hold the rows the triggers
-// would write. The fixture freezes the SQL and JSON shapes shared with the base server, without
-// importing its domain packages, so the same corpus builds against both versions.
+// and the access trees fill issue_resolved and priority_members through the functions their
+// triggers call, in batches, and session_titles in one statement, and the three hold the rows the
+// triggers would write. The fixture freezes the SQL and JSON shapes shared with the base server,
+// without importing its domain packages, so the same corpus builds against both versions: on a
+// schema without issue_resolved_recompute the seed leaves every trigger on, and it turns off no
+// trigger that the schema lacks.
 //
 // What each row holds is decided in Go first (layout.go) from the profile and each issue's key
 // alone, nothing drawn at random, so every run writes the same corpus: the same keys, statuses,
@@ -26,9 +28,11 @@
 // these that no issue list reads are left out: no issue has a document, an ask or a comment, or
 // the graph node its create writes (graphstore), no project has its project.created event, no
 // architecture import appends its events, and no priority's write appends its ownerless
-// `priority.updated` (the store's own write appends none either). Seed vacuums nothing: a caller
-// that reads plans over the corpus runs `vacuum (analyze)` once it is written, as listseed's
-// callers do.
+// `priority.updated` (the store's own write appends none either). No project has a controller, so
+// the triggers that write a controller's feeds (events_controller_feed) would write nothing, and a
+// profile that fills its tables in batches turns them off too, which saves their query for each
+// create, close and change of priority. Seed vacuums nothing: a caller that reads plans over the
+// corpus runs `vacuum (analyze)` once it is written, as listseed's callers do.
 package issuelistseed
 
 import (
@@ -60,7 +64,7 @@ func begin(ctx context.Context, db DB) (pgx.Tx, error) {
 }
 
 // Profile is a corpus Seed writes: Production, ProductionAt(n), Tenfold, Tenth, AccessTree,
-// Scale(n) or Sized(n).
+// SmallAccessTree, Scale(n) or Sized(n).
 type Profile struct {
 	name   string
 	issues int
@@ -120,6 +124,10 @@ var (
 	// 32 links in PA, the deepest a write allows; one of the tree's leaves has no
 	// event. Its issues carry Production's per-issue fields.
 	AccessTree = Profile{name: "access-tree"}
+	// SmallAccessTree is AccessTree with 400 issues under its root in place of 900, still 6 levels
+	// deep and more than one page of 250 for the outsider: for a test that reads the whole list many
+	// times.
+	SmallAccessTree = Profile{name: "small-access-tree"}
 )
 
 // Scale is one project, PS, of n issues in Production's per-issue shape, its trees and priority
@@ -266,7 +274,9 @@ func layoutOf(profile Profile) (*layout, error) {
 	case profile.name == "sized":
 		return sizedLayout(profile), nil
 	case profile == AccessTree:
-		return accessTreeLayout(), nil
+		return accessTreeLayout(profile, accessTreeIssues), nil
+	case profile == SmallAccessTree:
+		return accessTreeLayout(profile, smallAccessTreeIssues), nil
 	case profile.name == "scale" && profile.issues > maxRankedNumber:
 		return nil, fmt.Errorf("issuelistseed: %s holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
 	case profile.name == "scale" && profile.issues > 0:
@@ -331,6 +341,8 @@ var derivedTriggers = []struct{ table, name string }{
 	{"issue_components", "issue_components_issue_resolved"},
 	{"priority_tuples", "priority_tuples_priority_members"},
 	{"events", "events_session_title"},
+	{"events", "events_controller_feed_lock"},
+	{"events", "events_controller_feed"},
 }
 
 const sessionTitlesStatement = `
@@ -347,11 +359,21 @@ func (l *layout) stopDerivedTriggers(ctx context.Context, tx pgx.Tx) error {
 	if !l.derivedInBatches {
 		return nil
 	}
+	if err := tx.QueryRow(ctx, `select to_regprocedure('public.issue_resolved_recompute(text[],boolean)') is not null`).Scan(&l.derivedInBatches); err != nil || !l.derivedInBatches {
+		return err
+	}
 	return setDerivedTriggers(ctx, tx, "disable")
 }
 
 func setDerivedTriggers(ctx context.Context, tx pgx.Tx, state string) error {
 	for _, trigger := range derivedTriggers {
+		var kept bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from pg_trigger where tgrelid = to_regclass($1) and tgname = $2)`, trigger.table, trigger.name).Scan(&kept); err != nil {
+			return fmt.Errorf("whether the schema has %s: %w", trigger.name, err)
+		}
+		if !kept {
+			continue
+		}
 		if _, err := tx.Exec(ctx, "alter table "+trigger.table+" "+state+" trigger "+trigger.name); err != nil {
 			return fmt.Errorf("%s %s: %w", state, trigger.name, err)
 		}
@@ -575,8 +597,10 @@ func (l *layout) writeIssues(ctx context.Context, tx pgx.Tx) error {
 	if err := copyIssues(ctx, tx, before); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `discard plans`); err != nil {
-		return fmt.Errorf("plan the issue triggers again: %w", err)
+	for _, statement := range []string{"analyze embeddings", "discard plans"} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("plan the issue triggers again: %s: %w", statement, err)
+		}
 	}
 	return copyIssues(ctx, tx, after)
 }

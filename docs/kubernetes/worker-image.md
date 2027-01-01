@@ -32,6 +32,14 @@ It carries:
   Neither is linked into the OMP profile: a plugin both installed and named by `--extension` loads twice, and the image probe refuses an image whose Envoy plugin does.
   A human debugging inside a pod with a bare `omp` has the CodeGraph tool and the repository's extensions but no Legion or Envoy tools unless it passes `--extension /opt/legion/pi-envoy --extension /opt/legion/pi-legion`;
 
+- no Oh My Pi rule as a file.
+  Legion's GitHub API budget rule, `packages/daemon/internal/runtime/omprules/rules/github-api-budget.md`, is compiled into the daemon (`legiond`) by design, and the daemon writes it at each launch of an Oh My Pi role, as the start file `omp-rules/rules/github-api-budget.md` under the generation's private directory (`launcherCommand`, `packages/daemon/internal/runtime/sandbox/launcher.go`).
+  The pod names that `omp-rules` directory as a third `--extension`, after the Envoy and Legion plugins, and Oh My Pi loads each rule in its `rules/`.
+  The launcher refuses a start whose files hold the rule while its command names no such extension of its generation, or whose command names an `omp-rules` extension, of any generation, while its files hold no rule, and the error names the rule and the extension; it writes no file of that generation and starts no process (`CheckLaunchRules`, `packages/daemon/internal/launcher/launchrules.go`).
+  A start with neither, as every Claude Code and Codex start is, passes unchanged.
+  A launcher whose hello does not say `nestedFiles` gets neither the file nor the extension, so a pod of an older image starts as before.
+  Claude Code and Codex roles read no Oh My Pi rule;
+
 - `@sjawhar/pi-dispatch`, packed from that commit's `plugins/pi-dispatch` with the `bun pm pack` step `release.yaml`'s `pi_dispatch_build` job runs, at the version the commit holds, unpacked at `/opt/legion/pi-dispatch`:
   the `dispatch` command (`bin/dispatch`), which the image build runs ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)), and the Dispatch skills.
   No pod names it as an extension;

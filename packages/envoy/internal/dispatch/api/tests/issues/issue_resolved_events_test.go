@@ -535,8 +535,8 @@ func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 		{Key: m, Resolved: new(0), From: r},
 		{Key: mc, Resolved: new(0), From: r},
 	} {
-		read := apitest.ReadResolved(t, handler, want.Key)
-		names.RequireResolvedAs(t, "GET /api/v1/issues/{key} after both writes", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
+		read := apitest.ReadIssue(t, handler, want.Key, "alice")
+		names.RequireResolvedAs(t, "GET /api/v2/issues/{key} after both writes", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
 		event := newest[want.Key]
 		if apitest.PriorityName(event.Payload.ResolvedPriority) != apitest.PriorityName(read.ResolvedPriority) || core.DerefForTest(event.Payload.PriorityFrom) != core.DerefForTest(read.PriorityFrom) {
 			t.Errorf("%s's newest event, its %s, says resolved_priority %s from %s, and its read answers %s from %s: a reader that follows its events holds a priority the tree no longer gives it",

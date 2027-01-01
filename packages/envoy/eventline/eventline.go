@@ -9,7 +9,8 @@
 // A write waits for no output: the Log queues the line, and one goroutine writes the queue to
 // standard error in the order of the lines' numbers, so a standard error that takes nothing holds
 // up no program that writes a line. A line that finds the queue full, by its count of entries or by
-// the bytes they hold, is lost, and its number is a gap.
+// the bytes they hold, is lost, and its number is a gap. A line takes at most the first 4 KiB of each
+// text into the queue (logging.BoundText), so a caller whose text a line holds cannot fill it.
 package eventline
 
 import (
@@ -220,7 +221,7 @@ func Stop() {
 // lines, so a record that must not wait for standard error either takes the lines' path: the
 // listener's census records. A record the queue has no room for is lost, which a record of a
 // sequence of its own shows as a gap there. The queue keeps a copy of r with its message and each
-// string value copied (ownedAttr). Before Start, h writes r at once.
+// string value copied, and bounded as in a line (ownedAttr). Before Start, h writes r at once.
 func Hand(h slog.Handler, r slog.Record) {
 	l := installed.Load()
 	if l == nil {
@@ -376,7 +377,7 @@ func lineRecord(event string, line uint64, attrs []slog.Attr) slog.Record {
 func ownedAttr(a slog.Attr) slog.Attr {
 	switch a.Value.Kind() {
 	case slog.KindString:
-		a.Value = slog.StringValue(strings.Clone(a.Value.String()))
+		a.Value = slog.StringValue(strings.Clone(logging.BoundText(a.Value.String())))
 	case slog.KindGroup:
 		members := slices.Clone(a.Value.Group())
 		for i, member := range members {

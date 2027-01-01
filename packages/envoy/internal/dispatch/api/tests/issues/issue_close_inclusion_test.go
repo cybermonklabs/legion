@@ -63,7 +63,7 @@ func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head strin
 	options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	project := "VCINC"
-	apitest.WantStatus(t, "create the project", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+	apitest.WantStatus(t, "create the project", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": project, "name": "Merge inclusion"}, "alice"), http.StatusCreated)
 	testserver.SetDefaultRepository(t, handler, project, apitest.CloseRepo)
 	tour := &testserver.RouteTour{Handler: handler, Database: database, Served: served, BrokerTokens: broker}

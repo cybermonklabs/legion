@@ -51,8 +51,6 @@ var jsapiLeftOut = []string{
 }
 
 var forwarders = []helper{
-	{pkg: busPackage, name: "readServedStream"},
-	{pkg: busPackage, name: "updateServedStream"},
 	{pkg: busPackage, name: "readStreamServed"},
 	{pkg: busPackage, name: "updateStreamAllowingBatches"},
 	{pkg: busPackage, recv: "KeyReader", name: "Get"},

@@ -7,11 +7,13 @@ title: Background loops
 Do not block in a handler or callback of a process's shared PostgreSQL listener.
 The goroutine that runs them also reads and pings the listener's connection, so a wait in a handler or in the callback of a new connection delays every notification on every channel of that listener, and a long wait holds off the ping that finds a half-open connection.
 
-Each process reads every 50 ms how far the event log has come, and wakes its own readers of the log.
+Each process reads every 125 ms how far the event log has come, and wakes its own readers of the log.
 A notification can be lost, and every transaction that sends one takes the same lock at its commit, so a reader of the log must not depend on one.
 Register a new reader of the log on the process's shared listener for `events.EventsChannel`, which that wake signals, instead of giving it a listener of its own.
+The shared listener sends no `LISTEN` for that channel, though the insert triggers still notify it: with both, each commit would wake each reader twice, once for the notification and once for the read.
+A loop that reads `search_items_queue` registers for `events.SearchQueueChannel`, which that wake also signals while the queue holds a row, so a row that waits wakes no other reader.
 That wake follows a safe horizon that only the wake reads, so a loop that stores a cursor also asks for another pass itself while `Horizon.HeldBack` says that its own horizon is held back.
-The wake also repeats with nothing new to read, for as long as an open write holds that horizon back or the search queue holds a row, so a new loop that pauses after a failure must look for new work before a wake ends its pause.
+The wake also repeats with nothing new to read, for as long as an open write holds that horizon back, so a new loop that pauses after a failure must look for new work before a wake ends its pause.
 A read that says whether an open write still holds the log back costs PostgreSQL several times what the plain read does, so once a write has held it back for 250 ms, the process makes it every 250 ms only.
 
 A transaction takes an event's id before it commits, so events do not become visible in the order of their ids.
@@ -34,6 +36,11 @@ A leased pass of such a timer counts for the period in which it came due, not th
 The passes that record their GitHub reads give `githubreads.Finish` the context from before their own deadline, so that a pass that meets its deadline still records the attempt.
 
 Keep the maintenance sweep's lease name `suggestion-outcomes` while a build that runs that work under that name can serve beside it, so that both builds exclude one another.
+Keep the repeat pass of `meaning_vectors` (`store.MarkMeaningVectorRepeats`) last in the maintenance pass, because with a full queue it takes all the time that is left of the pass's minute.
+A sweep that the end of its maintenance or delivery pass cuts off, or comes before, logs one warning with its name in `sweep`, and a later pass goes on with it.
+The repeat pass is the exception: it stops when less than 5 seconds of its pass are left, and then logs no warning, because a full queue can last for hours.
+The gauge `envoy_dispatch_meaning_vector_repeat_queue_rows` shows the rows that still wait.
+A process that stops in the middle of a pass logs no such warning.
 
 ## Work that two processes share
 
@@ -213,7 +220,7 @@ An unsubscribe does not wait for a callback that is still running, so the intake
 
 ## The delivery reconcile and the architecture import
 
-The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads and records deliveries.
+The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries and of the delivery change log before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads, records deliveries and logs their changes.
 It also does the work of the kept pushes and settlements before that read, because neither needs the settings.
 The rule of the intake says which failures give a kept event up; after any other, the event waits for a later pass, until it is 28 days old.
 A pass takes the 100 events that have waited longest for their next attempt, and moves each one that stays to a later time, so that events that cannot be applied do not hold up the others.

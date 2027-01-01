@@ -4,6 +4,7 @@ import { SESSION, sees } from "./context";
 import { holdingSurely } from "./dropped";
 import { elsewhereFaults } from "./elsewhere";
 import { endingFaults } from "./ending";
+import { isLastTry } from "./ending-owed";
 import { type Asked, type Facts, UNANSWERED_MS, UNREAD } from "./facts";
 import { isForFull } from "./full-page";
 import { gapName } from "./host";
@@ -20,6 +21,9 @@ import { restoredTopics } from "./restoration";
 import { begins } from "./standstill";
 import { callKey, type SessionRequest } from "./types";
 import { surelyWaits, waitsOfCall, waitUntil } from "./waits";
+
+/** @internal The library slows a kind of call down after 64 whose answers settle nothing, so a round has to show before that. */
+const MOST_AT_ONCE = 40;
 
 const goesFreed = (facts: Facts, key: string): Facts => ({
   ...facts,
@@ -56,6 +60,7 @@ export function sentFacts(
           one.id === UNREAD &&
           (verb === "list" ||
             id <= facts.movedAt ||
+            (verb === "receipt" && isLastTry(facts, key, now)) ||
             (verb === "mail" && id <= Math.max(facts.invalidatedThrough, ...facts.doubts.values())))
         )
     )
@@ -134,6 +139,10 @@ export function sentFacts(
       faults.push(...result.faults);
       next = { ...next, receipts: result.receipts };
     }
+    next = {
+      ...next,
+      namedGaps: new Set([...facts.namedGaps, ...receipt.gaps.map(gapName)]),
+    };
     const place = receipt.places.get(SESSION);
     if (place !== undefined && receipt.mailbox_id === facts.store) {
       if (reading !== undefined && place.seq > reading.seq) fail("beyond_reading");
@@ -200,11 +209,12 @@ export function sentFacts(
     last?.text === text &&
     last.causes === facts.causes &&
     last.progress === facts.progress &&
-    now - last.at < UNANSWERED_MS
+    now - last.at < UNANSWERED_MS &&
+    !((verb === "receipt" || verb === "refuse") && isLastTry(facts, key, now))
   )
     faults.push(`6: the same ${verb} goes again without a pause, a step forward or a cause`);
   const burst = { at: now, calls: facts.burst.at === now ? facts.burst.calls + 1 : 1 };
-  if (burst.calls > 100) faults.push("6: calls go round without a pause");
+  if (burst.calls > MOST_AT_ONCE) faults.push("6: calls go round without a pause");
   const isOlder = ([id, one]: readonly [number, Asked]): readonly [number, Asked] => {
     const isSame =
       callKey(one.request) === key ||

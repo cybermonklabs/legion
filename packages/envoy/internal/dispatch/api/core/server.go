@@ -112,10 +112,10 @@ type Deps struct {
 	// request writes is read as the reference its page names.
 	Origins text.Origins
 	Docs    docs.API
-	// WhoamiOrigins is the server's origins as GET /api/v1/whoami names them: the router's one
-	// origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names, so the
-	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
-	// is built from. nil, where neither list is set or no router built the API, names none.
+	// WhoamiOrigins is the server's origins as GET /api/v1/whoami and GET /api/v2/me name them: the
+	// router's one origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names,
+	// so the dispatch command reads the list the page reads and the API keeps no copy of the settings
+	// it is built from. nil, where neither list is set or no router built the API, names none.
 	WhoamiOrigins       []string
 	PushPublicKey       string
 	PushEndpointOrigins []string
@@ -427,9 +427,10 @@ type Queryer interface {
 // db_wait_ms, whether they run before its line is written or after. None of that work notes a
 // caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
 // nothing else from it. It is without the request's auth timer too (withoutAuthTime), so its access
-// reads add nothing to that request's time.
+// reads add nothing to that request's time, and without the write check (store.WithoutBeforeWrite), so
+// the work goes on after the request's credential has ended.
 func DetachedFrom(ctx context.Context) context.Context {
-	return store.WithBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))), nil)
+	return store.WithoutBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
 }
 
 // GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts. Only tests wait on
@@ -664,12 +665,17 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
 		return caller.Actor, caller.Human, caller.Err
 	}
-	defer func() {
-		if err == nil {
-			HoldCaller(r.Context(), actor, human)
-			s.CredentialResolved(r)
-		}
-	}()
+	err = s.AskCredential(r, func() error {
+		actor, human, err = s.presentedActor(r)
+		return err
+	})
+	if err == nil {
+		HoldCaller(r.Context(), actor, human)
+	}
+	return actor, human, err
+}
+
+func (s *Server) presentedActor(r *http.Request) (model.Actor, bool, error) {
 	timed := AuthTimeOf(r.Context())
 	timed.Start()
 	defer timed.Stop()
@@ -945,7 +951,18 @@ func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, 
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
-	actor, err := SessionActorOf(r.Context(), s.Database(), authenticated, supplied)
+	actor, noted, err := s.resolveSessionOfAnyLength(r, authenticated, supplied)
+	if err == nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
+	}
+	if err != nil {
+		return model.Actor{}, "", err
+	}
+	return actor, noted, nil
+}
+
+func (s *Server) resolveSessionOfAnyLength(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
+	actor, err := sessionActorOfAnyLength(r.Context(), s.Database(), authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, "", err
 	}
@@ -957,6 +974,17 @@ func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor
 }
 
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := sessionActorOfAnyLength(ctx, q, authenticated, supplied)
+	if err == nil {
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
+	}
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
+}
+
+func sessionActorOfAnyLength(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	supplied = actorWithOriginLineFeeds(supplied)
 	if CredentialProvesSession(authenticated) {
 		named := ActorNamesWriter(supplied)

@@ -304,6 +304,31 @@ func (w *TaskWorkflow) ProductionSource(attempt *TaskAttempt) (*TaskAttempt, boo
 	return nil, true
 }
 
+func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
+	latest := a.LatestLaunch()
+	if a.Definition.PullRequest == 0 || latest != nil && !latest.Retired {
+		return true
+	}
+	duty, _ := generatedTaskOf(a.TaskKey)
+	for _, edge := range a.Inputs {
+		if source := w.Attempt(edge.Attempt); source != nil && source.TaskKey == duty.serves {
+			return source.Delivered || w.pullHoldsReport(w.Pull(a.Definition.Repository, a.Definition.PullRequest), source.Report)
+		}
+	}
+	return false
+}
+
+// ConvertedMergerHeadApproved reports whether the present head of the pull request at place holds
+// the report of the producer whose result binds that pull request (MergeProducer): the head is the
+// reported commit, or a merge of main that carries the report. The producer's pass must stand, as
+// MergeEvidence asks: a stale pass offers the producer's task again, and two writers must not work
+// on one branch. With no such producer, a producer whose pass does not stand, or a producer with
+// no report, no head is approved.
+func (w *TaskWorkflow) ConvertedMergerHeadApproved(place *report.Placement) bool {
+	producer := w.MergeProducer(place.Repository, place.PullRequest)
+	return producer != nil && producer.PassStands && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
+}
+
 func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) bool {
 	return pull != nil && receipt != nil && receipt.Commit != "" &&
 		(pull.Head == receipt.Commit || slices.Contains(w.pullFacts(pull).carriedReceipts, receipt.ID))
@@ -326,7 +351,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
 		return nil, false
 	}
-	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeKeepsChecks(source, pull) {
+	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeAwaitsDecisions(source, pull) {
 		return nil, false
 	}
 	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {
@@ -392,18 +417,33 @@ func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) boo
 	return false
 }
 
-// forwardMergeKeepsChecks applies R27 to the merger's check hold (PullChecksAllowMerge): a merge of
-// the protected base into the pull request keeps the valid passes of its checks that CI does not
-// run. The published state of such a check at the forward head has no result, because its pass is
-// at the head the source reported. The gate carries that pass (carryManualChecks) and records the
-// source's joined approval at this exact head and base only when every applicable check passed
-// there. The check settler runs the gate again on each owed mark and withdraws the approval when a
-// carried result is retracted or a check fails. So while the approval stands, a scoped check with
-// no CI case and no result at the forward head counts as passed. A recorded failure, a CI check that
-// did not pass, and a scope not yet published for this head still hold the merger.
-func (w *TaskWorkflow) forwardMergeKeepsChecks(source *TaskAttempt, pull *TaskPull) bool {
-	if source.Report == nil || pull.Head == source.Report.Commit || !w.HasJoinedApproval(pull, source.Report.ID) ||
-		!slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) {
+// AwaitsJoinedApproval reports whether the joined delivery source holds pull's head only by the
+// carry of its receipt, with no joined approval there. The gate records such a carry at a merge of
+// the base while a check waits for its decider (R41), so the gate runs again on the next owed mark
+// and records the approval once every check passes there.
+func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull) bool {
+	return source.Report != nil && pull.Head != source.Report.Commit && len(w.MergeContributors(source)) > 1 &&
+		slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) && !w.HasJoinedApproval(pull, source.Report.ID)
+}
+
+// forwardMergeAwaitsDecisions applies R41 to the merger's check hold (PullChecksAllowMerge). With
+// DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, after a merge of the base into the pull request,
+// Dispatch counts no pass at an earlier head by itself: a check that CI does not run holds no
+// result at the new head until its decider records a new result or a carry (result-carries), and
+// the merger is that decider when it made the merge. So once the gate proved that the source's
+// receipt carries to this head (carriedReceipts) and either recorded the source's joined approval
+// there or kept its carry while such checks wait (keptReceipts), a scoped check with no CI case and
+// no result here does not hold the merger, also after a handoff or a restart: the merger gets its
+// task and can record the decision. The gate fails that check at this head and records no joined
+// approval until every check passed, so the protected write waits; with the setting on, the merge
+// bot's interim waiver of a check that names no branch and holds no result (NoBranchNoResult) no
+// longer lets such a check through either. The gate keeps a carry only with the setting on; with
+// it off, the rule needs the joined approval (R27). A recorded failure, a CI check that did not
+// pass, and a scope not yet published for this head still hold the merger.
+func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *TaskPull) bool {
+	facts := w.pullFacts(pull)
+	if source.Report == nil || pull.Head == source.Report.Commit || !slices.Contains(facts.carriedReceipts, source.Report.ID) ||
+		!w.HasJoinedApproval(pull, source.Report.ID) && !slices.Contains(facts.keptReceipts, source.Report.ID) {
 		return false
 	}
 	set := w.checkSet(w.pullCheckRepository(pull), pull.Head)

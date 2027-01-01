@@ -8,8 +8,8 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # commit.
 # A release-envoy-listener.yaml run that started before its dispatch_grant job existed, or a
 # re-run of one, published its release without the document. A person runs this, since which
-# releases can be filled is a choice: main's renderer compiles only against a release whose
-# natsgrant exports Dispatch and Permissions as main's does, and a release whose render fails
+# releases can be filled is a choice: the first renderer compiles only against a release whose
+# natsgrant exports Dispatch and Permissions as it did then, and a release whose render fails
 # names itself and puts nothing on any release.
 on:
   workflow_dispatch:
@@ -153,16 +153,17 @@ jobs:
         if: steps.list.outputs.count != '0'
         run: |
           renderer=packages/envoy/cmd/dispatch-grant
+          first_renderer=$(git log --diff-filter=A --format=%H -- "$renderer/main.go" | tail -n 1)
           tree="$RUNNER_TEMP/release"
           while IFS= read -r tag; do
             commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
             echo "::group::$tag, commit $commit"
             git worktree add --quiet --detach "$tree" "$commit"
-            # A release older than the renderer gets main's copy of it, beside the release's own natsgrant.
+            # A release older than the renderer gets the first one, which needs least of the release's own natsgrant.
             if [ ! -f "$tree/$renderer/main.go" ]; then
               mkdir -p "$tree/$renderer"
-              cp "$renderer/main.go" "$tree/$renderer/main.go"
-              echo "$tag holds no renderer: rendering with main's"
+              git show "$first_renderer:$renderer/main.go" > "$tree/$renderer/main.go"
+              echo "$tag holds no renderer: rendering with the first one, of commit $first_renderer"
             fi
             mkdir -p "$RUNNER_TEMP/grants/$tag"
             (cd "$tree/packages/envoy" && go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/grants/$tag/dispatch-grant.json")

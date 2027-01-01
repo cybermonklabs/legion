@@ -212,6 +212,8 @@ The runner copies only the selected depth's Lean inputs, with their in-repositor
 A planted fault that changes an inactive Lean source is refused at that depth.
 When `lean.cgo` is true, Lake must create `.lake/build/cgo/` with the headers and libraries its Go checks need.
 The runner makes this directory available at the same path in each Go check's scratch tree, including patched and fuzz checks.
+It adds the full path of each `lib<name>.a` at the top of the directory to `CGO_LDFLAGS`, between `-Wl,--start-group` and `-Wl,--end-group` so their order does not matter.
+Name none of these libraries, and no `-L` for the directory, in the model's own `#cgo LDFLAGS` lines: Go reads the libraries that those lines reach and refuses one that is a linker script.
 In that copy, each `.a` file at the top of the directory, a link to one included, and each archive that a linker script there names by its absolute path, has its LLVM dependent-library sections retyped to plain data.
 The Lean toolchain's `libc++.a`, `libc++abi.a` and `libunwind.a` hold such sections, which name `pthread`, `rt` and `dl`.
 `ld.lld` looks each name up on its library search path, and the Zig C compiler that CI's Bazel tests use gives it none, so the unchanged sections fail the link.
@@ -246,7 +248,7 @@ The runner saves new failing inputs next to `--report`, or under the system temp
 The build uses the deep depth's workspace, inputs, seeds and case count, and its own trace cache.
 It starts from the caller's environment, without the run's color settings or pinned Quint tools.
 For `lean.cgo` entries, `build-go` runs Lake first, then uses its executable and links its libraries as `run` does.
-Go may recompile the bridge package where a cgo directive expands `${SRCDIR}` to a new scratch path.
+Go compiles the cgo packages of such a build again in each scratch tree, because the libraries' paths are among their flags.
 It builds identical module, package and tag combinations once per linked Lean model, or once in total without a link.
 It builds no fuzz binary: `-fuzz` instruments the build, so its objects are cache entries of their own.
 It prints one line per build, `models: built <module> <package> in <seconds>s`, with `(tags <a,b>)` after the package for an entry with tags.

@@ -154,7 +154,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 4)]
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)]
 } | {
     "access_cases_test": _part(
         ["access_cases"],
@@ -282,6 +282,14 @@ _PARTS = {
         ["independent_attestation"],
         check = _SKIPS_CHECK,
     ),
+    "kept_items_test": _part(
+        ["kept_items"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
@@ -295,6 +303,13 @@ _PARTS = {
         ["listing_blocks"],
         check = _SKIPS_CHECK,
         tags = ["resources:memory:4000"],
+    ),
+    # Each of these tests holds a live view to 1 s from a commit. Beside the package's other tests on
+    # their PostgreSQL server the view can be later than that.
+    "live_on_time_test": _part(
+        ["live_on_time"],
+        check = _SKIPS_CHECK,
+        tags = _MEMORY + ["cpu:4"],
     ),
     "long_queue_test": _part(
         ["long_queue"],
@@ -317,6 +332,10 @@ _PARTS = {
     ),
     "plan_deliveries_test": _part(
         ["plan_deliveries"],
+        check = _SKIPS_CHECK,
+    ),
+    "private_projects_lists_test": _part(
+        ["private_projects_lists"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
@@ -469,6 +488,11 @@ _PARTS = {
         check = _CASES_CHECK,
         plain = True,
     ),
+    "edit_time_test": _part(
+        ["edit_time"],
+        check = _CASES_CHECK,
+        plain = True,
+    ),
     "issue_list_test": _part(
         ["issue_list_gathering"],
         check = _SKIPS_CHECK,
@@ -542,6 +566,7 @@ _PARTS = {
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
         },
         plain = True,
+        tags = _ALONE,
     ),
     "norace_test": _part(
         ["norace"],
@@ -562,8 +587,6 @@ _PARTS = {
             "DISPATCH_PRIORITIES_HEAVY",
             "DISPATCH_READS_ANALYZED",
             "DISPATCH_READS_QUERY_SALT",
-            "DISPATCH_RECORD_BASE",
-            "DISPATCH_RECORD_GOLDENS",
             "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
             "V1_ANSWERS_CHANGE_REPLY",
@@ -614,6 +637,7 @@ _KEPT_BY_THE_GO_TEST = [
     "bm25_project_access",
     "bm25_ranker",
     "continued_walk",
+    "edit_time",
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",

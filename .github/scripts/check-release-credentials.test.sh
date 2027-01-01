@@ -1181,6 +1181,8 @@ check "names it under each outer caller" \
   "$(is "$(contains "$out" "^::error::.github/workflows/release-envoy-image-inner.yaml:[0-9]*: job 'envoy_image_build / image / image' runs dependency code (.*), so its last step must be the tripwire")|$(contains "$out" "job 'envoy_image_test / image / image' runs dependency code")" 'true|true')"
 check "an inner 'secrets: inherit' hands on only what the outer call passed, here no secret" \
   "$(is "$(contains "$out" "secret")" false)"
+check "the inner workflow, which only the outer one calls, has a caller this check reads" \
+  "$(is "$(contains "$out" "must not call")" false)"
 
 root=$(fixture image-called-loop)
 printf '%s' "$image_head" > "$root/$IMAGE"
@@ -1216,6 +1218,93 @@ if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
 check "array elements with a / in a credentialed job: exits 0" "$(is "$status" 0)"
 refuses "$PROVIDER" reservation-relative-path "$reserve_line" $'          package/dist\n'"$reserve_line" \
   "job 'reserve' holds a credential, but step 'Reserve the tag' runs 'package/dist'; dependency code"
+
+echo "case: the called workflow runs only through its callers and keeps their guards (rule 10)"
+real_image="$script_dir/../workflows/release-envoy-image.yaml"
+image_fixture() {
+  root=$(fixture "$1")
+  cp -- "$real_image" "$root/$IMAGE"
+}
+image_refused() {
+  local line
+  line=$(line_of "$root/$IMAGE" "$3")
+  check "$1: exits 1" "$(is "$status" 1)"
+  check "$1: names the file, the job and the guard at its line, under each caller" \
+    "$(is "$(contains "$out" "^::error::$IMAGE:$line: ${2//CALLER/envoy_image_build}$")|$(contains "$out" "^::error::$IMAGE:$line: ${2//CALLER/envoy_image_test}$")" 'true|true')"
+}
+refuses_image() {
+  image_fixture "$1"
+  mutate "$root/$IMAGE" "$2" "$3"
+  run_check "$root"
+  image_refused "$1" "$4" "$5"
+}
+image_fixture image-real
+run_check "$root"
+if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
+check "the real called workflow under the green callers: exits 0" "$(is "$status" 0)"
+image_on=$'on:\n  workflow_call:\n'
+image_trigger="a workflow called by job 'CALLER' may only declare the trigger workflow_call, so it runs only through its callers (found: "
+refuses_image image-on-dispatch "$image_on" $'on:\n  workflow_dispatch:\n  workflow_call:\n' "${image_trigger}workflow_dispatch, workflow_call)" '^on:$'
+refuses_image image-on-push "$image_on" $'on:\n  push:\n    branches: [main]\n  workflow_call:\n' "${image_trigger}push, workflow_call)" '^on:$'
+refuses_image image-on-pull-request "$image_on" $'on:\n  pull_request:\n  workflow_call:\n' "${image_trigger}pull_request, workflow_call)" '^on:$'
+refuses_image image-on-schedule "$image_on" $'on:\n  schedule:\n    - cron: \'0 3 * * *\'\n  workflow_call:\n' "${image_trigger}schedule, workflow_call)" '^on:$'
+image_fixture image-on-missing
+text=$(<"$root/$IMAGE")
+printf '%s\n%s\n' "${text%%$'\non:\n'*}" "permissions:${text#*$'\npermissions:'}" >"$root/$IMAGE"
+run_check "$root"
+image_refused image-on-missing "${image_trigger}no on:)" '^name:'
+image_timeout=$'    timeout-minutes: 80\n'
+refuses_image image-job-environment "$image_timeout" "$image_timeout"$'    environment: release\n' \
+  "job 'CALLER / image' must not set environment" '^    environment:'
+refuses_image image-job-concurrency "$image_timeout" \
+  "$image_timeout"$'    concurrency:\n      group: envoy-image-${{ inputs.name }}\n      cancel-in-progress: true\n' \
+  "job 'CALLER / image' must not hold a concurrency slot" '^    concurrency:'
+refuses_image image-workflow-concurrency $'permissions: {}\n' $'permissions: {}\nconcurrency:\n  group: envoy-image\n  cancel-in-progress: true\n' \
+  "a workflow called by job 'CALLER' must not hold a concurrency slot" '^concurrency:'
+for row in "remote some-org/workflows/.github/workflows/image.yaml@$SHA" "on-workflows ./.github/workflows/dispatch-ci-inputs.yaml" \
+  "release ./.github/workflows/release.yaml"; do
+  read -r case uses <<<"$row"
+  image_fixture "image-calls-$case"
+  printf '  other:\n    uses: %s\n' "$uses" >>"$root/$IMAGE"
+  run_check "$root"
+  image_refused "image-calls-$case" "job 'CALLER / other' may call only a local workflow that this check reads through the call, not $uses" '^    uses:'
+done
+outside_caller() {
+  image_fixture "image-outside-caller-$1"
+  printf 'name: Manual image\non:\n  workflow_dispatch:\npermissions: write-all\njobs:\n  image:\n    uses: %s\n' \
+    "$2" >"$root/.github/workflows/manual-image.yaml"
+  run_check "$root"
+}
+outside_caller local "./$IMAGE"
+check "image-outside-caller-local: exits 1" "$(is "$status" 1)"
+check "image-outside-caller-local: names the calling file and job at its uses line" \
+  "$(contains "$out" "^::error::.github/workflows/manual-image.yaml:7: job 'image' must not call $IMAGE: only the release workflows this check reads, and the workflows they call, may call it, as ./$IMAGE, so it runs under their guards$")"
+image_spelling="must call a workflow of this repository as ./$IMAGE, with no '.', '..' or empty segment and no @ref, or one of another repository as <owner>/<repo>/.github/workflows/<file>@<ref>, not "
+for row in "dot ./.github/workflows/./release-envoy-image.yaml" "double ./.github/workflows//release-envoy-image.yaml" \
+  "bare $IMAGE" "ref ./$IMAGE@main" "dollar \$/$IMAGE" "same-repository CyberMonkLabs/Legion/$IMAGE@main"; do
+  read -r case uses <<<"$row"
+  outside_caller "$case" "$uses"
+  check "image-outside-caller-$case: exits 1" "$(is "$status" 1)"
+  check "image-outside-caller-$case: names the calling file, the job and the spelling to use, at its uses line" \
+    "$(contains "$out" "^::error::.github/workflows/manual-image.yaml:7: job 'image' $image_spelling$uses$")"
+done
+outside_caller foreign "example/project/$IMAGE@main"
+check "a call into another repository whose file has the same name: exits 0" "$(is "$status" 0)"
+image_fixture image-release-dollar
+mutate "$root/$RELEASE" $'\n  image_source:\n' \
+  $'\n  second_image:\n    uses: $/.github/workflows/release-envoy-image.yaml\n    permissions: *read_only\n    with:\n      commit: ${{ needs.image_source.outputs.commit }}\n  image_source:\n'
+run_check "$root"
+check "image-release-dollar: exits 1" "$(is "$status" 1)"
+check "image-release-dollar: names the release job and the spelling to use, at its uses line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    uses: \$/'): job 'second_image' ${image_spelling}\$/$IMAGE$")"
+image_fixture image-call-declarations
+mutate "$root/$IMAGE" "$image_on" "$image_on"$'    secrets:\n      EXTRA:\n        required: false\n'
+run_check "$root"
+check "a workflow_call that declares inputs and secrets: exits 0" "$(is "$status" 0)"
+image_fixture image-job-narrower
+mutate "$root/$IMAGE" $'    permissions:\n      contents: read\n' $'    permissions: {}\n'
+run_check "$root"
+check "a called job whose permissions are narrower than its callers': exits 0" "$(is "$status" 0)"
 
 echo "case: the Dispatch archive builder cannot receive a credential"
 root=$(fixture dispatch-input-builder-credential)

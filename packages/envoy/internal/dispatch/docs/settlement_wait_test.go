@@ -80,7 +80,7 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 			t.Errorf("the drain woke %d times while its room's append was held for %s, want none: its wait woke on something other than the append landing", woke, held)
 		}
 		appends.let()
-		if err := testwait.Receive(t, "Shutdown to return once the room's append was let go", shutdown); err != nil {
+		if err := endsAtOnce(t, shutdown, "Shutdown once the room's append was let go"); err != nil {
 			t.Fatalf("shutdown: %v", err)
 		}
 		if extra := clocktest.ArmedSince(before, serviceClock.Armed()); len(extra) != 0 {

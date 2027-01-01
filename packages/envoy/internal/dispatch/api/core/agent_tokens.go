@@ -137,7 +137,7 @@ func personalTokenCredential(token identity.KeptToken) *model.Credential {
 // that fails keeps its take, since the bound is on what the process sends: last_used_at, which is
 // never fresher than a minute, then lags by at most one minute more.
 func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
-	conn, err := s.Deps.Store.Pool.Acquire(ctx)
+	conn, err := s.Deps.Store.Pool.AcquireJudged(ctx)
 	if err != nil {
 		return identity.KeptToken{}, false, fmt.Errorf("take a connection to look up agent token: %w", err)
 	}

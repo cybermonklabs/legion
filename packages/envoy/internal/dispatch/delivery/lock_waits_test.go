@@ -14,6 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// The delivery lock helpers wait past the role's default statement_timeout and restore it
+// before the transaction continues. The head upsert takes both a shared repository lock and
+// a pull request head lock. Head writers share the repository lock, and a default-branch
+// write takes it exclusively. A park waits behind the pull request head lock the upsert holds.
+//
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)

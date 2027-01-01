@@ -56,7 +56,7 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 			return nil
 		}
 	}
-	request.parentOnly = request.reason != "" || (!writer.ProvesProjectDaemon(project) && !writer.Credential.IsPerson())
+	request.parentOnly = !writer.Credential.IsPerson() && (request.reason != "" || !writer.ProvesProjectDaemon(project))
 	held, found, err := request.readHeld(ctx, pool, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

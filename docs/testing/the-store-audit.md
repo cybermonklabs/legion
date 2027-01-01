@@ -10,8 +10,8 @@ The audit reads what the servers recorded and what each process printed, and non
 | Process | Its target at a merge | Its release check |
 | --- | --- | --- |
 | The webhook listener | `storeaudit_test_webhook_listener` | `TestReleaseCheckOfTheWebhookListener` |
-| The listener beside Dispatch, with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` | `storeaudit_test_dispatch_listener` | `TestReleaseCheckOfTheListenerBesideDispatch` |
-| The same listener without that setting | the same target | `TestReleaseCheckOfTheListenerBesideDispatchWithConsumerCalls` |
+| The listener beside Dispatch, with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` and under an entry of kind `dispatch-listener` | `storeaudit_test_dispatch_listener` | `TestReleaseCheckOfTheListenerBesideDispatch` |
+| The same listener without that setting and under a `dispatch` entry | the same target | `TestReleaseCheckOfTheListenerBesideDispatchWithConsumerCalls` |
 | Dispatch with the role `worker` | `storeaudit_test_dispatch_worker` | `TestReleaseCheckOfDispatchsWorker` |
 | Dispatch with the roles `api,rooms` | `storeaudit_test_dispatch_api` | `TestReleaseCheckOfDispatchsAPI` |
 
@@ -159,13 +159,14 @@ A store that the process needs and does not name fails the check, though the tes
 
 5. Show that the runs started the release's programs: build them at `$release` itself, and compare each SHA-256 with `program_sha256` in the report, by its `program_build_tags`.
    Build in a Job, because the hash holds the paths of the checkout and of Go.
+   Where `$release` has no `packages/envoy/scripts/nats-server-stamp.sh`, its audit builds without the script's linker flag, and so do these lines: the error that names the missing script is expected there.
 
    ```sh
    "$LEGION_REMOTE_TEST" --ref "$release" --class build-nosandbox-spot --out "$hashes" \
      --sh 'cd packages/envoy &&
-       go build -buildvcs=false -o "$RUNNER_TEMP/envoy-listener" ./cmd/listener &&
-       go build -buildvcs=false -o "$RUNNER_TEMP/envoy-dispatch" ./cmd/dispatch &&
-       go build -buildvcs=false -o "$RUNNER_TEMP/envoy-dispatch-testhooks" -tags testhooks ./cmd/dispatch &&
+       go build -buildvcs=false $(scripts/nats-server-stamp.sh) -o "$RUNNER_TEMP/envoy-listener" ./cmd/listener &&
+       go build -buildvcs=false $(scripts/nats-server-stamp.sh) -o "$RUNNER_TEMP/envoy-dispatch" ./cmd/dispatch &&
+       go build -buildvcs=false $(scripts/nats-server-stamp.sh) -o "$RUNNER_TEMP/envoy-dispatch-testhooks" -tags testhooks ./cmd/dispatch &&
        sha256sum "$RUNNER_TEMP"/envoy-*'
    sed -n 's/.*storeaudit report //p' "$log" | jq -r '.runs[] | "\(.program_sha256) \(.program_build_tags)"' | sort -u
    ```

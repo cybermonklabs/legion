@@ -85,6 +85,7 @@ go_test(
         "runs_signal_test.go",
         "successor_readiness_test.go",
         "task_merge_evidence_test.go",
+        "task_next_change_hold_test.go",
         "task_plan_test.go",
         "workflowstore_test.go",
     ],

@@ -15,6 +15,7 @@ export type KeymapScope =
   | "agent-live"
   | "answers"
   | "ask"
+  | "threads"
   | "tree";
 
 export type ShortcutEffect = "moves the reader" | "moves nothing";

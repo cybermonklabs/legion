@@ -152,7 +152,8 @@ function requiredProseFixture(route: string): Record<string, string> | undefined
 test("controller-p0 T40: declared write query metadata supplies no judge text", () => {
   const rows: DispatchWriteLine[] = [];
   const unclassified: string[] = [];
-  for (const entry of openApiWrites()) {
+  const writes = openApiWrites();
+  for (const entry of writes) {
     if (entry.query.size === 0) continue;
     const path = entry.path.replaceAll(/\{[^}]+\}/g, "fixture-target");
     const segments = pathSegments(path);
@@ -187,13 +188,15 @@ test("controller-p0 T40: declared write query metadata supplies no judge text", 
     .filter((line) => line.startsWith('{"at":'))
     .map((line) => JSON.parse(line));
   expect(records).toEqual([
-    {
-      at,
-      method: "POST",
-      path: "/api/v1/issues/fixture-target/result-carries",
-      onXAfterRefusal: false,
-      body: { reason: "The checked behavior is unchanged." },
-    },
+    ...writes
+      .filter(({ route }) => route === "POST /api/v1/issues/{key}/result-carries")
+      .map(() => ({
+        at,
+        method: "POST",
+        path: "/api/v1/issues/fixture-target/result-carries",
+        onXAfterRefusal: false,
+        body: { reason: "The checked behavior is unchanged." },
+      })),
     {
       at,
       method: "POST",

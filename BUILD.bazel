@@ -41,6 +41,7 @@ _CHECK_RELEASE_CREDENTIALS_PARTS = 8
             ".github/scripts/shell_commands.py",
             ".github/scripts/workflow_conditions.py",
             ".github/workflows/dispatch-ci-inputs.yaml",
+            ".github/workflows/release-envoy-image.yaml",
             "//bazel/sh:test-lib.sh",
         ],
         tools = ["pyyaml"],
@@ -79,11 +80,13 @@ tool_harness_test(
         ".github/scripts/ci-disk-floor.py",
         ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
+        ".github/workflows/ci.yaml",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
     tools = [
         "jq",
+        "pyyaml",
         "zstd",
     ],
 )
@@ -842,7 +845,7 @@ _RELEASE_WORKFLOW_DATA = [
                (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []),
         env = {"LEGION_CLI_RELEASE_TEST_BINARY": "$(rlocationpath %s)" % _LEGION_CLI_RELEASE_TOOL},
         tags = ["block-network"],
-        tools = [
+        tools = (["bun"] if case == "ReleaseWorkflowImagesTest" else []) + [
             "git",
             "jq",
             "pyyaml",

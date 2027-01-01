@@ -1,6 +1,6 @@
 import type { SessionMessageCopy } from "@legion/contracts/envoy-native";
 import type { SessionMailOptions as LibraryOptions } from "../native/follows";
-import type { HostWord, RoleGiven, RoleHost } from "../native/host";
+import type { HostWord, MailHost, RoleGiven } from "../native/host";
 import type {
   SessionNews as LibraryNews,
   SessionWord as LibraryWord,
@@ -35,7 +35,7 @@ export interface SessionNews extends Omit<LibraryNews, "notices"> {
   readonly leftOut?: { readonly count: number; readonly since: number };
 }
 
-export interface SessionMailHost extends Pick<RoleHost, "tell"> {
+export interface SessionMailHost extends Pick<MailHost, "tell"> {
   give(given: RoleGiven | SessionGiven): void | Promise<void>;
   tellSession(notice: SessionMailNotice): void;
   save(news: SessionNews): Promise<void>;

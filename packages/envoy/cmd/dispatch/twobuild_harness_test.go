@@ -477,3 +477,41 @@ func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *d
 	})
 	return registered.read[0]
 }
+
+func blockAskOf(t *testing.T, p *dispatchProcess, issueKey, blockID string) string {
+	t.Helper()
+	return listedAskOf(t, p, "/api/v1/issues/"+issueKey+"/asks?state=all", blockID)
+}
+
+func listedAskOf(t *testing.T, p *dispatchProcess, listing, blockID string) string {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	var id string
+	testwait.Until(t, fmt.Sprintf("GET %s to list an ask of the block %s", listing, blockID), func() (string, bool) {
+		var asks []blockAsk
+		if _, err := tryGetJSON(reading, p, listing, &asks); err != nil {
+			failOnAnswer(t, err)
+			return err.Error(), false
+		}
+		for _, ask := range asks {
+			if ask.BlockID != nil && *ask.BlockID == blockID {
+				id = ask.ID
+				return "", true
+			}
+		}
+		return fmt.Sprintf("%+v", asks), false
+	})
+	return id
+}
+
+type blockAsk struct {
+	ID      string  `json:"id"`
+	BlockID *string `json:"block_id"`
+}
+
+func (a blockAsk) String() string {
+	if a.BlockID == nil {
+		return a.ID + " from no block"
+	}
+	return a.ID + " from block " + *a.BlockID
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -348,6 +349,17 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 				t.Errorf("control: a read of the stream's info = %v, want it unanswered", err)
 			}
 			testwait.Eventually(t, "control: that read of the stream's info to be counted", func() bool { return r.proxy.Refused(streamInfoRequest) == 1 })
+
+			r.proxy.Allow(streamInfoRequest)
+			conn := r.dial()
+			if err := errors.Join(conn.Publish(streamInfoRequest, nil), conn.FlushWithContext(ctx)); err != nil {
+				t.Fatalf("send the read of the stream's info: %v", err)
+			}
+			last := conn.LastError()
+			refused := errors.Is(last, nats.ErrPermissionViolation) && strings.Contains(last.Error(), streamInfoRequest)
+			if refused != r.spec.Scoped {
+				t.Errorf("NATS refuses the login a read of the stream's info: %t (%v), want %t", refused, last, r.spec.Scoped)
+			}
 		})
 	}
 }

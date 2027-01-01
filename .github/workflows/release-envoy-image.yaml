@@ -1,9 +1,3 @@
-# The Envoy Listener image of release.yaml, for its two callers: envoy_image_build, the release
-# build of a push, and envoy_image_test, the test image of a manual run. A workflow file holds at
-# most 64,000 bytes (.github/scripts/workflow_files_test.py), so the job lives here, not in
-# release.yaml. Each caller grants contents: read and passes no secret. The caller's cache-mode
-# (write for the release build, read for the test image) reaches this job, which sets none.
-# Its steps read github.event_name, which is the caller's event.
 name: Build the Envoy Listener image
 on:
   workflow_call:
@@ -19,7 +13,6 @@ on:
 
 permissions: {}
 
-# release.yaml's workflow env does not reach a called workflow.
 env:
   GOPROXY: https://proxy.golang.org|direct
 

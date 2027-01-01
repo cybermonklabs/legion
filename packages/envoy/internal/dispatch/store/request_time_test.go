@@ -243,7 +243,7 @@ func TestARequestsLineCountsItsWaitForAPooledConnection(t *testing.T) {
 		})
 	}()
 	testwait.Receive[struct{}](t, "the request to begin waiting for the pool's one connection", waiting)
-	testwait.Pause(held)
+	testwait.Span(t, held, "the span is the wait under test: the request's line must count it")
 	giveBack()
 	testwait.Receive[struct{}](t, "the request to be served", served)
 

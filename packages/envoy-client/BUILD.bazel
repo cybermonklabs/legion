@@ -432,6 +432,7 @@ bun_test(
     srcs = _PACKAGE_EXPORTS,
     bun_args = _PACKAGE_EXPORTS,
     data = [
+        ":native_srcs",
         ":srcs",
         "//packages/test-fixtures:srcs",
     ],
@@ -482,7 +483,10 @@ bun_script_test(
 bun_script_test(
     name = "build",
     size = "small",
-    data = [":srcs"],
+    data = [
+        ":native_srcs",
+        ":srcs",
+    ],
 )
 
 _STACK_BUNDLE = "//packages/envoy:envoy_stack_binaries"
@@ -701,6 +705,11 @@ filegroup(
         "//packages/contracts:srcs",
     ],
     visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "native_srcs",
+    srcs = glob(["src/native/**"]),
 )
 
 filegroup(

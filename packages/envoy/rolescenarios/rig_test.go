@@ -100,12 +100,13 @@ func (p *replica) start() {
 	p.calls = testnats.Connect(t, p.r.cluster.URL())
 	logger, sends := slog.New(slog.DiscardHandler), server.NewSends(metrics.New())
 	engine := func() *roleservice.Engine { return p.engine }
-	own := server.Own{Engine: engine, Next: server.NewPass(p.calls, logger, sends), Sends: sends, Logger: logger}
+	pass := server.NewPass(p.calls, logger, sends)
+	own := server.Own{Engine: engine, Next: pass, Sends: sends, Logger: logger}
 	endpoint, err := server.Serve(p.calls, own, trusted(t), sends, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(endpoint.AnswerCalls(engine), p.calls.FlushWithContext(testwait.Context(t))); err != nil {
+	if err := errors.Join(endpoint.AnswerCalls(engine, pass), p.calls.FlushWithContext(testwait.Context(t))); err != nil {
 		t.Fatal(err)
 	}
 	p.down.Store(false)
@@ -467,7 +468,7 @@ func (r *rig) request(by *caller, to rolelease.Role, id, text string, change ...
 	return ask
 }
 
-func (r *rig) triesToSend(by *caller, ask native.RoleSendRequest) native.RoleSendAnswer {
+func (r *rig) asksToSend(by *caller, ask native.RoleSendRequest) *nats.Msg {
 	r.t.Helper()
 	request, err := native.EncodeRoleSendRequest(ask)
 	if err != nil {
@@ -477,7 +478,12 @@ func (r *rig) triesToSend(by *caller, ask native.RoleSendRequest) native.RoleSen
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	answer := r.ask(by.conn, subject, nil, request)
+	return r.ask(by.conn, subject, nil, request)
+}
+
+func (r *rig) triesToSend(by *caller, ask native.RoleSendRequest) native.RoleSendAnswer {
+	r.t.Helper()
+	answer := r.asksToSend(by, ask)
 	got, err := native.DecodeRoleSendAnswer(answer.Data)
 	if err != nil {
 		r.t.Fatalf("the send of %s hears %q %v: %v", ask.PublicationID, answer.Data, answer.Header, err)

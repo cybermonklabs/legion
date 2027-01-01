@@ -375,9 +375,7 @@ export function createTransportPath<Context>(
         ? options.startNative(input)
         : options.startRelay(input));
       if (current.life.signal.aborted) return;
-      current.handle.onOrder((order) => {
-        if (isUp(current)) takeOrder?.(order);
-      });
+      current.handle.onOrder((order) => (isUp(current) ? takeOrder?.(order) : undefined));
       if (silence?.told === false) endSilence();
     } catch (error) {
       if (current.life.signal.aborted) return;

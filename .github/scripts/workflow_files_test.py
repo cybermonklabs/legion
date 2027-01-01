@@ -91,8 +91,14 @@ class WorkflowFilesTest(unittest.TestCase):
         flag = "LEGION_BUILD_SERVICE"
         local = r"secrets\.BUILD_SERVICE\s*!=\s*''"
         planned = r"env\.LEGION_RUN_BUILD_SERVICE\s*==\s*'true'\s*\|\|\s*env\.LEGION_RUN_BUILD_SERVICE\s*==\s*''\s*&&\s*"
+        # A step that reads the comparison base may also require that the base can sign in.
+        base = r"\s*&&\s*env\.LEGION_BASE_SIGNS_IN\s*!=\s*'false'"
+        gated_planned = (r"\(\s*env\.LEGION_RUN_BUILD_SERVICE\s*==\s*'true'\s*\|\|\s*"
+                         r"\(\s*env\.LEGION_RUN_BUILD_SERVICE\s*==\s*''\s*&&\s*" + local + r"\s*\)\s*\)")
         presence = re.compile(r"\$\{\{\s*" + local + r"\s*\}\}")
         selection = re.compile(r"\$\{\{\s*" + planned + local + r"\s*\}\}")
+        gated_presence = re.compile(r"\$\{\{\s*" + local + base + r"\s*\}\}")
+        gated_selection = re.compile(r"\$\{\{\s*" + gated_planned + base + r"\s*\}\}")
         checked = 0
         for path in workflows(ROOT):
             workflow = yaml.safe_load(path.read_text())
@@ -103,7 +109,11 @@ class WorkflowFilesTest(unittest.TestCase):
                     checked += 1
                     with self.subTest(workflow=path.name, job=job, step=index):
                         value = (step.get("env") or {}).get(flag)
-                        allowed = (presence, selection) if step.get("id") == "affected" else (presence,)
+                        allowed = [presence]
+                        if step.get("id") in ("inventory", "affected"):
+                            allowed.append(gated_presence)
+                        if step.get("id") == "affected":
+                            allowed += [selection, gated_selection]
                         self.assertTrue(
                             isinstance(value, str) and any(pattern.fullmatch(value) for pattern in allowed),
                             f"{flag} must receive the Boolean build-service presence flag",
@@ -122,8 +132,12 @@ class WorkflowFilesTest(unittest.TestCase):
         for job in (worker, ci):
             self.assertEqual("write", job.get("permissions", workflow["permissions"]).get("id-token"))
         secrets = ("secret", "")
-        for planned, at_worker, at_ci in [(p, w, c) for p in secrets for w in secrets for c in secrets]:
-            with self.subTest(planned=planned, worker=at_worker, ci=at_ci):
+        # Both jobs check out the same comparison base, so both read the same LEGION_BASE_SIGNS_IN. A base
+        # that cannot sign in sends every job of the run to its runner.
+        bases = ("", "false")
+        for planned, at_worker, at_ci, base in [(p, w, c, b) for p in secrets for w in secrets for c in secrets
+                                                for b in bases]:
+            with self.subTest(planned=planned, worker=at_worker, ci=at_ci, base=base):
                 decided = workflow_value(prepare["outputs"].get("build-service", "''"),
                                          {"secrets": {"BUILD_SERVICE": planned}})
                 needs = {"needs": {"prepare-packages": {"outputs": {"build-service": str(decided).lower()}}}}
@@ -131,11 +145,24 @@ class WorkflowFilesTest(unittest.TestCase):
                 for job, secret in ((worker, at_worker), (ci, at_ci)):
                     env = {name: workflow_value(value, needs) for name, value in job["env"].items()
                            if name == "LEGION_RUN_BUILD_SERVICE"}
+                    if base:
+                        env["LEGION_BASE_SIGNS_IN"] = base
                     token = job.get("permissions", workflow["permissions"]).get("id-token") == "write"
                     selected.append(workflow_value(switch, {"env": env, "secrets": {"BUILD_SERVICE": secret}}) and token)
-                self.assertEqual([bool(planned)] * 2, selected, switch)
-        for secret in secrets:
-            self.assertIs(bool(secret), workflow_value(switch, {"env": {}, "secrets": {"BUILD_SERVICE": secret}}))
+                self.assertEqual([bool(planned) and not base] * 2, selected, switch)
+        for secret, base in [(s, b) for s in secrets for b in bases]:
+            # Without a plan (a merge bot push, or Main cache), the job's own secret and its base decide.
+            env = {"LEGION_BASE_SIGNS_IN": base} if base else {}
+            self.assertIs(bool(secret) and not base,
+                          workflow_value(switch, {"env": env, "secrets": {"BUILD_SERVICE": secret}}))
+        # The base check reads no secret and runs in both jobs on a pull request, so every job of a run gets
+        # the same answer for the same base.
+        base_check, = [step for step in ci["steps"] if "LEGION_BASE_SIGNS_IN=" in step.get("run", "")]
+        self.assertNotIn("secrets.", repr(base_check))
+        for name, job, matrix in (("package-part", worker, {"part": "tools"}), ("ci", ci, {})):
+            self.assertIn(base_check, job["steps"], name)
+            context = {"github": {"event_name": "pull_request", "job": name}, "matrix": matrix, "env": {}}
+            self.assertTrue(workflow_value(base_check.get("if", "true"), context), name)
         self.assertEqual({"name": "build-service", "deployment": False}, prepare["environment"])
         self.assertEqual({"contents": "read"}, prepare["permissions"])
         for job in (worker, ci):

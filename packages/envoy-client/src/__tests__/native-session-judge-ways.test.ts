@@ -26,14 +26,14 @@ class Splits extends Sides {
   }
 }
 
-test("the judge follows eight ways and says so when there are more", () => {
+test("the judge follows sixteen ways and says so when there are more", () => {
   const sides = new Splits([NOTHING]);
-  for (let n = 0; n < 3; n += 1) sides.split();
+  for (let n = 0; n < 4; n += 1) sides.split();
   sides.join();
-  for (let n = 0; n < 3; n += 1) sides.split();
+  for (let n = 0; n < 4; n += 1) sides.split();
   expect(sides.faults).toEqual([]);
   sides.split();
-  expect(sides.faults).toEqual(["judge: more than 8 ways stay open side by side"]);
+  expect(sides.faults).toEqual(["judge: more than 16 ways stay open side by side"]);
 });
 
 function behind(): Bench {

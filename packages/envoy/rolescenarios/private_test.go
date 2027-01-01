@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/micro"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -108,10 +109,13 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 			ask.Envelope = fmt.Appendf(nil, `{"event_id":%q,"source":"dispatch","source_event_id":"41","topic":"notifications.role.ACME.reviewer","dedupe_key":%[1]q,"issued_at":1,"payload_summary":"s","trace_id":"t","payload":%q%s}`, ask.PublicationID, event, role)
 		}
 	}
-	r.sent(r.dispatch, "the lane is public and the mark is not", marked(`,"role":"PRIV.reviewer"`))
-	r.sent(r.dispatch, "nobody can say", marked(`,"role":"ACME.reviewer","role":"PRIV.reviewer"`))
-	if got := a.reads(); len(got) != 0 {
-		t.Errorf("a holder outside PRIV reads %+v", got)
+	for id, role := range map[string]string{
+		"the lane is public and the mark is not": `,"role":"PRIV.reviewer"`,
+		"nobody can say":                         `,"role":"ACME.reviewer","role":"PRIV.reviewer"`,
+	} {
+		if refused := r.asksToSend(r.dispatch, r.request(r.dispatch, reviewer, id, id, marked(role))); refused.Header.Get(micro.ErrorCodeHeader) != "400" || r.inMailbox() != 2 {
+			t.Errorf("a send whose envelope names another project's role (%s) hears %v %q and leaves %d copies, want a 400 and 2", id, refused.Header, refused.Data, r.inMailbox())
+		}
 	}
 
 	outsider := r.agent("ses_outsider", "CORE")
@@ -139,8 +143,8 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	if got := insider.page(0); got.Result != native.RoleCatchupResultSuperseded {
 		t.Errorf("a session that states another one's epoch reads and hears %+v", got)
 	}
-	if got := insider.receipt(native.RoleMailCopy{Copy: hidden[0], Seq: copies[0].Seq + 1}); got != native.RoleEndResultSuperseded || r.inMailbox() != 4 {
-		t.Errorf("its receipt hears %s and leaves %d copies, want 4", got, r.inMailbox())
+	if got := insider.receipt(native.RoleMailCopy{Copy: hidden[0], Seq: copies[0].Seq + 1}); got != native.RoleEndResultSuperseded || r.inMailbox() != 2 {
+		t.Errorf("its receipt hears %s and leaves %d copies, want 2", got, r.inMailbox())
 	}
 	if got, err := insider.asksForAll(); err == nil {
 		t.Errorf("a session asks for the list of all holders and hears %s", got.Data)
@@ -148,7 +152,7 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	if got := insider.claim(native.RoleClaimModeHard); got.Result != native.RoleClaimResultHeld {
 		t.Fatalf("a session of both projects claims the role and hears %+v", got)
 	}
-	if got := holdsWord(insider.reads(), "secret"); !slices.Equal(got, []bool{true, true, true}) || r.inMailbox() != 4 {
+	if got := holdsWord(insider.reads(), "secret"); !slices.Equal(got, []bool{true, true}) || r.inMailbox() != 2 {
 		t.Errorf("a holder that sees PRIV reads %v, and the mailbox holds %d copies", got, r.inMailbox())
 	}
 

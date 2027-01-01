@@ -14,7 +14,7 @@ import {
   useState,
 } from "react";
 
-import { api, type WriteRequest } from "../../api/client";
+import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
@@ -57,6 +57,7 @@ interface MovePlaces {
 import { TreeCrumbs } from "./TreeCrumbs";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
+import { TreeRefreshLine } from "./TreeRefreshLine";
 import {
   READING_PAPER,
   ROW_ATTRIBUTE,
@@ -766,7 +767,7 @@ function ReadersTree({
       const place = standingPlace(row);
       const gone: WriteRequest =
         node.kind === "comment"
-          ? { body: {}, method: "DELETE", path: `/api/v2/comments/${own}` }
+          ? deleteCommentRequest(node.id)
           : {
               body: { kind: "retracted", reason: TREE_WORDS.takenBack },
               method: "POST",
@@ -890,7 +891,8 @@ function ReadersTree({
     if (selected === null) return;
     const line = lineOf.get(selected);
     if (line !== undefined) {
-      if (line.stored === undefined || line.failed !== undefined) lines.reopen(line.key);
+      const waits = unsaved(line) && !lines.sending.has(line.key);
+      if (line.stored === undefined || line.failed !== undefined || waits) lines.reopen(line.key);
       return;
     }
     const row = tree.rows.get(selected);
@@ -1046,10 +1048,10 @@ function ReadersTree({
         if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
           if (line.text.trim() === "") return;
-          held.leave(key);
           const after = kinds(item.parent);
           const nextKind: LineKind = after.includes("post") ? "post" : (after[0] ?? "post");
           const next = held.open({ after: key, parent: item.parent }, nextKind);
+          held.leave(key);
           setSelected(next);
           return;
         }
@@ -1252,7 +1254,7 @@ function ReadersTree({
 
   const pick = (id: string) => showRow(id, true);
 
-  if (read.error !== null && read.nodes.length === 0) {
+  if (read.error !== null && read.first === undefined) {
     return (
       <QueryError
         error={read.error}
@@ -1359,6 +1361,11 @@ function ReadersTree({
                       trail={crumbs}
                     />
                   )}
+                  <TreeRefreshLine
+                    failed={read.refreshFailed}
+                    onRetry={read.retry}
+                    retrying={read.retrying}
+                  />
                   {/* biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys) */}
                   <div
                     aria-label={TREE_WORDS.treeLabel}

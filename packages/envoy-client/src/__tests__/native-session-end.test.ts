@@ -178,6 +178,50 @@ test("EN4: close waits for the first page before sending the pending receipt", (
   expect(rig.acts.filter((act) => act.kind === "end-presence")).toHaveLength(1);
 });
 
+function refusedAcrossABreak(copies: Parameters<typeof page>[0], waitMs?: number): Rig {
+  const rig = new Rig().start().answer("mail", page([copy(1), copy(3)]));
+  ack(rig.word("m1", "handled")).word("m3", "never");
+  if (waitMs !== undefined) {
+    const refusal = { code: "unavailable", retry_after_ms: waitMs } as const;
+    rig.event({
+      kind: "answer",
+      call: rig.last("refuse").call,
+      answer: { request_id: "late", refusal },
+    });
+  }
+  rig
+    .event({ kind: "down" })
+    .event({ kind: "close", withinMs: 10_000 })
+    .event({ kind: "up" })
+    .run();
+  const host_handled = { message_id: "m1", log_id: "l1", log_seq: 10n };
+  return rig.answer("mail", page(copies, 2n, { more: true, host_handled }));
+}
+const presenceEnds = (rig: Rig): number =>
+  rig.acts.filter(({ kind }) => kind === "end-presence").length;
+
+test("EN4: close reads the next page where a refusal without an answer waits for its message, and then ends", () => {
+  const rig = ack(refusedAcrossABreak([]));
+  expect(presenceEnds(rig)).toBe(0);
+  const before = rig.calls("refuse").length;
+  rig.answer("mail", page([copy(3)]));
+  expect(rig.calls("refuse")).toHaveLength(before + 1);
+  expect(presenceEnds(rig)).toBe(0);
+  ack(rig.answer("refuse", { status: "refused" }));
+  expect(presenceEnds(rig)).toBe(1);
+});
+
+test("EN4: close reads no further page while a copy of the first one waits for the host", () => {
+  const rig = refusedAcrossABreak([copy(2)]);
+  expect(messages(rig)).toEqual(["m1", "m3"]);
+  expect(presenceEnds(rig)).toBe(1);
+});
+
+test("EN4: close reads no further page for a refusal that the service has put off beyond the bound", () => {
+  expect(presenceEnds(refusedAcrossABreak([], 60_000))).toBe(1);
+  expect(presenceEnds(refusedAcrossABreak([], 2_000))).toBe(0);
+});
+
 test("EN4: close under new rights signs in before the page and pending receipt", () => {
   const rig = new Rig().start().answer("mail", page([copy(1)]));
   rig
