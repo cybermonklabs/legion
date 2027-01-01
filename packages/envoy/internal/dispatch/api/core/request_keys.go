@@ -731,6 +731,9 @@ func OutsideWriteMayStand(ctx context.Context) {
 const PointOutside = "outside"
 
 func (s *Server) BeforeOutsideWrite(ctx context.Context) error {
+	if err := s.GoingWriteStands(ctx); err != nil {
+		return err
+	}
 	claim, keyed := ctx.Value(RequestKeyClaimKey{}).(RequestKeyClaim)
 	if !keyed || claim.Generation == "" {
 		return nil
