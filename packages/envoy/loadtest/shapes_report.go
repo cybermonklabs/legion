@@ -855,6 +855,7 @@ type shapeRun struct {
 	NeighbourHours     *shapeNeighbourHours    `json:"neighbour_hours,omitempty"`
 	ConnectionMemory   *shapeConnectionMemory  `json:"connection_memory,omitempty"`
 	StartTables        []string                `json:"start_tables,omitempty"`
+	SearchLeftOut      string                  `json:"search_left_out,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
 	Schedule           *mixScheduleRecord      `json:"schedule"`
 	ScheduleOver       []scheduleOverMinute    `json:"schedule_over,omitempty"`
@@ -1373,7 +1374,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		return run, price, where(err)
 	}
 	run.ConnectionMemory = readShapeConnectionMemory(arg.Dir)
-	run.StartTables = startTablesText(arg.Dir)
+	run.StartTables, run.SearchLeftOut = startTablesText(arg.Dir), searchReadLeftOut(arg.Dir)
 	void := func(class, reason string) {
 		run.VoidReasons = append(run.VoidReasons, reason)
 		if run.VoidClass == "" || class == voidServerCPU {
@@ -3392,7 +3393,11 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
 			for _, l := range r.Lines {
-				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", s.Name, r.Dir, l.ID, exact(l.Value), exact(l.Limit), l.State)
+				state := string(l.State)
+				if r.SearchLeftOut != "" && strings.HasPrefix(l.ID, "family."+string(familySearch)+".") {
+					state += "; the read of search_items into the memory of " + r.Instance.Tier + " left out " + r.SearchLeftOut
+				}
+				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", s.Name, r.Dir, l.ID, exact(l.Value), exact(l.Limit), state)
 			}
 		}
 	}

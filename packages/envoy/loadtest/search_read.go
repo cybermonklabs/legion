@@ -21,6 +21,8 @@ const (
 	campaignSearchReadLimit = 2 * time.Hour
 
 	searchReadCompleteField = "complete"
+	searchReadLeftOutField  = "left_out"
+	searchReadNoRoom        = ", no room in memory"
 	searchReadGrowthBytes   = 256 << 20
 	searchReadSlowS         = 15
 )
@@ -59,7 +61,7 @@ type searchRead struct {
 	CacheBytes    int64                `json:"effective_cache_size_bytes,omitempty"`
 	ExpectedBytes *int64               `json:"expected_bytes,omitempty"`
 	Bytes         *int64               `json:"bytes,omitempty"`
-	LeftOut       []string             `json:"left_out,omitempty"`
+	LeftOut       string               `json:"left_out,omitempty"`
 	Refused       string               `json:"refused,omitempty"`
 }
 
@@ -75,6 +77,17 @@ type searchesByRead struct {
 }
 
 func (r *searchRead) judge() {
+	fields, _ := serverLineFields(r.Said)
+	r.ExpectedBytes, r.Bytes, r.LeftOut, r.Refused = nil, nil, fields[searchReadLeftOutField], ""
+	if n, err := strconv.ParseInt(fields["bytes"], 10, 64); err == nil {
+		r.Bytes = &n
+	}
+	if complete, said := fields[searchReadCompleteField]; said {
+		if complete != "true" && slices.ContainsFunc(strings.Split(r.LeftOut, "; "), func(part string) bool { return !strings.HasSuffix(part, searchReadNoRoom) }) {
+			r.Refused = "it left out more than what has no room in memory: " + r.Said
+		}
+		return
+	}
 	var held, expected int64
 	for _, relation := range r.Relations {
 		held += relation.Bytes
@@ -83,32 +96,22 @@ func (r *searchRead) judge() {
 		}
 	}
 	growth := min(searchReadGrowthBytes, expected/10)
-	fields, _ := serverLineFields(r.Said)
-	r.ExpectedBytes, r.Bytes, r.LeftOut, r.Refused = &expected, nil, nil, ""
-	if n, err := strconv.ParseInt(fields["bytes"], 10, 64); err == nil {
-		r.Bytes = &n
-	}
-	complete, said := fields[searchReadCompleteField]
-	if complete == "true" {
-		return
-	}
+	r.ExpectedBytes = &expected
 	switch {
-	case said && held > r.CacheBytes:
-	case said:
-		r.Refused = fmt.Sprintf("the server calls it incomplete, though effective_cache_size, %d bytes, has room for the %d bytes of its relations%s", r.CacheBytes, held, r.saidText())
 	case r.Bytes == nil:
 		r.Refused = "its line gives neither " + searchReadCompleteField + " nor bytes"
 	case *r.Bytes < expected-growth:
 		r.Refused = fmt.Sprintf("it read %d bytes of the %d that its relations hold and effective_cache_size, %d bytes, has room for",
 			*r.Bytes, expected, r.CacheBytes)
-	}
-	if r.Bytes != nil && r.Refused == "" {
+	default:
 		var upTo int64
+		var left []string
 		for _, relation := range r.Relations {
 			if upTo += relation.Bytes; upTo > *r.Bytes+growth {
-				r.LeftOut = append(r.LeftOut, relation.Name)
+				left = append(left, relation.Name)
 			}
 		}
+		r.LeftOut = strings.Join(left, ", ")
 	}
 }
 
@@ -139,8 +142,8 @@ func (r *searchRead) text() string {
 	switch {
 	case r.Refused != "":
 		s += "; that read does not count: " + r.Refused
-	case len(r.LeftOut) > 0:
-		s += fmt.Sprintf("; effective_cache_size, %d bytes, has no room for all of its relations; not read whole: %s", r.CacheBytes, strings.Join(r.LeftOut, ", "))
+	case r.LeftOut != "" && r.ExpectedBytes != nil:
+		s += fmt.Sprintf("; effective_cache_size, %d bytes, has no room for all of its relations; not read whole: %s", r.CacheBytes, r.LeftOut)
 	}
 	return s
 }

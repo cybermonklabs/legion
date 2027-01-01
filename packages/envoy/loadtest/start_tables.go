@@ -438,6 +438,14 @@ func startTablesText(dir string) []string {
 	return append(lines, searchReadRestartsText(dir)...)
 }
 
+func searchReadLeftOut(dir string) string {
+	rec, _, err := readStepFile[startTables](filepath.Join(dir, startTablesFile), "tables before the load", "a start-tables output", true)
+	if err != nil || rec.SearchRead == nil {
+		return ""
+	}
+	return rec.SearchRead.LeftOut
+}
+
 func writeShapeStartTables(b *strings.Builder, sum shapesSummary) {
 	fmt.Fprintf(b, "\n## Tables that a run's server starts from\n\nWhere a run's server clears %s, its load starts once the table holds at most %d rows. "+
 		"Where its servers run the decisions step, its load starts once each has finished a tick of it. "+

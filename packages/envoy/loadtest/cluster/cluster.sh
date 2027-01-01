@@ -738,8 +738,8 @@
 #       since the database's start (pg_postmaster_start_time). After 2 hours the run ends, naming the
 #       line and that start, and at once where a server logs a line that says that no read will come
 #       (SEARCH_READ_STOPS), where the servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one, and
-#       where the read left out what effective_cache_size has room for: by the line's field complete,
-#       or without one by its bytes. A later step on the same start does not wait again, and no load
+#       where the line says complete=false and a part of its left_out ends in another reason than ", no
+#       room in memory". A line without the field complete counts by its bytes. A later step on the same start does not wait again, and no load
 #       waits for it after a restart inside its step: prewarm-report then gives the seconds from the
 #       database's start to the line. Without the flag, and for --base-build, nothing waits.
 #       start-tables.json's search_read says which.
@@ -2706,6 +2706,7 @@ DECISIONS_STEP_LIMIT_SECONDS=1800 DECISIONS_STEP_JOBS_SECONDS=120 DECISIONS_STEP
 SEARCH_READ_FILE=search-read.json SEARCH_READ_LIMIT_SECONDS=7200 SEARCH_READ_POLL_SECONDS=5
 SEARCH_READ_STOPS=(
   "dispatch: the pages of search_items cannot be read ahead: pg_prewarm is not installed and this login may not create it"
+  "dispatch: reading the pages of search_items failed too often for this start of the database; this process does not try again before the next one"
 )
 # shellcheck disable=SC2016 # awk's variables
 SEARCH_READ_LINES='
