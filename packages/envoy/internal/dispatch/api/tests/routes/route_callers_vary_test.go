@@ -205,7 +205,7 @@ var callerValueChecks = []callerValueCheck{
 	{code: apicode.RunReportForbidden, check: "the hold of a report to its launch's worker, or to the issue's daemon forwarding that worker's report (reportSubmitter, readRunReport)",
 		value:   "the launch the path or the body names, and the session a forwarding daemon's body names",
 		why:     "the rule admits every proven session and the issue's daemon, and the stored launch says which session reports for it",
-		mounts:  []string{callerfixture.ReportWriteRow, apitest.LatestReportReadRow, apitest.ReceiptReportReadRow},
+		mounts:  []string{callerfixture.ReportWriteRow, apitest.LatestReportReadRow, apitest.ReceiptReportReadRow, apitest.InternalReportReadRow},
 		witness: callerMounted{mount: callerfixture.ReportWriteRow},
 		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)
