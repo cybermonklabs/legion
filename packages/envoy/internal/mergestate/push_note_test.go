@@ -933,6 +933,28 @@ func TestAScanWhosePushWorkFailsRenewsTheSubscribedAndSaysSo(t *testing.T) {
 	}
 }
 
+func TestAScanWhosePushWorkFailsStillCopiesAndPrunes(t *testing.T) {
+	t.Parallel()
+	conflicting := PullRequest{Owner: "other", Repo: "repo", Number: "9"}
+	merged := PullRequest{Owner: "other", Repo: "repo", Number: "10"}
+	listener, bucket, stream := newTestListener(staticSubscribers{conflicting: {"s1", "s2"}})
+	standing := confirmedRecord(time.Unix(100, 0))
+	standing.PullRequest = conflicting
+	seedRecord(t, bucket, standing)
+	seedRecord(t, bucket, Record{PullRequest: merged, Closed: true, ClosedAt: 1, Merged: true})
+	listener.Bucket = failingListing(bucket)
+	answerPush(t, listener, "main")
+	if err := listener.Scan(); !errors.Is(err, nats.ErrTimeout) {
+		t.Fatalf("the scan gave %v, want the failure of its work on the push", err)
+	}
+	if r, _ := readRecord(t, bucket, conflicting); len(stream.stored) != 1 || !slices.Contains(r.Delivered["h"], "s2") {
+		t.Errorf("the scan stored %d copies of the standing conflict and left delivered %v, want the copy for s2 stored and recorded", len(stream.stored), r.Delivered)
+	}
+	if _, kept := readRecord(t, bucket, merged); kept {
+		t.Error("the scan left the record of a merged pull request")
+	}
+}
+
 func TestAScanRenewsTheSubscribedBeforeItsWorkOnPushes(t *testing.T) {
 	t.Parallel()
 	bucket := newMemBucket()

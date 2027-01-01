@@ -117,6 +117,7 @@ SMALL_PARTS = {
         "TestAScanCopiesNoConflictThatANotedPushMayHaveCleared",
         "TestAScanRenewsTheSubscribedBeforeItsWorkOnPushes",
         "TestAScanWhosePushWorkFailsRenewsTheSubscribedAndSaysSo",
+        "TestAScanWhosePushWorkFailsStillCopiesAndPrunes",
         "TestAnIndexThatEndsBetweenTwoBranchesOfOneBatchLosesNeither",
         "TestEachListingOfTheRecordsPassesOverAPushNote",
         "TestEachPushIsNotedUnderOneOfTheFixedKeys",
