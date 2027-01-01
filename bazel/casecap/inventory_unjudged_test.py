@@ -28,33 +28,38 @@ def copy_inventory(root):
         shutil.copyfile(BAZEL / name, Path(root, "bazel", name))
 
 
+def write_bun_target(root, words):
+    """In root, the files of //pkg:t, which runs `bun test` with words, and its saved graph rules.jsonl."""
+    files = {
+        "bazel/go/testhooks_off.py": "",
+        "package.json": json.dumps({"name": "root", "workspaces": ["pkg"]}),
+        "bun.lock": "{}",
+        "pkg/package.json": json.dumps({"name": "pkg"}),
+        "pkg/BUILD.bazel": 'bun_test(name = "t")\n',
+        "pkg/test/a.test.ts": 'import { test } from "bun:test";\ntest("a", () => {});\n',
+    }
+    for path, text in files.items():
+        Path(root, path).parent.mkdir(parents=True, exist_ok=True)
+        Path(root, path).write_text(text)
+    args = ["$(rlocationpath @bun//:bun)", "members", "pkg", "--junit", "--", "bun", "test", *words]
+    attributes = {
+        "srcs": ["//bazel/bun:runner.sh"],
+        "data": ["//pkg:test/a.test.ts", "//:bun.lock", "//:package.json", "//pkg:package.json"],
+        "tags": ["bun-runner", "bun-case-cap"],
+        "args": args,
+    }
+    Path(root, "rules.jsonl").write_text(json.dumps({"type": "RULE", "rule": {
+        "name": "//pkg:t", "ruleClass": "sh_test",
+        "attribute": [{"name": key, "stringListValue": values} for key, values in attributes.items()],
+    }}) + "\n")
+
+
 def inventory(words):
     """(exit status, the last line, the ::error lines) of the inventory, where //pkg:t runs `bun test`
     with words."""
     with TemporaryDirectory() as root:
         copy_inventory(root)
-        files = {
-            "bazel/go/testhooks_off.py": "",
-            "package.json": json.dumps({"name": "root", "workspaces": ["pkg"]}),
-            "bun.lock": "{}",
-            "pkg/package.json": json.dumps({"name": "pkg"}),
-            "pkg/BUILD.bazel": 'bun_test(name = "t")\n',
-            "pkg/test/a.test.ts": 'import { test } from "bun:test";\ntest("a", () => {});\n',
-        }
-        for path, text in files.items():
-            Path(root, path).parent.mkdir(parents=True, exist_ok=True)
-            Path(root, path).write_text(text)
-        args = ["$(rlocationpath @bun//:bun)", "members", "pkg", "--junit", "--", "bun", "test", *words]
-        attributes = {
-            "srcs": ["//bazel/bun:runner.sh"],
-            "data": ["//pkg:test/a.test.ts", "//:bun.lock", "//:package.json", "//pkg:package.json"],
-            "tags": ["bun-runner", "bun-case-cap"],
-            "args": args,
-        }
-        Path(root, "rules.jsonl").write_text(json.dumps({"type": "RULE", "rule": {
-            "name": "//pkg:t", "ruleClass": "sh_test",
-            "attribute": [{"name": key, "stringListValue": values} for key, values in attributes.items()],
-        }}) + "\n")
+        write_bun_target(root, words)
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", root]
         subprocess.run([*git, "init", "-q"], check=True)
         subprocess.run([*git, "add", "-A"], check=True)
@@ -94,6 +99,31 @@ exit 1
 """
 
 
+def parent(pid):
+    return Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()[1].decode()
+
+
+def running(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()[0] != b"Z"
+    except OSError:
+        return False
+
+
+def waits_for(pid, child):
+    """Whether the process waits for that child. Where its system call cannot be read, whether it
+    waits for any child."""
+    try:
+        if Path(f"/proc/{pid}/wchan").read_text() != "do_wait":
+            return False
+    except OSError:
+        return False
+    try:
+        return Path(f"/proc/{pid}/syscall").read_text().split()[1] == hex(int(child))
+    except (OSError, IndexError):
+        return True
+
+
 def alive(pid_file):
     """Whether the process whose PID the file holds still runs a stand-in's sleep."""
     try:
@@ -107,10 +137,9 @@ class EarlyBaseGraphTest(TestCase):
         self.root = self.enterContext(TemporaryDirectory())
         self.marks = Path(self.enterContext(TemporaryDirectory()))
         copy_inventory(self.root)
-        for path, text in {"bazel/go/testhooks_off.py": "", "bazel/test-size-exceptions.tsv": "",
-                           "bazel/test-case-exceptions.tsv": "", "pkg/BUILD.bazel": ""}.items():
-            Path(self.root, path).parent.mkdir(parents=True, exist_ok=True)
-            Path(self.root, path).write_text(text)
+        write_bun_target(self.root, ["./test/a.test.ts"])
+        for path in ("bazel/test-size-exceptions.tsv", "bazel/test-case-exceptions.tsv"):
+            Path(self.root, path).write_text("")
         Path(self.marks, "bazel").write_text(STAND_IN)
         Path(self.marks, "bazel").chmod(0o755)
         self.git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", self.root]
@@ -118,7 +147,7 @@ class EarlyBaseGraphTest(TestCase):
         subprocess.run([*self.git, "add", "-A"], check=True)
         subprocess.run([*self.git, "commit", "-qm", "base"], check=True)
         base = subprocess.run([*self.git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout
-        Path(self.root, "pkg/BUILD.bazel").write_text("# head\n")
+        Path(self.root, "pkg/test/a.test.ts").write_text('import { test } from "bun:test";\ntest("b", () => {});\n')
         subprocess.run([*self.git, "commit", "-qam", "head"], check=True)
         env = {key: value for key, value in os.environ.items()
                if key not in ("GITHUB_ACTIONS", "CI_COMPARISON_KIND", "LEGION_INVENTORY_FINDINGS",
@@ -172,6 +201,30 @@ class EarlyBaseGraphTest(TestCase):
         stderr = inventory.communicate(timeout=60)[1]
         self.assertEqual(inventory.returncode, -signal.SIGTERM, stderr[-2000:])
         self.assert_nothing_left([self.marks / "base.pid", self.marks / "head.pid"], 10)
+
+    def test_a_signal_while_the_inventory_waits_for_the_early_query_ends_both(self):
+        # With the tree's graph saved, the inventory reaches the size ratchet and waits for the early
+        # query, which holds; the signal comes during that wait.
+        inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh", "--rules", "rules.jsonl"], cwd=self.root,
+                                     env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not alive(self.marks / "base.pid") and time.monotonic() < deadline:
+            time.sleep(0.1)
+        query = Path(self.marks, "base.pid").read_text().strip()
+        worker = parent(query)
+        main_process = parent(worker)
+        while time.monotonic() < deadline and not waits_for(main_process, worker):
+            time.sleep(0.1)
+        self.assertTrue(waits_for(main_process, worker))
+        os.killpg(inventory.pid, signal.SIGTERM)
+        # The inventory's Python process ends within seconds: it does not wait out a timeout.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and running(main_process):
+            time.sleep(0.1)
+        self.assertFalse(running(main_process), "the inventory's Python process still runs 15 s after the signal")
+        inventory.wait(timeout=60)
+        self.assert_nothing_left([self.marks / "base.pid"], 0)
 
 
 class InventoryTest(TestCase):
