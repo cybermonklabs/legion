@@ -126,7 +126,7 @@ func (c *SessionCredential) cacheKey(client *SessionClient) sessionCacheKey {
 
 func (c *SessionCredential) heldThroughIdentityOutage(ctx context.Context, client *SessionClient, err error) bool {
 	if ctx.Err() != nil || !retryableIdentityRead(err) || client == nil || client.selection == "" ||
-		c.held == nil || c.client == nil || client.selection != c.client.selection {
+		c.held == nil || c.client == nil {
 		return false
 	}
 	key := c.cacheKey(client)
