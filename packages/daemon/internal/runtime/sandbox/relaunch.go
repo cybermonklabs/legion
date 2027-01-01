@@ -2565,7 +2565,6 @@ func adoptedGuestGone(name string) error {
 
 func treeLabelOps(s *sandbox, tree string) []jsonPatchOp {
 	return []jsonPatchOp{
-		{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
 		{Op: "add", Path: labelPatchPath(labelTree), Value: labelValue(tree)},
 	}
 }
