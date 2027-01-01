@@ -444,9 +444,14 @@ func TestTaskCIFailureRecordsEvidenceBeforeADaemonRequestsAFix(t *testing.T) {
 
 func takeReturnedTask(t *testing.T, rig testserver.TaskWorkflowRig, task, architect string, original report.Receipt, findings []string, checks ...string) string {
 	t.Helper()
+	return takeReturnedTaskAs(t, rig, rig.Daemon, task, architect, original, findings, checks...)
+}
+
+func takeReturnedTaskAs(t *testing.T, rig testserver.TaskWorkflowRig, holder testserver.TourCaller, task, architect string, original report.Receipt, findings []string, checks ...string) string {
+	t.Helper()
 	slotKey, input := readTaskRetry(t, rig, task, architect, original, findings, checks...)
 	grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "return "+slotKey,
-		rig.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(slotKey)+"/take?return=true", rig.Daemon, input), http.StatusOK))
+		rig.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(slotKey)+"/take?return=true", holder, input), http.StatusOK))
 	if grant.Task != slotKey || grant.TeamRun != input.TeamRun || grant.Attempt == "" || grant.Attempt == original.Run {
 		t.Fatalf("return of %s for %s gave %+v, want a new attempt for the same slot and team", task, original.Run, grant)
 	}

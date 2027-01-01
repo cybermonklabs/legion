@@ -315,6 +315,14 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
 		return report.TaskGrant{}, err
 	}
 	findings := retry.Findings
+	for _, member := range round.Members {
+		check := w.Attempt(member)
+		if check != nil && check.Report != nil && check.Decision == report.TaskPass &&
+			PlanTask(check.Definition).Checking() && slices.Contains(round.Reports, check.Report.ID) &&
+			slices.Contains(check.Inputs, AttemptInput{Attempt: source.ID, Attests: true}) {
+			findings = unionTaskIDs(slices.Clone(findings), []string{check.Report.ID})
+		}
+	}
 	if (fix != "" || source.FixCheck != "") && slices.Contains(round.Reports, source.Report.ID) {
 		findings = unionTaskIDs(slices.Clone(findings), []string{source.Report.ID})
 	}

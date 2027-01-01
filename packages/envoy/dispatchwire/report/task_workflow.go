@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+// TaskReturnModeHeader identifies the Return behavior supported by the caller.
+const TaskReturnModeHeader = "Legion-Task-Return"
+
+// GroupedTaskReturnMode tells Dispatch that the daemon sends explicit grouped Returns.
+const GroupedTaskReturnMode = "grouped"
+
 // TaskTake requests custody at the readiness revision returned by the snapshot.
 type TaskTake struct {
 	TeamRun           string                 `json:"team_run" required:"true"`

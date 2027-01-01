@@ -45,8 +45,8 @@ type workflowAttemptRead struct {
 	Report     *core.RunReportRead `json:"report,omitempty"`
 }
 
-func previousDaemonTaskTake(r *http.Request) bool {
-	return r.UserAgent() == "legion-daemon/50.0.3" && r.Header.Get("Legion-Daemon-Contract") == "481"
+func needsLegacyTaskTake(r *http.Request) bool {
+	return r.Header.Get(report.TaskReturnModeHeader) != report.GroupedTaskReturnMode
 }
 
 func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +96,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.ProjectFailureRoundFacts()
 	}
 	slots := answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
-	if reader.ProvesProjectDaemon(project) && previousDaemonTaskTake(r) && !slices.Contains(model.IssueStatusesParked, answer.TaskWorkflow.Status) {
+	if reader.ProvesProjectDaemon(project) && needsLegacyTaskTake(r) && !slices.Contains(model.IssueStatusesParked, answer.TaskWorkflow.Status) {
 		for i := range slots {
 			slot := &slots[i]
 			held := answer.TaskWorkflow.Attempt(slot.Attempt)
@@ -106,6 +106,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	answer.TaskWorkflow.Tasks = slots
+	w.Header().Add("Vary", report.TaskReturnModeHeader)
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
 		read := IssueWorkflowRead{
@@ -365,7 +366,7 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 		}
 		var legacyRetry *report.TaskRetry
 		var noticeBasis workflowstore.TaskNoticeBasis
-		if held != nil && writer.ProvesProjectDaemon(held.TeamProject) && previousDaemonTaskTake(r) {
+		if held != nil && writer.ProvesProjectDaemon(held.TeamProject) && needsLegacyTaskTake(r) {
 			legacyRetry = workflow.LegacyTaskRetry(slot)
 			if legacyRetry != nil {
 				noticeBasis = workflow.TaskNoticeBasis()

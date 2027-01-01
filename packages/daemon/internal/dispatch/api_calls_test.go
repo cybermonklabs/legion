@@ -29,6 +29,7 @@ import (
 type documentedCall struct {
 	send        func(context.Context, *dispatch.HTTPClient, *apiDocument) error
 	answer      map[string]any
+	headers     map[string]string
 	answerOf    string
 	fullPage    bool
 	dropsAnswer bool
@@ -595,7 +596,8 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer: map[string]any{"issue": callIssue, "attempts.round_state.failed": []string{"build"},
 			"ci_failures.current.cursor": 7, "failure_rounds.superseded": false},
-		routes: []string{"GET /api/v2/issues/{key}/workflow"},
+		routes:  []string{"GET /api/v2/issues/{key}/workflow"},
+		headers: map[string]string{"Legion-Task-Return": "grouped"},
 	},
 	"TakeTask": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -604,8 +606,9 @@ var documentedCalls = map[string]documentedCall{
 			take.Retry = nil
 			return errorOf(c.TakeTask(ctx, callIssue, "build", take))
 		},
-		answer: map[string]any{"task": "build", "team_run": callUUID},
-		routes: []string{"POST /api/v2/issues/{key}/tasks/{task}/take"},
+		answer:  map[string]any{"task": "build", "team_run": callUUID},
+		routes:  []string{"POST /api/v2/issues/{key}/tasks/{task}/take"},
+		headers: map[string]string{"Legion-Task-Return": "grouped"},
 	},
 	"ReturnTask": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -615,8 +618,9 @@ var documentedCalls = map[string]documentedCall{
 			take.Retry = &report.TaskRetry{Attempt: callUUID, Receipt: callUUID, Inputs: []report.AttemptInput{}, Findings: []string{}}
 			return errorOf(c.TakeTask(ctx, callIssue, "build", take))
 		},
-		answer: map[string]any{"task": "build", "team_run": callUUID},
-		routes: []string{"POST /api/v2/issues/{key}/tasks/{task}/take"},
+		answer:  map[string]any{"task": "build", "team_run": callUUID},
+		routes:  []string{"POST /api/v2/issues/{key}/tasks/{task}/take"},
+		headers: map[string]string{"Legion-Task-Return": "grouped"},
 	},
 	"PutTaskLaunchExecution": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -1240,6 +1244,11 @@ func (s *documentedServer) serve(path string, operation *apiOperation) http.Hand
 		for _, parameter := range operation.Parameters {
 			if parameter.In == "header" && parameter.Required && r.Header.Get(parameter.Name) == "" {
 				s.fault("the request lacks the header %s", parameter.Name)
+			}
+		}
+		for name, want := range s.call.headers {
+			if got := r.Header.Get(name); got != want {
+				s.fault("the request header %s is %q, want %q", name, got, want)
 			}
 		}
 		for _, code := range s.call.refusals {

@@ -509,9 +509,15 @@ func (c *HTTPClient) OutsideTaskGrants(ctx context.Context, project string) ([]O
 	return response.Grants, nil
 }
 
+func (c *HTTPClient) taskWorkflowRequest(ctx context.Context, method, path string, body, into any) error {
+	headers := http.Header{report.TaskReturnModeHeader: {report.GroupedTaskReturnMode}}
+	_, err := c.exchangeWithHeaders(ctx, c.httpClient, method, path, "", body, into, headers)
+	return err
+}
+
 func (c *HTTPClient) WorkflowSnapshot(ctx context.Context, issue string) (WorkflowSnapshot, error) {
 	var snapshot WorkflowSnapshot
-	if err := c.request(ctx, http.MethodGet, workflowIssuePath(issue)+"/workflow", nil, &snapshot); err != nil {
+	if err := c.taskWorkflowRequest(ctx, http.MethodGet, workflowIssuePath(issue)+"/workflow", nil, &snapshot); err != nil {
 		return WorkflowSnapshot{}, err
 	}
 	if issue == "" || snapshot.Issue != issue || snapshot.Project == "" || snapshot.Revision < 0 {
@@ -550,7 +556,7 @@ func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take Task
 	if take.Retry != nil {
 		path += "?return=true"
 	}
-	err := c.request(ctx, http.MethodPost, path, take, &grant)
+	err := c.taskWorkflowRequest(ctx, http.MethodPost, path, take, &grant)
 	if err == nil && (grant.Task != task || grant.TeamRun != take.TeamRun || grant.Attempt == "" ||
 		take.HeldAttempt != "" && grant.Attempt != take.HeldAttempt) {
 		err = fmt.Errorf("Dispatch returned another grant for %s task %s", issue, task)

@@ -2571,7 +2571,12 @@ func (w *TaskWorkflow) InputsHeld(key, attempt string, inputs []AttemptInput) bo
 		if !w.roundInputsCurrent(round) {
 			continue
 		}
-		shares := slices.ContainsFunc(inputs, func(in AttemptInput) bool { return in.Attests && slices.Contains(round.Inputs, in.Attempt) })
+		shares := slices.ContainsFunc(inputs, func(in AttemptInput) bool {
+			if in.Attests {
+				return slices.Contains(round.Inputs, in.Attempt)
+			}
+			return !GeneratedRetro(key) && slices.Contains(round.Failed, in.Attempt)
+		})
 		if !shares || slices.Contains(round.Members, attempt) && !slices.Contains(round.Released, attempt) {
 			continue
 		}

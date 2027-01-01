@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -189,7 +190,16 @@ func TestGroupedTaskReturnSurvivesReplacingThePreviousDaemon(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			previous := dispatch.New(r.cfg.DispatchURL, 481, transport, dispatch.Release("50.0.3"))
+			legacy := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
+				request = request.Clone(request.Context())
+				request.Header.Del(report.TaskReturnModeHeader)
+				return transport.RoundTrip(request)
+			})
+			release := "51.0.0"
+			if takeBeforeUpgrade {
+				release = "50.0.3"
+			}
+			previous := dispatch.New(r.cfg.DispatchURL, 481, legacy, dispatch.Release(release))
 			ready := typedPlanSlot(t, readTypedPlan(t, previous, r.key), "a")
 			if !ready.Ready || ready.Attempt != setup.a.Run || ready.TeamRun == "" {
 				t.Fatalf("the previous daemon could not restart A: %+v", ready)
