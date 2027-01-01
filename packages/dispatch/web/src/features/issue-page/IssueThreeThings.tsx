@@ -4,16 +4,13 @@ import { type To, useNavigate } from "react-router-dom";
 import type { DisplayTree } from "../../api/types";
 import { pageInkBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
-import {
-  drawnLine,
-  firstLineOf,
-  firstSentenceLength,
-  LEADING_LABEL,
-} from "../issue-page/first-line";
-import { LineAct } from "../issue-page/LineAct";
-import { NodeGlyph } from "../issue-page/NodeGlyph";
-import { type LineNames, referenceStandIns } from "../issue-page/one-line";
-import { authorText, CAP, pageChrome } from "../issue-page/page-structure";
+import { wordsOf } from "../refs/tree-fragment";
+import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "./first-line";
+import type { BriefCounts, BriefFilter, BriefSignal } from "./in-short-counts";
+import { LineAct } from "./LineAct";
+import { NodeGlyph } from "./NodeGlyph";
+import { type LineNames, referenceStandIns } from "./one-line";
+import { authorText, CAP, pageChrome } from "./page-structure";
 import {
   type CheckState,
   CONTROL_LABELS,
@@ -22,9 +19,7 @@ import {
   GLYPH_TOKENS,
   NODE_STATE_WORDS,
   VERIFICATION_WORDS,
-} from "../issue-page/page-words";
-import { wordsOf } from "../refs/tree-fragment";
-import type { BriefCounts, BriefFilter, BriefSignal } from "./in-short-counts";
+} from "./page-words";
 
 const LABELS = [
   CONTROL_LABELS.in_short_what,

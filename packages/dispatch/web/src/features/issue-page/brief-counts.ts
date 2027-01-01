@@ -1,4 +1,4 @@
-import { type BriefCounts, briefCountsOf } from "../issue-summary/in-short-counts";
+import { type BriefCounts, briefCountsOf } from "./in-short-counts";
 import { isCheck, type TreeNode } from "./issue-tree";
 import type { CheckState } from "./page-words";
 import { filterSignals, presetView } from "./presets";

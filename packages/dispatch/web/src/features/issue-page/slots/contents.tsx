@@ -2,11 +2,11 @@ import { type ReactNode, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { IssueThreeThings } from "../../issue-summary/IssueThreeThings";
 import { briefCounts } from "../brief-counts";
 import { useContentsChosen } from "../contents-chosen";
 import { producingMessages } from "../contents-entries";
 import { ContentsList } from "../IssueContents";
+import { IssueThreeThings } from "../IssueThreeThings";
 import { issueAddress, presetPath } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
 import { useIssueNames } from "../one-line";

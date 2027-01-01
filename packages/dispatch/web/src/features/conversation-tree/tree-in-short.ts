@@ -1,8 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useState } from "react";
 
-import type { TreeCheck } from "../issue-summary/in-short-counts";
-import { type InShort, useInShort } from "../issue-summary/useInShort";
+import { type InShort, useInShort } from "../issue-page/InShortSection";
 import { assembleTree } from "./assemble";
 import { type ConversationPages, conversationTreeQuery } from "./useConversationTree";
 import { verificationEntries } from "./views/tree-views";
@@ -16,7 +15,9 @@ const PANE_WIDTH_PX = 600;
 
 /** The checks the Verification tab draws from the same read: each standing check under a
  *  requirement it serves, once. Undefined while a page of the tree is unread. */
-export function treeChecks(read: ConversationPages): readonly TreeCheck[] | undefined {
+export function treeChecks(
+  read: ConversationPages
+): readonly { readonly block: string | undefined }[] | undefined {
   if (read.pages.at(-1)?.cursor != null) return undefined;
   const tree = assembleTree(read.pages.flatMap((page) => page.nodes));
   const ids = new Set(verificationEntries(tree).flatMap((entry) => entry.checks));

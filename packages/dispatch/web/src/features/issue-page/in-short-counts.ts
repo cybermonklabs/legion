@@ -1,12 +1,8 @@
 import { roleDocument } from "../../api/issue-cache";
 import type { ArtifactBlock, IssueCheckResults, IssueDetails } from "../../api/types";
-import {
-  type CheckState,
-  type FILTER_SIGNAL_WORDS,
-  NODE_STATE_WORDS,
-} from "../issue-page/page-words";
-import { checkStanding } from "../issue-page/statement-rules";
 import { planTasks } from "../plan/plan-tasks";
+import { type CheckState, type FILTER_SIGNAL_WORDS, NODE_STATE_WORDS } from "./page-words";
+import { checkStanding } from "./statement-rules";
 
 export type BriefFilter = "plan" | "verification";
 

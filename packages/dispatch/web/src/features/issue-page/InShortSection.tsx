@@ -1,17 +1,22 @@
 import { type FetchStatus, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
+import { useLocation } from "react-router-dom";
 
 import { issueQuery, referenceTargetsQuery } from "../../api/queries";
 import type { DisplayTree, IssueDetails } from "../../api/types";
-import { citedReferences } from "../issue-page/row-references";
-import { NO_TARGET_NAMING, targetNaming } from "../issue-page/target-naming";
+import { keptConversationSwitch } from "../issue/conversation-switch";
 import { addAskedReference } from "../refs/asked-references";
+import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
+import { IssueThreeThings } from "./IssueThreeThings";
 import { type BriefCounts, inShortCounts, type TreeCheck } from "./in-short-counts";
 import { useInShortReads } from "./in-short-reads";
+import { useIssueNames } from "./one-line";
+import { citedReferences } from "./row-references";
+import { NO_TARGET_NAMING, targetNaming } from "./target-naming";
 
 export interface InShort {
   readonly counts: BriefCounts | undefined;
@@ -92,4 +97,29 @@ export function useInShort(
     answered(issueRead) &&
     [reads.specBlocks, reads.planBlocks, reads.results, summaryRead, namesRead].every(answered);
   return { counts, issue, settled, summary };
+}
+
+/** "In short" where the issue page draws it from `useInShort`: its two rows open the page's own
+ *  Plan and Verification tabs, keeping the page's switch as the tab row does. */
+export function InShortSection({
+  inShort,
+  issue,
+}: {
+  readonly inShort: InShort;
+  readonly issue: IssueDetails;
+}): ReactNode {
+  const { search } = useLocation();
+  const lineNames = useIssueNames(issue.key);
+  return (
+    <IssueThreeThings
+      counts={inShort.counts}
+      lineNames={lineNames}
+      look="contents"
+      summary={inShort.summary}
+      to={(filter) => ({
+        pathname: buildIssuePath({ key: issue.key, kind: filter }),
+        search: keptConversationSwitch(search),
+      })}
+    />
+  );
 }

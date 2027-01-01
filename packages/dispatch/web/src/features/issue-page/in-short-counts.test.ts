@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 
 import type { CheckBlock, IssueCheckResults } from "../../api/types";
-import { check, result } from "../issue-page/verification-filter/verification-fixtures";
 import { inShortCounts, type TreeCheck } from "./in-short-counts";
+import { check, result } from "./verification-filter/verification-fixtures";
 
 const NO_PLAN = { artifacts: [], plan_artifact_id: "", verification_artifact_id: "" };
 
