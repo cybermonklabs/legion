@@ -377,7 +377,8 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, visibl
       -- The exact distance decides which items are the best and in what order, which texts are the last and which pass
       -- the floor. Between these the distance by the copy tells as much.
       select f.window_id, f.covers, f.item, f.kept,
-             case when f.distance > best.distance + 2 * ` + searchCopiedMargin + `
+             case when not copies.ready
+                    or f.distance > best.distance + 2 * ` + searchCopiedMargin + `
                    and f.distance < least(border.distance - 2 * ` + searchCopiedMargin + `, copies.floor - ` + searchCopiedMargin + `) then f.distance
                   else (select (x.embedding <=> $9::vector) + 0 from public.embeddings x where x.kind = '` + kind + `' and x.id = f.window_id) end as distance
         from found f, copies, border, best

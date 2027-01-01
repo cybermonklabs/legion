@@ -1065,7 +1065,7 @@ func cutWalksHold(t *testing.T, database *store.Store, raw map[string]map[string
 
 func cutWalkArmOfSides(t *testing.T, database *store.Store, raw map[string]int, main explaintest.Statement, kind string, head, mainSide cutWalkSide, unlimited []string) cutWalkArm {
 	t.Helper()
-	arm := cutWalkArm{kind: kind, limit: cutWalkLimit(kind), head: head, main: mainSide}
+	arm := cutWalkArm{kind: kind, limit: cutWalkLimit(kind), head: cutWalkAsCounted(t, head, mainSide), main: mainSide}
 	eligible, unlimited := cutWalkEligible(t, database, main, kind, arm.limit, raw, unlimited, arm.head.rows, arm.main.rows)
 	arm.head.eligible, arm.main.eligible, arm.unlimited = eligible, eligible, unlimited
 	return arm

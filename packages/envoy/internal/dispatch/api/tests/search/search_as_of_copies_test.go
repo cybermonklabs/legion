@@ -163,6 +163,131 @@ func TestASearchAtACutTellsTheOrderThatTheCopiesCannot(t *testing.T) {
 	}
 }
 
+func (s *copiedSearch) readsFirst(t *testing.T, texts string) string {
+	t.Helper()
+	sql := s.sql
+	for _, first := range []string{searchkit.SearchCopiedTextsForTest, searchkit.SearchCopiedIssuesForTest} {
+		for _, place := range []string{"$9::vector, %) n", "f.place = %)", "offset %\n"} {
+			old := strings.Replace(place, "%", first, 1)
+			if !strings.Contains(sql, old) {
+				t.Fatalf("the search holds no %q", old)
+			}
+			sql = strings.ReplaceAll(sql, old, strings.Replace(place, "%", texts, 1))
+		}
+	}
+	return sql
+}
+
+// TestASearchAtACutGoesOnPastTheFirstOfItsCopies: where the first copies give too few texts, the search goes
+// on with the next copy. The control leaves out five of them.
+func TestASearchAtACutGoesOnPastTheFirstOfItsCopies(t *testing.T) {
+	t.Parallel()
+	s := newCopiedSearch(t)
+	const limit = 200
+	sql := s.readsFirst(t, "40")
+	if !s.answersTheSame(t, sql, limit) {
+		t.Error("a search that reads 40 copies of each kind first answers other rows than one that compares every full vector")
+	}
+	if s.answersTheSame(t, strings.ReplaceAll(sql, "offset 40\n", "offset 45\n"), limit) {
+		t.Error("a search that passes over five copies answers the same rows, so the texts show nothing")
+	}
+}
+
+// TestASearchAtACutCountsItsBestAmongTheItemsThatItsReaderMaySee: of the nearest items some have no row of
+// graph_nodes, which hides nothing, and some are for their author alone. The best are counted without the
+// hidden ones, so that each of them takes its exact distance. The control counts the hidden ones too.
+func TestASearchAtACutCountsItsBestAmongTheItemsThatItsReaderMaySee(t *testing.T) {
+	t.Parallel()
+	s := newCopiedSearch(t)
+	query := embed.Literal(s.vector)
+	const nodes = `with near as (
+		select case e.kind when 'ask_part' then 'ask' when 'message_block' then 'message' else 'issue' end as kind,
+		       case e.kind when 'issue' then e.id else split_part(split_part(e.id, '#', 1), '/', 2) end as id,
+		       row_number() over (partition by e.kind order by min(e.embedding <=> $1::vector), min(e.id)) as place
+		  from public.embeddings e where e.kind = any($2) and e.embedding is not null
+		 group by e.kind, 2)
+	`
+	apitest.SeedExec(t, s.database, "items without a node", nodes+`
+		delete from public.graph_nodes n using near where near.place <= 90 and near.place % 3 = 0 and n.kind = near.kind and n.id = near.id`, query, copiedKinds)
+	apitest.SeedExec(t, s.database, "items for their author alone", nodes+`
+		update public.graph_nodes n set visibility = 'author', made_by = '{"kind": "user", "id": "mallory"}' from near
+		 where near.place <= 90 and near.place % 3 = 1 and n.kind = near.kind and n.id = near.id`, query, copiedKinds)
+	const limit = 300
+	if !s.answersTheSame(t, s.sql, limit) {
+		t.Error("where some of the nearest items are hidden and some have no node, a search by the copies answers other rows")
+	}
+	if s.answersTheSame(t, strings.ReplaceAll(s.sql, "from found f group by f.item", "from tested f group by f.item"), limit) {
+		t.Error("a search that counts hidden items among its best answers the same rows, so the items show nothing")
+	}
+}
+
+// TestASearchAtACutReadsFewExactDistancesAndLooksAtNoTextUnderTheFloor: the exact distance is read for the
+// nearest items, and for the texts near the last one and near the floor. The first control reads it for every
+// text that the search keeps, and the second looks at the texts under the floor.
+func TestASearchAtACutReadsFewExactDistancesAndLooksAtNoTextUnderTheFloor(t *testing.T) {
+	t.Parallel()
+	s := newCopiedSearch(t)
+	s.fillStandsAt(t, copiedKinds[0], true)
+	arguments := s.arguments(t, 20)
+	over := map[string]float64{}
+	for _, kind := range copiedKinds {
+		var texts float64
+		if err := s.database.Pool.QueryRow(t.Context(), `select count(*) from public.search_texts_nearest($1, $2, $3, null, $4::vector) where distance <= 1 - $5::float8 + 2 * $6::text::float8`,
+			kind, (&apitest.FakeEmbedder{}).Identity(), s.cut.Time(), embed.Literal(s.vector), searchkit.SearchMeaningFloorForTest, searchkit.SearchCopiedMarginForTest).Scan(&texts); err != nil {
+			t.Fatal(err)
+		}
+		over[kind] = texts
+	}
+	work := func(sql string) (looks, exact map[string]float64) {
+		t.Helper()
+		looks, exact = map[string]float64{}, map[string]float64{}
+		tree := explaintest.Nodes(t, searchPlanAtTheCut(t, s.database, explaintest.Statement{SQL: sql, Args: arguments}, *searchkit.SearchMeaningScanForTest, "analyze, verbose, timing off"))
+		for at, node := range tree {
+			for _, kind := range copiedKinds {
+				switch {
+				case node.Relation == "embeddings" && strings.Contains(node.IndexCond, "'"+kind+"'") && node.Alias != "" && node.Alias[0] == 'x':
+					exact[kind] += node.Loops
+				case strings.HasPrefix(node.SubplanName, "CTE tested") && testsKind(tree, at, kind):
+					looks[kind] += node.Rows * node.Loops
+				}
+			}
+		}
+		return looks, exact
+	}
+	looks, exact := work(s.sql)
+	everyText, everyExact := work(strings.ReplaceAll(s.sql, "case when f.distance > best.distance", "case when false and f.distance > best.distance"))
+	underToo, _ := work(strings.ReplaceAll(s.sql, "where t.distance <= (select copies.floor", "where t.distance <= 2 + (select copies.floor"))
+	t.Logf("texts over the floor %v, looks %v, exact distances %v, of every kept text %v, looks with the floor open %v", over, looks, exact, everyExact, underToo)
+	for _, kind := range copiedKinds {
+		if looks[kind] == 0 || looks[kind] > over[kind] {
+			t.Errorf("the search looks at %.0f texts of %s, want some and at most the %.0f that stand over the floor", looks[kind], kind, over[kind])
+		}
+		if exact[kind] == 0 || 2*exact[kind] > everyExact[kind] {
+			t.Errorf("the search reads the exact distance of %.0f texts of %s, want some and at most half of the %.0f that it keeps", exact[kind], kind, everyExact[kind])
+		}
+		if everyText[kind] != looks[kind] {
+			t.Errorf("the control looks at %.0f texts of %s, want the same %.0f", everyText[kind], kind, looks[kind])
+		}
+		if underToo[kind] <= over[kind] {
+			t.Errorf("with the floor open the search looks at %.0f texts of %s, want more than the %.0f over the floor", underToo[kind], kind, over[kind])
+		}
+	}
+}
+
+func testsKind(tree []explaintest.Node, root int, kind string) bool {
+	for at := range tree {
+		if up := at; strings.Contains(tree[at].IndexCond+tree[at].Filter+tree[at].FunctionCall, "'"+kind+"'") {
+			for up >= 0 && up != root {
+				up = tree[up].Parent
+			}
+			if up == root {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // TestASearchAtACutReadsTheCopiesOfTheKindsThatTheFillLeft: a kind is read by its copies from the batch that
 // leaves it, whether the fill is done or not, and the nearest of them suffice: the comparison of every full
 // vector is never begun. Any other kind is read as before, and its function for the copies is never begun.

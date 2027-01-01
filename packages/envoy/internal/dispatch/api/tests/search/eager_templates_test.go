@@ -81,6 +81,9 @@ var (
 	}
 	cutReadsCorpusUsers = []string{
 		"TestASearchAtACutByTheCopiesAnswersAsByEveryFullVector",
+		"TestASearchAtACutCountsItsBestAmongTheItemsThatItsReaderMaySee",
+		"TestASearchAtACutGoesOnPastTheFirstOfItsCopies",
+		"TestASearchAtACutReadsFewExactDistancesAndLooksAtNoTextUnderTheFloor",
 		"TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail",
 		"TestASearchAtACutReadsTheCopiesOfTheKindsThatTheFillLeft",
 		"TestASearchAtACutReadsTheStoredTextsOfTheMessagesEditedSinceAlone",
