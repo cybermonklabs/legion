@@ -553,7 +553,7 @@ test("Decline to answer returns focus to its opener after a backdrop click in th
 });
 
 function answerVersionReads() {
-  return spyOn(api, "getArtifactVersion").mockImplementation(async (_id, version) => ({
+  return spyOn(api, "getArtifactVersionText").mockImplementation(async (_id, version) => ({
     authors: [],
     created_at: "2026-09-11T00:00:00Z",
     markdown: "The spec.\n",

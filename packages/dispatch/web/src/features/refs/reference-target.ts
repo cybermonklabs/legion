@@ -20,7 +20,6 @@ import { useContext } from "react";
 import {
   ApiError,
   api,
-  artifactVersionPath,
   isArtifactDeleted,
   isNoRoute,
   isNotOfferedYet,
@@ -41,7 +40,7 @@ import type {
   ArchitectureComponentRead,
   Artifact,
   ArtifactText,
-  ArtifactVersionContent,
+  ArtifactVersionText,
   ArtifactWithTrees,
   AskRead,
   CommentRead,
@@ -52,7 +51,9 @@ import type {
   IssueReferenceSummaryDocument,
   MessageRead,
   ReferenceQuestions,
+  Version,
 } from "../../api/types";
+import { artifactVersionUrl } from "../artifacts/version-address";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
@@ -343,12 +344,12 @@ export const agentArtifactsQuery = (session: string | undefined) =>
   });
 
 export const artifactTextQuery = (id: string | undefined, version: number | undefined) =>
-  queryOptions<ArtifactText | ArtifactVersionContent>({
+  queryOptions<ArtifactText | ArtifactVersionText | Version>({
     queryKey: ["artifact", id, version ?? "text"],
     queryFn: () =>
       version === undefined
         ? api.getArtifactText(id ?? "")
-        : api.getArtifactVersion(id ?? "", version),
+        : api.getArtifactVersionText(id ?? "", version),
   });
 
 export const askQuery = (id: string | undefined) =>
@@ -1262,12 +1263,12 @@ export function useReferenceLabel(
 
 function picturePath(
   named: ReferencedArtifact,
-  artifact: Pick<ReferenceArtifact, "kind" | "latest_version"> | undefined
+  artifact: Pick<ReferenceArtifact, "id" | "kind" | "latest_version"> | undefined
 ): string | undefined {
   const version = named.version ?? artifact?.latest_version;
   return artifact?.kind !== "image" || !version
     ? undefined
-    : artifactVersionPath(named.owner, named.slug, version);
+    : artifactVersionUrl(artifact.id, version);
 }
 
 function observePicturePath<TData, TKey extends QueryKey>(

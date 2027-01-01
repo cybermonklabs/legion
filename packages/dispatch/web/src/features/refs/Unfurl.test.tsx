@@ -262,7 +262,7 @@ test("Unfurl reads the immutable document version named by a reference", async (
     unsettled: true,
     token: "sha256:live-document",
   });
-  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+  const getArtifactVersion = spyOn(api, "getArtifactVersionText").mockResolvedValue({
     authors: [],
     created_at: "2026-09-09T00:00:00Z",
     markdown: "Version three",
@@ -305,7 +305,7 @@ test("Unfurl unfurls a dispatch project document reference with its name and doc
     slug: "design-notes",
   });
   const getProjectArtifact = spyOn(api, "getProjectArtifact");
-  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+  const getArtifactVersion = spyOn(api, "getArtifactVersionText").mockResolvedValue({
     authors: [],
     created_at: "2026-09-10T00:00:00Z",
     markdown: "Project version three",

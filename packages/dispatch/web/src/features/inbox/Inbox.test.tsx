@@ -12095,7 +12095,7 @@ function mockReviewColumnReads(rows: readonly InboxRow[] = REVIEWED_ROWS): () =>
     mockAskReads(rows),
     mockIssueReads(),
     spyOn(api, "getArtifact").mockResolvedValue(REVIEWED_DOCUMENT),
-    spyOn(api, "getArtifactVersion").mockReturnValue(new Promise<never>(() => {})),
+    spyOn(api, "getArtifactVersionText").mockReturnValue(new Promise<never>(() => {})),
   ];
   return () => {
     for (const mock of mocks) mock.mockRestore();

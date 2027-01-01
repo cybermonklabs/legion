@@ -41,7 +41,14 @@ import {
 } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { Artifact, Ask, AskWithTrees, RequirementCoverage, Version } from "../../api/types";
+import type {
+  Artifact,
+  Ask,
+  AskWithTrees,
+  RequirementCoverage,
+  ShownArtifact,
+  Version,
+} from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -235,7 +242,7 @@ export interface ProofDocumentProps {
     readonly children: ReactNode;
     readonly markId: string | null;
   };
-  artifact: Artifact;
+  artifact: ShownArtifact;
   firstTextTiming?: string;
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
@@ -428,10 +435,11 @@ export function ProofDocument({
     "version_count" in artifact && typeof artifact.version_count === "number"
       ? artifact.version_count
       : undefined;
+  const withVersions = "versions" in artifact ? artifact : undefined;
   const artifactQuery = useQuery({
     enabled: versionCount === undefined,
     queryKey: ["artifact", artifact.id],
-    queryFn: () => api.getArtifact(artifact.id),
+    queryFn: () => api.getArtifactWithVersions(artifact.id),
   });
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };
@@ -521,7 +529,7 @@ export function ProofDocument({
   const versionQuery = useQuery({
     enabled: version !== undefined,
     queryKey: ["artifact", artifact.id, "version", version],
-    queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
+    queryFn: () => api.getArtifactVersionText(artifact.id, version ?? 0),
   });
   const asksQuery = useQuery(
     ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, artifact.primary)
@@ -582,14 +590,16 @@ export function ProofDocument({
       setIsNameDialogOpen(false);
       if (created === null) return;
       replaceQueryData<Artifact>(queryClient, ["artifact", artifact.id], (current) => {
-        const source = current ?? artifact;
-        return {
-          ...source,
-          versions: [
-            ...(source.versions ?? []).filter(({ number }) => number !== created.number),
-            created,
-          ],
-        };
+        const source = current ?? withVersions;
+        return (
+          source && {
+            ...source,
+            versions: [
+              ...(source.versions ?? []).filter(({ number }) => number !== created.number),
+              created,
+            ],
+          }
+        );
       });
       onVersionChange(created.number);
     },
@@ -612,9 +622,9 @@ export function ProofDocument({
       : undefined;
   const versions = useMemo(() => {
     if (versionCount === undefined) {
-      return versionsNewestFirst(artifactQuery.data?.versions ?? artifact.versions);
+      return versionsNewestFirst(artifactQuery.data?.versions ?? withVersions?.versions ?? null);
     }
-    const kept = artifact.versions ?? [];
+    const kept = withVersions?.versions ?? [];
     const selected = versionQuery.data;
     return versionsNewestFirst(
       selected !== undefined &&
@@ -623,7 +633,7 @@ export function ProofDocument({
         ? [...kept, selected]
         : kept
     );
-  }, [artifactQuery.data?.versions, artifact.versions, versionCount, versionQuery.data]);
+  }, [artifactQuery.data?.versions, withVersions?.versions, versionCount, versionQuery.data]);
   const specMarks = useSpecMarks({
     artifact,
     enabled: page && version === undefined && artifact.primary && owner.kind === "issue",

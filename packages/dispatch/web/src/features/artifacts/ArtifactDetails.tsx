@@ -110,12 +110,12 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
   const beforeContent = useQuery({
     enabled: compareOpen && artifact.kind === "doc" && beforeVersion !== undefined,
     queryKey: ["artifact", artifact.id, "version", beforeVersion],
-    queryFn: () => api.getArtifactVersion(artifact.id, beforeVersion ?? 0),
+    queryFn: () => api.getArtifactVersionText(artifact.id, beforeVersion ?? 0),
   });
   const afterContent = useQuery({
     enabled: compareOpen && artifact.kind === "doc" && afterVersion !== undefined,
     queryKey: ["artifact", artifact.id, "version", afterVersion],
-    queryFn: () => api.getArtifactVersion(artifact.id, afterVersion ?? 0),
+    queryFn: () => api.getArtifactVersionText(artifact.id, afterVersion ?? 0),
   });
   const beforeBlob = versions.find((version) => version.number === beforeVersion);
   const afterBlob = versions.find((version) => version.number === afterVersion);
@@ -145,7 +145,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                 <a
                   className={`inline-flex min-h-11 items-center font-medium ${linkText}`}
                   download=""
-                  href={artifactVersionUrl(artifact.id, version.number, { download: true })}
+                  href={artifactVersionUrl(artifact.id, version.number)}
                 >
                   Download version {version.number}
                 </a>

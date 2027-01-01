@@ -9,6 +9,7 @@ export const GONE_ANSWERS = {
   "/api/v2/artifacts/{id}/subscribers/{session_id}": null,
   "/api/v2/comments/{id}": null,
   "/api/v2/credential-grants/{id}": null,
+  "/api/v2/documents/{id}": "ARTIFACT_NOT_FOUND",
   "/api/v2/issues/{key}/subscribers/{session_id}": null,
   "/api/v2/machine-logins/{id}": null,
   "/api/v2/me/agent-tokens/{id}": null,

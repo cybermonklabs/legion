@@ -1,13 +1,13 @@
-import type { ArtifactVersionContent, ArtifactVersionText } from "./types";
+import type { ArtifactVersionText, Version } from "./types";
 
 export function isText(
-  content: ArtifactVersionContent | undefined
+  content: ArtifactVersionText | Version | undefined
 ): content is ArtifactVersionText {
   return content !== undefined && "markdown" in content;
 }
 
 export interface ComparedRead {
-  readonly data: ArtifactVersionContent | undefined;
+  readonly data: ArtifactVersionText | Version | undefined;
   readonly isError: boolean;
   readonly isSuccess: boolean;
 }

@@ -1325,7 +1325,7 @@ test("a document's card shows its owner, name, latest version and text from its 
 
 test("a version-pinned document preview draws the version's tree with each block's server id", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(summaryWithSpec());
-  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+  const getArtifactVersion = spyOn(api, "getArtifactVersionText").mockResolvedValue({
     authors: [],
     created_at: "2026-09-09T00:00:00Z",
     markdown: "One.\n\nTwo.\n",
@@ -1399,7 +1399,7 @@ test("a document card changes its versioned text without reading its summary aga
     project: "CORE",
     slug: "runbook-md",
   });
-  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+  const getArtifactVersion = spyOn(api, "getArtifactVersionText").mockImplementation(
     async (_id, number) => ({
       authors: [],
       created_at: "2026-12-01T00:00:00Z",

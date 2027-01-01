@@ -89,7 +89,7 @@ function spyReads() {
       version: null,
       unsettled: true,
     }),
-    getArtifactVersion: spyOn(api, "getArtifactVersion").mockResolvedValue({} as never),
+    getArtifactVersion: spyOn(api, "getArtifactVersionText").mockResolvedValue({} as never),
     getAsk: spyOn(api, "getAsk").mockResolvedValue({} as never),
     getComment: spyOn(api, "getComment").mockResolvedValue({} as never),
     getIssue: spyOn(api, "getIssue").mockResolvedValue({

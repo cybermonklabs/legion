@@ -55,7 +55,7 @@ installInboxApiMocks();
 installInboxIssueAskReads("CORE-1");
 
 let getArtifact: Mock<typeof api.getArtifact>;
-let getArtifactVersion: Mock<typeof api.getArtifactVersion>;
+let getArtifactVersion: Mock<typeof api.getArtifactVersionText>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
 let getIssue: Mock<typeof api.getIssue>;
@@ -180,7 +180,7 @@ beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id: string) =>
     serveDocuments(id)
   );
-  getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+  getArtifactVersion = spyOn(api, "getArtifactVersionText").mockImplementation(
     async (id: string, number: number) => {
       const text = texts[`${id}:${number}`];
       if (text === undefined) throw new Error(`no version seeded for ${id} v${number}`);

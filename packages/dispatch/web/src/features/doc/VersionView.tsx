@@ -65,7 +65,7 @@ export function VersionView({
   const { createEditor } = useContext(DocumentRuntime);
   const versionQuery = useQuery({
     queryKey: ["artifact", artifactId, "version", version],
-    queryFn: () => api.getArtifactVersion(artifactId, version),
+    queryFn: () => api.getArtifactVersionText(artifactId, version),
   });
   const definable = definePlace !== undefined;
   const { define, definition } = useDocumentDefine(

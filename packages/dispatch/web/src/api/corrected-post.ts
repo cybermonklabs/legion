@@ -95,7 +95,7 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       case "asks":
         return markedAskRows(answer, post);
       default:
-        return renamedVersionRead(answer as ArtifactVersionContent, post, queryKey);
+        return renamedVersionRead(answer as ArtifactVersionContent | Version, post, queryKey);
     }
   }),
   "artifact-ref": ofKind("comment", (answer, post) => withRenamedVersion(answer as Artifact, post)),
@@ -606,10 +606,10 @@ function renamedVersionInIssue(issue: IssueDetails, post: CorrectedPost): IssueD
 }
 
 function renamedVersionRead(
-  read: ArtifactVersionContent,
+  read: ArtifactVersionContent | Version,
   post: CorrectedPost,
   queryKey: QueryKey
-): ArtifactVersionContent | undefined {
+): ArtifactVersionContent | Version | undefined {
   const renamed = post.renamedVersion;
   const number = queryKey[2] === "version" ? queryKey[3] : queryKey[2];
   if (renamed === undefined || queryKey[1] !== renamed.artifact_id || number !== renamed.number) {

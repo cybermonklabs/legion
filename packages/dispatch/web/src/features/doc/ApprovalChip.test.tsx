@@ -253,7 +253,7 @@ test("Approve hands the focus on once its write lands", async () => {
   const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
   const save = Promise.withResolvers<void>();
   const reread = Promise.withResolvers<Artifact>();
-  const read = spyOn(api, "getArtifact")
+  const read = spyOn(api, "getArtifactWithVersions")
     .mockResolvedValueOnce(awaiting)
     .mockReturnValue(reread.promise);
   const review = answerArtifactReviews().mockImplementation(async () => {
@@ -263,7 +263,7 @@ test("Approve hands the focus on once its write lands", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   function HeaderChip(): ReactNode {
     const { data } = useQuery({
-      queryFn: () => api.getArtifact(awaiting.id),
+      queryFn: () => api.getArtifactWithVersions(awaiting.id),
       queryKey: ["artifact", awaiting.id],
     });
     return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
@@ -1197,14 +1197,14 @@ async function reviewLandingLate(action: "Approve" | "Request changes") {
   const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
   const save = Promise.withResolvers<ArtifactReview>();
   const review = answerArtifactReviews().mockReturnValue(save.promise);
-  const read = spyOn(api, "getArtifact")
+  const read = spyOn(api, "getArtifactWithVersions")
     .mockResolvedValueOnce(awaiting)
     .mockResolvedValue(approved);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   function Host(): ReactNode {
     const [reviewed, setReviewed] = useState(false);
     const { data } = useQuery({
-      queryFn: () => api.getArtifact(awaiting.id),
+      queryFn: () => api.getArtifactWithVersions(awaiting.id),
       queryKey: ["artifact", awaiting.id],
     });
     return (
@@ -1271,10 +1271,10 @@ test("a late read after Approve leaves the Request changes that the reader has o
   const awaiting = artifact({ latest_version: 3, state: "awaiting" });
   const key = ["artifact", awaiting.id];
   client.setQueryData(key, awaiting);
-  const read = spyOn(api, "getArtifact").mockRejectedValue(new ApiError(503, { error: "down" }));
+  const read = spyOn(api, "getArtifactWithVersions").mockRejectedValue(new ApiError(503, { error: "down" }));
   const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
   function HeaderChip(): ReactNode {
-    const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
+    const { data } = useQuery({ queryFn: () => api.getArtifactWithVersions(awaiting.id), queryKey: key });
     return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
   }
   const user = userOnFakeClock();
@@ -1319,12 +1319,12 @@ test.each([
   const user = userEvent.setup();
   const awaiting = artifact({ latest_version: 3, state: "awaiting" });
   const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
-  const read = spyOn(api, "getArtifact").mockResolvedValue(awaiting);
+  const read = spyOn(api, "getArtifactWithVersions").mockResolvedValue(awaiting);
   const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const key = ["artifact", awaiting.id];
   function HeaderChip(): ReactNode {
-    const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
+    const { data } = useQuery({ queryFn: () => api.getArtifactWithVersions(awaiting.id), queryKey: key });
     return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
   }
   const stopFixup = emulateChromiumFocusFixup();

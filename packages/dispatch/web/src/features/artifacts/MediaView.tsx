@@ -38,13 +38,8 @@ export function MediaView({
 }): ReactNode {
   const bytes = useQuery({
     gcTime: 0,
-    queryFn: async (): Promise<FileBytes> => {
-      const content = await api.getArtifactVersion(artifact.id, version.number, {
-        cache: "no-store",
-      });
-      if (!("blob" in content)) throw new Error("the version answered a document's text");
-      return content;
-    },
+    queryFn: (): Promise<FileBytes> =>
+      api.getArtifactVersionBytes(artifact.id, version.number, { cache: "no-store" }),
     queryKey: ["artifact", artifact.id, "version", version.number, "media"],
     structuralSharing: (previous, next) => previous ?? next,
   });

@@ -134,7 +134,7 @@ const source: ArchitectureSource = {
 
 interface Stubs {
   readonly getArchitecture: Mock<typeof api.getArchitecture>;
-  readonly getArtifact: Mock<typeof api.getArtifact>;
+  readonly getArtifact: Mock<typeof api.getArtifactWithVersions>;
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
   readonly getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
@@ -166,7 +166,7 @@ beforeEach(() => {
   ];
   stubs = {
     getArchitecture: spyOn(api, "getArchitecture").mockResolvedValue(architecture),
-    getArtifact: spyOn(api, "getArtifact").mockResolvedValue(specDocument),
+    getArtifact: spyOn(api, "getArtifactWithVersions").mockResolvedValue(specDocument),
     getArtifactBlocks: spyOn(api, "getArtifactBlocks").mockResolvedValue([
       {
         from: 0,
@@ -1694,7 +1694,7 @@ test("inside NoTooltips the trigger of a disabled priority line is disabled and 
 });
 
 function artifactRead(id: string) {
-  return queryOptions({ queryFn: () => api.getArtifact(id), queryKey: ["artifact", id] });
+  return queryOptions({ queryFn: () => api.getArtifactWithVersions(id), queryKey: ["artifact", id] });
 }
 
 function ReadApprovalChip({ id }: { id: string }): ReactNode {

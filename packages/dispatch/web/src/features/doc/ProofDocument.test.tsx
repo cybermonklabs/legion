@@ -334,7 +334,7 @@ test("a read of the document asked before a version is named does not take the v
   const user = userEvent.setup();
   const queryClient = createQueryClient();
   const before = Promise.withResolvers<Artifact>();
-  const getArtifact = spyOn(api, "getArtifact")
+  const getArtifact = spyOn(api, "getArtifactWithVersions")
     .mockResolvedValueOnce(artifact)
     .mockReturnValueOnce(before.promise);
   const named: Version = {
@@ -766,7 +766,7 @@ test("ProofDocument shows the version failure, not a diff, when showDiff is true
     unsettled: false,
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+  const getArtifactVersion = spyOn(api, "getArtifactVersionText").mockResolvedValue({
     blob: new Blob(['{"markdown":"","number":1,"version":{"number":1},"blocks":[]}'], {
       type: "application/json",
     }),
@@ -921,7 +921,7 @@ test("a focus in the editor reveals its target until a run has found it, and its
 });
 
 test("ProofDocument links to the current version when a historic version is unavailable", async () => {
-  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
+  const getArtifactVersion = spyOn(api, "getArtifactVersionText").mockRejectedValue(
     new Error("version not found")
   );
   const { view } = renderProofDocument({ version: 9 });

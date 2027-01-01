@@ -93,7 +93,7 @@ function renderDocumentPage(beside: ReactNode = null) {
 
 test("renders the header, the document, versions, and Referenced by for an unlinked document", async () => {
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
@@ -166,7 +166,7 @@ test("renders the header, the document, versions, and Referenced by for an unlin
 
 test("Referenced by leaves out an edge whose kind or node kind the page does not render", async () => {
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
@@ -254,7 +254,7 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
       "artifact design-notes (Design notes) was deleted by user alice at 2026-11-30T10:00:00Z, and this Dispatch does not restore documents yet",
   });
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
@@ -331,7 +331,7 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
 test("shows Subscribed agents and requests an unsubscribe after confirming the dialog", async () => {
   const user = userEvent.setup();
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
     version: 1,
@@ -437,7 +437,7 @@ async function unsubscribing(unsubscribe: (subscribers: Subscriber[]) => Promise
   ]);
   const mocks = [
     spyOn(api, "getProjectArtifact").mockResolvedValue(artifact),
-    spyOn(api, "getArtifact").mockResolvedValue(artifact),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
       version: 1,
@@ -628,7 +628,7 @@ test("after a refused unsubscribe, the next document's page shows no refusal and
     spyOn(api, "getProjectArtifact").mockImplementation(async (_project, slug) =>
       slug === releaseNotes.slug ? releaseNotes : artifact
     ),
-    spyOn(api, "getArtifact").mockImplementation(async (id) =>
+    spyOn(api, "getArtifactWithVersions").mockImplementation(async (id) =>
       id === releaseNotes.id ? releaseNotes : artifact
     ),
     spyOn(api, "getArtifactText").mockResolvedValue({
@@ -692,7 +692,7 @@ test("the header's Name version takes the focus back from its dialog cancelled w
   const user = userEvent.setup();
   const mocks = [
     spyOn(api, "getProjectArtifact").mockResolvedValue(artifact),
-    spyOn(api, "getArtifact").mockResolvedValue(artifact),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact),
     spyOn(api, "getArtifactSubscribers").mockResolvedValue([]),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",

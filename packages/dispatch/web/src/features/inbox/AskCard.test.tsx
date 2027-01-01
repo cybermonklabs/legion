@@ -727,7 +727,7 @@ function approvalAsk(approval: Partial<NonNullable<Ask["approval"]>> = {}): Ask 
 }
 
 function mockVersions(versions: Record<number, string>) {
-  return spyOn(api, "getArtifactVersion").mockImplementation(async (_id, version) => ({
+  return spyOn(api, "getArtifactVersionText").mockImplementation(async (_id, version) => ({
     authors: [],
     created_at: "2026-10-05T00:00:00Z",
     markdown: versions[version] ?? "",
@@ -846,7 +846,7 @@ test("the diff keeps a paragraph changed beside the decision blocks", async () =
 test("the diff stops loading at an approved version kept from a file, and diffs an empty one", async () => {
   const user = userEvent.setup();
   const fileRead = Promise.withResolvers<ArtifactVersionContent>();
-  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+  const getArtifactVersion = spyOn(api, "getArtifactVersionText").mockImplementation(
     async (_id, version) =>
       version === 11
         ? fileRead.promise

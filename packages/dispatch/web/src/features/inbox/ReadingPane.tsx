@@ -353,7 +353,7 @@ function versionRead(artifactId: string, version: number | undefined, enabled: b
       if (version === undefined) {
         throw new Error("A version read needs the version to read.");
       }
-      return api.getArtifactVersion(artifactId, version);
+      return api.getArtifactVersionText(artifactId, version);
     },
     queryKey: ["artifact", artifactId, "version", version],
   });

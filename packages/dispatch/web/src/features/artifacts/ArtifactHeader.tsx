@@ -326,7 +326,7 @@ export function ArtifactBlobView({
       <a
         className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
         download=""
-        href={artifactVersionUrl(artifact.id, selected.number, { download: true })}
+        href={artifactVersionUrl(artifact.id, selected.number)}
         {...(artifact.kind === "image" ? {} : timing)}
       >
         Download version {selected.number}

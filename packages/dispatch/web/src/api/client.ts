@@ -85,7 +85,9 @@ import type {
   Agent,
   AgentPodRow,
   AgentStateRow,
-  ArtifactVersionContent,
+  ArtifactBlock,
+  ArtifactText,
+  ArtifactVersionBlob,
   ArtifactVersionText,
   AskRewriteAnswer,
   AuthenticatedUser,
@@ -93,6 +95,7 @@ import type {
   CreateArtifactInput,
   DispatchEvent,
   DispatchUser,
+  DocumentV2,
   DuplicateCandidate,
   IDCandidate,
   IssueAskRow,
@@ -107,6 +110,7 @@ import type {
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,
+  Version,
 } from "./types";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
@@ -577,10 +581,6 @@ export function writeRequest<M extends WriteVerb, P extends WriteRoute<M>>(
   };
 }
 
-function readUrl<P extends PathsOf<"get">>(pattern: P, params: PathParams<Op<P, "get">>): string {
-  return routeUrl(pattern, params);
-}
-
 export function issuePatchRequest(key: string, input: Body<"/api/v1/issues/{key}", "patch">) {
   return writeRequest("patch", "/api/v1/issues/{key}", { key }, input);
 }
@@ -807,27 +807,18 @@ export function commentBodyRequest(
   };
 }
 
-export function artifactVersionPath(owner: ArtifactOwner, slug: string, version: number): string {
-  const number = String(version);
-  if ("issue" in owner) {
-    return readUrl("/api/v1/issues/{key}/artifacts/{slug}/versions/{number}", {
-      key: owner.issue,
-      number,
-      slug,
-    });
+function liveText(document: DocumentV2): ArtifactText {
+  const { markdown, token, unsettled } = document;
+  if (markdown === undefined || token === undefined || unsettled === null) {
+    throw new Error("the document answered no text");
   }
-  if ("project" in owner) {
-    return readUrl("/api/v1/projects/{key}/artifacts/{slug}/versions/{number}", {
-      key: owner.project,
-      number,
-      slug,
-    });
-  }
-  return readUrl("/api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}", {
-    number,
-    session_id: owner.session,
-    slug,
-  });
+  return { ...document, markdown, token, unsettled, version: document.version ?? null };
+}
+
+function versionText(document: DocumentV2): ArtifactVersionText | Version {
+  const { markdown, markdown_tree, selected_version: version } = document;
+  if (version === undefined) throw new Error("the document answered no version");
+  return markdown === undefined ? version : { ...version, markdown, markdown_tree };
 }
 
 type BrowserArtifactUploadInput = CreateArtifactInput &
@@ -2157,15 +2148,19 @@ export class DispatchApiClient {
     );
   }
 
-  renameArtifact(id: string, input: Body<"/api/v1/artifacts/{id}", "patch">, bounds: WriteBounds) {
-    return this.patch("/api/v1/artifacts/{id}", { id }, input, bounds);
+  renameArtifact(id: string, input: Body<"/api/v2/documents/{id}", "patch">, bounds: WriteBounds) {
+    return this.patch("/api/v2/documents/{id}", { id }, input, bounds);
   }
 
   async deleteArtifact(id: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v1/artifacts/{id}", { id }, bounds);
+    await this.remove("/api/v2/documents/{id}", { id }, bounds);
   }
 
   getArtifact(id: string) {
+    return this.read("/api/v2/documents/{id}", { id });
+  }
+
+  getArtifactWithVersions(id: string) {
     return this.read("/api/v1/artifacts/{id}", { id });
   }
 
@@ -2188,16 +2183,20 @@ export class DispatchApiClient {
     return this.read("/api/v1/agents/{session_id}/artifacts", { session_id: sessionId });
   }
 
-  getArtifactText(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
+  async getArtifactText(id: string): Promise<ArtifactText> {
+    return liveText(
+      await this.read("/api/v2/documents/{id}", { id }, { include: ["text"] }, readsAsks)
+    );
   }
 
   getIssueArtifactTextWithBlocks(key: string, slug: string) {
     return this.read("/api/v1/issues/{key}/artifacts/{slug}/text", { key, slug }, { blocks: true });
   }
 
-  getArtifactTextWithBlocks(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id }, { blocks: true });
+  async getArtifactTextWithBlocks(id: string): Promise<ArtifactText> {
+    return liveText(
+      await this.read("/api/v2/documents/{id}", { id }, { include: ["text", "blocks"] })
+    );
   }
 
   ownerArtifactText(owner: { issue: string } | { project: string }, slug: string) {
@@ -2230,8 +2229,10 @@ export class DispatchApiClient {
     );
   }
 
-  getArtifactBlocks(id: string) {
-    return this.read("/api/v1/artifacts/{id}/blocks", { id });
+  async getArtifactBlocks(id: string): Promise<ArtifactBlock[]> {
+    const { blocks } = await this.read("/api/v2/documents/{id}", { id }, { include: ["blocks"] });
+    if (blocks === undefined) throw new Error("the document answered no blocks");
+    return blocks;
   }
 
   getIssueDecisions(key: string, view?: "spec-marks") {
@@ -2255,23 +2256,26 @@ export class DispatchApiClient {
     return this.send(documentReadRequest(id, version), bounds);
   }
 
-  async getArtifactVersion(
+  async getArtifactVersionText(
+    id: string,
+    version: number
+  ): Promise<ArtifactVersionText | Version> {
+    return versionText(
+      await this.read("/api/v2/documents/{id}", { id }, { version, include: ["text"] }, {}, null)
+    );
+  }
+
+  async getArtifactVersionBytes(
     id: string,
     version: number,
     options: { cache?: "no-store" } = {}
-  ): Promise<ArtifactVersionContent> {
+  ): Promise<ArtifactVersionBlob> {
     const response = await this.response(
-      routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
+      routeUrl("/api/v2/documents/{id}", { id }, { version, raw: true }),
       options,
       null
     );
     const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
-    const [disposition = ""] = (response.headers.get("Content-Disposition") ?? "").split(";");
-
-    if (mime.includes("application/json") && disposition.trim().toLowerCase() !== "attachment") {
-      return (await response.json()) as ArtifactVersionText;
-    }
-
     return { blob: await response.blob(), mime, version };
   }
 

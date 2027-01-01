@@ -32,7 +32,7 @@ export function useIssueDetail(route: IssueRoute) {
     queryKey: byId === undefined ? ["artifacts", route.key, slug] : ["artifact", byId],
     queryFn: () => {
       if (slug === undefined) throw new Error("An artifact read needs its slug.");
-      if (byId !== undefined) return api.getArtifact(byId);
+      if (byId !== undefined) return api.getArtifactWithVersions(byId);
       return api.getIssueArtifact(route.key, slug);
     },
   });

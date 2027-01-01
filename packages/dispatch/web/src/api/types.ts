@@ -21,6 +21,7 @@ export type {
   ArtifactReviewEventPayload,
   ArtifactText,
   ArtifactUploadResponse,
+  ArtifactVersionBlob,
   ArtifactVersionContent,
   ArtifactVersionText,
   ArtifactWithTrees,
@@ -289,6 +290,7 @@ export type {
   CreatePriorityInput,
   DeliverySettings,
   DeliverySettingsInput,
+  DocumentV2,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
@@ -309,10 +311,11 @@ export type {
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 
-import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type { SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+import type { Artifact, IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type { ArtifactV2, SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
 
 export type DispatchUser = Pick<SignedInUserV2, "login">;
+export type ShownArtifact = Artifact | ArtifactV2;
 
 export interface ProjectDefaultAssignee {
   readonly assignee: string;

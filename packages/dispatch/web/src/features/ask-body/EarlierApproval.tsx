@@ -36,11 +36,11 @@ function ApprovedChangeView({
   const tones = TONES[palette];
   const before = useQuery({
     queryKey: ["artifact", artifactId, "version", approvedVersion],
-    queryFn: () => api.getArtifactVersion(artifactId, approvedVersion),
+    queryFn: () => api.getArtifactVersionText(artifactId, approvedVersion),
   });
   const after = useQuery({
     queryKey: ["artifact", artifactId, "version", version],
-    queryFn: () => api.getArtifactVersion(artifactId, version),
+    queryFn: () => api.getArtifactVersionText(artifactId, version),
   });
   const compared = comparedTexts(before, after);
   const beforeMarkdown = typeof compared === "string" ? undefined : compared.before;
