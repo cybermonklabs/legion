@@ -2761,9 +2761,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						pg.OnCommit(ctx, func() { a.taskAdmissionOwed(issue.Key) })
 					}
 					moves.pass(candidate, place, record.PassedHeldKey)
-					waits.stop(line[at:])
-					stopped = true
-					break
+					continue
 				}
 				current := read.facts
 				if read.err == nil || dispatch.Missing(read.err) {

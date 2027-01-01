@@ -112,14 +112,14 @@ func (a *operation) beginPass(settled bool) *passRun {
 func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) error {
 	a.mu.Lock()
 	unsettled := a.unsettled
-	stale, owes := a.lastPass.Began.After(fact.Since), a.owed > a.paid
+	owes := a.owed > a.paid
 	a.mu.Unlock()
 	if unsettled.Began.After(fact.Since) {
 		end := a.fact.began
 		afterCommitBeforeNextFact(ctx, func() { a.bounded(unsettled, end) })
 		return nil
 	}
-	if stale || !owes {
+	if !owes {
 		return nil
 	}
 	_, _, err := a.promote(ctx, tx)
