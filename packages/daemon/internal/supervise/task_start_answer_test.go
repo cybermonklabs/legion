@@ -975,10 +975,12 @@ func TestAStaleRegistrationOfAHandedBackStartRelaunchesItOntoTheCurrentPluginAtO
 // launching over its ended process; a later look that found the process gone queued the claim with no start asked, so
 // the start was lost (round-7 review L-C). A row that waited on while the claim keeps that state would also hold back
 // the close of its issue's bundle with no bound, so the registration deadline decides the launch: it queues the claim
-// for the task roster, as after the end. Here the first look gets no answer, and a second look finds the process gone,
-// or the looks get no answer until the deadline. The control is the same machine before the first look: the row
-// waits, with no mark. The test fails while the row stops waiting at a look that got no answer, or while it waits on
-// after the machine decided the launch.
+// for the task roster, as after the end. The machine decides a claim that holds its own task through a look that finds
+// its process gone (died), so the deadline leaves such a claim launching when the looks still get no answer, but it
+// ends the row's wait all the same: the claim holds its task, and its machine starts it. Here the first look gets no
+// answer, and a second look finds the process gone, or the looks get no answer until the deadline. The control is the
+// same machine before the first look: the row waits, with no mark. The test fails while the row stops waiting at a look
+// that got no answer, or while it waits on after the machine decided the launch or after the deadline.
 func TestAStartRowWaitsForADroppedLaunchUntilTheMachineDecidesIt(t *testing.T) {
 	t.Parallel()
 	noAnswer := fake.ProbeResult{Err: fmt.Errorf("the runtime is not reachable")}
@@ -987,10 +989,13 @@ func TestAStartRowWaitsForADroppedLaunchUntilTheMachineDecidesIt(t *testing.T) {
 		name     string
 		look     fake.ProbeResult
 		deadline bool
+		own      bool
 	}{
 		{name: "the runtime gives no answer, and the next look finds the process gone", look: noAnswer},
 		{name: "the runtime's answer is uncertain, and the next look finds the process gone", look: uncertain},
 		{name: "the runtime's answers are uncertain until the registration deadline", look: uncertain, deadline: true},
+		{name: "the claim holds its own task, and the runtime's answers are uncertain until the registration deadline", look: uncertain,
+			deadline: true, own: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -999,6 +1004,9 @@ func TestAStartRowWaitsForADroppedLaunchUntilTheMachineDecidesIt(t *testing.T) {
 			c := queuedClaim()
 			c.State, c.Session, c.Generation, c.Locator = StateLaunching, "ses_kept", 2, process
 			c.ProcessEnded = EndedProcess{At: time.Now().UTC(), Generation: 2, Incarnation: process.Incarnation}
+			if tc.own {
+				c.Pending = &Delivery{ID: "start-row-1", Task: "Check the release notes.", Reason: "a start row's task"}
+			}
 			h, _ := refusingHarness(t, c, func(h *harness) {
 				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
 				h.deps.TaskStartDue = func(Claim) {}
@@ -1043,11 +1051,16 @@ func TestAStartRowWaitsForADroppedLaunchUntilTheMachineDecidesIt(t *testing.T) {
 			t.Logf("after the machine decided the launch (at the registration deadline: %t): the claim %s over %+v, its process ended at %v; "+
 				"TaskStartWaitOf(7) = %v; %d probes", tc.deadline, decided.State, decided.Locator, decided.ProcessEndedAt(), err,
 				len(h.calls("Probe")))
-			if decided.State != StateQueued || decided.ProcessEndedAt().IsZero() || err != nil || h.m.WaitedForTaskStart(7) {
-				t.Fatalf("after %s the claim is %s with its process ended at %v, start row 7 waits %v, and the row is marked %t; want the "+
-					"claim queued over its ended process for the task roster and the wait ended with no mark, so that the row asks for "+
-					"the start", map[bool]string{true: "the registration deadline", false: "the look that found the process gone"}[tc.deadline],
-					decided.State, decided.ProcessEndedAt(), err, h.m.WaitedForTaskStart(7))
+			want := StateQueued
+			if tc.own {
+				want = StateLaunching
+			}
+			if decided.State != want || decided.ProcessEndedAt().IsZero() || err != nil || h.m.WaitedForTaskStart(7) {
+				t.Fatalf("after %s the claim (own task %t) is %s with its process ended at %v, start row 7 waits %v, and the row is marked "+
+					"%t; want the claim %s over its ended process (queued for the task roster, or left to its machine, which starts a claim "+
+					"that holds its own task) and the wait ended with no mark", map[bool]string{true: "the registration deadline",
+					false: "the look that found the process gone"}[tc.deadline], tc.own, decided.State, decided.ProcessEndedAt(), err,
+					h.m.WaitedForTaskStart(7), want)
 			}
 		})
 	}
