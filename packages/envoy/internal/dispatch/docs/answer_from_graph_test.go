@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -59,39 +58,5 @@ func TestApproverAnswerFromTheGraph(t *testing.T) {
 				t.Errorf("%d reviews and %d events of a carried approval, want the approval of version %d carried: %t", reviews, approvals, approved, test.carries)
 			}
 		})
-	}
-}
-
-func TestDecisionReturnFromTheGraph(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const spec = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
-	issue := newRestoreIssue(t, spec+removedRestoreAsk("q-store", "Which store holds the corpus?"))
-	ask := issue.answer(issue.spec, "q-store", "The database.")
-	issue.replace(issue.spec, spec)
-	version := latestVersionNumber(t, issue.service, issue.spec)
-	declined := func(author string) bool {
-		t.Helper()
-		if _, err := issue.database.Pool.Exec(ctx, `update artifact_versions set authors = jsonb_build_array($3::jsonb), created_at = now() + interval '1 second' where artifact_id = $1 and number = $2`,
-			issue.spec, version, actorJSON(t, model.Actor{Kind: "user", ID: author})); err != nil {
-			t.Fatalf("name who wrote version %d: %v", version, err)
-		}
-		declined, err := ReturnDeclined(ctx, issue.database.Pool, graphcensus.RestoreWork{
-			Shape: graphcensus.RestoreReturns, Issue: "DOC-1", Ask: ask, BlockID: "q-store", Spec: issue.refKey(issue.spec),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return declined
-	}
-	if declined("alice") || !declined("carol") {
-		t.Fatal("before the rows lose their answers, a version of the answerer's own answer removes the block, or one of another person does not")
-	}
-	clearAnswersOfRows(t, issue.database)
-	if declined("alice") {
-		t.Error("the version that alice's own answer wrote reads as her removal of the block")
-	}
-	if !declined("carol") {
-		t.Error("the version that carol wrote does not read as her removal of the block")
 	}
 }

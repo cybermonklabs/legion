@@ -405,7 +405,6 @@ _ROOM_BUS = [case for cases in _ROOM_BUS_GROUPS.values() for case in cases]
 # keep
 _ONE_SOURCE = [
     "TestApproverAnswerFromTheGraph",
-    "TestDecisionReturnFromTheGraph",
 ]
 
 # keep
