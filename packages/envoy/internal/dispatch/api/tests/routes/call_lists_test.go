@@ -35,22 +35,13 @@ type listedHoldQuery struct {
 	SessionID *string `query:"session_id"`
 }
 
-func rowServedAs(s *core.Server, method, pattern string) core.RouteRow {
-	for _, build := range core.RouteRegistryRowBuildersForTest(core.ApiRegistryForTest) {
-		if row := build(s); row.Method == method && row.Pattern == pattern {
-			return row
-		}
-	}
-	panic("no row " + method + " " + pattern)
-}
-
 func listedReadRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/made-up-reads", Versions: core.OnlyV2ForAPI, Description: "Read one of two things.",
 		Resource: "made-up-reads", Kind: core.KindReportForAPI, Query: listedReadQuery{}, By: core.CaseBySent("project", "issue"),
 		Cases: core.Cases{
-			"project": {Entry: rowServedAs(s, http.MethodGet, "/projects/{key}/labels"), Path: map[string]string{"key": "project"}},
-			"issue":   {Entry: rowServedAs(s, http.MethodGet, "/issues/{key}/role-holder-set"), Path: map[string]string{"key": "issue"}},
+			"project": {Entry: testserver.RegisteredRow(s, http.MethodGet, "/projects/{key}/labels"), Path: map[string]string{"key": "project"}},
+			"issue":   {Entry: testserver.RegisteredRow(s, http.MethodGet, "/issues/{key}/role-holder-set"), Path: map[string]string{"key": "issue"}},
 		},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: map[string]any{}}, RefusalForm: core.RefusalProblem,
 	}
@@ -62,8 +53,8 @@ func listedHoldRow(s *core.Server) core.RouteRow {
 		Resource: "made-up-holds", Kind: core.KindSingletonForAPI, Query: listedHoldQuery{}, By: core.CaseBy("hold"),
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Cases: core.Cases{
-			"claim": {Entry: rowServedAs(s, http.MethodDelete, "/issues/{key}/claim"), Path: map[string]string{"key": "issue"}},
-			"subscription": {Entry: rowServedAs(s, http.MethodDelete, "/issues/{key}/subscribers/{session_id}"),
+			"claim": {Entry: testserver.RegisteredRow(s, http.MethodDelete, "/issues/{key}/claim"), Path: map[string]string{"key": "issue"}},
+			"subscription": {Entry: testserver.RegisteredRow(s, http.MethodDelete, "/issues/{key}/subscribers/{session_id}"),
 				Path: map[string]string{"key": "issue", "session_id": "session_id"}},
 		},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.ClaimAnswer{}}, RefusalForm: core.RefusalProblem,
@@ -72,18 +63,8 @@ func listedHoldRow(s *core.Server) core.RouteRow {
 
 func registerBeside(rows ...func(*core.Server) core.RouteRow) testserver.RegisterServer {
 	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
-		return api.RegisterWithForTest(mux, lifetime, deps, registriesBeside(rows...))
+		return api.RegisterWithForTest(mux, lifetime, deps, testserver.RegistriesWithRows(rows...))
 	}
-}
-
-func registriesBeside(rows ...func(*core.Server) core.RouteRow) core.RouteRegistriesForTest {
-	registries := testserver.WithRouteRegistry(nil)
-	held := core.RouteRegistriesApiForTest(&registries)
-	registries.Api = core.NewRouteRegistryForTest(core.RouteRegistryFieldsForTest{
-		Module: core.RouteRegistryModuleForTest(held), Defaults: *core.RouteRegistryDefaultsForTest(held),
-		Rows: slices.Concat(core.RouteRegistryRowBuildersForTest(held), rows),
-	})
-	return registries
 }
 
 type runAnswer struct {
@@ -324,7 +305,7 @@ func TestTheServerStartsWithNoListThatNamesAnUnservedCall(t *testing.T) {
 	t.Run("an address whose one case is the entry of that address", func(t *testing.T) {
 		inPlace := func(entry string) []core.ApiRouteForTest {
 			row := core.RouteRow{Method: http.MethodDelete, Pattern: "/issues/{key}/claim", Versions: core.OnlyV2ForAPI,
-				Cases: core.Cases{"one": {Entry: rowServedAs(&core.Server{}, http.MethodDelete, entry)}}}
+				Cases: core.Cases{"one": {Entry: testserver.RegisteredRow(&core.Server{}, http.MethodDelete, entry)}}}
 			others := slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRouteForTest) bool {
 				return route.Method == http.MethodDelete && route.Pattern == "/api/v2/issues/{key}/claim"
 			})
@@ -364,20 +345,10 @@ func TestTheServerStartsWithNoListThatNamesAnUnservedCall(t *testing.T) {
 		}
 	})
 	t.Run("the whole server", func(t *testing.T) {
-		if refusal := testserver.RegisterRefusalOf(t, registriesBeside(listedReadRow, listedHoldRow)); refusal != "" {
+		if refusal := testserver.RegisterRefusalOf(t, testserver.RegistriesWithRows(listedReadRow, listedHoldRow)); refusal != "" {
 			t.Errorf("a server with two routes whose cases stand in the lists did not start: %s", refusal)
 		}
-		registries := testserver.WithRouteRegistry(nil)
-		held := core.RouteRegistriesApiForTest(&registries)
-		var rows []func(*core.Server) core.RouteRow
-		for _, build := range core.RouteRegistryRowBuildersForTest(held) {
-			if build(&core.Server{}).Pattern != "/projects/{key}/labels" {
-				rows = append(rows, build)
-			}
-		}
-		registries.Api = core.NewRouteRegistryForTest(core.RouteRegistryFieldsForTest{
-			Module: core.RouteRegistryModuleForTest(held), Defaults: *core.RouteRegistryDefaultsForTest(held), Rows: rows,
-		})
+		registries := testserver.RegistriesInPlaceOf([]string{"GET /projects/{key}/labels"})
 		if refusal, want := testserver.RegisterRefusalOf(t, registries), "GET /api/v2/projects/{key}/labels"; !strings.Contains(refusal, "a run of the command bar") || !strings.Contains(refusal, want) {
 			t.Errorf("a server that serves no labels started with the refusal %q, want %s named", refusal, want)
 		}
