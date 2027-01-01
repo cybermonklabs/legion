@@ -59,14 +59,12 @@ type Meter struct {
 	writesOn                    func(testing.TB) *pgxpool.Pool
 	readsPattern, writesPattern *regexp.Regexp
 
-	mu               sync.Mutex
-	measuring        bool
-	seq              int
-	statements       []*Statement
-	forwarded        []sentStatement
-	nonHOT           map[string]int
-	betweenSamples   func(context.Context)
-	afterCacheFilled func(context.Context, queryer)
+	mu         sync.Mutex
+	measuring  bool
+	seq        int
+	statements []*Statement
+	forwarded  []sentStatement
+	nonHOT     map[string]int
 }
 
 type sentStatement struct {
@@ -103,14 +101,6 @@ func (m *Meter) MeasureWith(ctx context.Context, pool *pgxpool.Pool, statement *
 		return Measurement{}, fmt.Errorf("acquire a connection for measurement: %w", err)
 	}
 	defer conn.Release()
-	return m.measureOn(ctx, conn, false, statement.SQL, statement.Args, form, settings)
-}
-
-func (m *Meter) MeasureWithConn(ctx context.Context, conn *pgxpool.Conn, statement *Statement, form Form, settings map[string]string) (Measurement, error) {
-	if err := m.startMeasurement(); err != nil {
-		return Measurement{}, err
-	}
-	defer m.endMeasurement()
 	return m.measureOn(ctx, conn, false, statement.SQL, statement.Args, form, settings)
 }
 
@@ -507,9 +497,6 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 	}); err != nil {
 		return measured, err
 	}
-	if m.afterCacheFilled != nil {
-		m.afterCacheFilled(ctx, q)
-	}
 	// A run that PostgreSQL planned again is measured again, after a rollback to this savepoint, so that a write's next
 	// run finds the rows that its first run found.
 	if _, err := q.Exec(ctx, "savepoint pgplan_run", simple); err != nil {
@@ -520,9 +507,6 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 		first, err := sample(ctx, q, m.relation)
 		if err != nil {
 			return measured, err
-		}
-		if m.betweenSamples != nil {
-			m.betweenSamples(ctx)
 		}
 		var raw []byte
 		if err := asMeasured(func() error {
