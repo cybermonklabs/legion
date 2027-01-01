@@ -19,14 +19,16 @@ import (
 // The five children of the parent change whose writes the sizing sums (R4), each with the kinds
 // R20 gives it: this one; the one that moves decisions, readings, asks and their answers; the one
 // that moves the inbox, the messages and the read state; the one that moves interactions, lenses,
-// lens kinds, constraints and risks; and the one that moves issues, their documents, a block's
-// text and rank, results and components.
+// lens kinds, constraints and risks; the one that moves issues, their documents, a block's
+// text and rank, results and components; and the one that moves priorities, steps, plans and
+// attestations.
 const (
 	movedHere       = "this-change"
 	movedWithAsks   = "asks-child"
 	movedWithInbox  = "inbox-child"
 	movedWithLenses = "lenses-child"
 	movedWithBlocks = "blocks-child"
+	movedWithWork   = "work-records"
 )
 
 // StoreKind is one term of the projection: a kind of graph write, the change that projects it,
@@ -390,6 +392,18 @@ func storeKinds() []StoreKind {
 			   join sized_components c on c.project_key = d.project_key and c.id = d.from_id)
 			+ (select count(*) from issue_component_members m join issue_components i on i.issue_key = m.issue_key
 			   where i.updated_at > ` + sizingWindow + `))`,
+	}, {
+		Name: "work_record", MovedBy: movedWithWork, Nodes: 1,
+		Driver: "priority_nodes.made_at and workflow_nodes.made_at: the node of a priority, a step, a plan or an" +
+			" attestation, whose facts the next term counts",
+		count: `((select count(*) from priority_nodes where made_at > ` + sizingWindow + `)
+			+ (select count(*) from workflow_nodes where made_at > ` + sizingWindow + `))`,
+	}, {
+		Name: "work_record_fact", MovedBy: movedWithWork, Tuples: 1,
+		Driver: "priority_tuples.at and workflow_tuples.at: each fact of a priority, a step, a plan or an attestation," +
+			" and each issue's link to a priority, which the triggers of those tables append to the graph",
+		count: `((select count(*) from priority_tuples where at > ` + sizingWindow + `)
+			+ (select count(*) from workflow_tuples where at > ` + sizingWindow + `))`,
 	}, {
 		Name: "ask", MovedBy: movedHere, Nodes: 1, Tuples: 3,
 		Driver: "ask.opened events in the window: the ask's node and its visibility, state and project or parties",

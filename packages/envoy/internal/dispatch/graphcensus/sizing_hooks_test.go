@@ -214,6 +214,7 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"artifact_removed": {tuples: 1, writes: 1},
 		"document_version": {tuples: 2, writes: 3}, "criterion": {tuples: 1, writes: 5 * sizingWindowDays, assumed: true},
 		"result": {tuples: 16, writes: 1}, "result_screenshot": {tuples: 1, writes: 2}, "result_retraction": {tuples: 1, writes: 1},
+		"work_record": {tuples: 0, writes: 2}, "work_record_fact": {tuples: 1, writes: 3},
 		// The leaf's part_of the root and its depends_on it, and CORE-1's affects of the root.
 		"component": {tuples: 2, writes: 2}, "component_relation": {tuples: 1, writes: 3},
 		// The ask's part_of the document holding its block beside its anchored_to, an answer's

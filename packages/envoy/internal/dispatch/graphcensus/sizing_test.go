@@ -566,7 +566,7 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 // of an ask the session ses_asker opened before the window, so that inside the window the snooze
 // is the one write of it a term counts, a copy in the spec of an ask block of a document written
 // before the window, and an answered ask asked before the window whose block, Dropped, the spec's
-// second version took out.
+// second version took out, and a priority with a title and a step with two facts.
 func seedSizedRelations(t *testing.T, database *store.Store, document, comment, message string) {
 	t.Helper()
 	ctx := context.Background()
@@ -656,6 +656,20 @@ func seedSizedRelations(t *testing.T, database *store.Store, document, comment, 
 			)
 			insert into component_depends (project_key, from_id, to_id)
 			select 'CORE', 'leaf', 'root' from placed where id = 'leaf'`, nil},
+		{"write a priority and a step", `
+			with priority as (
+				insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+				values ('priority', 'p-sized', 'priority', 'project', 'live', '{"title": "Sized"}', now(), '{"kind":"user","id":"alice"}', 0)
+			), step as (
+				insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+				values ('step', 's-sized', 'step', 'project', 'live', '{"issue": "CORE-1"}', now(), '{"kind":"user","id":"alice"}', 0)
+			), title as (
+				insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				values ('priority', 'p-sized', 'title', 'value', 'Sized', now(), '{"kind":"user","id":"alice"}', 0)
+			)
+			insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('step', 's-sized', 'issue', 'value', 'CORE-1', now(), '{"kind":"user","id":"alice"}', 0),
+			       ('step', 's-sized', 'part_of', 'issue', 'CORE-1', now(), '{"kind":"user","id":"alice"}', 0)`, nil},
 		{"write the issue's components", `
 			with chosen as (insert into issue_components (issue_key, mode) values ('CORE-1', 'explicit') returning issue_key)
 			insert into issue_component_members (issue_key, project_key, component_id)

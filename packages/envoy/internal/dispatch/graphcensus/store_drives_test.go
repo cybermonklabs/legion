@@ -672,6 +672,13 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			{refs.BlockNodeKind, refs.TupleInDocument}:                {"block"},
 			{refs.BlockNodeKind, graphstore.TuplePartOf}:              {"block"},
 			{refs.BlockNodeKind, "mentions"}:                          {"block_ref"},
+			{graphstore.KindIssue, "advances"}:                        {"work_record_fact"},
+			{graphstore.KindPriority, "description"}:                  {"work_record_fact"},
+			{graphstore.KindPriority, "owner"}:                        {"work_record_fact"},
+			{graphstore.KindPriority, "rank"}:                         {"work_record_fact"},
+			{graphstore.KindPriority, "state"}:                        {"work_record_fact"},
+			{graphstore.KindPriority, "title"}:                        {"work_record_fact"},
+			{graphstore.KindPriority, "visibility"}:                   {"work_record_fact"},
 		},
 	}, {
 		Name: seedFollowersDrive, Database: database,
