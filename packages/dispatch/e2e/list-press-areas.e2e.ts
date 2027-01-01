@@ -149,7 +149,10 @@ function placesOf(key: string): readonly Place[] {
 
 async function expectClear(controls: Locator, count: number, where: string, cover?: string) {
   await expect(controls, `the controls of ${where}`).toHaveCount(count);
-  const least = cover === undefined ? TOUCH_PRESS : LEFT_BESIDE_THE_PINNED;
+  const least = {
+    ...(cover === undefined ? TOUCH_PRESS : LEFT_BESIDE_THE_PINNED),
+    acceptMinimum: true as const,
+  };
   const read = await readPresses(controls, { cover, least });
   expect(
     read.map(({ name }) => name),

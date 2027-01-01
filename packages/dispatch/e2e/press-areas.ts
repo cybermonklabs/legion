@@ -17,6 +17,8 @@ interface Size {
   readonly width: number;
 }
 
+type LeastPress = Size & { readonly acceptMinimum?: true };
+
 export interface PressRead {
   readonly face: Size;
   readonly faults: readonly string[];
@@ -40,12 +42,12 @@ export function faultsBesideOwnCorners({ faults, name }: PressRead): string[] {
 
 export function readPresses(
   controls: Locator,
-  asked: AskedOfPresses & { readonly least: Size }
+  asked: AskedOfPresses & { readonly least: LeastPress }
 ): Promise<FreePressRead[]>;
 export function readPresses(controls: Locator, asked?: AskedOfPresses): Promise<PressRead[]>;
 export function readPresses(
   controls: Locator,
-  asked: AskedOfPresses & { readonly least?: Size } = {}
+  asked: AskedOfPresses & { readonly least?: LeastPress } = {}
 ): Promise<(PressRead & Partial<FreePressRead>)[]> {
   return controls.evaluateAll((all, { cover, least }) => {
     interface Area {
@@ -114,38 +116,71 @@ export function readPresses(
     };
     const drawn = (element: Element) =>
       element.getClientRects().length > 0 && element.checkVisibility({ visibilityProperty: true });
-    const freeOf = (control: Element, area: Area, room: Size) => {
+    const freeOf = (control: Element, area: Area, room: LeastPress) => {
       const fits = ({ height, width }: Size) =>
         Math.min(1, height / room.height, width / room.width);
       const [left, top] = [Math.floor(area.left) - 1, Math.floor(area.top) - 1];
       const across = Math.ceil(area.right) + 1 - left;
-      const above = Array.from({ length: across }, () => 0);
-      let free = { height: 0, width: 0 };
-      for (let y = top; y <= area.bottom; y += 1) {
-        for (let x = 0; x < across; x += 1) {
-          const hit = document.elementFromPoint(left + x, y);
-          above[x] = hit !== null && control.contains(hit) ? (above[x] ?? 0) + 1 : 0;
-        }
-        const open: { from: number; height: number }[] = [];
-        for (let to = 0; to <= across; to += 1) {
-          const height = above[to] ?? 0;
-          let from = to;
-          for (let at = open.at(-1); at !== undefined && at.height >= height; at = open.at(-1)) {
-            const here = { height: at.height, width: to - at.from };
-            const better = fits(here) - fits(free);
-            if (
-              better > 0 ||
-              (better === 0 && here.height * here.width > free.height * free.width)
-            ) {
-              free = here;
-            }
-            from = at.from;
-            open.pop();
+      const down = Math.floor(area.bottom) - top + 1;
+      const hitsControl = (x: number, y: number): boolean => {
+        const hit = document.elementFromPoint(left + x, top + y);
+        return hit !== null && control.contains(hit);
+      };
+      const largest = (across: number, down: number, hits: (x: number, y: number) => boolean) => {
+        const above = Array.from({ length: across }, () => 0);
+        let free = { height: 0, width: 0 };
+        for (let y = 0; y < down; y += 1) {
+          for (let x = 0; x < across; x += 1) {
+            above[x] = hits(x, y) ? (above[x] ?? 0) + 1 : 0;
           }
-          open.push({ from, height });
+          const open: { from: number; height: number }[] = [];
+          for (let to = 0; to <= across; to += 1) {
+            const height = above[to] ?? 0;
+            let from = to;
+            for (let at = open.at(-1); at !== undefined && at.height >= height; at = open.at(-1)) {
+              const here = { height: at.height, width: to - at.from };
+              const better = fits(here) - fits(free);
+              if (
+                better > 0 ||
+                (better === 0 && here.height * here.width > free.height * free.width)
+              ) {
+                free = here;
+              }
+              from = at.from;
+              open.pop();
+            }
+            open.push({ from, height });
+          }
+        }
+        return free;
+      };
+      if (room.acceptMinimum) {
+        const width = Math.ceil(room.width);
+        const height = Math.ceil(room.height);
+        if (width > 0 && height > 0 && width <= across && height <= down) {
+          const firstX = Math.floor((across - width) / 2);
+          const firstY = Math.floor((down - height) / 2);
+          const samples = new Uint8Array(width * height);
+          let clear = true;
+          for (let y = 0; y < height && clear; y += 1) {
+            for (let x = 0; x < width; x += 1) {
+              if (!hitsControl(firstX + x, firstY + y)) {
+                clear = false;
+                break;
+              }
+              samples[y * width + x] = 1;
+            }
+          }
+          // The exact scan of these sampled points treats the rest as covered. A rectangle
+          // that fits here also fits the full pixel grid. A miss still needs the full scan.
+          const checked = largest(width, height, (x, y) => samples[y * width + x] === 1);
+          if (clear !== (fits(checked) === 1)) {
+            throw new Error("the centered press rectangle disagrees with the exact scan");
+          }
+          if (clear) return checked;
         }
       }
-      return free;
+      return largest(across, down, hitsControl);
     };
     const nameOf = (element: Element) =>
       (element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 40);
