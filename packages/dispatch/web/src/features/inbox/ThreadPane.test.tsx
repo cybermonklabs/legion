@@ -5,11 +5,14 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressWithoutConnection } from "../../__tests__/held-press";
 import { noAnswer, refusal } from "../../__tests__/kept-page";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { agentMessagesQuery, askThreadQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -26,6 +29,7 @@ import type {
 } from "../../api/types";
 import { PaintMark } from "../../components/list/paint-mark";
 import { DocumentRuntime } from "../doc/runtime";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { HandoffPane } from "../issue-threads/HandoffPane";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -437,7 +441,7 @@ type ThreadKind = keyof typeof FAILED;
 interface HeldRead {
   readonly answer: (body: string) => Promise<void>;
   readonly calls: () => number;
-  readonly refuse: () => Promise<void>;
+  readonly refuse: (error?: Error) => Promise<void>;
   readonly restore: () => void;
 }
 
@@ -508,7 +512,7 @@ function holdRead(kind: ThreadKind): HeldRead {
   return {
     answer: (body) => act(async () => newest().resolve(threadRead(kind, body))),
     calls: () => out.length,
-    refuse: () => act(async () => newest().reject(new Error("the read is refused"))),
+    refuse: (error = new Error("the read is refused")) => act(async () => newest().reject(error)),
     restore: () => mock.mockRestore(),
   };
 }
@@ -533,8 +537,8 @@ function subjectRow(kind: ThreadKind, overrides: Partial<MyReplyRow> = {}): MyRe
   };
 }
 
-function drawSubject(row: MyReplyRow) {
-  return renderThread(
+function subjectTree(row: MyReplyRow): ReactNode {
+  return (
     <PaintMark value={PAGE_PAINT}>
       <SnoozeWrites>
         <AskAssignWritesProvider>
@@ -545,6 +549,10 @@ function drawSubject(row: MyReplyRow) {
       </SnoozeWrites>
     </PaintMark>
   );
+}
+
+function drawSubject(row: MyReplyRow) {
+  return renderThread(subjectTree(row));
 }
 
 function shownWords(pane: HTMLElement): string {
@@ -648,6 +656,63 @@ for (const kind of ["comment", "message", "agent"] as const) {
     }
   });
 }
+
+for (const kind of ["comment", "message", "agent"] as const) {
+  test(`an opened ${kind} whose first read failed, retried without a connection, hands the focus on once the read lands`, async () => {
+    const read = holdRead(kind);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const { view } = renderThread(<main>{subjectTree(subjectRow(kind))}</main>);
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      await read.refuse();
+      const failure = await within(pane).findByRole("alert");
+      const retry = within(failure).getByRole("button", { name: "Retry" });
+      await pressWithoutConnection(userEvent.setup(), retry, "Retry");
+      await waitFor(() => expect(read.calls()).toBe(2));
+      await read.answer(SUBJECT);
+      expect(await within(pane).findByText(REPLY)).toBeVisible();
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(pane.contains(document.activeElement)).toBe(true);
+    } finally {
+      disarm();
+      view.unmount();
+      stopFocusFixup();
+      read.restore();
+    }
+  });
+}
+
+test("an opened comment found gone by a later read, retried without a connection, hands the focus on once the read lands", async () => {
+  const read = holdRead("comment");
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const { client, view } = renderThread(<main>{subjectTree(subjectRow("comment"))}</main>);
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await read.answer(SUBJECT);
+    expect(await within(pane).findByText(REPLY)).toBeVisible();
+    await act(async () => {
+      void client.refetchQueries({ predicate: ({ state }) => state.data !== undefined });
+    });
+    await waitFor(() => expect(read.calls()).toBe(2));
+    await read.refuse(new ApiError(404, { code: "NOT_FOUND", error: "No comment comment-1." }));
+    const failure = await within(pane).findByRole("alert");
+    expect(failure).toHaveTextContent(FAILED.comment);
+    const retry = within(failure).getByRole("button", { name: "Retry" });
+    await pressWithoutConnection(userEvent.setup(), retry, "Retry");
+    await waitFor(() => expect(read.calls()).toBe(3));
+    await read.answer(SUBJECT);
+    expect(await within(pane).findByText(REPLY)).toBeVisible();
+    await afterFrameAndTasks();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(pane.contains(document.activeElement)).toBe(true);
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
+    read.restore();
+  }
+});
 
 for (const kind of ["comment", "message"] as const) {
   test(`an opened ${kind} whose first post is deleted says so while its read is out and when it fails, and never shows the row's words`, async () => {

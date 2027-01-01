@@ -10,11 +10,11 @@ import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
 import { isReviewVersionMoved, writeRequest } from "../../api/client";
 import { readState } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
-import { keyMintedAt } from "../../lib/send-key";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { KeptWrite } from "../writes/write-storage";
 import {
+  byFirstPress,
   defineWriteKind,
   ofKind,
   plainWrite,
@@ -187,10 +187,6 @@ export function withOpenTexts(
   return { ...scope, others: [...scope.others, ...open] };
 }
 
-function firstPressedAt({ key }: Write): number {
-  return keyMintedAt(key) ?? 0;
-}
-
 function movedReview(row: Write): Write<ReviewWrite> | undefined {
   const review = ofKind(row, reviewWrite);
   return review?.status === "refused" && isReviewVersionMoved(review.refusal) ? review : undefined;
@@ -208,7 +204,7 @@ export function refusedReviews(
 ): readonly [answered: Error | undefined, reason: string | undefined] {
   let answered: Error | undefined;
   let reason: string | undefined;
-  for (const row of [...rows].sort((a, b) => firstPressedAt(a) - firstPressedAt(b))) {
+  for (const row of [...rows].sort(byFirstPress)) {
     if (row.status !== "refused") continue;
     answered = row.refusal instanceof SendStoppedError ? undefined : row.refusal;
     reason = movedReview(row)?.detail.reason ?? reason;
@@ -222,7 +218,7 @@ export const reviewWrite = defineWriteKind<ReviewWrite>({
   kept: shape.record({ ...scopeFields, reason: shape.optional(shape.string) }),
   landed: (client, write, answer, awaited) => {
     for (const moved of movedReviews(client, write)) {
-      if (firstPressedAt(moved) < firstPressedAt(write)) writesOf(client).supersede(moved.id);
+      if (byFirstPress(moved, write) < 0) writesOf(client).supersede(moved.id);
     }
     if (!awaited || answer === null) void client.invalidateQueries();
   },

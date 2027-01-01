@@ -2,7 +2,17 @@ import type { ReactNode } from "react";
 
 import { checkFields } from "../check-fields";
 import { verificationEntries } from "./tree-views";
-import { Empty, Item, PAIR, PAIR_SECOND, useView, WaitLine, WaitMark, Words } from "./view-parts";
+import {
+  Empty,
+  Item,
+  NothingYet,
+  PAIR,
+  PAIR_SECOND,
+  useView,
+  WaitLine,
+  WaitMark,
+  Words,
+} from "./view-parts";
 import { VIEW_WORDS } from "./view-words";
 
 const USUAL_WHEN = "before_merge";
@@ -59,19 +69,6 @@ function Check({ id }: { readonly id: string }): ReactNode {
   );
 }
 
-function NoCheck(): ReactNode {
-  return (
-    <div className="grid grid-cols-[20px_minmax(0,1fr)] gap-x-1">
-      <span aria-hidden className="grid h-[22px] w-5 place-items-center">
-        <span className="block size-[7px] rotate-45 rounded-xs border-2 border-page-bullet" />
-      </span>
-      <span className="text-sm leading-prose text-page-waiting-text" data-view-no-check="">
-        {VIEW_WORDS.noCheck}
-      </span>
-    </div>
-  );
-}
-
 export function VerificationView(): ReactNode {
   const { tree } = useView();
   const entries = verificationEntries(tree);
@@ -87,7 +84,7 @@ export function VerificationView(): ReactNode {
         </Item>
         <div className={PAIR_SECOND}>
           {entry.checks.length === 0 ? (
-            <NoCheck />
+            <NothingYet data-view-no-check="" of="check" words={VIEW_WORDS.noCheck} />
           ) : (
             entry.checks.map((check) => <Check id={check} key={check} />)
           )}

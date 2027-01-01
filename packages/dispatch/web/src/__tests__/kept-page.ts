@@ -2,7 +2,18 @@ import { expect } from "bun:test";
 import { screen, within } from "@testing-library/react";
 
 import { ApiError } from "../api/client";
+import type { PageRead } from "../api/page-error";
 import { focusedName } from "./held-press";
+
+export const currentRead = {
+  ended: { error: null },
+  fetchStatus: "idle",
+  hash: "document",
+  kind: "current",
+  refetch: () => Promise.reject(new Error("a current read is not asked again")),
+  replaced: false,
+  stateNow: () => ({ kind: "current", replaced: false }),
+} satisfies PageRead;
 
 export const noAnswer = (): ApiError => new ApiError(503, { error: "Dispatch is starting" });
 

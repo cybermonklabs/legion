@@ -39,9 +39,9 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { type KeyedPress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { type KeyedPress, useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   NOT_OWNER_NAME,
   settingsFieldLabel,
@@ -92,6 +92,12 @@ export function ProjectsSection(): ReactNode {
       })
     );
   };
+  const createFailure = writeFailure(
+    createProject,
+    "the new project",
+    "made",
+    apiErrorMessage(createProject.error, "Couldn't create the project.")
+  );
 
   return (
     <section aria-labelledby="projects-heading">
@@ -112,7 +118,11 @@ export function ProjectsSection(): ReactNode {
       ) : null}
       {projectsRead.replaced || projects.data === undefined ? null : (
         <>
-          <RefreshFailed className="mt-6" reads={[projectsRead]} what="the projects" />
+          <RefreshFailed
+            className="mt-6"
+            reads={defaultsUnread ? [projectsRead] : [projectsRead, defaultsRead]}
+            what="the projects"
+          />
           <TableShell className="mt-6" holdsControls={projects.data.length > 0} label="Projects">
             <TableHead>
               <TableHeadCell>Key</TableHeadCell>
@@ -229,11 +239,12 @@ export function ProjectsSection(): ReactNode {
           {createProject.isError ? (
             <div className="mt-4">
               <QueryError
-                message={
-                  stoppedNote(createProject, "the new project", "made") ??
-                  apiErrorMessage(createProject.error, "Couldn't create the project.")
+                message={createFailure.message}
+                onRetry={
+                  createFailure.retryable
+                    ? () => projectSubmitGuard.retryLast(createProject)
+                    : undefined
                 }
-                onRetry={() => projectSubmitGuard.retryLast(createProject)}
                 retrying={createProject.isPending}
               />
             </div>

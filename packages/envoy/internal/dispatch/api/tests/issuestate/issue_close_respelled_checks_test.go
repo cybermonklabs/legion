@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -258,7 +260,9 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 	} {
 		for _, route := range closeWordsRoutes {
 			number++
+			number := number
 			t.Run(test.name+"/"+route.name, func(t *testing.T) {
+				t.Parallel()
 				issue, document := rig.passedIssue(t, number, test.verification, test.written, test.respelled, test.later...)
 				if test.change != nil {
 					test.change(t, issue, document)
@@ -283,7 +287,9 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 	for _, route := range closeWordsRoutes {
 		for _, edit := range []string{"no edit", "an edit of another block"} {
 			number++
+			number := number
 			t.Run("another spelling, a failed result, "+edit+"/"+route.name, func(t *testing.T) {
+				t.Parallel()
 				issue, document := rig.issueWithResult(t, number, "fail", recorded, "each call.", spelling)
 				if edit != "no edit" {
 					peer := apitest.ConnectBrowserPeer(t, rig.documents, document)
@@ -507,14 +513,14 @@ func TestACloseTakesACheckFromTheIndexOrCountsNoResultForIt(t *testing.T) {
 					}
 				}
 
-				indexed, err := core.LiveCheckBlocks(t.Context(), rig.Database.Pool, rig.documents, document, nil)
+				indexed, err := checkkit.LiveCheckBlocks(t.Context(), rig.Database.Pool, rig.documents, document, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if test.moves || respell && test.movesRespelled {
 					indexed[0].Version, indexed[0].SHA256 = 0, ""
 				}
-				counted, err := core.LiveCloseChecksForTest(t.Context(), rig.Database.Pool, rig.documents, document)
+				counted, err := issuekit.LiveCloseChecksForTest(t.Context(), rig.Database.Pool, rig.documents, document)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -533,7 +539,7 @@ func TestACloseTakesACheckFromTheIndexOrCountsNoResultForIt(t *testing.T) {
 				if writes {
 					version++
 				}
-				prepared, err := core.PreparedCloseChecksForTest(t.Context(), rig.Database.Pool, document, markdown, version)
+				prepared, err := checkkit.PreparedCloseChecksForTest(t.Context(), rig.Database.Pool, document, markdown, version)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -599,7 +605,7 @@ func TestACloseTakesACheckFromOneReadingOfTheIndex(t *testing.T) {
 		testserver.ReconcileBlockIndexPass(t, core.Deps{Docs: rig.documents})
 		apitest.RequireIndexedAt(t, rig.Database, document, version)
 	}}
-	checks, err := core.LiveCloseChecksForTest(t.Context(), reads, rig.documents, document)
+	checks, err := issuekit.LiveCloseChecksForTest(t.Context(), reads, rig.documents, document)
 	if err != nil {
 		t.Fatal(err)
 	}

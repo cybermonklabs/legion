@@ -294,6 +294,34 @@ test("a project's Default assignee list says the people could not be loaded, and
   }
 });
 
+test("a later read of the default assignees that gets no answer keeps them and says so once, and Retry takes the line away", async () => {
+  const user = userEvent.setup();
+  const view = renderSection();
+  const line = "Could not refresh the projects. Showing what was last loaded.";
+  try {
+    const assignee = await screen.findByLabelText("Default assignee of CORE");
+    await waitFor(() => expect(assignee).toHaveTextContent("alice"));
+    view.listDefaults.mockRejectedValueOnce(noAnswer());
+    await act(async () => {
+      await view.queryClient.invalidateQueries({
+        queryKey: projectDefaultAssigneesQuery().queryKey,
+      });
+    });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(line);
+    expect(assignee).toHaveTextContent("alice");
+
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText(line)).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(assignee).toHaveTextContent("alice");
+    expect(document.body).not.toHaveFocus();
+  } finally {
+    view.done();
+  }
+});
+
 test("New project keeps the focus, and its form, through its own refresh that gets no answer and its live event's read", async () => {
   const user = userEvent.setup();
   const read = Promise.withResolvers<Project[]>();

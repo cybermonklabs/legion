@@ -96,6 +96,7 @@ import { DOCUMENT_PLACE, holdKeysOfALostText } from "./features/shell/typing-hol
 import { SEND_DEADLINE_MS, SendStoppedError } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { plainWrite, signedInLogin, writesOf } from "./features/writes/write-store";
+import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
 import "./features/priorities/PriorityPage";
@@ -103,6 +104,7 @@ import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await preloadRoute(routeAt("/"));
 });
 
 afterEach(() => {

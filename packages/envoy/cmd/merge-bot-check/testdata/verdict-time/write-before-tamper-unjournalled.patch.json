@@ -1,8 +1,83 @@
 {
   "base": "missing-row.json",
   "edits": [
-    {"path":["decisions"],"splice":[2,1],"value":[{"changed":true,"decided_at":"2026-12-07T10:00:06.3Z","event_at":"2026-12-07T10:00:02Z","head":"h12b","holders":[{"head":"h7","number":7}],"kind":"push","mergeable":"MERGEABLE","number":12,"source":"github","source_id":"h12b","verdict":"held"},{"changed":false,"decided_at":"2026-12-07T10:00:07.1Z","event_at":"2026-12-07T10:00:06Z","head":"h12b","holders":[{"head":"h7","number":7}],"kind":"labeled","mergeable":"MERGEABLE","number":12,"source":"github","source_id":"","verdict":"held"},{"changed":false,"decided_at":"2026-12-07T10:00:07.1Z","event_at":"2026-12-07T10:00:06Z","head":"h12b","holders":[{"head":"h7","number":7}],"kind":"unlabeled","mergeable":"MERGEABLE","number":12,"source":"github","source_id":"","verdict":"held"},{"changed":false,"decided_at":"2026-12-07T10:00:09.5Z","event_at":"2026-12-07T10:00:08Z","head":"h12b","holders":[{"head":"h7","number":7}],"kind":"labeled","mergeable":"MERGEABLE","number":12,"source":"github","source_id":"","verdict":"held"}]},
-    {"path":["label_writes",0,"written_at"],"value":"2026-12-07T10:00:08.2Z"},
-    {"path":["pull_requests",0,"issue_events"],"splice":[1,0],"value":[{"created_at":"2026-12-07T10:00:06Z","event":"unlabeled","id":6040,"label":{"name":"merge-window:held"}},{"created_at":"2026-12-07T10:00:08Z","event":"labeled","id":6041,"label":{"name":"merge-window:held"},"performed_via_github_app":{"id":5341240}}]}
+    {
+      "path": ["decisions"],
+      "splice": [2, 1],
+      "value": [
+        {
+          "changed": true,
+          "decided_at": "2026-12-07T10:00:06.3Z",
+          "event_at": "2026-12-07T10:00:02Z",
+          "head": "h12b",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "push",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "source": "github",
+          "source_id": "h12b",
+          "verdict": "held"
+        },
+        {
+          "changed": false,
+          "decided_at": "2026-12-07T10:00:07.1Z",
+          "event_at": "2026-12-07T10:00:06Z",
+          "head": "h12b",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "labeled",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "source": "github",
+          "source_id": "",
+          "verdict": "held"
+        },
+        {
+          "changed": false,
+          "decided_at": "2026-12-07T10:00:07.1Z",
+          "event_at": "2026-12-07T10:00:06Z",
+          "head": "h12b",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "unlabeled",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "source": "github",
+          "source_id": "",
+          "verdict": "held"
+        },
+        {
+          "changed": false,
+          "decided_at": "2026-12-07T10:00:09.5Z",
+          "event_at": "2026-12-07T10:00:08Z",
+          "head": "h12b",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "labeled",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "source": "github",
+          "source_id": "",
+          "verdict": "held"
+        }
+      ]
+    },
+    { "path": ["label_writes", 0, "written_at"], "value": "2026-12-07T10:00:08.2Z" },
+    {
+      "path": ["pull_requests", 0, "issue_events"],
+      "splice": [1, 0],
+      "value": [
+        {
+          "created_at": "2026-12-07T10:00:06Z",
+          "event": "unlabeled",
+          "id": 6040,
+          "label": { "name": "merge-window:held" }
+        },
+        {
+          "created_at": "2026-12-07T10:00:08Z",
+          "event": "labeled",
+          "id": 6041,
+          "label": { "name": "merge-window:held" },
+          "performed_via_github_app": { "id": 5341240 }
+        }
+      ]
+    }
   ]
 }

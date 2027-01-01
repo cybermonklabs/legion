@@ -86,9 +86,8 @@ func runDispatch(startup *startupState) {
 	defer startup.stopSignals()
 	defer startup.cancel()
 	defer startup.stopping.wait("access lines", startup.startAccessLines())
-	closeStream, closeNATS := startup.connectMessageBus()
+	closeNATS := startup.connectMessageBus()
 	defer startup.stopping.wait("NATS connections", closeNATS)
-	defer startup.stopping.wait("NATS connection of the agent stream", closeStream)
 	startup.listenWhileStarting()
 	defer startup.stopEarlyHTTP()
 	startup.openDatabase()
@@ -118,7 +117,7 @@ func runDispatch(startup *startupState) {
 	}()
 	startup.startDelivery()
 	if startup.startsIntakes() {
-		defer stopIntakesOnExit(startup.cancel, func() { waitAll(startup.intakeStops) })
+		defer stopIntakesOnExit(startup.cancel, startup.intakes)
 	}
 	startup.prepareServer()
 	startup.startOutbox(outboxPool)

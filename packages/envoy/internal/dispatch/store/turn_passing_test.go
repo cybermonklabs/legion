@@ -186,10 +186,10 @@ func TestARefusalNamesNoIssueThatAStepInLineOnlyClaims(t *testing.T) {
 	t.Parallel()
 	queue, lock := newTurnQueue(TurnLimits{Places: 8}), playLock
 	kept, claimed, busy := lock('p'), lock('x'), lock('y')
-	worker := queue.join(nil, nil)
+	worker := queue.join(nil, 0, nil)
 	queue.claim(worker, []turnLock{busy}, turnExclusive, true, 0)
 	queue.grant(worker)
-	step := queue.join(nil, nil)
+	step := queue.join(nil, 0, nil)
 	step.step = true
 	queue.claim(step, []turnLock{claimed, kept}, turnExclusive, true, 0)
 	queue.noteFound(step, kept)
@@ -197,7 +197,7 @@ func TestARefusalNamesNoIssueThatAStepInLineOnlyClaims(t *testing.T) {
 	if !queue.claimKnown(step, true) {
 		t.Fatal("the step does not go into line for the lock that it found busy, so nothing here is tested")
 	}
-	write := queue.join(nil, nil)
+	write := queue.join(nil, 0, nil)
 	if queue.claim(write, []turnLock{claimed, busy}, turnExclusive, true, 0) {
 		t.Fatal("the write got both locks beside a step in line and a turn at work, so nothing here is tested")
 	}

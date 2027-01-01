@@ -3,7 +3,6 @@ import { Button, Chip, CLEARANCE_FOR_28, PaletteScope, type StatedTone } from "@
 import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
-  apiErrorMessage,
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
   isCapExceeded,
@@ -54,20 +53,30 @@ import { documentSourceOf } from "../refs/text-references";
 import { focusIsLoose } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  endedWithoutVerdict,
+  SendStoppedError,
+  stoppedWriteNote,
+  writeFailure,
+} from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
-import { keptNote, type LateWrite, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { keptNote, type LateWrite, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { pressStillReaders, useWriteSelection, useWrites } from "../writes/write-store";
 import { notConfirmedText, stillSendingText } from "../writes/write-words";
 import {
   approvalRefusalRead,
   type FormRefusalPress,
+  keptOfVersions,
   pressOfKeptRetry,
   pressOn,
+  refusedForOlderVersion,
   setFormRefusal,
   settlePress,
+  showFormRefusal,
+  showKeptRefusal,
   takeFormRefusalFocus,
   useFormRefusal,
+  useFormRefusalFocusOwed,
   useRefusalSurface,
 } from "./form-refusals";
 import { reviewReadKeys } from "./review-reads";
@@ -426,6 +435,10 @@ interface DocumentReview {
   readonly at?: FormRefusalPress;
 }
 
+function approves(body: unknown): boolean {
+  return typeof body === "object" && body !== null && "state" in body && body.state === "approved";
+}
+
 export function ApprovalChip({
   actionsDocument,
   alsoReads = [],
@@ -444,14 +457,12 @@ export function ApprovalChip({
   const [reviewsOpen, setReviewsOpen] = useState(false);
   const [changesFor, setChangesFor] = useState<number | undefined>(undefined);
   const requestChangesOpen = changesFor !== undefined;
-  const [keptRefusal, setKeptRefusal] = useState<{
-    readonly artifactId: string;
-    readonly error: Error;
-  } | null>(null);
   const drawsActions =
     approval !== undefined && approval.state !== "draft" && variant === "header" && showActions;
-  const { key: formRefusalKey, versions: formRefusalVersions } = approvalRefusalRead(artifact);
+  const refusalsHere = approvalRefusalRead(artifact);
+  const { key: formRefusalKey, versions: formRefusalVersions } = refusalsHere;
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersions);
+  const focusOwed = useFormRefusalFocusOwed(formRefusalKey);
   const refusalSurface = useRefusalSurface();
   const chipRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
@@ -468,15 +479,22 @@ export function ApprovalChip({
   const refusalId = useId();
   const tooltips = useTooltips();
   const page = usePageWords();
+  const drawnVersions = useDrawn(formRefusalVersions);
 
   const review = useKeyedWrite({
-    detail: ({ input }) => ({ ...scope, reason: input.reason ?? undefined }),
+    about: ({ at }: DocumentReview) => at?.versions,
     drawnFor: subject,
-    inline: ({ input }, refusal) => input.state === "approved" && isSpecFormRefusal(refusal),
+    detail: ({ input }) => ({ ...scope, reason: input.reason ?? undefined }),
+    inline: ({ at, input }, refusal) =>
+      at?.versions !== undefined &&
+      at.versions === drawnVersions.current &&
+      input.state === "approved" &&
+      isSpecFormRefusal(refusal),
     kind: reviewWrite,
     label: ({ artifact: reviewed, input }: DocumentReview) =>
       `${input.state === "approved" ? "Approval" : "Change request"} on ${reviewed.name}`,
     made: REVIEW_WORDS.made,
+    replacesRefused: (_press, refused) => approves(refused),
     onSettled: () => submitGuard.release(),
     request: ({ artifact: reviewed, input }: DocumentReview) =>
       createArtifactReviewRequest(reviewed.id, input),
@@ -484,25 +502,28 @@ export function ApprovalChip({
     target: () => undefined,
     onError: (error, { at, input, refusalKey }) => {
       if (isReviewVersionMoved(error)) settlePress(at);
-      if (input.state === "approved" && isSpecFormRefusal(error) && at !== undefined) {
-        setFormRefusal(refusalKey, {
-          error,
-          press: at,
-        });
+      if (input.state === "approved" && at !== undefined) {
+        showFormRefusal(queryClient, refusalKey, error, at, refusalsHere);
       }
     },
-    onKeptError: (error, write) => {
-      const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, formRefusalVersions);
-      if (isSpecFormRefusal(error)) {
-        setFormRefusal(formRefusalKey, { error, press: at });
-        return;
+    onEndedElsewhere: ({ at, input, refusalKey }, refusal) => {
+      if (input.state === "approved" && refusal !== undefined && at !== undefined) {
+        const elsewhere = { ...at, byReader: false };
+        showFormRefusal(queryClient, refusalKey, refusal, elsewhere, refusalsHere);
       }
-      settlePress(at);
-      if (!isReviewVersionMoved(error)) setKeptRefusal({ artifactId: artifact.id, error });
+    },
+    onKeptRefusal: (error, row) => {
+      showKeptRefusal({
+        client: queryClient,
+        error,
+        key: formRefusalKey,
+        row,
+        surface: refusalSurface,
+        versions: formRefusalVersions,
+      });
     },
     onKeptSuccess: (_result, write) => {
-      settlePress(pressOfKeptRetry(queryClient, write.id, refusalSurface, formRefusalVersions));
-      setKeptRefusal(null);
+      settlePress(pressOfKeptRetry(queryClient, write.id, refusalSurface, write.about));
       setFormRefusal(formRefusalKey, undefined);
       onReviewed?.();
       for (const queryKey of reviewReadKeys(artifact)) {
@@ -510,7 +531,6 @@ export function ApprovalChip({
       }
     },
     onSuccess: (_result, { artifact: reviewed, at, refusalKey }) => {
-      setKeptRefusal(null);
       setFormRefusal(refusalKey, undefined);
       settlePress(at);
       if (page === null) setChangesFor(undefined);
@@ -595,11 +615,11 @@ export function ApprovalChip({
   }, [sentButton, pending, review.isSuccess, requestChangesOpen, readSentReviewLoss, sentWatch]);
 
   useEffect(() => {
-    if (formRefusal === undefined) return;
+    if (formRefusal === undefined || !focusOwed) return;
     if (takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current, { kind: "chip" })) {
       approveButton.current?.focus();
     }
-  }, [formRefusal, formRefusalKey, refusalSurface]);
+  }, [focusOwed, formRefusal, formRefusalKey, refusalSurface]);
   if (approval === undefined || approval.state === "draft") {
     return null;
   }
@@ -621,7 +641,6 @@ export function ApprovalChip({
   const buttonSize = size === "compact" ? "compact" : undefined;
   const isChangeRequest = review.variables?.input.state === "changes_requested";
   const changeRequestRefused = isChangeRequest && review.isError;
-  const answeredSince = review.error instanceof SendStoppedError && answeredRefusal !== undefined;
   const clearChangeRequestRefusal = () => {
     if (changeRequestRefused && !submitGuard.held()) review.reset();
   };
@@ -644,6 +663,7 @@ export function ApprovalChip({
     setChangesFor(shownVersion);
   });
 
+  const findings = formRefusal ?? (refusedForOlderVersion(review.error) ? review.error : null);
   const refusalLine = (words: string): ReactNode => (
     <p
       className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
@@ -652,43 +672,61 @@ export function ApprovalChip({
       {words}
     </p>
   );
-  const shownRefusal = keptRefusal?.artifactId === artifact.id ? keptRefusal.error : undefined;
   const reviewNotice = (): ReactNode => {
-    if (formRefusal !== undefined) return refusalLine(formRefusal.message);
-    if (shownRefusal === undefined && isReviewVersionMoved(answeredRefusal)) {
+    if (findings !== null) {
+      return refusalLine(
+        writeFailure(
+          { error: findings, method: undefined },
+          REVIEW_WORDS.what,
+          REVIEW_WORDS.made,
+          findings.message,
+          findings.message
+        ).message
+      );
+    }
+    if (isReviewVersionMoved(answeredRefusal)) {
       return pending || requestChangesOpen || !awaitsReview
         ? null
         : refusalLine(movedText(answeredRefusal, artifact.name, REVIEW_WORDS.read_then_review));
     }
-    const stopped =
-      review.variables?.input.state === "approved" && !answeredSince
-        ? stoppedNote(review, REVIEW_WORDS.what, REVIEW_WORDS.made)
-        : undefined;
-    if (stopped !== undefined) {
+    if (review.variables?.input.state === "approved" && endedWithoutVerdict(review.error)) {
+      const { message, retryable } = writeFailure(
+        review,
+        REVIEW_WORDS.what,
+        REVIEW_WORDS.made,
+        REVIEW_WORDS.failed
+      );
       return (
         <div className="basis-full min-w-0">
           <QueryError
-            message={stopped}
-            onRetry={() => {
-              if (refusalNow() === null) submitGuard.retryLast(review);
-            }}
-            refusal={readsRefusal}
+            message={message}
+            onRetry={
+              retryable
+                ? () => {
+                    if (refusalNow() === null) submitGuard.retryLast(review);
+                  }
+                : undefined
+            }
+            refusal={retryable ? readsRefusal : null}
             retrying={pending}
           />
         </div>
       );
     }
-    const kept = review.kept;
-    if (kept !== undefined) {
-      const retryRefusal = readsRefusal ?? keptRetryRefusal;
-      return (
-        <>
-          <KeptWriteNotice
-            alert={kept.alert}
-            className="basis-full min-w-0"
-            message={keptNote(kept, REVIEW_WORDS.what, REVIEW_WORDS.made)}
-            onDiscard={kept.discard}
-            onRetry={() => {
+    const kept = keptOfVersions(review.kept, formRefusalVersions);
+    if (kept === undefined) return null;
+    const retryKept = kept.retry;
+    const retryRefusal = retryKept && (readsRefusal ?? keptRetryRefusal);
+    return (
+      <>
+        <KeptWriteNotice
+          alert={kept.alert}
+          className="basis-full min-w-0"
+          message={keptNote(kept, REVIEW_WORDS.what, REVIEW_WORDS.made)}
+          onDiscard={kept.discard}
+          onRetry={
+            retryKept &&
+            (() => {
               if ((refusalNow() ?? writes.retryRefusal(kept.id)) !== null) return;
               const chip = chipRef.current;
               pressOn(
@@ -697,26 +735,20 @@ export function ApprovalChip({
                 (node) => chip?.contains(node) === true,
                 { id: kept.id, queryClient }
               );
-              kept.retry();
-            }}
-            refusal={retryRefusal}
-          />
-          {readsRefusal === null && retryRefusal !== null ? (
-            <p
-              aria-hidden="true"
-              className={`basis-full min-w-0 text-xs ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
-            >
-              {retryRefusal}
-            </p>
-          ) : null}
-        </>
-      );
-    }
-    if (shownRefusal === undefined) return null;
-    return refusalLine(
-      isCapExceeded(shownRefusal)
-        ? shownRefusal.message
-        : apiErrorMessage(shownRefusal, REVIEW_WORDS.failed)
+              retryKept();
+            })
+          }
+          refusal={retryRefusal}
+        />
+        {readsRefusal === null && retryRefusal != null ? (
+          <p
+            aria-hidden="true"
+            className={`basis-full min-w-0 text-xs ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
+          >
+            {retryRefusal}
+          </p>
+        ) : null}
+      </>
     );
   };
 
@@ -754,7 +786,6 @@ export function ApprovalChip({
                   heldPress(pending, () =>
                     send(() => {
                       settledAction.current = null;
-                      setKeptRefusal(null);
                       setFormRefusal(formRefusalKey, undefined);
                       if (page !== null) sendWatched("approved");
                       const chip = chipRef.current;
@@ -828,7 +859,7 @@ export function ApprovalChip({
         <RequestChangesDialog
           documentName={artifact.name}
           documentRefusal={readsRefusal}
-          error={changeRequestRefused && !answeredSince ? review.error : null}
+          error={changeRequestRefused ? review.error : null}
           initialReason={
             formRefusal?.changesReason === undefined
               ? keptReason
@@ -848,7 +879,6 @@ export function ApprovalChip({
           onStop={review.stop}
           onSubmit={(reason) =>
             send(() => {
-              setKeptRefusal(null);
               sendWatched("changes_requested");
               review.mutate({
                 artifact,

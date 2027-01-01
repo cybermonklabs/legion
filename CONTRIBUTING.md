@@ -15,12 +15,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
   For a change to a file of `//packages/contracts:api_documents`, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
-  It also selects the write-fence model, `formal_model_dispatch_fence`, for changes to its implementation, model or configuration.
   A change in `packages/daemon/internal/core/agentsession` or a package below it also selects `step_agentsession_test` and `step_agentsession_fixed_seed_test` of `//packages/daemon/internal/core/agentsession/lean`, which compare the Go step with its Lean model.
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
-  For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
   A change in `packages/contracts`, `packages/envoy/internal/contracts` or `packages/envoy/steprecord`, or in `packages/daemon`, `packages/envoy/dispatchwire` or a package below one of them, also selects `//packages/daemon/internal/dispatch:api_document_test`.
-  A change in a package that `DISPATCH_TEST_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, or in a package below it, also selects the tests of `packages/dispatch` that the table gives for it.
+  A change in `packages/envoy/cmd/dispatch`, or in `api`, `routes`, `app` or `platform/routing` of `packages/envoy/internal/dispatch`, or in a package below one of them, also selects `//packages/envoy/internal/dispatch/api/tests/routes:no_database_test`, which holds the routes that Dispatch serves to their lists and judges the address of each route that `/api/v2` is meant to have.
   A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
   A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
@@ -37,6 +35,34 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `//docs/site:build` runs on an executor, as the other tests do, so its result is cached: a run whose change and base leave the build's inputs as an earlier run had them reuses that result.
   The merge bot's staging pushes add none of these checks.
 
+- For some changes, the comparison base's `.github/scripts/ci-required.py` also selects related tests in packages the change does not touch.
+  It selects the write-fence model, `//packages/envoy/internal/dispatch/legion/fencemodel:formal_model_dispatch_fence`, for changes to its implementation, model or configuration.
+  It selects the issue key census part, `//packages/envoy/internal/dispatch/api/tests/issues:issue_key_census_test`, for a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, to the census package, or to a package that the comparison base's `packages/envoy/internal/dispatch/api/testdata/issue_key_census_inputs.txt` names.
+  That part's check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name (`REQUIRED_CASES` in `packages/envoy/internal/dispatch/api/tests/parts.bzl`), and the package's medium `issues_test`, which `Full CI` runs, keeps that test as well.
+  A change to a guide that `is_guide` in that `ci-required.py` accepts selects `//scripts:bun_test_semantic_line_breaks_guides`.
+  A change to `packages/envoy/natsgrant` selects `//packages/envoy/infra/core:core_test` and `//packages/envoy/infra/gcp:gcp_test` with its shards 2 to 4.
+  A change to the root Bazel package or to `bazel/tools` selects `//packages/daemon:worker_omp_pin_test`.
+  A change to the sources in `packages/dispatch/web/src` or `packages/proof-editor/src`, or to a root file that `DESIGN_CONFIGS` names, selects the design check, `//scripts:check_biome_design`.
+  A change to a file that `DESIGN_CONFIGS` names, at the root or in those sources, or to `bun.lock`, `MODULE.bazel`, `scripts/package.json`, `scripts/check-biome-design.sh` or a `.grit` file in `scripts/biome-design`, selects the check's own test, `//scripts:check_biome_design_test`.
+  For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
+  The selection fails if a change that selects one of these tests removes its package, unless `DEMOTION_EXCEPTIONS` names that test, or if Bazel does not list a selected one as a small, non-manual test.
+  It also fails if a change to the package of one of them drops that test, or if a change selects the census part and the census package does not exist.
+  Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
+  To rename or move one, add the new label beside the old one, then change the selector on `main`, then remove the old label.
+
+- On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
+  `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages.
+  An added file counts as a change to each target of its package, a changed, added or deleted `BUILD` file as a change to each target of the package that holds its directory before the change and of the one that holds it after, and a changelog entry as no change.
+  A changed `.bzl` file that a package of that graph loads selects every one of these tests, and so does a changed file that Bazel reads outside the packages of the graph: a module file, a Bazel or Go module file, a file that a module file, a module extension or a repository rule names, or a file that a repository rule read, except a Go file that only `@legion_vet_tags` read.
+  `GRAPH_GAPS` gives narrower rows for such files: the release pins in `packages/envoy/scripts/dispatch-build-pins.txt` select only the tests that read `//packages/envoy/scripts:dispatch_previous_release`, the release that they pin.
+  Each test that `DISPATCH_TEST_INPUTS` names for a tree must read that tree in the graph, each test that `GRAPH_FILE_READERS` names for a file must read that file, each test that `GRAPH_TESTS` names and each target that `GRAPH_GAPS` names must be in the graph, and a repository rule must read each file that `GRAPH_GAPS` names.
+  Where one does not, the selection prints an error and selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS`.
+  `.github/workflows/dispatch-graph.yaml` keeps the graph of each commit of `main` under the key of the commit's inputs of the graph and the commit, and then fails where a row does not hold.
+  The key holds each path of the tree with its mode, and the content of the Bazel files, the Go module files, the files that the module files, a module extension or a repository rule name, and `ci-required.py`.
+  The graph also records the files that repository rules read, and it serves a commit with its key only where those files match; a Go file that only `@legion_vet_tags` read matches where `bazel/go/vet_tag_matrix.py` reads the same build constraint in it.
+  A push to `main` whose inputs a kept graph has starts no Bazel, and keeps that graph under its own key.
+  The selection restores the graph of its comparison base, or else the newest graph of the base's inputs; when none serves the base, it asks Bazel, which takes about two minutes.
+
 - `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal.
   The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.
   A change that removes or renames one that the selector compares fails the check, as a demotion does, also while `KNOWN_FAILURES` lists it: first merge a selector that no longer names it, or get an exception for the exact label in `DEMOTION_EXCEPTIONS` reviewed and merged separately on `main`.
@@ -52,9 +78,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A pull request from a branch of this repository, other than Dependabot's, runs its whole selection in `ci` alone: its Build and test runs on the build service, so `prepare-packages` and `package-part` skip, and the run waits for one runner.
   Without the build service, as when the `BUILD_SERVICE` secret is gone, `ci` runs all of those tests on its runner.
+  To divide them among `package-part` jobs instead, set the repository variable `LEGION_BUILD_SERVICE` to `off` and rerun all jobs: a job's `if` cannot read a secret, so only that variable makes `prepare-packages` plan such a pull request.
   A rerun of all jobs then tests the head merged into the target branch's current tip, on the same terms as below; `ci`'s log names the merge.
 
-- On a pull request from a fork or from Dependabot, which gets no build service secret, `prepare-packages` divides some large selections among `package-part` jobs.
+- On a pull request from a fork or from Dependabot, which gets no build service secret, and on a pull request without the secret while `LEGION_BUILD_SERVICE` is `off`, `prepare-packages` divides some large selections among `package-part` jobs.
+  The plan cannot read Bazel's graph, so when the selector reads the graph of `packages/dispatch` for a change outside that package, the plan adds the parts `graph-layout` and `graph-web`: they take the layout and dashboard end-to-end tests of `packages/dispatch` that the graph selects, and its other selected tests, which would otherwise all run in one job.
   The required `ci` job checks their results against its own selection of the same merge.
   The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base with the base's checker.
   To repeat a split run, rerun all jobs.
@@ -90,7 +118,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Bazel-diff selects the affected targets for `Main cache` and the merge bot.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
-  The full suite checks these cases after each merge.
+  The deployment's [full run of `main`](docs/deployment.md#the-full-run-of-main) checks these cases.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
@@ -108,10 +136,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The shards of the daemon test run in the jobs `runner-bound-1` to `runner-bound-K`, which test every size of test; the other jobs run only small tests.
   One `main-cache` job builds and tests each nonempty part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
-  The GitHub `ci` job builds and tests locally on its runner without restoring a Bazel repository cache.
-  The build service runs the full suite.
-  The deployment runs all tests of `main` without a cached test result at least once in each seven days, and alerts if a week had no complete run.
-  That run leaves out the targets tagged `ci-excluded`; its records are in the deployment's private storage.
+  The GitHub `ci` job builds and tests without restoring a Bazel repository cache; where it can sign in to the build service, Bazel sends the actions that may run remotely there, as `bazel/remote/README.md` says.
+  The deployment runs [the full suite](docs/deployment.md#the-full-run-of-main).
   Releases do not wait for these GitHub checks.
   Run a named Go test yourself with the daemon Go build Job.
   Run a Bazel test label yourself with `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`, the deployment's runner that `README.md` names under "Development".
@@ -274,6 +300,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - When changing Bun or a pinned release tool, update its version and digest together.
 
 - When updating `bazel/tools/alpine-tools.lock.json`, push the proposed lock and run **Publish Alpine tools mirror** on `main` with the proposed commit SHA as `lock_sha`.
+  If another change updates the lock on `main` first, combine both lock changes and publish the resulting lock before merging.
   If Alpine has removed a pinned APK, supply an HTTPS `archive_url` for a gzip tar archive with the original APK bytes at `files/<sha256>`.
   The publisher verifies each APK against the lock and tags a manifest that retains every digest.
   Check the mirror with `python3 .github/scripts/alpine-tools-mirror.py check` before merging the lock.

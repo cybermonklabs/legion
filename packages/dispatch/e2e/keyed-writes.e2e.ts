@@ -627,8 +627,11 @@ for (const { label, press, recorded, refusal, stopped } of [
         });
         expect((await getAsk(ask.id)).ask.state).toBe("open");
 
+        const pressAgain = card.getByRole("button", { exact: true, name: press });
+        await expect(card).toContainText("second plan");
+        await expect(pressAgain).toBeEnabled();
         await page.clock.fastForward(AFTER_A_NEW_VERSION_MS);
-        await card.getByRole("button", { exact: true, name: press }).click();
+        await pressAgain.click();
         await expect
           .poll(async () => (await getArtifact(spec)).approval)
           .toMatchObject({ state: recorded, version: 2 });

@@ -499,7 +499,7 @@ test("Unsubscribe stays when a later read of the subscribers gets no answer, and
     return act(() => page.queryClient.invalidateQueries({ queryKey: ["subscribers"] }));
   };
   try {
-    await page.user.keyboard("{Escape}");
+    await page.user.click(screen.getByRole("button", { name: "Cancel" }));
     await readAgain(noAnswer());
     expect(screen.getByRole("button", { name: "Unsubscribe" })).toBe(page.opener);
     expect(screen.queryByText(unavailable)).toBeNull();

@@ -172,7 +172,15 @@ export function useEventFeed({
     };
 
     const queueRefresh = (targets: readonly RefreshTarget[]) => {
-      if (!pendingAll) pending.push(...targets);
+      // A discard does not wait for the batch, so no answer read before an access change stays
+      // on screen for the batch window.
+      const immediate = targets.filter(({ discardData }) => discardData === true);
+      if (immediate.length > 0) {
+        refreshQueries(queryClient, immediate);
+      }
+      if (!pendingAll) {
+        pending.push(...targets.filter(({ discardData }) => discardData !== true));
+      }
       scheduleFlush();
     };
 

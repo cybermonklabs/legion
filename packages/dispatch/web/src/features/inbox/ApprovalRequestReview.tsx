@@ -5,10 +5,10 @@ import {
   useQueries,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { versionTextQuery } from "../../api/artifact-version";
-import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
+import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import { type PageRead, usePageReads, useReadStates } from "../../api/page-error";
 import { artifactQueryOptions, inboxKey } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
@@ -30,11 +30,16 @@ import { approvalLabel } from "../doc/ApprovalChip";
 import { approvalDocuments } from "../doc/approval-documents";
 import {
   type FormRefusalPress,
+  keptOfVersions,
   pressOfKeptRetry,
   pressOn,
+  refusedForOlderVersion,
   requestRefusalKey,
   setFormRefusal,
   settlePress,
+  showFormRefusal,
+  showKeptRefusal,
+  useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
@@ -42,14 +47,21 @@ import { type ReviewScope, useDrawnReview, useRetryRefusal } from "../doc/review
 import type { VersionTextState } from "../doc/VersionView";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+import {
+  endedWithoutVerdict,
+  retryCanHelp,
+  type WriteFailure,
+  writeFailure,
+} from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
-import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
+import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
 import { DocumentName } from "./ApprovalDocumentPicks";
 import { answerAskInput, keptAnswerText } from "./answer-ask";
 import { dropAnswerDraft } from "./answer-drafts";
 import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
+import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import {
@@ -59,6 +71,7 @@ import {
 } from "./request-approval-write";
 import { useAskSubmitGuard } from "./second-press";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
+import type { RequestHold } from "./version-hold";
 
 export type RequestDocument = {
   readonly document: AskApprovalDocument;
@@ -121,20 +134,12 @@ export function useReadOfNewer(asked: RequestDocument | undefined): void {
 
 export interface RequestShown {
   readonly artifactId: string;
-  readonly name: string;
   readonly text: VersionTextState;
-  readonly version: number | undefined;
-}
-
-export interface RequestHold {
-  readonly otherVersion?: true;
-  readonly quiet: boolean;
-  readonly words: string;
 }
 
 export function requestHold(
   documents: readonly RequestDocument[],
-  { artifactId, name, text, version }: RequestShown
+  { artifactId, text }: RequestShown
 ): RequestHold | null {
   const shown = documents.find(({ document }) => document.artifact_id === artifactId);
   if (shown?.read.kind === "refused") {
@@ -143,22 +148,17 @@ export function requestHold(
   if (documents.some(({ read }) => read.kind === "refused")) {
     return { quiet: false, words: APPROVAL_REQUEST_WORDS.unreadable_other };
   }
-  const named = shown?.document.version;
-  if (version !== undefined && named !== undefined && named !== version) {
-    return {
-      otherVersion: true,
-      quiet: false,
-      words: `You are reading version ${version} of ${name}. This request is for version ${named}.`,
-    };
+  if (shown?.textRefused) {
+    return { quiet: false, words: APPROVAL_REQUEST_WORDS.unreadable, yieldsToVersion: true };
   }
-  if (shown?.textRefused) return { quiet: false, words: APPROVAL_REQUEST_WORDS.unreadable };
   if (documents.some(({ textRefused }) => textRefused)) {
-    return { quiet: false, words: APPROVAL_REQUEST_WORDS.unreadable_other };
+    return { quiet: false, words: APPROVAL_REQUEST_WORDS.unreadable_other, yieldsToVersion: true };
   }
   if (text === "drawn") return null;
   return {
     quiet: true,
     words: APPROVAL_REQUEST_WORDS[text === "failed" ? "text_failed" : "text_loading"],
+    yieldsToVersion: true,
   };
 }
 
@@ -173,11 +173,34 @@ interface ApprovePress extends AskPress {
   readonly note: string;
 }
 
-function approvalFailureMessage(error: Error): string {
-  if (error instanceof ApiError) {
-    return error.code === "ASK_EDITED" ? APPROVAL_REQUEST_WORDS.edited : error.message;
-  }
-  return APPROVAL_REQUEST_WORDS.failed;
+function approvalFailureReason(error: Error): string {
+  if (!(error instanceof ApiError)) return APPROVAL_REQUEST_WORDS.failed;
+  if (error.code !== "ASK_EDITED") return error.message;
+  return endedWithoutVerdict(error)
+    ? APPROVAL_REQUEST_WORDS.edited_next
+    : APPROVAL_REQUEST_WORDS.edited;
+}
+
+export function approvalFailure(write: {
+  readonly error: Error;
+  readonly method: WriteMethod | undefined;
+}): WriteFailure {
+  const { made, what } = APPROVAL_REQUEST_WORDS;
+  const reason = approvalFailureReason(write.error);
+  return writeFailure(write, what, made, reason, retryCanHelp(write.error) ? undefined : reason);
+}
+
+export const APPROVAL_SCOPE = "request-approval";
+
+export function keptApprovalNote(kept: KeptEnding): string {
+  const { method, refusal } = kept;
+  return refusal instanceof ApiError && refusal.code === "ASK_EDITED"
+    ? approvalFailure({ error: refusal, method }).message
+    : keptNote(kept, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
+}
+
+function askEdited(error: Error): boolean {
+  return error instanceof ApiError && error.code === "ASK_EDITED";
 }
 
 function readRequestAgain(queryClient: QueryClient, approval: AskApproval | undefined): void {
@@ -342,17 +365,15 @@ export function ApprovalRequestReview({
   const submitGuard = useAskSubmitGuard(
     ask.id,
     held || reading || hold !== null,
-    versionHeld ? undefined : ask.edited_at
+    versionHeld ? undefined : ask.edited_at,
+    drawnVersions(ask.approval)
   );
+  const writes = useWrites();
   const refusalSurface = useRefusalSurface();
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
   const approveButton = useRef<HTMLButtonElement>(null);
   const keptNotice = useRef<HTMLDivElement>(null);
-  const [keptRefusal, setKeptRefusal] = useState<{
-    readonly askId: string;
-    readonly error: Error;
-  } | null>(null);
   const leadId = ask.approval?.artifact_id ?? artifact?.id ?? "";
   const lead = documents.find(({ document }) => document.artifact_id === leadId);
   const others = documents
@@ -369,6 +390,7 @@ export function ApprovalRequestReview({
             lead === undefined ? null : { artifactId: leadId, version: lead.document.version },
         };
   useDrawnReview(approvalSubject(ask.id), covers, requestApprovalWrite);
+  const formRefusal = useFormRefusal(formRefusalKey, versions);
   const approve = useOutstandingAnswerWrite<Ask, ApprovePress>(AskAnswerWritesContext, ask.id, {
     covers: (press) => press.covers,
     drawnFor: approvalSubject(ask.id),
@@ -376,44 +398,43 @@ export function ApprovalRequestReview({
     made: APPROVAL_REQUEST_WORDS.made,
     request: (press) =>
       answerAskRequest(press.ask.id, answerAskInput(press.ask, ["Approve"], press.note)),
-    scope: "request-approval",
+    about: (press) => press.at.versions,
+    versions,
+    replacesRefused: () => true,
+    scope: APPROVAL_SCOPE,
     subject: (press) => approvalSubject(press.ask.id),
-    onError: (error, press) => {
-      if (isSpecFormRefusal(error)) {
-        setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
-      }
-      if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        settlePress(press.at);
-        readRequestAgain(queryClient, press.ask.approval);
-      }
-    },
-    onKeptError: (error, write) => {
-      const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, versions);
-      if (isSpecFormRefusal(error)) {
-        setFormRefusal(formRefusalKey, { error, press: at });
-        return true;
-      }
+    onError: (error, { ask: pressed, at }) => {
+      const shown = { key: formRefusalKey, versions };
+      if (showFormRefusal(queryClient, requestRefusalKey(pressed.id), error, at, shown)) return;
+      if (!askEdited(error)) return;
       settlePress(at);
-      if (error instanceof ApiError && error.code === "ASK_EDITED") {
+      readRequestAgain(queryClient, pressed.approval);
+    },
+    onKeptRefusal: (error, row) => {
+      showKeptRefusal({
+        client: queryClient,
+        error,
+        key: formRefusalKey,
+        row,
+        surface: refusalSurface,
+        versions,
+      });
+      if (askEdited(error) && writes.once(row, "for its refusal")) {
         readRequestAgain(queryClient, ask.approval);
       }
-      setKeptRefusal({ askId: ask.id, error });
-      return false;
     },
-    onKeptSuccess: (answered, write, body) => {
+    onKeptSuccess: (answered, write, { body }) => {
       dropSentNote(
         ask.id,
         answered === null ? keptAnswerText(body) : (answered.answer?.text ?? "")
       );
-      settlePress(pressOfKeptRetry(queryClient, write.id, refusalSurface, versions));
-      setKeptRefusal(null);
+      settlePress(pressOfKeptRetry(queryClient, write.id, refusalSurface, write.about));
       setFormRefusal(formRefusalKey, undefined);
       onAnswered(ask.id);
       invalidateRequestReviewReads(queryClient, ask, artifact);
     },
     onSettled: () => submitGuard.release(),
     onSuccess: (_answered, press) => {
-      setKeptRefusal(null);
       dropSentNote(press.ask.id, press.note);
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       settlePress(press.at);
@@ -424,19 +445,21 @@ export function ApprovalRequestReview({
   const ownRefusal =
     approve.error !== null &&
     approve.variables?.ask.id === ask.id &&
-    !isSpecFormRefusal(approve.error)
+    (!isSpecFormRefusal(approve.error) || refusedForOlderVersion(approve.error))
       ? approve.error
       : undefined;
-  const keptError =
-    keptRefusal !== null && keptRefusal.askId === ask.id ? keptRefusal.error : undefined;
-  const refusal = ownRefusal ?? keptError;
-  const ownStop =
+  const failure =
     ownRefusal === undefined
       ? undefined
-      : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
+      : approvalFailure({
+          error: ownRefusal,
+          method: approve.method,
+        });
   const pending = approve.isPending || approve.keptPending;
-  const writes = useWrites();
   const keptRetryRefusal = useRetryRefusal(approve.kept?.id);
+  const kept =
+    approve.kept?.refusal === formRefusal ? undefined : keptOfVersions(approve.kept, versions);
+  const retryKept = kept?.retry;
   return (
     <>
       {requestAwaitsDecision(documents) ? (
@@ -446,7 +469,6 @@ export function ApprovalRequestReview({
           look="card"
           onPress={() =>
             submitGuard.guard("approve", () => {
-              setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);
               const button = approveButton.current;
               approve.mutate({
@@ -483,43 +505,45 @@ export function ApprovalRequestReview({
           tone={textSecondaryOnCanvas}
         />
       )}
-      {ownStop !== undefined ? (
+      {failure?.retryable === true ? (
         <div className="basis-full min-w-0">
           <QueryError
-            message={ownStop}
+            message={failure.message}
             onRetry={() => submitGuard.retryLast("approve", approve)}
             refusal={hold}
             retrying={pending}
           />
         </div>
-      ) : refusal !== undefined ? (
+      ) : failure !== undefined ? (
         <p className={`basis-full text-sm whitespace-pre-line ${dangerText}`} role="alert">
-          {approvalFailureMessage(refusal)}
+          {failure.message}
         </p>
-      ) : approve.kept === undefined ? null : (
+      ) : kept === undefined ? null : (
         <KeptWriteNotice
-          alert={approve.kept.alert}
+          alert={kept.alert}
           className="basis-full min-w-0"
-          message={keptNote(approve.kept, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made)}
-          onDiscard={approve.kept.discard}
-          onRetry={() => {
-            const kept = approve.kept;
-            if (kept === undefined || writes.retryRefusal(kept.id) !== null) return;
-            const button = approveButton.current;
-            const notice = keptNotice.current;
-            submitGuard.press("approve", () => {
-              pressOn(
-                refusalSurface,
-                versions,
-                (node) => button?.contains(node) === true || notice?.contains(node) === true,
-                { id: kept.id, queryClient },
-                answerFormOf(notice)
-              );
-              kept.retry();
-            });
-          }}
+          message={keptApprovalNote(kept)}
+          onDiscard={kept.discard}
+          onRetry={
+            retryKept &&
+            (() => {
+              if (writes.retryRefusal(kept.id) !== null) return;
+              const button = approveButton.current;
+              const notice = keptNotice.current;
+              submitGuard.press("approve", () => {
+                pressOn(
+                  refusalSurface,
+                  versions,
+                  (node) => button?.contains(node) === true || notice?.contains(node) === true,
+                  { id: kept.id, queryClient },
+                  answerFormOf(notice)
+                );
+                retryKept();
+              });
+            })
+          }
           ref={keptNotice}
-          refusal={hold ?? keptRetryRefusal}
+          refusal={retryKept && (hold ?? keptRetryRefusal)}
         />
       )}
     </>

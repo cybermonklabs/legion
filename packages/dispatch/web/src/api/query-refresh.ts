@@ -7,7 +7,8 @@ import {
 } from "@tanstack/react-query";
 
 import { queryScreenState } from "../features/shell/useQueriesOnScreen";
-import { ApiError } from "./client";
+import { ApiError, isReadRefusal } from "./client";
+import { otherReadsOf } from "./other-reads";
 import { heldAfterSearchTimeout } from "./query-client";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
@@ -75,13 +76,15 @@ export const MIN_REFETCH_INTERVAL_MS = 1_000;
  * body, such as a 404 a later event cannot change (`answeredNotFound`). For a query with a fetch
  * out - a first load or a refetch - it runs on the response that lands, not on the data that
  * response replaces, which is then fetched again if `when` accepts it; a body composed after the
- * event is not.
+ * event is not. With `discardData`, a query it reaches drops its data and any fetch out before it
+ * fetches again, so no answer read before the refresh is shown.
  */
 export interface RefreshTarget {
   readonly queryKey: QueryKey;
   readonly exact?: boolean;
   readonly matchesKey?: (key: QueryKey) => boolean;
   readonly when?: RefreshCheck;
+  readonly discardData?: true;
 }
 
 /** A test of one query's answer (`RefreshTarget.when`): its data, the query, and the client the
@@ -181,6 +184,14 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       state.settled.set(hash, Date.now());
     }
     if (action.type === "error") {
+      if (query.queryKey[0] === "handoffs" && isReadRefusal(action.error)) {
+        for (const handoff of otherReadsOf(cache, query)) {
+          owe(state, handoff, Date.now());
+          if (handoff.state.fetchStatus === "idle" && !state.timers.has(handoff.queryHash)) {
+            driveAfter(state, queryClient, handoff.queryHash, 0);
+          }
+        }
+      }
       // A refused refetch must not leave the answer from before the refusal on screen.
       if (
         query.meta?.discardOnAccessRefusal === true &&
@@ -456,6 +467,20 @@ export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, del
   if (state.owed.has(hash)) driveAfter(state, queryClient, hash, delay);
 }
 
+function forgetRead(state: SchedulerState, query: Query): void {
+  state.deferred.delete(query.queryHash);
+  const dataUpdateCount = Math.max(query.state.dataUpdateCount, Number(query.isFetched()));
+  void query.cancel({ silent: true });
+  // Keep isFetched true for settled reads so a loaded view can still draw its other reads.
+  query.setState({
+    ...query.resetState,
+    data: undefined,
+    dataUpdateCount,
+    dataUpdatedAt: 0,
+    status: "pending",
+  });
+}
+
 export function forgetUndrawnReads(
   queryClient: QueryClient,
   targets: readonly RefreshTarget[]
@@ -464,17 +489,7 @@ export function forgetUndrawnReads(
   for (const { exact, matchesKey, queryKey } of targets) {
     for (const query of queryClient.getQueryCache().findAll({ exact, queryKey })) {
       if (query.getObserversCount() > 0 || matchesKey?.(query.queryKey) === false) continue;
-      state.deferred.delete(query.queryHash);
-      const dataUpdateCount = Math.max(query.state.dataUpdateCount, Number(query.isFetched()));
-      void query.cancel({ silent: true });
-      // Keep isFetched true for settled reads so a loaded view can still draw its other reads.
-      query.setState({
-        ...query.resetState,
-        data: undefined,
-        dataUpdateCount,
-        dataUpdatedAt: 0,
-        status: "pending",
-      });
+      forgetRead(state, query);
     }
   }
 }
@@ -486,6 +501,7 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   // One entry per query, however many targets reach it: `true` when one reaches it whatever its
   // data, else every predicate that does.
   const reached = new Map<Query, true | RefreshCheck[]>();
+  const discard = new Set<Query>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
       // No Dispatch event changes GitHub's answer. Explicit refreshes, window focus and each
@@ -511,6 +527,7 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
         if (target.matchesKey?.(query.queryKey) === false) {
           continue;
         }
+        if (target.discardData === true) discard.add(query);
         if (current === true) {
           continue;
         }
@@ -549,6 +566,7 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       Number(queryScreenState(queryClient, first.queryHash) === "on")
   );
   for (const query of accepted) {
+    if (discard.has(query)) forgetRead(state, query);
     owe(state, query, requestedAt);
     drive(state, queryClient, query.queryHash);
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {
