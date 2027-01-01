@@ -83,77 +83,6 @@ func ownNonBlockNodes(t *testing.T, ctx context.Context, seed linkedIntoIssue) i
 	return count
 }
 
-func checkReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t *testing.T, seed linkedIntoIssue) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := seed.served.Pool.Exec(ctx, `
-		with own_docs as (
-			select a.id, a.ref_key, row_number() over (order by a.id) as n
-			from artifacts a where a.issue_key = $1
-		),
-		targets as (
-			select a.ref_key, row_number() over (order by a.id) as n
-			from artifacts a where a.issue_key is null order by a.id limit 20
-		),
-		own_blocks as (
-			select distinct on (d.artifact_id) d.artifact_id, d.block_id, d.node_id
-			from document_blocks d join own_docs o on o.id = d.artifact_id
-			order by d.artifact_id, d.block_id
-		),
-		pairs as (
-			select o.id as artifact_id, b.block_id, b.node_id, t.ref_key as to_id
-			from own_docs o
-			join own_blocks b on b.artifact_id = o.id
-			cross join targets t
-		),
-		written_refs as (
-			insert into refs (from_kind, from_id, to_kind, to_id, kind)
-			select 'artifact', artifact_id::text, 'artifact', to_id, 'mentions' from pairs
-			on conflict do nothing
-		)
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-		select artifact_id, block_id, node_id, 'artifact', to_id, 'mentions', 1 from pairs
-		on conflict do nothing
-	`, seed.key); err != nil {
-		t.Fatalf("seed held mentions on the own documents of %s: %v", seed.key, err)
-	}
-	if _, err := seed.served.Pool.Exec(ctx, `analyze refs, block_refs`); err != nil {
-		t.Fatalf("analyze refs and block_refs: %v", err)
-	}
-	out := referencesOutStatement(t, ctx, seed)
-	for _, mode := range explaintest.PlanCacheModes {
-		t.Logf("the out statement's plan under %s:\n%s", mode, explaintest.ExplainBuffered(t, ctx, seed.served.Pool, out, mode, "text"))
-		var antiJoins int
-		var subplanScans, targetIndexScans []string
-		nodes := explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, seed.served.Pool, out, mode, "json"))
-		for _, node := range nodes {
-			conditions := node.HashCond + " " + node.MergeCond + " " + node.JoinFilter
-			if node.JoinType == "Anti" &&
-				heldFromKind.MatchString(conditions) && heldFromID.MatchString(conditions) &&
-				heldToKind.MatchString(conditions) && heldToID.MatchString(conditions) {
-				antiJoins++
-			}
-			if (node.Relation == "block_refs" || node.Relation == "ask_block_refs") && strings.HasPrefix(node.Subplan, "SubPlan ") {
-				subplanScans = append(subplanScans, "  "+node.Subplan+": "+indexRead(node))
-			}
-			if node.Index == "block_refs_to_source" {
-				targetIndexScans = append(targetIndexScans, "  "+node.Subplan+": "+indexRead(node))
-			}
-		}
-		if antiJoins == 0 {
-			t.Errorf("under %s the out statement's plan holds no anti-join node whose condition names h.from_kind, h.from_id, h.to_kind and h.to_id (block_links)", mode)
-		}
-		if len(subplanScans) > 0 {
-			t.Errorf("under %s the out statement's plan scans block_refs or ask_block_refs inside a SubPlan:\n%s",
-				mode, strings.Join(subplanScans, "\n"))
-		}
-		if len(targetIndexScans) > 0 {
-			t.Errorf("under %s the out statement's plan scans block_refs_to_source:\n%s",
-				mode, strings.Join(targetIndexScans, "\n"))
-		}
-	}
-}
-
 func recordedReads(t *testing.T, ctx context.Context, seed linkedIntoIssue, read func(recorded *explaintest.RecordedTx, who model.Actor)) *explaintest.RecordedTx {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+seed.key+"/references", nil)
@@ -191,11 +120,6 @@ func referencesInStatement(t *testing.T, ctx context.Context, seed linkedIntoIss
 	return recordedClosure(t, ctx, seed).Holding(t, "targets (kind, id)")
 }
 
-func referencesOutStatement(t *testing.T, ctx context.Context, seed linkedIntoIssue) explaintest.Statement {
-	t.Helper()
-	return recordedClosure(t, ctx, seed).Holding(t, "own (kind, id)")
-}
-
 func indexRead(node explaintest.Node) string {
 	if node.IndexCond == "" {
 		return node.String()
@@ -205,10 +129,4 @@ func indexRead(node explaintest.Node) string {
 
 const ownNodesAlias = "own_node"
 
-var (
-	heldFromKind    = regexp.MustCompile(`\bh\.from_kind\b`)
-	heldFromID      = regexp.MustCompile(`\bh\.from_id\b`)
-	heldToKind      = regexp.MustCompile(`\bh\.to_kind\b`)
-	heldToID        = regexp.MustCompile(`\bh\.to_id\b`)
-	arrayOfOwnNodes = regexp.MustCompile(`ROW\(.*\) <> ALL \(\(InitPlan \d+\)\.col\d+\)`)
-)
+var arrayOfOwnNodes = regexp.MustCompile(`ROW\(.*\) <> ALL \(\(InitPlan \d+\)\.col\d+\)`)

@@ -200,6 +200,7 @@ export function LegionDaemonsSection(): ReactNode {
       {legion.isError ? (
         <div className="mt-6">
           <QueryError
+            error={legion.error}
             message="Couldn't load the Legion daemons."
             onRetry={legion.retry}
             retrying={legion.isFetching}

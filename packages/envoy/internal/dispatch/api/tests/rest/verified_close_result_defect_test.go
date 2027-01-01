@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -131,5 +132,24 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 				testserver.WantCloseError(t, plan, apicode.PlanInput)
 			}
 		})
+	}
+}
+
+func TestAPlanThatFixesACheckResultNamesItsUnloadableVerification(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCRU")
+	verification := rig.Verification(t, apitest.CloseDocumentCheck)
+	failed := apitest.DecodeBody[issues.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the failure that the plan fixes",
+		testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
+	documents, ok := testserver.DocumentServiceOf(api.ServerDepsForTest(rig.Served).Docs)
+	if !ok {
+		t.Fatalf("the rig's document service is a %T, want *docs.Service", api.ServerDepsForTest(rig.Served).Docs)
+	}
+	testserver.AwaitSettled(t, rig.Database, verification)
+	testserver.MakeDocumentUnloadable(t, testserver.RepairFixture{Handler: rig.Handler, Database: rig.Database, Documents: documents}, verification)
+
+	plan := rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("fix", map[string]any{"fixes_defect": failed.ID})}})
+	if code, _ := testserver.RefusalOf(t, plan); plan.Code != http.StatusConflict || code != "DOCUMENT_UNLOADABLE" {
+		t.Fatalf("put a plan that fixes a failed result of an unloadable verification document: status=%d body=%s, want 409 DOCUMENT_UNLOADABLE", plan.Code, plan.Body.String())
 	}
 }

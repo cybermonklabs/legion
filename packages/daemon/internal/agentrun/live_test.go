@@ -1,11 +1,13 @@
 package agentrun_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -27,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
+	"golang.org/x/sys/unix"
 )
 
 // TestOwnTurnsOnCodex shows that the end of a background job of Codex reaches the agent once, and starts at
@@ -311,6 +314,7 @@ type liveRun struct {
 	prepare func() (agentrun.Program, error)
 	seen    *recorder
 	host    *liveHost
+	said    *timeline
 }
 
 func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
@@ -345,7 +349,10 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 	return r.live(t, func() (agentrun.Program, error) { return codex.Prepare(settings) })
 }
 
-func liveClaude(t *testing.T, install, gateway, token, model string) *liveRun {
+// liveClaude starts the launcher's runner with Claude Code behind its adapter. With a timeline, the run writes into it
+// each message of the program and what the gate said before it, and the adapter passes on more of Claude Code's own
+// messages for that record.
+func liveClaude(t *testing.T, install, gateway, token, model string, said ...*timeline) *liveRun {
 	t.Helper()
 	environment := []string{"ANTHROPIC_BASE_URL=" + gateway, "ANTHROPIC_API_KEY=" + token, "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1",
 		"DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}
@@ -365,7 +372,7 @@ func liveClaude(t *testing.T, install, gateway, token, model string) *liveRun {
 		RoleText:    filepath.Join(r.dir, "role.md"),
 		Model:       model,
 	}
-	return r.live(t, func() (agentrun.Program, error) { return claudecode.Prepare(settings) })
+	return r.live(t, func() (agentrun.Program, error) { return claudecode.Prepare(settings) }, said...)
 }
 
 func liveRig(t *testing.T, files map[string]string, environment ...string) *rig {
@@ -398,9 +405,12 @@ func liveRig(t *testing.T, files map[string]string, environment ...string) *rig 
 	}}
 }
 
-func (r *rig) live(t *testing.T, prepare func() (agentrun.Program, error)) *liveRun {
+func (r *rig) live(t *testing.T, prepare func() (agentrun.Program, error), said ...*timeline) *liveRun {
 	t.Helper()
 	run := &liveRun{rig: r, prepare: prepare}
+	if len(said) > 0 {
+		run.said = said[0]
+	}
 	run.open(t)
 	t.Cleanup(func() {
 		run.close(t)
@@ -421,8 +431,12 @@ func (r *liveRun) open(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.seen = &recorder{Program: program, updates: updates, commands: make(map[acp.ToolCallId]string), subagents: make(map[acp.SessionId]bool)}
+	r.seen = &recorder{Program: program, updates: updates, commands: make(map[acp.ToolCallId]string), subagents: make(map[acp.SessionId]bool),
+		said: r.said, orders: r.daemon.orders}
 	r.host = &liveHost{errors: r.settings.Log}
+	if r.said != nil {
+		r.host.rewrite = r.said.rewrite
+	}
 	r.settings.Conversation = r.opened
 	ctx, stop := context.WithCancel(context.Background())
 	listener, clients := &pipes{open: make(chan net.Conn), closed: make(chan struct{})}, &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
@@ -456,7 +470,9 @@ func (r *liveRun) close(t *testing.T) {
 	}
 }
 
-func (r *liveRun) dies(t *testing.T) {
+// dies kills the program and starts it again, as after a death of the launcher. Each of whileDead runs after the
+// kill, when the host has ended all that the program left, and before the new start.
+func (r *liveRun) dies(t *testing.T, whileDead ...func()) {
 	t.Helper()
 	died := r.settings.Journal + ".died"
 	if err := os.CopyFS(died, os.DirFS(r.settings.Journal)); err != nil {
@@ -464,6 +480,9 @@ func (r *liveRun) dies(t *testing.T) {
 	}
 	told := r.daemon.ends()
 	r.close(t)
+	for _, look := range whileDead {
+		look()
+	}
 	r.daemon.set(func(d *daemon) { d.got = told })
 	if err := errors.Join(os.RemoveAll(r.settings.Journal), os.Rename(died, r.settings.Journal)); err != nil {
 		t.Fatal(err)
@@ -499,13 +518,25 @@ func (r *rig) liveTurn(t *testing.T, text string) string {
 type recorder struct {
 	agentrun.Program
 	updates *os.File
+	said    *timeline
+	orders  func() agentrun.Orders
 
 	mu        sync.Mutex
 	commands  map[acp.ToolCallId]string
 	subagents map[acp.SessionId]bool
 }
 
+func (p *recorder) Extension(method string, params json.RawMessage) agentrun.Signal {
+	if p.said != nil {
+		p.said.heard(p.orders(), method, params)
+	}
+	return p.Program.Extension(method, params)
+}
+
 func (p *recorder) Update(update acpclient.Update) agentrun.Signal {
+	if p.said != nil {
+		p.said.updated(p.orders(), update)
+	}
 	signal := p.Program.Update(update)
 	var ended []string
 	for _, job := range signal.Ended {
@@ -571,13 +602,21 @@ func (p *recorder) threads() []string {
 type liveHost struct {
 	errors    *slog.Logger
 	processes []*liveProcess
+	rewrite   func(line []byte) []byte
 }
 
+// Start starts the adapter in a group of its own. The test is the child subreaper of what it starts, as the
+// launcher is (launcher.adoptOrphans), so a process that the program leaves, also in a session of its own, comes
+// to the test when its parent dies, and End can end it. Wait waits at most waitDelay for the adapter's stderr once
+// the adapter has exited, since a process that it left can hold that pipe open.
 func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.Process, error) {
+	if err := subreaper(); err != nil {
+		return nil, fmt.Errorf("make the test the child subreaper of what it starts: %w", err)
+	}
 	cmd := exec.Command(command.Argv[0], command.Argv[1:]...)
 	cmd.Env, cmd.Dir = command.Environment, command.Directory
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Stderr = logWriter{h.errors}
+	cmd.Stderr, cmd.WaitDelay = logWriter{h.errors}, waitDelay
 	inRead, inWrite, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -587,11 +626,19 @@ func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.
 		return nil, err
 	}
 	cmd.Stdin, cmd.Stdout = inRead, outWrite
+	var known []int
+	for _, c := range children() {
+		known = append(known, c.pid)
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	_, _ = inRead.Close(), outWrite.Close()
-	p := &liveProcess{cmd: cmd, in: inWrite, out: outRead, exited: make(chan struct{})}
+	leader, _, _ := statOf(cmd.Process.Pid)
+	p := &liveProcess{cmd: cmd, in: inWrite, to: inWrite, out: outRead, exited: make(chan struct{}), leader: leader.start, known: known}
+	if h.rewrite != nil {
+		p.to = &lineWriter{to: inWrite, rewrite: h.rewrite}
+	}
 	go func() {
 		p.err = cmd.Wait()
 		close(p.exited)
@@ -600,23 +647,82 @@ func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.
 	return p, nil
 }
 
+// waitDelay is how long Wait waits for the adapter's stderr after the adapter has exited.
+const waitDelay = 5 * time.Second
+
+// child is a child of the test: its process ID, its process group, its state (Z when it has died and nobody has taken
+// it away yet), and its start in clock ticks since the boot.
+type child struct {
+	pid, group   int
+	state, start string
+}
+
+// children gives the processes whose parent is the test, as the kernel names each one's parent in its stat. The
+// kernel has no other list of them; the launcher reads its own processes in the same way (roleDescendants).
+func children() (found []child) {
+	self := os.Getpid()
+	entries, _ := os.ReadDir("/proc")
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		if c, parent, ok := statOf(pid); ok && parent == self {
+			found = append(found, c)
+		}
+	}
+	return found
+}
+
+// statOf reads the process group, the state, the start and the parent of a process from its stat.
+func statOf(pid int) (c child, parent int, ok bool) {
+	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return child{}, 0, false
+	}
+	// The name of the command comes in parentheses and can hold any byte, so the fields begin after the last one:
+	// the state, the parent, the group, and the start as the 20th.
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) < 20 {
+		return child{}, 0, false
+	}
+	parent, err1 := strconv.Atoi(fields[1])
+	group, err2 := strconv.Atoi(fields[2])
+	if err1 != nil || err2 != nil {
+		return child{}, 0, false
+	}
+	return child{pid: pid, group: group, state: fields[0], start: fields[19]}, parent, true
+}
+
 func (*liveHost) Run(context.Context, agentrun.Command) error { return nil }
 
+// end ends each program of the host, and gives up after a minute, so that a test that ends the host goes on to its
+// own checks.
 func (h *liveHost) end() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
 	for _, p := range h.processes {
-		_ = p.End(context.Background())
+		_ = p.End(ctx)
 	}
 }
 
 type liveProcess struct {
 	cmd     *exec.Cmd
 	in, out *os.File
+	to      io.Writer
 	exited  chan struct{}
 	err     error
+	// leader is the start of the program, which tells it from a process that takes its number later.
+	leader string
+	// known are the children that the test had before the program started.
+	known []int
+	// sweep holds one end of what the program left at a time, and swept says that one found nothing left.
+	sweep sync.Mutex
+	swept bool
 }
 
 func (p *liveProcess) Read(b []byte) (int, error)  { return p.out.Read(b) }
-func (p *liveProcess) Write(b []byte) (int, error) { return p.in.Write(b) }
+func (p *liveProcess) Write(b []byte) (int, error) { return p.to.Write(b) }
 func (p *liveProcess) Close() error                { return errors.Join(p.in.Close(), p.out.Close()) }
 
 func (p *liveProcess) Wait() error {
@@ -624,13 +730,100 @@ func (p *liveProcess) Wait() error {
 	return p.err
 }
 
+// End ends the program's group, and then all that the program left, as the launcher ends every process of a run
+// before the next start (agentProcess.End). It signals the group only while the program is still the test's child,
+// alive or dead and not yet taken away, since the number of a group whose leader is gone can go to another one. Go
+// takes the program away before it has read the last of the program's output (cmd.WaitDelay), so exited does not
+// tell that. A second End, as the runner and the test can both give, waits for the first, and it looks again only
+// when the first did not finish: after the program has ended, a new child of the test is a new program's, not a
+// leftover of this one.
 func (p *liveProcess) End(ctx context.Context) error {
-	_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	pid := p.cmd.Process.Pid
+	if now, parent, ok := statOf(pid); ok && parent == os.Getpid() && now.start == p.leader {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
 	select {
 	case <-p.exited:
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+	p.sweep.Lock()
+	defer p.sweep.Unlock()
+	if p.swept {
+		return nil
+	}
+	err := p.endLeft(ctx)
+	p.swept = err == nil
+	return err
+}
+
+// endLeft kills what the program left, which the kernel gave to the test as the child subreaper: each child of the
+// test outside the test's own process group, which keeps each command that the test starts itself (the program has
+// a group of its own), that is not the program and that the test did not have before the program started. A process
+// that it kills can leave children of its own, which come to the test too, so it goes on until a look finds none. It
+// reads each process again just before the signal, and signals it and takes it away only when it is the same one.
+// Only the test can take a child of its own away, so no number of one can go to another process meanwhile.
+func (p *liveProcess) endLeft(ctx context.Context) error {
+	own := syscall.Getpgrp()
+	for {
+		left := slices.DeleteFunc(children(), func(c child) bool {
+			return c.pid == p.cmd.Process.Pid || c.group == own || slices.Contains(p.known, c.pid)
+		})
+		if len(left) == 0 {
+			return nil
+		}
+		for _, c := range left {
+			if now, parent, ok := statOf(c.pid); !ok || parent != os.Getpid() || now.start != c.start {
+				continue
+			}
+			_ = syscall.Kill(c.pid, syscall.SIGKILL)
+			if err := reap(ctx, c.pid); err != nil {
+				return err
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+}
+
+// reap takes away a child that the test has killed. It gives up at the end of ctx, since a child can stay in the
+// kernel for a long time after the signal, as in a read of a disk that does not answer.
+func reap(ctx context.Context, pid int) error {
+	for {
+		var status unix.WaitStatus
+		if got, err := unix.Wait4(pid, &status, unix.WNOHANG, nil); got == pid || err != nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// lineWriter gives the program each line that the runner writes after rewrite changed it.
+type lineWriter struct {
+	mu      sync.Mutex
+	to      io.Writer
+	rewrite func(line []byte) []byte
+	held    []byte
+}
+
+func (w *lineWriter) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.held = append(w.held, b...)
+	for {
+		end := bytes.IndexByte(w.held, '\n')
+		if end < 0 {
+			return len(b), nil
+		}
+		if _, err := w.to.Write(w.rewrite(w.held[:end+1])); err != nil {
+			return 0, err
+		}
+		w.held = w.held[end+1:]
 	}
 }
 
