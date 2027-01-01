@@ -1037,7 +1037,7 @@ test("an arrow goes to each task that waits, upward as well as downward", () => 
     ])
   );
   try {
-    const d = view.container.querySelector("svg path[d]")?.getAttribute("d") ?? "";
+    const d = view.container.querySelector(`svg path.${pageGanttLink}`)?.getAttribute("d") ?? "";
     const arrows = [...d.matchAll(/M[\d.]+ ([\d.]+)H[\d.]+V([\d.]+)/g)].map(([, from, to]) =>
       Number(to) > Number(from) ? "down" : "up"
     );
@@ -1068,7 +1068,7 @@ test("one arrow runs from the bar of the need that ends last into the start of t
     ])
   );
   try {
-    const d = view.container.querySelector("svg path[d]")?.getAttribute("d") ?? "";
+    const d = view.container.querySelector(`svg path.${pageGanttLink}`)?.getAttribute("d") ?? "";
     const lines = [...d.matchAll(/M(-?\d+) (-?\d+)H(-?\d+)V(-?\d+)/g)].map(([, ...xy]) =>
       xy.map(Number)
     );
@@ -1296,7 +1296,7 @@ test("one line under the switches says when the issue is expected to finish, wit
         place: [
           lines?.previousElementSibling?.querySelector('[role="group"], button') !== null &&
             (lines?.firstElementChild?.hasAttribute("data-timeline-counts") ?? false),
-          (next?.hasAttribute("data-timeline-key-button") ?? false) &&
+          (next?.querySelector("[data-timeline-key-button]") ?? null) !== null &&
             (next?.nextElementSibling?.hasAttribute("data-timeline-key") ?? false),
         ],
         words: seen?.textContent ?? null,
@@ -1457,7 +1457,9 @@ test("arrows drawn on Dispatch's clock settle in one drawing while the clock run
         { due_date: "2026-11-28" }
       )
     );
-    expect(view.container.querySelector("svg path[d]")?.getAttribute("d")).toMatch(/^M/);
+    expect(view.container.querySelector(`svg path.${pageGanttLink}`)?.getAttribute("d")).toMatch(
+      /^M/
+    );
   } finally {
     view?.unmount();
     rects.mockRestore();
@@ -1816,7 +1818,8 @@ test("pointing at a row or moving focus into it draws an arrow from each need it
     );
     const shown = view;
     const arrows = () =>
-      shown.container.querySelector("svg path[d]")?.getAttribute("d")?.match(/H/g)?.length ?? 0;
+      shown.container.querySelector(`svg path.${pageGanttLink}`)?.getAttribute("d")?.match(/H/g)
+        ?.length ?? 0;
     expect(arrows()).toBe(1);
     const user = userEvent.setup();
     await user.hover(rowOf(shown, "c"));
@@ -2508,7 +2511,7 @@ test("on a phone the key waits behind a Key button that opens and closes it", as
   try {
     const button = view.container.querySelector<HTMLElement>("[data-timeline-key-button]");
     const key = view.container.querySelector("[data-timeline-key]");
-    expect(button?.className).toContain("min-[762px]:hidden");
+    expect(button?.parentElement?.className).toContain("min-[762px]:hidden");
     expect([button?.getAttribute("aria-expanded"), button?.getAttribute("aria-controls")]).toEqual([
       "false",
       key?.id,

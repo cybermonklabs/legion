@@ -138,7 +138,7 @@ const RINGS: Readonly<Record<TaskState, readonly [string, string]>> = {
 };
 
 export const ROW = "grid min-w-0 min-[762px]:grid-cols-[300px_minmax(0,1fr)]";
-const NAME = "relative min-w-0 py-[7px] pr-3 pl-6 text-[13px] leading-[17px] max-[761px]:pb-0";
+const NAME = "relative min-w-0 py-2 pr-3 pl-6 text-sm max-[761px]:pb-0";
 const TRACK = "relative min-w-0 overflow-x-clip overflow-y-visible";
 const FACTS = "block text-xs text-page-muted";
 const QUIET_FACTS = "block text-xs text-page-quiet";
@@ -240,12 +240,17 @@ export function Lines({ frame }: { frame: Frame }): ReactNode {
           style={finish}
         />
       )}
-      <i
-        aria-hidden="true"
-        className={`absolute inset-y-0 z-1 w-[1.5px] ${pageGanttNow}`}
-        style={atStyle(frame.axis, frame.now)}
-      />
     </>
+  );
+}
+
+export function NowLine({ frame }: { frame: Frame }): ReactNode {
+  return (
+    <i
+      aria-hidden="true"
+      className={`pointer-events-none absolute inset-y-0 w-[1.5px] ${pageGanttNow}`}
+      style={atStyle(frame.axis, frame.now)}
+    />
   );
 }
 
@@ -268,8 +273,8 @@ function Mark({
 }
 
 const MARK_LINE = {
-  first: "top-[13px] max-[761px]:top-px",
-  second: "top-[25px] max-[761px]:top-4",
+  first: "top-[19px] max-[761px]:top-[7px]",
+  second: "top-[31px] max-[761px]:top-[22px]",
 } as const;
 
 function outputName(output: TimelineOutput, frame: Frame): string {
@@ -304,7 +309,7 @@ function OutputMark({
 }): ReactNode {
   const { axis } = frame;
   const name = outputName(output, frame);
-  const link = `absolute block h-3 rounded-xs ${MARK_LINE[line]} ${focusVisibleRing}`;
+  const link = `absolute block h-3 -translate-y-1/2 rounded-xs ${MARK_LINE[line]} ${focusVisibleRing}`;
   const reach = tabbable ? undefined : -1;
   if (output.kind === "document") {
     const at = instant(output.at);
@@ -312,14 +317,14 @@ function OutputMark({
     if (place === undefined) return null;
     const route = parseDispatchReference(output.ref);
     const href = route === undefined ? undefined : referenceHref(route);
-    const style = { ...place, width: "12px", marginLeft: "-6px" };
-    const square = <i className={`m-auto mt-[2.5px] block size-[7px] ${DOCUMENT_LOOK}`} />;
+    const style = { ...place, width: "12px" };
+    const square = <i className={`absolute inset-0 m-auto block size-[7px] ${DOCUMENT_LOOK}`} />;
     return href === undefined ? (
-      <Mark className={`h-3 ${MARK_LINE[line]}`} name={name} style={style}>
+      <Mark className={`h-3 -translate-1/2 ${MARK_LINE[line]}`} name={name} style={style}>
         {square}
       </Mark>
     ) : (
-      <Link className={link} style={style} tabIndex={reach} to={href}>
+      <Link className={`${link} -translate-x-1/2`} style={style} tabIndex={reach} to={href}>
         {square}
         <span className="sr-only">{name}</span>
       </Link>
@@ -339,7 +344,7 @@ function OutputMark({
     return style === undefined ? null : (
       <i
         aria-hidden="true"
-        className={`absolute mt-[3px] block h-1.5 ${look} ${MARK_LINE[line]}`}
+        className={`absolute block h-1.5 -translate-y-1/2 ${look} ${MARK_LINE[line]}`}
         style={style}
       />
     );
@@ -352,13 +357,13 @@ function OutputMark({
       {dot === undefined ? null : (
         <i
           aria-hidden="true"
-          className={`absolute z-1 mt-[2.5px] block size-[7px] -translate-x-1/2 rounded-full ${PR_OPEN_LOOK} ${MARK_LINE[line]}`}
+          className={`absolute block size-[7px] -translate-1/2 rounded-full ${PR_OPEN_LOOK} ${MARK_LINE[line]}`}
           style={dot}
         />
       )}
       {whole === undefined || href === null ? null : (
         <a
-          className={`${link} z-2 -mx-1 box-content px-1`}
+          className={`${link} -mx-1 box-content px-1`}
           href={href}
           rel="noreferrer"
           style={whole}
@@ -578,7 +583,7 @@ export function FoldRow({
       <div className={`${NAME} text-page-muted`} {...pageChrome}>
         <span
           aria-hidden="true"
-          className={`absolute top-[7px] left-1 ${open ? "before:content-['▾']" : "before:content-['▸']"}`}
+          className={`absolute top-2 left-1 ${open ? "before:content-['▾']" : "before:content-['▸']"}`}
           data-timeline-fold-mark=""
         />
         {words ?? TIMELINE_WORDS.folded(count)}
@@ -586,11 +591,13 @@ export function FoldRow({
       {children === undefined ? (
         <div className={`${TRACK} min-h-8 max-[761px]:hidden`}>
           <Lines frame={frame} />
+          <NowLine frame={frame} />
         </div>
       ) : (
         <div className={`${TRACK} min-h-10 max-[761px]:min-h-[26px]`}>
           <Lines frame={frame} />
           {children}
+          <NowLine frame={frame} />
         </div>
       )}
     </div>
@@ -635,7 +642,7 @@ function RunMark({
     >
       <span
         aria-label={name}
-        className={`block size-full rounded-[1px] ${look} ${focusVisibleRing}`}
+        className={`block size-full rounded-xs ${look} ${focusVisibleRing}`}
         data-timeline-run=""
         onFocus={fit}
         role="img"
@@ -644,7 +651,7 @@ function RunMark({
       />
       <span
         aria-hidden="true"
-        className={`pointer-events-none absolute bottom-full z-4 mb-0.5 hidden w-max rounded-xs bg-page-paper px-1 text-[11px] leading-3 text-page-ink group-focus-within:block max-[761px]:top-full max-[761px]:bottom-auto max-[761px]:mt-0.5 max-[761px]:mb-0 ${
+        className={`pointer-events-none absolute bottom-full z-(--layer-popup) mb-1 hidden w-max rounded-xs bg-page-paper px-1 text-xs text-page-ink group-focus-within:block max-[761px]:top-full max-[761px]:bottom-auto max-[761px]:mt-1 max-[761px]:mb-0 ${
           rightward ? "right-0" : "left-0"
         }`}
         data-timeline-run-name=""
@@ -785,7 +792,7 @@ export function TaskRow({
       >
         <svg
           aria-hidden="true"
-          className={`absolute top-2 left-0 size-[15px] ${tone}`}
+          className={`absolute top-2.5 left-0 size-[15px] ${tone}`}
           viewBox="0 0 16 16"
         >
           {issueRing(ring)}
@@ -925,6 +932,7 @@ export function TaskRow({
           />
         )}
         <OutputMarks frame={frame} line="second" outputs={task.outputs} tabbable={false} />
+        <NowLine frame={frame} />
       </div>
     </div>
   );
@@ -996,7 +1004,7 @@ export function ChildIssueRow({
       <div className={`${NAME} cursor-pointer`} data-timeline-name="">
         <span
           aria-hidden="true"
-          className={`absolute top-2 left-0 inline-flex size-[15px] ${statusTone(child.status)}`}
+          className={`absolute top-2.5 left-0 inline-flex size-[15px] ${statusTone(child.status)}`}
         >
           <StatusGlyph decorative status={child.status} testId={false} />
         </span>
@@ -1064,7 +1072,7 @@ export function ChildIssueRow({
             return (
               <span
                 aria-label={name}
-                className={`absolute top-[13px] block h-2.5 rounded-[1px] max-[761px]:top-1 ${ROLE_LOOK[role]}`}
+                className={`absolute top-[13px] block h-2.5 rounded-xs max-[761px]:top-1 ${ROLE_LOOK[role]}`}
                 data-timeline-span={span.status}
                 key={`${span.status} ${span.from}`}
                 role="img"
@@ -1073,10 +1081,12 @@ export function ChildIssueRow({
               />
             );
           })}
+          <NowLine frame={frame} />
         </div>
       ) : (
         <div className={`${TRACK} min-h-8 max-[761px]:hidden`}>
           <Lines frame={frame} />
+          <NowLine frame={frame} />
         </div>
       )}
     </div>
@@ -1101,7 +1111,7 @@ export function CloseMarks({
         const name = TIMELINE_WORDS.closed_day(frame.day(closeDay.from), closeDay.count);
         return (
           <span
-            className={`absolute bottom-0 -ml-[3px] block w-1.5 ${CLOSED_LOOK}`}
+            className={`absolute bottom-0 block w-1.5 -translate-x-1/2 ${CLOSED_LOOK}`}
             data-timeline-closed={closeDay.count}
             key={closeDay.from}
             style={{
@@ -1163,6 +1173,7 @@ export function AgentsRow({ agents, frame }: { agents: AgentsAtOnce; frame: Fram
             ];
           });
         })}
+        <NowLine frame={frame} />
       </div>
     </div>
   );
@@ -1236,7 +1247,7 @@ function OutputColumns({
             />
             <span
               aria-hidden="true"
-              className={`pointer-events-none absolute bottom-full z-4 mb-0.5 hidden w-max rounded-xs bg-page-paper px-1 text-[11px] leading-3 text-page-ink group-focus-within:block group-hover:block ${
+              className={`pointer-events-none absolute bottom-full z-(--layer-popup) mb-1 hidden w-max rounded-xs bg-page-paper px-1 text-xs text-page-ink group-focus-within:block group-hover:block ${
                 Number.parseFloat(String(style.left)) > 50 ? "right-0" : "left-0"
               }`}
             >
@@ -1280,6 +1291,7 @@ export function OutputsRow({
         ) : (
           <OutputColumns columns={columns} frame={frame} />
         )}
+        <NowLine frame={frame} />
       </div>
     </div>
   );

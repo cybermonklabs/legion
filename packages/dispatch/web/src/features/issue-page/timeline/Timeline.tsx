@@ -1,3 +1,4 @@
+import { DisclosureButton, TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -11,7 +12,6 @@ import type {
 } from "../../../api/types";
 import { SegmentedControl } from "../../../components/SegmentedControl";
 import { pageGanttLink, pageGanttPlanned, pageTimelineArrow } from "../../../theme/classes";
-import { focusVisibleRing } from "../../../theme/shell-classes";
 import { statusText } from "../../project/board-model";
 import { pageChrome } from "../page-marks";
 import { FailedReadLine } from "../slots/failed-read-line";
@@ -27,6 +27,7 @@ import {
   type Frame,
   LATE_LOOK,
   Lines,
+  NowLine,
   OutputsRow,
   PR_OPEN_LOOK,
   PR_WAITS_LOOK,
@@ -38,7 +39,7 @@ import {
   share,
   TaskRow,
 } from "./TimelineRows";
-import { useTaskNames } from "./task-names";
+import { TaskNameReads, useTaskNames } from "./task-names";
 import {
   agentsAtOnce,
   changedAfter,
@@ -210,20 +211,21 @@ function EdgeButton({
 }): ReactNode {
   const said = words.join(" · ");
   return (
-    <button
-      aria-label={`${said}. ${TIMELINE_WORDS.edge_open}`}
-      className={`absolute bottom-1 z-2 cursor-pointer rounded-xs bg-page-paper px-1 text-[11px] leading-4 font-semibold whitespace-nowrap text-page-waiting-text ${focusVisibleRing} ${
+    <span
+      className={`absolute bottom-1 rounded-xs bg-page-paper px-1 text-xs font-semibold whitespace-nowrap text-page-waiting-text ${
         side === "left" ? "left-0" : "right-0"
       }`}
-      data-timeline-edge={side}
-      onClick={onPress}
-      title={TIMELINE_WORDS.edge_open}
-      type="button"
     >
-      {side === "left" ? <span aria-hidden="true">‹ </span> : null}
-      {said}
-      {side === "right" ? <span aria-hidden="true"> ›</span> : null}
-    </button>
+      <TextButton
+        aria-label={`${said}. ${TIMELINE_WORDS.edge_open}`}
+        data-timeline-edge={side}
+        onClick={onPress}
+        title={TIMELINE_WORDS.edge_open}
+        tone="inherit"
+      >
+        {side === "left" ? `‹ ${said}` : `${said} ›`}
+      </TextButton>
+    </span>
   );
 }
 
@@ -396,7 +398,7 @@ function TimelineChart({
     [all, closed]
   );
   const waits = useMemo(() => waitsFor(all, planned, now), [all, now, planned]);
-  const { names, reads: nameReads } = useTaskNames(all, read.issue_key);
+  const { names, noteName } = useTaskNames();
   const navigate = useNavigate();
   const openChild = (key: string) => {
     const href = childIssueHref(key);
@@ -707,7 +709,7 @@ function TimelineChart({
       : at > flag - LABEL_ROOM / 2 && at < flag + DUE_ROOM + LABEL_ROOM / 2;
   };
   const shownTicks = axis.ticks.filter((tick) => !covered(share(axis, tick.at)));
-  const label = "absolute bottom-2 -translate-x-1/2 text-[11px] leading-4 whitespace-nowrap";
+  const label = "absolute bottom-2 -translate-x-1/2 text-xs whitespace-nowrap";
   const nowAt = Math.min(100, Math.max(0, nowPlace));
   const nowLabel =
     x(nowAt) + LABEL_ROOM / 2 > room
@@ -765,13 +767,12 @@ function TimelineChart({
         {finish === undefined ? null : (
           <>
             <p className="m-0 text-sm" data-timeline-finish="" {...pageChrome}>
-              <button
+              <DisclosureButton
                 aria-controls={finishId}
-                aria-expanded={finishOpen}
-                className={`cursor-pointer rounded-xs text-left underline decoration-dotted underline-offset-2 ${focusVisibleRing}`}
                 data-timeline-finish-button=""
+                dense
                 onClick={() => setFinishOpen((held) => !held)}
-                type="button"
+                open={finishOpen}
               >
                 {TIMELINE_WORDS.finish(day(finish.at))}
                 {between === undefined ? null : ` ${between}`}.
@@ -786,7 +787,7 @@ function TimelineChart({
                     </span>
                   </>
                 ) : null}
-              </button>
+              </DisclosureButton>
               {finish.unestimated + finish.undated === 0
                 ? null
                 : ` ${TIMELINE_WORDS.finish_uncounted(finish.unestimated, finish.undated)}`}
@@ -803,32 +804,33 @@ function TimelineChart({
           </>
         )}
       </div>
-      <button
-        aria-controls={keyId}
-        aria-expanded={keyOpen}
-        className={`mb-1 min-h-11 cursor-pointer rounded-xs text-xs font-semibold text-page-quiet min-[762px]:hidden ${focusVisibleRing}`}
-        data-timeline-key-button=""
-        onClick={() => setKeyOpen((held) => !held)}
-        type="button"
-      >
-        {TIMELINE_WORDS.key} <span aria-hidden="true">{keyOpen ? "▴" : "▾"}</span>
-      </button>
+      <div className="mb-1 text-xs font-semibold text-page-quiet min-[762px]:hidden">
+        <DisclosureButton
+          aria-controls={keyId}
+          data-timeline-key-button=""
+          dense
+          onClick={() => setKeyOpen((held) => !held)}
+          open={keyOpen}
+        >
+          {TIMELINE_WORDS.key}
+        </DisclosureButton>
+      </div>
       <ul
         aria-label={TIMELINE_WORDS.key}
-        className={`m-0 mb-1 flex list-none flex-wrap gap-x-3.5 gap-y-1 p-0 text-xs text-page-quiet ${
+        className={`m-0 mb-1 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-xs text-page-quiet ${
           keyOpen ? "" : "max-[761px]:hidden"
         }`}
         data-timeline-key=""
         id={keyId}
       >
         {key.map(({ look, words }) => (
-          <li className="flex items-center gap-1.5" key={words} {...pageChrome}>
+          <li className="flex items-center gap-2" key={words} {...pageChrome}>
             <i aria-hidden="true" className={`inline-block h-[7px] w-3.5 ${look}`} />
             {words}
           </li>
         ))}
       </ul>
-      <div className="relative min-w-0" ref={box}>
+      <div className="relative isolate min-w-0" ref={box}>
         <div className={ROW}>
           <span className="max-[761px]:hidden" />
           <div
@@ -849,7 +851,7 @@ function TimelineChart({
             ))}
             <span
               aria-hidden="true"
-              className={`${nowLabel} z-2 bg-page-paper px-1 font-semibold`}
+              className={`${nowLabel} bg-page-paper px-1 font-semibold`}
               data-timeline-now=""
               style={{ left: `${nowAt}%` }}
             >
@@ -857,6 +859,7 @@ function TimelineChart({
             </span>
             <div className="absolute inset-x-0 bottom-0 h-1.5">
               <Lines frame={frame} />
+              <NowLine frame={frame} />
             </div>
             {edges.left.length === 0 ? null : (
               <EdgeButton onPress={() => setZoom("all")} side="left" words={edges.left} />
@@ -866,7 +869,7 @@ function TimelineChart({
             )}
             {finish === undefined || finishSpot === undefined ? null : (
               <span
-                className={`absolute z-2 bg-page-paper px-1 text-[11px] leading-4 font-semibold whitespace-nowrap ${
+                className={`absolute bg-page-paper px-1 text-xs font-semibold whitespace-nowrap ${
                   finishSpot.raised ? "bottom-6" : "bottom-2"
                 } ${frame.finish?.late ? "text-page-failed" : "text-page-step"}`}
                 data-timeline-finish-label=""
@@ -879,9 +882,9 @@ function TimelineChart({
             {due === undefined || !dueShown || dueSpot === undefined ? null : (
               <>
                 <span
-                  className={`absolute z-2 text-[11px] leading-4 font-semibold whitespace-nowrap text-page-waiting-text ${
+                  className={`absolute text-xs font-semibold whitespace-nowrap text-page-waiting-text ${
                     dueSpot.raised ? "bottom-6" : "bottom-2"
-                  } ${dueSpot.left ? "-translate-x-full pr-2.5" : "pl-2.5"}`}
+                  } ${dueSpot.left ? "-translate-x-full pr-3" : "pl-3"}`}
                   data-timeline-due=""
                   style={{ left: `${duePlace}%` }}
                   {...pageChrome}
@@ -890,7 +893,7 @@ function TimelineChart({
                 </span>
                 <svg
                   aria-hidden="true"
-                  className="absolute bottom-0 z-2 -ml-px h-[11px] w-[9px] text-page-waiting"
+                  className="absolute bottom-0 -ml-px h-[11px] w-[9px] text-page-waiting"
                   style={{ left: `${duePlace}%` }}
                   viewBox="0 0 9 11"
                 >
@@ -976,12 +979,12 @@ function TimelineChart({
         )}
         <svg
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-3 size-full overflow-visible max-[761px]:hidden"
+          className="pointer-events-none absolute inset-0 size-full overflow-visible max-[761px]:hidden"
         >
           <path className={`${pageGanttLink} ${pageTimelineArrow}`} d={paths} fill="none" />
         </svg>
       </div>
-      {nameReads}
+      <TaskNameReads issue={read.issue_key} noteName={noteName} tasks={all} />
     </section>
   );
 }

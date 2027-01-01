@@ -50,10 +50,10 @@ function TaskNameRead({
   return reads;
 }
 
-export function useTaskNames(
-  tasks: readonly TimelineTask[],
-  issue: string
-): { readonly names: ReadonlyMap<string, TaskName>; readonly reads: ReactNode } {
+export function useTaskNames(): {
+  readonly names: ReadonlyMap<string, TaskName>;
+  readonly noteName: NoteName;
+} {
   const [names, setNames] = useState<ReadonlyMap<string, TaskName>>(() => new Map());
   const noteName = useCallback<NoteName>((key, name) => {
     setNames((held) => {
@@ -65,16 +65,25 @@ export function useTaskNames(
       return next;
     });
   }, []);
-  return {
-    names,
-    reads: tasks.map((task) => (
-      <TaskNameRead
-        issue={task.issue_key ?? issue}
-        key={task.key}
-        label={task.label}
-        noteName={noteName}
-        task={task.key}
-      />
-    )),
-  };
+  return { names, noteName };
+}
+
+export function TaskNameReads({
+  issue,
+  noteName,
+  tasks,
+}: {
+  issue: string;
+  noteName: NoteName;
+  tasks: readonly TimelineTask[];
+}): ReactNode {
+  return tasks.map((task) => (
+    <TaskNameRead
+      issue={task.issue_key ?? issue}
+      key={task.key}
+      label={task.label}
+      noteName={noteName}
+      task={task.key}
+    />
+  ));
 }
