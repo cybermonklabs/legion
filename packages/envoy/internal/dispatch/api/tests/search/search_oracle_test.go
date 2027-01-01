@@ -464,12 +464,23 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 	return answers
 }
 
-// TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList compares the answers of every kind with
-// main's stored statements, with DISPATCH_SEARCH_KEYWORD_LIST=one, whose wide read of every kind reaches the
-// rows of the one list. It sends one meaning statement for every project and one for one project, and names
-// no single kind that lacks the word: the other forms take the keyword list the same way.
-func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList(t *testing.T) {
+// TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssuesAndDocuments compares the answers of two
+// kinds with main's stored statements, with DISPATCH_SEARCH_KEYWORD_LIST=one, whose wide read of every kind
+// reaches the rows of the one list. It sends one meaning statement for every project and one for one project,
+// and names no single kind that lacks the word: the other forms take the keyword list the same way. The test
+// below holds the words of the other three kinds.
+func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssuesAndDocuments(t *testing.T) {
 	t.Parallel()
+	searchAnswersMainsRowsOnTheOneKeywordList(t, mainAt4975KindNames[:2])
+}
+
+func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForCommentsAsksAndMessages(t *testing.T) {
+	t.Parallel()
+	searchAnswersMainsRowsOnTheOneKeywordList(t, mainAt4975KindNames[2:])
+}
+
+func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, kinds []string) {
+	t.Helper()
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
 		if kind.kind != mainAt4975KindNames[bit] || kind.kind != searchkit.SearchIndexedKindsForTest[bit] {
@@ -498,6 +509,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList(t *test
 	fixture := newSearchResultsFixture(t)
 	apitest.DrainSearchItems(t, ctx, fixture.database)
 	for index, kind := range searchResultsKinds {
+		if !slices.Contains(kinds, kind.kind) {
+			continue
+		}
 		t.Run(kind.word, func(t *testing.T) {
 			t.Parallel()
 			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
