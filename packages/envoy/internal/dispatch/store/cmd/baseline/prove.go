@@ -275,7 +275,8 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 	if err != nil {
 		return nil, err
 	}
-	_, source, _, err := p.readSourceSet(ctx, newest.Baseline.From, filepath.Join(dir, "source"))
+	from := newest.Baseline.From
+	_, source, built, err := p.readSourceSet(ctx, from, filepath.Join(dir, "source"))
 	if err != nil {
 		return nil, err
 	}
@@ -288,6 +289,14 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 		return nil, err
 	}
 	c0, err := readVersionRows(ctx, c.URL(), nil)
+	if err == nil && slices.ContainsFunc(newest.Baseline.Covers, func(covered pgmigrate.Covered) bool {
+		return !holdsVersion(p.head.migrations, covered.Version) && !slices.Contains(c0.versions, strconv.Itoa(covered.Version))
+	}) {
+		if err := p.drive(ctx, built.driver, c, "C, by the runner of "+from+", because this set lacks a file that the release did not run"); err != nil {
+			return nil, err
+		}
+		c0, err = readVersionRows(ctx, c.URL(), nil)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read C0, C's schema_migrations: %w", err)
 	}
