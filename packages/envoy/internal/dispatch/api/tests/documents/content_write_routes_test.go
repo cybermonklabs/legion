@@ -72,7 +72,7 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 		name := route.Method + " " + route.Pattern
 		document := documentOf(route)
 		operation, held := document.Paths[route.Pattern][strings.ToLower(route.Method)]
-		if !route.WritesContent {
+		if !route.StoresContent() {
 			for media, body := range operation.RequestBody.Content {
 				bodies++
 				if _, named := document.requestProperties(t, body.Schema)["delete_count"]; named {

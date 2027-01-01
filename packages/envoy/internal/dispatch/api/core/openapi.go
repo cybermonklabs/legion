@@ -24,6 +24,12 @@ func (route ApiRoute) AnswersDeletedDocument() bool {
 	})
 }
 
+// StoresContent is whether a request to the route may write a document's content: the route declares
+// WritesContent, or the entry of one of its cases does.
+func (route ApiRoute) StoresContent() bool {
+	return route.WritesContent || slices.ContainsFunc(route.Entries, func(entry CaseEntry) bool { return entry.Route.WritesContent })
+}
+
 func WithLayerRefusals(refusals []StatusBody, decoded, ambiguousID, deletedDocument bool) []StatusBody {
 	refusals = slices.Clip(refusals)
 	if decoded {

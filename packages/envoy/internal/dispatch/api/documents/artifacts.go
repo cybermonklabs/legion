@@ -345,19 +345,11 @@ func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, input docum
 }
 
 func UploadKind(input documentkit.ArtifactUploadInput, target core.ArtifactTarget) (kind, storedType string, err error) {
-	if input.Name == "" {
-		return "", "", core.InputErrorf("name", apicode.InvalidArtifact, "artifact name is required")
+	if refusal := unnamedUploadRefusal(input); refusal != nil {
+		return "", "", refusal
 	}
-	if len(input.Content) > core.MaxArtifactBlobSize {
-		return "", "", core.ErrUploadTooLarge
-	}
-	mediaType, _, err := mime.ParseMediaType(input.ContentType)
-	if err != nil {
-		return "", "", core.Errorf(apicode.InvalidArtifact, "invalid artifact content type")
-	}
-	kind, storedType = artifactKind(mediaType, input.ContentType, input.Content)
-	if kind == "doc" && target.Session != "" {
-		return "", "", core.Errorf(apicode.ArtifactInput, "%s", agentOwnsFilesOnly)
+	if kind, storedType, err = kindStored(input, target); err != nil {
+		return "", "", err
 	}
 	if kind == "doc" {
 		if refusal := documentkit.DocumentTextRefusal(input.Content, input.File); refusal != nil {
@@ -373,6 +365,28 @@ func UploadKind(input documentkit.ArtifactUploadInput, target core.ArtifactTarge
 		if refusal := docs.ValidateUploadPrecondition(*input.Precondition); refusal != nil {
 			return "", "", refusal
 		}
+	}
+	return kind, storedType, nil
+}
+
+func unnamedUploadRefusal(input documentkit.ArtifactUploadInput) error {
+	if input.Name == "" {
+		return core.InputErrorf("name", apicode.InvalidArtifact, "artifact name is required")
+	}
+	return nil
+}
+
+func kindStored(input documentkit.ArtifactUploadInput, target core.ArtifactTarget) (kind, storedType string, err error) {
+	if len(input.Content) > core.MaxArtifactBlobSize {
+		return "", "", core.ErrUploadTooLarge
+	}
+	mediaType, _, err := mime.ParseMediaType(input.ContentType)
+	if err != nil {
+		return "", "", core.Errorf(apicode.InvalidArtifact, "invalid artifact content type")
+	}
+	kind, storedType = artifactKind(mediaType, input.ContentType, input.Content)
+	if kind == "doc" && target.Session != "" {
+		return "", "", core.Errorf(apicode.ArtifactInput, "%s", agentOwnsFilesOnly)
 	}
 	return kind, storedType, nil
 }
@@ -1424,7 +1438,6 @@ func editedDocumentRefusal(ctx context.Context, q core.Queryer, artifact model.A
 	return nil
 }
 
-// refuseDeletedUnderOwnerLock is the refusal of a write of new text to the document artifactID
 func RefuseDeletedUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	_, err := core.LiveArtifact(core.LoadArtifactRowByID(ctx, tx, artifactID))
 	return err

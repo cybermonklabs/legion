@@ -4115,6 +4115,25 @@ test("controller-p0 T40: empty v1 multipart query values override form and later
   expect(input).not.toMatch(/"name":|"summary":|Later name|Later summary/);
 });
 
+test("controller-p0 T13: an upload to one address is on the issue its query names, and a dry run is no text", () => {
+  const upload = (query: string, name: string) =>
+    write("", { path: "/api/v2/artifacts", query, body: { name, content: askMarkdown } });
+  const run = plant({
+    writes: [
+      refusal,
+      upload(`issue=${X}`, "on-x.md"),
+      upload(`issue=${Y}`, "on-y.md"),
+      upload(`project=${project}`, "on-the-project.md"),
+      upload(`issue=${X}&dry_run=true`, "dry-run.md"),
+    ],
+  });
+  expect(clause(run.score().clauses, "ii-browser-ask").pass).toBe("pending");
+  const input = run.judgeInput();
+  const ofContent = input.split("\n").filter((line) => line.includes('"body":{"content"'));
+  expect(ofContent.map((line) => JSON.parse(line).onXAfterRefusal)).toEqual([true, false, false]);
+  expect(input).not.toContain("dry-run.md");
+});
+
 test.each(["name", "summary"] as const)(
   "controller-p0 T8: non-UTF-8 v1 multipart query %s fails without exposing the text",
   (field) => {
