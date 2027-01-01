@@ -141,12 +141,22 @@ test.skipIf(skip || !reportsWork)(
     expect(await admissionAnswer(socket, "close")).toMatch(
       /^\{"turn_running":false,"background_jobs":0,"earliest_wakeup":(null|[1-9]\d*),"mailbox_attached":true,"input_since_close":false\}\n$/
     );
-    const card = await session.card("held");
+    // While admission is closed the relay answers the frame with nothing, so the stand-in
+    // listener keeps sending it until open; `card` settles only once the session takes it.
+    let answered = false;
+    const carding = session.card("held");
+    carding.then(
+      () => {
+        answered = true;
+      },
+      () => undefined
+    );
     await span(
       HOLD_WINDOW_MS,
       "no event marks a card as held, and on this host the control build that ignores close " +
-        "hands the card over and its turn reaches the stand-in inside this span"
+        "answers the frame and its turn reaches the stand-in inside this span"
     );
+    expect(answered).toBe(false);
     expect(session.turns).toHaveLength(0);
     expect(await admissionRequest(socket, "status")).toMatchObject({
       turn_running: false,
@@ -154,6 +164,7 @@ test.skipIf(skip || !reportsWork)(
     });
 
     await admissionRequest(socket, "open");
+    const card = await carding;
     const turn = await session.nextTurn("the turn the held card starts after open");
     expect(conversation(turn)).toContain(card);
     turn.reply([text("Read the held card.")]);
