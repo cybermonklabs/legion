@@ -2758,9 +2758,10 @@ function recordedDeliveryPath(context: RecordedDeliveryContext): ChannelDelivery
     notice: (content, addressed, identity, session) =>
       (vars.recordDelivery ?? legacyDelivery).notice(content, addressed, identity, session),
     status: (content, line) => (vars.recordDelivery ?? legacyDelivery).status(content, line),
-    markWaitingPersonMessages: () =>
-      vars.native?.markStop() ??
-      (vars.recordDelivery ?? legacyDelivery).markWaitingPersonMessages(),
+    markWaitingPersonMessages: () => {
+      const relayed = () => (vars.recordDelivery ?? legacyDelivery).markWaitingPersonMessages()
+      return vars.native?.markStop(relayed) ?? relayed()
+    },
   }
 }
 
@@ -2782,11 +2783,13 @@ function recordedTurnStop(context: RecordedTurnStopContext): ChannelTurnStop | u
         async stopTurn(turn) {
           const records = vars.recordDelivery
           const outcome = await stopHost.stopTurn(turn)
-          const onNative = await vars.native?.stopped(outcome)
-          if (onNative !== undefined) return onNative
-          if (outcome.outcome !== "stopped" || options.hostRecords === undefined) return outcome
-          const withdrawn = await records?.savedWithdrawals(outcome.withdrawn)
-          return { outcome: "stopped", withdrawn: withdrawn ?? [] }
+          const onNative = vars.native?.stopped(outcome)
+          if (outcome.outcome !== "stopped" || options.hostRecords === undefined) {
+            await onNative
+            return outcome
+          }
+          const named = await Promise.all([onNative, records?.savedWithdrawals(outcome.withdrawn)])
+          return { outcome: "stopped", withdrawn: [...new Set(named.flatMap((ids) => ids ?? []))] }
         },
       }
 }
