@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,6 +50,8 @@ func TestOnlyThreeThingsAreSilence(t *testing.T) {
 		{"the connection is being made again", bus.ErrReconnecting, true},
 		{"the question went down with the connection", bus.ErrRequestLostWithConnection, true},
 		{"the connection is closed", nats.ErrConnectionClosed, true},
+		{"the server went away", nats.ErrDisconnected, true},
+		{"the time ran out before the question was seen to go out", bus.ErrWindowElapsed, true},
 		{"the connection names no server", bus.ErrNoServerVersion, true},
 		{"no error", nil, false},
 		{"the caller left", context.Canceled, false},
@@ -59,6 +62,7 @@ func TestOnlyThreeThingsAreSilence(t *testing.T) {
 		{"the answer to another question", bus.ErrOtherAnswer, false},
 		{"an offline stream", &jetstream.APIError{Code: 500, ErrorCode: 10118}, false},
 		{"a missing stream", nats.ErrStreamNotFound, false},
+		{"a store that answered its first question, and then the end of the time", fmt.Errorf("%w: %w", bus.ErrBucketAnswered, context.DeadlineExceeded), false},
 		{"records that are not written yet", rolestore.ErrGroupsUnwritten, false},
 		{"an error that nobody has thought of", errors.New("the moon is in the way"), false},
 		{"no responders, and then the end of the time", fmt.Errorf("%w: %w", context.DeadlineExceeded, nats.ErrNoResponders), false},
@@ -145,15 +149,30 @@ func TestTheEndOfTheTimeIsSilenceAtEveryMoment(t *testing.T) {
 				t.Fatal(err)
 			}
 			conn := testnats.Connect(t, url)
+			reader := rolestore.NewGroupReader(func() *nats.Conn { return conn })
+			var noting sync.Mutex
 			signs := map[string]int{}
-			for wait := time.Duration(0); wait < 3*time.Millisecond; wait += 2 * time.Microsecond {
+			asks := func(wait time.Duration) {
 				ctx, cancel := context.WithTimeout(testwait.Context(t), wait)
-				_, err := rolestore.HasOtherStores(ctx, conn)
-				cancel()
-				if !rolestore.Silent(err) {
-					signs[fmt.Sprint(err)]++
+				defer cancel()
+				_, others := rolestore.HasOtherStores(ctx, conn)
+				read, _ := reader.ReadGroup(ctx, bus.RoleGroupSmall)
+				noting.Lock()
+				defer noting.Unlock()
+				for _, err := range []error{others, read.Stores[0].Why, read.Stores[1].Why} {
+					if !rolestore.Silent(err) {
+						signs[fmt.Sprint(err)]++
+					}
 				}
 			}
+			for wait := time.Duration(0); wait < 3*time.Millisecond; wait += 2 * time.Microsecond {
+				asks(wait)
+			}
+			var long sync.WaitGroup
+			for wait := 900 * time.Millisecond; wait < 2200*time.Millisecond; wait += 7 * time.Millisecond {
+				long.Go(func() { asks(wait) })
+			}
+			long.Wait()
 			if len(signs) != 0 {
 				t.Errorf("the end of the time counts as an answer: %v", signs)
 			}

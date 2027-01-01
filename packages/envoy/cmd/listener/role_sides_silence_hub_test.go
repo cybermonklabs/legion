@@ -303,8 +303,8 @@ func TestNoEndOfALooksTimeIsASignWhileARealHubHasNoMetaLeader(t *testing.T) {
 			}
 			for asked := 0; ctx.Err() == nil; asked++ {
 				wait := time.Duration(asked) * 7 * time.Microsecond % shortest
-				if asked%97 == 0 {
-					wait = time.Duration(asked) * 31 * time.Microsecond % roleKeyReadWait
+				if asked%10 == 0 {
+					wait = time.Duration(asked) * 37 * time.Millisecond % roleKeyReadWait
 				}
 				within, cancel := context.WithTimeout(ctx, wait)
 				_, err := sides.others(within)
