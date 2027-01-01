@@ -289,7 +289,7 @@ func (r *deliveryRoll) awaitSent(t *testing.T) {
 	ctx := testwait.Context(t)
 	untilWithin(t, rollWaitWithin, testwait.Poll, "no event to be left unsent and no mention to be left owed", func() (string, bool) {
 		var unsent, owed int
-		if err := r.database.Pool.QueryRow(ctx, `select (select count(*) from events where `+unpublishedEventPredicate+`),
+		if err := r.database.Pool.QueryRow(ctx, `select (select count(*) from event_delivery where `+unpublishedEventPredicate+`),
 			(select count(*) from delivery_intents where state = 'pending')`).Scan(&unsent, &owed); err != nil {
 			t.Fatalf("count the unsent events and the owed mentions: %v", err)
 		}
