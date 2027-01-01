@@ -1,8 +1,13 @@
 package delivery
 
 import (
+	"maps"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
 type ciOpenMessages struct {
@@ -56,6 +61,44 @@ func (o *ciOpenMessages) publishedAt(seq uint64) time.Time {
 		return at
 	}
 	return o.handedBack[seq]
+}
+
+func (o *ciOpenMessages) afterBatch(raws []cievents.Raw, results []cievents.Result, now time.Time) (settled []time.Time, open time.Time) {
+	done := make(map[uint64]bool, len(results))
+	for i, result := range results {
+		if result.Outcome != cievents.HandBackLater {
+			done[raws[i].StreamSeq] = true
+			settled = append(settled, raws[i].PublishedAt)
+		}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	open = now
+	for _, held := range []map[uint64]time.Time{o.inFlight, o.handedBack} {
+		for seq, at := range held {
+			if !done[seq] && at.Before(open) {
+				open = at
+			}
+		}
+	}
+	return settled, open
+}
+
+func (o *ciOpenMessages) lostBefore(first uint64, fetched []bus.CIMessage) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for seq := range o.handedBack {
+		if seq < first && !slices.ContainsFunc(fetched, func(msg bus.CIMessage) bool { return msg.StreamSeq == seq }) {
+			return true
+		}
+	}
+	return false
+}
+
+func (o *ciOpenMessages) forgetBefore(first uint64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	maps.DeleteFunc(o.handedBack, func(seq uint64, _ time.Time) bool { return seq < first })
 }
 
 func (o *ciOpenMessages) forgetLostHandbacks() {

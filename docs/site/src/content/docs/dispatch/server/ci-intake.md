@@ -77,6 +77,8 @@ A changed creation time of `dispatch-ci` records a gap because copies could have
 
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
+The commit that applies the message of that stored time advances it too, so a message applied shortly before its maximum age is no gap at the next check.
+A message that the intake handed back and that then reaches its maximum age is a gap at the next check, also when newer messages were applied in the meantime, and the intake then counts it as pending no longer.
 A gap is a row of `ci_event_gaps`.
 A check of `ENVOY_NOTIFICATIONS` that reads such an old answer moves no position, records no gap and marks no head, and the intake goes on.
 On the two dedicated streams the intake refuses an answer that names no leader, and asks again.

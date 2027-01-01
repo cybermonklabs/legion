@@ -59,6 +59,7 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 				"start_seq", finding.position.fetchedSeq+1)
 		}
 	}
+	c.open.forgetBefore(checked.firstSeq)
 	if c.replayer == nil {
 		return nil
 	}
@@ -124,7 +125,8 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 		firstSeq: stream.FirstSeq, lastSeq: after.LastSeq, firstTime: stream.FirstTime, lastTime: after.LastTime,
 		epoch: stream.Epoch, consumerCreated: consumer.Created, ackFloor: consumer.AckFloorStreamSeq,
 		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true, answer: after,
-		quiet: consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
+		quiet:        consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
+		handBackLost: c.open.lostBefore(stream.FirstSeq, messages),
 	}
 	if c.stream == cievidence.CopiesStream && !reading.quiet {
 		next := consumer.AckFloorStreamSeq + 1

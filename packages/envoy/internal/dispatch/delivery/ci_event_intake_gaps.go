@@ -37,6 +37,7 @@ type ciStreamReading struct {
 	quiet               bool
 	oldest              time.Time
 	oldestFound         bool
+	handBackLost        bool
 	answer              bus.NotificationStreamState
 	oldEnd, wentBack    bool
 }
@@ -99,7 +100,7 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 	}
 	createdChanged := stored.consumerCreated != 0 && stored.consumerCreated != reading.consumerCreated
 	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && ruleNow.Sub(stored.behindSince) >= reading.maxAge
-	if reading.metadataOnly && reading.lastSeq <= stored.lastAppliedSeq {
+	if reading.metadataOnly && reading.lastSeq <= stored.lastAppliedSeq && !reading.handBackLost {
 		tooOld = false
 	}
 	if !createdChanged && reading.metadataOnly && reading.firstSeq > stored.lastAppliedSeq+1 {

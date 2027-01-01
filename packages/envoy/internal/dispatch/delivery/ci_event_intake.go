@@ -610,7 +610,8 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	// Receipt readiness and the backfill's repair barrier need contiguous positions.
 	// Their watchers record the broker's ACK floor after committed messages are acknowledged.
 	if c.replayer != nil {
-		if err := cievents.RecordApplied(ctx, tx, c.positionKey, epoch, newestSeq, newest); err != nil {
+		settled, open := c.open.afterBatch(raws, results, c.tuning.now())
+		if err := cievents.RecordApplied(ctx, tx, c.positionKey, epoch, newestSeq, newest, settled, open); err != nil {
 			return nil, err
 		}
 	}

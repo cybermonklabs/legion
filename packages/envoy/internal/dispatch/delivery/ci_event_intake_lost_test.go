@@ -330,11 +330,9 @@ func TestConstantTrafficLongerThanMaxAgeWithHandBacksRecordsNoGap(t *testing.T) 
 }
 
 // The first two messages stand in the stream before the intake starts, so one fetch brings both, and
-// its check dates behind_since from the one that is then applied. Only what the intake keeps of its
-// hand-backs can date it from the other.
+// its check dates behind_since from the one that is then applied. From then on it has to be the other.
 //
-// Mutants: behind_since advances only when quiet (it reads the time of the bind; fails); the intake
-// keeps no time of a hand-back (it reads the time of the applied message; fails).
+// Mutant: behind_since advances only when quiet (it reads the time of the bind; fails).
 func TestAHandedBackMessageDatesBehindSinceWhileNewerOnesAreApplied(t *testing.T) {
 	t.Parallel()
 	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_traffic", &recordingCI{},
@@ -369,6 +367,50 @@ func TestAHandedBackMessageDatesBehindSinceWhileNewerOnesAreApplied(t *testing.T
 	}
 	if gaps := r.gapRows(); len(gaps) != 0 {
 		t.Errorf("continuous traffic produced gaps %+v", gaps)
+	}
+}
+
+// The newer message is fetched before the hand-back expires and applied after it, so the next check
+// finds the applied position at the stream's end and past the loss: neither a lost prefix nor a
+// message waiting to be applied shows it.
+//
+// Mutants: a check only forgets a hand-back that left the stream (no row; fails); it neither records
+// nor forgets one (no row; fails).
+func TestAHandBackThatExpiresWhileANewerMessageIsAppliedIsOneGap(t *testing.T) {
+	t.Parallel()
+	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_lost_hand_back", &recordingCI{},
+		func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
+			if msg.ID == "later" {
+				return fmt.Errorf("%w: for the whole test", cievents.RetryLater)
+			}
+			return nil
+		}))
+	r := newCIRig(t, registry, ciRigOptions{maxAge: time.Hour})
+	r.tuning.retryLaterDelay = time.Hour
+	r.start()
+	r.awaitBound()
+	later := r.publishDelivery(ciTestKind, "later", `{}`)
+	r.awaitApplied(later)
+	release, reached := r.blockCommits(nil)
+	t.Cleanup(release)
+	newer := r.publishDelivery(ciTestKind, "newer", `{}`)
+	testwait.Until(t, "the newer message's commit to be held", func() (int64, bool) { return reached(), reached() > 0 })
+	r.setMaxAge(2 * time.Second)
+	r.awaitExpired(later)
+	release()
+	r.awaitApplied(newer)
+	testwait.Until(t, "the durable to hold nothing", func() (string, bool) {
+		info := r.consumer()
+		return fmt.Sprintf("ack pending %d, pending %d", info.NumAckPending, info.NumPending), info.NumAckPending == 0 && info.NumPending == 0
+	})
+	r.awaitWatches(3)
+	var rows, closed int
+	if err := r.pool.QueryRow(t.Context(), `select count(*), count(closed_at) from ci_event_gaps`).Scan(&rows, &closed); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || closed != 1 || r.gapCounter() != 1 {
+		t.Errorf("after the hand-back expired: %d gap rows, %d of them closed, counted %d; want one row, which the next quiet check closed, counted once",
+			rows, closed, r.gapCounter())
 	}
 }
 
