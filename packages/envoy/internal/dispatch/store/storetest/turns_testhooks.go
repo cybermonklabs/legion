@@ -42,6 +42,9 @@ var watchTurns = sync.OnceFunc(func() {
 	})
 })
 
+// WritersInMemory is how many writers of pool wait for their turn in the memory of this process.
+func WritersInMemory(_ testing.TB, pool *store.Pool) int { return pool.WritersInMemoryForTest() }
+
 // RequireWaitWithoutConnection holds the turn of owner in a write of database's own process while run
 // starts, which locks owner too. It fails t unless run waits in memory with no connection, and ends
 // without an error once that write has ended.

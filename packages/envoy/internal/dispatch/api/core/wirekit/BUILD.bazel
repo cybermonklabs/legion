@@ -106,6 +106,7 @@ go_library(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/keyset",
         "//packages/envoy/internal/dispatch/platform/refusalform",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/platform/writequeue",
