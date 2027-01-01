@@ -64,7 +64,11 @@ import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AttachmentLists, type AttachmentView } from "./AttachmentLists";
 import { ComponentDetails } from "./ComponentDetails";
-import type { ComponentLinkProps } from "./DependencyDiagram";
+import {
+  type ComponentLinkProps,
+  type DependencyDirection,
+  dependencyLinkKey,
+} from "./DependencyDiagram";
 import {
   type ComponentIndex,
   type ComponentTone,
@@ -227,9 +231,9 @@ function ArchitectureTreeView({
   const { key: entryKey, navigationType } = useHistoryEntry();
   const detailsHeading = useRef<HTMLHeadingElement>(null);
   const previousEntry = useRef(entryKey);
-  const keyboardDestination = useRef<string | null>(null);
-  const dependencyReturns = useRef(new Map<string, { entryKey: string; dependencyId: string }>());
-  const dependencyLink = (id: string): ComponentLinkProps => {
+  const keyboardDestination = useRef<{ id: string; link: string } | null>(null);
+  const dependencyReturns = useRef(new Map<string, { entryKey: string; link: string }>());
+  const dependencyLink = (id: string, direction: DependencyDirection): ComponentLinkProps => {
     const link = componentLink(id);
     return {
       ...link,
@@ -240,7 +244,7 @@ function ArchitectureTreeView({
           event.detail === 0 &&
           id !== selectedId
         ) {
-          keyboardDestination.current = id;
+          keyboardDestination.current = { id, link: dependencyLinkKey(direction, id) };
         }
         link.onClick(event);
       },
@@ -253,11 +257,8 @@ function ArchitectureTreeView({
     const destination = keyboardDestination.current;
     keyboardDestination.current = null;
     const heading = detailsHeading.current;
-    if (navigationType === "PUSH" && destination !== null && destination === selectedId) {
-      dependencyReturns.current.set(entryKey, {
-        entryKey: departedEntry,
-        dependencyId: destination,
-      });
+    if (navigationType === "PUSH" && destination !== null && destination.id === selectedId) {
+      dependencyReturns.current.set(entryKey, { entryKey: departedEntry, link: destination.link });
       heading?.focus();
       return;
     }
@@ -266,9 +267,9 @@ function ArchitectureTreeView({
     if (origin?.entryKey !== entryKey) return;
     const links = heading
       ?.closest("section")
-      ?.querySelectorAll<HTMLAnchorElement>("[data-dependency-target]");
+      ?.querySelectorAll<HTMLAnchorElement>("[data-dependency-link]");
     const link = Array.from(links ?? []).find(
-      (anchor) => anchor.dataset.dependencyTarget === origin.dependencyId
+      (anchor) => anchor.dataset.dependencyLink === origin.link
     );
     (link ?? heading)?.focus();
   }, [entryKey, navigationType, selectedId]);

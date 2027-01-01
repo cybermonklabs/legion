@@ -6,7 +6,6 @@ import { issueQuery } from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   ArchitectureTree,
-  ArchitectureTreeDependency,
   ArchitectureTreeIssue,
 } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -35,10 +34,10 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import {
   type ComponentLinkProps,
   DependencyDiagram,
-  type DependencyTarget,
+  type DependencyDirection,
 } from "./DependencyDiagram";
 import {
-  dependencyEdges,
+  dependencyTargets,
   dependents,
   expansionStorageKey,
   placeChild,
@@ -65,7 +64,7 @@ export function ComponentDetails({
 }: {
   component: ArchitectureComponentRead;
   componentLink: (id: string) => ComponentLinkProps;
-  dependencyLink: (id: string) => ComponentLinkProps;
+  dependencyLink: (id: string, direction: DependencyDirection) => ComponentLinkProps;
   headingRef: Ref<HTMLHeadingElement>;
   project: string;
   tree: ArchitectureTree;
@@ -102,13 +101,8 @@ export function ComponentDetails({
       />
     ));
   const headingId = `component-details-${component.id}`;
-  const titled = ({ id, kind }: ArchitectureTreeDependency): DependencyTarget => ({
-    id,
-    kind,
-    title: (tree.components ?? []).find((candidate) => candidate.id === id)?.title,
-  });
-  const dependencies = dependencyEdges(component).map(titled);
-  const usedBy = dependents(tree, component.id).map(titled);
+  const dependencies = dependencyTargets(tree, component);
+  const usedBy = dependents(tree, component.id);
   return (
     <section
       aria-labelledby={headingId}
@@ -219,29 +213,21 @@ export function ComponentDetails({
         </dd>
         <dt className="font-medium">Depends on</dt>
         <dd className="min-w-0">
-          {dependencies.length === 0 ? (
-            <span className={textMutedOnSurface}>Nothing</span>
-          ) : (
-            <DependencyDiagram
-              componentLink={dependencyLink}
-              dependencies={dependencies}
-              direction="out"
-              title={component.title}
-            />
-          )}
+          <DependencyDiagram
+            componentLink={dependencyLink}
+            dependencies={dependencies}
+            direction="out"
+            title={component.title}
+          />
         </dd>
         <dt className="font-medium">Used by</dt>
         <dd className="min-w-0">
-          {usedBy.length === 0 ? (
-            <span className={textMutedOnSurface}>Nothing</span>
-          ) : (
-            <DependencyDiagram
-              componentLink={dependencyLink}
-              dependencies={usedBy}
-              direction="in"
-              title={component.title}
-            />
-          )}
+          <DependencyDiagram
+            componentLink={dependencyLink}
+            dependencies={usedBy}
+            direction="in"
+            title={component.title}
+          />
         </dd>
       </dl>
     </section>

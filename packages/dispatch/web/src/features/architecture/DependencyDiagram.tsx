@@ -1,7 +1,6 @@
 import type { MouseEventHandler, ReactNode } from "react";
 import { useId } from "react";
 import { Link } from "react-router-dom";
-import type { ArchitectureTreeDependency } from "../../api/types";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -10,17 +9,21 @@ import {
   linkText,
   surfaceBg,
   surfaceMutedBg,
+  textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import type { DependencyTarget } from "./logic/architecture-model";
 
 export interface ComponentLinkProps {
   readonly onClick: MouseEventHandler<HTMLAnchorElement>;
   readonly to: string;
 }
 
-export type DependencyTarget = ArchitectureTreeDependency & { title: string | undefined };
+export type DependencyDirection = "in" | "out";
 
-type DependencyDirection = "in" | "out";
+export function dependencyLinkKey(direction: DependencyDirection, id: string): string {
+  return `${direction} ${id}`;
+}
 
 const dependencyDashes = { build: undefined, runtime: "4 3", unspecified: "1 3" };
 
@@ -30,11 +33,12 @@ export function DependencyDiagram({
   direction,
   title,
 }: {
-  componentLink: (id: string) => ComponentLinkProps;
+  componentLink: (id: string, direction: DependencyDirection) => ComponentLinkProps;
   dependencies: readonly DependencyTarget[];
   direction: DependencyDirection;
   title: string;
 }): ReactNode {
+  if (dependencies.length === 0) return <span className={textMutedOnSurface}>Nothing</span>;
   const label = direction === "out" ? `${title} depends on` : `${title} is used by`;
   return (
     <figure aria-label={label} className="max-w-lg">
@@ -57,6 +61,8 @@ export function DependencyDiagram({
   );
 }
 
+const shafts: Record<DependencyDirection, string> = { in: "M1 6h27", out: "M0 6h27" };
+
 const arrowHeads: Record<DependencyDirection, string> = {
   in: "m6 2-5 4 5 4",
   out: "m22 2 5 4-5 4",
@@ -67,13 +73,12 @@ function DependencyBranch({
   dependency,
   direction,
 }: {
-  componentLink: (id: string) => ComponentLinkProps;
+  componentLink: (id: string, direction: DependencyDirection) => ComponentLinkProps;
   dependency: DependencyTarget;
   direction: DependencyDirection;
 }): ReactNode {
   const kindId = useId();
   const { id, kind, title } = dependency;
-  const end = direction === "out" ? { "data-dependency-target": id } : { "data-dependent": id };
   return (
     <li
       className={`relative grid grid-cols-[1.75rem_minmax(0,1fr)] items-center before:absolute before:inset-y-0 before:left-0 before:border-l before:border-current last:before:bottom-1/2 ${textSecondaryOnSurface}`}
@@ -81,13 +86,12 @@ function DependencyBranch({
       <svg
         aria-hidden="true"
         className="pointer-events-none h-3 w-7"
-        data-arrow={direction}
         fill="none"
         stroke="currentColor"
         strokeWidth="1.5"
         viewBox="0 0 28 12"
       >
-        <path d="M0 6h27" strokeDasharray={dependencyDashes[kind ?? "unspecified"]} />
+        <path d={shafts[direction]} strokeDasharray={dependencyDashes[kind ?? "unspecified"]} />
         <path d={arrowHeads[direction]} />
       </svg>
       <div className={`my-1 min-w-0 rounded-lg border ${borderDefault} ${surfaceBg}`}>
@@ -102,8 +106,8 @@ function DependencyBranch({
           <Link
             aria-describedby={kindId}
             className={`flex min-h-11 items-center rounded-lg px-3 py-2 font-medium ${linkText} ${linkHoverText}`}
-            {...end}
-            {...componentLink(id)}
+            data-dependency-link={dependencyLinkKey(direction, id)}
+            {...componentLink(id, direction)}
           >
             <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
           </Link>

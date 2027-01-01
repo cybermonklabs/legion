@@ -39,13 +39,25 @@ export function dependencyEdges(
   return component.dependencies ?? (component.depends_on ?? []).map((id) => ({ id, kind: null }));
 }
 
+export type DependencyTarget = ArchitectureTreeDependency & { readonly title: string | undefined };
+
+export function dependencyTargets(
+  tree: Pick<ArchitectureTree, "components">,
+  component: Pick<ArchitectureTreeComponent, "dependencies" | "depends_on">
+): DependencyTarget[] {
+  const titles = new Map((tree.components ?? []).map(({ id, title }) => [id, title]));
+  return dependencyEdges(component).map(({ id, kind }) => ({ id, kind, title: titles.get(id) }));
+}
+
 export function dependents(
   tree: Pick<ArchitectureTree, "components">,
   id: string
-): ArchitectureTreeDependency[] {
+): DependencyTarget[] {
   return (tree.components ?? []).flatMap((component) => {
     const edge = dependencyEdges(component).find((candidate) => candidate.id === id);
-    return edge === undefined || component.id === id ? [] : [{ id: component.id, kind: edge.kind }];
+    return edge === undefined || component.id === id
+      ? []
+      : [{ id: component.id, kind: edge.kind, title: component.title }];
   });
 }
 

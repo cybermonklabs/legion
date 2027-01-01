@@ -10,6 +10,7 @@ import {
   componentPath,
   componentTone,
   dependencyEdges,
+  dependencyTargets,
   dependents,
   distrustedSources,
   placeChild,
@@ -279,7 +280,7 @@ describe("predictTree (the optimistic move)", () => {
   });
 });
 
-test("dependents lists each component whose edges name the one asked, with that edge's kind, and never the component itself", () => {
+test("dependents lists each component whose edges name the one asked, with that edge's kind and the component's title, and never the component itself", () => {
   const tree = {
     components: [
       component({ dependencies: [{ id: "api", kind: "build" }], id: "web" }),
@@ -296,13 +297,40 @@ test("dependents lists each component whose edges name the one asked, with that 
     ],
   };
   expect(dependents(tree, "api")).toEqual([
-    { id: "web", kind: "build" },
-    { id: "cli", kind: null },
-    { id: "worker", kind: "runtime" },
+    { id: "web", kind: "build", title: "web" },
+    { id: "cli", kind: null, title: "cli" },
+    { id: "worker", kind: "runtime", title: "worker" },
   ]);
-  expect(dependents(tree, "db")).toEqual([{ id: "worker", kind: "build" }]);
+  expect(dependents(tree, "db")).toEqual([{ id: "worker", kind: "build", title: "worker" }]);
   expect(dependents(tree, "web")).toEqual([]);
   expect(dependencyEdges(component({ dependencies: null, depends_on: ["db"], id: "x" }))).toEqual([
     { id: "db", kind: null },
   ]);
+});
+
+test("dependencyTargets names each component a component depends on, and leaves the title out for one the model lacks", () => {
+  const tree = {
+    components: [
+      component({ id: "api", title: "API" }),
+      component({ id: "db", title: "Database" }),
+    ],
+  };
+  expect(
+    dependencyTargets(
+      tree,
+      component({
+        dependencies: [
+          { id: "api", kind: "build" },
+          { id: "gone", kind: "runtime" },
+        ],
+        id: "web",
+      })
+    )
+  ).toEqual([
+    { id: "api", kind: "build", title: "API" },
+    { id: "gone", kind: "runtime", title: undefined },
+  ]);
+  expect(
+    dependencyTargets(tree, component({ dependencies: null, depends_on: ["db"], id: "cli" }))
+  ).toEqual([{ id: "db", kind: null, title: "Database" }]);
 });

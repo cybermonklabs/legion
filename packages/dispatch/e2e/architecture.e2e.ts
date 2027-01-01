@@ -67,6 +67,62 @@ async function seedArchitecture() {
   return { child, contract, hire, login, loose, shipped };
 }
 
+async function arrowDrawing(
+  item: Locator,
+  toward: "component" | "dependency"
+): Promise<{ pointsToward: boolean; strokeStyle: string } | null> {
+  const arrow = item.locator('svg[aria-hidden="true"]');
+  await expect(arrow).toBeVisible();
+  return arrow.evaluate((svg, toward) => {
+    const minimumSpan = svg.getBoundingClientRect().width / 2;
+    const strokes = Array.from(
+      svg.querySelectorAll<SVGGeometryElement>("path, line, polyline, polygon")
+    ).filter((shape) => {
+      for (let node: Element | null = shape; node; node = node.parentElement) {
+        if (Number.parseFloat(getComputedStyle(node).opacity) === 0) return false;
+      }
+      const style = getComputedStyle(shape);
+      return (
+        style.visibility === "visible" &&
+        style.stroke !== "none" &&
+        Number.parseFloat(style.strokeWidth) > 0 &&
+        Number.parseFloat(style.strokeOpacity) > 0
+      );
+    });
+    const shaft = strokes.find((shape) => shape.getBoundingClientRect().width > minimumSpan);
+    const link = svg.closest("li")?.querySelector("a");
+    if (!shaft || !link) return null;
+    const end = shaft.getBoundingClientRect();
+    const distance = link.getBoundingClientRect().left - end.right;
+    const tip = toward === "dependency" ? end.right : end.left;
+    const inward = toward === "dependency" ? -1 : 1;
+    const center = end.top + end.height / 2;
+    const pointsToward =
+      distance >= 0 &&
+      distance < minimumSpan &&
+      strokes.some((shape) => {
+        const transform = shape.getScreenCTM();
+        if (!transform) return false;
+        const length = shape.getTotalLength();
+        const points = Array.from({ length: 25 }, (_, index) =>
+          shape.getPointAtLength((index * length) / 24).matrixTransform(transform)
+        );
+        const hasTip = points.some(({ x, y }) => Math.abs(x - tip) < 1 && Math.abs(y - center) < 1);
+        const upperWing = points.some(({ x, y }) => (x - tip) * inward > 1 && y < center - 1);
+        const lowerWing = points.some(({ x, y }) => (x - tip) * inward > 1 && y > center + 1);
+        return hasTip && upperWing && lowerWing;
+      });
+    const style = getComputedStyle(shaft);
+    const width = Number.parseFloat(style.strokeWidth);
+    const hasLongDashes = style.strokeDasharray
+      .split(/[\s,]+/)
+      .some((length, index) => index % 2 === 0 && Number.parseFloat(length) > width);
+    const strokeStyle =
+      style.strokeDasharray === "none" ? "solid" : hasLongDashes ? "dashed" : "dotted";
+    return { pointsToward, strokeStyle };
+  }, toward);
+}
+
 function row(page: Page, title: string): Locator {
   return page.getByRole("article", { name: new RegExp(`^${title},`) });
 }
@@ -254,60 +310,10 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
         await kindLabel.getAttribute("id")
       );
 
-      const arrow = target.locator('svg[aria-hidden="true"]');
-      await expect(arrow).toBeVisible();
-      const drawing = await arrow.evaluate((svg) => {
-        const minimumSpan = svg.getBoundingClientRect().width / 2;
-        const strokes = Array.from(
-          svg.querySelectorAll<SVGGeometryElement>("path, line, polyline, polygon")
-        ).filter((shape) => {
-          for (let node: Element | null = shape; node; node = node.parentElement) {
-            if (Number.parseFloat(getComputedStyle(node).opacity) === 0) return false;
-          }
-          const style = getComputedStyle(shape);
-          return (
-            style.visibility === "visible" &&
-            style.stroke !== "none" &&
-            Number.parseFloat(style.strokeWidth) > 0 &&
-            Number.parseFloat(style.strokeOpacity) > 0
-          );
-        });
-        const shaft = strokes.find((shape) => shape.getBoundingClientRect().width > minimumSpan);
-        const target = svg.closest("li")?.querySelector("a");
-        if (!shaft || !target) return null;
-        const end = shaft.getBoundingClientRect();
-        const distance = target.getBoundingClientRect().left - end.right;
-        const pointsTowardTarget =
-          distance >= 0 &&
-          distance < minimumSpan &&
-          strokes.some((shape) => {
-            const transform = shape.getScreenCTM();
-            if (!transform) return false;
-            const length = shape.getTotalLength();
-            const points = Array.from({ length: 25 }, (_, index) =>
-              shape.getPointAtLength((index * length) / 24).matrixTransform(transform)
-            );
-            const center = end.top + end.height / 2;
-            const hasTip = points.some(
-              ({ x, y }) => Math.abs(x - end.right) < 1 && Math.abs(y - center) < 1
-            );
-            const upperWing = points.some(({ x, y }) => x < end.right - 1 && y < center - 1);
-            const lowerWing = points.some(({ x, y }) => x < end.right - 1 && y > center + 1);
-            return hasTip && upperWing && lowerWing;
-          });
-        const style = getComputedStyle(shaft);
-        const width = Number.parseFloat(style.strokeWidth);
-        const hasLongDashes = style.strokeDasharray
-          .split(/[\s,]+/)
-          .some((length, index) => index % 2 === 0 && Number.parseFloat(length) > width);
-        const strokeStyle =
-          style.strokeDasharray === "none" ? "solid" : hasLongDashes ? "dashed" : "dotted";
-        return { strokeStyle, pointsTowardTarget };
-      });
-      expect(drawing, `${kind} arrow points at ${title} and shows its kind`).toEqual({
-        strokeStyle: kind === "runtime" ? "dashed" : "solid",
-        pointsTowardTarget: true,
-      });
+      expect(
+        await arrowDrawing(target, "dependency"),
+        `${kind} arrow points at ${title} and shows its kind`
+      ).toEqual({ pointsToward: true, strokeStyle: kind === "runtime" ? "dashed" : "solid" });
     }
 
     await diagram.screenshot({ path: testInfo.outputPath("dependency-diagram-1280.png") });
@@ -459,50 +465,70 @@ for (const tab of ["Architecture", "Documents", "Issues Board"] as const) {
   });
 }
 
-test("a component's Used by draws each dependent with an arrow into the component, and the dependent's link opens it", async ({
+// SLOW(>=2s): imports a model, then follows four dependency links by key and by mouse, going Back after each.
+test("a component's Used by draws each dependent with an arrow into the component; Enter opens a dependent and Back returns the focus to its link in the same list", async ({
   browser,
 }) => {
-  await importArchitectureModel(model);
+  await importArchitectureModel({
+    ...model,
+    "api.md":
+      "---\ntitle: API\nparent: platform\ndepends_on: {worker: runtime}\n---\nThe HTTP surface.\n",
+    "worker.md":
+      "---\ntitle: Worker\nparent: platform\ndepends_on: {api: runtime}\n---\nThe queue.\n",
+  });
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
   const page = await context.newPage();
   const architecture = "/projects/CORE/architecture";
   try {
     await page.goto(`${architecture}?component=api`);
     const details = page.getByTestId("component-details");
-    await expect(
-      details.getByRole("heading", { exact: true, level: 2, name: "API" })
-    ).toBeVisible();
-    const diagram = details.getByRole("figure", { exact: true, name: "API is used by" });
-    const users = diagram.getByRole("list", { exact: true, name: "API is used by" });
-    const web = users.getByRole("listitem").filter({
-      has: page.getByRole("link", { exact: true, name: "Web" }),
+    const heading = (name: string) => details.getByRole("heading", { exact: true, level: 2, name });
+    await expect(heading("API")).toBeVisible();
+    const usedBy = details
+      .getByRole("figure", { exact: true, name: "API is used by" })
+      .getByRole("list", { exact: true, name: "API is used by" });
+    const dependsOn = details
+      .getByRole("figure", { exact: true, name: "API depends on" })
+      .getByRole("list", { exact: true, name: "API depends on" });
+    const item = (list: Locator, title: string) =>
+      list
+        .getByRole("listitem")
+        .filter({ has: page.getByRole("link", { exact: true, name: title }) });
+    for (const { kind, title } of [
+      { kind: "build", title: "Web" },
+      { kind: "runtime", title: "Worker" },
+    ]) {
+      const dependent = item(usedBy, title);
+      await expect(dependent).toHaveCount(1);
+      await expect(dependent.getByText(new RegExp(`^${kind}$`, "i"))).toBeVisible();
+      expect(
+        await arrowDrawing(dependent, "component"),
+        `${title}'s ${kind} arrow points into API`
+      ).toEqual({ pointsToward: true, strokeStyle: kind === "runtime" ? "dashed" : "solid" });
+    }
+    expect(await arrowDrawing(item(dependsOn, "Worker"), "dependency")).toEqual({
+      pointsToward: true,
+      strokeStyle: "dashed",
     });
-    await expect(web).toHaveCount(1);
-    await expect(web.getByText(/^build$/i)).toBeVisible();
-    const link = web.getByRole("link", { exact: true, name: "Web" });
-    await expect(link).toHaveAttribute("href", `${architecture}?component=web`);
 
-    const heads = await web.locator('svg[aria-hidden="true"] path').evaluateAll((paths) =>
-      paths.map((path) => {
-        const box = path.getBoundingClientRect();
-        return { left: box.left, right: box.right, width: box.width };
-      })
-    );
-    const shaft = heads.reduce((widest, path) => (path.width > widest.width ? path : widest));
-    const head = heads.find((path) => path !== shaft);
-    expect(head, "the arrow has a head beside its shaft").toBeDefined();
-    expect(
-      head !== undefined &&
-        head.left - shaft.left < 2 &&
-        shaft.right - head.right > shaft.width / 2,
-      "the head sits at the shaft's end nearest the component, away from the dependent"
-    ).toBe(true);
+    for (const { list, name, title } of [
+      { list: usedBy, name: "Used by", title: "Web" },
+      { list: usedBy, name: "Used by", title: "Worker" },
+      { list: dependsOn, name: "Depends on", title: "Worker" },
+    ]) {
+      const link = item(list, title).getByRole("link", { exact: true, name: title });
+      await link.focus();
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(`${architecture}?component=${title.toLowerCase()}`);
+      await expect(heading(title)).toBeFocused();
+      await page.goBack();
+      await expect(page).toHaveURL(`${architecture}?component=api`);
+      await expect(link, `Back from ${title} under ${name} focuses that link`).toBeFocused();
+    }
 
-    await link.click();
+    await item(usedBy, "Web").getByRole("link", { exact: true, name: "Web" }).click();
     await expect(page).toHaveURL(`${architecture}?component=web`);
-    await expect(
-      details.getByRole("heading", { exact: true, level: 2, name: "Web" })
-    ).toBeVisible();
+    await expect(heading("Web")).toBeVisible();
     await expect(details.getByRole("figure", { exact: true, name: "Web is used by" })).toHaveCount(
       0
     );
