@@ -3,7 +3,6 @@ package issues
 import (
 	"cmp"
 	"context"
-
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,12 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -57,7 +55,7 @@ func (s *Server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, report.TaskLaunchEligibility{Eligible: true, TaskText: &text})
+	routing.WriteJSON(w, http.StatusOK, report.TaskLaunchEligibility{Eligible: true, TaskText: &text})
 }
 
 func (s *Server) authorizeTaskLaunch(ctx context.Context, target core.RunReportTarget, number int64, task string, writer core.IssueWriter, headers http.Header) (report.SavedTaskText, error) {
@@ -164,7 +162,7 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if err != nil || attempt.LatestLaunch() == nil && !turn.First {
 			return err
 		}
-		latest, err := retainedTaskLaunch(ctx, tx, write.Issue, attempt, turn)
+		latest, err := retainedTaskLaunch(ctx, tx, workflow, attempt, turn)
 		if err != nil || latest != nil {
 			return err
 		}
@@ -238,15 +236,15 @@ func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, turn workflowstore.Launch
 			a.Definition.PullRequest > 0 && (workflowstore.GeneratedMerger(a.TaskKey) || workflowstore.IsGeneratedRetro(a)))
 }
 
-func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, issue string, a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) (*workflowstore.AttemptLaunch, error) {
+func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) (*workflowstore.AttemptLaunch, error) {
 	latest := a.LatestLaunch()
-	if !mayTakeNewTaskPlace(a, turn) || workflowstore.ConvertedMerger(a) {
+	if !mayTakeNewTaskPlace(a, turn) || workflow.ConvertedMerger(a) {
 		return latest, nil
 	}
 	if latest == nil {
 		return nil, nil
 	}
-	imported, err := importedTaskWorktreePlacement(ctx, tx, issue, a.ID, latest.Placement)
+	imported, err := importedTaskWorktreePlacement(ctx, tx, workflow.Issue, a.ID, latest.Placement)
 	if err != nil || !imported {
 		return nil, err
 	}
@@ -266,16 +264,14 @@ func importedTaskWorktreePlacement(ctx context.Context, tx pgx.Tx, issue, attemp
 			select imported.attempt
 			from workflow_task_imports i
 			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
-			where i.issue_key = a.issue_key and i.plan_id::text = a.plan_id
+			where i.issue_key = a.issue_key
 			union all
 			select c.contents->'attempt'
 			from workflow_task_import_continuations c
-			where c.issue_key = a.issue_key and c.run_id = a.id and c.contents->>'plan_id' = a.plan_id
+			where c.issue_key = a.issue_key and c.run_id = a.id
 		) saved(attempt)
 		cross join lateral jsonb_array_elements(saved.attempt->'launches') l(launch)
-		where a.issue_key = $1 and a.id = $2::uuid
-		  and saved.attempt->>'id' = a.id::text and saved.attempt->>'task' = a.task_id
-		  and saved.attempt->>'team_run' = a.team_run::text
+		where a.issue_key = $1 and a.id = $2::uuid and saved.attempt->>'id' = a.id::text
 		  and saved.attempt->>'legacy_task' <> '' and (saved.attempt->>'legacy_place')::int > 0
 		  and ((l.launch->'placement') - array['repository_id', 'pull_id']) = $3::jsonb
 	)`, issue, attempt, placement).Scan(&imported)
@@ -363,8 +359,8 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		return nil, err
 	}
 	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, turn, opening, write.defaultHead,
-		func(repository string, pull int) (workflowstore.TaskPullHead, error) {
-			return readLockedTaskPullHead(ctx, write.tx, repository, pull)
+		func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
+			return readLockedTaskPullHeadForPull(ctx, write.tx, pull)
 		})
 	if err != nil {
 		return nil, err
@@ -490,15 +486,13 @@ func unconfirmedLaunchPull(pull report.ResultPullRequest, reason string) error {
 
 func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
 	input report.Binding, turn workflowstore.LaunchTurn, opening *report.ResultPullRequest, defaultHead taskLaunchHead, pullHead taskPullHeadReader) (*report.Placement, error) {
-	requested, err := taskLaunchCapabilityRepository(workflow, a, input.Repository)
+	capabilityRepository, err := taskLaunchCapabilityRepository(workflow, a, "")
 	if err != nil {
 		return nil, err
 	}
-	if opening != nil {
-		if requested != "" && !strings.EqualFold(requested, opening.Repository) {
-			return nil, core.ErrReportStale
-		}
-		requested = opening.Repository
+	requested := input.Repository
+	if requested == "" {
+		requested = capabilityRepository
 	}
 	assigned := opening
 	if assigned == nil && a.Definition.PullRequest > 0 {
@@ -514,9 +508,15 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			RepositoryID: delivery.RepositoryID, PullID: delivery.PullID}
 		requested = delivery.Repository
 	}
+	if capabilityRepository != "" && (assigned == nil && !launchRepositoryMatches(requested, capabilityRepository, "", "") ||
+		assigned != nil && !strings.EqualFold(assigned.Repository, capabilityRepository)) {
+		return nil, core.ErrReportStale
+	}
 	saved := a.LatestLaunch()
 	active := saved != nil && !saved.Retired && saved.Number == turn.Number && saved.Session != "" && saved.Session == input.Session
 	sameBinding := active && workflow.LaunchHasBinding(a.ID, turn.Number, input.BindingID)
+	sameLaunchBinding := saved != nil && !saved.Retired && saved.Number == turn.Number &&
+		(saved.Session == "" || saved.Session == input.Session) && workflow.LaunchHasBinding(a.ID, turn.Number, input.BindingID)
 	legacyOpeningTester := opening != nil && assigned == opening && opening.RepositoryID == 0 && opening.PullID == 0 &&
 		workflowstore.PlanTask(a.Definition).Testing()
 	legacyReplay := legacyOpeningTester && sameBinding && saved.Placement != nil &&
@@ -551,17 +551,34 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if boundLegacyOpening != nil {
 		assigned = boundLegacyOpening
 	}
+	plannedCheck := !production && opening == nil && assigned != nil && workflowstore.PlanTask(a.Definition).Checking()
+	if plannedCheck {
+		identity, err := workflowstore.TaskBoundPullIdentity(ctx, tx, workflow.Issue, a.TaskKey, assigned.Repository, assigned.Number)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		assigned.RepositoryID, assigned.PullID = identity.RepositoryID, identity.PullID
+	}
 	input.Repository = requested
-	var currentHead string
+	var currentHead, currentRepository string
 	if assigned != nil {
+		currentRepository = assigned.Repository
 		pull := delivery
-		if !production {
+		if !production && assigned.RepositoryID == 0 && assigned.PullID == 0 {
 			pull = workflow.Pull(assigned.Repository, assigned.Number)
 		}
 		if assigned.RepositoryID != 0 || assigned.PullID != 0 {
-			current, err := pullHead(assigned.Repository, assigned.Number)
+			subject := *assigned
+			if production {
+				subject = report.ResultPullRequest{Repository: delivery.Repository, Number: delivery.Number}
+			}
+			current, err := pullHead(subject)
 			if err != nil {
 				return nil, err
+			}
+			if !production {
+				currentRepository = current.Repository
+				pull = workflow.Pull(currentRepository, assigned.Number)
 			}
 			proved := current.InRepository != nil && *current.InRepository
 			replaysUnread := legacyReplay && pull != nil && pull.Head == "" && current.InRepository == nil &&
@@ -575,7 +592,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 					"the task for pull request #%d cannot launch because Dispatch could not confirm the assigned pull and its current head", assigned.Number)
 			}
 		}
-		if pull != nil && strings.EqualFold(pull.HeadRepository, assigned.Repository) &&
+		if pull != nil && strings.EqualFold(pull.HeadRepository, currentRepository) &&
 			(pull.State == "open" || pull.State == "merged") {
 			currentHead = pull.Head
 		}
@@ -583,15 +600,25 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			currentHead = merge
 		}
 	}
+	if assigned != nil {
+		replayRepository := ""
+		if sameLaunchBinding && saved.Placement != nil && assigned.RepositoryID > 0 && assigned.PullID > 0 &&
+			assigned.MatchesIdentity(saved.Placement.RepositoryID, saved.Placement.PullID) {
+			replayRepository = saved.Placement.Repository
+		}
+		if !launchRepositoryMatches(requested, assigned.Repository, currentRepository, replayRepository) {
+			return nil, core.ErrReportStale
+		}
+	}
 	reviewInputs := report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type) &&
 		slices.ContainsFunc(a.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attests })
-	latest, err := retainedTaskLaunch(ctx, tx, workflow.Issue, a, turn)
+	latest, err := retainedTaskLaunch(ctx, tx, workflow, a, turn)
 	if err != nil {
 		return nil, err
 	}
 	if latest != nil {
 		p := latest.Placement
-		if p != nil && turn.Next && workflowstore.ConvertedMerger(a) && p.Revision != currentHead {
+		if p != nil && turn.Next && workflow.ConvertedMerger(a) && p.Revision != currentHead {
 			moved := *p
 			moved.Revision = currentHead
 			if !workflow.ConvertedMergerHeadApproved(&moved) {
@@ -599,15 +626,25 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			}
 			p = &moved
 		}
-		if p == nil || input.Repository != "" && !strings.EqualFold(input.Repository, p.Repository) ||
+		if p == nil {
+			return nil, core.ErrReportStale
+		}
+		retainedIdentity := assigned != nil && assigned.RepositoryID > 0 && assigned.PullID > 0 &&
+			assigned.MatchesIdentity(p.RepositoryID, p.PullID)
+		if assigned == nil && !launchRepositoryMatches(input.Repository, p.Repository, "", "") ||
 			input.Revision != "" && input.Revision != p.Revision || input.PullRequest != 0 && input.PullRequest != p.PullRequest {
 			return nil, core.ErrReportStale
 		}
 		active := !latest.Retired && latest.Number == turn.Number && latest.Session != "" && latest.Session == input.Session
 		legacyProduction := production && p.RepositoryID == 0 && p.PullID == 0
 		legacyOpening := boundLegacyOpening != nil && p.RepositoryID == 0 && p.PullID == 0
-		if assigned != nil && (p.PullRequest != assigned.Number || !strings.EqualFold(p.Repository, assigned.Repository) ||
-			(!legacyProduction && !legacyOpening && !assigned.MatchesIdentity(p.RepositoryID, p.PullID)) ||
+		legacyPlanned := plannedCheck && assigned.RepositoryID > 0 && assigned.PullID > 0 && p.RepositoryID == 0 && p.PullID == 0 &&
+			strings.EqualFold(p.Repository, assigned.Repository) &&
+			(turn.Next || sameLaunchBinding && strings.EqualFold(p.Repository, currentRepository) &&
+				(sameBinding || p.Revision == currentHead))
+		if assigned != nil && (p.PullRequest != assigned.Number ||
+			(!launchRepositoryMatches(p.Repository, assigned.Repository, currentRepository, "") && !(retainedIdentity && (sameLaunchBinding || turn.Next))) ||
+			(!legacyProduction && !legacyOpening && !legacyPlanned && !assigned.MatchesIdentity(p.RepositoryID, p.PullID)) ||
 			(production || !active) && (!commitid.Valid(currentHead) || p.Revision != currentHead)) {
 			return nil, core.ErrReportStale
 		}
@@ -626,15 +663,24 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			placement.RepositoryID, placement.PullID = assigned.RepositoryID, assigned.PullID
 			return &placement, nil
 		}
+		if !production && turn.Next && (legacyPlanned || retainedIdentity && !strings.EqualFold(p.Repository, currentRepository)) {
+			placement := *p
+			placement.Repository = strings.ToLower(currentRepository)
+			placement.RepositoryID, placement.PullID = assigned.RepositoryID, assigned.PullID
+			return &placement, nil
+		}
 		return p, nil
 	}
 	workspace := "issue"
 	if a.Definition.Workspace != nil {
 		workspace = *a.Definition.Workspace
 	}
-	repo := input.Repository
+	repo := requested
 	if !production {
-		repo, err = taskLaunchRepository(workflow, workflowstore.PlanTask(a.Definition), input.Repository)
+		if assigned != nil {
+			repo = assigned.Repository
+		}
+		repo, err = taskLaunchRepository(workflow, workflowstore.PlanTask(a.Definition), repo)
 		if err != nil {
 			return nil, err
 		}
@@ -642,12 +688,11 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	place := &report.Placement{Workspace: workspace, PlaceKey: workflow.Issue, Repository: repo,
 		Revision: input.Revision, PullRequest: input.PullRequest}
 	if assigned != nil {
-		if !strings.EqualFold(place.Repository, assigned.Repository) ||
-			input.PullRequest != 0 && input.PullRequest != assigned.Number ||
+		if input.PullRequest != 0 && input.PullRequest != assigned.Number ||
 			!commitid.Valid(currentHead) || input.Revision != "" && input.Revision != currentHead {
 			return nil, core.ErrReportStale
 		}
-		place.Repository, place.PullRequest, place.Revision = strings.ToLower(assigned.Repository), assigned.Number, currentHead
+		place.Repository, place.PullRequest, place.Revision = strings.ToLower(currentRepository), assigned.Number, currentHead
 		place.RepositoryID, place.PullID = assigned.RepositoryID, assigned.PullID
 	} else if reviewInputs {
 		pull := workflow.ReviewInputPull(a, place)
@@ -677,6 +722,11 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	return place, nil
 }
 
+func launchRepositoryMatches(requested, assigned, current, saved string) bool {
+	return requested == "" || strings.EqualFold(requested, assigned) ||
+		strings.EqualFold(requested, current) || strings.EqualFold(requested, saved)
+}
+
 func preparedTaskLaunchPlacement(issue string, attempt *workflowstore.TaskAttempt, input report.Binding,
 	pullHead taskPullHeadReader, boundOpening *report.ResultPullRequest, replay bool) (*report.Placement, error) {
 	prepared := attempt.PreparedPlacement
@@ -704,7 +754,7 @@ func preparedTaskLaunchPlacement(issue string, attempt *workflowstore.TaskAttemp
 		}
 		placement = latest.Placement
 	}
-	current, err := pullHead(placement.Repository, placement.PullRequest)
+	current, err := pullHead(report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest})
 	if err != nil {
 		return nil, err
 	}
@@ -749,26 +799,51 @@ func preparedPullRefusal(number int, cause string) error {
 	return core.Errorf(apicode.RunReportConflict, "the prepared launch for pull request #%d was refused because %s", number, cause)
 }
 
-type taskPullHeadReader func(repository string, pull int) (workflowstore.TaskPullHead, error)
+type taskPullHeadReader func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error)
 
 func readLockedTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, number int) (workflowstore.TaskPullHead, error) {
+	if err := lockTaskPullHead(ctx, tx, repository, number); err != nil {
+		return workflowstore.TaskPullHead{}, err
+	}
+	return workflowstore.ReadTaskPullHead(ctx, tx, repository, number)
+}
+
+func readLockedTaskPullHeadForPull(ctx context.Context, tx pgx.Tx, pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
+	if pull.RepositoryID == 0 && pull.PullID == 0 {
+		return readLockedTaskPullHead(ctx, tx, pull.Repository, pull.Number)
+	}
+	found, err := workflowstore.ReadTaskPullHeadForPull(ctx, tx, pull)
+	if err != nil || found.Repository == "" {
+		return found, err
+	}
+	if err := lockTaskPullHead(ctx, tx, found.Repository, pull.Number); err != nil {
+		return workflowstore.TaskPullHead{}, err
+	}
+	current, err := workflowstore.ReadTaskPullHeadForPull(ctx, tx, pull)
+	if err == nil && !strings.EqualFold(current.Repository, found.Repository) {
+		return workflowstore.TaskPullHead{}, core.ErrReportStale
+	}
+	return current, err
+}
+
+func lockTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, number int) error {
 	var locked bool
 	err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock_shared(`+store.PullRequestHeadLockKey+`)
 		from (values ($2::bigint)) pr(number)`, repository, number).Scan(&locked)
 	if err != nil {
-		return workflowstore.TaskPullHead{}, err
+		return err
 	}
 	if !locked {
-		return workflowstore.TaskPullHead{}, core.ErrReportStale
+		return core.ErrReportStale
 	}
-	return workflowstore.ReadTaskPullHead(ctx, tx, repository, number)
+	return nil
 }
 
 func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, slot *workflowstore.TaskSlot, placement *report.Placement, facts report.Facts) error {
 	submitted := facts.PullRequest
 	recordedMerge := submitted != nil && submitted.MergeCommit != ""
 	generated := attempt.Definition.Role == "merger" && slot != nil && slot.Serves != nil
-	converted := workflowstore.ConvertedMerger(attempt)
+	converted := workflow.ConvertedMerger(attempt)
 	if facts.Verdict == "fail" && (converted || generated && placement.PullRequest != 0) {
 		return legionkit.ValidateMergerReturn(workflow, attempt, placement, facts)
 	}
