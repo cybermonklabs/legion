@@ -57,6 +57,7 @@ var ErrSessionEnded = errors.New("the agent's session has ended")
 // starts a turn: it goes into the one that runs, or else into the next one.
 type Message struct {
 	ID     string
+	Key    string
 	Writer string
 	Blocks []acp.ContentBlock
 	Quiet  bool
@@ -65,9 +66,9 @@ type Message struct {
 // Conversation puts messages into the agent's conversation, in the order of the calls of Put.
 //
 // Only the launcher knows whether a message may start a turn now: a person's stop can hold it back. It says so in
-// its answer. A message that it took goes to it again only after a new join, and in the next turn after "dropped"
-// or after a stop: the launcher itself repeats what the model did not read. While the launcher takes no message at
-// all, the first one asks again for all, so they keep their order.
+// its answer. A message that it took goes to it again only after a new join, after "dropped", and in the next turn
+// after a stop that this program saw: the launcher itself repeats what the model did not read. While the launcher
+// takes no message at all, the first one asks again for all, so they keep their order.
 //
 // The launcher says each message once, when it has it and before it answers. Of one that it has from an earlier
 // connection it says nothing again. The lines of the agent's subagents come on the same connection, each with the
@@ -82,6 +83,7 @@ type Conversation struct {
 	current *handler
 	at      moment
 	runs    bool
+	stopped bool
 	worked  bool
 	closed  time.Time
 	session string
@@ -95,7 +97,6 @@ type entry struct {
 	Message
 	settled []func(refused string)
 	state   entryState
-	freed   bool
 	stops   int
 	dropped bool
 	had     bool
@@ -172,6 +173,18 @@ func (c *Conversation) TakeBack(id string) bool {
 		return false
 	}
 	c.open = slices.DeleteFunc(c.open, func(each *entry) bool { return each == e })
+	return true
+}
+
+// Forget offers a message no more, and answers whether it did: one that is on its way to the launcher stays. The
+// launcher can have the message already.
+func (c *Conversation) Forget(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.entry(id); e != nil && e.state == sending {
+		return false
+	}
+	c.open = slices.DeleteFunc(c.open, func(e *entry) bool { return e.ID == id })
 	return true
 }
 
@@ -337,18 +350,25 @@ func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 }
 
 func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session, e *entry) {
+	c.mu.Lock()
+	if c.entry(e.ID) != e {
+		c.mu.Unlock()
+		return
+	}
+	at := c.at
+	e.state, e.stops, e.dropped = sending, at.stops, false
+	c.mu.Unlock()
 	meta := map[string]any{legionacp.KeyDeliveryID: e.ID}
 	if e.Writer != "" {
 		meta[legionacp.KeyActingFor] = e.Writer
+	}
+	if e.Key != "" {
+		meta[legionacp.KeyMessageKey] = e.Key
 	}
 	blocks := e.Blocks
 	if !conn.Agent().AgentCapabilities.PromptCapabilities.Image {
 		blocks = slices.DeleteFunc(slices.Clone(blocks), func(b acp.ContentBlock) bool { return b.Image != nil })
 	}
-	c.mu.Lock()
-	at := c.at
-	e.state, e.stops, e.dropped = sending, at.stops, false
-	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
 	if errors.Is(err, acpclient.ErrIdle) && c.starts(e, at) {
 		err = c.prompt(ctx, session, e, blocks, meta, at)
@@ -375,7 +395,7 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	case err == nil && e.state == sending && c.at.stops == at.stops && !e.dropped:
 		e.state = sent
 	case err == nil && e.state == sending:
-		c.forATurn(e)
+		c.again(e)
 	case err == nil:
 	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost):
 	case c.entry(e.ID) != e || e.state == held || e.state == toSend:
@@ -395,19 +415,19 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	}
 }
 
-// forATurn offers the message in the turn that runs, else in the next one. The launcher can say "dropped" seconds
-// after a stop. When a turn has ended well by then, the stop holds nothing any more, and the message goes at once.
-func (c *Conversation) forATurn(e *entry) {
-	e.state = held
-	if c.runs || e.freed {
-		e.state = toSend
-	}
+// again offers a message that a stop took out of its turn. The launcher can say "dropped" seconds after the stop, and
+// turns can have ended since then that this program did not see. So the launcher's answer says whether the stop still
+// holds the message.
+func (c *Conversation) again(e *entry) {
+	e.state = toSend
 	c.change()
 }
 
+// took notes that the launcher has the message. When the last turn ended by a stop, which this program saw after it sent
+// the message, the message waits for the next turn. After a turn that ended otherwise, the launcher's next word decides.
 func (c *Conversation) took(e *entry) {
 	e.state, e.had = sent, true
-	if !c.runs && c.at.stops != e.stops {
+	if !c.runs && c.stopped && c.at.stops != e.stops {
 		e.state = held
 	}
 }
@@ -504,7 +524,7 @@ func (h *handler) Update(u acpclient.Update) {
 		case line.Update.State == messageWaiting:
 			e.state = kept
 		case line.Update.State == legionacp.MessageDropped && (e.state == sent || e.state == kept):
-			h.c.forATurn(e)
+			h.c.again(e)
 		case line.Update.State == legionacp.MessageDropped && e.state == sending:
 			e.dropped = true
 		}
@@ -523,11 +543,11 @@ func (h *handler) Update(u acpclient.Update) {
 		h.c.at.turns++
 		h.c.runs = false
 		stop := holdsBack(line.Update.StopReason)
+		h.c.stopped = stop
 		if stop {
 			h.c.at.stops++
 		}
 		for _, e := range h.c.open {
-			e.freed = !stop && (e.freed || line.Update.StopReason != legionacp.StopReasonFailed)
 			switch {
 			case e.state == held:
 				e.state = toSend

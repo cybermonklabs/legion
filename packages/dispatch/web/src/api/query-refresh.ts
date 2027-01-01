@@ -8,7 +8,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 
-import { queryScreenState } from "../features/shell/useQueriesOnScreen";
+import { queryScreenState } from "../hooks/useQueriesOnScreen";
 import { ApiError } from "./client";
 import {
   heldAfterSearchTimeout,
@@ -332,6 +332,9 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       const data = query.state.data;
       if (data !== undefined && check?.when.some((when) => when(data, query)) === true) {
         owe(state, query, check.requestedAt);
+        // Another listener may take the stale mark for this failure's own and clear it, as the
+        // "Referenced by" list does, so the debt stands until `drive` marks the query again.
+        state.owed.set(hash, Math.max(state.owed.get(hash) ?? -Infinity, check.requestedAt));
         if (check.named) putFirst(state, hash);
       }
     }
@@ -798,23 +801,30 @@ export function refreshQueries(
       Number(queryScreenState(queryClient, second.queryHash) === "on") -
       Number(queryScreenState(queryClient, first.queryHash) === "on")
   );
+  // Every drop comes before the first read: one query's read may send another's, and a later drop
+  // would cancel it. A drop cancels each fetch begun before it, so a fetch begun in its own
+  // millisecond pays what the query owes: the two times below keep the two apart.
+  const dropped = requestedAt - 1;
   for (const query of accepted) {
-    if (discard.has(query)) {
-      state.deferred.delete(query.queryHash);
-      const dataUpdateCount = Math.max(query.state.dataUpdateCount, Number(query.isFetched()));
-      void query.cancel({ silent: true });
-      // Keep isFetched true for settled reads so a loaded view can still draw its other reads.
-      keepingUnanswered(query, () =>
-        query.setState({
-          ...query.resetState,
-          data: undefined,
-          dataUpdateCount,
-          dataUpdatedAt: 0,
-          status: "pending",
-        })
-      );
-    }
-    owe(state, query, requestedAt);
+    if (!discard.has(query)) continue;
+    state.deferred.delete(query.queryHash);
+    const started = state.started.get(query.queryHash);
+    if (started !== undefined) state.started.set(query.queryHash, Math.min(started, dropped));
+    const dataUpdateCount = Math.max(query.state.dataUpdateCount, Number(query.isFetched()));
+    void query.cancel({ silent: true });
+    // Keep isFetched true for settled reads so a loaded view can still draw its other reads.
+    keepingUnanswered(query, () =>
+      query.setState({
+        ...query.resetState,
+        data: undefined,
+        dataUpdateCount,
+        dataUpdatedAt: 0,
+        status: "pending",
+      })
+    );
+  }
+  for (const query of accepted) {
+    owe(state, query, discard.has(query) ? dropped : requestedAt);
     drive(state, queryClient, query.queryHash);
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {
       listener();

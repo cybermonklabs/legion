@@ -1,22 +1,21 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
-import { Button, IconButton } from "@legion/design/ui";
-import { type RenderResult, waitFor, within } from "@testing-library/react";
+import {
+  type Actor,
+  type Artifact,
+  type ArtifactReview,
+  type Ask,
+  MAX_ISSUE_ADVANCES,
+  type Subscriber,
+} from "@legion/contracts";
+import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
+import { Button, Chip, IconButton } from "@legion/design/ui";
+import { type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
-import type {
-  Actor,
-  Artifact,
-  ArtifactReview,
-  Ask,
-  PrioritiesV2,
-  Subscriber,
-} from "../../api/types";
-import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
 import { Timestamp } from "../../components/list/age";
 import { ClaimChip } from "../../components/list/holder";
@@ -148,7 +147,7 @@ function githubAnswer(body: unknown): Response {
 interface Stubs {
   readonly defineWords: Mock<typeof api.defineWords>;
   readonly getArchitecture: Mock<typeof api.getArchitecture>;
-  readonly getArtifact: Mock<typeof api.getArtifact>;
+  readonly getArtifact: Mock<typeof api.getArtifactWithVersions>;
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
@@ -180,7 +179,7 @@ beforeEach(() => {
   stubs = {
     defineWords: spyOn(api, "defineWords"),
     getArchitecture: spyOn(api, "getArchitecture"),
-    getArtifact: spyOn(api, "getArtifact"),
+    getArtifact: spyOn(api, "getArtifactWithVersions"),
     getArtifactBlocks: spyOn(api, "getArtifactBlocks"),
     getArtifactText: spyOn(api, "getArtifactText"),
     getDocumentRead: spyOn(api, "getDocumentRead"),
@@ -244,7 +243,7 @@ function answerDefaults(stalledSeen?: number): void {
     entries: [],
     open_questions: [],
   });
-  stubs.getIssueSubscribers.mockResolvedValue([]);
+  stubs.getIssueSubscribers.mockResolvedValue({ rows: [] });
   stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   stubs.getReferences.mockResolvedValue({
     edges: [],
@@ -537,7 +536,7 @@ const MOUNTS: readonly Mount[] = [
       });
       if (requestChanges === undefined) throw new Error("no Request changes");
       await user.click(requestChanges);
-      await within(view.container).findByRole("dialog", { name: "Request changes" });
+      await screen.findByRole("dialog", { name: "Request changes" });
     },
   },
   {
@@ -550,7 +549,7 @@ const MOUNTS: readonly Mount[] = [
     outside: markdownBodies,
     settle: async (view, user) => {
       await user.click(within(view.container).getByRole("button", { name: "Changes requested" }));
-      const dialog = await within(view.container).findByRole("dialog", { name: "Reviews" });
+      const dialog = await screen.findByRole("dialog", { name: "Reviews" });
       await within(dialog).findByText("Please tighten the intro.");
       await settleReads();
     },
@@ -1395,12 +1394,8 @@ const chips: Mount = {
   name: "Chip, at rest and selected",
   node: () => (
     <>
-      <Chip onClick={() => undefined} selected={false} title="Mine">
-        Mine
-      </Chip>
-      <Chip onClick={() => undefined} selected title="All">
-        All
-      </Chip>
+      <Chip label="Mine" selected={false} title="Mine" />
+      <Chip label="All" selected title="All" />
     </>
   ),
   settle: () => Promise.resolve(),
@@ -1449,7 +1444,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   ],
   [
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
-    ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
+    ["Approved at version 3; the latest version is 5", "Say what needs to change."],
   ],
   [
     mountNamed("ApprovalChip, the Reviews dialog"),
@@ -1979,7 +1974,7 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
         ["Original", "Show the rewrite (w)"],
         ["Rewrite failed", `${REWRITE_FAILED_REASON} Try again (r)`],
       ] as const) {
-        expect(scope.getByRole("button", { description, name })).toBeTruthy();
+        expect(scope.getByRole("button", { name })).toHaveAccessibleDescription(description);
       }
     }
   );

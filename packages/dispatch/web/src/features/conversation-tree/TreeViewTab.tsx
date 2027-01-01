@@ -6,7 +6,7 @@ import type { ConversationNode } from "./conversation-wire";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
-import { useConversationTree } from "./useConversationTree";
+import { treeReadError, useConversationTree } from "./useConversationTree";
 import { TreeView, type TreeViewName, type TreeViewProps, type ViewPlan } from "./views/TreeView";
 
 const ASSEMBLED = new WeakMap<readonly ConversationNode[], AssembledTree>();
@@ -22,7 +22,7 @@ function assembledOnce(nodes: readonly ConversationNode[]): AssembledTree {
 interface DrawnProps extends Omit<TreeViewProps, "children"> {
   readonly titles: ReadonlyMap<string, string>;
   readonly visible: boolean;
-  readonly refreshFailed: boolean;
+  readonly refreshError: Error | undefined;
   readonly retrying: boolean;
   readonly onRetry: () => void;
 }
@@ -40,7 +40,7 @@ const DrawnView = memo(function DrawnView({
   onOpen,
   onRetry,
   plan,
-  refreshFailed,
+  refreshError,
   retrying,
   titles,
   tree,
@@ -57,7 +57,7 @@ const DrawnView = memo(function DrawnView({
         tree={tree}
         view={view}
       >
-        <TreeRefreshLine failed={refreshFailed} onRetry={onRetry} retrying={retrying} />
+        <TreeRefreshLine error={refreshError} onRetry={onRetry} retrying={retrying} />
       </TreeView>
     </TreeTitlesProvider>
   );
@@ -95,7 +95,7 @@ export default function TreeViewTab({
   if (read.error !== null && read.first === undefined) {
     return (
       <QueryError
-        error={read.error}
+        error={treeReadError(read.error)}
         message={TREE_WORDS.failed}
         onRetry={read.retry}
         retrying={read.retrying}
@@ -111,8 +111,8 @@ export default function TreeViewTab({
       onOpen={onOpen}
       onRetry={read.retry}
       plan={plan}
-      refreshFailed={read.refreshFailed}
-      retrying={read.refreshFailed && read.retrying}
+      refreshError={read.refreshError}
+      retrying={read.refreshError !== undefined && read.retrying}
       titles={titles}
       tree={tree}
       view={view}

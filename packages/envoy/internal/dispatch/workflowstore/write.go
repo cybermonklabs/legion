@@ -55,7 +55,7 @@ var (
 // number of the newest tuple the write appended as its payload. Every login that can connect to the
 // database can listen here, so the payload names no issue: IssuesOfSignals reads which one a number
 // stands for. The rows a run's write appends carry no source event (NoEvent), and the run's own
-// event is the route's (`step.recorded`, api/steps.go), so inside Dispatch a run write is heard
+// event is the route's (`step.recorded`, api/issues/steps.go), so inside Dispatch a run write is heard
 // here: the live hub listens on this channel to mark an open view of the issue's Legion state owed,
 // whose body carries the count IssueRunsRevision reads. PutStep sends it inside the write's own
 // transaction, so Postgres delivers it at the commit, to every Dispatch process that listens, and

@@ -168,8 +168,8 @@ describe("renderInbound delivery preserves scalars in ask questions", () => {
     });
     const { content } = renderInbound(raw, reader);
     const card = decode(content) as { envoy: { dispatch: Record<string, unknown> } };
-    expect(card.envoy.dispatch.previous).toBe(`${previousPrefix}\u2026`);
-    expect(card.envoy.dispatch.quote).toBe(`${quotePrefix}\u2026`);
+    expect(card.envoy.dispatch["previous"]).toBe(`${previousPrefix}\u2026`);
+    expect(card.envoy.dispatch["quote"]).toBe(`${quotePrefix}\u2026`);
   });
 
   test("a comment.created event truncates ask_question without splitting a surrogate pair", () => {
@@ -214,7 +214,7 @@ describe("renderInbound delivery preserves scalars in ask questions", () => {
     );
     const { content } = renderInbound(raw, reader);
     const card = decode(content) as { envoy: { dispatch: Record<string, unknown> } };
-    expect(card.envoy.dispatch.question).toBe(`${askQuestionPrefix}\u2026`);
+    expect(card.envoy.dispatch["question"]).toBe(`${askQuestionPrefix}\u2026`);
   });
 });
 

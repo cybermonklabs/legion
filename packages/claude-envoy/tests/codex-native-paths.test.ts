@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
+import { wssServers } from "@legion/envoy-client/test/path-token"
 import {
   cardTo,
   moveToNative,
@@ -10,14 +11,16 @@ import {
   startWithTurn,
   THREAD,
 } from "./codex-native-session"
-import { codexConversations, type Rollout } from "./codex-record-fixture"
+import { codexConversations, type Rollout, turnStarted } from "./codex-record-fixture"
 import { A, sharedCodexFixture } from "./codex-shared-fixture"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
+import { FakeNatsServer } from "./fake-nats-server"
 
 const open = codexConversations()
 const { startSharedAppServer } = sharedCodexFixture()
 
 const TEAM_TOPIC = "notifications.team.platform.all"
+const NO_NATIVE_SERVER = { ENVOY_NATIVE_NATS_URL: "" }
 
 async function showsOnRelay(run: NativeRun, journal: Rollout): Promise<void> {
   const sent = run.send({
@@ -50,14 +53,65 @@ test("the plugin's own standby names no path in its token requests, and opens th
   expect(trades.filter((form) => form.has("envoy_paths"))).toEqual([])
 })
 
-test("with the native path, a Codex that cannot take a queued message back names only the relay", async () => {
+test.each([
+  { who: "that cannot take a queued message back", launch: { native: { path: "legacy" } } },
+  {
+    who: "without a server for the native path",
+    launch: { env: NO_NATIVE_SERVER, native: { ...NATIVE, path: "legacy" } },
+  },
+] as const)("with the native path, a Codex $who names only the relay", async ({ launch }) => {
   const run = open(THREAD, { signsIn: true })
   const journal = run.rollout({ made: 1 })
-  await run.start(journal, { native: { path: "legacy" } })
+  await run.start(journal, launch)
   await showsOnRelay(run, journal)
   const { libraries, requests } = await run.native.look()
   expect(requests).toEqual([{ session: THREAD, request: { paths: ["legacy"] } }])
   expect(libraries).toEqual([])
+})
+
+test("where an answer names the native path and no server for it is set, neither path starts and Codex hears once why", async () => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  journal.append(turnStarted)
+  await run.start(journal, { env: NO_NATIVE_SERVER, native: NATIVE })
+  await run.until("the line to wait for the hook", () => run.waiting() > 0)
+  const told = await run.postToolUse()
+  expect(told.split("ENVOY_NATIVE_NATS_URL")).toHaveLength(2)
+  const { libraries, requests } = await run.native.look()
+  expect(requests).toEqual([{ session: THREAD, request: { paths: ["legacy"] } }])
+  expect([libraries, run.hubTokens(), run.registrations]).toEqual([[], [], []])
+})
+
+test("each path dials only the servers of its own setting", async () => {
+  const native = new FakeNatsServer({ nonce: crypto.randomUUID() })
+  try {
+    const run = open(THREAD, { signsIn: true })
+    const env = { ENVOY_NATIVE_NATS_URL: native.url }
+    await run.start(run.rollout({ made: 1 }), { env, native: NATIVE })
+    await run.until("the native path's dial", () => native.connects.length > 0)
+    expect(run.hubTokens()).toEqual([])
+    const dials = native.connects.length
+    await moveToRelay(run)
+    expect(run.hubTokens()).not.toEqual([])
+    expect(native.connects).toHaveLength(dials)
+  } finally {
+    native.stopNow()
+  }
+})
+
+test("the native path dials each wss server of its setting, and the relay none of them", async () => {
+  const native = wssServers()
+  try {
+    const run = open(THREAD, { signsIn: true })
+    const env = { ENVOY_NATIVE_NATS_URL: native.setting }
+    await run.start(run.rollout({ made: 1 }), { env, native: NATIVE })
+    await run.until("a dial of each native server", native.areDialled)
+    expect(run.hubTokens()).toEqual([])
+    await moveToRelay(run)
+    expect(run.hubTokens()).not.toEqual([])
+  } finally {
+    native.stop()
+  }
 })
 
 test("a session that Legion starts stays on the relay in a program with the native path", async () => {

@@ -128,6 +128,27 @@ func (s *RequestStatements) judge(t testing.TB, rows []string) indexReport {
 // of an outer query under a policy (CVE-2026-116327). An older server keeps the condition and so hides the loss.
 const firstJudgedServer = 180007
 
+func serverTooOld(ctx context.Context, q store.Queryer) (server string, tooOld bool, err error) {
+	if err := q.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int < $1`,
+		firstJudgedServer).Scan(&server, &tooOld); err != nil {
+		return "", false, fmt.Errorf("read the server's version: %w", err)
+	}
+	return server, tooOld, nil
+}
+
+// ServerLosesLeakyIndexConditions answers the version of q's server and whether it is PostgreSQL 18.7 or later. Only
+// there does a statement under a policy lose an index condition that applies a leaky function to a value of an outer
+// query, as production does. An older server keeps the condition, so LostIndexes finds no such loss there, and a
+// control that wants that loss cannot pass. It fails t where it cannot read the version.
+func ServerLosesLeakyIndexConditions(t testing.TB, q store.Queryer) (server string, loses bool) {
+	t.Helper()
+	server, tooOld, err := serverTooOld(t.Context(), q)
+	if err != nil {
+		t.Fatalf("storetest: %v", err)
+	}
+	return server, !tooOld
+}
+
 type indexReport struct {
 	server        string
 	tooOld        bool
@@ -197,12 +218,12 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "dispatch_projects_cover_all", reason: "deciding whether a list of projects covers every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_viewer_projects", reason: "while nothing is private, the projects of an open viewer are every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_agent_standings", reason: "finds the projects hidden from the reader among every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_session_hidden", reason: "finds whether a project of the session is hidden from the reader", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_hidden_projects", reason: "asks dispatch_viewer_projects, which reads every project for an open viewer while nothing is private", sizeBound: "one row per project, created by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_privacy_active", reason: "the newest preparation of each project decides whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "row_security_switch", function: "dispatch_role_for_build", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
 	{table: "row_security_switch", function: "dispatch_may_hide", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
 	{table: "project_privacy_preparations", function: "dispatch_viewer_projects", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
-	{table: "project_privacy_preparations", function: "dispatch_search_coverage", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_every_search_item_readable", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "projects", function: "dispatch_search_items", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_builtin_candidates", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
@@ -211,10 +232,9 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "dispatch_direct_message_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_message_search_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_condition_words", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_search_coverage", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "session_addressed_visible", reason: "finds whether the person of a limited reader sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
-	{table: "search_coverage_counts", function: "dispatch_search_coverage", reason: "sums every stored coverage count, as main does", sizeBound: "one row per kind, model and state"},
-	{table: "search_coverage_deltas", function: "dispatch_search_coverage", reason: "sums stored coverage deltas under its statement limit, as main does", sizeBound: "limit 100001 in the statement"},
+	{table: "artifact_versions", function: "document_version_words_may_wait", reason: "reads every version that still lacks its search words, by the index of those alone, and each version of the check's database lacks them", sizeBound: "a save leaves its words out only while less than 3 MB of text waits"},
 }, eventKeyExceptions()...)
 
 func eventKeyExceptions() []indexException {
@@ -230,15 +250,20 @@ func eventKeyExceptions() []indexException {
 // policies, with the tables that it loses it in. Only a test sends one as store.RequestRole: no server works under the
 // policies before these statements read as the owner. The change that moves one there takes it out of this list.
 var statementsBeforeTheOwnerReads = map[string][]string{
-	"internal/dispatch/api/issues.(*Server).ReadIssueParts": {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/api/issues.scanIssuePageV2":          {"events", "workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/asks.(*Reads).SaidBy":                {"artifacts", "asks", "issues", "projects"},
-	"internal/dispatch/asks.FactsUnchecked":                 {"artifacts", "events"},
-	"internal/dispatch/deliveryrank.(*Loaded).readInputs":   {"events", "workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/deliveryrank.readClosure":            {"events", "workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/goingrun.Create":                     {"issues", "projects"},
-	"internal/dispatch/refs.writeWindows":                   {"embeddings"},
-	"internal/dispatch/workflowstore.readTaskWorkflowFacts": {"artifact_reviews"},
+	"internal/dispatch/api/access.(*Server).agentLastActivity":     {"events"},
+	"internal/dispatch/api/access.(*Server).agentOpenAskCounts":    {"asks"},
+	"internal/dispatch/api/issues.(*Server).ReadIssueParts":        {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/api/issues/lists.scanIssuePageV2":           {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/asks.(*Reads).SaidBy":                       {"artifacts", "asks", "issues", "projects"},
+	"internal/dispatch/asks.FactsUnchecked":                        {"artifacts", "events"},
+	"internal/dispatch/deliveryrank.(*Loaded).readInputs":          {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/deliveryrank.readClosure":                   {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/goingrun.Create":                            {"issues", "projects"},
+	"internal/dispatch/issuetree.(*StoreSource).conversationNodes": {"artifacts", "asks", "comments", "messages"},
+	"internal/dispatch/refs.writeWindows":                          {"embeddings"},
+	"internal/dispatch/sessionanswers.PositionAt":                  {"asks", "events", "session_owners"},
+	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "messages", "session_owners"},
+	"internal/dispatch/workflowstore.readTaskWorkflowFacts":        {"artifact_reviews"},
 }
 
 func beforeTheOwnerReads(fault IndexFault, listed map[string][]string) bool {
@@ -342,9 +367,8 @@ func judgeProcessStatements(statements []requestStatement, bound time.Time) (ind
 	ctx, cancel := context.WithDeadline(context.Background(), bound)
 	defer cancel()
 	var report indexReport
-	if err := shared.admin.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int < $1`,
-		firstJudgedServer).Scan(&report.server, &report.tooOld); err != nil {
-		return indexReport{}, fmt.Errorf("read the server's version: %w", err)
+	if report.server, report.tooOld, err = serverTooOld(ctx, shared.admin); err != nil {
+		return indexReport{}, err
 	}
 	if report.tooOld {
 		return report, nil
@@ -511,7 +535,7 @@ func askStatements(ctx context.Context, tx pgx.Tx, statements []requestStatement
 	if _, err := tx.Exec(ctx, "set local role "+store.RequestRole); err != nil {
 		return nil, fmt.Errorf("become %s: %w", store.RequestRole, err)
 	}
-	if err := store.SetViewer(ctx, tx, store.Viewer{Open: true, Sees: catalog.projects}); err != nil {
+	if err := setViewer(ctx, tx, store.Viewer{Open: true, Sees: catalog.projects}); err != nil {
 		return nil, fmt.Errorf("give the plans a viewer: %w", err)
 	}
 	request, err := searchesOf(ctx, tx, statements, catalog.partial)

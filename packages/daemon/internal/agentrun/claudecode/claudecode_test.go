@@ -148,8 +148,18 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 			options := opened.Meta.Claude.Options
 			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || opened.Meta.SystemPrompt.Append != "You are the implementer." ||
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
-				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 4 {
+				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 6 {
 				t.Fatalf("the program got %s", requests[1].Params)
+			}
+			for subtype, what := range map[string]string{
+				"background_tasks_changed": "list of its background tasks",
+				"task_notification":        "word of the end of a task",
+			} {
+				if !slices.ContainsFunc(opened.Meta.Claude.Raw, func(kind map[string]string) bool {
+					return len(kind) == 2 && kind["type"] == "system" && kind["subtype"] == subtype
+				}) {
+					t.Errorf("the adapter does not pass on Claude Code's %s: %s", what, requests[1].Params)
+				}
 			}
 			if kept := opened.Meta.SystemPrompt.Snapshot; kept == nil || *kept {
 				t.Errorf("the program keeps the first system prompt of the conversation: %s", requests[1].Params)
@@ -159,6 +169,122 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				t.Fatalf("the program got the option %s (%v)", requests[2].Params, err)
 			}
 		})
+	}
+}
+
+// TestBusyFollowsTheListOfBackgroundTasks gives Claude Code's lists of its background tasks, each of which names all
+// that run: a task that is not ambient makes the program busy, and a start of the program forgets the last list,
+// because Claude Code sends none when it starts. A broken list never frees the actor: one with no array of tasks
+// changes nothing, and a task that does not say plainly that it is ambient counts.
+func TestBusyFollowsTheListOfBackgroundTasks(t *testing.T) {
+	t.Parallel()
+	const (
+		command  = `{"task_id":"b1","task_type":"local_bash","description":"sleep 45"}`
+		subagent = `{"task_id":"a1","task_type":"local_agent","subagent_type":"general-purpose","description":"Look"}`
+		watcher  = `{"task_id":"m1","task_type":"monitor_mcp","description":"watch","ambient":true}`
+		unclear  = `{"task_id":"m2","task_type":"monitor_mcp","description":"watch","ambient":"true"}`
+	)
+	list := func(tasks ...string) string {
+		return `{"type":"system","subtype":"background_tasks_changed","tasks":[` + strings.Join(tasks, ",") + `],"uuid":"u","session_id":"` + conversation + `"}`
+	}
+	claude, settings := prepare(t)
+	if claude.Busy() {
+		t.Fatal("the program is busy before Claude Code named a task")
+	}
+	for _, step := range []struct {
+		message string
+		busy    bool
+	}{
+		{list(command), true},
+		{list(command, subagent), true},
+		{list(subagent), true},
+		{list(watcher), false},
+		{list(watcher, subagent), true},
+		{`{"type":"system","subtype":"background_tasks_changed","uuid":"u","session_id":"` + conversation + `"}`, true},
+		{`{"type":"system","subtype":"background_tasks_changed","tasks":null,"uuid":"u","session_id":"` + conversation + `"}`, true},
+		{`{"type":"system","subtype":"background_tasks_changed","tasks":"a1","uuid":"u","session_id":"` + conversation + `"}`, true},
+		{`{"type":"user","subtype":"background_tasks_changed","tasks":[],"uuid":"u","session_id":"` + conversation + `"}`, true},
+		{list(), false},
+		{list("null"), true},
+		{list(), false},
+		{list(unclear), true},
+		{list(), false},
+		{list(command), true},
+	} {
+		if signal := raw(claude, step.message); !reflect.ValueOf(signal).IsZero() {
+			t.Errorf("the message %s says %+v of the turn, want nothing", step.message, signal)
+		}
+		if got := claude.Busy(); got != step.busy {
+			t.Fatalf("after the message %s the program is busy: %t, want %t", step.message, got, step.busy)
+		}
+	}
+	if _, err := claude.Open(t.Context(), agentruntest.Connect(t, &agentruntest.Agent{ConfigDir: settings.ConfigDir}), ""); err != nil {
+		t.Fatal(err)
+	}
+	if claude.Busy() {
+		t.Error("a new start of Claude Code has the list of the one before")
+	}
+}
+
+// TestBusyHoldsTheEndOfATaskUntilClaudeCodeTakesItUp plays the messages of Claude Code 2.1.355 at the end of a
+// background task, in the order in which it sent them: the word of the end, then a list without the task, then its
+// turn for the end. A command ends while Claude Code is idle, so a turn starts (running). A subagent ends while
+// Claude Code still runs, since it does not go idle while a background subagent runs, so the end goes into that
+// run. Either is over at the next idle, and the program stays busy until then: also right after running, which the
+// runner reads only after this program, so that a read of the gate in between finds the end still owed.
+func TestBusyHoldsTheEndOfATaskUntilClaudeCodeTakesItUp(t *testing.T) {
+	t.Parallel()
+	message := func(body string) string {
+		return `{"type":"system",` + body + `,"uuid":"u","session_id":"` + conversation + `"}`
+	}
+	state := func(s string) string { return message(`"subtype":"session_state_changed","state":"` + s + `"`) }
+	list := func(tasks string) string {
+		return message(`"subtype":"background_tasks_changed","tasks":[` + tasks + `]`)
+	}
+	ended := func(task, more string) string {
+		return message(`"subtype":"task_notification","task_id":"` + task + `","status":"completed","output_file":"/tmp/o","summary":"done"` + more)
+	}
+	const (
+		command  = `{"task_id":"b1","task_type":"local_bash","description":"sleep 45"}`
+		subagent = `{"task_id":"a1","task_type":"local_agent","subagent_type":"general-purpose","description":"Look"}`
+	)
+	claude, settings := prepare(t)
+	for _, step := range []struct {
+		message string
+		busy    bool
+	}{
+		{state("idle"), false},
+		{list(command), true},
+		{ended("b1", ""), true},
+		{list(""), true},
+		{state("running"), true},
+		{state("idle"), false},
+
+		{state("running"), false},
+		{list(subagent), true},
+		{ended("a1", ""), true},
+		{list(""), true},
+		{state("requires_action"), true},
+		{state("idle"), false},
+
+		{ended("b2", `,"reason":"unfinished_at_resume","status":"stopped"`), false},
+		{ended("m1", `,"ambient":true`), false},
+		{ended("b3", `,"reason":""`), true},
+		{state("running"), true},
+		{ended("b4", `,"reason":7`), true},
+		{state("idle"), false},
+		{ended("b5", ""), true},
+	} {
+		raw(claude, step.message)
+		if got := claude.Busy(); got != step.busy {
+			t.Fatalf("after the message %s the program is busy: %t, want %t", step.message, got, step.busy)
+		}
+	}
+	if _, err := claude.Open(t.Context(), agentruntest.Connect(t, &agentruntest.Agent{ConfigDir: settings.ConfigDir}), ""); err != nil {
+		t.Fatal(err)
+	}
+	if claude.Busy() {
+		t.Error("a new start of Claude Code owes the turn that the one before owed")
 	}
 }
 
@@ -772,5 +898,29 @@ func TestAnIDThatIsNoSessionIDNamesNoConversation(t *testing.T) {
 	}
 	if shown, err := claude.Shows(conversation, []string{"r1"}); shown.ID != "r1" || err != nil {
 		t.Errorf("Shows of the conversation's own ID = %+v, %v, want the prompt", shown, err)
+	}
+}
+
+func TestCallSaysWhatTheAdapterTellsOfATool(t *testing.T) {
+	t.Parallel()
+	const tool = `"_meta":{"claudeCode":{"toolName":"%s"}}`
+	for name, tc := range map[string]struct {
+		update string
+		want   agentrun.ToolCall
+	}{
+		"the start of a command": {`{"sessionUpdate":"tool_call","toolCallId":"toolu_1","rawInput":{},"status":"pending","title":"Terminal","kind":"execute",` + fmt.Sprintf(tool, "Bash") + `}`, agentrun.ToolCall{Name: "Bash"}},
+		"its input":              {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","rawInput":{"command":"make","timeout":600000},` + fmt.Sprintf(tool, "Bash") + `}`, agentrun.ToolCall{Name: "Bash", Deadline: 10 * time.Minute}},
+		"a limit without end":    {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","rawInput":{"command":"make","timeout":1e300},` + fmt.Sprintf(tool, "Bash") + `}`, agentrun.ToolCall{Name: "Bash", Deadline: 24 * time.Hour}},
+		"a negative limit":       {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","rawInput":{"command":"make","timeout":-5},` + fmt.Sprintf(tool, "Bash") + `}`, agentrun.ToolCall{Name: "Bash"}},
+		"a subagent":             {`{"sessionUpdate":"tool_call","toolCallId":"toolu_1","rawInput":{},` + fmt.Sprintf(tool, "Agent") + `}`, agentrun.ToolCall{Name: "Agent", Waits: true}},
+		"a wait for a job":       {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","rawInput":{"task_id":"b1","block":true,"timeout":30000},` + fmt.Sprintf(tool, "TaskOutput") + `}`, agentrun.ToolCall{Name: "TaskOutput", Waits: true, Deadline: 30 * time.Second}},
+		"a tool of a server":     {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","rawInput":{"timeout":5},` + fmt.Sprintf(tool, "mcp__db__query") + `}`, agentrun.ToolCall{Name: "mcp__db__query"}},
+		"another form of input":  {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","rawInput":{"timeout":"soon"},` + fmt.Sprintf(tool, "Bash") + `}`, agentrun.ToolCall{Name: "Bash"}},
+		"an answer":              {`{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"completed"}`, agentrun.ToolCall{}},
+	} {
+		claude, _ := prepare(t)
+		if got := claude.Call(acpclient.Update{Raw: json.RawMessage(`{"sessionId":"c-1","update":` + tc.update + `}`)}); got != tc.want {
+			t.Errorf("%s says %+v, want %+v", name, got, tc.want)
+		}
 	}
 }

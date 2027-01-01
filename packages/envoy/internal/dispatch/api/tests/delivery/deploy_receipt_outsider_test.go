@@ -22,7 +22,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheKeyedDeployRead(t *testing.T
 	commit := fmt.Sprintf("%040d", pull)
 	apitest.WriteHeadOnBase(t, rig.Database, receiptRepo, pull, commit, "open", issue, "main")
 	apitest.SeedExec(t, rig.Database, "the pull request's title", `update pull_request_heads set title = 'feat: narwhal export' where number = $1`, pull)
-	rig.post("v2", receiptSession, receiptBody(receiptProgram, commit, "vault-apply", appliedHoursAgo(1)), http.StatusCreated)
+	rig.post(receiptSession, receiptBody(receiptProgram, commit, "vault-apply", appliedHoursAgo(1)), http.StatusCreated)
 
 	targets := []string{
 		"/api/v1/deploys?repo=example-org%2Fdeployment" + receiptQuery(receiptProgram, "vault-apply"),

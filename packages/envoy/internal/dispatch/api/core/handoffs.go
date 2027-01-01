@@ -38,17 +38,9 @@ func ProjectHandoffIdentities(ctx context.Context, q Queryer, issue string, rows
 		return nil
 	}
 	viewer, _ := ViewerFrom(ctx)
-	visibleRows, err := q.Query(ctx, access.RosterSessionsSQL, sessions, access.VisibilityArgument(viewer))
+	visible, err := access.SeenSessions(ctx, q, sessions, viewer)
 	if err != nil {
 		return fmt.Errorf("read handoff session visibility: %w", err)
-	}
-	visible := make(map[string]bool, len(sessions))
-	var session string
-	if _, err := pgx.ForEachRow(visibleRows, []any{&session}, func() error {
-		visible[session] = true
-		return nil
-	}); err != nil {
-		return fmt.Errorf("collect visible handoff sessions: %w", err)
 	}
 	for _, row := range rows {
 		if row.StepSession != nil && !visible[*row.StepSession] {

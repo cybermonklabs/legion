@@ -6,13 +6,13 @@
 @@ -70,7 +70,7 @@
  }
  
- func (h Hub) compare(ctx context.Context, client kubernetes.Interface, port int) (digest string, err error) {
+ func (h Hub) compare(ctx context.Context, client kubernetes.Interface, port int, stores []natscensus.Store) (digest string, err error) {
 -	names, _, err := h.servers(ctx, client)
 +	names, gap, err := h.servers(ctx, client)
  	if err != nil {
  		return "", err
  	}
-@@ -83,7 +83,7 @@
+@@ -84,7 +84,7 @@
  			return []byte(file.AuthConf), err
  		},
  		Read: func(ctx context.Context) ([]natscensus.ServerAccounts, error) {

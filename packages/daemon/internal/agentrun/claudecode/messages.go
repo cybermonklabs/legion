@@ -21,6 +21,7 @@ const (
 	noSession      = -32002
 	claudeIsGone   = "Please start a new session."
 	internalPrefix = "Internal error: "
+	longestTimeout = float64(24 * time.Hour / time.Millisecond)
 )
 
 type turn struct {
@@ -117,9 +118,39 @@ func (c *Claude) Nested(update acpclient.Update) bool {
 	return json.Unmarshal(update.Raw, &params) == nil && params.Update.Meta.Claude.Parent != ""
 }
 
+var waiting = []string{"Agent", "Task", "TaskOutput", "Workflow"}
+
+// Call gives the tool of a call as the adapter names it, and the time limit in its input, in milliseconds. A
+// call starts with an empty input, and an update brings the whole one.
+func (c *Claude) Call(update acpclient.Update) agentrun.ToolCall {
+	var params struct {
+		Update struct {
+			Input struct {
+				Timeout float64 `json:"timeout"`
+			} `json:"rawInput"`
+			Meta struct {
+				Claude struct {
+					Tool string `json:"toolName"`
+				} `json:"claudeCode"`
+			} `json:"_meta"`
+		} `json:"update"`
+	}
+	_ = json.Unmarshal(update.Raw, &params)
+	tool := params.Update.Meta.Claude.Tool
+	read := agentrun.ToolCall{Name: tool, Waits: slices.Contains(waiting, tool)}
+	if tool == "Bash" || tool == "TaskOutput" {
+		read.Deadline = time.Duration(max(0, min(params.Update.Input.Timeout, longestTimeout))) * time.Millisecond
+	}
+	return read
+}
+
 // Extension reads Claude Code's own messages, which the adapter passes on. A result that names a
 // prompt answers it, and so does one whose work Claude Code did not start itself: the adapter tells
-// them apart in the same way.
+// them apart in the same way. A list of the background tasks names all that run, so it takes the
+// place of the one before. Each task in it counts unless it says that it is ambient; a list with
+// no array of tasks changes nothing, so that a broken one can only hold the actor, never free it.
+// The end of a task that is not ambient, and that Claude Code tells with no reason, is owed a turn
+// until Claude Code's next idle (see Busy).
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -144,11 +175,40 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		if message.State == "running" {
 			c.turn = turn{}
 		}
+		if message.State == "idle" {
+			c.owed = false
+		}
 		return agentrun.Signal{Running: message.State == "running", Idle: message.State == "idle"}
 	case message.Type == "command_lifecycle" && message.State == "started":
 		return agentrun.Signal{Took: message.Command}
 	case message.Subtype == "api_retry":
 		c.turn.status = message.Status
+	case message.Type == "system" && message.Subtype == "background_tasks_changed":
+		var list struct {
+			Tasks *[]json.RawMessage `json:"tasks"`
+		}
+		if json.Unmarshal(raw.Message, &list) != nil || list.Tasks == nil {
+			return agentrun.Signal{}
+		}
+		c.jobs = 0
+		for _, entry := range *list.Tasks {
+			var task struct {
+				Ambient any `json:"ambient"`
+			}
+			if json.Unmarshal(entry, &task) != nil || task.Ambient != true {
+				c.jobs++
+			}
+		}
+	case message.Type == "system" && message.Subtype == "task_notification":
+		var ended struct {
+			Reason  any `json:"reason"`
+			Ambient any `json:"ambient"`
+		}
+		err := json.Unmarshal(raw.Message, &ended)
+		reason, _ := ended.Reason.(string)
+		if err != nil || ended.Ambient != true && reason == "" {
+			c.owed = true
+		}
 	case message.Type == "result":
 		var ended result
 		if json.Unmarshal(raw.Message, &ended) != nil {

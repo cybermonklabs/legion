@@ -335,7 +335,7 @@ func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
 		t.Fatalf("no tester of %s registered before its result", r.key)
 	}
 	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]any{
-		"actor": map[string]string{"kind": "session", "id": tester.session}, "check": check, "role": "tester",
+		"actor": map[string]string{"kind": "session", "id": tester.session}, "check": check,
 		"verdict": verdict, "commit": commit, "surface": "cli", "run": "go test ./internal/widgets/", "observed": "the widgets reported " + verdict,
 		"negative_control": "a widget built broken fails go test ./internal/widgets/",
 	})
@@ -1000,6 +1000,10 @@ func (g *doneByChecksGitHub) open(number int, branch, head string) {
 }
 
 func (g *doneByChecksGitHub) openOn(number int, branch, head, base string) {
+	g.putRigPull(number, branch, head, base, false)
+}
+
+func (g *doneByChecksGitHub) putRigPull(number int, branch, head, base string, closed bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now().Add(-g.options.pullAge)
@@ -1012,15 +1016,19 @@ func (g *doneByChecksGitHub) openOn(number int, branch, head, base string) {
 	}
 	g.parents[head] = []string{parent}
 	g.refs[branch] = head
-	g.pulls[number] = &doneByChecksPullRequest{rigGitHubPull: rigGitHubPull{number: number, branch: branch, head: head, base: base, openedAt: now, updatedAt: now, repository: g.options.repository}}
+	g.pulls[number] = &doneByChecksPullRequest{rigGitHubPull: rigGitHubPull{number: number, branch: branch, head: head, base: base, openedAt: now, updatedAt: now, repository: g.options.repository, closed: closed}}
 	g.opened = append(g.opened, number)
+}
+
+func (g *doneByChecksGitHub) seedRigBasePull(base record.PullRequest) {
+	g.putRigPull(base.Number, base.Branch, base.HeadSHA, base.Base, base.State == record.PullRequestClosed)
 }
 
 func (g *doneByChecksGitHub) merge(number int, commit string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	pull, held := g.pulls[number]
-	if !held || pull.merged {
+	if !held || pull.merged || pull.closed {
 		g.t.Fatalf("GitHub merged pull request #%d, which is not open", number)
 	}
 	now := time.Now()
@@ -1109,7 +1117,8 @@ func (g *doneByChecksGitHub) pullsRoute(w http.ResponseWriter, r *http.Request) 
 	listed := []any{}
 	for _, number := range g.opened {
 		pull := g.pulls[number]
-		if state == "open" && pull.merged || state == "closed" && !pull.merged || named && pull.branch != branch {
+		closed := pull.closed || pull.merged
+		if state == "open" && closed || state == "closed" && !closed || named && pull.branch != branch {
 			continue
 		}
 		listed = append(listed, g.pullAnswer(pull))

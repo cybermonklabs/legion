@@ -76,6 +76,7 @@ export interface PendingSync {
   synced(): Promise<void>;
   saved(): Promise<SaveOutcome>;
   unconfirmed(): { at: number; update: Uint8Array }[];
+  awaitsAnswer(): boolean;
   mayCollect(): boolean;
   refusalSeen(seed: ReadonlyMap<number, number> | undefined): void;
   refused(): Promise<RefusalOutcome>;
@@ -1153,6 +1154,9 @@ export function startPendingSync({
       const first = recorded.findIndex((entry) => entry.durable !== true);
       return first === -1 ? [] : recorded.slice(first).map(({ at, update }) => ({ at, update }));
     },
+    awaitsAnswer() {
+      return !readOnly && holdsUnanswered();
+    },
     mayCollect() {
       return !keeping && !restoring;
     },
@@ -1236,6 +1240,7 @@ export function startPendingSync({
             await keepInMemory(artifactId, keptRows, deleteCount, writer);
           }
           if (
+            recoveryParks.length > 0 ||
             unstored.some(
               (entry, index) => entry.stored === false && !tainted[stored.length + index]
             )

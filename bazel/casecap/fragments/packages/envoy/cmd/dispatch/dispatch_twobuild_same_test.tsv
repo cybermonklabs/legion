@@ -10,7 +10,7 @@
 ["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120
 ["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120
 ["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120
-["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]	120
+["TestATokenThePreviousBuildMintedExpiresNinetyDaysAfterItsMint"]	120
 ["TestBothBuildsWriteOneDatabaseAtOnce"]	120
 ["TestEachBuildAloneAnswersTheReferencesRoutesAlike"]	120
 ["TestEachBuildReadsEveryVersionTheOtherWrites"]	120
@@ -22,7 +22,6 @@
 ["TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe"]	120
 ["TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep"]	120
 ["TestThePreviousBuildKeepsADueDateItDoesNotKnow"]	120
-["TestThePreviousBuildRanksByBoardRankAloneThroughTheCutoverAndItsRollback"]	120
 ["TestThePreviousBuildReadsAStoreHoldingReferencesPublished"]	120
 ["TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated"]	120
 ["TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild"]	120
@@ -38,7 +37,6 @@
 ["TestTwoBuildsKeepThePriorityMembersEqualToTheWalk"]	120
 ["TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears"]	120
 ["TestTwoBuildsPassMessagesBothWays"]	120
-["TestTwoBuildsReadAndEditEachOthersDocuments"]	120
 ["TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent"]	120
 ["TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone"]	120
 ["TestTwoBuildsRollBackToTheEarlierBuildAndFindNothingDeleted"]	120

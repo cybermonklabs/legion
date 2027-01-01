@@ -204,7 +204,7 @@ const PlainPunctuationForTest = PlainPunctuation
 
 var PlainWordForTest = plainWord
 
-const ResultsReadConcurrencyForTest = resultsReadConcurrency
+const CommitPullReadConcurrencyForTest = commitPullReadConcurrency
 
 var SubjectStateForTest = SubjectState
 
@@ -212,4 +212,17 @@ var VerifiedCIRecordForTest = verifiedCIRecord
 
 func PreparedCloseChecksForTest(ctx context.Context, q core.Queryer, artifactID, markdown string, version int) ([]displaymodel.CheckBlock, error) {
 	return ProjectedCheckBlocks(ctx, q, &IssueStateVerification{Artifact: artifactID, Markdown: markdown, Version: version}, nil)
+}
+
+// ReadCheckAtHeadForTest derives the CI result and its standing at the named pull request head.
+func ReadCheckAtHeadForTest(ctx context.Context, s *core.Server, issue, head string, check displaymodel.CheckBlock, claims *GateOpenHeads, gate *CiGate) (displaymodel.CheckBlock, int, error) {
+	checks := []displaymodel.CheckBlock{check}
+	reader := NewComparisonReader(s, head, false, map[string]core.RepositoryAnswer{})
+	reader.gateHeads = claims
+	reader.Learn(ctx, checks)
+	if err := reader.PrepareAnswers(ctx, issue, checks, gate); err != nil {
+		return checks[0], 0, err
+	}
+	_, err := reader.Answer(ctx, &checks[0])
+	return checks[0], len(reader.HeadCI[check.BlockID]), err
 }

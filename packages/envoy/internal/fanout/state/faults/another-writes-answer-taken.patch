@@ -1,12 +1,14 @@
 --- a/packages/envoy/internal/fanout/state/state.go
 +++ b/packages/envoy/internal/fanout/state/state.go
-@@ -215,9 +215,6 @@
- 		return s.js.PublishMsg(ctx, &nats.Msg{Subject: "$KV." + s.kv.Bucket() + "." + w.key, Header: header, Data: w.body}, jetstream.WithRetryAttempts(0))
- 	})
+@@ -192,8 +192,9 @@
+ }
+ 
+ func (s *State) send(ctx context.Context, w write) (Answer, error) {
+-	known := max(w.revision, w.keyAt)
+-	ack, err := unanswered.Write(ctx, s.js, &nats.Msg{Subject: s.subject(w.key), Header: s.header(w), Data: w.body}, "KV_"+s.kv.Bucket(), known, s.limit())
++	ack, err := unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (*jetstream.PubAck, error) {
++		return s.js.PublishMsg(ctx, &nats.Msg{Subject: s.subject(w.key), Header: s.header(w), Data: w.body}, jetstream.WithRetryAttempts(0))
++	})
  	if err == nil {
--		err = unanswered.Acked(ack, "KV_"+s.kv.Bucket(), w.revision)
--	}
--	if err == nil {
  		return Answer{Outcome: Stored, Seq: ack.Sequence}, nil
  	}
- 	s.mu.Lock()

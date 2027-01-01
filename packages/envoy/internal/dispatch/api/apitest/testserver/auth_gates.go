@@ -285,13 +285,13 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 			apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
 			return response
 		}},
-		{What: "the same approval, sent again", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: approve},
+		{What: "the same approval, sent again", Gate: "going.(*Server).ownGoingRun", Status: http.StatusOK, Send: approve},
 		{What: "what its rows name, read again", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: approve},
 		{What: "their sign-in, read again", Gate: "going.(*Server).OwnGoingSignInStands", Status: http.StatusOK, Send: approve},
-		{What: "a person's stream of a run's events", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's stream of a run's events", Gate: "going.(*Server).ownGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/events", nil, "")
 		}},
-		{What: "a person's start of a run, sent again", Gate: "going.(*Server).RequireStartedRun", Status: http.StatusCreated, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's start of a run, sent again", Gate: "going.(*Server).ownGoingRun", Status: http.StatusCreated, Send: func() *httptest.ResponseRecorder {
 			again := start()
 			if !apitest.Replayed(again) {
 				t.Errorf("the start sent again is not the kept answer: %s", again.Body.String())

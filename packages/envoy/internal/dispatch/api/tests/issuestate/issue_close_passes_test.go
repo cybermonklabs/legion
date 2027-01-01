@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -130,6 +131,7 @@ func newCloseRig(t *testing.T) *closeRig {
 		here := deps
 		here.Store, here.Identity = database, apitest.HeaderIdentity(database)
 		rig.closing = docs.New(here)
+		rig.closing.SetSettlementHoldForTest(apitest.PastTheRun)
 		rig.closing.AfterSettleLockForTest(func(room string) {
 			if room == rig.hooks.holdSettlementOf {
 				testwait.Span(t, time.Until(rig.hooks.budgetEnds)+time.Second, "the pass ends its budget by the clock while this document settles")
@@ -628,10 +630,65 @@ func clearIndexVersions(t *testing.T, database *store.Store, documents []string)
 	}
 }
 
+func copyArtifacts(t *testing.T, database *store.Store, sources, names []string) []string {
+	t.Helper()
+	made, slugs := make([]string, len(names)), make([]string, len(names))
+	for index, name := range names {
+		made[index], slugs[index] = uuid.NewString(), model.ArtifactSlug(name)
+	}
+	type rows struct{ table, ofTheSource, changed string }
+	copied := []rows{
+		{"artifacts", `held.id = source.id`, `'slug', made.slug, 'name', made.name`},
+		{"refs", `held.from_kind = 'artifact' and held.from_id = source.id::text`, ``},
+		{"graph_nodes", `split_part(held.id, '#', 1) = source.ref_key`, ``},
+		{"graph_tuples", `split_part(held.from_id, '#', 1) = source.ref_key`, `'seq', nextval('graph_tuples_seq_seq')`},
+	}
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		listed, err := tx.Query(ctx, `
+			select attrelid::regclass::text from pg_attribute join pg_class on pg_class.oid = attrelid
+			where relkind in ('r', 'p') and not relispartition and relnamespace = 'public'::regnamespace
+				and attname = 'artifact_id' and atttypid = 'uuid'::regtype
+				and relname <> all ('{events,search_term_queue,user_threads}')`)
+		if err != nil {
+			return err
+		}
+		tables, err := pgx.CollectRows(listed, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, table := range tables {
+			copied = append(copied, rows{table, `held.artifact_id = source.id`, `'id', gen_random_uuid(), 'doc_update_row',
+				case when to_jsonb(held)->>'doc_update_row' is not null then pg_current_xact_id()::xid::text end`})
+		}
+		for _, of := range copied {
+			if _, err := tx.Exec(ctx, `
+				insert into `+of.table+`
+				select written.*
+				from unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[]) made(source, id, slug, name)
+				join artifacts source on source.id = made.source
+				join `+of.table+` held on `+of.ofTheSource+`
+				cross join lateral jsonb_populate_record(null::`+of.table+`, replace(replace(to_jsonb(held)::text,
+					source.id::text, made.id::text), source.ref_key, source.issue_key || '/' || made.slug)::jsonb
+					|| jsonb_build_object(`+of.changed+`)) written`, sources, made, slugs, names); err != nil {
+				return fmt.Errorf("%s: %w", of.table, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("copy the rows of %d artifacts: %v", len(names), err)
+	}
+	return made
+}
+
 func statementsOnANewProcess(t *testing.T, database *store.Store, route closeRoute, issue, status string) int64 {
 	t.Helper()
 	logged, logger := apitest.ServerLog()
 	handler, documents := otherProcess(t, storetest.Reopened(t, database, func(*pgxpool.Config) {}), docs.Deps{Settle: time.Hour, Logger: logger})
+	documents.LeaveOwedSettlementsAtStopForTest()
 	apitest.RunDocumentRoomSync(t, database, documents)
 	apitest.RequireTaken(t, "move "+issue+" to "+status, route.send(t, handler, issue, status), http.StatusOK)
 	return accesslogtest.Timings(t, apitest.OneAccessLogLine(t, logged, 0))[1]
@@ -675,33 +732,39 @@ func closeStatements(t *testing.T, route closeRoute, questions ...string) {
 	}
 	for _, size := range []int{small, larger} {
 		issue := apitest.CreateInteractionIssue(t, handler, fmt.Sprintf("OF%d", size), "A close of many documents", "Context\n")
-		copied := issue.PrimaryArtifactID
-		var others, cleared []string
-		for index := range size - 1 {
+		attached := make([]string, kinds, size-1)
+		for index := range attached {
 			content := "Context\n"
-			if index%kinds == createdEmpty {
+			if index == createdEmpty {
 				content = ""
 			}
-			copied = apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, fmt.Sprintf("document-%d.md", index), content).Artifact.ID
-			if index < size-2 {
-				others = append(others, copied)
-			}
-			switch index % kinds {
-			case emptiedByAnEdit:
-				apitest.RequireTaken(t, "empty document "+copied, deleteText(t, handler, copied, "Context"), http.StatusOK)
-			case indexCleared:
-				cleared = append(cleared, copied)
-			}
+			attached[index] = apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, fmt.Sprintf("document-%d.md", index), content).Artifact.ID
 		}
-		for index := range size {
-			apitest.UploadImage(t, handler, issue.Key, fmt.Sprintf("image-%d.png", index), fmt.Sprintf("pixels-%d", index))
-		}
+		apitest.RequireTaken(t, "empty a document", deleteText(t, handler, attached[emptiedByAnEdit], "Context"), http.StatusOK)
+		image := apitest.UploadImage(t, handler, issue.Key, "image-0.png", "pixels").Artifact.ID
 		askIn := func(documents ...string) {
 			t.Helper()
 			for _, document := range documents {
 				apitest.RequireTaken(t, "ask in document "+document, insertAtTheEnd(t, handler, document, question(mainQuestion, "Ship it?")), http.StatusOK)
 			}
 			settle(issue.Key)
+		}
+		settle(issue.Key)
+		if slices.Contains(questions, copies) {
+			askIn(issue.PrimaryArtifactID)
+			askIn(attached...)
+		}
+		var sources, names []string
+		for index := kinds; index < size-1; index++ {
+			sources, names = append(sources, attached[index%kinds]), append(names, fmt.Sprintf("document-%d.md", index))
+		}
+		for index := 1; index < size; index++ {
+			sources, names = append(sources, image), append(names, fmt.Sprintf("image-%d.png", index))
+		}
+		attached = append(attached, copyArtifacts(t, database, sources, names)[:size-1-kinds]...)
+		var cleared []string
+		for index := indexCleared; index < len(attached); index += kinds {
+			cleared = append(cleared, attached[index])
 		}
 		for _, stage := range []struct {
 			name string
@@ -711,12 +774,9 @@ func closeStatements(t *testing.T, route closeRoute, questions ...string) {
 			{noBlock, func() { apitest.CreateSessionAsk(t, handler, issue.Key, "Which region?") }},
 			{blockAndCopy, func() {
 				askIn(issue.PrimaryArtifactID)
-				askIn(copied)
+				askIn(attached[len(attached)-1])
 			}},
-			{copies, func() {
-				askIn(issue.PrimaryArtifactID)
-				askIn(append(others, copied)...)
-			}},
+			{copies, func() {}},
 		} {
 			if !slices.Contains(questions, stage.name) {
 				continue

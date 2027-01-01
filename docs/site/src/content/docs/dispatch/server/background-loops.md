@@ -10,8 +10,9 @@ The goroutine that runs them also reads and pings the listener's connection, so 
 Each process reads every 125 ms how far the event log has come, and wakes its own readers of the log.
 A notification can be lost, and every transaction that sends one takes the same lock at its commit, so a reader of the log must not depend on one.
 Register a new reader of the log on the process's shared listener for `events.EventsChannel`, which that wake signals, instead of giving it a listener of its own.
-The shared listener sends no `LISTEN` for that channel, though the insert triggers still notify it: with both, each commit would wake each reader twice, once for the notification and once for the read.
+The shared listener sends no `LISTEN` for that channel, because no write notifies it.
 A loop that reads `search_items_queue` registers for `events.SearchQueueChannel`, which that wake also signals while the queue holds a row, so a row that waits wakes no other reader.
+The builders of the missing search words of document versions ([backfills](/legion/dispatch/server/backfills/#the-search-words-of-document-versions)) register for it too, because every save of a document adds a row to that queue.
 That wake follows a safe horizon that only the wake reads, so a loop that stores a cursor also asks for another pass itself while `Horizon.HeldBack` says that its own horizon is held back.
 The wake also repeats with nothing new to read, for as long as an open write holds that horizon back, so a new loop that pauses after a failure must look for new work before a wake ends its pause.
 A read that says whether an open write still holds the log back costs PostgreSQL several times what the plain read does, so once a write has held it back for 250 ms, the process makes it every 250 ms only.
@@ -51,16 +52,17 @@ A `test` handoff does not wait for that settler, because Dispatch stores a `503 
 The handoff stores no serial of the check states either, because results that the tester just recorded can still change those states.
 The tester wait notices take no lease either: a pass writes an issue's notices under the issue's owner lock, after it reads there which reports have no notice yet, and a notice's delivery intent carries the report's own dedupe id, so two processes, a restart or a pass tried again send each notice once.
 Passes run about a minute apart, so a notice comes at most about a minute after the report's ten minutes have passed; a report's age comes from its own `received_at`, which each write of a report sets, an import's and an earlier build's included, and which a report that waited across the release takes back from its acceptance event or from the handoff an import converted it from.
+The workflow snapshot sends that `received_at` with each attempt's report, so a daemon that reads it measures a report's age on the same clock; a snapshot from a Dispatch before that field has none, and the daemon reads no time.
 Each issue waits at most five seconds for its turn at the owner lock, and the issues go in a new order each pass, so an issue whose lock another writer holds delays the others by no more and gets its notice on a later pass; the notices themselves are written under the pass's deadline of a minute.
 The deploy fan-out also scans on a timer, because a pass that failed, or a deploy whose notification reached no process, would otherwise wait for the next deploy, restart or listener reconnect.
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
+A settlement that was stopped at its time limit stores there how often that happened and when it is due again, and the resumption goes by that time.
 It also settles a live, readable document that nobody opens, whether or not its issue is closed, because that document's last edits would otherwise stay unsettled.
 A document with no room left under the 1,048,576 items that ygo decodes in one update stays owed, until an edit or upload through the API rebuilds the document's history without its deleted items, or the document is loaded again after compaction merged enough of them.
 The passes try such a document again ten minutes after its last try, and each try logs one warning.
 They wait because a try opens the document, and Dispatch refuses an edit that must rebuild the history while the document is open.
 The comment-list warm-up starts after a random wait, to spread the work of processes that one deploy starts.
-At its start, a process moves the rows that wait in the outbox of the delivery change log, because a process that stopped between a commit and its own move leaves rows there.
 
 ## Embeddings and search
 
@@ -101,17 +103,12 @@ A command that parses or writes documents must install the store's block schema,
 
 ## The delivery change log
 
+Triggers of the delivery tables log each change in `delivery_changes`, and those of `issue_facts` and `issue_filings` log theirs in `delivery_changes_pending`.
+This server reads neither table, moves no row from one to the other and deletes no row of them.
+It still builds the index `delivery_changes_ref` of `delivery_changes` in the background where that index is missing, and where the table is missing too, each process logs that failed build once, with SQLSTATE 42P01.
 This server computes no row of `issue_facts`, `issue_filings`, `issue_facts_cursor` or `issue_facts_computed` and adds none, and the four tables stay in the schema.
 A process of an earlier release can still write them during a roll.
-Each such write of a fact or a filing puts its change in `delivery_changes_pending` and not in the change log, because an insert into the log holds the log's lock to its commit, and a long write would make the delivery intake wait.
-A move of those changes into the log only tries the log's lock, so that a reader or a start never stands behind the open write of another owner.
-One mover for each process (`delivery.ChangeMover`) then waits for the lock on behalf of all its readers, so that a long write costs one connection and not one for each reader.
-The live pages do not wait for that move.
 While a process of an earlier release runs, or a rollback to its release can come, a reset of `events` must delete the rows of the four tables too, in the same transaction or after it, because the positions of the old log can stand above the ids that the new log gives out, and that process would then pass over those events.
-
-A missing row of the delivery change log is no proof of a lost change, because retention deletes old rows.
-`delivery.CursorLost` therefore counts a missing row as a loss only when the row was younger than `ChangeRetention`, or when no read has reached the end of the log for longer than that.
-A log whose newest row is below the cursor is a loss too, because the log was reset.
 
 ## The Legion state intake
 
@@ -221,7 +218,7 @@ An unsubscribe does not wait for a callback that is still running, so the intake
 
 ## The delivery reconcile and the architecture import
 
-The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries and of the delivery change log before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads, records deliveries and logs their changes.
+The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads and records deliveries.
 It also does the work of the kept pushes and settlements before that read, because neither needs the settings.
 The rule of the intake says which failures give a kept event up; after any other, the event waits for a later pass, until it is 28 days old.
 A pass takes the 100 events that have waited longest for their next attempt, and moves each one that stays to a later time, so that events that cannot be applied do not hold up the others.

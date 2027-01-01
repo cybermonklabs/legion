@@ -32,7 +32,7 @@ const FirstLockTimeout = 2 * time.Second
 // virtualxid, for every transaction in its database whose snapshot is older than its own, and a
 // DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock on its table.
 // Serving pods run search statements of up to 15 s all the time (SearchStatementBound in
-// internal/dispatch/api/search/searchkit/search.go), and production records statements of up to 165.2 s
+// internal/dispatch/api/search/searchkit/search_bounds.go), and production records statements of up to 165.2 s
 // (max_exec_time in pg_stat_statements), so the bound is five minutes, above both. It does not
 // bound a transaction: one that runs several statements, or one of the serving process's loops
 // whose transactions no statement_timeout bounds, can outlast it, and the build then gives up. It
@@ -57,8 +57,10 @@ const FirstLockTimeout = 2 * time.Second
 // declares, then Locking.StatementTimeout, else IndexBuildStatementTimeout), a build until it ends
 // (indexBuildSettings). Where that is longer than what is left of the app container's startup
 // probe of 30 minutes (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
-// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first: pgx's cancel
-// request can then end the statement and leave the index INVALID, or the backend runs it on.
+// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first. pgx's
+// error-close path sends a CancelRequest before closing the connection, which can end the
+// statement and leave the index INVALID; abrupt process termination cannot run that path, so the
+// backend may run the statement on until it detects the lost connection.
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // MigrationStatementTimeout bounds each statement of a transactional migration a runner applies,
@@ -129,6 +131,18 @@ const diagnosisCleanupTimeout = 1 * time.Second
 // The watch reads 25 times in the statement's lock_timeout, and at least once each WatchInterval
 // where that is set, so a statement that may wait for days is still read. OnWait, where it is set,
 // takes each wait the watch reads, on the watch's goroutine and before the statement returns.
+//
+// HoldLimit is how long a read or a save may wait for the statements of a transactional migration,
+// and zero sets no bound. A read or a save is a session that pg_blocking_pids shows behind the
+// runner's backend for a table in a mode of a read or a write, for a row, or for an advisory lock.
+// Past the limit the watch cancels the migration: one at work ends as a *HeldSavesError, and one
+// that itself waited for a lock ends as a *LockTimeoutError whose Held is set. The limit leaves
+// alone the migration's first lock, a baseline and a concurrent index build or drop. The watch
+// cancels only a statement that its reading before saw too, by its query_start, since a cancel that
+// arrives late would end the runner's next statement or its commit. A reading that the stop finds
+// in flight runs to its answer within deadlineCancelTimeout, so that the error can name its reason.
+// With a HoldLimit, the watch logs for each migration whose statements ran how long they took and
+// the longest such wait it saw.
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
@@ -141,6 +155,7 @@ type Locking struct {
 	OnWait            func(LockWait)
 	GiveWayTo         string
 	GiveWayKeys       []int64
+	HoldLimit         time.Duration
 	lockingHooks
 	run *runBudget
 }
@@ -462,6 +477,8 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 			lost = what + " was refused a lock"
 		case lostSerialization(err):
 			lost = what + " could not serialize"
+		case lockTimeout != nil && lockTimeout.Held != nil:
+			lost = what + " stepped aside for a read or a save that waited behind it"
 		default:
 			reachedBound = true
 		}
@@ -627,13 +644,14 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // holds it on a relation that readers can see, and Exec reports that as a *LockTimeoutError whose
 // RunDeadline is true. The holders' diagnoses
 // are not read yet: the error holds them pending, and DiagnoseLockTimeout reads them once tx has
-// rolled back. Any other error comes back prefixed with the migration's file
-// name, the refusal of a Timeout that Postgres cannot take among them: the first Pin returns it
-// before it sets anything, and a Migration.StatementTimeout that Postgres cannot take
-// (statementTimeoutRefusal) is refused before the first Pin as well, so Exec runs no statement of
-// the migration and starts no watch under either. It refuses a baseline, as it refuses a
-// non-transactional file, before it sends a statement: a runner that plans baselines runs one with
-// ExecBaseline, and one that plans none, the broker's, applies none.
+// rolled back. A migration that the watch broke off at its work, because a read or a save had
+// waited for it past l's HoldLimit, comes back as a *HeldSavesError. Any other error comes back
+// prefixed with the migration's file name, the refusal of a Timeout that Postgres cannot take among
+// them: the first Pin returns it before it sets anything, and a Migration.StatementTimeout that
+// Postgres cannot take (statementTimeoutRefusal) is refused before the first Pin as well, so Exec
+// runs no statement of the migration and starts no watch under either. It refuses a baseline, as it
+// refuses a non-transactional file, before it sends a statement: a runner that plans baselines runs
+// one with ExecBaseline, and one that plans none, the broker's, applies none.
 //
 // cancelWaitColumn is the cancel of a reading past the retry budget's cut. It cancels the runner's
 // own wait only where that wait began before the watch's last reading that answered with a row
@@ -658,7 +676,9 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 		}
 		fence := migration
 		fence.SQL = migration.SQL[:end]
-		if err := l.execWatched(ctx, tx.Conn(), fence, signIn, nil, nil); err != nil {
+		unheld := l
+		unheld.HoldLimit = 0
+		if err := unheld.execWatched(ctx, tx.Conn(), fence, signIn, nil, nil); err != nil {
 			return err
 		}
 		if migration.StatementTimeout > 0 {
@@ -770,6 +790,9 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 		timeout = l.indexBuildTimeout()
 	}
 	bound := LockTimeoutError{Migration: migration.Name, NonTransactional: migration.NonTransactional, Timeout: timeout}
+	if held := l.heldSavesOf(migration); held != nil {
+		opts = append(slices.Clip(opts), withHeldSaves(held))
+	}
 	return l.watchExec(ctx, conn, bound, signIn, sent != nil, func(ctx context.Context) error {
 		defer markRunning(conn.PgConn(), migration.Name)()
 		var err error
@@ -837,17 +860,24 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		interval = min(interval, l.WatchInterval)
 	}
 	watch := startWatch(ctx, l.clock(), interval, dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
+	began := l.clock().Now()
 	err := fn(ctx)
+	ran := l.clock().Now().Sub(began)
 	wait, cancelled, watchErr := watch.stop(err)
 	if err == nil {
+		watch.held.logRan(bound.Migration, ran)
 		return nil
 	}
-	deadlineCut := cancelled && mayBeTheCutsCancel(err)
-	if !isLockNotAvailable(err) && !deadlineCut {
+	held := watch.held.cutOf(err)
+	if held != nil && !watch.held.queued {
+		return &HeldSavesError{Migration: bound.Migration, Ran: ran, Held: *held, Err: err}
+	}
+	deadlineCut := cancelled && held == nil && mayBeTheCutsCancel(err)
+	if !isLockNotAvailable(err) && !deadlineCut && held == nil {
 		return fmt.Errorf("migration %s: %w", bound.Migration, err)
 	}
 	timedOut := &bound
-	timedOut.Wait, timedOut.WatchErr, timedOut.Err = wait, watchErr, err
+	timedOut.Wait, timedOut.Held, timedOut.WatchErr, timedOut.Err = wait, held, watchErr, err
 	if deadlineCut {
 		timedOut.RunDeadline, timedOut.RetryBudget = true, l.retryBudget()
 	}
@@ -1090,6 +1120,7 @@ type LockTimeoutError struct {
 	RunDeadline      bool
 	RetryBudget      time.Duration
 	Wait             *LockWait
+	Held             *HeldSave
 	WatchErr         error
 	Diagnoses        []string
 	Err              error
@@ -1125,6 +1156,9 @@ func (e *LockTimeoutError) Error() string {
 	ended := fmt.Sprintf("when its lock_timeout ran out (%s)", bound)
 	if e.RunDeadline {
 		ended = fmt.Sprintf("when the lock watch cancelled the wait, which would have taken the run's timed-out attempts and pauses past its retry budget of %s, while it waited for that lock under its lock_timeout (%s)", e.RetryBudget, bound)
+	}
+	if e.Held != nil {
+		ended = fmt.Sprintf("when the lock watch ended the wait under its lock_timeout (%s), because %s behind it on %s,", bound, e.Held.waited(), e.Held.Object)
 	}
 	if refusedAtOnce(e.Err) {
 		fmt.Fprintf(&b, "%s was refused a lock that it asks for with NOWAIT%s", subject, effect)
@@ -1223,6 +1257,7 @@ type watch struct {
 
 	cuttingBound func() time.Duration
 	giveWay      *giveWay
+	held         *heldSaves
 	onWait       func(LockWait)
 	watchHooks
 }
@@ -1409,6 +1444,13 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 			if connect(ctx) {
 				read(ctx, false)
 			}
+		}
+		if w.held != nil && conn != nil && !w.signalled.Load() && ctx.Err() == nil {
+			readCtx, endBound := deadline.WithTimeout(clock.Real(), context.WithoutCancel(ctx), deadlineCancelTimeout)
+			if w.held.read(readCtx, conn, pid) != nil {
+				closeConn()
+			}
+			endBound()
 		}
 		ticks.Next()
 	}

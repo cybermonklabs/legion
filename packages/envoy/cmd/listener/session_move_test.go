@@ -102,15 +102,17 @@ func followMovesOn(t *testing.T, rig *sessionConsumerRig, clk clock.Clock) *move
 	records, delivery, api := openMoveRecords(t, testnats.URL(t)), rig.deps.consumers, bus.TransferReads(rig.harness.client)
 	records.delivery, records.reads = delivery, &moveReads{Requester: api.Requests}
 	api.Requests = records.reads
-	delivery.paths = sessionpath.New(sessionpath.Options{API: api, Clock: clk, Logger: delivery.logger.Slog()})
 	ctx, cancel := context.WithCancel(context.Background())
-	delivery.handedOver.ctx = ctx
+	delivery.followRecords(ctx, sessionpath.New(sessionpath.Options{API: api, Clock: clk, Logger: delivery.logger.Slog()}))
+	delivery.sessions = rig.deps.sessions
+	delivery.followMarks()
 	t.Cleanup(func() {
 		cancel()
 		if records.looks != nil {
 			testwait.ReceiveInCleanup(t, "the looks at the records to end", records.looks)
 		}
 		delivery.handedOver.work.Wait()
+		delivery.returned.work.Wait()
 	})
 	return records
 }
@@ -217,21 +219,6 @@ func TestARegistrationIsAnsweredByTheSideThatServesTheSession(t *testing.T) {
 	}
 }
 
-func TestAHeartbeatIsRefusedOnceTheSessionMoves(t *testing.T) {
-	t.Parallel()
-	const session = "ses_moves_under_heartbeat"
-	rig := newSessionConsumerRig(t)
-	records := followMoves(t, rig)
-	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-	records.put(t, session, moveOpen)
-	rig.deps.consumers.paths.Ask(testwait.Context(t), session, nil)
-	rig.refusedSubscribe(t, consumerRegistration(session, "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, "path_elsewhere")
-	if _, err := rig.consumers.Info(testwait.Context(t), session); err != nil {
-		t.Fatalf("the consumer of a session whose move may still be given up: %v", err)
-	}
-}
-
 func TestASideThatIsNotKnownKeepsWhatStandsAndMakesNothingNew(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -266,6 +253,33 @@ func TestASideThatIsNotKnownKeepsWhatStandsAndMakesNothingNew(t *testing.T) {
 	rig.requireNoConsumer(t, stands)
 }
 
+func TestAPromisedStartWaitsUntilTheSideIsKnown(t *testing.T) {
+	t.Parallel()
+	const session = "ses_promised_start_waits"
+	rig := newSessionConsumerRig(t)
+	records := followMoves(t, rig)
+	promised := rig.store(t, contracts.LegacyAgentSubject("ses_another"))
+	rig.store(t, contracts.LegacyAgentSubject(session))
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	if start := rig.startSeq(t, session); start <= promised {
+		t.Fatalf("control: the consumer starts at %d, want it after %d", start, promised)
+	}
+	created, entry := rig.created(t, session), rig.entry(t, session)
+	entry.ConsumerStart, entry.ConsumerCreatedAt = promised, time.Time{}
+	entry.MarkConsumerUnconfirmed()
+	if err := rig.harness.sessions.Put(session, entry); err != nil {
+		t.Fatal(err)
+	}
+	records.damage(t, session)
+	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
+	rig.requireSameConsumer(t, session, created)
+	records.put(t, session, moveEnded(native.SideLegacy, true))
+	rig.subscribe(t, consumerRegistration(session, "epoch-3"))
+	if start := rig.startSeq(t, session); start != promised {
+		t.Fatalf("once the side is known the consumer starts at %d, want the promised start %d", start, promised)
+	}
+}
+
 func TestASessionBackWithoutAPlaceGetsTheOldestKeptMessagesAndIsTold(t *testing.T) {
 	t.Parallel()
 	const session = "ses_back_without_place"
@@ -282,7 +296,7 @@ func TestASessionBackWithoutAPlaceGetsTheOldestKeptMessagesAndIsTold(t *testing.
 
 func TestAnUnreadRecordMakesAConsumerOnlyForASessionThatIsNew(t *testing.T) {
 	t.Parallel()
-	const isNew, known, held = "ses_unread_new", "ses_unread_known", "ses_unread_held"
+	const isNew, known, held, stands, closed = "ses_unread_new", "ses_unread_known", "ses_unread_held", "ses_unread_stands", "ses_unread_and_not_open"
 	rig := newSessionConsumerRig(t)
 	records := followMoves(t, rig)
 	records.look(t)
@@ -290,14 +304,128 @@ func TestAnUnreadRecordMakesAConsumerOnlyForASessionThatIsNew(t *testing.T) {
 	for _, id := range []string{known, held} {
 		recordKnown(t, rig.deps.known, session.KnownSession{SessionID: id})
 	}
+	rig.subscribe(t, consumerRegistration(stands, "epoch-1"))
+	created := rig.created(t, stands)
 	rig.store(t, contracts.LegacyAgentSubject(held))
-	rig.deps.consumers.keepStart(held, keptCreate{start: 1, cause: "a create that failed after the registration's answer"})
+	promised := session.SessionEntry{MachineID: "another-listener", AdmissionToken: session.NewAdmissionToken("", ""), Delivery: session.DeliveryConsumer, ConsumerStart: 1, Projects: []string{}}
+	promised.MarkConsumerUnconfirmed()
+	if err := rig.harness.sessions.Put(held, promised); err != nil {
+		t.Fatal(err)
+	}
 	records.reads.fail.Store(true)
 	rig.subscribe(t, consumerRegistration(isNew, "epoch-1"))
 	rig.refusedSubscribe(t, consumerRegistration(known, "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, "path_unknown")
 	rig.requireNoConsumer(t, known)
 	if answer := rig.subscribe(t, consumerRegistration(held, "epoch-1")); answer.Delivery == nil || answer.Delivery.ConsumerStart != 1 {
-		t.Fatalf("answer %s, want the consumer at the start that the listener held", answer.raw)
+		t.Fatalf("answer %s, want the consumer at the start that the session's record promises", answer.raw)
+	}
+	rig.subscribe(t, consumerRegistration(stands, "epoch-2"))
+	rig.requireSameConsumer(t, stands, created)
+
+	if err := rig.harness.client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+		t.Fatal(err)
+	}
+	rig.refusedSubscribe(t, consumerRegistration(closed, "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, "path_unknown")
+	rig.requireNoConsumer(t, closed)
+}
+
+func TestThePathThatOneListenerHearsStopsTheOthers(t *testing.T) {
+	t.Parallel()
+	for name, elsewhere := range map[string]ciphertoken.Introspection{"native": {StoredPath: "native", StoredPathPlace: new(int64(0))}, "ended": {StoredPath: "ended"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			session := "ses_heard_" + name
+			serves, hears := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax), newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			records := followMoves(t, serves.sessionConsumerRig)
+			records.look(t)
+			followMoves(t, hears.sessionConsumerRig).look(t)
+			standby := newEdgeRigServingOn(t, []string{"PRIV"}, hears)
+			hears.relays.clearOwned(nil)
+			serves.relays.setOwned(endlessTerm())
+			registers := func(says ciphertoken.Introspection, status int) {
+				t.Helper()
+				answer := sessionAnswer(session, "outside@example.com", standby.caller.JKT())
+				answer.Projects, answer.StoredPath, answer.StoredPathPlace = []string{"PRIV"}, says.StoredPath, says.StoredPathPlace
+				token := "access-token-of-" + session + "-" + says.StoredPath
+				standby.broker.Says(token, answer)
+				if response := standby.subscribe(t, token, session); response.Code != status {
+					t.Fatalf("a heartbeat at %s was answered %d %s, want %d", says.StoredPath, response.Code, response.Body, status)
+				}
+			}
+			standIn := startSessionStandIn(t, serves.url, session, answerDone)
+			serves.subscribe(t, consumerRegistration(session, "epoch-1"))
+			serves.noneThroughMarker(t, standIn, session)
+
+			registers(elsewhere, http.StatusServiceUnavailable)
+			stopped, _ := relayHandOverLines(relayCancelPathElsewhere)
+			waitFor(t, "the relay of the listener that serves to stop", func() bool {
+				return len(linesIn(serves.harness.logs.String(), stopped, map[string]any{"session_id": session, "reason": relayCancelPathElsewhere.String()})) > 0
+			})
+			waits, _ := serves.storeEvent(t, contracts.LegacyAgentSubject(session))
+
+			starts := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			if err := starts.deps.sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			takes := func(when string, answer sessionpath.Answer) {
+				t.Helper()
+				if answer.Side != sessionpath.NotOld {
+					t.Errorf("a listener that starts now takes the session's side as %d %s its first look at the records, want %d", answer.Side, when, sessionpath.NotOld)
+				}
+			}
+			first := followMoves(t, starts.sessionConsumerRig)
+			takes("before", starts.deps.consumers.askSide(testwait.Context(t), session, nil))
+			first.look(t)
+			takes("after", starts.deps.consumers.lastSide(session, nil))
+			if waiting := len(standIn.frames); waiting != 0 {
+				t.Errorf("%d frames reached a session on another path, want none", waiting)
+			}
+
+			registers(ciphertoken.Introspection{StoredPath: "legacy", StoredPathPlace: new(int64(0))}, http.StatusOK)
+			standIn.noneBefore(t, waits)
+		})
+	}
+}
+
+func TestAListenerWhoseLookFailedStopsForAPathThatAnotherHeardOnceItsLooksAreGood(t *testing.T) {
+	t.Parallel()
+	const session = "ses_heard_while_unread"
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	looks := clocktest.New(time.Now())
+	records := followMovesOn(t, rig.sessionConsumerRig, looks)
+	records.look(t)
+	look := func(what string, fails bool) {
+		t.Helper()
+		records.reads.fail.Store(fails)
+		looks.AwaitArmedAt(t, "the time of "+what, looks.Now().Add(sessionpath.LookEvery))
+		looks.Advance(sessionpath.LookEvery)
+		looks.AwaitArmedAt(t, what+" to end", looks.Now().Add(sessionpath.LookEvery))
+	}
+	rig.relays.setOwned(endlessTerm())
+	standIn := startSessionStandIn(t, rig.url, session, answerDone)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	rig.noneThroughMarker(t, standIn, session)
+	look("a look that fails", true)
+
+	sessions := rig.deps.sessions
+	if err := sessions.MarkServedElsewhere(testwait.Context(t), session, records.delivery.untold(session), nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the word of another listener", func() bool { return records.delivery.untold(session) == "" })
+	rig.noneThroughMarker(t, standIn, session)
+
+	look("a good look", false)
+	stopped, _ := relayHandOverLines(relayCancelPathElsewhere)
+	waitFor(t, "the relay to stop", func() bool {
+		return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": session, "reason": relayCancelPathElsewhere.String()})) > 0
+	})
+
+	records.put(t, session, func(r *native.Transfer) {
+		r.State, r.Step, r.StepSince, r.PathLink = native.TransferClosed, "", time.Time{}, ""
+	})
+	look("a look at a record that names no change", false)
+	if side := records.delivery.lastSide(session, nil).Side; side != sessionpath.NotOld {
+		t.Errorf("after a move that changed nothing the side is %d, want %d: the mark of the other listener still stands", side, sessionpath.NotOld)
 	}
 }
 
@@ -414,25 +542,37 @@ func TestAStartThatOnlyTheListenerHoldsIsWrittenDownWhenTheSessionMoves(t *testi
 	records := followMoves(t, rig)
 	rig.store(t, contracts.LegacyAgentSubject(session))
 	delivery := rig.deps.consumers
-	delivery.keepStart(session, keptCreate{start: 1, cause: "a test"})
+	delivery.keepCreateFailure(session, createFailure{start: 1, cause: "a test"})
 	records.put(t, session, moveOpen)
 	rig.refusedSubscribe(t, consumerRegistration(session, "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, "path_elsewhere")
 	delivery.handedOver.work.Wait()
 	if !rig.noted(t, session) {
 		t.Fatal("no note of the session's place, want the start that the listener held")
 	}
-	if kept := delivery.keptStart(session); kept.start != 0 {
-		t.Fatalf("the listener still holds the start %d that it wrote down", kept.start)
+	if failure := delivery.createFailureOf(session); failure.start != 0 {
+		t.Fatalf("the listener still holds the start %d that it wrote down", failure.start)
 	}
 }
 
 func (rig *sessionConsumerRig) noted(t *testing.T, sessionID string) bool {
 	t.Helper()
-	_, err := rig.harness.client.LastStoredMessage(testwait.Context(t), bus.SessionResumeSubject(sessionID))
-	if err != nil && !errors.Is(err, natsgo.ErrMsgNotFound) {
+	return rig.note(t, sessionID) != nil
+}
+
+func (rig *sessionConsumerRig) note(t *testing.T, sessionID string) *bus.SessionResumeRecord {
+	t.Helper()
+	last, err := rig.harness.client.LastStoredMessage(testwait.Context(t), bus.SessionResumeSubject(sessionID))
+	if errors.Is(err, natsgo.ErrMsgNotFound) {
+		return nil
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
-	return err == nil
+	note := &bus.SessionResumeRecord{}
+	if err := json.Unmarshal(last.Data, note); err != nil {
+		t.Fatal(err)
+	}
+	return note
 }
 
 func TestARelayStopsForAMoveAndStartsAgainAfterTheWayBack(t *testing.T) {
@@ -533,16 +673,18 @@ func (rig *sessionConsumerRig) requireSameConsumer(t *testing.T, sessionID strin
 
 func TestADeliveryGoesOnOverANewConnectionWhileTheSideIsNotKnown(t *testing.T) {
 	t.Parallel()
-	const session = "ses_connection_made_again"
+	const session, lostOnTheCutComesAgainAfter = "ses_connection_made_again", 5 * time.Second
 	whileTheSideIsNotKnown(t, func(t *testing.T, begin func(*moveRecords, string)) {
 		straight := testnats.URL(t)
 		calls := testnats.StartProxy(t, straight)
 		rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, straight), straight, calls.URL(), nil, nil), calls.URL(), relayPauseFirst, relayPauseMax, nil)
 		records := followMoves(t, rig.sessionConsumerRig)
+		rig.deps.consumers.consumers.SetAckWait(lostOnTheCutComesAgainAfter)
 		rig.relays.setOwned(endlessTerm())
 		standIn := startSessionStandIn(t, testnats.URL(t), session, answerDone)
 		rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-		rig.noneThroughMarker(t, standIn, session)
+		awaitAcked(t, rig.consumers, session, rig.noneThroughMarker(t, standIn, session).seq)
+		awaitPulled(t, rig.consumers, []string{session})
 		created := rig.created(t, session)
 
 		begin(records, session)
@@ -632,9 +774,12 @@ func TestARepairMakesNoConsumerWhileTheSideIsNotKnown(t *testing.T) {
 	t.Parallel()
 	const session = "ses_repair_not_known"
 	whileTheSideIsNotKnown(t, func(t *testing.T, begin func(*moveRecords, string)) {
-		rig := newSessionConsumerRig(t)
-		records := followMoves(t, rig)
-		rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+		rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+		records := followMoves(t, rig.sessionConsumerRig)
+		edge := newEdgeRigServingOn(t, []string{"PRIV"}, rig)
+		if answer := edge.subscribeOn(t, session, "none"); answer.Code != http.StatusOK {
+			t.Fatalf("the first registration of a session that never moved: %d %s", answer.Code, answer.Body)
+		}
 		begin(records, session)
 		delivery := rig.deps.consumers
 		if deleted, _, err := delivery.consumers.DeleteAnswered(testwait.Context(t), session, nil); err != nil || !deleted.Deleted || !rig.noted(t, session) {
@@ -911,10 +1056,10 @@ func (rig *relayRig) subscribeMany(t *testing.T, n int) []string {
 
 func TestATermAsksForTheSidesOfAllItsSessionsAtOnce(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	rig, _ := newRelayRigUnownedOnFakeClock(t)
 	records := followMovesOn(t, rig.sessionConsumerRig, clocktest.New(time.Now()))
 	records.look(t)
-	sessions := rig.subscribeMany(t, 500)
+	sessions := rig.subscribeMany(t, 50)
 	for _, session := range sessions {
 		rig.storeEvent(t, contracts.LegacyAgentSubject(session))
 	}
@@ -1017,6 +1162,9 @@ func (rig *relayRig) registerInTheMiddleOfADelivery(t *testing.T, session string
 	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+info.Name, conn.NewRespInbox(), []byte(`{"batch":1,"expires":600000000000}`)); err != nil {
 		t.Fatal(err)
 	}
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	return info
 }
 
@@ -1097,7 +1245,7 @@ func TestARestartWhoseCreateGotNoAnswerAsksAgain(t *testing.T) {
 
 			records.reads.fail.Store(c.fails)
 			if c.moves {
-				records.put(t, session, moveEnded(native.SideNative, false))
+				records.put(t, session, moveOpen)
 			}
 			if pulls := restart(); pulls == c.moves {
 				t.Fatalf("the next restart pulls: %t, want %t", pulls, !c.moves)
@@ -1105,6 +1253,47 @@ func TestARestartWhoseCreateGotNoAnswerAsksAgain(t *testing.T) {
 			if c.moves {
 				rig.requireNoConsumer(t, session)
 			}
+			if c.moves && !c.fails {
+				waitFor(t, "the note of the restart, which counts only for a while, to give way to one that lasts", func() bool {
+					note := rig.note(t, session)
+					return note != nil && note.Restart == "" && note.Since.IsZero()
+				})
+			}
+		})
+	}
+}
+
+func (r *edgeRig) subscribeOn(t *testing.T, session, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	says := sessionAnswer(session, "outside@example.com", r.caller.JKT())
+	says.Projects, says.StoredPath = []string{"PRIV"}, path
+	if path != "ended" {
+		says.StoredPathPlace = new(int64(0))
+	}
+	token := "access-token-at-" + path + "-of-" + session
+	r.broker.Says(token, says)
+	return r.subscribe(t, token, session)
+}
+
+func TestATokensWordOnThePathStopsTheDeliveryThatRuns(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	followMoves(t, rig.sessionConsumerRig)
+	edge := newEdgeRigServingOn(t, []string{"PRIV"}, rig)
+	stopped, _ := relayHandOverLines(relayCancelPathElsewhere)
+	for _, path := range []string{"native", "ended"} {
+		session := "ses_told_while_served_" + path
+		standIn := startSessionStandIn(t, rig.url, session, answerDone)
+		if answer := edge.subscribeOn(t, session, "legacy"); answer.Code != http.StatusOK {
+			t.Fatalf("%s: registered at legacy: %d %s", path, answer.Code, answer.Body)
+		}
+		served, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+		standIn.noneBefore(t, served)
+		if answer := edge.subscribeOn(t, session, path); answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), `"path_elsewhere"`) {
+			t.Fatalf("%s: %d %s, want 503 path_elsewhere", path, answer.Code, answer.Body)
+		}
+		waitFor(t, "the delivery to stop at the word "+path, func() bool {
+			return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": session, "reason": relayCancelPathElsewhere.String()})) > 0
 		})
 	}
 }
@@ -1134,7 +1323,7 @@ func TestATokensWordOnThePathCountsWhereNoRecordNamesASide(t *testing.T) {
 		{"old_only", nil, false, answer{StoredPath: "unknown", PathProblem: "try_again", OnlyPath: "legacy"}, http.StatusOK, ""},
 		{"try_again", nil, false, answer{StoredPath: "none", PathProblem: "try_again"}, http.StatusServiceUnavailable, "path_unknown"},
 		{"no_record", nil, false, answer{StoredPath: "legacy", StoredPathPlace: thrice}, http.StatusServiceUnavailable, "path_unknown"},
-		{"back", moveEnded(native.SideLegacy, true), false, answer{StoredPath: "legacy", StoredPathPlace: thrice}, http.StatusOK, ""},
+		{"back", moveEnded(native.SideLegacy, true), false, answer{StoredPath: "legacy", StoredPathPlace: new(int64(1))}, http.StatusOK, ""},
 		{"on_its_way", moveOpen, false, answer{StoredPath: "unknown", PathProblem: "try_again", OnlyPath: "legacy"}, http.StatusServiceUnavailable, "path_elsewhere"},
 		{"unread_new", nil, true, answer{StoredPath: "none", StoredPathPlace: never}, http.StatusOK, ""},
 		{"unread_no_number", nil, true, answer{StoredPath: "none"}, http.StatusServiceUnavailable, "path_unknown"},

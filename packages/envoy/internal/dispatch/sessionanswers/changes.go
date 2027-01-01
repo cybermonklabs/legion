@@ -124,6 +124,7 @@ func fromMicroseconds(us int64) time.Time {
 // person's of the five types is a column of unsent and not a test of its read: as a test it implies
 // the predicate of events_person_words_with_declines, and the planner can then read that index whole.
 var positionQuery = `
+	with ` + access.LimitedPeopleCTE + `
 	select coalesce(p.id, 0), p.created_at, least(u.unpublished, c.uncaught, n.uncursored)
 	from (select 1) one
 	left join lateral (
@@ -134,7 +135,7 @@ var positionQuery = `
 	) f
 	left join lateral (
 		with unsent as materialized (
-			select e.created_at, e.issue_key, e.artifact_id, e.project_key, (` + personWords + `) as person_words
+			select e.created_at, e.issue_key, e.artifact_id, e.project_key, e.type, e.actor, e.caused_by, e.payload, (` + personWords + `) as person_words
 			from event_delivery_outstanding q
 			cross join lateral (
 				select e.* from event_delivery e where e.id = q.id offset 0
@@ -175,7 +176,8 @@ var positionQuery = `
 // readableEvent is the SQL predicate, on the event e, that e has an owner whose posts the viewer
 // viewer may read, as the list judges a post (readablePost): the viewer sees the project of e's
 // owner, or e's owner is a session's file that belongs to no project, unless that session is out of
-// the viewer's sight (OutOfSight). It is false of an event with no owner, as a direct message's is,
+// the viewer's sight (OutOfSight), and an event that shows words of a limited member only where an
+// agent's login gets its item (loginJoin). It is false of an event with no owner, as a direct message's is,
 // whoever may read the message (readableMessage): the outbox sends such an event to nobody, so no
 // row of it is written after its commit and a cursor that waited for it would wait for nothing.
 func readableEvent(viewer string) string {
@@ -183,8 +185,10 @@ func readableEvent(viewer string) string {
 	return `exists (
 			select from (select 1) one
 			left join issues ei on ei.key = e.issue_key
-			left join artifacts ea on ea.id = e.artifact_id` + outOfSightJoin(project, session, viewer) + `
-			where ` + access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null)`
+			left join artifacts ea on ea.id = e.artifact_id
+			` + access.ShownJoin(askrows.EventAskersSQL("null")) + outOfSightJoin(project, session, viewer) +
+		loginJoin(askrows.EventWriterLoginsSQL+` || `+access.OthersLoginsSQL(`shown.authors`, viewer+`::jsonb->>'session'`), project, viewer) + `
+			where ` + access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null and not_for_login.hides is null)`
 }
 
 // PositionAt is the position at horizon, an event id at or below which every event is final (api's
@@ -269,9 +273,12 @@ const cursorCheckQuery = `
 // adoption's intent lists nothing (pendingIntents). A touched thread's comments are read by an
 // array of the thread ids, which Postgres reads through comments_ask_id_text whatever it estimates
 // of named: as a semi join it can hash every comment.
+//
+// An event of a direct message names nothing for a viewer $5 who may not read it (access.DirectEventClause): a message that they
+// may read would come back unchanged, and that alone tells them that somebody they may not see answered it.
 var touchedQuery = `
 	with logged as materialized (
-		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
+		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2 and ` + readableDirectEvent("$5") + `
 	), own as (
 		select type, payload from logged
 		where actor->>'kind' = 'session' and actor->>'id' = $4
@@ -318,27 +325,33 @@ var touchedQuery = `
 		from event_recipients r
 		join events e on e.id = r.event_id
 		where r.addressee_kind = '` + model.RecipientKindSession + `' and r.person_words
-		  and r.addressee = $4 and r.event_at >= $3 and r.event_id <= $1 and not r.at_commit
+		  and r.addressee = $4 and r.event_at >= $3 and r.event_id <= $1 and not r.at_commit and ` + readableDirectEvent("$5") + `
 	)
 	select kind, id from named where kind <> 'thread' and id is not null
 	union
 	select 'comment', c.id::text from comments c
 	where c.ask_id::text = any(array(select id from named where kind = 'thread' and id is not null))`
 
+func readableDirectEvent(viewerParam string) string {
+	return `(e.type not like 'message.%' or e.issue_key is not null
+		or ` + access.DirectEventClause("e.type", `coalesce(e.payload->>'message_id', e.payload->>'id')`, viewerParam) + `)`
+}
+
 // touchedEvents reads the events that name the items an after read touched, by those ids alone:
 // $3 the touched asks, $4 the touched comments, $5 the touched messages, each kind through the
 // index of its events' payload ids, by the types of that index's predicate: events_ask_payload_id
 // (migration 0030), events_comment_created_id, events_message_state. reached says whether the
 // event is one of query's S1 for the session as of the position $9: a row of event_recipients
-// addresses the session $1 as a session, of a person's words, from the window's start $2, of an
-// answer's or a decline's event only at or below $9 (recipientsArm, answerBound), read by
-// event_recipients_key, whose md5(addressee) the test names. The offset keeps that read a probe of
-// each touched event's rows: without it Postgres can read the session's rows from $2 once, hashed
-// by event, which from the reach's start, -infinity, is every row the session holds. The test sits
-// in the select list, and touchedSources materializes these rows before it reads it, so none of it
-// reaches the scan, whose where clause then implies the predicate of no partial index of events
-// that it could AND in and read whole: a where clause that held the person's actor implies those
-// of events_person_words_destinations and events_person_words_with_declines, which hold the
+// addresses the session $1 as a session, of a person's words, from an hour before the window's
+// start $2, of an answer's or a decline's event only at or below $9 (recipientsArm, answerBound),
+// read by event_recipients_key, whose md5(addressee) the test names. The offset keeps that read a
+// probe of each touched event's rows: without it Postgres can read the session's rows from that
+// hour once, hashed by event, which from the reach's start, -infinity, is every row the session
+// holds. The test sits in the select list, and touchedSources materializes these rows before it
+// reads it, so none of it reaches the scan, whose where clause then implies the predicate of no
+// partial index of events that it could AND in and read whole: a where clause that held the
+// person's actor implies those of events_person_words_destinations and
+// events_person_words_with_declines, which hold the
 // session's whole window, and one that held the asks' types to ask.answered and ask.resolved
 // implies that of events_issue_ask_turns, which holds every ask turn of every issue.
 var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$3") + `
@@ -352,7 +365,7 @@ func touchedEventsOf(types, ids string) string {
 		       exists (select from event_recipients r
 		               where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindSession + `'
 		                 and md5(r.addressee) = md5($1) and r.addressee = $1
-		                 and r.person_words and r.event_at >= $2
+		                 and r.person_words and r.event_at >= ` + deliveredSince + `
 		               offset 0) and ` + answerBound("e", "$9") + ` as reached
 		from events e
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
@@ -380,7 +393,7 @@ var touchedFilter = sourceFilter{
 // Its S1 is the touched events that reached the session.
 func touchedSources(commandOutcomes bool) string {
 	return `
-	with touched_events as materialized (
+	with ` + access.LimitedPeopleCTE + `, touched_events as materialized (
 		` + touchedEvents + `
 	), reached_by_destination as (
 		select type, id, resolution from touched_events where reached
@@ -403,28 +416,32 @@ func renderStatement(commandOutcomes bool) string {
 // does, a comment or a message where it was written in the window, and a message that only a
 // failed receipt names where the session's accepted attempt of the command had failed with an
 // outcome or stopped at the position (failedCommandAt), as itemRows lists it. A comment or a
-// message is read by its id through comments_id_text or messages_id_text for its author. A reached
-// item the caller may read, but the list as of the next position does not hold, is one it no
-// longer holds (Changes).
+// message is read by its id through comments_id_text or messages_id_text for its author, and the ask
+// whose thread a comment is in only while a limited member exists. A reached item the caller may
+// read, but the list as of the next position does not hold, is one it no longer holds (Changes).
 func reachStatement(commandOutcomes bool) string {
+	asked := askedBy("$8")
+	askedAbove := `(select ` + asked + ` from ` + askrows.Judged(askrows.ID, askrows.Author, askrows.EditedAt) + ` a where a.id = c.ask_id)`
 	return touchedSources(commandOutcomes) + `
 	select 'answer' as kind, x.id
-	from answer_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", "$8", false) + `
+	from answer_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt) + ` a on a.id::text = x.id` +
+		postOwnerJoins("a", access.WriterLoginsSQL(answeredBy("x.answer_by"), asked), "$8", false) + `
 	where x.answer_at::timestamptz >= $2 and ` + readablePost("$8", false) + `
 	union all
 	select 'declined', x.id
-	from decline_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", "$8", false) + `
+	from decline_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt) + ` a on a.id::text = x.id` +
+		postOwnerJoins("a", access.WriterLoginsSQL("x.resolution->'actor'", asked), "$8", false) + `
 	where (x.resolution->>'at')::timestamptz >= $2 and ` + readablePost("$8", false) + `
 	union all
 	select 'comment', x.id
-	from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", "$8", false) + `
+	from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", access.WriterLoginsSQL("c.author", askedAbove), "$8", false) + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2 and ` + readablePost("$8", false) + `
 	union all
 	select 'message', m.id::text
 	from message_ids x
 	full join failed_receipt_ids s on s.id = x.id
 	join messages m on m.id::text = coalesce(x.id, s.id)
-	left join issues i on i.key = m.issue_key
+	left join issues i on i.key = m.issue_key` + messageLoginJoin("$8", false) + `
 	where m.author->>'kind' = 'user' and m.created_at >= $2
 	  and (x.id is not null or exists (
 		select from message_deliveries d
@@ -499,7 +516,7 @@ func Changes(
 		if err != nil || unseen {
 			return err
 		}
-		touched, err := readTouched(ctx, tx, session, after, upTo, floor)
+		touched, err := readTouched(ctx, tx, viewer, session, after, upTo, floor)
 		if err != nil {
 			return err
 		}
@@ -567,12 +584,12 @@ func (t touchedItems) empty() bool {
 // readTouched lists the items touchedQuery names after after, up to upTo. It re-reads the
 // session's rows from after's Unsettled, but from no earlier than since or than Window before
 // after's event.
-func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position, upTo int64, since time.Time) (touchedItems, error) {
+func readTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, after Position, upTo int64, since time.Time) (touchedItems, error) {
 	var rowsFrom *time.Time
 	if !after.Unsettled.IsZero() {
 		rowsFrom = new(notBefore(after.Unsettled, since, after.CreatedAt.Add(-Window)))
 	}
-	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, rowsFrom, session)
+	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, rowsFrom, session, access.VisibilityArgument(viewer))
 	if err != nil {
 		return touchedItems{}, fmt.Errorf("read the touched items: %w", err)
 	}

@@ -18,7 +18,7 @@ import (
 // TestRetireDocumentTakesTheStoreLockOrder drives a document's retirement (RetireDocument,
 // retireDocument and writeRetiredNode) with the machinery of
 // TestEveryDocsStoreWriterTakesTheStoreLockOrder: the path lists its steps in the order it takes
-// them, the list is checked against the order written on api/inbox_read.go's
+// them, the list is checked against the order written on api/inbox/inbox_read.go's
 // markInboxReadThreads (requireTheDocsOrderAdmits), and each step is held in turn while the
 // path's backend is read at the statement it waits at and at the table locks it holds
 // (requireEachDocsStepIsWaitedAtInTurn). Under the issue's owner lock, the transaction advisory

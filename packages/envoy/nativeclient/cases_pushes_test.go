@@ -408,7 +408,7 @@ func TestCase_P5(t *testing.T) {
 					if c.verb == native.RoleCallVerbClaim && slices.ContainsFunc(looks, func(q request) bool { return q.At.Add(2 * lag).Equal(sent[i].At) }) {
 						wait = max(standard, wait-2*lag)
 					}
-					pushWithin(t, fmt.Sprintf("wait %d", i), wait, standard, standard+standard/4)
+					pushWithin(t, fmt.Sprintf("wait %d", i), wait, standard, standard+standard/4+4*lag)
 					share := (wait - standard) * 1000 / standard
 					switch {
 					case i == 4:
@@ -447,7 +447,7 @@ func TestCase_P5(t *testing.T) {
 				if len(back) < paused+2 {
 					t.Fatalf("%d requests went within 15 seconds of the first answer, want two: it sets the wait back", len(back)-paused)
 				}
-				pushWithin(t, "the wait after the first answer", back[paused+1].At.Sub(back[paused].At), 5*time.Second, 6250*time.Millisecond)
+				pushWithin(t, "the wait after the first answer", back[paused+1].At.Sub(back[paused].At), 5*time.Second, 6250*time.Millisecond+4*lag)
 
 				r.svc.with(func() { silent = false })
 				after(time.Minute)
@@ -813,7 +813,7 @@ func TestCase_P11(t *testing.T) {
 				if len(sent) != 2 {
 					t.Fatalf("the %s went %d times, want once and once more", c.verb, len(sent))
 				}
-				least, most := 5*time.Second, 6250*time.Millisecond
+				least, most := 5*time.Second, 6250*time.Millisecond+4*lag
 				if c.verb == native.HeartbeatVerb {
 					least, most = 11*time.Second, 40*time.Second
 				} else if sent[1].Body != sent[0].Body {

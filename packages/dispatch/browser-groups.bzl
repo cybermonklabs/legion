@@ -144,6 +144,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/agent-skill-completion.e2e.ts",
+            "e2e/check-ins.e2e.ts",
             "e2e/composer-body-cap.e2e.ts",
             "e2e/coverage.e2e.ts",
             "e2e/create-issue-related.e2e.ts",
@@ -482,7 +483,6 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/dialog-owned-panel-focus.e2e.ts",
             "e2e/directive-like-text.e2e.ts",
-            "e2e/doc-links.e2e.ts",
             "e2e/doc-reload-line.e2e.ts",
             "e2e/post-corrections.e2e.ts",
         ],

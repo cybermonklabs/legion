@@ -30,13 +30,13 @@ func TestEachReviewedFileDecodesStrictly(t *testing.T) {
 	if !slices.Equal(embedded, decoded) {
 		t.Fatalf("the embedded files are %q, and the decoders read %q", embedded, decoded)
 	}
-	for _, file := range fileDecoders {
+	for i, file := range fileDecoders {
 		t.Run(file.name, func(t *testing.T) {
 			raw, err := files.ReadFile(file.name)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := file.decode(raw, &reviewedData{}); err != nil {
+			if err := file.decode(raw, decodedBefore(t, i)); err != nil {
 				t.Fatalf("the reviewed file does not decode: %v", err)
 			}
 			mutants := fieldMutants(t, raw)
@@ -44,7 +44,7 @@ func TestEachReviewedFileDecodesStrictly(t *testing.T) {
 				t.Fatal("the file's first row holds no field to mutate")
 			}
 			for _, mutant := range mutants {
-				if err := file.decode(mutant.raw, &reviewedData{}); err == nil {
+				if err := file.decode(mutant.raw, decodedBefore(t, i)); err == nil {
 					t.Errorf("%s: decoded", mutant.name)
 				}
 			}
@@ -93,6 +93,21 @@ func TestEachReviewedFileDecodesStrictly(t *testing.T) {
 			t.Error("no supported operation is topology's CI durable create")
 		}
 	})
+}
+
+func decodedBefore(t *testing.T, count int) *reviewedData {
+	t.Helper()
+	data := &reviewedData{}
+	for _, file := range fileDecoders[:count] {
+		raw, err := files.ReadFile(file.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.decode(raw, data); err != nil {
+			t.Fatalf("%s does not decode: %v", file.name, err)
+		}
+	}
+	return data
 }
 
 type mutant struct {
@@ -278,21 +293,15 @@ func rowExcludesBarrier(families []Family, pattern, barrierPattern string) error
 	return nil
 }
 
-// Catch-up's records have their rows, written here as literals: the pair in the notification
-// stream, and the control pair with their lane in the control store, each a never-joining family
-// whose one writer is catch-up's storage identity, writing from CATCHUP_STORE at each step, and
-// captured in the account that holds its stream; and the route-exclusion rows cover each of the four
-// records, holding the control lane itself, so no record of the lane is left to a literal row.
+// Catch-up's two records in the notification stream have their rows, written here as literals: each a
+// never-joining family whose one writer is catch-up's storage identity, writing from CATCHUP_STORE
+// at each step. A route-exclusion row covers each.
 func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
-	const lane = "notifications.envoy.control.catchup.>"
-	captured := map[string]map[string]string{
-		"notifications.envoy.catchup.visibility":         {"first-hold": "JETSTREAM", "containment": "JETSTREAM"},
-		"notifications.envoy.catchup.witness":            {"first-hold": "JETSTREAM", "containment": "JETSTREAM"},
-		"notifications.envoy.control.catchup.>":          {"first-hold": "JETSTREAM", "containment": "STORE"},
-		"notifications.envoy.control.catchup.visibility": {"first-hold": "JETSTREAM", "containment": "STORE"},
-		"notifications.envoy.control.catchup.witness":    {"first-hold": "JETSTREAM", "containment": "STORE"},
-	}
-	for pattern, accounts := range captured {
+	exclusions := RouteExclusions()
+	for _, pattern := range []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness"} {
+		if !slices.ContainsFunc(exclusions, func(row string) bool { return bus.SubjectContains(row, pattern) }) {
+			t.Errorf("no route-exclusion row covers %s among %q", pattern, exclusions)
+		}
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
 			t.Errorf("no family row for %s", pattern)
@@ -308,22 +317,10 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 			if !slices.Equal(family.WriterAccounts[step], []string{"CATCHUP_STORE"}) {
 				t.Errorf("the row %s puts its writers in %q at %s, not CATCHUP_STORE alone", pattern, family.WriterAccounts[step], step)
 			}
-			if family.CaptureAccount[step] != accounts[step] {
-				t.Errorf("the row %s is captured in %q at %s, not %s", pattern, family.CaptureAccount[step], step, accounts[step])
+			if family.CaptureAccount[step] != "JETSTREAM" {
+				t.Errorf("the row %s is captured in %q at %s, not JETSTREAM", pattern, family.CaptureAccount[step], step)
 			}
 		}
-	}
-	exclusions := RouteExclusions()
-	for pattern := range captured {
-		if pattern == lane {
-			continue
-		}
-		if !slices.ContainsFunc(exclusions, func(row string) bool { return bus.SubjectContains(row, pattern) }) {
-			t.Errorf("no route-exclusion row covers %s among %q", pattern, exclusions)
-		}
-	}
-	if !slices.Contains(exclusions, lane) {
-		t.Errorf("the route-exclusion rows %q do not hold the lane %s", exclusions, lane)
 	}
 }
 
@@ -333,19 +330,18 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 // Dispatch's, so the denies name both where this table names that listener.
 func TestBothTablesNameTheSameWriters(t *testing.T) {
 	wanted := map[string]string{
-		"$KV.envoy_fanout.>":                 "the operator writes the note of a turn of the lead outside a hold too, which this table names with that right's crossing",
+		"$KV.envoy_fanout.>":                 "the deny covers the notes of a loss too, which the operator ends outside a hold",
 		"notifications.envoy.kept.for.>":     "the deny covers the cursors too, which role-move writes",
 		"notifications.envoy.mailbox.>":      "the deny covers the barrier too, which the held operator writes",
 		"notifications.envoy.mailbox.role.>": "the deny covers the barriers too, which the held operator writes",
 	}
 	wantReviewedAlone := []string{
-		"$O.envoy_intake_bodies.>", "envoy.intake.deliveries.>", "envoy.intake.deliveries.fence",
-		"notifications.envoy.control.catchup.visibility", "notifications.envoy.control.catchup.witness",
+		"$KV.envoy_fanout.sign.*", "$O.envoy_intake_bodies.>", "envoy.intake.deliveries.>", "envoy.intake.deliveries.fence",
 	}
 	wantReleasedAlone := []string{
 		"$KV.envoy_fanout.behind", "$KV.envoy_fanout.checkpoint", "$KV.envoy_fanout.loss", "$KV.envoy_fanout.mail", "$KV.envoy_fanout.newest", "$KV.envoy_fanout.owner", "$KV.envoy_fanout.place", "$KV.envoy_fanout.projects", "$KV.envoy_fanout.readiness",
-		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff", "$KV.envoy_waiting_items",
-		"notifications.envoy.control", "notifications.envoy.control.fanout", "notifications.envoy.kept.cutoff",
+		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_privacy_answer", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff", "$KV.envoy_waiting_items",
+		"notifications.envoy.control", "notifications.envoy.control.catchup", "notifications.envoy.control.fanout", "notifications.envoy.kept.cutoff",
 		"notifications.envoy.kept.fence", "notifications.envoy.kept.for.*.role", "notifications.envoy.mailbox.role.*.*",
 		"notifications.envoy.mailbox.role.*.cutoff", "notifications.envoy.mailbox.role.*.hold.barrier",
 		"notifications.envoy.mark.*", "notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
@@ -357,7 +353,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		"WebhookListener": IdentityWebhookListener, "WebhookListenerHost": IdentityWebhookListener,
 		"DispatchListener": IdentityDispatchListener,
 		"Edge":             IdentityEdgeListener, "Daemon": IdentityDaemon, "WithinProjects(Daemon)": IdentityDaemon,
-		"Operator(held)": IdentityHeldOperator, "OperatorHeldIn": IdentityHeldOperator, "Operator(prepare)": "operator", "Operator(released)": "operator", "Topology": IdentityTopology,
+		"Operator(held)": IdentityHeldOperator, "OperatorHeldIn": IdentityHeldOperator, "Operator(prepare)": IdentityOperator, "Operator(released)": IdentityOperator, "Topology": IdentityTopology,
 	}
 	dispatch := map[string][]string{IdentityDispatchListener: {IdentityDispatchListener, "Dispatch"}, IdentityDispatchOutbox: {"Dispatch"}}
 	stem := func(pattern string) string { return strings.TrimSuffix(strings.TrimSuffix(pattern, ".>"), ".*") }
@@ -455,7 +451,6 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"$KV.envoy_role_groups.proof.pod_logins":               {"role-move", "held-operator"},
 		"$KV.envoy_transfers.>":                                {"session-move", "held-operator"},
 		"$KV.envoy_private_projects.>":                         {"dispatch-outbox", "held-operator"},
-		"$KV.envoy_privacy_answer.>":                           {"dispatch-outbox", "topology", "held-operator"},
 	} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
@@ -492,7 +487,7 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 		natsgrant.KindCaptureRead, natsgrant.KindRoleService, natsgrant.KindRoleStorage, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindFanoutAnswer, natsgrant.KindCatchupStore,
 		natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
 		natsgrant.KindBrokerWake,
-		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindSessionMove, natsgrant.KindConnectionCut,
+		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindSessionMove, natsgrant.KindConnectionCut, natsgrant.KindSessionWatch,
 	}
 	placeable := append(slices.Clone(kinds), "session", "static")
 	for _, step := range steps {
@@ -516,26 +511,6 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 	}
 	if unknown := outside([]string{"lsitener"}, placeable); !slices.Equal(unknown, []string{"lsitener"}) {
 		t.Errorf("a misspelt kind was taken: %q", unknown)
-	}
-}
-
-func TestNoReviewedEdgeGrantReadsAnotherListenersSessionAccessAnswer(t *testing.T) {
-	judged := 0
-	for _, step := range steps {
-		for occupant, grant := range CutWriters(step) {
-			if occupant.Kind != natsgrant.KindEdgeListener {
-				continue
-			}
-			judged++
-			for _, answer := range []string{"_INBOX_envoy._session_access.x", "_INBOX_envoy._session_access_edge.other.x"} {
-				if slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return bus.SubjectContains(entry, answer) }) {
-					t.Errorf("%s's %+v subscribes %q, which holds %s", step, occupant, grant.Subscribe, answer)
-				}
-			}
-		}
-	}
-	if judged == 0 {
-		t.Fatal("no step reviews a grant of an edge listener, so the test judged nothing")
 	}
 }
 

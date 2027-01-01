@@ -149,6 +149,69 @@ Test the implementation.
 	}
 }
 
+func TestAStandalonePlannerRetriesBeforeItsImplementationStarts(t *testing.T) {
+	t.Parallel()
+	r, client := newAttestationRig(t)
+	base := r.repo.Head(t, "main")
+	block := "dispatch://" + r.key + "/artifact/plan-md#b-"
+	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#prepare role="planner" workspace="worktree"}
+Plan the change.
+:::
+
+:::plan_task{#work role="implementer" needs=%[1]q merges="false" workspace="worktree"}
+Implement the change after planning passes.
+:::
+
+:::plan_task{#check role="reviewer" needs=%[2]q attests=%[2]q}
+Review the implementation.
+:::
+`, block+"prepare", block+"work"))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the standalone planner's plan = %d %s, want 200", status, body)
+	}
+	approveTypedPlan(r)
+
+	planner := takeAttestationTask(r, client, "prepare", claim.RolePlanner, base, 0)
+	view := readTypedPlan(t, client, r.key)
+	requireAttestationInputs(t, view, planner.start.Run, nil)
+	requireTaskNotStarted(r, view, "work")
+	requireTaskNotStarted(r, view, "check")
+	failed := planner.submit(t, client, report.Facts{Summary: "The plan omitted rollback.", Verdict: "fail", Commit: base, Body: "{}"})
+	view = readTypedPlan(t, client, r.key)
+	if old := attestationAttempt(t, view, failed.Run); old.Decision != "fail" || old.PassStands {
+		t.Fatalf("the failed planner counted as done: %+v", old)
+	}
+	retried := awaitTaskReturn(r, client, "prepare", failed)
+	planner.worker.endTurn()
+
+	again := takeAttestationTask(r, client, "prepare", claim.RolePlanner, base, 0)
+	if again.start.Run != retried || again.worker.session != planner.worker.session || !strings.Contains(again.message, failed.Summary) {
+		t.Fatalf("planner retry = %s in session %s with prompt %q, want attempt %s in session %s with the failed report",
+			again.start.Run, again.worker.session, again.message, retried, planner.worker.session)
+	}
+	view = readTypedPlan(t, client, r.key)
+	requireTaskNotStarted(r, view, "work")
+	requireTaskNotStarted(r, view, "check")
+	passed := again.submit(t, client, report.Facts{Summary: "The revised plan explains rollback.", Verdict: "pass", Commit: base, Body: "{}"})
+	again.worker.endTurn()
+
+	work := takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
+	view = readTypedPlan(t, client, r.key)
+	requireAttestationResult(t, view, "prepare", passed)
+	requireAttestationInputs(t, view, work.start.Run, []dispatch.WorkflowInput{{Attempt: passed.Run}})
+	if !strings.Contains(work.message, passed.Summary) {
+		t.Fatalf("the implementation's prompt lacks the passing plan: %q", work.message)
+	}
+	if planners, implementers := taskAttempts(view, "prepare"), taskAttempts(view, "work"); len(planners) != 2 || len(implementers) != 1 {
+		t.Fatalf("expected one planner return and one implementation start, got %d planner and %d implementation attempts", len(planners), len(implementers))
+	}
+	head := r.repo.Commit(t, "planned-work", map[string]string{"work.txt": "planned change\n"}, "Implement the planned change")
+	implemented := work.submit(t, client, report.Facts{Summary: "Implemented the planned change.", Commit: head, Body: "{}"})
+	work.worker.endTurn()
+	check := takeAttestationTask(r, client, "check", claim.RoleReviewer, head, 0)
+	requireAttestationInputs(t, readTypedPlan(t, client, r.key), check.start.Run, []dispatch.WorkflowInput{{Attempt: implemented.Run, Attests: true}})
+}
+
 func awaitStandaloneLaunch(r *tasksRig, client *dispatch.HTTPClient, task string) dispatch.WorkflowSnapshot {
 	r.t.Helper()
 	return testwait.Until(r.t, "the confirmed launch of "+task, func() (dispatch.WorkflowSnapshot, bool) {

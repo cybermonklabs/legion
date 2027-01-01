@@ -16,7 +16,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api } from "../../api/client";
+import { api, type SubscriberList } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
 import type { Artifact, DispatchEvent, IssueDetails, Subscriber } from "../../api/types";
@@ -33,8 +33,9 @@ import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/useWrites";
+import { isLive } from "../writes/write-rows";
 import { KEPT_SEND_RESUME_MS, type KeptState } from "../writes/write-storage";
-import { isLive, writesOf } from "../writes/write-store";
 import { eventDescription } from "./event-description";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
@@ -180,7 +181,9 @@ function drawn(client: QueryClient, ui: ReactNode, at = "/issues/CORE-1") {
 async function openHeader(): Promise<OpenPlace> {
   const client = pageClient();
   const restoreReads = mockHeaderReads();
-  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: listed,
+  }));
   const view = drawn(
     client,
     <IssueHeader
@@ -208,7 +211,9 @@ async function openHeader(): Promise<OpenPlace> {
 
 async function openDetails(): Promise<OpenPlace> {
   const client = pageClient();
-  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: listed,
+  }));
   const view = drawn(
     client,
     <NoTooltips>
@@ -230,7 +235,7 @@ async function openDocument(): Promise<OpenPlace> {
   const client = pageClient();
   const reads = [
     spyOn(api, "getProjectArtifact").mockResolvedValue(DOCUMENT),
-    spyOn(api, "getArtifact").mockResolvedValue(DOCUMENT),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(DOCUMENT),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
       token: "sha256:design-notes",
@@ -243,7 +248,7 @@ async function openDocument(): Promise<OpenPlace> {
       edges: [],
       node: graphNode({ id: DOCUMENT.id, kind: "artifact" }),
     }),
-    spyOn(api, "getArtifactSubscribers").mockImplementation(async () => listed),
+    spyOn(api, "getArtifactSubscribers").mockImplementation(async () => ({ rows: listed })),
   ];
   const { connections, runtime, sync } = fakeDocumentRuntime({ text: "# Design notes" });
   const view = drawn(
@@ -278,8 +283,8 @@ async function openQuestion(owner: {
     props: { followers: [], owner },
     subscribers: listed,
   });
-  page.getIssueSubscribers.mockImplementation(async () => listed);
-  page.getArtifactSubscribers.mockImplementation(async () => listed);
+  page.getIssueSubscribers.mockImplementation(async () => ({ rows: listed }));
+  page.getArtifactSubscribers.mockImplementation(async () => ({ rows: listed }));
   return { client: page.queryClient, close: page.unmount, container: document.body };
 }
 
@@ -950,9 +955,9 @@ test.each(LISTS)(
       page = await reload(place, page);
       for (const reads of [api.getIssueSubscribers, api.getArtifactSubscribers]) {
         if (!("mockImplementation" in reads)) continue;
-        (reads as Mock<() => Promise<Subscriber[]>>).mockImplementation(async () => {
+        (reads as Mock<() => Promise<SubscriberList>>).mockImplementation(async () => {
           await read.promise;
-          return listed;
+          return { rows: listed };
         });
       }
 
@@ -984,9 +989,9 @@ test.each(LISTS)(
     try {
       for (const reads of [api.getIssueSubscribers, api.getArtifactSubscribers]) {
         if (!("mockImplementation" in reads)) continue;
-        (reads as Mock<() => Promise<Subscriber[]>>).mockImplementation(async () => {
+        (reads as Mock<() => Promise<SubscriberList>>).mockImplementation(async () => {
           await read.promise;
-          return listed;
+          return { rows: listed };
         });
       }
       await unsubscribeAgent(page, "Planner");
@@ -1146,7 +1151,7 @@ test.each(LISTS)(
 test.each(LISTS.filter(({ open }) => open === openHeader || open === openDocument))(
   "$name hands the focus on where the read after a request takes 45 seconds, once it takes the button away",
   async ({ open }) => {
-    const read = Promise.withResolvers<Subscriber[]>();
+    const read = Promise.withResolvers<SubscriberList>();
     answer = taken;
     const page = await open();
     const stopFixup = emulateChromiumFocusFixup();
@@ -1168,12 +1173,12 @@ test.each(LISTS.filter(({ open }) => open === openHeader || open === openDocumen
       expect(sent).toHaveLength(1);
       expect(document.activeElement).toBe(button);
 
-      await act(async () => read.resolve([]));
+      await act(async () => read.resolve({ rows: [] }));
       await tick(1_000);
       expect(button).not.toBeInTheDocument();
       expect(document.activeElement).not.toBe(document.body);
     } finally {
-      read.resolve([]);
+      read.resolve({ rows: [] });
       realClock();
       stopFixup();
       page.close();

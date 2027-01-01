@@ -1,3 +1,5 @@
+import type { Agent, Comment, CommentDelivery, Message, MessageDelivery } from "@legion/contracts";
+import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
 import { Button, innermostModal } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,31 +11,13 @@ import {
   useRef,
   useState,
 } from "react";
-
-import type { WriteMethod } from "../../api/client";
 import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
-import type {
-  Agent,
-  BroadcastCreated,
-  Comment,
-  CommentDelivery,
-  Message,
-  MessageDelivery,
-} from "../../api/types";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
-import { textPrimaryOnSurface } from "../../theme/classes";
-import {
-  dangerText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { dangerText, textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { BroadcastComposer } from "../agents/BroadcastComposer";
@@ -55,8 +39,9 @@ import {
   commandWithoutTextRefusal,
   deliveryPlan,
   movedSendNote,
+  type RefusedRequest,
   requestFor,
-  type SentRequest,
+  resentUnseen,
   sameAddress,
   sameAddressSendNote,
   sendAttempt,
@@ -74,19 +59,16 @@ import {
 } from "../refs/draft-party-reader";
 import { partyMention } from "../refs/party-mention";
 import { commentQuery } from "../refs/reference-target";
-import { AppDialog } from "../shell/AppDialog";
-import {
-  doubtAfterReason,
-  endedWithoutVerdict,
-  SendStoppedError,
-  stoppedWriteNote,
-} from "../writes/keyed-write";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
+import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
-import { signedInLogin, useWriteSelection, useWrites } from "../writes/write-store";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { signedInLogin } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
   SAME_ADDRESS_SEND_WORDS,
   SEND_KIND_WORDS,
+  sentAgainNote,
 } from "../writes/write-words";
 
 import { composeBroadcast } from "./compose-broadcast-kind";
@@ -134,19 +116,12 @@ function issueCommentDraft(
   };
 }
 
-function refusalWords(
-  refusal: Error,
-  kind: keyof typeof SEND_KIND_WORDS,
-  method: WriteMethod
-): string {
+function refusalWords(refusal: Error, kind: keyof typeof SEND_KIND_WORDS): string {
   const { made, what } = SEND_KIND_WORDS[kind];
-  if (refusal instanceof SendStoppedError) {
-    return stoppedWriteNote(what, made, { method, stopped: refusal });
-  }
-  const refused = `${COMPOSER_WORDS.refused.before}${refusal.message}`;
-  return endedWithoutVerdict(refusal)
-    ? `${refused}. ${doubtAfterReason(what, made, method, refusal)}`
-    : refused;
+  const again = retryCanHelp(refusal) ? sentAgainNote(made, retryEffect(refusal)) : undefined;
+  return (
+    doubtedNote(refusal, what, made, again) ?? `${COMPOSER_WORDS.refused.before}${refusal.message}`
+  );
 }
 
 type Outcome =
@@ -334,7 +309,7 @@ export function ComposeDialog({
   const [issueKey, setIssueKey] = useState("");
   const [dialogId] = useState(newSendKey);
   const broadcastBox = useRef<HTMLDivElement>(null);
-  const refusedComment = useRef<{ request: SentRequest; error: Error } | undefined>(undefined);
+  const refusedComment = useRef<RefusedRequest | undefined>(undefined);
   const [out, setOut] = useState<string | null>(null);
   const [checkingComment, setCheckingComment] = useState(false);
   const outNow = useRef(false);
@@ -424,10 +399,9 @@ export function ComposeDialog({
     beginSend(send.key);
     composition.pressed();
     const planned = new Map(plan.excluded.map((item) => [item.sessionID, item.reason]));
-    const write = broadcastWrite(send);
     writes
       .run({
-        ...write,
+        ...broadcastWrite(send),
         detail: { input: send.input },
         inline: true,
         kind: composeBroadcast,
@@ -442,7 +416,7 @@ export function ComposeDialog({
           const refused = error instanceof Error ? error : new Error(String(error));
           outNow.current = false;
           setOut(null);
-          setRefusal(refusalWords(refused, "message", write.method));
+          setRefusal(refusalWords(refused, "message"));
           composition.restore(send, refused);
         }
       );
@@ -474,7 +448,7 @@ export function ComposeDialog({
           outNow.current = false;
           setCheckingComment(false);
           const refused = error instanceof Error ? error : new Error(String(error));
-          setRefusal(refusalWords(refused, "comment", "POST"));
+          setRefusal(refusalWords(refused, "comment"));
         }
       );
       return;
@@ -483,7 +457,7 @@ export function ComposeDialog({
     if (prepared.refusal !== null) return;
     const prior = refusedComment.current;
     const unchangedMode = prior?.request.plainDelivery === delivery ? prior : undefined;
-    const request = requestFor(unchangedMode?.request, unchangedMode?.error, {
+    const request = requestFor(unchangedMode?.request, unchangedMode?.refusal, {
       anchor: undefined,
       ask: { multiple: false, options: [], urgency: "med" },
       draft: { body: prepared.body, replacement: "" },
@@ -511,6 +485,7 @@ export function ComposeDialog({
         made: SEND_KIND_WORDS[sendKind(request)].made,
         method: sendMethod(request),
         presentation: "composer",
+        unseen: unchangedMode === undefined ? undefined : resentUnseen(unchangedMode, request),
         write: sendAttempt(request),
       })
       .then(
@@ -522,9 +497,9 @@ export function ComposeDialog({
         (error: unknown) => {
           const refused = error instanceof Error ? error : new Error(String(error));
           outNow.current = false;
-          refusedComment.current = { error: refused, request };
+          refusedComment.current = { refusal: refused, request, unseen: unseenOf(refused) };
           setOut(null);
-          setRefusal(refusalWords(refused, sendKind(request), sendMethod(request)));
+          setRefusal(refusalWords(refused, sendKind(request)));
         }
       );
   };
@@ -662,8 +637,7 @@ export function ComposeDialog({
       restoreFocusTo={restoreFocusTo}
       width="2xl"
     >
-      {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
-      <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>New message</h2>
+      <AppDialogTitle>New message</AppDialogTitle>
       {sent !== null ? (
         <SentOutcomes
           doneRef={doneRef}
@@ -678,7 +652,6 @@ export function ComposeDialog({
             label="Recipients"
             onChange={changeRecipients}
             selected={recipients}
-            triggerClassName={`min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
             triggerRef={recipientsRef}
           />
           {recipients.length === 0 ? null : (
@@ -742,11 +715,11 @@ export function ComposeDialog({
               }}
             />
           ) : null}
-          <div className="flex justify-end">
+          <AppDialogActions>
             <Button onClick={closeOrAsk} pending={sending}>
               Cancel
             </Button>
-          </div>
+          </AppDialogActions>
         </div>
       )}
     </AppDialog>

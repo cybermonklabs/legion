@@ -52,10 +52,14 @@ type SightFixture struct {
 type SightPlanted struct{ Word, What, Where string }
 
 const (
-	SightHiddenSessionTitle = "An agent at work planted05sessiontitle"
-	SightHiddenAgentSession = "session-of-control-in-HIDDEN"
-	SightHiddenAgentTitle   = "An agent of the member planted90sessiontitle"
-	SightSeenAgentSession   = "session-of-control-in-SEEN"
+	SightHiddenSessionTitle   = "An agent at work planted05sessiontitle"
+	SightHiddenSessionFolder  = "/w/planted05sessionfolder"
+	SightHiddenSessionMachine = "planted05sessionmachine"
+	SightHiddenAgentSession   = "session-of-control-in-HIDDEN"
+	SightHiddenAgentTitle     = "An agent of the member planted90sessiontitle"
+	SightHiddenAgentFolder    = "/w/planted90sessionfolder"
+	SightHiddenAgentMachine   = "planted90sessionmachine"
+	SightSeenAgentSession     = "session-of-control-in-SEEN"
 )
 
 func (f *SightFixture) Plant(word, what, where string) string {
@@ -65,20 +69,29 @@ func (f *SightFixture) Plant(word, what, where string) string {
 }
 
 func (f *SightFixture) PlantOf(kind, word, what, where string) string {
+	f.IsOf(kind, word)
+	return f.Plant(word, what, where)
+}
+
+func (f *SightFixture) IsOf(kind string, words ...string) {
 	if f.kinds == nil {
 		f.kinds = map[string][]string{}
 	}
-	f.kinds[kind] = append(f.kinds[kind], word)
-	return f.Plant(word, what, where)
+	f.kinds[kind] = append(f.kinds[kind], words...)
+}
+
+// HiddenAgents is each hidden agent of the fixture. OfKind leaves out of its agents those that did nothing on a visible thing.
+func (f *SightFixture) HiddenAgents() []string {
+	return append([]string{f.HiddenSession}, f.PlantedIDs["session"]...)
 }
 
 func (f *SightFixture) OfKind(kind string) []string {
 	values := f.kinds[kind]
 	switch kind {
 	case "agent", "collaborator":
-		values = append([]string{f.HiddenSession}, f.PlantedIDs["session"]...)
+		values = slices.DeleteFunc(f.HiddenAgents(), func(id string) bool { return slices.Contains(f.PlantedIDs["unmet"], id) })
 	case "item":
-		agents := f.OfKind("agent")
+		agents := f.HiddenAgents()
 		_, ids := f.hiddenIDs()
 		for _, marker := range f.WalkMarkers {
 			if uuid.Validate(marker) == nil {
@@ -117,6 +130,19 @@ func NewSightFixtureServing(t *testing.T, register RegisterServer) *SightFixture
 
 func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture)) *SightFixture {
 	t.Helper()
+	return sightFixtureOn(t, rig, seed, true)
+}
+
+// SightFixtureWhilePublicOn holds the world of SightFixtureOn but for one thing: HIDDEN never turns
+// private. It keeps its list, which names the member, so no project is private, and of the
+// people only a limited member who is not on that list may not see it.
+func SightFixtureWhilePublicOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture)) *SightFixture {
+	t.Helper()
+	return sightFixtureOn(t, rig, seed, false)
+}
+
+func sightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture), private bool) *SightFixture {
+	t.Helper()
 	fixture := &SightFixture{Rig: rig, HiddenSession: apitest.SightHiddenSession, WalkValues: map[string]string{}, seenValues: map[string]string{},
 		PlantedIDs: map[string][]string{}, DriveValues: map[string]string{}, WalkCalls: map[string][]apitest.SightCall{}}
 	plant := func(string, string, string) string { return "" }
@@ -145,19 +171,24 @@ func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture))
 	apitest.SeedExec(t, rig.Database, "place the session in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
 		apitest.SightHiddenSession, apitest.SightHidden)
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	apitest.SeedExec(t, rig.Database, "turn a check-in on for HIDDEN's comment", `insert into check_ins
+		(issue_key, thread_id, owner_login, session_id, prompt, interval_hours, state, anchor_at, created_at, updated_at)
+		values ($1, $2, 'alice', $3, 'Report here.', 2, 'active', now(), now(), now())`, fixture.Hidden.Issue, fixture.Hidden.Comment, apitest.SightHiddenSession)
 	if seed != nil {
 		seed(fixture)
 		fixture.whilePublic = time.Now().UTC()
 	}
 	ctx := context.Background()
 	by := model.Actor{Kind: "user", ID: "alice"}
-	apitest.AccessWrite(t, rig.Database, "make HIDDEN private", func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, apitest.SightHidden, "alice", by); err != nil {
+	if private {
+		apitest.AccessWrite(t, rig.Database, "make HIDDEN private", func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, apitest.SightHidden, "alice", by); err != nil {
+				return err
+			}
+			_, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, apitest.SightHidden, model.ProjectPrivate, by)
 			return err
-		}
-		_, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, apitest.SightHidden, model.ProjectPrivate, by)
-		return err
-	})
+		})
+	}
 	SeedMember(t, rig.Database, rig.Deps, apitest.SightControl, "full", apitest.SightHidden)
 	SeedMember(t, rig.Database, rig.Deps, apitest.SightOutsider, "full", "")
 	SeedMember(t, rig.Database, rig.Deps, apitest.SightRestricted, "restricted", apitest.SightSeen)

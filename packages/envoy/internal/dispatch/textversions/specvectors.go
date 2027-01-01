@@ -39,12 +39,11 @@ import (
 // first sweep of each hold, and then the keys of the issues whose versions the fill wrote since
 // (filler.keep).
 const (
-	// sweepRows and sweepBytes are the bounds of one batch of the pass and of the restore that
-	// NewFiller gives (filler.maxSweepRows, filler.maxSweepBytes): at most 200 issue rows, and at
-	// most 2 MB of the vectors it reads, each row's stored search and its spec version's
-	// artifact_versions.search as pg_column_size gives them, which reads no TOAST value. The first
-	// row is in the batch whatever its bytes, so a row whose vectors pass the bound alone is a
-	// batch alone.
+	// sweepRows and sweepBytes are the bounds of one batch of the pass that NewFiller gives
+	// (filler.maxSweepRows, filler.maxSweepBytes): at most 200 issue rows, and at most 2 MB of the
+	// vectors it reads, each row's stored search and its spec version's artifact_versions.search as
+	// pg_column_size gives them, which reads no TOAST value. The first row is in the batch whatever
+	// its bytes, so a row whose vectors pass the bound alone is a batch alone.
 	sweepRows  = 200
 	sweepBytes = 2 << 20
 	// sweepKeysRead bounds what a first sweep's batch reads of the primary key: 5,000 keys of
@@ -86,7 +85,7 @@ const (
 // specVectorParts are the two parts an issue row v's whole vector recomposes from, over av, the
 // version of its primary document that it names, as the relation spells them
 // (store.TextVersionParts), so the pass compares a row with the whole vector the relation answers
-// once it is narrowed, and the restore writes that vector back.
+// once it is narrowed.
 var specVectorParts = store.TextVersionPartsOf("v.search", versions.SearchOf("av"))
 
 // specVectorSourceSQL joins an issue row v of the keyword table to the version of its primary
@@ -98,9 +97,7 @@ var specVectorParts = store.TextVersionPartsOf("v.search", versions.SearchOf("av
 // follow the head's, and ts_filter keeps of a lexeme of both only its positions at weight A, so
 // the join of the two parts gives the whole vector again exactly where av.search is the vector
 // issue_search_vector made of the same markdown. It is the source of the pass's decision
-// (specVectorDecisionSQL) and of the narrowed vector (specVectorNarrowedSQL), and of a restore
-// that writes a narrowed row whole again (specVectorWholeSQL): ts_filter of a narrowed row keeps
-// its head too, since a stripped lexeme has no position to keep.
+// (specVectorDecisionSQL) and of the narrowed vector (specVectorNarrowedSQL).
 var specVectorSourceSQL = `
 	  left join public.artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
 	  cross join lateral (select ` + specVectorParts.Head + ` as head, ` + specVectorParts.Spec + ` as spec offset 0) w`
@@ -148,8 +145,7 @@ var specVectorLeftSQL = versions.IsDocument("av") + ` and ` + versions.SearchOf(
 // alignment, and four bytes of entry for each lexeme besides), so the guard, a sum of 1,000,000
 // bytes or more, is true wherever the join would pass the bound. pg_column_size(av.search) as
 // stored would not do: PostgreSQL compresses a large vector, and a spec vector of 1,397,922 bytes
-// is stored in 719,581. The pass keeps whole each row the guard holds (specVectorDecisionSQL), and
-// the restore leaves such a row as it stands (restoreQuery).
+// is stored in 719,581. The pass keeps whole each row the guard holds (specVectorDecisionSQL).
 const specVectorBoundSQL = `pg_column_size(w.head) + pg_column_size(w.spec) >= 1000000`
 
 // sweepCandidatesSQL is what a batch reads of each issue row it may take, over the table k: its
@@ -372,10 +368,10 @@ type sweepRow struct {
 	bytes int64
 }
 
-// batchFull is whether a batch of the pass or of the restore that has taken rows rows, of
-// bytesRead bytes of vectors, is full before a row of bytes more: it holds maxSweepRows rows, or
-// it holds one and the row would take it past maxSweepBytes. The first row is in a batch whatever
-// its bytes, so a row whose vectors pass the bound alone is a batch alone.
+// batchFull is whether a batch of the pass that has taken rows rows, of bytesRead bytes of vectors,
+// is full before a row of bytes more: it holds maxSweepRows rows, or it holds one and the row would
+// take it past maxSweepBytes. The first row is in a batch whatever its bytes, so a row whose
+// vectors pass the bound alone is a batch alone.
 func (f *filler) batchFull(rows int, bytesRead, bytes int64) bool {
 	return rows == f.maxSweepRows || (rows > 0 && bytesRead+bytes > f.maxSweepBytes)
 }

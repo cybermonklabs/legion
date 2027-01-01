@@ -19,8 +19,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 
 - `hubfile` is the one place in Go that knows which `auth.conf` and `nats.conf` a clustered hub's servers are told to run.
   It starts from the StatefulSet and reads what the pod template, or a pod, mounts as its volume `config` or `hub-file`, as the kubelet writes it.
-  The two forms of a hub's file have a name each, because the Kubernetes provider previews the first change after an object's creation under another field manager than the one that created it.
-  The API server then keeps the old source of a volume of the same name beside the new one, and refuses the preview.
+  The two forms of a hub's file have a name each, so the StatefulSet alone says which form a hub has.
   So a caller names no ConfigMap, and gets the right file in the middle of a roll too.
   A server that a change took out of the declared range runs until its clients are gone, so the files of the pods are an error while such a server has a pod.
   The status cannot show it alone, because it does not count a pod that the controller has just made, so `hubfile` also gets the pods beside the range by name.
@@ -37,8 +36,22 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The Job prints a digest and the deploy writes the proof, so an account that can start pods with the Job's identity can write no proof.
   The Job finds the servers by the Endpoints of a Service and not by the pods, because its identity holds no right on pods.
   It reads no EndpointSlices, though Kubernetes deprecates Endpoints for them: their names are generated, so a Role could not name the ones of one Service.
+  The Job also looks for a reader whose deliveries a store takes, or will take after the deploy.
+  Only the release that makes the stores knows which subjects they will take, and it can be another one than the comparison's.
+  So an init container of the Job asks that release's own `envoy-infra`, in the image of the Job that makes the stores.
+  It always succeeds, because the deploy reads the log of the comparison alone: of a container that failed before it, the deploy can show the exit code and Kubernetes' reason, and not what it printed.
 
-- From a clustered hub's first file with accounts on, a server takes a new file only by a restart.
+- `fanoutcmd` is the operator's repair of a stop of fan-out.
+  It takes the judgement of one server's answer from fan-out's `signkey`, the decision on the entries of `envoy-lacking-servers` from Envoy's `topology`, and the servers of each store from `topology.ServersOf`.
+  Its own rules are the decision over three servers, and which of them gets an entry for a wrong message.
+  That entry is a person's, because a comparison of counts finds such a server equal to the others and may end an entry of any other kind but a recovery's.
+  Each set of servers has its own namespace and its own `envoy-lacking-servers`, whose readers refuse an entry that names a server of another set.
+  It imports nothing else of fan-out, because every package that `cmd/envoy-infra` reaches is an input of its release.
+  The operator may ask for no information of the mailboxes or of `envoy_fanout`, so the command reads from the refusal of a step-down which server leads, and takes the names of the servers from their StatefulSet.
+  No answer to a read names its server, so a reading counts only between two such refusals that lie closer together than an election.
+  Its entry goes out before a note does: an interruption between the two leaves a note, and the next run asks the servers again.
+
+- On a clustered hub with accounts, a server takes a new file only by a restart.
   A server that takes an account in at a reload does not learn what clients on the other servers follow in it, and a message that no store keeps then gets lost.
   So nobody changes a file that a server may still start with: each text of `auth.conf` has an immutable ConfigMap of its own, and `nats.conf` stands in the pod template beside its name.
   A roll that is held keeps each held server's file with no code of ours, because Kubernetes gives that server the template from before.
@@ -46,6 +59,20 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   That name can exist already, and Pulumi's Kubernetes provider refuses to make an object that exists.
   So this object alone has a provider that takes it over, since the same name means the same text.
   The text does not stand in the pod template, because all annotations of a pod hold 256 KiB together and a hub's file is larger.
+  A hub has accounts from its first start or never, so nothing moves the file of a running server from one form to the other.
+  A deploy that would do so fails, in a preview too, at a Pulumi hook that reads Pulumi's record of the old inputs and asks the cluster nothing.
+  The hook stands on `<release>-config` as well as on the StatefulSet, because that ConfigMap is written first, and a running server without accounts starts with its text.
+
+- A clustered hub's server starts with the file that the pod's first container chooses, `recovery-switch`: the normal one, or the recovery file, which admits the administrator alone.
+  The choice stands in the ConfigMap `<name>-recovery`, whose content no deploy changes, so an administrator closes and opens the servers without one.
+  That container runs the reloader's image, because NATS's own image has no shell, and the server keeps its own entrypoint, so that each signal reaches it.
+  It looks for the mount itself before it reads the switch, because a switch that is not mounted yet must not count as an empty one.
+  The entry `administrator` closes the servers by being there, whatever it holds: a pod starts NATS with the normal file only where the entry is absent.
+  Where it holds no bcrypt hash, the server does not start, since an administrator who made a mistake with the hash still means to close the hub.
+  NATS would also take plain text there as the password itself.
+  The chart renders both files from the same values, so they cannot differ in the cluster or in JetStream.
+  On a hub with accounts the recovery file stands in the pod template, because the name of the ConfigMap there is the hash of `auth.conf` alone.
+  So it leaves out what the accounts export to each other: the administrator signs in to each of them.
 
 ## Component contracts
 
@@ -64,11 +91,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The consumer selects the patched version and its download URL on that provider, and the children inherit it.
   Provider selection comes from that explicit registration, independent of component SDK pins and child resource versions.
 
-- A component asks the Kubernetes API itself, beside its Pulumi provider, only where a change could stop what runs in the cluster and none of its inputs shows it.
-  It asks in a preview too, once the preview knows the kubeconfig, needs no more than `get`, and refuses before it changes anything, also where it cannot read.
-  `gcp:ClusteredNatsHub` does so through `internal/kubeclient` and `hubfile` while `dropSharedAuthConf` is set, because a server that lacks the new pod template still starts with the text that the setting takes away.
-  The hook of `gcp/clusteredhub_proofs.go`, on a hub with accounts, is the second case, and asks in an update alone: Pulumi runs no hook in a preview.
-  It needs `update` on the ConfigMap of the proof too, because no proof may stand while a server changes.
+- A component asks the Kubernetes API itself, beside its Pulumi provider, only where a change could harm what runs in the cluster and neither its inputs nor Pulumi's record shows that.
+  It asks in a hook before the write that could do the harm, and ends the deploy there where the API does not answer or refuses.
+  The one case is the hook of `gcp/clusteredhub_proofs.go`, on a hub with accounts, which takes the proof of them away, because none may stand while a server changes.
+  It writes, so it runs in an update alone, and it needs `get` and `update` on that ConfigMap.
 
 - A kubeconfig that `gcp:Dispatch` renders, or that `gcp:ClusteredNatsHub` renders from `gkeCluster`, reaches the component's Kubernetes provider plain (`pulumi.Unsecret`), also where the CA certificate came as a secret.
   A preview's event log writes a secret provider input as `[secret]`, so a reader of the log, such as a check that names the cluster that a refused Kubernetes write goes to, can read only a plain kubeconfig.
@@ -88,6 +114,11 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   It refuses an entry that runs `api` without `rooms` or `rooms` without `api`, because no Service routes the document socket apart from the API, and a document room's state does not yet survive the loss of its process.
 
 - With `migrateStep`, `gcp:Dispatch` replaces its migrate Job on any change and never updates it in place, because Kubernetes refuses a change of a Job's pod template.
+
+- `gcp:Fanout` stands beside the hub and not inside it: one fan-out serves the whole log, whoever runs the servers that hold it and the mailboxes.
+  `core.FanoutConfig` holds its size, rollout, stop time and environment, so that a component for another platform gives the program the same; `gcp` renders the objects.
+  Its rollout adds a new replica before it takes an old one, because the slices of a replica that goes stand still until another takes them.
+  A replica has to stay ready for 30 seconds before the next one goes, because the program can end itself in its first 15.
 
 - `gcp:Dispatch.sourceCheck` and each clustered hub listener's `sourceCheck` are optional booleans, off by default.
   Only an enabled input renders `ENVOY_LISTENER_SOURCE_CHECK=true`, only in the listener's environment.
@@ -142,6 +173,9 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Its state also holds the mark of the run that passed, which stands beside the proof: a deploy that was killed before Pulumi saved that state leaves a proof that the state does not know, and the next deploy compares.
   The component refuses the hub's own session listener beside accounts, because the listener starts with the servers and makes the stream of all messages, or waits for it, before the gate can compare.
   A roll that a setting holds passes without a comparison, since a deploy that failed there could not bring the change that ends the hold; the absent proof keeps the stores closed.
+
+- The StatefulSet of a hub with accounts shows, outside its pod template, a hash of all that the component gives the NATS chart, and the account gate fails where that is not the hash of its own deploy.
+  The text of `nats.conf` exists only once the Kubernetes provider has rendered the chart, so the component cannot give the gate that text to compare.
 
 - The census reads writer holds through the broker, not its database.
   The broker admits a listed Google hold reader only on the literal hold-row GET and answers a verified row with the database clock from its transaction.

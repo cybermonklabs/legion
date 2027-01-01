@@ -10,7 +10,7 @@ test("RailButton announces its keys without permanent keycaps and opens its acti
   const view = render(
     <RailButton
       ariaKeyshortcuts="C"
-      className="mt-1"
+      icon="plus"
       label="New issue"
       onOpen={() => (opened += 1)}
       shortcut="c"

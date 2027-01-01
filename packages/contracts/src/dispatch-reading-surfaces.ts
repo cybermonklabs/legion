@@ -102,10 +102,7 @@ export type DispatchReadingSurface =
   | "spec-decision-line"
   | "document-page-title"
   | "agent-artifact-page-title"
-  | "write-label"
-  | "delivery-production-jobs"
-  | "delivery-population-authors"
-  | "delivery-excluded-repos";
+  | "write-label";
 
 export const DISPATCH_READING_FORMS = [
   "bare-key",
@@ -170,9 +167,6 @@ const BROADCAST_REASON =
 
 const NO_MARKUP_REASON =
   "The element holds no markup, and the line it shows is one line of text already - no markdown body to render or strip - so it goes in as the characters it is.";
-
-const SETTINGS_REASON =
-  "One setting per line rather than prose: a job name, a login or an owner/repo, which is stored and shown as the characters it is.";
 
 const NOT_ARCHITECTURAL_REASON =
   "An issue's reason for touching no component is no record of the reference graph: it is none of the four kinds a `TextSource` names (an artifact, an ask, a comment, a message), and the components write stores it as an attribute of the issue's attachment and indexes nothing from it - so a `#id` in it declares nothing and names nothing.";
@@ -336,7 +330,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     files: [
-      "packages/dispatch/web/src/features/inbox/Inbox.tsx",
+      "packages/dispatch/web/src/features/inbox/InboxRows.tsx",
       "packages/dispatch/web/src/features/inbox/DonePane.tsx",
     ],
     reach:
@@ -738,7 +732,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "define-agent-answer",
   },
   {
-    files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
+    files: ["packages/dispatch/web/src/features/inbox/AskShortRow.tsx"],
     reach: "/, an ask row's one-line question",
     record: true,
     rendered: true,
@@ -783,7 +777,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   {
     files: [
       "packages/dispatch/web/src/features/inbox/ThreadTitle.tsx",
-      "packages/dispatch/web/src/features/inbox/Inbox.tsx",
+      "packages/dispatch/web/src/features/inbox/ThreadShortRow.tsx",
       "packages/dispatch/web/src/features/inbox/DismissControl.tsx",
     ],
     proof: {
@@ -1320,29 +1314,5 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: false,
     surface: "write-label",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/delivery/DeliverySettingsForm.tsx"],
-    reach: "/settings, the Production jobs box",
-    reason: SETTINGS_REASON,
-    record: false,
-    rendered: false,
-    surface: "delivery-production-jobs",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/delivery/DeliverySettingsForm.tsx"],
-    reach: "/settings, the Population authors box",
-    reason: SETTINGS_REASON,
-    record: false,
-    rendered: false,
-    surface: "delivery-population-authors",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/delivery/DeliverySettingsForm.tsx"],
-    reach: "/settings, the Excluded repositories box",
-    reason: SETTINGS_REASON,
-    record: false,
-    rendered: false,
-    surface: "delivery-excluded-repos",
   },
 ];

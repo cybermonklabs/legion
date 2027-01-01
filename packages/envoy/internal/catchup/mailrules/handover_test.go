@@ -6,6 +6,7 @@ import (
 )
 
 func TestTheEndOfTheChainReadsAndNobodyElse(t *testing.T) {
+	t.Parallel()
 	chain := []HandoverNode{{Session: "a", Number: 1, To: "b", Known: true, OnNewPath: true}, {Session: "b", Number: 2, To: "c", Known: true, OnNewPath: true}, {Session: "c", Number: 3, Known: true, OnNewPath: true}}
 	got := FollowHandovers("a", chain)
 	if got.End != "c" || !got.Known || !reflect.DeepEqual(got.Places, []uint64{1, 2, 3}) {
@@ -53,6 +54,7 @@ func TestTheEndOfTheChainReadsAndNobodyElse(t *testing.T) {
 }
 
 func TestAReplacementIsHeldOnlyByAnotherSuccessor(t *testing.T) {
+	t.Parallel()
 	ordinary := []HandoverNode{{Session: "a", Number: 10, Known: true, OnNewPath: true}}
 	replacedBy := func(to string) []HandoverNode {
 		return []HandoverNode{{Session: "a", Number: 12, To: to, Known: true, OnNewPath: true}, {Session: to, Number: 11, Known: true, OnNewPath: true}}
@@ -81,6 +83,7 @@ func TestAReplacementIsHeldOnlyByAnotherSuccessor(t *testing.T) {
 }
 
 func TestAHandoverEndsAtAnOlderOwnList(t *testing.T) {
+	t.Parallel()
 	for _, number := range []uint64{10, 12, 14} {
 		chain := []HandoverNode{
 			{Session: "b", Number: 12, To: "a", Known: true, OnNewPath: true},
@@ -94,6 +97,7 @@ func TestAHandoverEndsAtAnOlderOwnList(t *testing.T) {
 }
 
 func TestAReplacedMailboxIsFinishedOnlyPastEveryLink(t *testing.T) {
+	t.Parallel()
 	presentStay, earlierStay := uint64(7), uint64(6)
 	for _, tc := range []struct {
 		name string
@@ -126,6 +130,7 @@ func TestAReplacedMailboxIsFinishedOnlyPastEveryLink(t *testing.T) {
 }
 
 func TestAHandoverThatWentBackHoldsTheMailboxUntilFanoutPassesIt(t *testing.T) {
+	t.Parallel()
 	chain := FollowHandovers("a", []HandoverNode{{Session: "a", Number: 26, FirstNumber: 10, To: "b", Known: true, OnNewPath: true}, {Session: "b", Number: 20, Known: true, OnNewPath: true}})
 	if chain.End != "b" || !reflect.DeepEqual(chain.Places, []uint64{26, 20}) {
 		t.Fatalf("chain %+v", chain)
@@ -138,6 +143,7 @@ func TestAHandoverThatWentBackHoldsTheMailboxUntilFanoutPassesIt(t *testing.T) {
 }
 
 func TestHandledElsewhereNamesWhatOthersCouldHaveDone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		seq, place, unseen, before uint64
 		own, daemon, told          bool
@@ -155,13 +161,14 @@ func TestHandledElsewhereNamesWhatOthersCouldHaveDone(t *testing.T) {
 		if tc.told {
 			record.NotedLost = []NumberRange{{tc.seq, tc.seq}}
 		}
-		if got := HandledElsewhere(record, tc.seq, tc.own, tc.daemon); got != tc.want {
+		if got := HandledElsewhere(record, Position{Seq: tc.seq}, tc.own, tc.daemon, func() bool { return false }); got != tc.want {
 			t.Fatalf("%+v: %q", tc, got)
 		}
 	}
 }
 
 func TestAHandoverThatGoesBackKeepsItsPlaceInTheChain(t *testing.T) {
+	t.Parallel()
 	first := ListEntry{LogID: "l", Number: 10, WriteID: "a-to-b", OfList: 4, OfWrite: "a", Count: 2, Kind: "handover"}
 	finished := BeginListWrite(NewListWriteFacts{LogID: "l", LogLast: 24, Finished: first, Kind: "handover", WriteID: "renewal", Renewal: true}).Entry
 	finished.Number = 25
@@ -213,6 +220,7 @@ func TestAnotherTargetOrAnotherEndLeadsElsewhere(t *testing.T) {
 }
 
 func TestTwoHandoversThatGoBackInTheOtherOrderKeepTheirPlaces(t *testing.T) {
+	t.Parallel()
 	goesBack := func(finished ListEntry, last uint64) ListEntry {
 		t.Helper()
 		got := BeforeListRewrite(LandingFacts{LogID: "l", RecordLogID: "l", Finished: finished, LogLast: last, AtFirst: &ListBaseRead{LogID: "l", Number: firstNumber(finished), First: 1, Leader: true, NothingForTenMinutes: true}})
@@ -236,6 +244,7 @@ func TestTwoHandoversThatGoBackInTheOtherOrderKeepTheirPlaces(t *testing.T) {
 }
 
 func TestAHandoverKeepsOnlyANumberThatIsStillItsOwn(t *testing.T) {
+	t.Parallel()
 	once := ListEntry{LogID: "l", Number: 10, WriteID: "handover", OfList: 4, OfWrite: "list", Count: 2, Kind: "handover"}
 	renewed := once
 	renewed.Number, renewed.FirstNumber, renewed.WriteID, renewed.FirstWrite = 25, 10, "renewal", "handover"
@@ -276,6 +285,7 @@ func TestAHandoverKeepsOnlyANumberThatIsStillItsOwn(t *testing.T) {
 }
 
 func TestAHandoverUnderANewLogKeepsASharedNumber(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, previous string
 		known          bool
@@ -317,10 +327,54 @@ func checkFirstNumber(t *testing.T, got LandingDecision, want uint64, asks bool,
 }
 
 func TestOnlyAHandoverKeepsItsFirstNumberWhenItGoesBack(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"list", "session_end", "move_end"} {
 		got := BeforeListRewrite(LandingFacts{LogID: "l", RecordLogID: "l", Finished: ListEntry{LogID: "l", Number: 25, FirstNumber: 10, WriteID: "renewal", FirstWrite: "first", Count: 2, Kind: kind}, LogLast: 30})
 		if !got.Send || got.ReadFirst != nil || got.Writing.Entry.FirstNumber != 0 || got.Writing.Entry.FirstWrite != "first" {
 			t.Fatalf("%s: %+v", kind, got)
 		}
+	}
+}
+
+func TestAnOlderHandoverBreaksTheWay(t *testing.T) {
+	t.Parallel()
+	node := func(session, to string, number uint64) HandoverNode {
+		return HandoverNode{Session: session, Number: number, To: to, Known: true, OnNewPath: true}
+	}
+	old := func(node HandoverNode) HandoverNode {
+		node.OnNewPath = false
+		return node
+	}
+	renewed := node("b", "c", 400)
+	renewed.FirstNumber = 100
+	for _, tc := range []struct {
+		name          string
+		start         string
+		nodes         []HandoverNode
+		follows, ends string
+		nowhere       bool
+	}{
+		{"an older link", "b", []HandoverNode{node("b", "c", 300), node("c", "e", 200), node("e", "", 150)}, "", "e", true},
+		{"two older links", "a", []HandoverNode{node("a", "b", 400), node("b", "c", 300), node("c", "e", 200), node("e", "", 150)}, "", "e", true},
+		{"rising numbers", "b", []HandoverNode{node("b", "c", 200), node("c", "e", 300), node("e", "", 150)}, "e", "", false},
+		{"rising first numbers", "b", []HandoverNode{renewed, node("c", "e", 200), node("e", "", 150)}, "e", "", false},
+		{"no handover", "b", []HandoverNode{node("b", "", 300)}, "", "", false},
+		{"no handover and on the old path", "b", []HandoverNode{old(node("b", "", 300))}, "", "", true},
+		{"an older link of a session on the old path", "b", []HandoverNode{node("b", "c", 300), old(node("c", "e", 200)), node("e", "", 150)}, "", "", true},
+		{"an older link and an end on the old path", "b", []HandoverNode{node("b", "c", 300), node("c", "e", 200), old(node("e", "", 150))}, "", "", true},
+		{"rising numbers and an end on the old path", "b", []HandoverNode{node("b", "c", 200), node("c", "e", 300), old(node("e", "", 150))}, "", "", true},
+		{"an older link and an end that is not read", "b", []HandoverNode{node("b", "c", 300), node("c", "e", 200), {Session: "e"}}, "", "", true},
+		{"a link that is not read", "b", []HandoverNode{node("b", "c", 300)}, "", "", false},
+		{"a circle", "b", []HandoverNode{node("b", "c", 300), node("c", "b", 200)}, "", "", true},
+		{"a circle with rising numbers", "b", []HandoverNode{node("b", "c", 200), node("c", "b", 300)}, "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FollowHandovers(tc.start, tc.nodes); got.End != tc.follows || got.Nowhere != tc.nowhere {
+				t.Fatalf("the way is %+v, want the end %q, nowhere %v", got, tc.follows, tc.nowhere)
+			}
+			if got := BrokenWay(tc.start, tc.nodes); got != tc.ends {
+				t.Fatalf("the broken way would lead to %q, want %q", got, tc.ends)
+			}
+		})
 	}
 }

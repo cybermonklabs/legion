@@ -69,6 +69,13 @@ type PeopleReviewFixture struct {
 	Path      string
 }
 
+func NewPeopleReviewFixture(t *testing.T) PeopleReviewFixture {
+	t.Helper()
+	tour := NewRouteTour(t)
+	issue := tour.Issue(t)
+	return PeopleReviewFixtureFor(t, tour, issue, apitest.TourSession, PeopleSession(t, tour, issue, apitest.TourSession))
+}
+
 func PeopleReviewFixtureFor(t *testing.T, tour *RouteTour, issue apitest.TourIssue, session string, architect TourCaller) PeopleReviewFixture {
 	t.Helper()
 	path := "/api/v2/issues/" + issue.Key

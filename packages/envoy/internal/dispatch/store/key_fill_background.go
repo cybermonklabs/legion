@@ -55,8 +55,10 @@ type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Durati
 // keyFills lists the steps of the key fill in the order in which they run. A change that adds a step to the fill is
 // released before the fill starts, or its migration sets paused = true in key_fill_control. After the fill has ended the
 // row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release can
-// begin the new step without supervision. A release that takes a step out of the fill deletes the step's row
-// in a migration, because every row without a done_at keeps the fill from being done.
+// begin the new step without supervision. A release that takes a step out of the fill ends the step's row in a migration:
+// it sets done_at, inserts the row where there is none, and leaves started_at empty, which would say that the fill has
+// begun. Every row without a done_at keeps the fill from being done, and an older server adds a missing row again at each
+// start (NameKeyFillSteps), so the migration does not delete the row.
 //
 // The steps comment_deliveries_error_author and message_deliveries_error_author run just before the step of their table,
 // and so before events, which takes projects from the deliveries. The steps comment_deliveries_error_receipts and
@@ -72,11 +74,6 @@ type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Durati
 // take keys from each other, a row of the one that is filled first can wait for the other, so its number is counted once
 // the other one's step has ended. That count is a statement of its own, because the check of a batch lets the batch write
 // one row of key_fills.
-//
-// unnamedHolderWaits finds an answer of the command bar about an issue that an agent held. Such an answer waits for good
-// where no source names that agent, and the expected keys of its row do not know that rule. So the fill, which walks a
-// table until no row differs from its expected keys, gives the row its project, then passes over it and counts it
-// (fillRows).
 func (s *Store) FillKeysInBackground(ctx context.Context, log *slog.Logger, c clock.Clock, wait KeyFillWait) error {
 	return s.fillKeys(ctx, log, RowSecurityClasses, inBackground(rowSecurityKeyFills(), s.keyFillTurn(), s.inTurn(c, s.pausedAndPaced(c, wait))))
 }

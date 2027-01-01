@@ -11,35 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type decodedWriteSchemaKey struct{}
-
-func DecodedWriteSchema(r *http.Request) bool {
-	held, _ := r.Context().Value(decodedWriteSchemaKey{}).(bool)
-	return held
-}
-
-type SchemaAnswer struct {
-	*HeldAnswer
-	json      any
-	holdsJSON bool
-}
-
-func (answer *SchemaAnswer) WriteJSON(status int, body any) {
-	if answer.status != 0 {
-		return
-	}
-	answer.status, answer.json, answer.holdsJSON = status, body, true
-}
-
-func (answer *SchemaAnswer) send() {
-	if !answer.holdsJSON {
-		answer.Send()
-		return
-	}
-	answer.sendHead()
-	WriteJSON(answer.outer, answer.status, answer.json)
-}
-
 func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Request, step func(http.ResponseWriter, *http.Request) T) T {
 	type attempted struct {
 		answer     *SchemaAnswer
@@ -50,11 +21,9 @@ func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Re
 		answer := &SchemaAnswer{HeldAnswer: HoldAnswer(w)}
 		ctx, violations := apirefusal.HoldViolations(context.WithValue(ctx, decodedWriteSchemaKey{}, true))
 		value := step(answer, r.WithContext(ctx))
-		if s.DecodedWriteStepped != nil {
-			s.DecodedWriteStepped()
-		}
+		s.Hooks.afterDecodedWriteStep()
 		staged := attempted{answer: answer, value: value, violations: violations}
-		if answer.code == apicode.StaleEpoch {
+		if answer.Code == apicode.StaleEpoch {
 			return staged, store.ErrFenceRefused
 		}
 		return staged, nil
@@ -65,7 +34,7 @@ func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Re
 		return zero
 	}
 	made.violations()
-	made.answer.send()
+	made.answer.SendForAPI()
 	return made.value
 }
 

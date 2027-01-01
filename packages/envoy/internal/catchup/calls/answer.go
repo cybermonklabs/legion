@@ -1,7 +1,6 @@
 package calls
 
 import (
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
@@ -12,8 +11,8 @@ import (
 type told struct {
 	// Scope holds the rights of the list that the answer shows.
 	Scope native.CanonicalScope
-	// Replaces are the names that the call stated, or nil where it had none.
-	Replaces []string
+	// Replaced has the word for each name that the call stated, or is nil where it had none.
+	Replaced map[string]native.SessionReplaced
 	// Saved is the word by which the host shows later that it has this answer.
 	Saved string
 }
@@ -33,7 +32,7 @@ func resultOf(d mailrules.ListDecision, at lists.State, beside told) native.Sess
 		if len(d.Later) != 0 {
 			result.Later = &native.SessionTopicsLater{Topics: d.Later, RetryAfterMs: retryAfterMs()}
 		}
-		result.Replaced = replacedOf(beside.Replaces)
+		result.Replaced = beside.Replaced
 	}
 	return result
 }
@@ -44,7 +43,7 @@ func listOf(at lists.State, scope native.CanonicalScope) *native.SessionList {
 		SessionListBase: native.SessionListBase{LogID: at.Log.Name, ListSeq: valueOf(mailrules.HeartbeatListSequence(entry)), Write: mailrules.HeartbeatListWrite(entry)},
 		ListID:          at.NewestList.ListID,
 		Topics:          at.NewestList.Topics,
-		LeavesOut:       leavesOut(at.Session, scope, at.NewestList),
+		LeavesOut:       leavesOut(at.Session, scope, at.Log.Info.Config.Subjects, at.NewestList.Topics),
 		TakenOff:        at.NewestList.TakenOff,
 		LeftOut:         at.NewestList.LeftOut,
 		CameBy:          valueOf(at.NewestList.CameBy),
@@ -55,10 +54,10 @@ func listOf(at lists.State, scope native.CanonicalScope) *native.SessionList {
 	return list
 }
 
-func leavesOut(session string, scope native.CanonicalScope, list listentry.List) []native.SessionTopicGap {
+func leavesOut(session string, scope native.CanonicalScope, stored, asked []string) []native.SessionTopicGap {
 	var out []native.SessionTopicGap
 	noneIsPrivate := visible.PrivateList{State: visible.ListWhole}
-	for _, verdict := range topics.Judge(session, scope, []string{topics.EveryTopic}, noneIsPrivate, list.Topics) {
+	for _, verdict := range topics.Judge(session, scope, []string{topics.EveryTopic}, stored, noneIsPrivate, asked) {
 		if len(verdict.LeavesOut) != 0 {
 			out = append(out, native.SessionTopicGap{Topic: verdict.Topic, What: verdict.LeavesOut})
 		}
@@ -81,19 +80,4 @@ func gapOf(gap *mailrules.Gap) *native.SessionMailPageGap {
 		GapID: gap.ID, Kind: gap.Kind, Session: gap.Session, MailboxID: gap.MailboxID,
 		LastLost: gap.LastLost, Since: uint64(gap.Since), To: gap.To, OpenStart: gap.OpenStart,
 	}
-}
-
-func replacedOf(names []string) map[string]native.SessionReplaced {
-	if names == nil {
-		return nil
-	}
-	replaced := make(map[string]native.SessionReplaced, len(names))
-	for _, name := range names {
-		if tooLongForAKey(name) {
-			replaced[name] = native.SessionReplaced{Status: native.SessionReplacedStatusUnknown}
-			continue
-		}
-		replaced[name] = native.SessionReplaced{Status: native.SessionReplacedStatusTryAgain, RetryAfterMs: retryAfterMs()}
-	}
-	return replaced
 }

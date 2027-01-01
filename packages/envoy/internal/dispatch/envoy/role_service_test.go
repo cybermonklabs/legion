@@ -541,7 +541,7 @@ func TestASendWhoseHoldEndsBeforeItsConnectionStandsDoesNotLeave(t *testing.T) {
 			fake := clocktest.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 			sender, _ := newRoleSender(t, slowRoleService{fake}, fake)
 			request, ends := roleRequest("INFRA.reviewer", "publish.slow", ""), fake.Now().Add(row.holds)
-			request.Deadline = func() time.Time { return ends }
+			request.Deadline = func() time.Time { return time.Now().Add(ends.Sub(fake.Now())) }
 			require.Equal(t, row.want, sender.Send(testwait.Context(t), request).Outcome)
 		})
 	}
@@ -647,16 +647,53 @@ func TestABurstOfRoleSendsIsNotTurnedAway(t *testing.T) {
 		defer end()
 		began := fake.Now()
 		request := roleRequest("INFRA.reviewer", "publish.last", "")
-		request.Deadline = func() time.Time { return began.Add(time.Second) }
+		var passed atomic.Bool
+		request.Deadline = func() time.Time {
+			if passed.Load() {
+				return time.Now().Add(-time.Minute)
+			}
+			return time.Now().Add(time.Hour)
+		}
 		answer := make(chan rolesend.Answer, 1)
 		go func() { answer <- sender.Send(testwait.Context(t), request) }()
 		fake.AwaitArmedAt(t, "the send that finds no place", began.Add(placeWait))
-		fake.Set(began.Add(time.Second))
+		passed.Store(true)
 		service.answers <- roleAnswer(t, native.RoleSendAnswer{Outcome: native.RoleSendOutcomeStored, EventID: "evt-stored"})
 		require.Equal(t, rolesend.Answer{Outcome: rolesend.NotSent}, testwait.Receive(t, "the send to end once it has its place", answer))
 		require.Empty(t, service.asked, "a send went out after its hold had ended")
 		require.Empty(t, roleLines(logged))
 	})
+}
+
+func TestARoleSendJudgesItsLimitOnTheProcessClock(t *testing.T) {
+	t.Parallel()
+	for _, offset := range []time.Duration{-24 * time.Hour, 24 * time.Hour} {
+		for _, passed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("wait clock offset %s, limit passed %t", offset, passed), func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int32
+				service := toldRoleService{roleConnectionMax, func(context.Context, []byte) (envoybus.RoleServiceAnswer, error) {
+					requests.Add(1)
+					return roleAnswer(t, native.RoleSendAnswer{Outcome: native.RoleSendOutcomeStored, EventID: "evt-stored"}), nil
+				}}
+				sender, _ := newRoleSender(t, service, clocktest.New(time.Now().Add(offset)))
+				request := roleRequest("INFRA.reviewer", "publish.example", "")
+				limit := time.Now().Add(time.Hour)
+				if passed {
+					limit = time.Now().Add(-time.Hour)
+				}
+				request.Deadline = func() time.Time { return limit }
+				answer := sender.Send(testwait.Context(t), request)
+				if passed {
+					require.Equal(t, rolesend.Answer{Outcome: rolesend.NotSent}, answer)
+					require.Zero(t, requests.Load())
+				} else {
+					require.Equal(t, rolesend.Stored, answer.Outcome)
+					require.EqualValues(t, 1, requests.Load())
+				}
+			})
+		}
+	}
 }
 
 func TestARoleCallerIsOneSubjectToken(t *testing.T) {

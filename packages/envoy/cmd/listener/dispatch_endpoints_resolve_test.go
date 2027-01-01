@@ -22,14 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
 )
 
 const steerPayload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`
@@ -172,8 +171,8 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 		{"stopped", stopped, steerPayload, sendDecision{wakeOwed: true}, sessionStateStopped, sessionStateStopped},
 		{"unknown", unknown, steerPayload, sendDecision{outcome: listenerwire.DispatchOutcomeUnknown, wakeOwed: true}, "", ""},
 		{"a stopped Legion agent", agent, steerPayload, sendDecision{outcome: listenerwire.DispatchOutcomeHandedOff}, "", ""},
-		{"a mode that the entry refuses", btw, steerPayload, sendDecision{outcome: listenerwire.DispatchOutcomeRefused, refusal: "session " + btw + " (a checked session) does not advertise steer"}, "", ""},
-		{"a mode that the record refuses", stoppedBtw, steerPayload, sendDecision{outcome: listenerwire.DispatchOutcomeRefused, refusal: "session " + stoppedBtw + " (a checked session) does not advertise steer", wakeOwed: true}, "", ""},
+		{"a mode that the entry refuses", btw, steerPayload, sendDecision{outcome: listenerwire.DispatchOutcomeRefused, refusal: "session " + btw + " does not advertise steer"}, "", ""},
+		{"a mode that the record refuses", stoppedBtw, steerPayload, sendDecision{outcome: listenerwire.DispatchOutcomeRefused, refusal: "session " + stoppedBtw + " does not advertise steer", wakeOwed: true}, "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			target, err := readDispatchTarget(ctx, rig.deps, row.sessionID, sendRequestBound(sendSessionReadTimeout), nil)
@@ -815,27 +814,12 @@ func TestTheResolveNamesNoSessionUnknownWhileItsRecordsRefill(t *testing.T) {
 	rig.standIn(t, live)
 	rig.register(t, stopped, nil)
 	rig.stop(t, stopped)
-	const pastBound = time.Second
-	copyClock := &listenerClock{now: time.Now()}
-	var servedFromTheSecondLook, looked atomic.Bool
-	replaceWatcher(t, rig.known, "watcher", "known session store", unwrappedKV, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatchtest.WithoutStreamProbe(), kvwatch.WithNow(func() time.Time {
-		now := copyClock.Now()
-		if servedFromTheSecondLook.Load() && looked.Swap(true) {
-			return now.Add(-pastBound)
-		}
-		return now
-	}))
-	testwait.Eventually(t, "the known-session copy's first read", rig.known.Opened)
+	turn := copyThatTurns(t, rig.known)
 	rig.serve(t)
 	read := func(sessionID string, project any) map[string]any {
 		return map[string]any{"read_only": listenerwire.ResolveReadSend, "session_id": sessionID, "project": project}
 	}
 
-	rig.known.Disconnected()
-	copyClock.Advance(staleBound + pastBound)
-	if rig.known.Opened() {
-		t.Fatal("control: the known-session copy is served past its stale bound, so nothing refills")
-	}
 	for _, store := range []struct {
 		name          string
 		known         *session.KnownSessions
@@ -846,14 +830,13 @@ func TestTheResolveNamesNoSessionUnknownWhileItsRecordsRefill(t *testing.T) {
 		{"an open store that refills until just after the first look at it", rig.known, true},
 	} {
 		rig.deps.known = store.known
-		servedFromTheSecondLook.Store(store.endsAfterLook)
 		for _, project := range []any{nil, "PRIV"} {
 			for _, sessionID := range []string{stopped, unknown, agent} {
 				for form, request := range map[string]map[string]any{
 					"a send": resolveRequest(dispatchItem(sessionID), sessionID, map[string]any{"project": project}),
 					"a read": read(sessionID, project),
 				} {
-					looked.Store(false)
+					turn(false, store.endsAfterLook)
 					requireRefusal(t, fmt.Sprintf("%s: %s for %s of the project %v", store.name, form, sessionID, project), rig.resolve(t, request),
 						listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
 				}
@@ -862,7 +845,7 @@ func TestTheResolveNamesNoSessionUnknownWhileItsRecordsRefill(t *testing.T) {
 			}
 		}
 	}
-	servedFromTheSecondLook.Store(false)
+	turn(false, false)
 	rig.requireOutcome(t, "a send to a session with an entry", resolveRequest(dispatchItem(live), live), listenerwire.DispatchOutcomeConnected)
 
 	if err := rig.known.Rewatch(testwait.Context(t), rig.harness.client.Conn); err != nil {
@@ -877,15 +860,7 @@ func TestTheResolveNamesNoSessionUnknownWhileItsRecordsRefill(t *testing.T) {
 	if err := rig.harness.client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
 		t.Fatalf("delete the known-session bucket: %v", err)
 	}
-	missing, err := session.OpenKnownSessions(t.Context(), testnats.Connect(t, rig.url), session.WithKnownSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(missing.StopWatch)
-	if !missing.BucketMissing() {
-		t.Fatal("control: the store did not find its bucket missing")
-	}
-	rig.deps.known = missing
+	rig.deps.known = recordsWithNoBucket(t, rig.url)
 	rig.requireOutcome(t, "a send on a bus that keeps no records", resolveRequest(dispatchItem(unknown), unknown, private), listenerwire.DispatchOutcomeUnknown)
 }
 
@@ -1082,6 +1057,44 @@ func TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn(t *t
 			requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, agent)
 		})
 	}
+}
+
+func TestTheResolveFindsASessionOnTheNewPath(t *testing.T) {
+	t.Parallel()
+	const running, agent = "ses_resolve_runs_there", "ses_resolve_agent_there"
+	rig := newEndpointsRig(t)
+	rig.readsListEntries(t)
+	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-205", "implementer"))
+	for _, sessionID := range []string{running, agent} {
+		rig.putListEntry(t, sessionID, "INFRA", nil)
+	}
+	at := native.Presence{SessionID: running, ClientInstanceID: "process-1", Title: "an agent at work", Capabilities: []string{"steer"}}
+	if _, err := presence.Write(testwait.Context(t), rig.harness.client.Conn, running, at); err != nil {
+		t.Fatalf("write the presence of %s: %v", running, err)
+	}
+	rig.serve(t)
+	for _, row := range []struct {
+		sessionID, connection string
+		want                  map[string]any
+	}{
+		{running, sessionStateConnected, map[string]any{"state": string(session.Live), "title": at.Title, "capabilities": at.Capabilities, "from_record": false}},
+		{agent, sessionStateStopped, map[string]any{"state": listenerwire.ResolvedStopped, "title": "", "capabilities": []string{}, "from_record": true}},
+	} {
+		got := rig.resolve(t, map[string]any{"read_only": listenerwire.ResolveReadSend, "session_id": row.sessionID, "project": nil})
+		read, _ := got["session"].(map[string]any)
+		for field := range read {
+			if _, named := row.want[field]; !named {
+				delete(read, field)
+			}
+		}
+		requireSameJSON(t, "the read of "+row.sessionID, read, row.want)
+		item := dispatchItem(row.sessionID)
+		item.Payload = steerPayload
+		rig.requireOutcome(t, "the send to "+row.sessionID, resolveRequest(item, row.sessionID), row.connection)
+		rig.requireHandoffs(t, row.sessionID, 0)
+	}
+	rig.requireOneWake(t, agent, "the words of this message")
+	requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, running)
 }
 
 func TestAReadOnlyResolveActsOnNothing(t *testing.T) {

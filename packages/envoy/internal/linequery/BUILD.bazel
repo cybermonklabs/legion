@@ -47,6 +47,7 @@ go_test(
         "//bazel/tools:duckdb",  # keep
     ],
     env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
+    shards = 1,  # keep
     deps = [
         ":linequery",
         "//packages/envoy/internal/bus",

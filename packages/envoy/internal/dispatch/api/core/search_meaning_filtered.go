@@ -35,15 +35,3 @@ func (outcome MeaningFilteredOutcome) String() string {
 	}
 	return ""
 }
-
-type MeaningFilteredEvent struct {
-	Graph       string                 `json:"-" dispatch:"private"`
-	Project     string                 `json:"-" dispatch:"private"`
-	Path        MeaningFilteredPath    `json:"-" dispatch:"private"`
-	Started     bool                   `json:"-" dispatch:"private"`
-	Allowance   time.Duration          `json:"-" dispatch:"private"`
-	Preparation time.Duration          `json:"-" dispatch:"private"`
-	Outcome     MeaningFilteredOutcome `json:"-" dispatch:"private"`
-}
-
-const MeaningScanTuples = 20000

@@ -18,6 +18,7 @@ The event log writes to standard error by itself, so neither count holds its lin
 ### Snippet GitHub waits and access time
 
 `envoy_dispatch_github_snippet_wait_seconds{operation}` observes each snippet request's wait for a linked account's token refresh (`refresh_token`) or repository authority recheck (`recheck_authority`).
+Requests to `GET /api/v2/snippets` and to `GET /api/v2/repositories/{owner}/{repo}/snippet` count alike.
 It includes the call's database statements and time waiting for shared work, once per invocation, whether it succeeds or fails.
 Two requests waiting on one recheck each add their own observation.
 A request that rechecks visibility and then its reader's proof adds two observations, so p99 describes one wait rather than the request's total wait.
@@ -147,7 +148,9 @@ When no sufficiently recent pass read the heads, both gauges are absent; that do
 `envoy_dispatch_outbox_oldest_unsent_seconds` is the age of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included, and `0` when it owes none.
 A delivery and an expired copy can outlast their event and count from their own record, so a Retry starts at 0.
 The delivery of a message deleted while in back-off counts until its next try.
-The process that holds the publisher hold alone serves it, and reads it every 5 s beside its sends, so a send that waits for its answer does not stop it.
+Each server that runs the outbox with NATS serves it, whether or not it holds the publisher hold, so take the highest value over all servers.
+While NATS is down no server holds the publisher hold, and the age still rises.
+Each server reads it every 5 s beside its sends, so a send that waits for its answer does not stop it.
 It has no sample before its first read ends, when its last read failed, or once that read is more than 30 s old.
 
 `envoy_dispatch_outbox_unsent` is the number of events the outbox still owes a destination, by the label `destination`, and `envoy_dispatch_outbox_unsent_age_seconds` is the age of the oldest of them.
@@ -205,6 +208,8 @@ On a server whose `lc_messages` is not English the text is another one, so nothi
 
 Neither metric has a series for the `health`, `room-appends`, `listen`, `leases` and `registry` pools.
 Another pool's series start when it opens its first connection.
+The label `request-role` is the request pool, and `requests` is the system pool, the rest of the shared pool.
+A server that opened no request pool has no series with the label `request-role`, and its `requests` is still the system pool alone.
 
 ### Delivery timing and clocks
 

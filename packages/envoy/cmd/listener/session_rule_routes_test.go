@@ -390,7 +390,7 @@ func TestASessionWithNoEntryRunsWhileItsPluginAnswersTheProbe(t *testing.T) {
 	records := map[string]session.KnownSession{}
 	for _, sessionID := range all {
 		rig.stop(t, sessionID)
-		if rig.deps.sessions.LastSeen(t.Context(), sessionID) == 0 {
+		if rig.deps.sessions.LastSeen(context.Background(), sessionID) == 0 {
 			t.Fatalf("the session registry remembers no last heartbeat of %s after its stop", sessionID)
 		}
 		records[sessionID] = rig.record(t, sessionID)
@@ -796,7 +796,7 @@ func TestASendToARunningSessionWithNoEntryIsJudgedByItsRecordsCapabilities(t *te
 		t.Fatalf("the stream holds %d messages for %s, want the steer", held, modeless)
 	}
 	refused := rig.send(t, declared, map[string]any{"payload": steerFrame})
-	if want := "session " + declared + " (a checked session) does not advertise steer"; refused.status != http.StatusForbidden || refused.Error != want {
+	if want := "session " + declared + " does not advertise steer"; refused.status != http.StatusForbidden || refused.Error != want {
 		t.Fatalf("a steer send to the running session whose record holds btw alone: status %d, body %s; want 403 %q", refused.status, refused.raw, want)
 	}
 	if held := rig.storedOn(t, contracts.LegacyAgentSubject(declared)); held != 0 {
@@ -1209,7 +1209,7 @@ func TestAKeyedSendACheckRefusesStoresNothingAndItsRetryIsRefusedAlike(t *testin
 	rig.stop(t, declared)
 	startSessionStandIn(t, rig.url, declared, answerDone)
 	steer := map[string]any{"idempotency_key": "keyed-refused-steer", "payload": `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`}
-	want := "session " + declared + " (a checked session) does not advertise steer"
+	want := "session " + declared + " does not advertise steer"
 	for _, attempt := range []string{"the first send", "its retry"} {
 		refused := rig.send(t, declared, steer)
 		if refused.status != http.StatusForbidden || refused.Error != want {

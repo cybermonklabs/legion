@@ -88,6 +88,8 @@ def _listener_and_dispatch_proof_images():
         "//packages/envoy/cmd/envoy-admin": "envoy-admin",
         _DISPATCH: "envoy-dispatch",
         "//packages/envoy/cmd/event-jobs": "event-jobs",
+        "//packages/envoy/cmd/fanout": "envoy-fanout",
+        "//packages/envoy/cmd/merge-bot-fault-proxy": "envoy-merge-bot-fault-proxy",
         "//packages/envoy/cmd/role-service": "envoy-role-service",
         _LISTENER: "envoy-listener",
     }
@@ -173,7 +175,7 @@ def _listener_and_dispatch_proof_images():
         entrypoint = ["/usr/local/bin/envoy-listener"],
         exposed_ports = ["9020/tcp"],
         tars = layers + [":smoke_application"],
-        **(image | {"labels": image["labels"] | {"org.cybermonklabs.envoy.login-levels": '{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}},{"level":2,"settings":{}},{"level":3,"settings":{}},{"level":4,"settings":{}},{"level":5,"settings":{}},{"level":6,"settings":{}}]}'}})
+        **(image | {"labels": image["labels"] | {"org.cybermonklabs.envoy.login-levels": '{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}},{"level":2,"settings":{}},{"level":3,"settings":{}},{"level":4,"settings":{}},{"level":5,"settings":{}},{"level":6,"settings":{}},{"level":7,"settings":{}},{"level":8,"settings":{}}]}'}})
     )
     oci_file(name = "shipped_combined_notice", image = ":smoke_image", path = "/usr/share/doc/legion/THIRD_PARTY_NOTICES")
     oci_file(name = "shipped_web_notice", image = ":smoke_image", path = "/srv/dispatch-web/" + _WEB_NOTICE)

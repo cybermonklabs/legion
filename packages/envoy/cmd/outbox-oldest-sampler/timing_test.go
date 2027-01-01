@@ -46,7 +46,9 @@ func (h delayedSamplerHolder) Holder(ctx context.Context, _ string) (session.Ses
 	}
 }
 
-func (delayedSamplerHolder) LastSeen(context.Context, string) int64 { return 0 }
+func (delayedSamplerHolder) LastSeenEntry(context.Context, string) session.SessionEntry {
+	return session.SessionEntry{}
+}
 
 func TestSamplerMeasuresTheAuthoritativeReadIncludingUnavailable(t *testing.T) {
 	t.Parallel()

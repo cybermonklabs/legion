@@ -385,7 +385,7 @@ To make a seed that a current build takes:
 1. On a separate stack with a Dispatch from before the ten creating migrations, run `replay-get` with the default manifest.
 
 2. Migrate a disposable restored copy with `legion-envoy-v45.3.0`, or a later release that still runs the fills, until the query under "Migrations" in `docs/site/src/content/docs/dispatch/running-dispatch.md` answers 0.
-   Start a current build on it only then: that build drops the fills' tables, and no release can finish a fill after that.
+   Run `legion-envoy-v80.1.0` on it only then, until it owes no index build, and then a current build: `legion-envoy-v80.1.0` drops the fills' tables, and no release can finish a fill after that.
    On the 2026-10-26 dump, migration `20261111210103_projects_default_assignee_not_null` first needs `update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null;` after migration `0116_project_default_assignee`.
 
 3. Move an id map held as `loadtest.replay_ids` and `loadtest.replay_anchors` into `public` as `public.loadtest_replay_ids` and `public.loadtest_replay_anchors`; `replay-prepare` does it in its template alone.
@@ -487,7 +487,7 @@ Three measures go with `open-docs`:
   It judges neither figure.
   If the command is killed with SIGKILL in its outage, NATS stays stopped: `kubectl -n <ns> scale statefulset nats --replicas 3` starts it.
 
-- `--count-notifications` counts the PostgreSQL notifications of the document rooms' channels, and reads `pg_stat_statements`.
+- `--count-notifications` counts the PostgreSQL notifications of the document rooms' channel, `dispatch_doc_awareness`, and reads `pg_stat_statements`.
   `cluster.sh` refuses it beside `--nats-down`: the count is of a run with NATS up.
   A roll that the count is meant to cover must fall inside the count's time, which `notifications.json` gives as `began` and `ended`.
   Its `pg_stat_statements_dealloc` above 0 says that PostgreSQL dropped statements in the count, so their calls are a lower bound.
