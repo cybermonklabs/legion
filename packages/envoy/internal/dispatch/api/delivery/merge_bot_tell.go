@@ -74,11 +74,15 @@ func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
 }
 
 // OnPullRequests makes the teller write on the pull request itself what a pull request with no
-// Dispatch issue is told. Without it such a pull request is told nothing.
+// Dispatch issue is told where the group that it left lands (land or drain mode). Without it such a
+// pull request is told nothing. In stage mode GitHub's merge queue lands pull requests, and the
+// merge bot writes no comment on them in any case: such a notice is told with no GitHub call.
 func (t *MergeBotTeller) OnPullRequests(pulls PullRequestComments) *MergeBotTeller {
 	return &MergeBotTeller{s: t.s, pulls: pulls, app: &appIdentity{}}
 }
 
+// Tell tells the issue of left's pull request why the pull request left, or the pull request itself
+// where it has no issue (OnPullRequests): in stage mode such a notice is told with no GitHub call.
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	if left.IssueKey == "" {
 		return t.tellPullRequest(ctx, left)
@@ -103,7 +107,7 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 		}
 		var mode string
 		if left.Reason != mergebot.LeftFromFork {
-			if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
+			if mode, err = mergebotstore.DepartureModeTx(ctx, tx, left); err != nil {
 				return false, "", err
 			}
 		}
@@ -211,7 +215,7 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 			owed, err := mergebotstore.RefuseTellTx(ctx, tx, left, refused)
 			return owed, pullRequestNotice{}, err
 		}
-		mode, told := "", false
+		told := false
 		var err error
 		if mergeBotForkNotice(left) {
 			if told, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
@@ -222,10 +226,14 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 		if err != nil || !owed || told {
 			return owed, pullRequestNotice{}, err
 		}
-		if left.Reason != mergebot.LeftFromFork {
-			if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
-				return false, pullRequestNotice{}, err
-			}
+		mode, err := mergebotstore.DepartureModeTx(ctx, tx, left)
+		if err != nil {
+			return false, pullRequestNotice{}, err
+		}
+		if mode != mergebot.ModeLand && mode != mergebot.ModeDrain {
+			// In stage mode GitHub's merge queue lands the pull request, and the merge bot only tests
+			// it: the notice is told with no comment on GitHub, as before the bot could land.
+			return true, pullRequestNotice{}, nil
 		}
 		cause, err := layerCause(ctx, tx, left)
 		if err != nil {
