@@ -70,23 +70,17 @@ var QualifiedNeedsOfStatement = `with ` + newestPlanOf("$1::text[]") + qualified
 var QualifiedNeedsIntoStatement = `with waiters as (
 		select distinct membership.to_id as issue
 		from unnest($1::text[]) target(key)
-		cross join lateral (` + planNodesWhere(`n.attributes @> `+taskNeedingSQL("target.key")) + ` offset 0) naming
-		` + issueOfNamingPlan + `
+		cross join lateral (
+		  select n.id from workflow_nodes n
+		  where n.kind = '` + KindPlan + `' and n.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
+		        'qualified_needs', jsonb_build_array(jsonb_build_object('issue', target.key)))))
+		  offset 0
+		) naming
+		join workflow_tuples membership on membership.from_id = naming.id
+		where membership.from_kind = '` + KindPlan + `' and membership.to_kind = '` + KindIssue + `'
+		  and membership.kind = '` + RelationPartOf + `' and membership.asserted
 	), ` + newestPlanOf("array(select issue from waiters)") +
 	qualifiedNeedEdges(` and need.value->>'issue' = any($1::text[])`)
-
-const issueOfNamingPlan = `join workflow_tuples membership on membership.from_id = naming.id
-		where membership.from_kind = '` + KindPlan + `' and membership.to_kind = '` + KindIssue + `'
-		  and membership.kind = '` + RelationPartOf + `' and membership.asserted`
-
-func planNodesWhere(condition string) string {
-	return `select n.id from workflow_nodes n where n.kind = '` + KindPlan + `' and ` + condition
-}
-
-func taskNeedingSQL(issue string) string {
-	return `jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
-		        'qualified_needs', jsonb_build_array(jsonb_build_object('issue', ` + issue + `)))))`
-}
 
 // ScanQualifiedNeedEdges collects the rows of QualifiedNeedsOfStatement or
 // QualifiedNeedsIntoStatement.
