@@ -228,11 +228,9 @@ func (r *runner) before(t *turn, unheard []*item) []acp.ContentBlock {
 		return nil
 	}
 	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
+	t.notes = items
 	for _, it := range items {
-		if it.quiet {
-			t.notes = append(t.notes, it)
-			it.tried = t
-		}
+		it.tried = t
 		r.given(it, t, t.id, true)
 	}
 	return note

@@ -198,6 +198,39 @@ func TestTheNextTurnNamesTheJobsThatADeathTook(t *testing.T) {
 	}
 }
 
+// The turn that brings the word about the jobs ends well before the launcher looks for the word in the conversation. The
+// journal lets the jobs go with that end, so a death right after it brings the word neither again nor in a turn of its own.
+func TestTheWordOfAGoodTurnIsNotSaidAgainAfterADeathRightAfterIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.starts("One")
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		r.stopTurn(r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn)
+		pass(time.Second)
+		r.agent.Play = nil
+		r.dies()
+		pass(time.Hour)
+		wantHeld(t, r, "job:One")
+		r.turn("m-9", "Go on.").next()
+		synctest.Wait()
+		if got := r.prompts(); len(got) != 3 || !strings.HasPrefix(got[2], began+ran+"\n- job One") || r.running() != "" {
+			t.Fatalf("the prompts are %q and the turn %q runs, want the word about the job before Go on. in a turn that ended", got, r.running())
+		}
+		before := len(r.prompts())
+		r.dies()
+		pass(time.Hour)
+		if got := r.prompts()[before:]; len(got) != 0 {
+			t.Fatalf("the turn that brought the word about the job ended well, and after a death right after it the launcher sent %q", got)
+		}
+		wantHeld(t, r)
+	})
+}
+
 func TestTheNextDeathDoesNotNameTheJobsOfTheLastOne(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
