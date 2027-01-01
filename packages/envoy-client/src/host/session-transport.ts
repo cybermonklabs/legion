@@ -19,7 +19,7 @@ import {
   type ReplacedSession,
   replacedChain,
 } from "./records-native";
-import { showSavedCards } from "./saved-cards";
+import { openSavedCards, type SavedCards } from "./saved-cards";
 import type {
   Ended,
   OpenSessionMail,
@@ -217,6 +217,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     | undefined;
   let ending: Promise<Ended | undefined> | undefined;
   let unfinished: Unfinished | undefined;
+  let savedCards: SavedCards | undefined;
   let handledBefore: Promise<HandledBefore> | undefined;
   let hasOpened = false;
   let hasLeft = false;
@@ -459,8 +460,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
           refuseAfterLeaving();
           markOpen();
           answered.resolve();
-          const relay = await setup.startRelay({ ...given, connection: reportOf("relay", given) });
-          const cards = showSavedCards({
+          const cards = openSavedCards({
             mail: setup.mail,
             harness,
             clock,
@@ -468,6 +468,15 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
             isWaiting: (identity) => unfinished?.untilEnded(identity) !== undefined,
             log: (line) => log("warn", line),
           });
+          savedCards = cards;
+          const connection = reportOf("relay", given);
+          const relay = await setup
+            .startRelay({ ...given, connection })
+            .catch(async (error: unknown) => {
+              await cards.close();
+              throw error;
+            });
+          cards.show();
           return {
             ...relay,
             async close() {
@@ -485,7 +494,8 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     status: () => controller?.status() ?? { kind: isClosed ? "closed" : "disconnected" },
     native: () => open?.native,
-    untilEnded: (identity) => unfinished?.untilEnded(identity),
+    untilEnded: (identity) =>
+      unfinished?.untilEnded(identity) ?? savedCards?.untilEnded(identity),
     async setDeliveryModes(modes) {
       deliveryModes = modes;
       await controller?.setDeliveryModes(modes);
