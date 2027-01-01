@@ -99,6 +99,10 @@ func TestStoresAdvisoryLocksAreTimedByTheirRows(t *testing.T) {
 				t.Fatalf("commit: %v", err)
 			}
 		}},
+		{"a migration run's shared key (guardMigrationRun)", []string{"migration-run"}, func(t *testing.T) {
+			_, end := database.guardMigrationRun(ctx)
+			end()
+		}},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			registry := metrics.New()

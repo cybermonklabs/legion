@@ -663,7 +663,7 @@ var (
 		Guards:        "Every migration run, through its retry pauses, on a dedicated session with a renewed idle timeout.",
 		Why:           "A BM25 build reads the key before each statement so it starts no next build between a waiting migration's attempts; shared mode lets concurrent runs both hold it.",
 		KeyCapturedAt: "5318b926",
-		Statements:    []Statement{{Shared, Session, migrationRunSQL}}, unlockSQL: migrationRunUnlock,
+		Statements:    []Statement{{Shared, Session, migrationRunSQL}}, unlockSQL: migrationRunUnlock, sharedUnlock: true,
 	}
 	DeferredIndexBuild = Row{
 		Name: "deferred-index-build", Key: single(literal(DeferredIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
