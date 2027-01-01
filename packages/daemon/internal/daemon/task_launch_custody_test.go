@@ -557,11 +557,11 @@ func formerAgentInAPodOfAnotherName(t *testing.T, st *store.Store, api *issueSan
 	}
 	// Each pass of the task asks its former agents first. That does not forget since when the agent's own
 	// start has waited, or its architect would never hear of that wait.
-	since, waits := tasks.formerWaits.Load(launch.TaskLaunch)
+	since, waits := tasks.formerWaits.Load(ownStartWait{launch.TaskLaunch})
 	if free, err := tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, launch.Claim); !free || err != nil {
 		t.Errorf("the former agent may not have its task again: %t, %v; its start waits, not the task", free, err)
 	}
-	if still, kept := tasks.formerWaits.Load(launch.TaskLaunch); !waits || !kept || still != since {
+	if still, kept := tasks.formerWaits.Load(ownStartWait{launch.TaskLaunch}); !waits || !kept || still != since {
 		t.Errorf("the wait of the agent's start began at %v (%t), and after a pass of the task at %v (%t)", since, waits, still, kept)
 	}
 	lives()

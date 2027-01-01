@@ -2386,7 +2386,7 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 			continue
 		}
 		if err := w.endReleasedTaskLaunch(ctx, former); err != nil {
-			return false, w.formerAgentStays(ctx, former, err)
+			return false, w.formerAgentStays(ctx, former, former.TaskLaunch, err)
 		}
 	}
 	reader, inPods := w.outbox.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
@@ -2400,21 +2400,24 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 		}
 		if loc := former.ProcessLocator; inPods && loc != nil && loc.Sandbox != nil {
 			if err := w.formerPodScopeEnded(ctx, reader, *loc); err != nil {
-				return false, w.formerAgentStays(ctx, former, err)
+				return false, w.formerAgentStays(ctx, former, former.TaskLaunch, err)
 			}
 		}
 	}
+	// The wait of worker's own start has a key of its own, which only the check before that start clears.
 	for _, former := range launches {
-		// The check before the start of worker's own process clears the waits of worker's launches.
-		if former.Claim != worker {
-			w.formerWaits.Delete(former.TaskLaunch)
-		}
+		w.formerWaits.Delete(former.TaskLaunch)
 	}
 	return true, nil
 }
 
 // errOwnProcessStays holds the start of a claim's process while what its last process left still runs.
 var errOwnProcessStays = wait.New("what the agent's last process left still runs")
+
+// ownStartWait keys, in formerWaits, the wait of a claim's own start for what its launch left. A pass of
+// the task clears the waits of other agents for the end of that launch, which start anew when the task
+// was the launch's own again, and leaves this one, or the architect would never hear of it.
+type ownStartWait struct{ claim.TaskLaunch }
 
 // checkProcessStart is the daemon's check before a claim starts a task process. The machine makes it
 // under its lock, after it has written the end of the last process and before it lets that process go,
@@ -2446,14 +2449,14 @@ func (w *workflowRuntime) ownProcessScopeEnded(ctx context.Context, c supervise.
 	if err := w.formerPodScopeEnded(ctx, reader, *loc); err != nil {
 		for _, launch := range launches {
 			if launch.ProcessLocator != nil && launch.ProcessLocator.Incarnation == loc.Incarnation {
-				err = w.formerAgentStays(ctx, launch, err)
+				err = w.formerAgentStays(ctx, launch, ownStartWait{launch.TaskLaunch}, err)
 				break
 			}
 		}
 		return fmt.Errorf("%w: %w: %w", errOwnProcessStays, supervise.ErrLaunchWaits, err)
 	}
 	for _, launch := range launches {
-		w.formerWaits.Delete(launch.TaskLaunch)
+		w.formerWaits.Delete(ownStartWait{launch.TaskLaunch})
 	}
 	return nil
 }
@@ -2482,11 +2485,11 @@ func (w *workflowRuntime) formerPodScopeEnded(ctx context.Context, reader runtim
 }
 
 // formerAgentStays says why the task waits for the former agent. After formerAgentNoticeAfter it tells
-// the architect too, once for each launch.
-func (w *workflowRuntime) formerAgentStays(ctx context.Context, former store.SavedTaskLaunch, cause error) error {
+// the architect too, once for each launch. key says which wait of formerWaits this is.
+func (w *workflowRuntime) formerAgentStays(ctx context.Context, former store.SavedTaskLaunch, key any, cause error) error {
 	stays := wait.Errorf("task %s of %s waits for the end of its former agent %s: %w", former.Task, former.Issue, former.Claim, cause)
 	now := w.clockNow()
-	first, _ := w.formerWaits.LoadOrStore(former.TaskLaunch, now)
+	first, _ := w.formerWaits.LoadOrStore(key, now)
 	since := first.(time.Time)
 	if now.Sub(since) < formerAgentNoticeAfter {
 		return stays
