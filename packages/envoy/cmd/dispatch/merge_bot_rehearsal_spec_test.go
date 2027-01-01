@@ -406,7 +406,7 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 			map[string]any{"pass_at": passAt, "merge_call": put, "found": ok, "unknown_served_at": github.servedAt(c.member), "stored_conflict": r.storedConflict(c.member)})
 		return
 	}
-	if !r.wait(3*time.Minute, func() bool { return r.pull(1).Merged }) {
+	if !r.wait(3*time.Minute, func() bool { return r.took(1) }) {
 		t.Fatalf("#1 did not merge within 3 minutes of the build pass, so the landing never reached #%d: merge calls of #1 %+v", c.member, r.puts(1))
 	}
 	head := r.pull(c.member).Head
@@ -436,7 +436,7 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 			gaps["merge call after UNKNOWN"] = gap
 		}
 		r.expectFastWaits(check, gaps)
-		r.wait(specThen(ok, 3*time.Minute), func() bool { return r.pull(2).Merged && r.pull(3).Merged })
+		r.wait(specThen(ok, 3*time.Minute), func() bool { return r.took(2) && r.took(3) })
 		p2, p3 := r.pull(2), r.pull(3)
 		h.expect("member-2-then-3-land", check, nil, p2.Merged && p3.Merged && !p3.MergedAt.Before(p2.MergedAt), []runtimePull{p2, p3})
 	case "ii-unknown-405-once", "iii-unknown-405-twice":
@@ -457,13 +457,13 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 		}
 		r.expectFastWaits(check, gaps)
 		if c.name == "ii-unknown-405-once" {
-			r.wait(specThen(ok2, 3*time.Minute), func() bool { return r.pull(2).Merged && r.pull(3).Merged })
+			r.wait(specThen(ok2, 3*time.Minute), func() bool { return r.took(2) && r.took(3) })
 			h.expect("member-2-merges-at-the-second-call", check, nil, ok2 && call2.Status == http.StatusOK && r.pull(2).Merged,
 				map[string]any{"second_call": call2, "pull": r.pull(2)})
 			h.expect("member-3-lands", check, nil, r.pull(3).Merged, r.pull(3))
 			return
 		}
-		r.wait(specThen(ok2, 4*time.Minute), func() bool { return len(r.departuresWith(2, head, mergebot.LeftNotReady)) > 0 && r.pull(3).Merged })
+		r.wait(specThen(ok2, 4*time.Minute), func() bool { return len(r.departuresWith(2, head, mergebot.LeftNotReady)) > 0 && r.took(3) })
 		h.expect("exactly-two-merge-calls", check, nil, len(r.puts(2)) == 2, r.puts(2))
 		h.expect("member-2-leaves-not-ready", check, nil, len(r.departuresWith(2, head, mergebot.LeftNotReady)) > 0, r.departures(2))
 		r.expectReason(check, 2, head, refusal, nil)
@@ -474,7 +474,7 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 	case "iv-github-conflicting-git-clean":
 		madeReal := []string{"1c-iv-git-conflict-real"}
 		r.wait(4*time.Minute, func() bool {
-			return r.pull(2).Merged && r.pull(3).Merged || len(r.departuresWith(2, head, "")) > 0 && r.pull(3).Merged
+			return r.took(2) && r.took(3) || len(r.departuresWith(2, head, "")) > 0 && r.took(3)
 		})
 		if conflict {
 			r.expectConflictPlanted(check, c.member)
@@ -487,7 +487,7 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 		r.expectNotStagedAgain(check, first, madeReal, 2, 3)
 	case "iv-git-conflict":
 		none := []string{"1c-iv-no-conflict"}
-		r.wait(4*time.Minute, func() bool { return r.pull(2).Merged || len(r.departuresWith(2, head, "")) > 0 && r.pull(3).Merged })
+		r.wait(4*time.Minute, func() bool { return r.took(2) || len(r.departuresWith(2, head, "")) > 0 && r.took(3) })
 		if conflict {
 			r.expectConflictPlanted(check, c.member)
 		}
@@ -1488,6 +1488,13 @@ func (r *specRun) pull(number int) runtimePull {
 	r.h.mu.Lock()
 	defer r.h.mu.Unlock()
 	return r.h.pulls[number-1]
+}
+
+// took reports whether number merged and GitHub's record holds the merge call it took. The stand-in
+// marks a pull request merged before it records the call, so a wait on Merged alone can end while
+// the call is not yet in the record.
+func (r *specRun) took(number int) bool {
+	return r.pull(number).Merged && slices.ContainsFunc(r.puts(number), func(c runtimeHTTP) bool { return c.Status == http.StatusOK })
 }
 
 // puts is GitHub's record of the merge calls of number, in order.
