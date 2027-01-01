@@ -692,7 +692,7 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_covered_migrations_source",
-    commit = "a2ce8e9a73cfafd1d0c033bc0190cd841fd06939",
+    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
 )
 dispatch_release_sources.release(
     name = "dispatch_owner_source",
