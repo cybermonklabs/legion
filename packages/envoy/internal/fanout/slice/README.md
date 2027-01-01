@@ -43,6 +43,9 @@ A row can name a list that `Entries` does not give: then `Take` looks for it at 
 If it stands nowhere, that is a sign of loss like one at the place, unless it ended by its age or the row names another log or other session records.
 If it is a handover, `Take` also asks `History` for the lists of the names to which it leads.
 A session record from before the session records came back can name an older list than the log, so `records` takes the newest one that the log or the row names instead.
+Such records also lack the name of each session that was replaced since, so mail to it would reach nobody.
+Until the read service has compared the lists for the present session records (`done_for` of its duty `lists`), a slice that starts therefore finds the handovers in the log: one pass for each process reads the newest entry of every session, and goes back from there to the lowest place of a slice.
+After that it reads only the sessions that the duty names in `open`.
 A list that a session record has only begun counts once the log holds it, since its writer can end before the record names it.
 A list that `Entries` cannot read ends nothing: its session gets one `chain_not_readable`.
 A slice without a place starts where `look` says, and its place gets a new `began`.
