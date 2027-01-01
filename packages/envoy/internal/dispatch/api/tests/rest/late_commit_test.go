@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -116,6 +117,107 @@ func answeredOnceItWaits(t *testing.T, pair *testserver.CheckPair, hold func(*te
 	return testwait.Receive(t, "the write to be answered", answer)
 }
 
+var signInLockSeed struct {
+	document string
+	cookie   http.Header
+	rows     []signInFixtureRelation
+	checked  sync.Once
+	err      error
+}
+
+func openSignInLockFixture(t *testing.T) (*testserver.CheckPair, string) {
+	t.Helper()
+	seed := &signInLockSeed
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: "REST write waiting for a lock with a signed-in spec",
+		Fill: func(ctx context.Context, database *store.Store) error {
+			document, cookie, stop := testserver.SeedCheckSpec(t, database)
+			defer stop()
+			rows, err := signInFixtureRows(ctx, database)
+			if err != nil {
+				return err
+			}
+			stop()
+			if t.Failed() {
+				return fmt.Errorf("the check process failed while building the sign-in fixture")
+			}
+			if err := checkSignInFixtureRows(ctx, database, rows); err != nil {
+				return fmt.Errorf("after stopping the sign-in fixture process: %w", err)
+			}
+			seed.document, seed.cookie, seed.rows = document, cookie, rows
+			return nil
+		},
+	})
+	seed.checked.Do(func() {
+		seed.err = checkSignInFixtureRows(t.Context(), database, seed.rows)
+	})
+	if seed.err != nil {
+		t.Fatalf("the sign-in fixture clone: %v", seed.err)
+	}
+	return testserver.NewCheckPairFromSeed(t, database, seed.cookie), seed.document
+}
+
+type signInFixtureRelation struct {
+	name, kind, settings, values string
+}
+
+func signInFixtureRows(ctx context.Context, database *store.Store) ([]signInFixtureRelation, error) {
+	rows, err := database.Pool.Query(ctx, `
+		select quote_ident(n.nspname) || '.' || quote_ident(c.relname), c.relkind::text,
+		       coalesce((to_jsonb(s) - 'seqrelid')::text, '')
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		left join pg_sequence s on s.seqrelid = c.oid
+		where n.nspname not like 'pg\_%' escape '\' and n.nspname <> 'information_schema'
+		  and c.relkind in ('r', 'm', 'S')
+		order by n.nspname, c.relname`)
+	if err != nil {
+		return nil, err
+	}
+	relations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (signInFixtureRelation, error) {
+		var relation signInFixtureRelation
+		err := row.Scan(&relation.name, &relation.kind, &relation.settings)
+		return relation, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(relations) == 0 {
+		return nil, fmt.Errorf("the sign-in fixture has no tables or sequences")
+	}
+	var batch pgx.Batch
+	for i := range relations {
+		relation := &relations[i]
+		if relation.kind == "S" {
+			batch.Queue("select jsonb_build_array(last_value, is_called)::text from " + relation.name).
+				QueryRow(func(row pgx.Row) error { return row.Scan(&relation.values) })
+			continue
+		}
+		batch.Queue(`select coalesce(string_agg(encode(value, 'hex'), ',' order by value), '')
+			from (select record_send(held.*) as value from only ` + relation.name + ` held) values_in_order`).
+			QueryRow(func(row pgx.Row) error { return row.Scan(&relation.values) })
+	}
+	if err := database.Pool.SendBatch(ctx, &batch).Close(); err != nil {
+		return nil, err
+	}
+	return relations, nil
+}
+
+func checkSignInFixtureRows(ctx context.Context, database *store.Store, want []signInFixtureRelation) error {
+	got, err := signInFixtureRows(ctx, database)
+	if err != nil {
+		return err
+	}
+	if len(got) != len(want) {
+		return fmt.Errorf("got %d relations, want %d", len(got), len(want))
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return fmt.Errorf("relation %s differs from the route fixture's %s", got[i].name, want[i].name)
+		}
+	}
+	return nil
+}
+
 // TestAWriteWhoseSignInEndsWhileItWaitsForALockStoresNothing catches a write that is stored with
 // the sign-in it came with, however long it waited for its issue: in memory behind a writer of its
 // own process, or in Postgres, where its transaction is already open. A document edit waits in both
@@ -169,9 +271,9 @@ func TestAWriteWhoseSignInEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 	for _, row := range rows {
 		t.Run(fmt.Sprintf("%s behind %s, %s", row.write.name, row.place, row.end.name), func(t *testing.T) {
 			t.Parallel()
-			pair := testserver.NewCheckPair(t, 0)
+			pair, document := openSignInLockFixture(t)
 			write := row.write
-			write.path = strings.ReplaceAll(write.path, "{document}", pair.CreateSpec(t))
+			write.path = strings.ReplaceAll(write.path, "{document}", document)
 			claimed := apitest.CountRows(t, pair.Database, keysClaimed)
 			late := row.answered(t, pair, write.request(pair.Cookie), func(t *testing.T) { row.end.end(t, pair) })
 			var want int64
