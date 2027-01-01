@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/versions/{number}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/versions/{number}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
 		Description: "One version of a document, a file or an image, of any owner. A document version answers as JSON" +
 			"; a file or an image version answers " +
@@ -34,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a document version answers as without it. 404 VERSION_NOT_FOUND for a number " +
 			"that names no version of it, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).getArtifactVersionV2,
-		Resource: "versions", Kind: core.KindBytesForAPI, Key: "{number}",
+		Resource: "versions", Kind: routing.KindBytes, Key: "{number}",
 		Query: artifactVersionV2Query{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: ArtifactVersionText{},
@@ -48,7 +49,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 		Deadline:    artifactVersionReadBound,
 	}
 })

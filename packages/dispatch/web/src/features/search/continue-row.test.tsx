@@ -9,7 +9,7 @@ import { box, flush, openBar, typeWords } from "../going/plan-card/plan-bar-fixt
 import { changeRun } from "../going/plan-card/plan-fixture";
 import { keptRun, resetKeptRun } from "../going/plan-card/run-store";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { recordRecent } from "./recents";
 
 beforeAll(async () => {

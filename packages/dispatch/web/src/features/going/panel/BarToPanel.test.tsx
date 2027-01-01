@@ -3,7 +3,7 @@ import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { userPreferenceStorageKey } from "../../shell/userPreference";
+import { userPreferenceStorageKey } from "../../../hooks/userPreference";
 import {
   ASKER,
   answered,

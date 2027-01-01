@@ -5,13 +5,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/comments", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/comments", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/comments"),
 		Description: "List a project document's comments, every comment and reply, oldest first, each as the issue " +
 			"comment list answers it. limit 1 to 200 (default 50) and offset. The answer " +
@@ -20,12 +21,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"comments being its issue's, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 " +
 			"ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listArtifactCommentsV2,
-		Going:    goingapi.Declared{Of: "/comments/{id}", Noun: "comment", Label: "body"},
-		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
+		Going:       goingapi.Declared{Of: "/comments/{id}", Noun: "comment", Label: "body"},
 		Query:       artifactCommentsV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
 		IDs:         documentkit.V2DocumentIDs(),
 		Refusals:    core.ListRefusals(core.ProjectDocumentRefusals()...),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })
