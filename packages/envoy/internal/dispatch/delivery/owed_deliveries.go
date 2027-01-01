@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -226,11 +225,8 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 	payload := flatPayload(fields)
 	apply := eventApply{pullRequestWriter: pullRequestWriter{
 		pool: r.pool, github: cmp.Or(r.github, r.withoutApp), events: r.events, attributor: r.attributor,
-		clock: r.clock, deadlines: clock.Real(), log: r.logger(), mergedHeadRecords: r.mergedHeadRecords,
+		clock: r.clock, deadlines: clock.Real(), log: r.logger(),
 	}, pushes: r.pushes}
-	if apply.mergedHeadRecords == nil {
-		apply.mergedHeadRecords = noCIRecords{}
-	}
 	work := keptKinds[delivery.Kind]
 	_, errs := work.apply(apply, ctx, settings, payload)
 	final = true
@@ -238,10 +234,4 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 		final = final && fateOf(partFailure{work.part, err}, true) == giveUp
 	}
 	return isMerge(payload), final, errors.Join(errs...)
-}
-
-type noCIRecords struct{}
-
-func (noCIRecords) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
-	return cistore.State{}, false, errors.New("this server has no reader of the listener's CI records")
 }

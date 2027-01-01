@@ -3,9 +3,9 @@
 # must fail: TestAStreamRemembersThatNoLeaderAnswersForItsState
 --- a/packages/envoy/internal/catchup/stores/snapshots.go
 +++ b/packages/envoy/internal/catchup/stores/snapshots.go
-@@ -227,8 +227,5 @@
+@@ -231,8 +231,5 @@
  		}
- 		return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+ 		return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
  	})
 -	if err == nil {
 -		state.asks.LeaderAnswered()

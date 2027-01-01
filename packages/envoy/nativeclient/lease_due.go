@@ -268,7 +268,9 @@ func (l *lease) wishTurn(turn leaseTurn) leaseTurn {
 	if t.answer.isDefinite() || t.isBlind() {
 		cause = t.answered.newest(l.word.served)
 	}
-	turn = l.claimsAfter(turn, t, cause)
+	if turn = l.claimsAfter(turn, t, cause); t.isBlind() && l.isGoneSince(t) {
+		turn.at = later(turn.at, l.paced())
+	}
 	switch {
 	case l.asksWho() && (t.answer.isDefinite() && !t.answer.isRefusal() || l.word.served.order != 0):
 		turn.at = later(turn.at, l.known.at.Add(l.times.LossWithin))
