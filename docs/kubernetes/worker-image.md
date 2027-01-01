@@ -38,7 +38,10 @@ It carries:
   Claude Code and Codex roles read no Oh My Pi rule;
 
 - `@sjawhar/pi-dispatch` in `/opt/legion/pi-dispatch`, including the `dispatch` command and the Dispatch skills.
-  The build packs `plugins/pi-dispatch` from the selected commit. On a push it uses the version from the release plan. On a manual run it uses the version from `release-resolve-version.sh --resolved`. Without a version override the package keeps its source version.
+  The build packs `plugins/pi-dispatch` from the selected commit.
+  On a push it uses the version from the release plan.
+  On a manual run it uses the version from `release-resolve-version.sh --resolved`.
+  Without a version override the package keeps its source version.
   The image check runs `dispatch --help` from both `/opt/legion/pi-envoy/bin` and `/opt/legion/pi-dispatch/bin`.
   No pod names it as an extension;
 
