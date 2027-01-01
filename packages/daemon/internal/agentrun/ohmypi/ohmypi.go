@@ -66,6 +66,7 @@ type OhMyPi struct {
 	conn      *acpclient.Conn
 	id        string
 	read      map[string]bool
+	paid      map[string]bool // the model calls whose cost the launcher has counted, by call
 	unwritten bool
 	missed    time.Time // when the last turn ended, if its rows could not be read then
 	compacted bool
@@ -89,7 +90,7 @@ func Prepare(settings Settings) (*OhMyPi, error) {
 	case settings.Sessions == "" && file == "":
 		return nil, fmt.Errorf("%s=%s, and %s names no file", ompsessions.StorageVariable, ompsessions.SQLStorage, ompsessions.DSNFileVariable)
 	}
-	return &OhMyPi{settings: settings, agentDir: agentDir, databaseURL: settings.Sessions, databaseFile: file, read: map[string]bool{}}, nil
+	return &OhMyPi{settings: settings, agentDir: agentDir, databaseURL: settings.Sessions, databaseFile: file, read: map[string]bool{}, paid: map[string]bool{}}, nil
 }
 
 // Skills names Oh My Pi's own directory of skills.

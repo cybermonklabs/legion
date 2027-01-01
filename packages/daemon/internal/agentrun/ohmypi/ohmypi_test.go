@@ -442,6 +442,49 @@ func TestTheRowsOfAnEarlierTurnDoNotEndThisOne(t *testing.T) {
 	}
 }
 
+// When Oh My Pi puts a turn back after a recovery, it copies the rows of the turn under new IDs (copyOf names the
+// row that a copy is of). The copy of a model call costs nothing more: the call was paid once.
+func TestACopyOfAModelCallCostsNothingMore(t *testing.T) {
+	t.Parallel()
+	const model = "openai/gpt-5.4-nano"
+	copied := func(row, id, of string) string {
+		return strings.Replace(row, `"id":"`+of+`"`, `"id":"`+id+`","copyOf":"`+of+`"`, 1)
+	}
+	for name, tc := range map[string]struct {
+		before, rows []string
+		cost         float64
+	}{
+		"a copy of a call of this turn": {
+			rows: []string{good, copied(good, "a1-copy", "a1"), better}, cost: 0.75,
+		},
+		"a copy of a copy": {
+			rows: []string{good, copied(good, "a1-copy", "a1"), copied(good, "a1-copy-2", "a1"), better}, cost: 0.75,
+		},
+		"a copy of a call that the launcher read at the start": {
+			before: []string{good}, rows: []string{copied(good, "a1-copy", "a1"), better}, cost: 0.25,
+		},
+		"a second call that cost the same, which is no copy": {
+			rows: []string{good, strings.Replace(good, `"id":"a1"`, `"id":"a9"`, 1), better}, cost: 1.25,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, keep := inTheDatabase(t, nil)
+			keep(append([]string{question, earlier}, tc.before...)...)
+			agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+			agent.Put(conversation, "an old message")
+			if _, err := program.Open(t.Context(), agentruntest.Connect(t, agent), conversation); err != nil {
+				t.Fatal(err)
+			}
+			keep(tc.rows...)
+			got := program.Ending(acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil)
+			if want := (journal.Ending{Reason: launcherwire.EndReasonCompleted, Model: model, CostUSD: tc.cost}); got != want {
+				t.Errorf("the turn ended as %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 // Without the rows, the launcher cannot tell a refusal of the model from an error whose text says refused.
 func TestARefusalWithoutItsRowsCanBeTriedAgain(t *testing.T) {
 	t.Parallel()
