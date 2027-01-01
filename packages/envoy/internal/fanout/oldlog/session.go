@@ -82,9 +82,9 @@ func (s *session) owedSince(readSeq uint64, readAt int64) int64 {
 	return s.fromAt
 }
 
-func (s *session) markAt(logID string, seq uint64, l *list) native.FanoutBehind {
+func (s *session) markAt(logID string, seq uint64, at int64, l *list) native.FanoutBehind {
 	mark := s.mark
-	mark.LogID, mark.LogSeq = logID, seq
+	mark.LogID, mark.LogSeq, mark.LogAt = logID, seq, at
 	mark.List, mark.ListLogID, mark.ListWriteID = l.raw, l.logID, l.writeID
 	mark.ListLogSeq, mark.ListCountFrom, mark.Change = l.seq, l.countFrom, l.change
 	return mark

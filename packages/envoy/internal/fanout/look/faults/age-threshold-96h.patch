@@ -5,8 +5,8 @@ diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/inter
  type Judge struct{ Ended, Kept time.Duration }
  
  // NewJudge judges stores that keep every message for 72 hours, with an hour for the clocks.
--func NewJudge() Judge { return Judge{Ended: 71 * time.Hour, Kept: 72 * time.Hour} }
-+func NewJudge() Judge { return Judge{Ended: 96 * time.Hour, Kept: 72 * time.Hour} }
+-func NewJudge() Judge { return Judge{Ended: Ended, Kept: Kept} }
++func NewJudge() Judge { return Judge{Ended: 96 * time.Hour, Kept: Kept} }
  
  // Bounds is what a stream's leader says of it in one answer: its complete identity, its first and
  // last numbers and the leader's clock, by which every age counts.

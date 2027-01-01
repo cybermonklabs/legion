@@ -42,7 +42,24 @@ func signStands(ctx context.Context, signs Signs, stores Stores) (bool, error) {
 	return false, nil
 }
 
+func olderNoted(ctx context.Context, signs Signs, sign native.FanoutSign) (bool, error) {
+	for slice := range native.FanoutSlices {
+		noted, _, err := signs.ReadSign(ctx, slice)
+		switch {
+		case errors.Is(err, nats.ErrKeyNotFound):
+		case err != nil:
+			return false, err
+		case noted.Store == sign.Store && noted.StoredAt <= sign.StoredAt:
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func noteSign(ctx context.Context, signs Signs, slice int, sign native.FanoutSign, owner state.Owner) error {
+	if noted, err := olderNoted(ctx, signs, sign); noted || err != nil {
+		return err
+	}
 	slog.ErrorContext(ctx, "fanout: a store shows a sign of loss, so every slice stops until an operator has looked",
 		"slice", slice, "store", sign.Store, "seq", sign.Seq, "stored_at", sign.StoredAt)
 	answer, err := signs.WriteSign(ctx, slice, sign, owner)
@@ -61,11 +78,8 @@ type lookedAt struct {
 	signs bool
 	err   error
 	sign  *native.FanoutSign
-}
-
-type readMessage struct {
-	look.Known
-	m *route.Message
+	found look.Compared
+	read  *reads
 }
 
 func (c *core) watch() {
@@ -74,14 +88,13 @@ func (c *core) watch() {
 	}
 	c.watching = true
 	p, at := c.front.place(), c.front.m
-	stood, last := c.placedMessage, c.lastRead
-	placed, noted := c.placedAt(), c.noted
+	stood, placed, noted := c.placedMessage, c.placedAt(), c.noted
 	c.workers.Add(1)
 	go func() {
 		defer c.workers.Done()
 		ctx, cancel := context.WithTimeout(c.ctx, lookTimeout)
 		defer cancel()
-		found := c.lookAgain(ctx, placed, stood, last)
+		found := c.lookAgain(ctx, placed, stood)
 		c.r.queue.put(func() {
 			found.signs = found.signs || c.noting || c.noted != noted
 			c.watchEnds(p, at, found)
@@ -93,7 +106,7 @@ func (c *core) placedAt() look.Place {
 	return look.Place{Known: look.Known{LogID: c.logID, Seq: c.placed.LogSeq, StoredAt: c.placed.LogAt}, EmptyAt: c.placed.EmptyAt}
 }
 
-func (c *core) lookAgain(ctx context.Context, placed look.Place, stood *route.Message, last readMessage) lookedAt {
+func (c *core) lookAgain(ctx context.Context, placed look.Place, stood *route.Message) lookedAt {
 	stands, err := signStands(ctx, c.d.State, c.stores)
 	if err != nil || stands {
 		return lookedAt{signs: stands, err: err}
@@ -107,19 +120,20 @@ func (c *core) lookAgain(ctx context.Context, placed look.Place, stood *route.Me
 	case at.Verdict == look.Sign:
 		return lookedAt{sign: signOfPlace(placed, at.Store, stood)}
 	}
-	if last.Seq == 0 || last.Seq == placed.Seq {
-		return lookedAt{}
-	}
-	verdict, err := c.d.Look.Number(ctx, last.Known)
+	var read *reads
+	found, err := c.d.Look.Compare(ctx, func(lead look.Lead) []look.Known {
+		read = c.readSoFar(ctx)
+		return read.due(lead)
+	})
 	switch {
 	case err != nil:
 		return lookedAt{err: err}
-	case verdict == look.Uncounted:
+	case found.Verdict == look.Uncounted:
 		return lookedAt{err: ErrStoreChanged}
-	case verdict == look.Sign:
-		return lookedAt{sign: signAt(last.Known, "", last.m)}
+	case found.Verdict == look.Sign:
+		return lookedAt{sign: read.of[found.Known].sign()}
 	}
-	return lookedAt{}
+	return lookedAt{found: found, read: read}
 }
 
 func (c *core) watchEnds(p native.FanoutPlace, at *route.Message, found lookedAt) {
@@ -143,10 +157,20 @@ func (c *core) watchEnds(p native.FanoutPlace, at *route.Message, found lookedAt
 		}
 		if !c.signed {
 			c.looked, c.lookedMessage = &p, at
+			c.reads.foundRight(found.found.Lead, found.read)
+			c.readToTheEnd(found.found.Store.Last)
 		}
 	}
 	c.causes()
 	c.placeDue = true
+}
+
+func (c *core) readToTheEnd(last uint64) {
+	if c.readAll || c.read < last {
+		return
+	}
+	c.readAll = true
+	slog.InfoContext(c.ctx, "fanout: a slice has read to the log's end for the first time since it was taken", "slice", c.cfg.Slice, "log_seq", c.read)
 }
 
 func (c *core) noteLoss(sign native.FanoutSign) {
@@ -229,6 +253,10 @@ func (c *core) judgeHole(h *logread.Hole) {
 		defer c.workers.Done()
 		ctx, cancel := context.WithTimeout(c.ctx, lookTimeout)
 		defer cancel()
+		if _, err := look.NewStreamLeader(c.d.Log, bus.Stream).Get(ctx, h.First); err == nil {
+			c.r.queue.put(func() { c.readOn(h.First) })
+			return
+		}
 		found, err := c.d.Look.Place(ctx, at)
 		c.r.queue.put(func() {
 			switch {
@@ -255,11 +283,15 @@ func (c *core) passHole(unread look.Range) {
 		}
 	}
 	c.tellStoodStill(unread, passed)
+	c.readOn(unread.Last + 1)
+}
+
+func (c *core) readOn(next uint64) {
 	c.holed = false
 	c.causes()
 	c.limit = 0
 	c.workers.Add(1)
-	go c.readLog(unread.Last+1, c.owner.Process)
+	go c.readLog(next, c.owner.Process)
 }
 
 // Lost says that the log no longer holds a part of what the old-log pass read for a session. The slice looks
@@ -308,7 +340,7 @@ func (c *core) lost(name string, turn uint64) {
 func (c *core) markAged(s *session, unread look.Range) {
 	b := s.behind
 	onward := b.mark
-	onward.LogID, onward.LogSeq = c.logID, unread.Last+1
+	onward.LogID, onward.LogSeq, onward.LogAt = c.logID, unread.Last+1, 0
 	goOn := func() {
 		c.rewriteMark(s.name, onward, func(err error) {
 			if err == nil && s.behind == b {
@@ -385,23 +417,29 @@ func (s *Start) awaitLook(ctx context.Context, cfg Config, d Takeover) error {
 	judge := d.Look(s.Stores)
 	for {
 		cause := native.FanoutStopSignNote
+		var sign *native.FanoutSign
 		stands, err := signStands(ctx, d.Kept, s.Stores)
-		if err == nil && !stands {
-			var sign *native.FanoutSign
+		switch {
+		case err != nil:
+		case stands:
+			sign, err = s.lookAtCopies(ctx, cfg.Slice, d, judge)
+		default:
 			if sign, err = s.lookAtStart(ctx, cfg, d, judge); err == nil && sign == nil {
 				return nil
 			}
-			if sign != nil {
-				sign.Bucket = s.bucket
-				err = noteSign(ctx, d.Kept, cfg.Slice, *sign, s.Owner)
-			}
+		}
+		if sign != nil {
+			sign.Bucket = s.bucket
+			err = noteSign(ctx, d.Kept, cfg.Slice, *sign, s.Owner)
 		}
 		switch {
 		case errors.Is(err, ErrStoreChanged), errors.Is(err, ErrClaimLost), errors.Is(err, state.ErrOwnerNumberLowered):
 			return err
 		case err != nil:
 			slog.WarnContext(ctx, "fanout: a slice cannot look at its place or read its lists yet", "slice", cfg.Slice, "error", err)
-			cause = native.FanoutStopLossLook
+			if !stands {
+				cause = native.FanoutStopLossLook
+			}
 		}
 		if ended := s.await(ctx, cfg, d, cause); ended != nil {
 			return errors.Join(ErrLossSign, err, ended)
@@ -419,28 +457,21 @@ func (s *Start) lookAtStart(ctx context.Context, cfg Config, d Takeover, judge L
 	if err := s.readLists(ctx, cfg, d); err != nil {
 		return nil, err
 	}
-	return s.lookAtRowLists(ctx, cfg, d, judge)
-}
-
-func (s *Start) highest() (look.Known, string) {
-	id := s.Stores.Log.ID()
-	var highest look.Known
-	var writer string
-	known := func(logID string, seq uint64, at int64, write string) {
-		if logID == id && seq > highest.Seq && at > 0 {
-			highest, writer = look.Known{LogID: id, Seq: seq, StoredAt: at}, write
-		}
+	if sign, err := s.lookAtRowLists(ctx, cfg, d, judge); err != nil || sign != nil {
+		return sign, err
 	}
-	known(s.Place.NamedLogID, s.Place.NamedSeq, s.Place.NamedAt, "")
-	for _, row := range s.Rows {
-		if row.Row.LogTime > 0 {
-			known(row.Row.LogID, row.Row.LogSeq, row.Row.LogTime, "")
-		}
-		if list := row.Row.List; list != nil {
-			known(list.LogID, list.LogSeq, list.StoredAt, list.WriteID)
-		}
+	if err := s.readEarlierLists(ctx, cfg, d); err != nil {
+		return nil, err
 	}
-	return highest, writer
+	if err := s.readCopies(ctx, cfg.Slice, d); err != nil {
+		return nil, err
+	}
+	named := s.named()
+	found, sign, err := compareAtStart(ctx, judge, named)
+	if err == nil && sign == nil {
+		s.compared, s.logLast, s.right = named, found.Store.Last, len(s.copies)
+	}
+	return sign, err
 }
 
 func signOfPlace(at look.Place, log look.Bounds, m *route.Message) *native.FanoutSign {
@@ -476,8 +507,5 @@ func digestAt(known look.Known, m *route.Message) string {
 
 func bucketID(ctx context.Context, d Takeover) (string, error) {
 	info, err := storeOf(ctx, d.Mailboxes, "KV_"+native.FanoutBucket)
-	if err == nil && info.id == "" {
-		err = errors.New("slice: fan-out's bucket has no " + bus.StreamIDMetadataKey)
-	}
 	return info.id, err
 }

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
 --- a/packages/envoy/internal/fanout/slice/session.go
 +++ b/packages/envoy/internal/fanout/slice/session.go
-@@ -211,7 +211,10 @@
+@@ -212,7 +212,10 @@
  func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
  	s.sent = nil
  	if r.Answer.Outcome == copywrite.HeldBack {

@@ -8,13 +8,10 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-const mailReads = 16
 
 type seenCopy struct {
 	r copywrite.Result
@@ -56,20 +53,12 @@ func (c *core) mailFrom(ctx context.Context, next *uint64) error {
 	for *next <= store.last {
 		first := *next
 		read := make([]*nats.RawStreamMsg, min(mailReads, store.last-first+1))
-		gets, at := errgroup.WithContext(ctx)
-		for i := range read {
-			gets.Go(func() error {
-				ctx, cancel := context.WithTimeout(at, requestTimeout)
-				defer cancel()
-				raw, err := c.mail.At(ctx, first+uint64(i))
-				if errors.Is(err, nats.ErrMsgNotFound) {
-					return nil
-				}
-				read[i] = raw
-				return err
-			})
+		take := func(raw *nats.RawStreamMsg) { read[raw.Sequence-first] = raw }
+		missing, err := c.entries.once(ctx, numbers(first, first+uint64(len(read))-1), take)
+		if err == nil {
+			err = c.entries.again(ctx, missing, take)
 		}
-		if err := gets.Wait(); err != nil {
+		if err != nil {
 			return err
 		}
 		for i, raw := range read {
@@ -129,11 +118,24 @@ func (c *core) found(seq uint64, mail mailEntry) {
 		slog.ErrorContext(c.ctx, "fanout: a stored copy is not readable", "slice", c.cfg.Slice, "session", mail.session, "copy", seq, "error", mail.damaged)
 		return
 	}
-	if s.sent == nil {
-		c.landed(s, mail.entry)
+	if seq <= c.compared {
+		c.takeFound(s, mail.entry)
 		return
 	}
-	c.see(s, mail.entry)
+	s.late = append(s.late, lateCopy{entry: mail.entry, held: c.front.beginCopy()})
+	if len(s.late) == 1 {
+		c.compareLate(s)
+	}
+}
+
+func (c *core) takeFound(s *session, entry storedEntry) {
+	switch seq := entry.Answer.Seq; {
+	case seq == s.row.Copy || seq <= s.rowCopy:
+	case s.sent == nil:
+		c.landed(s, entry)
+	default:
+		c.see(s, entry)
+	}
 }
 
 func mailboxSession(subject string) (string, bool) {

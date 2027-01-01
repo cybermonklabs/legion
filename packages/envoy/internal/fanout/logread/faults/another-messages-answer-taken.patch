@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -469,7 +469,7 @@
+@@ -498,7 +498,7 @@
  	if response.Message.Header == nil {
  		response.Message.Header = []byte{}
  	}

@@ -51,9 +51,10 @@ func (c *core) readForRow(row changedRow) {
 	s := row.s
 	s.judging, s.wanted = true, false
 	c.storing++
+	known := s.row.Copy
 	c.work(func(ctx context.Context) func() {
 		c.r.holds.newestDue(s.name)
-		newest, err := c.newestCopy(ctx, s.name)
+		newest, err := c.newestCopy(ctx, s.name, known)
 		return func() {
 			if err != nil && !s.wanted {
 				slog.WarnContext(c.ctx, "fanout: a session's newest copy is not readable, so its changed row waits", "slice", c.cfg.Slice, "session", s.name, "error", err)
@@ -95,9 +96,10 @@ func (c *core) readNewest(lane *readLane) {
 		s := lane.waiting[0]
 		lane.waiting = lane.waiting[1:]
 		lane.open++
+		known := s.row.Copy
 		c.work(func(ctx context.Context) func() {
 			c.r.holds.newestDue(s.name)
-			newest, err := c.newestCopy(ctx, s.name)
+			newest, err := c.newestCopy(ctx, s.name, known)
 			return func() {
 				lane.open--
 				c.readNewest(lane)
