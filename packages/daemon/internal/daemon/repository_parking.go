@@ -135,14 +135,21 @@ func (r *repositories) parkedSchedule(bounds repositoryReadBounds) []parkedTry {
 			tries = append(tries, parkedTry{repo: repo, pair: pair, at: at})
 		}
 	}
+	covered := map[string]bool{}
 	for _, key := range slices.Sorted(maps.Keys(r.live)) {
 		repo := r.live[key]
 		served, _ := r.servedEntryLocked(repo)
+		covered[strings.ToLower(served.String())] = true
 		add(repo, served, false)
 	}
 	for _, pair := range r.renames.Pairs() {
-		add(pair.From, pair.From, true)
-		add(pair.To, pair.To, true)
+		for _, name := range []ghrepo.Repository{pair.From, pair.To} {
+			key := strings.ToLower(name.String())
+			if held := r.entries[key]; covered[key] || held != nil && held.answered() {
+				continue
+			}
+			add(name, name, true)
+		}
 	}
 	return tries
 }

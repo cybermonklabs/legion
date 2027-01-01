@@ -446,3 +446,50 @@ func TestADaemonStartReadsAParkedRepositoryOnce(t *testing.T) {
 		t.Fatalf("the restarted daemon's first re-read of zeta/tools came %s on, want the ladder's first, %s", got, w.reads().retry.Initial)
 	}
 }
+
+func TestAParkedLiveRenameWhoseNameReadFailsIsTriedOnceEachParkedRetry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := clocktest.New(refresherEpoch)
+	installs := &installations{}
+	w := parkingRuntime(t, installs, clock)
+	renames, err := ghrepo.NewRenames([]ghrepo.Rename{{From: ghrepo.MustParse("zeta/old"), To: ghrepo.MustParse("zeta/tools")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.repositories = newRepositories("LEGION", renames)
+	w.repositories.addLive(ghrepo.MustParse("zeta/tools"))
+	var named atomic.Int64
+	failing := githubtest.Server(t, githubtest.Spec{Handle: func(rw http.ResponseWriter, _ *http.Request) {
+		named.Add(1)
+		rw.WriteHeader(http.StatusBadGateway)
+		_, _ = rw.Write([]byte(`{"message":"Server Error"}`))
+	}})
+	w.defaultBranches = newDefaultBranches(roleTokens{}, nil, failing, defaultBranchTTL, clock.Now)
+	bounds := w.reads()
+	read := readRepo(w, "zeta/tools")
+	for range bounds.rereads + 1 {
+		read(ctx)
+		clock.Advance(time.Minute)
+	}
+	if entry := w.repositories.entryOf("zeta/tools"); !entry.answered() || entry.readError == "" || named.Load() != int64(bounds.rereads+1) {
+		t.Fatalf("zeta/tools = %+v after %d name reads, want its installations answered and each read of its name failed", entry, named.Load())
+	}
+	for try := range 3 {
+		due := w.repositories.nextParkedTry(bounds)
+		if due.IsZero() {
+			t.Fatalf("zeta/tools is not parked before its parked try %d", try+1)
+		}
+		clock.Set(due)
+		w.tryParked(ctx, due)
+		if got, want := installs.reads(zetaImplement), bounds.rereads+2+try; got != want {
+			t.Fatalf("%d reads of the implement App's installation on zeta/tools after its parked try %d, want %d: one read for each try", got, try+1, want)
+		}
+		if got, want := named.Load(), int64(bounds.rereads+2+try); got != want {
+			t.Fatalf("%d reads of the name of zeta/tools after its parked try %d, want %d", got, try+1, want)
+		}
+	}
+	if due := w.repositories.nextParkedTry(bounds); due.Sub(clock.Now()) != bounds.parkedRetry {
+		t.Fatalf("the next parked try of zeta/tools is at %s, want one parked retry on from %s: its name read still fails, so it stays parked", due, clock.Now())
+	}
+}
