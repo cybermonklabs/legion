@@ -332,6 +332,7 @@ var lockingSQLFunctions = map[string]struct{}{
 	"comment_mentions_row_security_stamp":           {},
 	"comment_thread_follows_row_security_stamp":     {},
 	"comment_watermarks_row_security_stamp":         {},
+	"comments_direct_row_security_stamp":            {},
 	"comments_row_security_stamp":                   {},
 	"decision_keeps_row_security_stamp":             {},
 	"definitions_row_security_stamp":                {},

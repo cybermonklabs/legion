@@ -1050,6 +1050,39 @@ That run finds the project only where something else names it: such an answer st
 While row security is off and nobody is limited, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it.
 Once row security is on or a person is limited, such a request is refused instead.
 
+### Direct posts
+
+A direct post is a comment with a `direct_session_id`, without an issue and a document.
+Its writer, the agent and the post that it answers say who reads it,
+as they do for a message (`placeDirectPosts` in [`row_security_direct_posts.go`](row_security_direct_posts.go)).
+`comments` therefore has two stamps, and the condition of its triggers says which one a row takes.
+PostgreSQL loads a trigger's function only when the trigger runs, so a comment of an issue or a document never pays for the long one.
+Keep the two apart when you change either.
+
+A comment that Dispatch makes from a message takes what the message knows about its writer and its agent, also while both wait for the key fill.
+That shows the comment to nobody.
+The release pass `moved-post-writers-copy` does the same for the comments from before, and writes the row `moved_post_writers` in `key_fills`.
+Its `done_at` says that nothing was left when the pass ran.
+What the key fill teaches a message after that comes to its comment in the step `comments`.
+
+The steps `direct_posts_broadcasts`, `direct_posts_request_keys` and `direct_posts` come after the walks over the tables.
+They stamp each row again that took its keys while the post had none, because a walk passes by a row that looks whole.
+The row of `direct_posts` says that every direct post, and every row that takes keys from one, has them.
+
+Before you drop the message tables:
+
+- Ask whether every message has its comment, and whether `moved_post_writers` has its `done_at`.
+- Drop them before the key fill begins the step `messages`, or after the steps `comments`,
+  `comment_deliveries_error_author` and `comment_deliveries` have ended.
+  In between, a message can know more than its comment.
+- Replace every function that reads them first.
+  The stamps of `broadcasts`, `comments`, `comment_deliveries` and `events` do.
+- Set the `done_at` of a step only where its own table goes too.
+  A step with a `done_at` never runs again, in a later build either.
+- Leave `comment_deliveries_error_author` and `comment_deliveries_error_receipts` as they are, although they read `messages`.
+  The second one gives an error's text in `events` the projects of whoever wrote it, and without it people read that text who may not read the delivery.
+  The key fill of a server that goes back to this build stops there for the missing table and opens nothing.
+
 ## Meaning vectors
 
 Deleting, moving or re-embedding a vector can leave dead HNSW entries until vacuum index cleanup; PostgreSQL filters dead rows, but stale candidates can still reduce recall.

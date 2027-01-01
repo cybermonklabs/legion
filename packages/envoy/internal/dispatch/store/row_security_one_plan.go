@@ -155,7 +155,8 @@ var firstOnePlanFunctions = []string{
 //
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
-var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{"check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()"})
+var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{"check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
+	"comments_direct_row_security_stamp()"})
 
 // plannedOnceBefore are the functions whose first file has them plan once already.
 var plannedOnceBefore = []string{"comments_row_security_stamp()", "embeddings_row_security_stamp()", "events_row_security_stamp()"}
@@ -178,10 +179,16 @@ const onePlanHead = `-- 20261231060000_one_plan.up.sql: the functions that give 
 const onePlanDownHead = `-- Takes the settings away. The stamps of comments, embeddings and events had the first one before and keep it.
 `
 
+// tableOfStamp is the table whose rows a stamp gives their keys. A table of which only some rows have a writer has two stamps.
+func tableOfStamp(function string) (name string, found bool) {
+	name, found = strings.CutSuffix(function, "_row_security_stamp()")
+	return strings.TrimSuffix(name, "_"+directStamp), found
+}
+
 func stampTables(functions []string) []string {
 	var tables []string
 	for _, function := range functions {
-		if name, found := strings.CutSuffix(function, "_row_security_stamp()"); found {
+		if name, found := tableOfStamp(function); found {
 			tables = append(tables, name)
 		}
 	}
@@ -213,6 +220,16 @@ func beforePrimaryKeyRead(source RowSecurityList) RowSecurityList {
 		classes[name] = table
 	}
 	return classes
+}
+
+func (t RowSecurityTable) planSettings() string {
+	switch {
+	case t.onePlan:
+		return onePlanSettings
+	case t.GenericPlanStamp:
+		return " " + planOnceSetting
+	}
+	return ""
 }
 
 // beforeOnePlan is the registry that renders the files older than 20261231060000_one_plan.
@@ -277,7 +294,7 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
-	classes := beforeUnseenReaders(RowSecurityClasses)
+	classes := beforeUnseenReaders(beforeDirectPosts(RowSecurityClasses))
 	for _, name := range tables {
 		installed, found := contentInstalledRegistry[name]
 		if !found {

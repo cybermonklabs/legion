@@ -455,10 +455,11 @@ func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 // column, the schema 20261105014808's rollback leaves. That rollback restates graph_edges with
 // seven columns, which `create or replace view` cannot do over the eighth, dependency_kind, that
 // 20261222162113 adds, so that later migration's rollback runs first and gives the view its seven
-// columns back.
+// columns back. It starts from the schema before the direct posts, whose triggers read answers.
 func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	const beforeDirectPosts = 20270101081504
+	database := storetest.OpenThroughMigration(t, beforeDirectPosts)
 	for _, rollback := range []string{
 		"20261222162113_component_depends_kind.down.sql",
 		"20261105014808_comments_answers.down.sql",

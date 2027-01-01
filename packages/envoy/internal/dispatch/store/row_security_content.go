@@ -121,14 +121,14 @@ func RowSecurityCheckInEventsSQL() (string, error) {
 		"--\n" +
 		"-- Locks: none on a table. The function reads the same columns as before, so the triggers that the\n" +
 		"-- content stages made stay as they are.\n"
-	return eventsStampSQL(head, RowSecurityClasses)
+	return eventsStampSQL(head, beforeDirectPosts(RowSecurityClasses))
 }
 
 // RowSecurityCheckInEventsDownSQL restores the stamp installed by the role-failure migration.
 func RowSecurityCheckInEventsDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as 20261231093547 made it, including issue.role_failed.\n" +
 		"-- Run it only once no process serves a build that writes check-in events.\n"
-	return eventsStampSQL(head, beforeCheckIns(cloneRowSecurityClasses(RowSecurityClasses)))
+	return eventsStampSQL(head, beforeCheckIns(beforeDirectPosts(RowSecurityClasses)))
 }
 
 var contentRelations = []string{
@@ -395,6 +395,7 @@ func init() {
 	}
 	contentInstalledRegistry = beforeInsertPass(beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))))
 	maps.Copy(contentInstalledRegistry, droppedTables)
+	placeDirectPosts(RowSecurityClasses)
 	markOnePlan(RowSecurityClasses, true)
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
