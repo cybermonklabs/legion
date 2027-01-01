@@ -1904,6 +1904,9 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 			return documentMarkdown(tree)
 		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
 	}
+	if tree != read {
+		prevalidated.asRead = tableSnapshotsOf(read, ops, working)
+	}
 	return prevalidated, nil
 }
 
@@ -2149,11 +2152,11 @@ func (w *batchWrite) run(start *batchTree, before string) (editBatch, []model.Ed
 		unguarded, err := w.prevalidated.coverage.unguarded(start)
 		return w.prevalidated.batch, unguarded, err
 	}
-	var snapshots []tableAnchorSnapshot
+	var placed, asRead []tableAnchorSnapshot
 	if w.prevalidated != nil {
-		snapshots = w.prevalidated.snapshots
+		placed, asRead = w.prevalidated.snapshots, w.prevalidated.asRead
 	}
-	return applyGuardedBatch(start, w.ops, *w.precondition, checkTableSnapshots(snapshots), before, w.working)
+	return applyGuardedBatch(start, w.ops, *w.precondition, checkTableSnapshots(placed, asRead), before, w.working)
 }
 
 func (w *batchWrite) options() liveWriteOptions {
@@ -2267,6 +2270,11 @@ func splicedRendering(before *pmdoc.RenderedDocument, runs []pmdoc.BlockRun, aft
 
 func (w *batchWrite) answer(ctx context.Context, err error) (EditOutcome, error) {
 	if errors.Is(err, websocket.ErrNoChanges) {
+		if w.asRead != nil {
+			if w.outcome.Token, err = nodeToken(w.asRead); err != nil {
+				return EditOutcome{}, err
+			}
+		}
 		return w.outcome, nil
 	}
 	if err != nil {

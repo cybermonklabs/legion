@@ -206,6 +206,43 @@ func TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it holds a million-struct history; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
+func TestATablesRowIsDeletedUnderATokenWhereTheDecodeCapKeepsACopysMark(t *testing.T) {
+	const parked = 40
+	first := newOnePlaceService(t)
+	d := storeCopyBehind(t, first, "Intro.\n\nA blue sky.\n\n| Key | Value |\n| --- | --- |\n| one | first |\n| two | second |\n\nTail.\n", "two")
+	persist := NewPgVersioned(first.store)
+	appendStructsUpTo(t, persist, d.artifactID, maxUpdateItems-parked*3/2)
+	peer := crdt.New()
+	insert := func() {
+		peer.Transact(func(txn *crdt.Transaction) { txn.GetArray("gap").Insert(txn, 0, []any{1}) })
+	}
+	insert()
+	missing := peer.StateVector()
+	for range parked {
+		insert()
+	}
+	appendUpdates(t, persist, d.artifactID, crdt.EncodeStateAsUpdateV1(peer, missing))
+	loaded, err := persist.LoadForEdit(context.Background(), d.artifactID, crdt.NewClientID())
+	if err != nil {
+		t.Fatalf("load the document at the cap: %v", err)
+	}
+	if !needsDecodeCapCheck(loaded.Doc) {
+		t.Fatalf("the document holds %d items and %d parked ones, want it past the cap of %d", loaded.Doc.StructCount(), loaded.Doc.PendingStats().Items, maxUpdateItems)
+	}
+	loaded = LoadedDocument{}
+
+	stored, _ := serveStored(t, d)
+	stored.service.leaveOwedOnStop = true
+	document, _ := stored.readTokens(t)
+	tree := persistedProofTree(t, first.store, d.artifactID)
+	ops := []model.EditOp{{Op: "delete_row", Block: tree.Children[2].ID(), Index: []byte("2")}}
+	if _, err := joinedApplyOps(stored.service, d.artifactID, ops, reuseAgent, &model.EditPrecondition{Document: document}); err != nil {
+		t.Fatalf("delete the row with the copy under the token just read: %v", err)
+	}
+	stored.requireMarkedBlocks(t, "after the delete", 1)
+}
+
 //nolint:paralleltest // it holds a million-struct history and its folded retry; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
 func TestTheColdCapFallbackKeepsARefusalWithParkedItems(t *testing.T) {
 	service, _, loads, artifactID := newPreloadService(t, preloadedText)

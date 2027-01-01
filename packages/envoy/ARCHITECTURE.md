@@ -344,7 +344,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A document that is stored with a mark on several places is settled before the first edit that a page sends to its room, and an agent's edit takes such marks off in its own transaction.
   The tokens that a caller names are compared with the document as the caller could read it, before those marks come off.
-  A refusal names tokens of that same document, because it puts the marks back, and any other token would refuse the next try as well.
+  A refusal and the answer of an edit that changes nothing name tokens of that same document, because both put the marks back, and any other token would refuse the next edit.
   A read, and a page that only opens the document, changes nothing.
 
 - Request-time diagnostic writes and access lines never wait for the log pipe.

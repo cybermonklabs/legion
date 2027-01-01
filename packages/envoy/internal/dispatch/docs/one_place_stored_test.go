@@ -306,6 +306,31 @@ func TestARefusedEditNamesTheTokensThatTheNextEditIsComparedWithOnADocumentStore
 	}
 }
 
+func TestAnEditThatChangesNothingAnswersWithTheTokenThatTheNextEditIsComparedWith(t *testing.T) {
+	t.Parallel()
+	first := newOnePlaceService(t)
+	for _, guarded := range []bool{true, false} {
+		t.Run(fmt.Sprintf("under a token %t", guarded), func(t *testing.T) {
+			stored, _ := serveStored(t, storeTwoPlaces(t, first))
+			document, _ := stored.readTokens(t)
+			var guard *model.EditPrecondition
+			if guarded {
+				guard = &model.EditPrecondition{Document: document}
+			}
+			same, err := joinedApplyOps(stored.service, stored.artifactID, []model.EditOp{{Op: "replace", Find: "Other.", With: "Other."}}, reuseAgent, guard)
+			if err != nil || same.Changed || same.Token != document {
+				t.Fatalf("an edit that changes nothing answers %+v, %v, want no change and the token %s of the document as read", same, err, document)
+			}
+			stored.requireMarkedBlocks(t, "after the edit that changes nothing", 0, 2)
+			next := model.EditPrecondition{Document: same.Token}
+			if _, err := joinedApplyOps(stored.service, stored.artifactID, []model.EditOp{{Op: "replace", Find: "Other.", With: "Other, by an agent."}}, reuseAgent, &next); err != nil {
+				t.Fatalf("the next edit under the token of that answer: %v", err)
+			}
+			stored.requireMarkedBlocks(t, "after the next edit", 2)
+		})
+	}
+}
+
 func TestATablesRowOrColumnIsDeletedUnderATokenWhereACopyIsStored(t *testing.T) {
 	t.Parallel()
 	first := newOnePlaceService(t)
