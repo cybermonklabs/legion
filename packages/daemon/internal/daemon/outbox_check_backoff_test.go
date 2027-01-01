@@ -162,8 +162,8 @@ func TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNot
 	if got := launches(); got != 1 {
 		t.Fatalf("the runtime was asked for %d launches by look 2's start, want the one attempt", got)
 	}
-	if c := r.claimOf(root.Key, claim.RoleImplementer); c.State != supervise.StateFailed || c.Budgets.LaunchFailures != 2 {
-		t.Fatalf("the implementer after its one attempt failed = %s with budgets %+v, want it failed again at its launch limit of 2", c.State, c.Budgets)
+	if c := r.claimOf(root.Key, claim.RoleImplementer); c.State != supervise.StateExhausted || c.Budgets.LaunchFailures != 2 {
+		t.Fatalf("the implementer after its one attempt failed = %s with budgets %+v, want it exhausted at its launch limit of 2", c.State, c.Budgets)
 	}
 	ended := readProductionCheck(t, r.pool, r.records, root.Key)
 	if !ended.Open() || ended.LookOpen || ended.Looks != 2 || ended.FailedLooks != 2 || ended.WakeAt == nil ||
@@ -178,8 +178,8 @@ func TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNot
 	if got := launches(); got != 1 {
 		t.Fatalf("the runtime was asked for %d launches after look 2's start ran again, want still the one attempt", got)
 	}
-	if c := r.claimOf(root.Key, claim.RoleImplementer); c.State != supervise.StateFailed {
-		t.Fatalf("the implementer after look 2's start ran again = %s, want it still failed", c.State)
+	if c := r.claimOf(root.Key, claim.RoleImplementer); c.State != supervise.StateExhausted {
+		t.Fatalf("the implementer after look 2's start ran again = %s, want it still exhausted", c.State)
 	}
 }
 

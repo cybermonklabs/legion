@@ -61,6 +61,7 @@
 ["TestAChildARecoveryFoundNewerThanItsListingIsRecordedByTheNextPass"]	120
 ["TestAChildMovedBackToTodoResetsItsClaims"]	120
 ["TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens"]	120
+["TestAChildsArchitectWhoseLaunchesSpendTheHoursBudgetIsResumedOnItsSessionWhenTheFailureHourEnds"]	120
 ["TestAChildsOwnerStepWaitsForItsOwnArchitect"]	120
 ["TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound"]	120
 ["TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent"]	120
@@ -114,7 +115,6 @@
 ["TestAFailedBootReadOfAPodlessRoundDecidesNothing"]	120
 ["TestAFailedReadOfAnEvictedClaimsStepAgentLeavesTheFactUsable"]	120
 ["TestAFailedRoleFileReadKeepsTheLastGoodCopy"]	120
-["TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart"]	120
 ["TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore"]	120
 ["TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne"]	120
 ["TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused"]	120

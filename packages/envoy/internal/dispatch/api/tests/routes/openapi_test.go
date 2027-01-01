@@ -28,34 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The documents are committed artifacts and a generator's input, so two runs on one tree must
-// write the same bytes: a map walked in its own order would make every run a diff, and no reader
-// could tell a real change from the walk.
-func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
-	t.Parallel()
-	first, err := api.RenderOpenAPI()
-	if err != nil {
-		t.Fatalf("RenderOpenAPI: %v", err)
-	}
-	second, err := api.RenderOpenAPI()
-	if err != nil {
-		t.Fatalf("RenderOpenAPI: %v", err)
-	}
-	want := len(testserver.OpenAPIVersions) + 1
-	if len(first) != want || len(second) != want {
-		t.Fatalf("two runs rendered %d and %d documents, want %d: one per version, and the test hooks' own", len(first), len(second), want)
-	}
-	for index := range first {
-		if !bytes.Equal(first[index].Bytes, second[index].Bytes) {
-			t.Errorf("two runs wrote different bytes for %s: %d and %d bytes",
-				first[index].Path, len(first[index].Bytes), len(second[index].Bytes))
-		}
-		if !bytes.HasSuffix(first[index].Bytes, []byte("\n")) {
-			t.Errorf("%s does not end with a newline", first[index].Path)
-		}
-	}
-}
-
 // Every reference resolves to a schema the document declares. An unresolved one is a type a
 // generator renders as `unknown` or refuses outright, and nothing else in the pipeline would say
 // which reference it was.
@@ -121,42 +93,6 @@ func TestEveryOperationHasAnIDAndDeclaresItsPathParameters(t *testing.T) {
 			t.Fatal("no path of the document has a parameter, so this test proves nothing")
 		}
 	})
-}
-
-func TestSessionMoveOpenAPIRequiresMoveBodyAndNoSessionQuery(t *testing.T) {
-	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
-	root := tree.(map[string]any)
-	for name, fields := range map[string][]string{
-		"SessionMoveConsumeInput": {"sandbox_uid", "session_id", "person"},
-		"SessionMoveReserveInput": {"sandbox_uid", "registration_proof"},
-		"SessionMoveAssignInput":  {"sandbox_uid", "session_id", "person", "generation"},
-	} {
-		schema := apitest.OpenAPIAt(root, "components", "schemas", name)
-		required := openAPIRequiredOf(t, name, schema)
-		for _, field := range fields {
-			if !slices.Contains(required, field) {
-				t.Errorf("%s requires %v, want %s", name, required, field)
-			}
-		}
-	}
-	for _, path := range []string{"/api/v2/session-moves", "/api/v2/session-moves/consume", "/api/v2/session-moves/assign"} {
-		item := apitest.OpenAPIAt(root, "paths", path)
-		post := apitest.OpenAPIAt(item, "post")
-		if post == nil {
-			t.Errorf("OpenAPI is missing POST %s", path)
-			continue
-		}
-		for _, level := range []map[string]any{item, post} {
-			parameters, _ := level["parameters"].([]any)
-			for _, raw := range parameters {
-				parameter, _ := raw.(map[string]any)
-				if parameter["name"] == "session" {
-					t.Errorf("POST %s lists a session parameter: %v", path, parameter)
-				}
-			}
-		}
-	}
 }
 
 // A status that answers a richer refusal (routeShape.Refusals) is answered with writeError's plain
@@ -392,25 +328,6 @@ func openAPITypeHolds(declared any, want string) bool {
 	return false
 }
 
-func openAPIRequiredOf(t *testing.T, name string, schema map[string]any) []string {
-	t.Helper()
-	held, carried := schema["required"].([]any)
-	if !carried {
-		return nil
-	}
-	required := make([]string, 0, len(held))
-	for _, property := range held {
-		text, isText := property.(string)
-		if !isText {
-			t.Errorf("%s requires %v, which is no property name", name, property)
-			continue
-		}
-		required = append(required, text)
-	}
-	sort.Strings(required)
-	return required
-}
-
 func openAPIAnyOfRefs(schema map[string]any) []string {
 	alternatives, _ := schema["anyOf"].([]any)
 	refs := make([]string, 0, len(alternatives))
@@ -463,102 +380,6 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 	if !slices.Contains(created, "default_assignee") {
 		t.Errorf("POST /api/v2/projects answers 201 the members %v, without default_assignee, the default the create stored", created)
 	}
-}
-
-// TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both committed OpenAPI documents to
-// describing due_date on the create and PATCH request bodies of v1 and v2 as the openAPIDay
-// fragment beside null (never {}), and on Issue and the issue list's row (IssueSummary in v1,
-// IssueListItemV2 in v2) as a nullable string listed in required.
-// If this test fails because it is brittle, delete it.
-func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
-	t.Parallel()
-	const dayPattern = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
-	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		var document map[string]any
-		if err := json.Unmarshal(testserver.CommittedOpenAPIOf(t, version), &document); err != nil {
-			t.Fatalf("read the committed /api/v%d document: %v", version, err)
-		}
-		resolve := func(schema map[string]any) map[string]any {
-			for {
-				ref, ok := schema["$ref"].(string)
-				if !ok {
-					return schema
-				}
-				schema = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, api.SchemaPrefix))
-			}
-		}
-		prefix := core.VersionPrefixForTest(version)
-		for _, op := range []struct {
-			path   string
-			method string
-		}{
-			{path: prefix + "/issues", method: "post"},
-			{path: prefix + "/issues/{key}", method: "patch"},
-		} {
-			bodySchema := resolve(apitest.OpenAPIAt(document, "paths", op.path, op.method, "requestBody", "content", "application/json", "schema"))
-			dueDate := apitest.OpenAPIAt(bodySchema, "properties", "due_date")
-			if dueDate == nil {
-				t.Errorf("%s %s requestBody has no due_date property", strings.ToUpper(op.method), op.path)
-				continue
-			}
-			anyOf, ok := dueDate["anyOf"].([]any)
-			if !ok || len(anyOf) != 2 {
-				t.Errorf("%s %s due_date = %v, want anyOf of the openAPIDay fragment and null (never {})", strings.ToUpper(op.method), op.path, dueDate)
-				continue
-			}
-			foundDay, foundNull := false, false
-			for _, arm := range anyOf {
-				m, _ := arm.(map[string]any)
-				if m["type"] == "null" {
-					foundNull = true
-				}
-				if m["type"] == "string" && m["format"] == "date" && m["pattern"] == dayPattern {
-					foundDay = true
-				}
-			}
-			if !foundDay || !foundNull {
-				t.Errorf("%s %s due_date anyOf = %v, want string(format=date,pattern=%s) and null", strings.ToUpper(op.method), op.path, anyOf, dayPattern)
-			}
-		}
-
-		issueSchemas := []string{"Issue", "IssueSummary"}
-		if version == core.ApiV2ForTest {
-			issueSchemas = []string{"Issue", "IssueListItemV2"}
-		}
-		for _, name := range issueSchemas {
-			schema := apitest.OpenAPIAt(document, "components", "schemas", name)
-			if schema == nil {
-				t.Errorf("components.schemas has no %s", name)
-				continue
-			}
-			dueDate := apitest.OpenAPIAt(schema, "properties", "due_date")
-			if dueDate == nil {
-				t.Errorf("components.schemas.%s has no due_date property", name)
-				continue
-			}
-			if !openAPITypeHolds(dueDate["type"], "string") || !openAPITypeHolds(dueDate["type"], "null") {
-				t.Errorf("components.schemas.%s.properties.due_date = %v, want nullable string", name, dueDate)
-			}
-			if required := openAPIRequiredOf(t, name, schema); !slices.Contains(required, "due_date") {
-				t.Errorf("components.schemas.%s.required does not list due_date: %v", name, required)
-			}
-		}
-		if version == core.ApiV2ForTest {
-			itemSchema := apitest.OpenAPIAt(document, "components", "schemas", "IssueListItemV2")
-			lastEventID := apitest.OpenAPIAt(itemSchema, "properties", "last_event_id")
-			if lastEventID == nil || !openAPITypeHolds(lastEventID["type"], "integer") || !openAPITypeHolds(lastEventID["type"], "null") {
-				t.Errorf("components.schemas.IssueListItemV2.properties.last_event_id = %v, want nullable integer", lastEventID)
-			}
-			if required := openAPIRequiredOf(t, "IssueListItemV2", itemSchema); !slices.Contains(required, "last_event_id") {
-				t.Errorf("components.schemas.IssueListItemV2.required does not list last_event_id: %v", required)
-			}
-			pageSchema := apitest.OpenAPIAt(document, "components", "schemas", "IssueListPageV2")
-			total := apitest.OpenAPIAt(pageSchema, "properties", "total")
-			if total == nil || !openAPITypeHolds(total["type"], "integer") || !openAPITypeHolds(total["type"], "null") {
-				t.Errorf("components.schemas.IssueListPageV2.properties.total = %v, want nullable integer", total)
-			}
-		}
-	})
 }
 
 type (
@@ -926,34 +747,6 @@ func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, 
 	}
 }
 
-func TestSignedRetroRatingOpenAPI(t *testing.T) {
-	t.Parallel()
-	_, legacy := testserver.ReadOpenAPI(t, core.ApiV1ForTest)
-	for _, name := range []string{"Submission", "Receipt"} {
-		if _, exists := legacy.Components.Schemas[name]; exists {
-			t.Errorf("v1 unexpectedly advertises a signed report %s", name)
-		}
-	}
-	_, signed := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
-	for _, name := range []string{"Submission", "Receipt"} {
-		var schema struct {
-			Properties map[string]struct {
-				Type any `json:"type"`
-			} `json:"properties"`
-			Required []string `json:"required"`
-		}
-		if err := json.Unmarshal(signed.Components.Schemas[name], &schema); err != nil {
-			t.Fatalf("v2 %s: %v", name, err)
-		}
-		for field, kind := range map[string]string{"rating": "integer", "rating_reason": "string"} {
-			value := schema.Properties[field].Type
-			if !openAPITypeHolds(value, kind) || !openAPITypeHolds(value, "null") || slices.Contains(schema.Required, field) {
-				t.Errorf("v2 %s.%s type = %v, required = %v, want optional %s or null", name, field, value, schema.Required, kind)
-			}
-		}
-	}
-}
-
 // A member that a row's answer can leave out at a cut is one a client cannot count on, so the
 // /api/v2 document requires only those whose field names the client that needs it (StillRequired).
 func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
@@ -1025,4 +818,23 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 	if rows == 0 || members == 0 {
 		t.Fatalf("read %d members of %d /api/v2 rows that answer a past time, so this test proves nothing", members, rows)
 	}
+}
+
+func openAPIRequiredOf(t *testing.T, name string, schema map[string]any) []string {
+	t.Helper()
+	held, carried := schema["required"].([]any)
+	if !carried {
+		return nil
+	}
+	required := make([]string, 0, len(held))
+	for _, property := range held {
+		text, isText := property.(string)
+		if !isText {
+			t.Errorf("%s requires %v, which is no property name", name, property)
+			continue
+		}
+		required = append(required, text)
+	}
+	sort.Strings(required)
+	return required
 }

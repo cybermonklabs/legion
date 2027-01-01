@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -28,9 +29,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. rank_order is always board_rank_alone, and a line that holds a key is one band, all: its returned keys in their request order, then its starting keys in rank order. "+core.DeliveryRankRule+" first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. The read takes inputs only from projects that the caller may see, by Dispatch's project access rule. An issue of any other project lends no rank and is absent from read_set. hidden_inputs is always false. An unreadable project answers as a project that does not exist does. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
 		Handler:      (&Server{Server: s}).postDeliveryRank,
 		GoingExempt:  core.GoingWriteReadAsPost,
-		Body:         core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: deliveryRankRequest{}},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: deliveryRankDecision{},
-			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: deliveryRankUnread{}}}},
+		Body:         core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: issues.DeliveryRankRequest{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: issues.DeliveryRankDecision{},
+			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: issues.DeliveryRankUnread{}}}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI, OwnProjectOnly: true,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ValuePastBoundRefusal,
@@ -41,43 +42,18 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	}
 })
 
-type deliveryRankRequest struct {
-	Returned []string `json:"returned" required:"true" nullable:"false"`
-	Starting []string `json:"starting" required:"true" nullable:"false"`
-	Holding  []string `json:"holding,omitempty" nullable:"false"`
-	Waiting  []string `json:"waiting,omitempty" nullable:"false"`
-}
-
-type deliveryRankDecision struct {
-	Project      string                     `json:"project"`
-	Setting      deliveryrank.Setting       `json:"rank_order" enum:"board_rank_alone"`
-	Bands        []deliveryrank.BandEntries `json:"bands" nullable:"false"`
-	First        *string                    `json:"first"`
-	Holders      []deliveryrank.Holder      `json:"holders" nullable:"false"`
-	ReadSet      deliveryrank.ReadSet       `json:"read_set"`
-	Revisions    *deliveryrank.ReadSet      `json:"rank_revisions,omitempty"`
-	HiddenInputs bool                       `json:"hidden_inputs"`
-	ReadAt       time.Time                  `json:"read_at"`
-}
-
-type deliveryRankUnread struct {
-	Project string              `json:"project"`
-	Unread  deliveryrank.Unread `json:"unread"`
-	ReadAt  time.Time           `json:"read_at"`
-}
-
 func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	caller, scoped, err := s.CallerProject(r)
+	caller, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	request := core.V2Body[deliveryRankRequest](r)
+	request := core.V2Body[issues.DeliveryRankRequest](r)
 	for _, optional := range []struct {
 		name string
 		list *[]string
@@ -94,7 +70,7 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		}
 		*optional.list = []string{}
 	}
-	if err := request.validate(); err != nil {
+	if err := validateDeliveryRankRequest(request); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -105,10 +81,10 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	var named []string
-	if scoped && access.CredentialCovers(core.ListedCredential(ctx, caller), key, true) {
+	if caller.Tied() && access.CredentialCovers(core.ListedCredential(ctx, caller), key, true) {
 		named = []string{key}
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -139,11 +115,11 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := deliveryrank.BuildAnswer(key, request.Returned, request.Starting, request.Holding, request.Waiting, loaded)
 	if answer.Unread != nil {
-		core.WriteJSON(w, http.StatusOK, deliveryRankUnread{Project: answer.Project, Unread: *answer.Unread, ReadAt: readAt.UTC()})
+		core.WriteJSON(w, http.StatusOK, issues.DeliveryRankUnread{Project: answer.Project, Unread: *answer.Unread, ReadAt: readAt.UTC()})
 		return
 	}
-	decision := deliveryRankDecision{
-		Project: answer.Project, Setting: deliveryrank.BoardRankAlone, Bands: answer.Bands, Holders: answer.Holders,
+	decision := issues.DeliveryRankDecision{
+		Project: answer.Project, Setting: string(deliveryrank.BoardRankAlone), Bands: answer.Bands, Holders: answer.Holders,
 		ReadSet: answer.ReadSet, Revisions: answer.Revisions, ReadAt: readAt.UTC(),
 	}
 	if answer.First != "" {
@@ -152,7 +128,7 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, decision)
 }
 
-func (request deliveryRankRequest) validate() error {
+func validateDeliveryRankRequest(request issues.DeliveryRankRequest) error {
 	if request.Returned == nil || request.Starting == nil {
 		return core.Errorf(apicode.InvalidBody, "returned and starting must both be arrays")
 	}

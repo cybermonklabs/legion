@@ -76,8 +76,8 @@ func intentRole(intent model.DeliveryIntent) string {
 }
 
 // intentKey is the ordering destination key of intent: the addressee's agent subject for a
-// session target, or the resolved holder's agent subject for a role target (falling back to the
-// role topic when no holder is named).
+// session target, or the resolved holder's agent subject for a role target (falling back to the old
+// form of the role's topic, which names no project, when no holder is named).
 func intentKey(intent model.DeliveryIntent, roleHolder string) string {
 	if role := intentRole(intent); role != "" {
 		if roleHolder != "" {
@@ -559,7 +559,9 @@ func (o *Outbox) relayLaneIntent(ctx context.Context, deps Deps, intent model.De
 // intentPassEligibleOf keeps the pass off the intents an event's own batch sends, over the
 // delivery_intents row named row: it takes a Retry's intent (attempt > 1) whatever its event's
 // state, an adopted one (no event), and one whose event is published or gone. An attempt-1 intent
-// of an unpublished event is its batch's to send, on the chain that keeps its owner's order. The
+// of an unpublished message or comment is its batch's to send, on the chain that keeps its owner's
+// order. A task notice's intent names the event of the report behind it, whose batch sends no intent
+// (destinations), so the notice waits until that event is published. The
 // pass asks it of each intent it reads (intentPassEligibleSQL), and of the earlier pending intents
 // of that intent's lane: an earlier one the rule keeps the pass off leaves the later one unread
 // too (earlierUnreadIntentSQL).

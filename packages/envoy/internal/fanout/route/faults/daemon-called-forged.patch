@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -22,7 +22,7 @@
+ 		return verdict, nil
+ 	}
+ 	msg := &mail{Message: m}
+-	if s.checkSources && msg.load() == nil && !msg.fromTheDaemon() {
++	if s.checkSources && msg.load() == nil {
+ 		if reason := copyrules.SourceRefusal(msg.envelope.Source, m.Subject); reason != "" {
+ 			verdict.Forged = reason
+ 			return verdict, nil

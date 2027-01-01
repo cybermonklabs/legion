@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -177,7 +178,7 @@ func (r *tasksRig) issueRepo() ghrepo.Repository { return ghrepo.MustParse(liveR
 
 func (r *tasksRig) issueDir() string {
 	r.t.Helper()
-	dir, err := sandbox.WorkspaceDir(r.issueRepo(), r.key)
+	dir, err := rolestart.WorkspaceDir(r.issueRepo(), r.key)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -237,8 +238,6 @@ func (p *tasksPod) Stop(ctx context.Context, loc runtime.Locator) error {
 	return p.Runtime.Stop(ctx, loc)
 }
 
-// holdEffects runs hold before a process start or stop reaches the runtime. An error from hold is
-// the runtime's answer, so that effect does not happen.
 func (p *tasksPod) holdEffects(hold func(ctx context.Context, method string, token claim.Token) error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -335,7 +334,7 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	if spec.Claim == "" {
 		return "", fmt.Errorf("no launch of %s", token)
 	}
-	issueDir, err := sandbox.WorkspaceDir(spec.Repository, spec.Issue)
+	issueDir, err := rolestart.WorkspaceDir(spec.Repository, spec.Issue)
 	if err != nil {
 		return "", err
 	}
@@ -672,13 +671,18 @@ func (r *tasksRig) keepSessionFile(issue, session string) {
 
 func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 	r.t.Helper()
+	return r.nextPromptWithin(what, r.stepWait())
+}
+
+func (r *tasksRig) nextPromptWithin(what string, bound time.Duration) (*stepClaimant, shimwire.Prompt) {
+	r.t.Helper()
 	if len(r.queue) > 0 {
 		next := r.queue[0]
 		r.queue = r.queue[1:]
 		return next.agent, next.prompt
 	}
 	var got takenPrompt
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+	if !testwait.Holds(bound, 100*time.Millisecond, func() bool {
 		r.attach()
 		r.observe()
 		tokens := make([]claim.Token, 0, len(r.claims))
@@ -696,7 +700,7 @@ func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 		}
 		return false
 	}) {
-		r.t.Fatalf("no agent of %s was given %s within %s", r.key, what, stepRecordsWait)
+		r.t.Fatalf("no agent of %s was given %s within %s", r.key, what, bound)
 	}
 	first, _, _ := strings.Cut(got.prompt.Message, "\n")
 	step, _ := taskStepOf(got.prompt)
@@ -1069,8 +1073,6 @@ func (r *tasksRig) diagnose() string {
 	return out.String()
 }
 
-// newTasksRig boots the tasks rig over scratch Dispatch with its architect walking steps.
-// The GitHub stand-in serves the repository alone.
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))

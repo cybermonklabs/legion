@@ -353,7 +353,7 @@ func (c Config) Mentions(account identity.Account) []identity.Mention {
 // text it came from, a namespace's default account: every pod in that namespace whose spec names
 // no account runs as it, so its token proves nothing.
 func ParseAccount(setting, text, account string) (identity.Account, bool, error) {
-	if !oauthwire.AccountSubject.MatchString(account) {
+	if !accountSubjectForm(account) {
 		return identity.Account{}, false, nil
 	}
 	if isDefaultServiceAccount(account) {
@@ -383,7 +383,7 @@ func DefaultAccountRefusal(setting, text string) error {
 // is not AccountForm, and a namespace's default account.
 func podAccountRefusal(setting, text, account string) error {
 	switch {
-	case !oauthwire.AccountSubject.MatchString(account):
+	case !accountSubjectForm(account):
 		return &identity.FormError{Words: fmt.Sprintf("%s must name %s accounts, got %q", setting, AccountForm, text)}
 	case isDefaultServiceAccount(account):
 		return fmt.Errorf("%s names a namespace's default service account, got %q: every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account", setting, text)
@@ -400,7 +400,7 @@ func podAccountRefusal(setting, text, account string) error {
 // cannot tell which pod is asking (podAccountRefusal).
 func ParseServiceAccount(setting, text, account string) (string, error) {
 	switch {
-	case !oauthwire.AccountSubject.MatchString(account):
+	case !accountSubjectForm(account):
 		return "", &identity.FormError{Words: fmt.Sprintf("%s must name %s accounts, got %q", setting, AccountForm, text)}
 	case isDefaultServiceAccount(account):
 		return "", DefaultAccountRefusal(setting, text)
