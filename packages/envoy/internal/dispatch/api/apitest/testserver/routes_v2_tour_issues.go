@@ -515,7 +515,13 @@ func (tour *RouteTour) Claim(t *testing.T, issue apitest.TourIssue) {
 
 func (tour *RouteTour) Decision(t *testing.T, issue apitest.TourIssue) (block, sum string) {
 	t.Helper()
-	tour.IssueDocument(t, issue.Key, "choices.md", ":::decision{#keep-the-tour-short}\nThe tour reads one decision and keeps it.\n:::\n")
+	_, block, sum = tour.DocumentDecision(t, issue)
+	return block, sum
+}
+
+func (tour *RouteTour) DocumentDecision(t *testing.T, issue apitest.TourIssue) (document, block, sum string) {
+	t.Helper()
+	document = tour.IssueDocument(t, issue.Key, "choices.md", ":::decision{#keep-the-tour-short}\nThe tour reads one decision and keeps it.\n:::\n").ID
 	read := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the decisions of %s: %d %s", issue.Key, read.Code, read.Body.String())
@@ -524,7 +530,7 @@ func (tour *RouteTour) Decision(t *testing.T, issue apitest.TourIssue) (block, s
 	if len(decisions) != 1 {
 		t.Fatalf("the decisions of %s are %+v, want the one the tour wrote", issue.Key, decisions)
 	}
-	return decisions[0].BlockID, decisions[0].TextSHA256
+	return document, decisions[0].BlockID, decisions[0].TextSHA256
 }
 
 func (tour *RouteTour) Result(t *testing.T, issue apitest.TourIssue) string {
