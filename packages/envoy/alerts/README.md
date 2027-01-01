@@ -55,6 +55,8 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_probe_native_heartbeat_unanswered` | `time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > ${standing}) > ${seconds}` | `0s` | `standing`: 0; `seconds`: 80 | The gauge is 0 while the session's last heartbeat stands, and otherwise the send time of its first heartbeat with no answer, or the moment from which it could send none; 80 s and one evaluation of 30 s end 110 s after that heartbeat, inside 2 minutes, and leave the read service about 70 s to answer one of the session's next tries, which are at most 40 s apart; the 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker |
 | `envoy_role_message_unplaced` | `sum(increase(envoy_role_service_unplaced_messages_total[10m])) > ${messages}` | `0s` | `messages`: 0 | Such a message is a fault of the program that wrote it or of the rule that reads it; without the alert its sender hears of it only when it ends, after 72 hours |
 | `envoy_role_group_stores_differ` | `max(envoy_role_service_group_stores_differ) > ${differ}` | `5m` | `differ`: 0 | The minute pass writes the record that counts into the other store, and the next scrape comes within a minute, so a difference that still stands after 5 minutes needs a person; the roles go on with one store meanwhile, and only the loss of both stops them |
+| `envoy_role_group_listeners_differ` | `max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > ${differ}` | `1m` | `differ`: 0 | Each listener reads the record about every two seconds, so within a scrape or two all of them show one number; one that stays behind follows an old value |
+| `envoy_role_group_stopped` | `max by (group) (envoy_listener_role_group_stopped) > ${stopped}` | `1m` | `stopped`: 0 | The gauge is 1 while no record of the group counts for the listener; one scrape can meet a listener before its first read, and the minute passes over it |
 | `envoy_catchup_away` | `time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}` | `0s` | `seconds`: 90; `replicas`: 0 | A record that is older than 90 seconds counts as a break (`presence.ServiceRecord`), and each replica writes one every 15 seconds; with a scrape every 30 seconds it looks at most about 60 seconds old in good times, that is 15 until the next write, 30 until the scrape that shows it, and the rest for a slow write and the next evaluation; after a restart of the NATS server that all replicas are on it looks at most about 90 seconds old, since a replica attends for 41 seconds before it writes again; the 10-minute range keeps the samples from before a failed scrape, and without any sample in it, a Deployment that is meant to run counts as one whose last record is from the epoch, so the rule fires for as long as the service is away; a Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_catchup_lists_uncompared` | `max(envoy_catchup_lists_uncompared) > ${sessions}` | `10m` | `sessions`: 0 | The service tries such a list again every 5 seconds, so a store that was away for a moment does not show for 10 minutes, and what is left then is a value that this build cannot read; only the replica that holds the duty counts, so the 10 minutes can begin anew where another one takes it over |
 | `envoy_catchup_renewal_late` | `time() - max(max_over_time(envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}` | `10m` | `seconds`: 3600; `replicas`: 0 | A pass comes every 5 minutes, and it has to come within the hour for which a presence stands, since after that nobody can tell when a session left; the newest pass of all replicas counts, since one of them renews for all; the 10-minute range keeps the samples from before a failed scrape; without any sample in it, a Deployment that asks for a replica counts as one whose last pass is from the epoch; after a start of all replicas each one shows 0 until the first pass has ended, so the condition has to hold for 10 minutes |
@@ -158,6 +160,45 @@ The log of the role service names the bucket, the key and why, and `cmd/role-ser
 ## The read service's rules
 
 Each of these rules has the owner `catchup`.
+
+### envoy_role_group_listeners_differ
+
+`envoy_role_group_listeners_differ` fires when two listeners have shown different numbers of the record of one group of roles for a minute.
+Each number is that of the record that says who serves the group, and it rises at each write.
+The rule takes the highest number of each listener as its newest: the side is a label, so a listener that follows a move starts a new series, and the one before it still counts for 5 minutes.
+The listener with the lower number follows an old record: it can serve roles that have moved to the role service, or hand on roles that it should serve.
+But where the one with the higher number has `envoy_listener_role_group_stopped` at 1, the record under that number is gone from both buckets, and a listener that started later follows an older one.
+A record under a higher number ends that: `cmd/role-service/README.md`, "The two buckets of the groups' records".
+Read `envoy_listener_role_group_store` of that listener, which names what each of the two buckets last said to it, and its lines `listener has no record that says who serves a group of roles`.
+A server that a listener is connected to and that no longer hears from the others answers with old values: compare `envoy_listener_role_group_read_age_seconds`, and restart that listener once the server is back.
+While a group is on the service and its stores are gone, restart no listener.
+
+The series of a listener that has ended also counts for 5 minutes, so a move right after a rollout can fire the alert until it has gone.
+
+### envoy_role_group_stopped
+
+`envoy_role_group_stopped` fires when a listener has had no record that counts for one group of roles for a minute.
+Meanwhile it answers each claim, release, send and lookup for a role of the group with "try again".
+`envoy_role_group_listeners_differ` can stay silent then, since it compares numbers and not whether a record counts.
+A listener that serves every role itself does not fire it: on a hub without the role service's stores, and before their installation is finished, the gauge is 0, and with a fixed key of the hub it has no sample.
+The alert names no cause, because the series of a cause that has ended would hold it for 5 minutes more.
+Three places name the cause:
+
+- The listener's log line `listener has no record that says who serves a group of roles`, in its `cause`.
+
+- `envoy_listener_role_try_again_total`, by `cause`.
+
+- `envoy_listener_role_group_store`, with what each of the two buckets last said.
+
+What ends it depends on the cause, and `cmd/role-service/README.md`, "The two buckets of the groups' records", has the steps:
+
+- `key_missing`, `older_value` and `values_contradict` end with a record under a higher `number`.
+
+- `newer_version` ends with the release that wrote the record.
+
+- `key_unreadable` and `stores_lost` end once a bucket answers with a record again.
+
+While a group is on the service and its stores are gone, restart no listener.
 
 ### envoy_catchup_away
 

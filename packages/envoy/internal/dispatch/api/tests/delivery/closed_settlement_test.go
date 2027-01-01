@@ -44,7 +44,7 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 
 	apitest.SettleNow(t, documentService, database, spec, settles)
 	stored := apitest.StoredUpdateCount(t, database, spec)
-	peer.AppendParagraph(t, ":::ask{#late-decision urgency=\"low\" multiple=\"false\"}\nWritten after the close's sweep?\n:::\n")
+	peer.AppendParagraph(t, ":::ask{#late-decision urgency=\"low\" multiple=\"false\"}\nWritten after the close?\n:::\n")
 	peer.Barrier(t)
 	apitest.AwaitStoredUpdates(t, database, spec, stored+1)
 	if err := documentService.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
@@ -53,7 +53,7 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	version := testserver.AwaitSettledVersionHolding(t, handler, database, spec, "#late-decision", settles)
 
 	if id := apitest.FindBlockAsk(t, handler, issue.Key, spec, "late-decision"); id != "" {
-		t.Fatalf("the block written after the close's sweep is ask %s, want no ask on a closed issue", id)
+		t.Fatalf("the block written after the close is ask %s, want no ask on a closed issue", id)
 	}
 	if got := apitest.AskRowTexts(t, database, withdrawn, answered); !reflect.DeepEqual(got, rows) {
 		t.Fatalf("the settlement after the close changed the asks:\n%v\nwant them as the close left them\n%v", got, rows)
@@ -71,7 +71,7 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 		`#answered-decision state="answered"`,
 		`#late-decision state="resolved"`+"\n",
 	), nil)
-	if !strings.Contains(text, "Written after the close's sweep?") {
+	if !strings.Contains(text, "Written after the close?") {
 		t.Fatalf("the document's text reads:\n%s\nwant it to hold the block written after the close", text)
 	}
 }

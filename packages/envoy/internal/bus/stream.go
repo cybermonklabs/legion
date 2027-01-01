@@ -438,8 +438,7 @@ func IsLegionWakeSubject(topic string) bool {
 
 // PrivateLegionWakeSubjects are the private wake lane's subjects: every private project's own form
 // of LegionWakeTopic (contracts.PrivateSubject), which that project's daemon reads. The role service
-// publishes there, and the account layout crosses the lane from its account and from fan-out's
-// (natslayout).
+// and fan-out publish there, each from its own account of the account layout (natslayout).
 func PrivateLegionWakeSubjects() string {
 	return contracts.PrivateSubject("*", LegionWakeTopic)
 }
