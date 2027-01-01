@@ -66,6 +66,7 @@ import { lineNamesOf } from "./projection-fixture";
 import { HeaderSlot } from "./slots/header";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
+import { IssueWritesProvider } from "./useIssueHeaderWrites";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -218,7 +219,11 @@ function HeaderAlone(): ReactNode {
   const route = parseIssuePath(pathname, search);
   const read = useQuery(issueQuery(route?.key));
   if (route === undefined || read.data === undefined) return null;
-  return <HeaderSlot issue={read.data} route={route} />;
+  return (
+    <IssueWritesProvider issue={read.data}>
+      <HeaderSlot issue={read.data} route={route} />
+    </IssueWritesProvider>
+  );
 }
 
 function headerClient(): QueryClient {
@@ -985,7 +990,10 @@ test("the header closes an issue and reopens it into Backlog", async () => {
   const view = renderHeader();
 
   try {
-    await screen.findByRole("combobox", { name: "Status Todo" });
+    const openStatus = await screen.findByRole("combobox", { name: "Status Todo" });
+    expect(rows(await openChoices(user, openStatus))).not.toContain("Done");
+    await user.keyboard("{Escape}");
+
     const close = screen.getByRole("button", { name: CONTROL_LABELS.close_issue });
     await user.click(close);
     await waitFor(() =>
@@ -1034,7 +1042,7 @@ test("the header closes an issue and reopens it into Backlog", async () => {
   }
 });
 
-test("the header offers every status of a Todo issue, Done among them, in the board's order", async () => {
+test("the header offers every open status of a Todo issue, in the board's order", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const view = renderHeader("/issues/CORE-1/conversation");
@@ -1051,7 +1059,6 @@ test("the header offers every status of a Todo issue, Done among them, in the bo
       "Testing",
       "Needs review",
       "Retro",
-      "Done",
     ]);
   } finally {
     view.unmount();
@@ -1068,7 +1075,6 @@ test.each([
   ["Testing", "testing"],
   ["Needs review", "needs_review"],
   ["Retro", "retro"],
-  ["Done", "done"],
 ] as const)("the row %s of Status writes %s", async (row, value) => {
   const user = userEvent.setup();
   const restore = stubHeader({ ...issue, status: value === "todo" ? "backlog" : "todo" });
@@ -1089,143 +1095,48 @@ test.each([
   }
 });
 
-test("Done in the Status list sends the write Close issue sends", async () => {
+test("Close issue is held while a title save is out, sends nothing then, and takes a press once that save lands", async () => {
   const user = userEvent.setup();
-  const sent: { readonly bodies: unknown[]; readonly writes: unknown[] }[] = [];
-  for (const by of ["Done in the Status list", "Close issue"] as const) {
-    const restore = stubHeader(issue);
-    const closeSave = Promise.withResolvers<IssueDetails>();
-    const patchIssue = answerIssuePatches().mockImplementation(() => closeSave.promise);
-    const queryClient = headerClient();
-    const view = renderHeader("/issues/CORE-1", queryClient);
-    try {
-      const stateActions = await screen.findByTestId("issue-state-actions");
-      const status = within(stateActions).getByRole("combobox", { name: /^Status/ });
-      const close = screen.getByRole("button", { name: CONTROL_LABELS.close_issue });
-      if (by === "Close issue") await user.click(close);
-      else await pickIn(user, () => status, "Done");
-      await waitFor(() => expect(patchIssue, by).toHaveBeenCalledTimes(1));
-      expect(patchIssue, by).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt);
-      expect(close, `${by} left Close issue as it was`).toHaveTextContent(/^Closing…$/);
-      sent.push({
-        bodies: patchIssue.mock.calls.map(([, input]) => input),
-        writes: writesOf(queryClient)
-          .rows()
-          .map(({ kind, label, presentation, status: state, target }) => ({
-            kind,
-            label,
-            presentation,
-            state,
-            target,
-          })),
-      });
-      await act(async () => {
-        closeSave.resolve({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
-        await closeSave.promise;
-      });
-      expect(await screen.findByText("This issue is closed."), by).toBeInTheDocument();
-    } finally {
-      view.unmount();
-      patchIssue.mockRestore();
-      restore();
-    }
-  }
-  expect(sent[0]).toEqual(sent[1]);
-});
+  const restore = stubHeader(issue);
+  const titleSave = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) =>
+    input.status === "done" ? { ...issue, status: "done" } : titleSave.promise
+  );
+  const view = renderHeader();
+  const bodies = () => patchIssue.mock.calls.map(([, input]) => input);
 
-test.each(["the title's save", "Close issue"] as const)(
-  "Close issue goes while a title save is out, and with %s first both answers leave the title and the status as Dispatch holds them",
-  async (first) => {
-    const user = userEvent.setup();
-    const restore = stubHeader(issue);
-    const titleSave = Promise.withResolvers<IssueDetails>();
-    const closeSave = Promise.withResolvers<IssueDetails>();
-    const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) =>
-      input.status === "done" ? closeSave.promise : titleSave.promise
+  try {
+    await editTitle(user, "Review the plan");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
+    await waitFor(() => expect(bodies()).toEqual([{ title: "Review the plan" }]));
+    const close = screen.getByRole("button", { name: CONTROL_LABELS.close_issue });
+    expect(close).toHaveAttribute("aria-disabled", "true");
+    expect(close).toHaveAttribute("aria-busy", "true");
+    await user.click(close);
+    await afterFrameAndTasks();
+    expect(bodies(), "Close issue sent a write while the title's save was out").toEqual([
+      { title: "Review the plan" },
+    ]);
+    expect(close).toHaveTextContent(/^Close issue$/);
+
+    await act(async () => {
+      titleSave.resolve({ ...issue, title: "Review the plan" });
+      await titleSave.promise;
+    });
+    await waitFor(() => expect(close).not.toHaveAttribute("aria-disabled"));
+    expect(close).not.toHaveAttribute("aria-busy");
+    await user.click(close);
+    await waitFor(() =>
+      expect(bodies()).toEqual([{ title: "Review the plan" }, { status: "done" }])
     );
-    const queryClient = headerClient();
-    const view = renderHeader("/issues/CORE-1", queryClient);
-    const bodies = () => patchIssue.mock.calls.map(([, input]) => input);
-    const saveTitle = async () => {
-      await editTitle(user, "Review the plan");
-      await user.keyboard("{Enter}");
-      await waitFor(() => expect(editTitleButton()).toHaveFocus());
-    };
-
-    try {
-      const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
-      const close = screen.getByRole("button", { name: CONTROL_LABELS.close_issue });
-      if (first === "the title's save") {
-        await saveTitle();
-        await waitFor(() => expect(bodies()).toEqual([{ title: "Review the plan" }]));
-        expect(close, "Close issue was refused while the title's save was out").not.toHaveAttribute(
-          "aria-disabled"
-        );
-        await user.click(close);
-      } else {
-        await user.click(close);
-        await waitFor(() => expect(bodies()).toEqual([{ status: "done" }]));
-        await saveTitle();
-      }
-      await waitFor(() => expect(close).toHaveTextContent(/^Closing…$/));
-      expect(
-        writesOf(queryClient)
-          .rows()
-          .map((write) => write.status)
-      ).toEqual(["sending", "queued"]);
-      expect(heading).toHaveTextContent(/^Review the plan$/);
-
-      if (first === "the title's save") {
-        await act(async () => {
-          titleSave.resolve({ ...issue, title: "Review the plan" });
-          await titleSave.promise;
-        });
-        await waitFor(() =>
-          expect(bodies()).toEqual([{ title: "Review the plan" }, { status: "done" }])
-        );
-        await act(async () => {
-          closeSave.resolve({
-            ...issue,
-            closed_at: "2026-09-12T10:00:00Z",
-            status: "done",
-            title: "Review the plan",
-          });
-          await closeSave.promise;
-        });
-      } else {
-        await act(async () => {
-          closeSave.resolve({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
-          await closeSave.promise;
-        });
-        await waitFor(() =>
-          expect(bodies()).toEqual([{ status: "done" }, { title: "Review the plan" }])
-        );
-        await act(async () => {
-          titleSave.reject(
-            new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed; reopen it first" })
-          );
-          await titleSave.promise.catch(() => undefined);
-        });
-        await screen.findByText("CORE-1 is closed; reopen it first");
-      }
-
-      const title = first === "the title's save" ? "Review the plan" : issue.title;
-      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-      expect(await screen.findByText("This issue is closed.")).toBeInTheDocument();
-      expect(heading).toHaveTextContent(new RegExp(`^${title}$`));
-      expect(screen.getByRole("combobox", { name: "Status Done" })).toHaveTextContent(/^Done$/);
-      expect(queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])).toMatchObject({
-        status: "done",
-        title,
-      });
-      expect(patchIssue).toHaveBeenCalledTimes(2);
-    } finally {
-      view.unmount();
-      patchIssue.mockRestore();
-      restore();
-    }
+    expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "done" }, keyedAttempt);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
   }
-);
+});
 
 test("the approval chip's keys press its own actions, and only while those take a press", async () => {
   const user = userEvent.setup();
