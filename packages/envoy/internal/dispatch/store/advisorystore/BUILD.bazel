@@ -6,7 +6,6 @@ go_library(
         "batch.go",
         "batch_keys.go",
         "external_link_testhooks.go",
-        "lifted_prepare_testhooks.go",
         "lockwait.go",
         "order.go",
         "order_testhooks.go",

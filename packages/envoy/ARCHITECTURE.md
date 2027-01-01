@@ -2523,8 +2523,6 @@ The four share one module, which pins their dependency versions, and one image; 
   So a caller whom every judge lets through can still be refused when it makes the write.
   The judges run in the read's own read-only transaction and write nothing; a rule that only a write's handler asks is not in their answer.
   `JudgeCallerRule` judges the kinds of caller rule that such a write declares, and fails for any other kind until it judges that kind too.
-  The functions that `DeclareCapabilityJudge` takes are copies of the rules of each write's handler, and nothing calls them.
-  A change of a handler's rule leaves its copy as it is, unless the copy stops the build.
 
 - A caller-introspection declaration admits limited credentials, including deploys-only tokens, through the route and signed-in-person gates without granting another write.
   Deploy recorder grants still bind its verified service and session to a repository/program pair, with a refusal distinct from route admission.

@@ -48,6 +48,14 @@ func TestWriterRejectsIdentityOverrideOnReplay(t *testing.T) {
 	checkResult(t, fixtureCase{"different App", 3, "--merge-bot-app-id"}, code, text)
 }
 
+func TestWriterReplayRejectsADifferentRef(t *testing.T) {
+	t.Parallel()
+	r := readFixture[writerRecord](t, "writer", "day-pass")
+	code, text := runWriter(t, r, "--main-ref=HEAD@{10 minutes ago}")
+	t.Logf("exit %d: %s", code, text)
+	checkResult(t, fixtureCase{"different ref", 3, `UNKNOWN: --main-ref="HEAD@{10 minutes ago}" differs from recorded "origin/main"`}, code, text)
+}
+
 func TestWriterLiveRequiresIdentity(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
