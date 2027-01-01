@@ -4,6 +4,7 @@ package connwait
 
 import (
 	"context"
+	"runtime/debug"
 	"sync/atomic"
 )
 
@@ -12,7 +13,11 @@ import (
 type RefusedWait struct {
 	nth   int64
 	waits atomic.Int64
+	stack atomic.Value
 }
+
+// Stack is where the refused wait began.
+func (r *RefusedWait) Stack() string { s, _ := r.stack.Load().(string); return s }
 
 type refusedWaitKey struct{}
 
@@ -31,5 +36,9 @@ func (r *RefusedWait) Reached() bool { return r.waits.Load() >= r.nth }
 
 func (w *Wait) refusedForTest() bool {
 	refused, _ := w.Value(refusedWaitKey{}).(*RefusedWait)
-	return refused != nil && !w.timing.Unbounded() && refused.waits.Add(1) == refused.nth
+	hit := refused != nil && !w.timing.Unbounded() && refused.waits.Add(1) == refused.nth
+	if hit {
+		refused.stack.Store(string(debug.Stack()))
+	}
+	return hit
 }
