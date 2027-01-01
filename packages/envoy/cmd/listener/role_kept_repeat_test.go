@@ -147,7 +147,7 @@ func testAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T, class stri
 		for _, place := range places {
 			t.Run(row.name+", "+place.name, func(t *testing.T) {
 				t.Parallel()
-				a := agent{rig: newPassRig(t), event: passEvent(passRole), storedOn: place.subject, laterEpoch: place.laterEpoch}
+				a := agent{rig: newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{deliveryGate: place.laterEpoch}), event: passEvent(passRole), storedOn: place.subject, laterEpoch: place.laterEpoch}
 				a.event.IssuedAt, a.event.ControllerDelivery = time.Now().Add(-5*time.Hour).UnixMilli(), class
 				a.read = func() *sessionStandIn { return startSessionStandIn(t, a.rig.url, passHolder, answerDone) }
 				reader := row.run(t, a)
