@@ -30,21 +30,22 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		return dispatchStagingLeft{Number: number, Head: sha(head), Reason: mergebot.LeftOwnFailure, Test: test, Told: true}
 	}
 	several := severalLines{
-		"first-run-omits-a-test":                                  {3, "the test's report also claims a result and output that its part no longer holds"},
-		"second-runs-that-name-other-pushes":                      {2, "the counted second run also names another first run"},
-		"first-run-timeout-with-a-stale-failed-entry":             {2, "the stale FAILED entry reads UNKNOWN beside the omission it cannot excuse"},
-		"train-parts-swap-their-declared-labels":                  {6, "each part has two or one results it does not declare, and lacks the results of the labels it does"},
-		"merge-call-beside-an-unread-first-run":                   {2, "the first run's unread BEP reads UNKNOWN beside the merge call"},
-		"merge-call-beside-a-base-run-part-at-another-commit":     {2, "the base's unknown records read UNKNOWN beside the merge call"},
-		"merge-call-beside-an-unread-head-check":                  {2, "the unread merge-bot check runs read UNKNOWN beside the merge call"},
-		"merge-call-beside-unread-window-actions":                 {2, "the unread Actions runs read UNKNOWN beside the merge call"},
-		"github-tester-staging-beside-an-unread-journal":          {5, "each of the four unread journal days reads UNKNOWN beside the tester's FAIL"},
-		"audit-row-of-another-identity-beside-an-unread-test-xml": {2, "the unread test.xml reads UNKNOWN beside the audit row's FAIL"},
-		"train-part-at-another-commit-beside-an-unread-part":      {2, "the unread train part reads UNKNOWN beside the other part's FAIL"},
-		"github-tester-group-fewer-than-its-size":                 {2, "the size rule still judges a group the build service did not test"},
-		"github-tester-group-verdict-differs-from-the-train":      {2, "the train rules still judge a group the build service did not test"},
-		"github-tester-planted-group-passed":                      {2, "the planted rules still judge a group the build service did not test"},
-		"report-with-missing-output-and-no-result":                {2, "one line for each member"},
+		"first-run-omits-a-test":                                             {3, "the test's report also claims a result and output that its part no longer holds"},
+		"second-runs-that-name-other-pushes":                                 {2, "the counted second run also names another first run"},
+		"first-run-timeout-with-a-stale-failed-entry":                        {2, "the stale FAILED entry reads UNKNOWN beside the omission it cannot excuse"},
+		"train-parts-swap-their-declared-labels":                             {6, "each part has two or one results it does not declare, and lacks the results of the labels it does"},
+		"merge-call-beside-an-unread-first-run":                              {2, "the first run's unread BEP reads UNKNOWN beside the merge call"},
+		"merge-call-beside-a-base-run-part-at-another-commit":                {2, "the base's unknown records read UNKNOWN beside the merge call"},
+		"merge-call-beside-an-unread-head-check":                             {2, "the unread merge-bot check runs read UNKNOWN beside the merge call"},
+		"merge-call-beside-unread-window-actions":                            {2, "the unread Actions runs read UNKNOWN beside the merge call"},
+		"github-tester-staging-beside-an-unread-journal":                     {5, "each of the four unread journal days reads UNKNOWN beside the tester's FAIL"},
+		"audit-row-of-another-identity-beside-an-unread-test-xml":            {2, "the unread test.xml reads UNKNOWN beside the audit row's FAIL"},
+		"train-part-at-another-commit-beside-an-unread-part":                 {2, "the unread train part reads UNKNOWN beside the other part's FAIL"},
+		"github-tester-group-fewer-than-its-size":                            {2, "the size rule still judges a group the build service did not test"},
+		"github-tester-group-verdict-differs-from-the-train":                 {2, "the train rules still judge a group the build service did not test"},
+		"github-tester-planted-group-passed":                                 {2, "the planted rules still judge a group the build service did not test"},
+		"report-with-missing-output-and-no-result":                           {2, "one line for each member"},
+		"report-with-missing-output-and-no-result-beside-an-unread-test-xml": {3, "one line for each member, beside the other part's unread test.xml"},
 		"second-run-has-no-result-of-a-named-target": {4, "the report of //a:a_test claims a result and output that the part lacks (2 lines), and with no " +
 			"result no failure is left, so the train's new failure is on one side only"},
 		"github-tester-group-beside-an-unread-planted-day": {3, "the unread day that would hold the planted staging reads UNKNOWN beside the group's FAIL, and with the group " +
@@ -108,6 +109,8 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		"github-tester-group-verdict-differs-from-the-train": "FAIL: staging " + g + " was tested by github, not the build service",
 		"github-tester-planted-group-passed":                 "FAIL: staging " + p + " was tested by github, not the build service",
 		"report-with-missing-output-and-no-result": "FAIL: run " + g + "/1: //a:a_test has no result for #102 at " + sha("a2a2") +
+			": its report holds no result, and its output is missing",
+		"report-with-missing-output-and-no-result-beside-an-unread-test-xml": "FAIL: run " + g + "/1: //a:a_test has no result for #102 at " + sha("a2a2") +
 			": its report holds no result, and its output is missing",
 		"github-tester-group-beside-an-unread-planted-day": "UNKNOWN: Dispatch's stagings of 2026-12-25 were not read: ",
 		"merge-call-beside-an-unread-journal-day":          "UNKNOWN: the bot's merge journal of 2026-12-25 was not read: ",
@@ -489,6 +492,14 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			})
 			report := &w.reports[shadowGroupCommit][0].Reports[0]
 			report.Result, report.MissingOutput, report.Cases = "", true, []testCase{}
+		}, 1, "run " + g + "/1: //a:a_test has no result for #101 at " + sha("a1a1") + ": its report holds no result, and its output is missing"},
+		{"report-with-missing-output-and-no-result-beside-an-unread-test-xml", nil, func(w *shadowWorld) {
+			setPart(w, "mbb-0001-1-p1", func(r *buildPartRead) {
+				r.TestXML = map[string][]testCase{shadowB: r.TestXML[shadowB]}
+			})
+			report := &w.reports[shadowGroupCommit][0].Reports[0]
+			report.Result, report.MissingOutput, report.Cases = "", true, []testCase{}
+			w.failOn = "rk-mbb-0001-1-p2/testlogs/c/c_test/test.xml"
 		}, 1, "run " + g + "/1: //a:a_test has no result for #101 at " + sha("a1a1") + ": its report holds no result, and its output is missing"},
 
 		{"actions-run-on-a-test-branch", nil, func(w *shadowWorld) {
