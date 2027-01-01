@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -119,7 +120,7 @@ func TestAMembersWritesReachTheRoomStateOfAPrivateDocument(t *testing.T) {
 				}
 				requireSeenRoomState(t, request, member, step.what, step.want)
 				requireSeenRoomState(t, request, outsider, step.what+", read from outside", seenRoomState{})
-				if err := pgx.BeginFunc(outsider, request, func(tx pgx.Tx) error { return replace(9)(outsider, tx) }); !store.ReadSQLState(err).Is("42501") {
+				if err := pgx.BeginFunc(outsider, request, func(tx pgx.Tx) error { return replace(9)(outsider, tx) }); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 					t.Errorf("%s: a replaced history from outside the project ended with %v, want SQLSTATE 42501", step.what, err)
 				}
 				requireSeenRoomState(t, request, member, step.what+", after the refused write", step.want)

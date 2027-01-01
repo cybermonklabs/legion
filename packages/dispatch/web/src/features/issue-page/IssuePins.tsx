@@ -1,10 +1,9 @@
+import type { Actor, DispatchEvent, DisplayTree } from "@legion/contracts";
 import { WITHHELD_EVENT_TYPE } from "@legion/contracts/dispatch-api-constants";
 import { type InfiniteData, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-
 import { issueAsksQuery } from "../../api/queries";
-import type { Actor, DispatchEvent, DisplayTree } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { PinButton } from "../../components/PinButton";
 import { ListMoreControl } from "../../components/ShowMore";
