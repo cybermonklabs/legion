@@ -598,9 +598,12 @@ for (const conversation of ["today", "tree"] as const) {
       await expect(panel.getByText("First the walls, then the roof.")).toBeVisible();
       await expect(planTab).toHaveAccessibleName(name);
     };
-    const counted = page.waitForResponse((answer) =>
-      answer.url().endsWith(`/artifacts/${artifact.id}/blocks`)
-    );
+    const counted = page.waitForResponse((answer) => {
+      const { pathname, searchParams } = new URL(answer.url());
+      return (
+        pathname === `/api/v2/artifacts/${artifact.id}` && searchParams.get("include") === "blocks"
+      );
+    });
     await shows("Plan");
     expect((await counted).ok()).toBe(true);
     await expect(planTab).toHaveAccessibleName("Plan");

@@ -21,6 +21,9 @@ import { OFF_THE_ROW, type TabDefinition, Tabs, TabWords } from "./Tabs";
 
 const MENU_BUTTON = "[data-tabs-menu]";
 const FEWEST_IN_A_ROW = 2;
+// On the narrowest window and in large letters the words of the one control break before the page
+// grows wider than the window.
+const ALONE = "h-auto! min-w-0 max-w-full shrink! text-left whitespace-normal! wrap-anywhere";
 
 /**
  * One line of tabs that never wraps: the tabs that do not fit move, from its end, into the menu
@@ -107,10 +110,13 @@ function TabsMenu<Id extends string>({
   usePanelNesting(popup, button, () => setOpen(false));
   const empty = tabs.length === 0;
   const line = alone
-    ? "py-1"
+    ? "min-w-0 py-1"
     : `-mb-px border-b-2 ${active ? "border-focus" : "border-transparent"}`;
   return (
-    <div className={`flex shrink-0 ${line} ${empty ? OFF_THE_ROW : ""}`} inert={empty}>
+    <div
+      className={`flex ${alone ? "" : "shrink-0"} ${line} ${empty ? OFF_THE_ROW : ""}`}
+      inert={empty}
+    >
       <span
         aria-hidden="true"
         className={`text-sm font-medium ${OFF_THE_ROW}`}
@@ -119,7 +125,12 @@ function TabsMenu<Id extends string>({
         More
       </span>
       <Menu onOpenChange={setOpen} open={open}>
-        <MenuTrigger data-tabs-menu="" ref={button} variant={alone ? "secondary" : "ghost"}>
+        <MenuTrigger
+          className={alone ? ALONE : undefined}
+          data-tabs-menu=""
+          ref={button}
+          variant={alone ? "secondary" : "ghost"}
+        >
           <span className={active === undefined ? "" : "font-semibold"} data-tabs-menu-words="">
             {active === undefined ? "More" : <TabWords tab={active} />}
           </span>

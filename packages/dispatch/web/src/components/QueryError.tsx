@@ -1,7 +1,8 @@
+import { CONTROL_TARGET } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
-import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
+import { dangerText, pressClearanceAround, textSecondaryOnSurface } from "../theme/shell-classes";
 import { useReadPress } from "./held-press";
 
 export interface QueryErrorProps {
@@ -43,7 +44,7 @@ export function QueryError({
   const retryPress = useReadPress(retrying, () => onRetry?.());
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : tone}`}
+      className={`flex flex-wrap items-center gap-3 text-sm ${onRetry === undefined ? "" : pressClearanceAround} ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : tone}`}
       role={refilling || !alert ? undefined : "alert"}
     >
       {}
@@ -63,7 +64,7 @@ export function QueryError({
             // biome-ignore lint/plugin/native-control: main's Retry, moved into a row with the caller's Discard; the shared Button is a 44 px link or a bordered control, which would change every write note
             <button
               aria-label={retryName}
-              className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
+              className={`font-medium underline refused:cursor-not-allowed refused:opacity-50 ${CONTROL_TARGET}`}
               {...retryPress}
               type="button"
             >

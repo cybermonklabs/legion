@@ -53,9 +53,11 @@ export function Tabs<Id extends string>({
     subject
   );
 
+  const noneInRow = offRow?.size === tabs.length;
+  const line = offRow === undefined ? "flex-wrap" : `relative ${noneInRow ? "flex-wrap" : ""}`;
   return (
     <TabRoot
-      className={`${compact ? "mb-0 md:any-pointer-coarse:mb-2" : "mb-3"} flex ${offRow === undefined ? "flex-wrap" : "relative"} items-end gap-1 border-b border-border [overflow-anchor:none] md:any-pointer-coarse:gap-y-4`}
+      className={`${compact ? "mb-0 md:any-pointer-coarse:mb-2" : "mb-3"} flex ${line} items-end gap-1 border-b border-border [overflow-anchor:none] md:any-pointer-coarse:gap-y-4`}
       onValueChange={onSelect}
       ref={rowRef}
       value={activeTab}
@@ -63,7 +65,7 @@ export function Tabs<Id extends string>({
       <TabList
         aria-label={ariaLabel}
         className={offRow === undefined ? undefined : "flex-nowrap!"}
-        inert={offRow?.size === tabs.length}
+        inert={noneInRow}
         lineBelow={false}
       >
         {tabs.map((tab) => (

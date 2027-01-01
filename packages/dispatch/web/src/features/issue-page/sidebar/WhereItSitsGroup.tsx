@@ -5,6 +5,7 @@ import { type ReactNode, type RefObject, useRef, useState } from "react";
 import type { IssueDetails } from "../../../api/types";
 import { CappedGroup } from "../../../components/CappedGroup";
 import { pageFailedText } from "../../../theme/classes";
+import { pressClearance } from "../../../theme/shell-classes";
 import { DueDateControl, type DueDateControlFailure } from "../../issue/DueDateControl";
 import { IssuePriorityLine } from "../../priorities/IssuePriorityLine";
 import { SendStoppedError } from "../../writes/keyed-write";
@@ -114,7 +115,7 @@ export function WhereItSitsGroup({
         </div>
       </Property>
       <Property label={PROPERTY_LABELS.parent} marks={rowMarks(PROPERTY_LABELS.parent, "parent")}>
-        <div className="flex min-w-0 flex-col items-start gap-1">
+        <div className={`flex min-w-0 flex-col items-start gap-1 ${pressClearance}`}>
           {issue.parent === null ? (
             <NoneValue />
           ) : (

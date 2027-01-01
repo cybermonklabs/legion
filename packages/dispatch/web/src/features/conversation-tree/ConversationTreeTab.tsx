@@ -125,7 +125,17 @@ interface TreeTabProps {
   readonly contentsInSheet?: boolean;
 }
 
-const IN_A_SHEET = "max-[1024px]:hidden!";
+// The issue's frame is the tab with the rail's 56 px and the two insets of 24 px. Contents takes a
+// quarter of it, and stands beside the rows from a frame of 64rem on, which leaves them 600 px.
+const CONTENTS_BY_THE_FRAME = {
+  above: "@min-[57.5rem]/tab:hidden max-[1024px]:hidden!",
+  beside: "w-[clamp(280px,calc(25cqw+26px),420px)] @min-[57.5rem]/tab:block",
+};
+const CONTENTS_BY_THE_TAB = {
+  above: "@min-[600px]/tab:hidden",
+  beside:
+    "w-[240px] @min-[600px]/tab:block @min-[1000px]/tab:w-[320px] @min-[1600px]/tab:w-[400px]",
+};
 
 export default function ConversationTreeTab(props: TreeTabProps): ReactNode {
   const reader = useQuery(whoAmIQuery()).data?.login;
@@ -1370,6 +1380,7 @@ function ReadersTree({
     return items;
   };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
+  const contents = contentsInSheet ? CONTENTS_BY_THE_FRAME : CONTENTS_BY_THE_TAB;
   return (
     <NoTooltips>
       <TreeRowWordsHeld words={rowWords}>
@@ -1382,7 +1393,7 @@ function ReadersTree({
           >
             <div className="flex items-stretch [--tree-cap:3] [--tree-step:8px] @min-[400px]/tab:[--tree-cap:64] @min-[400px]/tab:[--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]">
               <aside
-                className={`hidden w-[240px] shrink-0 border-r border-page-line bg-page-pane @min-[600px]/tab:block @min-[1000px]/tab:w-[320px] @min-[1600px]/tab:w-[400px] ${contentsInSheet ? IN_A_SHEET : ""}`}
+                className={`hidden shrink-0 border-r border-page-line bg-page-pane ${contents.beside}`}
               >
                 <div
                   className="sticky top-[var(--issue-identity-height,0px)] max-h-[calc(100dvh-var(--issue-identity-height,0px))] overflow-y-auto px-3 py-3"
@@ -1397,9 +1408,7 @@ function ReadersTree({
               <div className={`@container/tree min-w-0 flex-1 ${READING_PAPER}`}>
                 <div className="py-3 @min-[300px]/tab:px-2 @min-[600px]/tab:px-4">
                   {entries.length === 0 ? null : (
-                    <div
-                      className={`mb-2 @min-[600px]/tab:hidden ${contentsInSheet ? IN_A_SHEET : ""}`}
-                    >
+                    <div className={`mb-2 ${contents.above}`}>
                       <Collapsible label={TREE_WORDS.contents}>{map}</Collapsible>
                     </div>
                   )}

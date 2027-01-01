@@ -3,8 +3,8 @@ import { type ReactNode, type RefObject, useRef } from "react";
 
 import { apiErrorMessage } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
+import { pressClearance } from "../../../theme/shell-classes";
 import { AssigneeControl } from "../../issue/AssigneeControl";
-import { UnreachableRouteMarker } from "../../issue/RouteReach";
 import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "../details-error";
 import { detailsEditor } from "../details-rows";
@@ -68,7 +68,9 @@ export function PeopleGroup({
         />
       </Property>
       <Property label={PROPERTY_LABELS.claim} marks={rowMarks(PROPERTY_LABELS.claim, "claim")}>
-        <IssueClaimControl issue={issue} writes={writes} />
+        <div className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}>
+          <IssueClaimControl issue={issue} writes={writes} />
+        </div>
       </Property>
       <Property label={PROPERTY_LABELS.route} marks={rowMarks(PROPERTY_LABELS.route, "route")}>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" ref={routeValue}>
@@ -80,9 +82,6 @@ export function PeopleGroup({
             onEdit={onEditRoute}
             writes={writes}
           />
-          {writes.drafts.route === (issue.route ?? "") ? (
-            <UnreachableRouteMarker issue={issue} showRoute />
-          ) : null}
           {editingRoute ? (
             <div className="contents" {...detailsEditor}>
               <IssueFieldForms

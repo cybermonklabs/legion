@@ -16,7 +16,7 @@ import {
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { drawer } from "./inbox-drawer";
 import { sidebarInbox } from "./inbox-threads";
-import { contentsPane, viewportAt } from "./issue-page";
+import { viewportAt } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { watchFrameTexts } from "./live-socket-watch";
 import { openInboxDrawer } from "./pick-writes";
@@ -276,10 +276,9 @@ async function seedCitation(citer: FakeSession, commenter: FakeSession) {
     { body: "The review is done." },
     writer(citer.session_id, citer.title)
   );
-  const issue = await createIssue({
-    project: "CORE",
-    spec: `:::callout{#summary kind="note"}\nThe rollout waits on dispatch://${cited.key}/comment/${review.id}.\n:::\n`,
-    title: "Fresh citation",
+  const issue = await createIssue({ project: "CORE", title: "Fresh citation" });
+  await createComment(issue.key, {
+    body: `The rollout waits on dispatch://${cited.key}/comment/${review.id}.`,
   });
   const comment = await createComment(
     issue.key,
@@ -309,14 +308,11 @@ test("a citation line kept across a move inside the issue page shows its author'
     outline: true,
   });
   try {
-    const sentences = contentsPane(page)
-      .getByTestId("issue-three-things")
-      .locator("li [data-author-text]");
     const citing = (title: string) =>
-      sentences.filter({ hasText: `${citedKey} · comment by ${title}` });
+      page.getByText(`${citedKey} · comment by ${title}`).filter({ visible: true });
     await expect(
       citing(citer.title),
-      "step 5: the summary's line does not name S by its title"
+      "step 5: the comment's line does not name S by its title"
     ).toHaveCount(1);
     await reads.waitForAnswers(STATES, 1, 0, "step 5: the page's states reads");
 
@@ -338,7 +334,7 @@ test("a citation line kept across a move inside the issue page shows its author'
       "step 5: the page draws S as an agent"
     ).toHaveCount(0);
     await expect(
-      page.getByText(citer.title),
+      page.getByText(citer.title).filter({ visible: true }),
       "step 5: the page draws S's title outside the line"
     ).toHaveCount(1);
 
