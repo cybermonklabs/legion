@@ -196,12 +196,11 @@ func addedMoves(ctx context.Context, r *gitx.Repo, entry comparison) ([]manifest
 	return moves, nil
 }
 
-// mapsAtOnce is how many maps compareDeclared checks beside each other, and the cpu tag of the target.
 const mapsAtOnce = 4
 
 func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, target string) (report check.Report, err error) {
 	var checks sync.WaitGroup
-	slots := make(chan struct{}, mapsAtOnce)
+	slots, bazels := make(chan struct{}, mapsAtOnce), make(chan struct{}, 1)
 	var found []*error
 	defer func() {
 		checks.Wait()
@@ -217,20 +216,24 @@ func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, ta
 			return report, err
 		}
 		for _, move := range moves {
-			if tested := registryTargetOf(move.Manifest); !slices.Contains(registryTargets, tested) {
+			tested, slot := registryTargetOf(move.Manifest), slots
+			if !slices.Contains(registryTargets, tested) {
 				problem := fmt.Errorf("map %s is tested by none of %s", move.ID, strings.Join(registryTargets, ", "))
 				found = append(found, &problem)
 				continue
 			}
-			if target != "" && registryTargetOf(move.Manifest) != target {
+			if target != "" && tested != target {
 				continue
+			}
+			if tested == registryFormatTarget {
+				slot = bazels
 			}
 			report.Moves = append(report.Moves, move.ID)
 			problem := new(error)
 			found = append(found, problem)
 			checks.Go(func() {
-				slots <- struct{}{}
-				defer func() { <-slots }()
+				slot <- struct{}{}
+				defer func() { <-slot }()
 				if err := check.CheckRegeneratesTrees(ctx, r, entry.HeadTree, entry.BaseTree, move); err != nil {
 					*problem = fmt.Errorf("registry entry %s against %s: %w", entry.Head, entry.Base, err)
 				}

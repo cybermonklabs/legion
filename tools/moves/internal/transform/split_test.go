@@ -133,6 +133,7 @@ func TestSplitTransform(t *testing.T) {
 			}
 		}()
 		otherLine := strings.ReplaceAll(splittest.Splitter, "@entry ", "@part ")
+		embeds := strings.Replace(splittest.Splitter, "import (\n", "import (\n\t_ \"embed\"\n", 1) + "\n//go:embed split.go\nvar _ string\n"
 		for _, step := range []struct {
 			name, shared, source, skeleton, refusal string
 			ctx                                     context.Context
@@ -143,8 +144,10 @@ func TestSplitTransform(t *testing.T) {
 			{"a second map takes it", "docs/other.md", splittest.Splitter, splitSkel, "", programs, []string{"run", "build"}},
 			{"another source is another program", "docs/guide.md", otherLine, strings.ReplaceAll(splitSkel, "@entry ", "@part "), "", programs,
 				[]string{"run", "build", "build"}},
+			{"a program that embeds a file stays with go run", "docs/guide.md", embeds, splitSkel, "", programs,
+				[]string{"run", "build", "build", "run"}},
 			{"go run says why a program does not build", "docs/guide.md", "package main\n\nfunc main() { split }\n", "", "undefined: split", programs,
-				[]string{"run", "build", "build", "build", "run"}},
+				[]string{"run", "build", "build", "run", "build", "run"}},
 		} {
 			r, _, tree := repo(t, map[string]string{step.shared: splitGuide})
 			tree, m := splittest.WithRegistry(t, r, tree, splittest.SourceMap("20261201120000-guide", step.shared, "docs/guide", "^entry "))

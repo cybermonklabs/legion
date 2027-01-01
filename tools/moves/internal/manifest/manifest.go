@@ -200,7 +200,7 @@ func Under(p, dir string) bool {
 }
 
 func CheckPath(p string) error {
-	if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
+	if p == "" || p == "." || strings.Contains(p, "\x00") || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
 		return fmt.Errorf("%s is not a clean repository-relative path", refuse.Path(p))
 	}
 	return nil
@@ -395,8 +395,6 @@ func Select(ctx context.Context, r *gitx.Repo, patterns, paths []string) (map[st
 	return r.SelectPaths(ctx, Pathspecs(patterns), mayMatch(patterns, paths))
 }
 
-// mayMatch leaves out the paths that no pattern can match, since Git builds an index of all the paths
-// it is given and a tree of this repository holds tens of thousands.
 func mayMatch(patterns, paths []string) []string {
 	prefixes := make([]string, len(patterns))
 	for i, p := range patterns {
