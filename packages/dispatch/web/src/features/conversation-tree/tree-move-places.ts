@@ -3,7 +3,11 @@ import { kindsUnder, placeAmong, underAddress } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 import type { NodePlace } from "./useNodeActs";
 
-/** Where a row goes when it moves in or out a level, and where it stood, to take the move back. */
+/** The ways a row moves: in under the row above it, out to its parent's level, or one row up or
+ *  down among the rows drawn beside it. */
+export type MoveWay = "indent" | "outdent" | "up" | "down";
+
+/** Where a row goes when it moves, and where it stood, to take the move back. */
 export interface MovePlaces {
   readonly address: string;
   readonly to: NodePlace;
@@ -19,12 +23,13 @@ export interface MoveGround {
   readonly zoom: string | null;
 }
 
-/** The places a row moves between when it goes in under the row above it or out to its parent's
- *  level, or the words that say why it may not move that way. */
+/** The places a row moves between when it goes in under the row above it, out to its parent's
+ *  level, or past the row drawn above or below it, or the words that say why it may not move that
+ *  way. */
 export function movePlaces(
   { issueKey, mayWrite, reader, tree, zoom }: MoveGround,
   row: TreeRow,
-  way: "indent" | "outdent"
+  way: MoveWay
 ): MovePlaces | string {
   const kind = row.kind;
   const writes = kind === "requirement" || kind === "check";
@@ -62,6 +67,10 @@ export function movePlaces(
   const above = at > 0 ? (siblings[at - 1] ?? null) : null;
   const back = placeIn(row.parent, above);
   if (back === undefined) return TREE_WORDS.reports.standsNowhere;
+  if (way === "up" || way === "down") {
+    const to = stepPlace(tree, row, way, siblings, placeIn);
+    return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
+  }
   if (way === "indent") {
     if (above === null) return TREE_WORDS.reports.firstUnderIt;
     const target = tree.rows.get(above);
@@ -80,4 +89,25 @@ export function movePlaces(
   if (!takes(over)) return TREE_WORDS.reports.standsNowhere;
   const to = placeIn(out, parent.id);
   return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
+}
+
+/** Where a row goes one step up or down among the rows drawn beside it, or undefined past the
+ *  first or the last of them. A question's answer row stands last and is no node, so no row passes
+ *  it; a requirement draws its checks first, so a check steps among checks and another row among
+ *  the others. */
+function stepPlace(
+  tree: AssembledTree,
+  row: TreeRow,
+  way: "up" | "down",
+  siblings: readonly string[],
+  placeIn: (parent: string | null, above: string | null) => NodePlace | undefined
+): NodePlace | undefined {
+  const sorted = row.parent !== null && tree.rows.get(row.parent)?.kind === "requirement";
+  const isCheck = (id: string) => tree.rows.get(id)?.kind === "check";
+  const beside = siblings.filter(
+    (id) => tree.rows.get(id)?.kind !== "answer" && (!sorted || isCheck(id) === isCheck(row.id))
+  );
+  const at = beside.indexOf(row.id);
+  if (at === -1 || (way === "up" ? at === 0 : at === beside.length - 1)) return undefined;
+  return placeIn(row.parent, way === "up" ? (beside[at - 2] ?? null) : (beside[at + 1] ?? null));
 }

@@ -50,6 +50,7 @@ export const TREE_WORDS = {
   menu: {
     beside: "Write beside it",
     delete: "Delete",
+    down: "Move down",
     edit: "Edit",
     fold: "Fold",
     indent: "Indent",
@@ -57,6 +58,7 @@ export const TREE_WORDS = {
     outdent: "Outdent",
     reopen: "Reopen",
     unfold: "Unfold",
+    up: "Move up",
     write: "Write under it",
     zoom: "Zoom in",
   },

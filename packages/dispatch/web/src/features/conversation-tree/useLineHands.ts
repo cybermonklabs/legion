@@ -1,6 +1,9 @@
+import { moveDirection } from "@legion/proof-editor/outliner-keys";
 import { type KeyboardEvent, type RefObject, useMemo, useRef } from "react";
 
 import type { AssembledTree } from "./assemble";
+import { ROW_ATTRIBUTE } from "./row-name";
+import type { BulletAct } from "./TreeBulletMenu";
 import type { LineHands } from "./TreeLine";
 import {
   type DrawnItem,
@@ -13,8 +16,17 @@ import {
   readKindTag,
   storedRowId,
 } from "./tree-lines";
+import { moveItems } from "./tree-move-items";
+import type { MoveWay } from "./tree-move-places";
+import type { FieldThroughMove } from "./useFieldThroughMove";
 import type { TreeLines } from "./useTreeLines";
 import type { WordsCut } from "./useWordsCut";
+
+/** Where a line stands: under `parent`, after the row or line `after` (null, first under it). */
+interface LinePlace {
+  readonly after: string | null;
+  readonly parent: string | null;
+}
 
 /** What the hands of the lines being written read: the tree's drawn items and lines, and the acts
  *  they hand on to. */
@@ -25,9 +37,13 @@ export interface LineGround {
   readonly kindsAt: (parent: string | null) => readonly LineKind[];
   readonly lineOf: ReadonlyMap<string, Line>;
   readonly lines: TreeLines;
-  readonly moveNow: RefObject<(id: string, way: "indent" | "outdent") => void>;
+  readonly mayMove: (id: string, way: MoveWay) => boolean;
+  readonly menuRow: string | null;
+  readonly moveNow: RefObject<(id: string, way: MoveWay) => void>;
+  readonly setMenuRow: (id: string | null) => void;
   readonly setSelected: (id: string | null) => void;
   readonly shown: readonly string[];
+  readonly through: FieldThroughMove;
   readonly treeNow: RefObject<AssembledTree>;
   readonly zoom: string | null;
 }
@@ -40,14 +56,18 @@ export function useLineHands({
   kindsAt,
   lineOf,
   lines,
+  mayMove,
+  menuRow,
   moveNow,
+  setMenuRow,
   setSelected,
   shown,
+  through,
   treeNow,
   zoom,
 }: LineGround): LineHands {
-  const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown, zoom });
-  linesNow.current = { itemOf, kindsAt, lineOf, lines, shown, zoom };
+  const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, mayMove, menuRow, shown, zoom });
+  linesNow.current = { itemOf, kindsAt, lineOf, lines, mayMove, menuRow, shown, zoom };
 
   return useMemo<LineHands>(() => {
     const previousOf = (key: string): string | undefined => {
@@ -68,6 +88,78 @@ export function useLineHands({
       if (target === undefined) return;
       setSelected(target);
       focusRowSoon(target);
+    };
+    const savedOf = (line: Line): string | undefined =>
+      line.stored === undefined
+        ? undefined
+        : treeNow.current.rows.get(storedRowId(line.stored))?.id;
+    /** Where the line goes when it moves that way, or undefined where it may not. */
+    const placeOfLine = (key: string, way: MoveWay): LinePlace | undefined => {
+      const { itemOf: items, kindsAt: kinds, lineOf: byKey, zoom: zoomed } = linesNow.current;
+      const line = byKey.get(key);
+      const item = items.get(key);
+      if (line === undefined || item === undefined || line.create !== undefined) return undefined;
+      if (way === "up" || way === "down") return stepOfLine(key, item.parent, way, items, treeNow);
+      if (way === "outdent") {
+        if (item.parent === null || item.parent === zoomed) return undefined;
+        return { after: item.parent, parent: items.get(item.parent)?.parent ?? null };
+      }
+      const before = previousOf(key);
+      const sibling = before === undefined ? undefined : items.get(before);
+      if (sibling === undefined) return undefined;
+      let target: string | undefined = before;
+      let cursor = sibling;
+      while (cursor.depth > item.depth) {
+        const up = cursor.parent === null ? undefined : items.get(cursor.parent);
+        if (up === undefined) break;
+        target = up.id;
+        cursor = up;
+      }
+      if (target === undefined || cursor.depth !== item.depth || target === item.parent) {
+        return undefined;
+      }
+      if (!kinds(target).includes(line.kind)) return undefined;
+      const last = [...items.values()].filter((each) => each.parent === target && each.id !== key);
+      return { after: last.at(-1)?.id ?? null, parent: target };
+    };
+    const mayMoveLine = (key: string, way: MoveWay): boolean => {
+      const line = linesNow.current.lineOf.get(key);
+      if (line === undefined) return false;
+      const saved = savedOf(line);
+      if (line.stored === undefined) return placeOfLine(key, way) !== undefined;
+      return saved !== undefined && linesNow.current.mayMove(saved, way);
+    };
+    /** Moves the line, with its field keeping the focus and the caret; a saved line moves its row
+     *  too, and is drawn at once where it goes. */
+    const moveLine = (key: string, way: MoveWay) => {
+      const { lineOf: byKey, lines: held } = linesNow.current;
+      const line = byKey.get(key);
+      if (line === undefined) return;
+      const saved = savedOf(line);
+      if (
+        line.stored !== undefined &&
+        (saved === undefined || !linesNow.current.mayMove(saved, way))
+      ) {
+        if (saved !== undefined) moveNow.current(saved, way);
+        return;
+      }
+      const place = placeOfLine(key, way);
+      if (place === undefined && saved === undefined) return;
+      through.hold(key);
+      if (place !== undefined) held.move(key, place);
+      if (saved !== undefined) moveNow.current(saved, way);
+    };
+    const fieldOf = (key: string) =>
+      document.querySelector<HTMLTextAreaElement>(
+        `[${ROW_ATTRIBUTE}="${CSS.escape(key)}"] textarea:not([data-tree-negative])`
+      );
+    const backFromMenu = (key: string) => {
+      setMenuRow(null);
+      requestAnimationFrame(() => {
+        const field = fieldOf(key);
+        if (field !== null) field.focus({ preventScroll: true });
+        else focusRowSoon(key);
+      });
     };
     return {
       keyDown: (key: string, event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -95,36 +187,15 @@ export function useLineHands({
         }
         if (event.key === "Tab") {
           event.preventDefault();
-          if (line.stored !== undefined) {
-            const saved = treeNow.current.rows.get(storedRowId(line.stored));
-            if (saved !== undefined)
-              moveNow.current(saved.id, event.shiftKey ? "outdent" : "indent");
-            return;
-          }
-          if (line.create !== undefined) return;
-          if (event.shiftKey) {
-            if (item.parent === null || item.parent === linesNow.current.zoom) return;
-            const up = items.get(item.parent);
-            held.move(key, { after: item.parent, parent: up?.parent ?? null });
-            return;
-          }
-          const before = previousOf(key);
-          const sibling = before === undefined ? undefined : items.get(before);
-          if (sibling === undefined) return;
-          let target: string | undefined = before;
-          let cursor = sibling;
-          while (cursor.depth > item.depth) {
-            const up = cursor.parent === null ? undefined : items.get(cursor.parent);
-            if (up === undefined) break;
-            target = up.id;
-            cursor = up;
-          }
-          if (target === undefined || cursor.depth !== item.depth || target === item.parent) return;
-          if (!kinds(target).includes(line.kind)) return;
-          const last = [...items.values()].filter(
-            (each) => each.parent === target && each.id !== key
-          );
-          held.move(key, { after: last.at(-1)?.id ?? null, parent: target });
+          moveLine(key, event.shiftKey ? "outdent" : "indent");
+          return;
+        }
+        const way = moveDirection(event.nativeEvent);
+        if (way !== undefined) {
+          const step = way === -1 ? "up" : "down";
+          if (!mayMoveLine(key, step)) return;
+          event.preventDefault();
+          moveLine(key, step);
           return;
         }
         if (event.key === "Escape") {
@@ -152,7 +223,17 @@ export function useLineHands({
           closeTo(back);
         }
       },
-      leave: (key: string) => linesNow.current.lines.leave(key),
+      leave: (key: string) => {
+        if (linesNow.current.menuRow !== key) linesNow.current.lines.leave(key);
+      },
+      menuItems: (key: string) => moveItems((way) => mayMoveLine(key, way)),
+      menuAct: (key: string, act: BulletAct) => {
+        backFromMenu(key);
+        if (act === "up" || act === "down" || act === "indent" || act === "outdent") {
+          moveLine(key, act);
+        }
+      },
+      closeMenu: backFromMenu,
       holdDatePicker: (key, open) => linesNow.current.lines.holdDatePicker(key, open),
       typeNegative: (key: string, text: string) => linesNow.current.lines.setNegative(key, text),
       pickKind: (key: string, kind: LineKind) => pick(key, kind, ""),
@@ -163,5 +244,24 @@ export function useLineHands({
         else held.type(key, text.replace(/^\s+/u, ""));
       },
     };
-  }, [cut, focusRowSoon, moveNow, setSelected, treeNow]);
+  }, [cut, focusRowSoon, moveNow, setMenuRow, setSelected, through, treeNow]);
+}
+
+/** Where a line goes one step up or down among the items drawn beside it, or undefined past the
+ *  first or the last of them; a question's answer row stands last, and no line passes it. */
+function stepOfLine(
+  key: string,
+  parent: string | null,
+  way: "up" | "down",
+  items: ReadonlyMap<string, DrawnItem>,
+  treeNow: RefObject<AssembledTree>
+): LinePlace | undefined {
+  const beside = [...items.values()]
+    .filter(
+      (each) => each.parent === parent && treeNow.current.rows.get(each.id)?.kind !== "answer"
+    )
+    .map((each) => each.id);
+  const at = beside.indexOf(key);
+  if (at === -1 || (way === "up" ? at === 0 : at === beside.length - 1)) return undefined;
+  return { after: way === "up" ? (beside[at - 2] ?? null) : (beside[at + 1] ?? null), parent };
 }

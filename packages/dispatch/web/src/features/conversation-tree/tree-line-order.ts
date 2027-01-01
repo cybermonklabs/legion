@@ -23,6 +23,26 @@ export function withOpened(lines: readonly Line[], line: Line): readonly Line[] 
   return at === -1 ? [...lines, line] : [...lines.slice(0, at), line, ...lines.slice(at)];
 }
 
+/** The lines with the line `key` moved to `place`: a line that stood right after it takes its old
+ *  place, so only the moved line moves, and it goes first of the lines that stand after the same
+ *  row (placed first under its parent, it goes last here, as those are drawn from the last). */
+export function movedLine(
+  lines: readonly Line[],
+  key: string,
+  place: { readonly parent: string | null; readonly after: string | null }
+): readonly Line[] {
+  const line = lines.find((each) => each.key === key);
+  if (line === undefined) return lines;
+  const rest = lines
+    .filter((each) => each.key !== key)
+    .map((each) =>
+      each.after === key ? { ...each, after: line.after, parent: line.parent } : each
+    );
+  const moved: Line = { ...line, after: place.after, parent: place.parent };
+  const at = place.after === null ? -1 : rest.findIndex((each) => each.after === place.after);
+  return at === -1 ? [...rest, moved] : [...rest.slice(0, at), moved, ...rest.slice(at)];
+}
+
 /** The lines without the line `key`; a line that stood after or under it takes its place. */
 export function withoutLine(lines: readonly Line[], key: string): readonly Line[] {
   const gone = lines.find((each) => each.key === key);

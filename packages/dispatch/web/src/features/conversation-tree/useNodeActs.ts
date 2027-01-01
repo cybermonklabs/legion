@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useCallback, useState } from "react";
+import { type RefObject, useCallback, useRef, useState } from "react";
 
 import { ApiError, api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
@@ -13,7 +13,6 @@ import {
   nodeAddress,
   nodeChangedOf,
   type StateOperation,
-  sendNodeOperations,
 } from "./conversation-wire";
 import {
   type FrozenEdit,
@@ -26,6 +25,8 @@ import {
   storedFrom,
   storedRowId,
 } from "./tree-lines";
+import { useNodeTurns } from "./tree-node-turns";
+import type { MoveOperation } from "./tree-placing";
 import { applyAnswer, type NodePatch, patchRead, resultsOf, textsOf } from "./tree-read-patch";
 import { TREE_WORDS } from "./tree-words";
 
@@ -103,6 +104,7 @@ export function useNodeActs({
   treeNow,
   forget,
   onUndone,
+  onPlace,
   unsavedWords,
   writeBack,
 }: {
@@ -111,6 +113,7 @@ export function useNodeActs({
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
   readonly onUndone?: (row: string) => void;
+  readonly onPlace?: (op: MoveOperation, held: boolean) => void;
   readonly unsavedWords?: (row: string) => LineWords | undefined;
   readonly writeBack?: (row: string, text: string) => boolean;
 }): NodeActs {
@@ -143,6 +146,12 @@ export function useNodeActs({
     () => client.invalidateQueries({ queryKey: conversationTreeKey(issueKey) }),
     [client, issueKey]
   );
+  const placed = useRef(onPlace);
+  placed.current = onPlace;
+  const placeAll = useCallback((ops: readonly NodeOperation[], held: boolean) => {
+    for (const op of ops) if (op.op === "move") placed.current?.(op, held);
+  }, []);
+  const { sendInTurn, turnEnded } = useNodeTurns(issueKey);
 
   const write = useKeyedWrite<PressAnswer, Press>({
     inline: true,
@@ -151,7 +160,7 @@ export function useNodeActs({
     method: "POST",
     write: (press: Press, bounds): Promise<PressAnswer> =>
       press.request === undefined
-        ? sendNodeOperations(issueKey, press.ops, bounds).then((nodes) => ({ nodes }))
+        ? sendInTurn(press.ops, bounds).then((nodes) => ({ nodes }))
         : api.send(press.request, bounds).then((made) => ({ made })),
     onSuccess: (written: PressAnswer | null, press: Press) => {
       hold(press.rows, false);
@@ -170,10 +179,11 @@ export function useNodeActs({
         const back = undone.remakes === undefined ? undone.rows[0] : remade && storedRowId(remade);
         if (back !== undefined) onUndone?.(back);
       }
-      void readAgain();
+      void readAgain().then(() => placeAll(press.ops, false));
     },
     onError: (error, press: Press) => {
       hold(press.rows, false);
+      turnEnded(press.ops);
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
       if (nodeChangedOf(error) !== undefined) {
@@ -187,7 +197,8 @@ export function useNodeActs({
       } else {
         note(acted, refusalWords(error, TREE_WORDS.notes.refused));
       }
-      void readAgain();
+      if (!endedWithoutVerdict(error)) placeAll(press.ops, false);
+      void readAgain().then(() => placeAll(press.ops, false));
     },
   });
   const { mutate } = write;
@@ -200,9 +211,10 @@ export function useNodeActs({
   const send = useCallback(
     (press: Press) => {
       hold(press.rows, true);
+      placeAll(press.ops, true);
       mutate(press.step === undefined ? press : { ...press, step: stamp(press.step) });
     },
-    [hold, mutate, stamp]
+    [hold, mutate, placeAll, stamp]
   );
 
   const revisionOf = useCallback(
