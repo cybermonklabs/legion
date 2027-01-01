@@ -961,7 +961,7 @@ class SavingStore {
     const absent = async () => ({ kind: "absent" }) as const
     const records: DeliveryRecords = {
       capability: "confirmed",
-      read: absent,
+      read: async () => projectRecords(binding, this.saved),
       findRow: absent,
       findRepeat: absent,
       confirmRow: absent,
