@@ -45,7 +45,8 @@ func withJSON(args []string) map[string][]string {
 
 // TestSessionListQueryOfEachFlag is c-pages-client part (5) for session list: the query of each
 // flag the command accepts is the one spec v58 gives (Design, "Lists and the listener's pages",
-// lines 2018 to 2029; the default page of Limits, line 2514), in text and with --json.
+// lines 2018 to 2029; the default page of Limits, line 2514), in text and with --json, beside
+// include=unresponsive, the read of the envoy_sessions tool (spec v99 line 1105).
 func TestSessionListQueryOfEachFlag(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -53,17 +54,17 @@ func TestSessionListQueryOfEachFlag(t *testing.T) {
 		flags []string
 		want  map[string]string
 	}{
-		{"no flag", nil, map[string]string{"limit": "100", "subagents": "false"}},
-		{"--local", []string{"--local"}, map[string]string{"limit": "100", "subagents": "false", "machine": envoyopstest.Machine}},
-		{"--local=false", []string{"--local=false"}, map[string]string{"limit": "100", "subagents": "false"}},
-		{"--machine", []string{"--machine", "box-1"}, map[string]string{"limit": "100", "subagents": "false", "machine": "box-1"}},
-		{"--dir", []string{"--dir", "src"}, map[string]string{"limit": "100", "subagents": "false", "dir": "src"}},
-		{"--title", []string{"--title", "Al"}, map[string]string{"limit": "100", "subagents": "false", "title": "Al"}},
-		{"--untitled", []string{"--untitled"}, map[string]string{"limit": "100", "subagents": "false"}},
-		{"--untitled=false", []string{"--untitled=false"}, map[string]string{"limit": "100", "subagents": "false"}},
-		{"--subagents", []string{"--subagents"}, map[string]string{"limit": "100"}},
-		{"--limit", []string{"--limit", "7"}, map[string]string{"limit": "7", "subagents": "false"}},
-		{"every filter", []string{"--local", "--dir", "src", "--title", "Al", "--untitled", "--subagents"}, map[string]string{"limit": "100", "machine": envoyopstest.Machine, "dir": "src", "title": "Al"}},
+		{"no flag", nil, map[string]string{"include": "unresponsive", "limit": "100", "subagents": "false"}},
+		{"--local", []string{"--local"}, map[string]string{"include": "unresponsive", "limit": "100", "subagents": "false", "machine": envoyopstest.Machine}},
+		{"--local=false", []string{"--local=false"}, map[string]string{"include": "unresponsive", "limit": "100", "subagents": "false"}},
+		{"--machine", []string{"--machine", "box-1"}, map[string]string{"include": "unresponsive", "limit": "100", "subagents": "false", "machine": "box-1"}},
+		{"--dir", []string{"--dir", "src"}, map[string]string{"include": "unresponsive", "limit": "100", "subagents": "false", "dir": "src"}},
+		{"--title", []string{"--title", "Al"}, map[string]string{"include": "unresponsive", "limit": "100", "subagents": "false", "title": "Al"}},
+		{"--untitled", []string{"--untitled"}, map[string]string{"include": "unresponsive", "limit": "100", "subagents": "false"}},
+		{"--untitled=false", []string{"--untitled=false"}, map[string]string{"include": "unresponsive", "limit": "100", "subagents": "false"}},
+		{"--subagents", []string{"--subagents"}, map[string]string{"include": "unresponsive", "limit": "100"}},
+		{"--limit", []string{"--limit", "7"}, map[string]string{"include": "unresponsive", "limit": "7", "subagents": "false"}},
+		{"every filter", []string{"--local", "--dir", "src", "--title", "Al", "--untitled", "--subagents"}, map[string]string{"include": "unresponsive", "limit": "100", "machine": envoyopstest.Machine, "dir": "src", "title": "Al"}},
 	} {
 		for mode, args := range withJSON(append([]string{"session", "list"}, tc.flags...)) {
 			t.Run(tc.name+"/"+mode, func(t *testing.T) {

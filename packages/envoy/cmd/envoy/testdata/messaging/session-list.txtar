@@ -71,9 +71,9 @@ fake-expect listener expect.json
 {"error":"the query is refused"}
 -- expect.json --
 [
-  {"method":"GET","path":"/v1/sessions","query":{"limit":["2"],"subagents":["false"]}},
-  {"method":"GET","path":"/v1/sessions","query":{"limit":["2"],"subagents":["false"]}},
-  {"method":"GET","path":"/v1/sessions","query":{"limit":["2"],"subagents":["false"]}},
-  {"method":"GET","path":"/v1/sessions","query":{"limit":["2"],"dir":["work"],"title":["Al"],"machine":["machine-1"]}},
-  {"method":"GET","path":"/v1/sessions","query":{"limit":["100"],"subagents":["false"]}}
+  {"method":"GET","path":"/v1/sessions","query":{"include":["unresponsive"],"limit":["2"],"subagents":["false"]}},
+  {"method":"GET","path":"/v1/sessions","query":{"include":["unresponsive"],"limit":["2"],"subagents":["false"]}},
+  {"method":"GET","path":"/v1/sessions","query":{"include":["unresponsive"],"limit":["2"],"subagents":["false"]}},
+  {"method":"GET","path":"/v1/sessions","query":{"include":["unresponsive"],"limit":["2"],"dir":["work"],"title":["Al"],"machine":["machine-1"]}},
+  {"method":"GET","path":"/v1/sessions","query":{"include":["unresponsive"],"limit":["100"],"subagents":["false"]}}
 ]

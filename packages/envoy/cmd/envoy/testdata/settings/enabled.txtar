@@ -93,6 +93,6 @@ env ENVOY_URL=
 {"envoy":{"enabled":true,"token":"file-token-default"}}
 -- expect.json --
 [
-  {"method":"GET","path":"/v1/sessions","query":{"limit":["100"],"subagents":["false"]},"authorization":false},
-  {"method":"GET","path":"/v1/sessions","query":{"limit":["100"],"subagents":["false"]},"headers":{"Authorization":["Bearer file-token-url"]}}
+  {"method":"GET","path":"/v1/sessions","query":{"include":["unresponsive"],"limit":["100"],"subagents":["false"]},"authorization":false},
+  {"method":"GET","path":"/v1/sessions","query":{"include":["unresponsive"],"limit":["100"],"subagents":["false"]},"headers":{"Authorization":["Bearer file-token-url"]}}
 ]
