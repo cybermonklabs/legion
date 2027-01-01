@@ -1310,9 +1310,12 @@ func TestATieAtARankThatAQueuedLayerLendsTriesTheReadinessTimesOfTheOtherPullReq
 // and the change of #4 at rank 10, approved at ten, conflicts with #1's. Where #2 reads in stack 7
 // and #1 as approved at nine, #1 is Free and #4 waits for the cap; where #2 reads in no stack, #3
 // holds #1. While #1's reviews and #2's stack are unread, #1 and #4 are Not judged, the stack of #2
-// among their facts, and the cap frees no place for #4. Rows: #2's stack unread with no stack and
-// with stack 7 as last read. Controls: #1 approved at nine, with #2 in stack 7 (#1 Free, #4
-// WaitsForCap) and with #2 in no stack (#1 Held, #4 Free).
+// among their facts, and the cap frees no place for #4. While #1 reads as approved at nine and #2's
+// stack is unread, #2 is no subject, so its stack is a fact of no judged pull request at h1, but it
+// decides which stack h1 joins: #4 is Not judged on it. Rows: #2's stack unread with no stack and
+// with stack 7 as last read, with #1's reviews unread and with #1 approved at nine. Controls: #1
+// approved at nine, with #2 in stack 7 (#1 Free, #4 WaitsForCap) and with #2 in no stack (#1 Held,
+// #4 Free).
 func TestTheReplayTriesTheUnreadStackOfAPullRequestThatDecidesWhichStackItsHeadJoins(t *testing.T) {
 	t.Parallel()
 	at := func(hour int) time.Time { return time.Date(2026, 12, 5, hour, 0, 0, 0, time.UTC) }
@@ -1327,6 +1330,12 @@ func TestTheReplayTriesTheUnreadStackOfAPullRequestThatDecidesWhichStackItsHeadJ
 			p.Stack, p.Unread = nil, append(p.Unread, mergewindow.UnreadStack)
 		}, mergewindow.NotJudged, mergewindow.NotJudged},
 		{"#2's stack unread, stack 7 as last read", reviewsUnread, func(p *mergewindow.PullRequest) {
+			p.Unread = append(p.Unread, mergewindow.UnreadStack)
+		}, mergewindow.NotJudged, mergewindow.NotJudged},
+		{"#1 approved at nine, #2's stack unread, no stack as last read", approvedAt(at(9)), func(p *mergewindow.PullRequest) {
+			p.Stack, p.Unread = nil, append(p.Unread, mergewindow.UnreadStack)
+		}, mergewindow.NotJudged, mergewindow.NotJudged},
+		{"#1 approved at nine, #2's stack unread, stack 7 as last read", approvedAt(at(9)), func(p *mergewindow.PullRequest) {
 			p.Unread = append(p.Unread, mergewindow.UnreadStack)
 		}, mergewindow.NotJudged, mergewindow.NotJudged},
 		{"control: #2 in stack 7, #1 approved at nine", approvedAt(at(9)), func(*mergewindow.PullRequest) {}, mergewindow.Free, mergewindow.WaitsForCap},
@@ -1548,6 +1557,95 @@ func TestAReplayTriesOutsideTheQueueAPullRequestOnItsWayInAtTheHeadOfALayerOfThe
 			}
 			if row.want == mergewindow.NotJudged && slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 21 && a.Kind == mergewindow.Free }) {
 				t.Errorf("the cap frees a place for #21 while it is Not judged: %+v", e.Admissions)
+			}
+		})
+	}
+}
+
+// TestAWaitForTheCapTriesTheQueuePlaceOfAPullRequestOnItsWayInWhereAStackWaitHasEnded: under cap 3
+// with #90 in the queue, #1 at rank 10 is the subject. #3 at rank 20, whose change conflicts with
+// #90's, is on its way into the queue, and #4 at rank 30 shares h3. #5 at rank 40 is based on the
+// branch of #6, the bottom of stack 7 at rank 50, and its stack and queue place are unread. Where #5
+// may be in stack 7, #1 waits for the cap; once #5's stack has stayed unread past the bound, the
+// replay reads #5 in no stack, where it takes no place, and there #3's queue place decides: in the
+// queue, #90, #3 and #4 take the three places and #1 waits for the cap; outside it, #90 holds #3 and
+// #1 is Free. So #1 is Not judged on #3's queue place, and the cap frees no place for it. Controls:
+// #5's stack unread within the bound (#1 Not judged on it); #3 in the queue (#1 WaitsForCap) and
+// outside it as read (#1 Free).
+func TestAWaitForTheCapTriesTheQueuePlaceOfAPullRequestOnItsWayInWhereAStackWaitHasEnded(t *testing.T) {
+	t.Parallel()
+	placeUnread := func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }
+	stackUnread := func(ended bool) func(*mergewindow.PullRequest) {
+		return func(p *mergewindow.PullRequest) {
+			p.Stack, p.Unread, p.StackUnreadEnded = nil, append(p.Unread, mergewindow.UnreadStack, mergewindow.UnreadQueue), ended
+		}
+	}
+	for _, row := range []struct {
+		name        string
+		entries     []mergewindow.QueueEntry
+		three, five func(*mergewindow.PullRequest)
+		want        mergewindow.VerdictKind
+		on          string
+	}{
+		{"#5's stack unread past the bound", inQueue(90), placeUnread, stackUnread(true), mergewindow.NotJudged, "the queue of #3"},
+		{"control: #5's stack unread within the bound", inQueue(90), placeUnread, stackUnread(false), mergewindow.NotJudged, "the stack of #5"},
+		{"control: #3 in the queue", inQueue(90, 3), queued, stackUnread(true), mergewindow.WaitsForCap, ""},
+		{"control: #3 outside the queue as read", inQueue(90), func(*mergewindow.PullRequest) {}, stackUnread(true), mergewindow.Free, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := capped(3, row.entries, pull(90, issueAt("ACME", 37), queued), pull(1, issueAt("ACME", 10)),
+				pull(3, issueAt("ACME", 20), row.three), pull(4, issueAt("ACME", 30), atHead(headOf(3))),
+				pull(5, issueAt("ACME", 40), layerOf(7, "b6"), row.five), pull(6, issueAt("ACME", 50), layerOf(7, "main")))
+			e := evaluate(s, edge{headOf(3), headOf(90)})
+			_, v := verdictOf(t, e.Heads, 1)
+			if v.Kind != row.want || row.on != "" && !slices.Contains(v.Unread, row.on) {
+				t.Errorf("#1 = kind %d held by %v on %q; want kind %d, and where Not judged, on %s", v.Kind, holders(v), v.Unread, row.want, row.on)
+			}
+			if row.want == mergewindow.NotJudged && slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 1 && a.Kind == mergewindow.Free }) {
+				t.Errorf("the cap frees a place for #1 while it is Not judged: %+v", e.Admissions)
+			}
+		})
+	}
+}
+
+// TestAReplayTriesTheUnreadFactsOfADraftAtTheSubjectsHead: under cap 3, #11 at rank 4 on main,
+// approved at ten, shares h2 with #2 at rank 5, based on the branch of #1 and a draft as last read,
+// whose stack and state are unread. #1 at rank 6, the bottom of stack 7, has its reviews and queue
+// place unread, and its change conflicts with h2's. Where #2 reads as no draft in stack 7 and #1
+// with changes requested, h2 is an upper layer of #1 and #11 waits for its layer; where #2 reads in
+// no stack, #11 is Free. #2 is no subject, so only the facts of the pull requests at #11's head
+// bring its stack and state into the replay of #11: #11 is Not judged, and the cap frees no place
+// for it. Controls: #1 with changes requested and outside the queue, with #2 no draft in stack 7
+// (#11 WaitsForLayer) and in no stack (#11 Free).
+func TestAReplayTriesTheUnreadFactsOfADraftAtTheSubjectsHead(t *testing.T) {
+	t.Parallel()
+	at := func(hour int) time.Time { return time.Date(2026, 12, 5, hour, 0, 0, 0, time.UTC) }
+	for _, row := range []struct {
+		name     string
+		one, two func(*mergewindow.PullRequest)
+		want     mergewindow.VerdictKind
+	}{
+		{"#1's reviews and queue place, #2's stack and state unread", func(p *mergewindow.PullRequest) {
+			p.Unread = append(p.Unread, mergewindow.UnreadReviews, mergewindow.UnreadQueue)
+		}, func(p *mergewindow.PullRequest) {
+			p.Stack, p.Unread, p.Draft = nil, append(p.Unread, mergewindow.UnreadStack, mergewindow.UnreadState), true
+		}, mergewindow.NotJudged},
+		{"control: #2 no draft in stack 7", changesRequested, func(*mergewindow.PullRequest) {}, mergewindow.WaitsForLayer},
+		{"control: #2 no draft in no stack", changesRequested, func(p *mergewindow.PullRequest) { p.Stack = nil }, mergewindow.Free},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := capped(3, nil, pull(1, issueAt("ACME", 6), layerOf(7, "main"), approvedAt(at(11)), row.one),
+				pull(2, issueAt("ACME", 5), layerOf(7, "b1"), approvedAt(at(11)), row.two),
+				pull(11, issueAt("ACME", 4), atHead(headOf(2)), approvedAt(at(10))))
+			e := evaluate(s, edge{headOf(1), headOf(2)})
+			_, v := verdictOf(t, e.Heads, 11)
+			if v.Kind != row.want {
+				t.Errorf("#11 = kind %d held by %v on %q; want kind %d", v.Kind, holders(v), v.Unread, row.want)
+			}
+			if row.want == mergewindow.NotJudged && slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 11 && a.Kind == mergewindow.Free }) {
+				t.Errorf("the cap frees a place for #11 while it is Not judged: %+v", e.Admissions)
 			}
 		})
 	}
