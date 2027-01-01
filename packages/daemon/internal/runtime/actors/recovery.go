@@ -457,7 +457,7 @@ func (r *Runtime) ActorCrashed(ctx context.Context, uid, reason string, at time.
 		if err != nil {
 			return fmt.Errorf("read the record of the crashed actor %s: %w", owner.Name, err)
 		}
-		if asleep(sleep) || !at.IsZero() && at.Before(rec.Worker.Since) {
+		if false {
 			r.log.Info("actor runtime: a crash event names an actor that sleeps, or an earlier activation of it; it starts no recovery",
 				"actor", owner.Name, "uid", uid, "crashed", at, "since", rec.Worker.Since, "suspended", sleep.Suspended)
 			return nil
