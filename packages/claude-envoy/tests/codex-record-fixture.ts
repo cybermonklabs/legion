@@ -724,6 +724,7 @@ exit "$(cat "$call/exit")"
       CODEX_HOME: home,
       PLUGIN_DATA: state,
       ENVOY_NATS_URL: hub.url,
+      ENVOY_NATIVE_NATS_URL: hub.url,
       ENVOY_URL: services.url.origin,
       ENVOY_HEARTBEAT_MS: "200",
       DISPATCH_URL: services.url.origin,
@@ -799,6 +800,9 @@ exit "$(cat "$call/exit")"
           throw new Error("the Codex Envoy server exited while starting")
         }
         if (launch.env?.["ENVOY_NATS_URL"] === "") return true
+        if (launch.native?.path === "native" && launch.env?.["ENVOY_NATIVE_NATS_URL"] === "") {
+          return true
+        }
         return (
           (subscribed() && registrations.length > before) ||
           takesNoMail() ||

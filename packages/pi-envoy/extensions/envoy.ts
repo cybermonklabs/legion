@@ -113,7 +113,8 @@ import { askNudgeSetting, type SessionSwitchSetting } from "@legion/envoy-client
 import {
   DEFAULT_TMUX_PLACE_CACHE_MS,
   MIN_PASS_DEADLINE_MS,
-  nativeInbound,
+  type PathServers,
+  pathServers,
   REGISTRATION_SETTLE_MS,
   SHUTDOWN_SETTLE_MS,
 } from "@legion/envoy-client/envoy-settings";
@@ -1709,7 +1710,7 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
     return active;
   };
   const inbound = active?.settings.inbound;
-  const brokerServers = nativePath && nativeInbound(inbound)?.natsUrls;
+  const brokerServers = nativePath && pathServers(inbound);
   const lacksRelay = (): boolean => brokerServers !== undefined && vars.way?.relay === undefined;
   const sessionRegistry = (): SessionRegistry => {
     if (!lacksRelay()) return requireEnvoy().client;
@@ -2154,9 +2155,9 @@ function installInboundDial(
         keep: () => () => undefined,
       });
     }
-    const { natsUrls } = inbound;
     const { way } = vars;
-    const tokens = way?.relay?.tokens;
+    const relay = way?.relay;
+    const tokens = relay?.tokens;
     const natsCredential =
       way === undefined || tokens === undefined
         ? inbound.natsCredential
@@ -2177,7 +2178,7 @@ function installInboundDial(
     const nats = await connectNats(
       standIn?.connect ?? connect,
       natsConnectionOptions({
-        servers: natsUrls,
+        servers: relay?.servers.urls ?? inbound.natsUrls,
         name: clientConnectionName(`omp-${vars.sessionID || "unknown"}`, connectionBuild()),
         credential: natsCredential,
       }),
@@ -9358,7 +9359,7 @@ function installSessionWays(
     sessionID: string,
     { records, startsFirst }: OpenedRecords,
     { removalRequestsAndReports, ...path }: NativeBuild,
-    servers: readonly string[]
+    servers: PathServers
   ): SessionWay => {
     const manager = context.sessionManager;
     const takesPlaceOf = replaced;
@@ -9375,6 +9376,7 @@ function installSessionWays(
         listenerSocket: false,
         takesBackQueued: takesCardsBack(vars) && pi.sendUserInput !== undefined,
       },
+      servers,
       deliveryModes: {
         kind: "known",
         takes: sideTurn(context) === undefined ? CAPABILITIES_WITHOUT_BTW : DELIVERY_CAPABILITIES,
@@ -9394,12 +9396,12 @@ function installSessionWays(
               roles: [],
             },
           }),
-      signIn: (tokens) =>
+      signIn: (tokens, chosen) =>
         brokerSignIn({
           env: process.env,
           session: () => sessionID,
           ...(tokens === undefined ? {} : { tokens }),
-          servers,
+          servers: chosen,
           connectionName: clientConnectionName(`omp-${sessionID}`, connectionBuild()),
           warn: (text) => logger.warn(`envoy: ${text}`),
           dial: natsConnectStore[NATS_CONNECT]?.connect ?? connect,

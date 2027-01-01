@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { parseRoleClaimKey, ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import type { EnvoyPresence } from "@legion/contracts/envoy-native"
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
+import type { PathServers } from "@legion/envoy-client/envoy-settings"
 import { LoggableError, messageFor } from "@legion/envoy-client/errors"
 import type { PersonIdentity } from "@legion/envoy-client/host/identity"
 import {
@@ -33,6 +34,7 @@ import type {
 } from "@legion/envoy-client/host/session-transport"
 import type { DeliveryModes } from "@legion/envoy-client/host/transport-path"
 import type { NativeClock } from "@legion/envoy-client/native/clock"
+import type { NatsServers } from "@legion/envoy-client/nats-connection"
 import type { NatsTokenFunctions } from "@legion/envoy-client/nats-credential"
 import { listenerRoleKey } from "@legion/envoy-client/transport"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
@@ -58,9 +60,11 @@ export interface NativeBuild extends NativePath {
 }
 
 export interface NativeSessionOptions extends NativeBuild {
+  readonly servers: PathServers
   readonly signIn: (
     session: string,
     tokens: NatsTokenFunctions | undefined,
+    servers: NatsServers,
   ) => ReturnType<SessionTransportSetup["signIn"]>
   readonly dialRelay: (session: string, given: RelayStart) => Promise<NativeRelay>
   readonly useStream: (connection: ChannelConnection) => void
@@ -292,6 +296,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
           listenerSocket: false,
           takesBackQueued: native.takesBackQueued,
         },
+        servers: native.servers,
         deliveryModes: native.deliveryModes(),
         harness: host.harness(runtime, stopEnds),
         told: toldIn(sessionId),
@@ -302,7 +307,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         ...(before === undefined
           ? {}
           : { replaces: { session: before.way.transport, roles: before.roles } }),
-        signIn: (tokens) => native.signIn(sessionId, tokens),
+        signIn: (tokens, servers) => native.signIn(sessionId, tokens, servers),
         presence: (takes) => host.presence(sessionId, takes),
         opened: (session) => opened(current, session),
         roleAnswered(role, isHeld) {
