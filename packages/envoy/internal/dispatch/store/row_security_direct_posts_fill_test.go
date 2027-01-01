@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // storeWithoutKeys writes as the release before the direct posts did, whose rows have no key but the defaults of the columns.
@@ -175,6 +178,43 @@ func passAgain(t *testing.T, database *Store, fills []keyFill) (written int64) {
 		}
 	}
 	return written
+}
+
+// TestAPostIsFilledOnceTheMessagesAreGone: a table is filled after each table that it takes keys from, so a step that names one
+// that is gone would wait for it.
+func TestAPostIsFilledOnceTheMessagesAreGone(t *testing.T) {
+	t.Parallel()
+	database, _ := openDirectPostStore(t)
+	fillClock(t, database)
+	for _, name := range slices.Sorted(maps.Keys(RowSecurityClasses)) {
+		for _, source := range RowSecurityClasses.takesKeysFrom(name) {
+			if slices.Contains(messageTables, source) {
+				t.Errorf("the step of %s waits for %s, which is gone", name, source)
+			}
+		}
+	}
+	id := agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.store(t, database.Pool, nil)
+	changeRow(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, 'session:' || $2::text, 1, 'btw', 'sent')`, id, agentOfPrivate)
+	rows := map[string]string{"comments": "id = $1::uuid", "comment_deliveries": "comment_id = $1::uuid"}
+	stored := map[string]string{}
+	for table, where := range rows {
+		if stored[table] = keysHeldIn(t, database, table, where, id); !strings.Contains(stored[table], directPrivate) {
+			t.Fatalf("control: the row of %s is stored with %s, want the agent's project", table, stored[table])
+		}
+		storeWithoutKeys(t, database, `update `+table+` set project_key = null, owner = null, parties = null, target_project_keys = null`)
+	}
+	changeRow(t, database, `delete from key_fills`)
+	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+		t.Fatalf("the fill does not end: %v", err)
+	}
+	if left, err := keyFillsLeft(t.Context(), database.Pool); err != nil || len(left) != 0 {
+		t.Errorf("the fill lacks %q (%v), want nothing", left, err)
+	}
+	for table, where := range rows {
+		if got := keysHeldIn(t, database, table, where, id); got != stored[table] {
+			t.Errorf("after the fill the row of %s holds %s, want %s", table, got, stored[table])
+		}
+	}
 }
 
 // TestAPassLeavesACommentThatWaitsAsItStands: a comment on a file of a conversation has no keys while the file has none,
