@@ -74,7 +74,8 @@ def change(n, mode=FILE):
 
 
 def tree_answer(files):
-    """GitHub's recursive tree: each directory and each file, with its mode, type and object."""
+    """GitHub's recursive tree, as the command keeps it: each directory and each file, with its mode,
+    type and object."""
     entries = []
     dirs = {}
     for path, (mode, b) in files.items():
@@ -82,12 +83,11 @@ def tree_answer(files):
         for i in range(1, len(parts)):
             d = "/".join(parts[:i])
             dirs.setdefault(d, {})[path] = [mode, b]
-        entries.append({"path": path, "mode": mode, "type": "blob", "sha": b, "size": 10, "url": "https://api.github.com/repos/%s/git/blobs/%s" % (REPO, b)})
+        entries.append({"path": path, "mode": mode, "type": "blob", "sha": b})
     for d, held in dirs.items():
-        t = tree(held)
-        entries.append({"path": d, "mode": "040000", "type": "tree", "sha": t, "url": "https://api.github.com/repos/%s/git/trees/%s" % (REPO, t)})
+        entries.append({"path": d, "mode": "040000", "type": "tree", "sha": tree(held)})
     entries.sort(key=lambda e: e["path"])
-    return {"sha": tree(files), "url": "https://api.github.com/repos/%s/git/trees/%s" % (REPO, tree(files)), "tree": entries, "truncated": False}
+    return {"sha": tree(files), "tree": entries, "truncated": False}
 
 
 class World:

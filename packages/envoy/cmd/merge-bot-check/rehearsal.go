@@ -13,25 +13,32 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const rehearsalDescription = `Checks rehearsal (1) of R17 in a proof repository (c-rehearsal-proof) from the bot's journal, GitHub and the bot's log.
-Evidence: Dispatch's merge-bot staging, journal and groups routes, GitHub's pull requests, commits,
-comments and Actions runs, and the bot's log (Cloud Logging) with its alert policies (Cloud Monitoring).
+Evidence: Dispatch's merge-bot staging, journal and groups routes and the comments on the members'
+issues, GitHub's pull requests, commits, trees, comparisons and Actions runs and jobs, and the bot's
+log (Cloud Logging) with its alert policies and notification channels (Cloud Monitoring).
 Each step prints FAIL or UNKNOWN lines that start with its name:
-  land        one group merged whole in land mode, each member from its staging
-  tree        after each merge, main's tree is the tree of the member's staging commit
-  planted     the member with fail-on-test-branch left with its reason, and the others ran again and merged
-  second-run  the failed run ran once more at the same staging commit, and the bot recorded both attempts before the split
+  land        one group merged whole in land mode, each member of the group from its staging
+  tree        after each merge, main's tree is the tree of the member's staging commit, and the merge is on main
+  planted     the member with fail-on-test-branch left with its reason in one Dispatch comment, and the
+              others ran again at their heads and merged after their run passed at its staging commit
+  second-run  the failed job ran once more at the same staging commit and ended before the split;
+              the bot's record of both runs is t-second-run's, so that part reads UNKNOWN
   merge-405   a merge call refused with 405 was made once more, 1 minute or more later, and merged
   silent      the member whose read GitHub left unanswered left after 10 minutes with the layers above it,
-              with a WARN line and a page, and the others merged from the same staging
+              with a WARN line and a page, and the others merged after it from the same staging
   restart     the bot restarted during a landing, and each remaining member then merged once, at its tested head
+What only the fault proxy's log holds (GitHub's unknown answer before the 405, and its answers to
+the other members during the silent wait) reads UNKNOWN: the check text does not name that log.
 A live run reads what the steps ask for until they ask for nothing new: --record writes each read,
 answer or error, and --from-file judges that record again. A live run needs DISPATCH_URL and
-DISPATCH_TOKEN, GH_TOKEN, and a Google token for the log and the alert policies.`
+DISPATCH_TOKEN, GH_TOKEN, and a Google token for the log, the alert policies and their channels.
+Build the command and run the binary: "go run" does not pass on its exit status 3.`
 
 // rehearsalRounds bounds the live reads: each round reads the keys the steps asked for and did not
 // find, and a staging chain takes one round for each commit it walks.
@@ -39,6 +46,9 @@ const rehearsalRounds = 64
 
 // googlePageLimit bounds a Cloud Logging or Cloud Monitoring list walk.
 const googlePageLimit = 1000
+
+// dispatchCommentPages bounds the walk of one issue's comments, 200 to a page.
+const dispatchCommentPages = 100
 
 // rehearsalWindowLimit bounds the window, so a live run reads a bounded number of Dispatch days.
 const rehearsalWindowLimit = 7 * 24 * time.Hour
@@ -52,7 +62,18 @@ type rehearsalRecord struct {
 	Repo  string                   `json:"repo"`
 	Since time.Time                `json:"since"`
 	Until time.Time                `json:"until"`
+	Log   rehearsalLogSource       `json:"log"`
 	Reads map[string]rehearsalRead `json:"reads"`
+}
+
+// rehearsalLogSource names the bot's log: its Google Cloud project, and the cluster, namespace and
+// container of the Dispatch process whose lines count.
+type rehearsalLogSource struct {
+	closedObject
+	Project   string `json:"project"`
+	Cluster   string `json:"cluster"`
+	Namespace string `json:"namespace"`
+	Container string `json:"container"`
 }
 
 type rehearsalRead struct {
@@ -72,10 +93,13 @@ func rehearsalCommand() subcommand {
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		fs.StringVar(&o.since, "since", "", "the start of the rehearsal, RFC 3339")
 		fs.StringVar(&o.until, "until", "", "its end, RFC 3339, after --since")
-		fs.StringVar(&o.googleTokenCommand, "google-token-command", "gcloud auth print-access-token", "a shell command that prints a Google access token for the log and alert policy reads")
+		fs.StringVar(&o.googleTokenCommand, "google-token-command", "gcloud auth print-access-token", "a shell command that prints a Google access token for the log, alert policy and channel reads")
 		fs.StringVar(&o.loggingAPI, "logging-api", "https://logging.googleapis.com", "Cloud Logging API base URL")
 		fs.StringVar(&o.monitoringAPI, "monitoring-api", "https://monitoring.googleapis.com", "Cloud Monitoring API base URL")
-		fs.StringVar(&o.logProject, "log-project", "theorem-agent-infra", "the Google Cloud project that holds the bot's log and its alert policies")
+		fs.StringVar(&o.logProject, "log-project", "theorem-agent-infra", "the Google Cloud project that holds the bot's log, its alert policies and their channels")
+		fs.StringVar(&o.logCluster, "log-cluster", "dispatch", "the cluster of the bot's Dispatch container")
+		fs.StringVar(&o.logNamespace, "log-namespace", "dispatch", "the namespace of the bot's Dispatch container")
+		fs.StringVar(&o.logContainer, "log-container", "envoy-dispatch", "the bot's Dispatch container, whose lines the log read keeps")
 	}
 	command.args = func(o *options) error {
 		if o.fromFile != "" {
@@ -86,6 +110,9 @@ func rehearsalCommand() subcommand {
 		}
 		if strings.EqualFold(o.repo, productionRepo) {
 			return fmt.Errorf("--repo names %s, the production repository: name the proof repository of the rehearsal", productionRepo)
+		}
+		if o.logProject == "" || o.logCluster == "" || o.logNamespace == "" || o.logContainer == "" {
+			return errors.New("--log-project, --log-cluster, --log-namespace and --log-container must name the bot's log")
 		}
 		_, _, err := rehearsalWindow(o.since, o.until)
 		return err
@@ -127,7 +154,8 @@ func collectRehearsal(ctx context.Context, c *apiClient, o options, r *rehearsal
 	if err != nil {
 		return err
 	}
-	*r = rehearsalRecord{Repo: o.repo, Since: since, Until: until, Reads: map[string]rehearsalRead{}}
+	*r = rehearsalRecord{Repo: o.repo, Since: since, Until: until, Reads: map[string]rehearsalRead{},
+		Log: rehearsalLogSource{Project: o.logProject, Cluster: o.logCluster, Namespace: o.logNamespace, Container: o.logContainer}}
 	g := &googleClient{http: c.http, tokenCommand: o.googleTokenCommand, logging: strings.TrimRight(o.loggingAPI, "/"),
 		monitoring: strings.TrimRight(o.monitoringAPI, "/"), project: o.logProject}
 	for round := 0; ; round++ {
@@ -153,56 +181,71 @@ func collectRehearsal(ctx context.Context, c *apiClient, o options, r *rehearsal
 }
 
 // Read keys. Each names one read, and readRehearsalKey maps it to its request.
-func rehearsalDispatchKey(route, day string) string { return "dispatch " + route + " " + day }
-func rehearsalPullKey(n int) string                 { return fmt.Sprintf("github pull %d", n) }
-func rehearsalFilesKey(n int) string                { return fmt.Sprintf("github pull %d files", n) }
-func rehearsalCommentsKey(n int) string             { return fmt.Sprintf("github issue %d comments", n) }
-func rehearsalCommitKey(sha string) string          { return "github commit " + sha }
-func rehearsalCompareKey(base, head string) string  { return "github compare " + base + "..." + head }
-func rehearsalRunKey(id int64) string               { return fmt.Sprintf("github run %d", id) }
+func rehearsalDispatchKey(route, day string) string    { return "dispatch " + route + " " + day }
+func rehearsalDispatchCommentsKey(issue string) string { return "dispatch comments " + issue }
+func rehearsalPullKey(n int) string                    { return fmt.Sprintf("github pull %d", n) }
+func rehearsalFilesKey(n int) string                   { return fmt.Sprintf("github pull %d files", n) }
+func rehearsalCommitKey(sha string) string             { return "github commit " + sha }
+func rehearsalTreeKey(sha string) string               { return "github tree " + sha }
+func rehearsalCompareKey(commit, branch string) string {
+	return "github compare " + commit + "..." + branch
+}
+func rehearsalRunKey(id int64) string { return fmt.Sprintf("github run %d", id) }
 func rehearsalAttemptKey(id int64, attempt int) string {
 	return fmt.Sprintf("github run %d attempt %d", id, attempt)
 }
+func rehearsalJobsKey(id int64, attempt int) string {
+	return fmt.Sprintf("github run %d attempt %d jobs", id, attempt)
+}
 
 const (
+	rehearsalRepoKey     = "github repo"
 	rehearsalLogKey      = "log"
 	rehearsalPoliciesKey = "alert policies"
+	rehearsalChannelsKey = "alert channels"
 )
 
-// The Dispatch routes a key names: "staging attempts" is the staging route with attempts=true,
-// which serves each push's run attempts (t-second-run).
-var rehearsalDispatchKeys = regexp.MustCompile(`^dispatch (groups|staging|staging attempts|journal) (\d{4}-\d{2}-\d{2})$`)
+var (
+	rehearsalDispatchKeys = regexp.MustCompile(`^dispatch (groups|staging|journal) (\d{4}-\d{2}-\d{2})$`)
+	rehearsalCommentsKeys = regexp.MustCompile(`^dispatch comments ([A-Za-z][A-Za-z0-9]*-\d+)$`)
+)
 
+// A GitHub route: the read a key names. A list route walks GitHub's pages; a trimmed route keeps
+// only the fields the steps read, so a large answer does not fill the record.
 type rehearsalGitHubRoute struct {
-	key  *regexp.Regexp
-	path string
-	list bool
+	key     *regexp.Regexp
+	path    string
+	list    bool
+	listKey string
+	trim    func(path string, b []byte) (json.RawMessage, error)
 }
 
 var rehearsalGitHubRoutes = []rehearsalGitHubRoute{
+	{key: regexp.MustCompile(`^github repo$`), path: "/repos/%s"},
 	{key: regexp.MustCompile(`^github pull (\d+)$`), path: "/repos/%s/pulls/%s"},
 	{key: regexp.MustCompile(`^github pull (\d+) files$`), path: "/repos/%s/pulls/%s/files", list: true},
-	{key: regexp.MustCompile(`^github issue (\d+) comments$`), path: "/repos/%s/issues/%s/comments", list: true},
 	{key: regexp.MustCompile(`^github commit ([0-9a-f]{40,64})$`), path: "/repos/%s/git/commits/%s"},
-	{key: regexp.MustCompile(`^github compare ([0-9a-f]{40,64}\.\.\.[0-9a-f]{40,64})$`), path: "/repos/%s/compare/%s"},
+	{key: regexp.MustCompile(`^github tree ([0-9a-f]{40,64})$`), path: "/repos/%s/git/trees/%s?recursive=1", trim: treeEntries},
+	{key: regexp.MustCompile(`^github compare ([0-9a-f]{40,64})\.\.\.([A-Za-z0-9._/-]+)$`), path: "/repos/%s/compare/%s...%s", trim: compareStatus},
 	{key: regexp.MustCompile(`^github run (\d+)$`), path: "/repos/%s/actions/runs/%s"},
 	{key: regexp.MustCompile(`^github run (\d+) attempt (\d+)$`), path: "/repos/%s/actions/runs/%s/attempts/%s"},
+	{key: regexp.MustCompile(`^github run (\d+) attempt (\d+) jobs$`), path: "/repos/%s/actions/runs/%s/attempts/%s/jobs", list: true, listKey: "jobs"},
 }
 
 func readRehearsalKey(ctx context.Context, c *apiClient, g *googleClient, r *rehearsalRecord, key string) (json.RawMessage, error) {
 	switch key {
 	case rehearsalLogKey:
-		return g.logEntries(ctx, rehearsalLogFilter(g.project, r.Since, r.Until))
+		return g.logEntries(ctx, rehearsalLogFilter(r.Log, r.Since, r.Until))
 	case rehearsalPoliciesKey:
 		return g.alertPolicies(ctx)
+	case rehearsalChannelsKey:
+		return g.notificationChannels(ctx)
 	}
 	if m := rehearsalDispatchKeys.FindStringSubmatch(key); m != nil {
-		route, query := m[1], url.Values{"repo": {r.Repo}, "day": {m[2]}}
-		if route == "staging attempts" {
-			route = "staging"
-			query.Set("attempts", "true")
-		}
-		return c.dispatchRaw(ctx, "merge-bot/"+route, query)
+		return c.dispatchRaw(ctx, "merge-bot/"+m[1], url.Values{"repo": {r.Repo}, "day": {m[2]}})
+	}
+	if m := rehearsalCommentsKeys.FindStringSubmatch(key); m != nil {
+		return readDispatchComments(ctx, c, m[1])
 	}
 	for _, route := range rehearsalGitHubRoutes {
 		m := route.key.FindStringSubmatch(key)
@@ -215,7 +258,7 @@ func readRehearsalKey(ctx context.Context, c *apiClient, g *googleClient, r *reh
 		}
 		path := fmt.Sprintf(route.path, args...)
 		if route.list {
-			read, err := c.readListPages(ctx, listRead{source: path}, path)
+			read, err := c.readListPages(ctx, listRead{source: path, key: route.listKey}, path)
 			if err != nil {
 				return nil, err
 			}
@@ -228,38 +271,102 @@ func readRehearsalKey(ctx context.Context, c *apiClient, g *googleClient, r *reh
 		if !json.Valid(b) {
 			return nil, fmt.Errorf("GitHub %s: invalid JSON", path)
 		}
-		if strings.Contains(path, "/compare/") {
-			return compareFiles(path, b)
+		if route.trim != nil {
+			return route.trim(path, b)
 		}
 		return b, nil
 	}
 	return nil, fmt.Errorf("no read answers the key %q", key)
 }
 
-// compareFiles keeps the files of a compare answer: its commits and patches are not read, and a
-// large range would fill the record with them.
-func compareFiles(path string, b []byte) (json.RawMessage, error) {
-	var answer struct {
-		Files json.RawMessage `json:"files"`
+// keepFields keeps the named fields of a JSON object, each as GitHub gave it.
+func keepFields(path string, b []byte, fields ...string) (map[string]json.RawMessage, error) {
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal(b, &answer); err != nil || answer == nil {
+		return nil, fmt.Errorf("GitHub %s: not a JSON object", path)
 	}
-	if err := json.Unmarshal(b, &answer); err != nil {
-		return nil, fmt.Errorf("GitHub %s: invalid JSON", path)
+	kept := map[string]json.RawMessage{}
+	for _, field := range fields {
+		if value, ok := answer[field]; ok {
+			kept[field] = value
+		}
 	}
-	var files []map[string]json.RawMessage
-	if err := json.Unmarshal(answer.Files, &files); err != nil || files == nil {
-		return json.Marshal(map[string]json.RawMessage{"files": answer.Files})
+	return kept, nil
+}
+
+// compareStatus keeps a comparison's status and counts: its commits and files are not read.
+func compareStatus(path string, b []byte) (json.RawMessage, error) {
+	kept, err := keepFields(path, b, "status", "ahead_by", "behind_by")
+	if err != nil {
+		return nil, err
 	}
-	kept := make([]map[string]json.RawMessage, 0, len(files))
-	for _, file := range files {
+	return json.Marshal(kept)
+}
+
+// treeEntries keeps a recursive tree's SHA, whether GitHub truncated it, and each entry's path,
+// mode, type and object.
+func treeEntries(path string, b []byte) (json.RawMessage, error) {
+	kept, err := keepFields(path, b, "sha", "truncated", "tree")
+	if err != nil {
+		return nil, err
+	}
+	var entries []map[string]json.RawMessage
+	if err := json.Unmarshal(kept["tree"], &entries); err != nil || entries == nil {
+		return json.Marshal(kept)
+	}
+	rows := make([]map[string]json.RawMessage, 0, len(entries))
+	for _, entry := range entries {
 		row := map[string]json.RawMessage{}
-		for _, field := range []string{"filename", "status", "sha", "previous_filename"} {
-			if value, ok := file[field]; ok {
+		for _, field := range []string{"path", "mode", "type", "sha"} {
+			if value, ok := entry[field]; ok {
 				row[field] = value
 			}
 		}
-		kept = append(kept, row)
+		rows = append(rows, row)
 	}
-	return json.Marshal(map[string]any{"files": kept})
+	out := map[string]any{"tree": rows}
+	for _, field := range []string{"sha", "truncated"} {
+		if value, ok := kept[field]; ok {
+			out[field] = value
+		}
+	}
+	return json.Marshal(out)
+}
+
+// readDispatchComments reads all of an issue's comments, 200 to a page, and keeps them as one page:
+// every item, and the total Dispatch gave.
+func readDispatchComments(ctx context.Context, c *apiClient, issue string) (json.RawMessage, error) {
+	source := "Dispatch issues/" + issue + "/comments"
+	items := []json.RawMessage{}
+	total := -1
+	for page := 0; ; page++ {
+		if page == dispatchCommentPages {
+			return nil, fmt.Errorf("%s: more than %d pages", source, dispatchCommentPages)
+		}
+		raw, err := c.dispatchRaw(ctx, "issues/"+url.PathEscape(issue)+"/comments", url.Values{"limit": {"200"}, "offset": {strconv.Itoa(len(items))}})
+		if err != nil {
+			return nil, err
+		}
+		var answer struct {
+			Items []json.RawMessage `json:"items"`
+			Total *int              `json:"total"`
+		}
+		if err := json.Unmarshal(raw, &answer); err != nil || answer.Total == nil {
+			return nil, fmt.Errorf("%s: the page holds no total", source)
+		}
+		if total >= 0 && *answer.Total != total {
+			return nil, fmt.Errorf("%s: the total changed from %d to %d while the list was read", source, total, *answer.Total)
+		}
+		total = *answer.Total
+		items = append(items, answer.Items...)
+		if len(items) >= total {
+			break
+		}
+		if len(answer.Items) == 0 {
+			return nil, fmt.Errorf("%s: an empty page at offset %d, before the total of %d", source, len(items), total)
+		}
+	}
+	return json.Marshal(map[string]any{"items": items, "total": total, "limit": 200, "offset": 0})
 }
 
 // The bot's log lines the steps read: the start of a Dispatch process and the two lines that page.
@@ -269,16 +376,17 @@ const (
 	rehearsalUntested   = "dispatch: merge bot: a merge gave an untested tree"
 )
 
-// rehearsalLogFilter selects the bot's lines in the window from the Dispatch container, in its JSON
+// rehearsalLogFilter selects the bot's lines in the window from its Dispatch container, in its JSON
 // form and in slog's text form.
-func rehearsalLogFilter(project string, since, until time.Time) string {
+func rehearsalLogFilter(source rehearsalLogSource, since, until time.Time) string {
 	var messages []string
 	for _, message := range []string{rehearsalStarting, rehearsalStandstill, rehearsalUntested} {
 		messages = append(messages, fmt.Sprintf("jsonPayload.message=%q", message), fmt.Sprintf("textPayload:%q", `msg="`+message+`"`))
 	}
-	return fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.project_id=%q AND resource.labels.cluster_name="dispatch" AND `+
-		`resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch" AND `+
-		`timestamp>=%q AND timestamp<=%q AND (%s)`, project, since.Format(time.RFC3339), until.Format(time.RFC3339), strings.Join(messages, " OR "))
+	return fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.project_id=%q AND resource.labels.cluster_name=%q AND `+
+		`resource.labels.namespace_name=%q AND resource.labels.container_name=%q AND timestamp>=%q AND timestamp<=%q AND (%s)`,
+		source.Project, source.Cluster, source.Namespace, source.Container, since.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano),
+		strings.Join(messages, " OR "))
 }
 
 // googleClient reads Cloud Logging and Cloud Monitoring with a token from tokenCommand.
@@ -342,7 +450,8 @@ func (g *googleClient) call(ctx context.Context, name, method, target string, bo
 }
 
 // googlePages walks a Google list: each page's list key and nextPageToken. An empty page may still
-// name a next page, as Cloud Logging's does while it searches a long range.
+// name a next page, as Cloud Logging's does while it searches a long range; a page may omit the
+// list key for no rows, and a list key that holds null is no list.
 func googlePages(name, key string, page func(token string) ([]byte, error)) (json.RawMessage, error) {
 	rows := []json.RawMessage{}
 	seen := map[string]bool{}
@@ -358,7 +467,7 @@ func googlePages(name, key string, page func(token string) ([]byte, error)) (jso
 		}
 		if raw, listed := answer[key]; listed {
 			var more []json.RawMessage
-			if err := json.Unmarshal(raw, &more); err != nil {
+			if err := json.Unmarshal(raw, &more); err != nil || more == nil {
 				return nil, fmt.Errorf("%s: %s is not a list", name, key)
 			}
 			rows = append(rows, more...)
@@ -394,15 +503,22 @@ func (g *googleClient) logEntries(ctx context.Context, filter string) (json.RawM
 	})
 }
 
-func (g *googleClient) alertPolicies(ctx context.Context) (json.RawMessage, error) {
-	const name = "Cloud Monitoring alertPolicies.list"
-	return googlePages(name, "alertPolicies", func(token string) ([]byte, error) {
+func (g *googleClient) monitoringList(ctx context.Context, name, resource, key string) (json.RawMessage, error) {
+	return googlePages(name, key, func(token string) ([]byte, error) {
 		query := url.Values{"pageSize": {"1000"}}
 		if token != "" {
 			query.Set("pageToken", token)
 		}
-		return g.call(ctx, name, http.MethodGet, g.monitoring+"/v3/projects/"+url.PathEscape(g.project)+"/alertPolicies?"+query.Encode(), nil)
+		return g.call(ctx, name, http.MethodGet, g.monitoring+"/v3/projects/"+url.PathEscape(g.project)+"/"+resource+"?"+query.Encode(), nil)
 	})
+}
+
+func (g *googleClient) alertPolicies(ctx context.Context) (json.RawMessage, error) {
+	return g.monitoringList(ctx, "Cloud Monitoring alertPolicies.list", "alertPolicies", "alertPolicies")
+}
+
+func (g *googleClient) notificationChannels(ctx context.Context) (json.RawMessage, error) {
+	return g.monitoringList(ctx, "Cloud Monitoring notificationChannels.list", "notificationChannels", "notificationChannels")
 }
 
 // gapError names the first gap of a strict decode, and how many more there are.

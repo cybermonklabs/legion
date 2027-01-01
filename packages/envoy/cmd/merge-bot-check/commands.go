@@ -17,6 +17,7 @@ type options struct {
 	sharedCache                                                          string
 	githubTokenCommand                                                   string
 	googleTokenCommand, loggingAPI, monitoringAPI, logProject            string
+	logCluster, logNamespace, logContainer                               string
 	jobMinutesFile                                                       string
 	mainRef                                                              string
 	sourceManifest                                                       string

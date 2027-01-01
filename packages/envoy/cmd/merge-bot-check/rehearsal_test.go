@@ -451,6 +451,20 @@ func TestRehearsalReadsARepositoryNamedCompare(t *testing.T) {
 	}
 }
 
+// The log read names the bot's container from the record, and the window's bounds to the
+// fraction of a second.
+func TestRehearsalLogFilterNamesTheSourceAndExactBounds(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2027, 1, 2, 10, 0, 0, 500_000_000, time.UTC)
+	filter := rehearsalLogFilter(rehearsalLogSource{Project: "p", Cluster: "c", Namespace: "n", Container: "k"}, since, since.Add(time.Hour))
+	for _, want := range []string{`resource.labels.project_id="p"`, `resource.labels.cluster_name="c"`, `resource.labels.namespace_name="n"`,
+		`resource.labels.container_name="k"`, `timestamp>="2027-01-02T10:00:00.5Z"`, `timestamp<="2027-01-02T11:00:00.5Z"`} {
+		if !strings.Contains(filter, want) {
+			t.Errorf("the filter lacks %s: %s", want, filter)
+		}
+	}
+}
+
 // A Google list whose list key is null is no list: it reads as an error, where an empty list reads
 // as no rows.
 func TestRehearsalGooglePagesRefusesANullList(t *testing.T) {
@@ -508,6 +522,9 @@ func TestRehearsalShapesHoldDispatchsPublishedSchemas(t *testing.T) {
 		{"MergeBotJournalLayerV2", reflect.TypeFor[rehearsalLayer]()},
 		{"MergeBotGroupsV2", reflect.TypeFor[rehearsalGroups]()},
 		{"MergeBotGroupV2", reflect.TypeFor[rehearsalGroup]()},
+		{"PageOfShapedComment", reflect.TypeFor[rehearsalDispatchComments]()},
+		{"CommentWithTrees", reflect.TypeFor[rehearsalDispatchComment]()},
+		{"Actor", reflect.TypeFor[rehearsalActor]()},
 	} {
 		t.Run(tc.schema, func(t *testing.T) {
 			t.Parallel()
