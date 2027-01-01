@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -44,7 +45,21 @@ func (g *snippetAuthorityGitHub) failAfterNextRequest() {
 func (g *snippetAuthorityGitHub) omitRepositoryID() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.withoutID = true
+	g.repositoryID = 0
+}
+
+const laterRepositoryID = 4141
+
+func (g *snippetAuthorityGitHub) passNameOn() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.repositoryID, g.visibility = laterRepositoryID, "PUBLIC"
+}
+
+func (g *snippetAuthorityGitHub) deny(token string, denied bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.denied[token] = denied
 }
 
 func (rig *snippetAuthorityRig) begin(t *testing.T, process int, person, ref, path string) <-chan *httptest.ResponseRecorder {
@@ -85,6 +100,8 @@ func TestAReadThatLearnsItsRepositoryIsPrivateSendsNobodyWithoutAccessItsLines(t
 			stored: true, then: (*snippetAuthorityGitHub).failAfterNextRequest},
 		{name: "from an answer without the repository's id", ref: apitest.SnippetBranchHead, otherRef: apitest.SnippetBranchHead, otherPath: "public.go",
 			then: (*snippetAuthorityGitHub).omitRepositoryID},
+		{name: "as a recheck of a stored file, from an answer without the repository's id", ref: apitest.SnippetBranchHead, otherRef: apitest.SnippetBranchHead, otherPath: "public.go",
+			stored: true, then: (*snippetAuthorityGitHub).omitRepositoryID},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -99,7 +116,7 @@ func TestAReadThatLearnsItsRepositoryIsPrivateSendsNobodyWithoutAccessItsLines(t
 			private := rig.begin(t, 0, "bob", row.ref, "private.go")
 			testwait.Receive(t, "the first read, which has its claim, to ask for its token", asked)
 			if row.invalidated {
-				apitest.SeedExec(t, rig.database, "repository invalidation", `update github_repository_generations set generation = generation + 1 where repository = $1`, apitest.SnippetRepository)
+				endSnippetAuthority(t, rig, dispatchgithub.AuthorityChange{RepositoryIDs: []int64{3130}}, false)
 			}
 			public, _ := testserver.SnippetAnswer(t, rig.response(t, 1, "bob", row.otherRef, row.otherPath))
 			requireLines(t, public, apitest.SnippetBranchHead, 10, 12)
@@ -201,6 +218,73 @@ func TestAReadOfAReopenedRepositorySendsItsLinesThoughAnEarlierReadOfTheSameFile
 	requireLines(t, answer, apitest.SnippetBranchHead, 10, 12)
 }
 
+func TestALinkGivesNoLineOfTheRepositoryThatHadTheNameBefore(t *testing.T) {
+	t.Parallel()
+	requireNoOldLine := func(t *testing.T, rig *snippetAuthorityRig, process int) {
+		t.Helper()
+		for range 2 {
+			if _, body := testserver.SnippetAnswer(t, rig.response(t, process, "bob", apitest.SnippetCommit, "private.go")); strings.Contains(body, `"line `) {
+				t.Errorf("process %d gives a reader with no GitHub account a line of the private repository that had the name before: %s", process, body)
+			}
+		}
+	}
+	learnTheLaterRepository := func(t *testing.T, rig *snippetAuthorityRig) {
+		t.Helper()
+		endSnippetAuthority(t, rig, dispatchgithub.AuthorityChange{RepositoryIDs: []int64{3130}}, false)
+		rig.github.passNameOn()
+		if _, body := testserver.SnippetAnswer(t, rig.response(t, 1, "bob", apitest.SnippetCommit, "public.go")); !strings.Contains(body, `"later 10"`) {
+			t.Fatalf("the reader of the repository that has the name now gets %s, want its lines", body)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		process int
+		between func(t *testing.T, rig *snippetAuthorityRig)
+	}{
+		{name: "from the database", process: 1},
+		{name: "from the memory of a process", process: 0},
+		{name: "from the database, after the name was free for a time", process: 1, between: func(t *testing.T, rig *snippetAuthorityRig) {
+			endSnippetAuthority(t, rig, dispatchgithub.AuthorityChange{RepositoryIDs: []int64{3130}}, false)
+			rig.github.deny("ghs_authority", true)
+			answer, body := testserver.SnippetAnswer(t, rig.response(t, 1, "bob", apitest.SnippetCommit, "private.go"))
+			requireNoSnippet(t, "a reader while no repository has the name", answer, body)
+			rig.github.deny("ghs_authority", false)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSnippetAuthorityRig(t, "PRIVATE")
+			rig.Connect(t, "alice", 10)
+			answer, _ := testserver.SnippetAnswer(t, rig.response(t, 0, "alice", apitest.SnippetCommit, "private.go"))
+			requireLines(t, answer, apitest.SnippetCommit, 10, 12)
+			if row.between != nil {
+				row.between(t, rig)
+			}
+			learnTheLaterRepository(t, rig)
+			requireNoOldLine(t, rig, row.process)
+		})
+	}
+	t.Run("held by a request while the name passes on", func(t *testing.T) {
+		t.Parallel()
+		rig := newSnippetAuthorityRig(t, "PRIVATE")
+		rig.Connect(t, "alice", 10)
+		answered, deliver := rig.github.Hold("ghs_authority")
+		defer deliver()
+		held := rig.begin(t, 0, "bob", apitest.SnippetCommit, "private.go")
+		testwait.Receive(t, "GitHub's answer on the private repository", answered)
+		rig.github.passNameOn()
+		if _, body := testserver.SnippetAnswer(t, rig.response(t, 1, "alice", apitest.SnippetCommit, "public.go")); !strings.Contains(body, `"later 10"`) {
+			t.Fatalf("the reader of the repository that has the name now gets %s, want its lines", body)
+		}
+		deliver()
+		answer, body := testserver.SnippetAnswer(t, testwait.Receive(t, "the held request's answer", held))
+		requireNoSnippet(t, "the request that held a file of the private repository", answer, body)
+		for process := range rig.handlers {
+			requireNoOldLine(t, rig, process)
+		}
+	})
+}
+
 func TestAReadSendsItsLinesThoughItsEvidenceEndsAtEveryRequestToGitHub(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
@@ -209,7 +293,7 @@ func TestAReadSendsItsLinesThoughItsEvidenceEndsAtEveryRequestToGitHub(t *testin
 	read := rig.begin(t, 0, "bob", apitest.SnippetCommit, "main.go")
 	for range 4 {
 		testwait.Receive(t, "the read's next request to GitHub", arrived)
-		apitest.SeedExec(t, rig.database, "repository invalidation", `update github_repository_generations set generation = generation + 1 where repository = $1`, apitest.SnippetRepository)
+		endSnippetAuthority(t, rig, dispatchgithub.AuthorityChange{RepositoryIDs: []int64{3130}}, false)
 		nextArrived, releaseNext := rig.github.Hold("*")
 		release()
 		arrived, release = nextArrived, releaseNext
