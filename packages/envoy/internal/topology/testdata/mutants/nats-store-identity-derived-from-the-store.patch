@@ -4,7 +4,7 @@
 # must fail: TestAStoresIdentity/IsTheLastOneWhereTwoAppliesGiveItAtOnce
 --- a/packages/envoy/internal/topology/identity.go
 +++ b/packages/envoy/internal/topology/identity.go
-@@ -18,6 +18,6 @@
+@@ -19,7 +19,7 @@
  	if given == nil {
  		given = map[string]string{}
  	}
@@ -12,3 +12,4 @@
 +	given[topology.StreamIDMetadataKey] = id.Keyed("the store")
  	return given
  }
+ 

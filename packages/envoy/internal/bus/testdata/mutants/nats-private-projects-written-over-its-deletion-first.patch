@@ -3,7 +3,7 @@
 # must fail: TestAProjectIsMadePrivateAgainWhereTheLeaderCannotOpenItsDeletion
 --- a/packages/envoy/internal/bus/private_projects_writer.go
 +++ b/packages/envoy/internal/bus/private_projects_writer.go
-@@ -367,9 +367,6 @@
+@@ -373,9 +373,6 @@
  	value := []byte(strconv.FormatInt(says.Newest, 10) + " " + says.NewestState)
  	if read := cmp.Or(at, deletedAt); read != 0 {
  		_, err := p.kv.UpdateWithin(ctx, project, value, read)
@@ -12,4 +12,4 @@
 -		}
  		return err
  	}
- 	series, subject := PrivateProjectsUnreadableSeries(), "$KV."+PrivateProjectsBucket+"."+project
+ 	var refused error

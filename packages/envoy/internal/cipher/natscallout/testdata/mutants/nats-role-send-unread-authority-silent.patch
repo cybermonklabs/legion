@@ -3,9 +3,9 @@
 # must fail: TestAnAuthorityThatCannotBeReadIsLoggedWithItsSession/unknown-field
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -452,7 +452,7 @@
- 	} else if decision.HoldUnknown != nil {
- 		a.unknownHolds.add(labelHoldUnknown, func() string { return decision.Name + " from " + req.Host + ": " + decision.HoldUnknown.Error() })
+@@ -441,7 +441,7 @@
+ 			a.sessions.add(refused.Session, refused.Label)
+ 		}
  	}
 -	if decision.UnreadAuthority != nil {
 +	if false {

@@ -230,6 +230,18 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 	}
 }
 
+func TestAStepThatIsNotCarriedIsRefused(t *testing.T) {
+	t.Parallel()
+	listener, jsread := serviceOccupant(config.NATSListener), serviceOccupant(config.NATSJSRead)
+	r := newPlacementRig(t, config.NATSListener, config.NATSJSRead)
+	step, err := natslayout.StepFromTags([]string{natslayout.StepTag(natslayout.StepNative)})
+	require.NoError(t, err)
+	require.Equal(t, natslayout.StepNative, step, "the declaration knows the step")
+	for _, occupant := range []natslayout.Occupant{listener, jsread, sessionOccupant} {
+		r.refusedAs(t, "layout_unknown", occupant, natslayout.StepTag(natslayout.StepNative))
+	}
+}
+
 // Each step this release carries places every session in CLIENTS, where no client may publish on
 // catch-up's session subjects (TestNoAdmittedKindPublishesACatchupSession), so a session on native is
 // refused there. With no step tag it is admitted. A session on legacy and a program too old for native,
