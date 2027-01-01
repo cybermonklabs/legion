@@ -67,7 +67,7 @@ export function dispatch_results() {
       "A gap in the record or missing suite facts that affect the run name return read_failed, even if the record contains a run. " +
       "\n\nDispatch reads again when a push changes the head. " +
       "Read each head's `Pull request line:` and the run's conclusion, output and URL when available. " +
-      "The line says `the CI run the check names` if it cannot include the full run name. " +
+      "The line keeps the complete CI run name, or says `the CI run the check names` if the name holds a detected credential or cannot be scanned in full. " +
       "An unfinished, neutral, skipped, cancelled or missing run supplies no result. A failed GitHub CI read in legacy mode is github_unreadable. " +
       "With no eligible head, the check reports no_head and prints no pull request line. " +
       "\n\nUse --project and --commit for stored CI results from jobs or Dispatch's reads of their runs. " +

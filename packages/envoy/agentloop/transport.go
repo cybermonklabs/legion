@@ -12,11 +12,13 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -36,6 +38,10 @@ type modelTransport struct {
 	posted      atomic.Pointer[string]
 	deployment  string
 	streamLimit int64
+	idled       atomic.Bool
+	meter       *attemptMeter
+	sentTokens  atomic.Int64
+	replyBytes  atomic.Int64
 	tooLarge    atomic.Bool
 	status      atomic.Int32
 	named       atomic.Int64
@@ -137,27 +143,16 @@ const defaultRetryWait = time.Second
 func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	posted := req.URL.String()
 	t.posted.Store(&posted)
-	var body []byte
-	if req.Body != nil {
-		var err error
-		body, err = io.ReadAll(req.Body)
-		_ = req.Body.Close()
+	body, size := &sentBody{first: req.Body, reopen: req.GetBody}, req.ContentLength
+	if body.first == nil || body.reopen == nil || t.prompt != nil || t.final != nil || t.tools.choice != nil ||
+		(t.meter != nil && size < 0) {
+		wire, err := t.prepareBody(req)
 		if err != nil {
 			return nil, err
 		}
+		body, size = &sentBody{reopen: wire.reopen}, wire.size()
 	}
-	if t.prompt != nil {
-		var err error
-		body, err = t.prompt.apply(body)
-		if err != nil {
-			return nil, &ownFailure{err}
-		}
-	}
-	body = t.inFinalOrder(body)
-	body, err := t.tools.apply(body)
-	if err != nil {
-		return nil, &ownFailure{err}
-	}
+	defer body.release()
 	betas, err := t.tools.betas(req.Header)
 	if err != nil {
 		return nil, &ownFailure{err}
@@ -176,10 +171,19 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 				return nil, &ownFailure{fmt.Errorf("reading the %s token: %w", t.kind, err)}
 			}
 		}
-		r := req.Clone(ctx)
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		r.ContentLength = int64(len(body))
-		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+		wireCtx, cancel := context.WithCancel(ctx)
+		var sent atomic.Bool
+		if t.meter != nil {
+			wireCtx = httptrace.WithClientTrace(wireCtx, &httptrace.ClientTrace{
+				WroteRequest: func(info httptrace.WroteRequestInfo) { sent.Store(info.Err == nil) },
+			})
+		}
+		r := req.Clone(wireCtx)
+		if r.Body, err = body.open(); err != nil {
+			cancel()
+			return nil, err
+		}
+		r.ContentLength, r.GetBody = size, body.open
 		switch t.kind {
 		case AnthropicMessages:
 			r.Header.Set("X-Api-Key", key)
@@ -206,8 +210,9 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			r.URL.RawQuery = q.Encode()
 		}
 		resp, err := t.base.RoundTrip(r)
-		if attempt == 0 && err == nil && resp.StatusCode == http.StatusUnauthorized {
-			_, _ = io.Copy(io.Discard, resp.Body)
+		noRetry := err == nil && resp.Header.Get("X-Should-Retry") == "false"
+		if attempt == 0 && err == nil && resp.StatusCode == http.StatusUnauthorized && !noRetry {
+			cancel()
 			_ = resp.Body.Close()
 			unauthorized = true
 			continue
@@ -216,14 +221,17 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			t.status.Store(int32(resp.StatusCode))
 		}
 		wait, retry := retryable(resp, err, t.clock)
-		retry = retry && attempt == 0 && waitable(ctx, wait, t.clock, t.end)
+		retry = retry && !noRetry && attempt == 0 && waitable(ctx, wait, t.clock, t.end)
 		limited := err == nil && resp.StatusCode == http.StatusTooManyRequests
 		if limited {
 			t.rateLimited(attempt, wait, retry)
 		}
+		if err != nil && sent.Load() {
+			t.sentTokens.Add(int64(estimatedTokens(int(size))))
+		}
 		if retry {
+			cancel()
 			if resp != nil {
-				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 			}
 			if !t.pause(ctx, wait, limited) {
@@ -232,11 +240,13 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			continue
 		}
 		if err != nil {
+			cancel()
 			return nil, err
 		}
+		resp.Body = t.watchIdle(wireCtx, cancel, resp.Body)
 		if resp.StatusCode/100 != 2 {
 			t.peekFilter(resp)
-			if httpoutage.Is(resp.StatusCode) {
+			if retryStatus(resp) {
 				if wait, named := serverwait.Read(resp.Header, t.clock.Now()); named {
 					t.named.Store(int64(wait))
 				}
@@ -248,8 +258,100 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if anthropicKind(t.kind) && resp.StatusCode/100 == 2 {
 			resp.Body = &stopCheckedBody{ReadCloser: resp.Body}
 		}
+		if t.meter != nil && resp.StatusCode/100 == 2 {
+			t.replyBytes.Store(size)
+			resp.Body = &meterBody{ReadCloser: resp.Body, meter: t.meter}
+		}
 		return resp, nil
 	}
+}
+
+func (t *modelTransport) prepareBody(req *http.Request) (wireBody, error) {
+	var body []byte
+	if req.Body != nil {
+		buf := bytes.NewBuffer(make([]byte, 0, max(req.ContentLength, 0)+bytes.MinRead))
+		_, err := buf.ReadFrom(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return wireBody{}, err
+		}
+		body = buf.Bytes()
+	}
+	body, err := t.tools.apply(t.inFinalOrder(body))
+	if err != nil {
+		return wireBody{}, &ownFailure{err}
+	}
+	if t.prompt != nil {
+		assembled, err := t.prompt.apply(body)
+		if err != nil {
+			return wireBody{}, &ownFailure{err}
+		}
+		return assembled, nil
+	}
+	return wireBody{body: body}, nil
+}
+
+type sentBody struct {
+	mu     sync.Mutex
+	first  io.ReadCloser
+	reopen func() (io.ReadCloser, error)
+}
+
+var errBodyReleased = errors.New("agentloop: the request body was read after its call ended")
+
+func (b *sentBody) open() (io.ReadCloser, error) {
+	b.mu.Lock()
+	rc, reopen := b.first, b.reopen
+	b.first = nil
+	b.mu.Unlock()
+	if rc == nil {
+		if reopen == nil {
+			return nil, errBodyReleased
+		}
+		var err error
+		if rc, err = reopen(); err != nil {
+			return nil, err
+		}
+	}
+	if rc == http.NoBody {
+		return rc, nil
+	}
+	return &attemptBody{rc: rc}, nil
+}
+
+func (b *sentBody) release() {
+	b.mu.Lock()
+	first := b.first
+	b.first, b.reopen = nil, nil
+	b.mu.Unlock()
+	if first != nil {
+		_ = first.Close()
+	}
+}
+
+type attemptBody struct {
+	mu sync.Mutex
+	rc io.ReadCloser
+}
+
+func (b *attemptBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.rc == nil {
+		return 0, errBodyReleased
+	}
+	return b.rc.Read(p)
+}
+
+func (b *attemptBody) Close() error {
+	b.mu.Lock()
+	rc := b.rc
+	b.rc = nil
+	b.mu.Unlock()
+	if rc == nil {
+		return nil
+	}
+	return rc.Close()
 }
 
 func (t *modelTransport) pause(ctx context.Context, wait time.Duration, limited bool) bool {
@@ -679,13 +781,18 @@ func retryable(resp *http.Response, err error, c Clock) (time.Duration, bool) {
 	if err != nil {
 		return defaultRetryWait, !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 	}
-	if !httpoutage.Is(resp.StatusCode) {
+	if !retryStatus(resp) {
 		return 0, false
 	}
 	if wait, named := serverwait.Read(resp.Header, c.Now()); named {
 		return wait, true
 	}
 	return defaultRetryWait, true
+}
+
+func retryStatus(resp *http.Response) bool {
+	return httpoutage.Is(resp.StatusCode) ||
+		resp.StatusCode >= http.StatusBadRequest && resp.Header.Get("X-Should-Retry") == "true"
 }
 
 func waitable(ctx context.Context, wait time.Duration, c Clock, end time.Time) bool {

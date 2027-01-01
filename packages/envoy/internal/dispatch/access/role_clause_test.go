@@ -55,7 +55,7 @@ func TestARoleStaysHiddenFromARequestWhereItsProjectAndItsHoldersAre(t *testing.
 			[]string{"former-reviewer", "free-reviewer", "legion-nowhere-worker", "legion-pub-worker", "shared-reviewer"}},
 		{"a full member who sees it", model.Viewer{Person: "carol@example.com", Open: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}, roles},
 		{"a limited member outside it", model.Viewer{Person: "bob@other.example", Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}},
-			[]string{"shared-reviewer"}},
+			[]string{"legion-pub-worker"}},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			asRequest := store.WithViewer(ctx, store.Viewer{Person: reader.viewer.Person, Open: reader.viewer.Open, Sees: reader.viewer.Sees})

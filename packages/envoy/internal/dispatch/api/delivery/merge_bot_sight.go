@@ -29,7 +29,7 @@ func readMergeBotSight(ctx context.Context, q store.Queryer, viewer model.Viewer
 		numbers = append(numbers, pull.Number)
 	}
 	slices.Sort(numbers)
-	sights, err := core.PullRequestSights(ctx, q, viewer, repo, slices.Compact(numbers))
+	sights, err := core.RepositoryPullRequestSights(ctx, q, viewer, repo, slices.Compact(numbers))
 	if err != nil {
 		return mergeBotSight{}, err
 	}
