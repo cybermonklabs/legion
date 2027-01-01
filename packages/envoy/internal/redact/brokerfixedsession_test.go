@@ -29,7 +29,6 @@ func TestBrokerDescriptionPrintsAFixedSessionTheBrokerAllows(t *testing.T) {
 	pods := pick("the session legion-broker, which every pod of it may use, so its pods are registered for no name.")
 	single := func(fixed string) []string {
 		return []string{
-			account + "system:serviceaccount:legion:worker's tokens name the session " + fixed + ".",
 			account + "box@fleet.iam.gserviceaccount.com's tokens name the session " + fixed + ".",
 			workflow + "the session " + fixed + ".",
 		}

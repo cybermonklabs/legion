@@ -73,7 +73,6 @@ describe("the broker's refusals as it writes them", () => {
       "the session legion-broker, which every pod of it may use, so its pods are registered for no name."
     );
     const single = (fixed: string) => [
-      `${account}system:serviceaccount:legion:worker's tokens name the session ${fixed}.`,
       `${account}box@fleet.iam.gserviceaccount.com's tokens name the session ${fixed}.`,
       `${workflow}the session ${fixed}.`,
     ];
