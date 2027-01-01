@@ -665,6 +665,8 @@ var (
 
 	FillRelatedItemsForTest = fillRelatedItems
 
+	ReadRelatedHiddenKeyWordsForTest = readRelatedHiddenKeyWords
+
 	RelatedAskStatesForTest                  = relatedAskStates
 	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
 	RelatedMatchArgumentsForTest             = relatedMatchArguments

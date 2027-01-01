@@ -3,6 +3,7 @@
 package search_test
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -89,12 +92,24 @@ func (w statusLinesWorld) readers(t *testing.T) map[string]model.Viewer {
 
 func (w statusLinesWorld) counts(t *testing.T, viewer model.Viewer, lexemes []string) map[string]int {
 	t.Helper()
-	_, df, err := searchkit.ReadRelatedTermCountsForTest(t.Context(), api.ServerDepsForTest(w.rig.Served).Store.Pool, apitest.BrokerTestProject,
-		lexemes, searchkit.RelatedExclusionForTest{}, viewer)
+	return w.countsOn(t, t.Context(), api.ServerDepsForTest(w.rig.Served).Store, viewer, lexemes)
+}
+
+func (w statusLinesWorld) countsOn(t *testing.T, ctx context.Context, database *store.Store, viewer model.Viewer, lexemes []string) map[string]int {
+	t.Helper()
+	_, df, err := searchkit.ReadRelatedTermCountsForTest(ctx, database.Pool, apitest.BrokerTestProject, lexemes, searchkit.RelatedExclusionForTest{}, viewer)
 	if err != nil {
 		t.Fatalf("count %v: %v", lexemes, err)
 	}
 	return df
+}
+
+func (w statusLinesWorld) countsOnRequests(t *testing.T, requests *store.Store, roles *storetest.RequestRoles, name string, viewer model.Viewer, lexemes []string) map[string]int {
+	t.Helper()
+	ctx := roles.Watch(store.WithViewer(t.Context(), store.Viewer{
+		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open,
+	}), "the count of "+name)
+	return w.countsOn(t, ctx, requests, viewer, lexemes)
 }
 
 func (w statusLinesWorld) picks(t *testing.T, viewer model.Viewer, title, text string) string {
@@ -118,7 +133,8 @@ func (w statusLinesWorld) picks(t *testing.T, viewer model.Viewer, title, text s
 // shows that reader, in no item. The server and the project's owner count both rare words in one item
 // and "issue" in none. Each path holds: on the kept counts and on the live count of a listed project,
 // where the private project's key makes a word (PRIV) and where it makes none (THE, an English stop
-// word).
+// word). The owner and the other reader get the same counts from a request store, where the row
+// policies hide the private project, and its transactions run as the request role.
 func TestAStatusLineOfAHiddenIssueCountsAsAMissingLine(t *testing.T) {
 	t.Parallel()
 	lexemes := []string{"lantern", "gristmoor", "tallowmer", "issu"}
@@ -138,14 +154,22 @@ func TestAStatusLineOfAHiddenIssueCountsAsAMissingLine(t *testing.T) {
 			})
 			w.settle(t, path.listed)
 			readers := w.readers(t)
-			for _, name := range slices.Sorted(maps.Keys(readers)) {
-				df := w.counts(t, readers[name], lexemes)
+			requireCounts := func(on, name string, df map[string]int) {
+				t.Helper()
 				for _, lexeme := range lexemes {
 					if df[lexeme] != want[name][lexeme] {
-						t.Errorf("%s counts %q in %d items, want %d (all counts %v)", name, lexeme, df[lexeme], want[name][lexeme], df)
+						t.Errorf("%s, %s counts %q in %d items, want %d (all counts %v)", on, name, lexeme, df[lexeme], want[name][lexeme], df)
 					}
 				}
 			}
+			for _, name := range slices.Sorted(maps.Keys(readers)) {
+				requireCounts("on the owner's pool", name, w.counts(t, readers[name], lexemes))
+			}
+			requests, roles := storetest.Request(t, w.rig.Database), &storetest.RequestRoles{}
+			for _, name := range []string{statusLinesOwner, statusLinesOutsider} {
+				requireCounts("on a request store", name, w.countsOnRequests(t, requests, roles, name, readers[name], lexemes))
+			}
+			roles.Require(t, "the counts on a request store", store.RequestRole)
 		})
 	}
 }
@@ -194,30 +218,33 @@ func TestTheHiddenTextOfAStatusLineChangesNoCountOrPick(t *testing.T) {
 	}
 }
 
-// TestTheTermsStepReadsOnlyTheStatusLinesThatHoldAPickedWord: BRK holds 3,000 items that hold the
-// text's words and 200 status comments that each name an issue of a private project on a line of its
-// own: half name an issue of PRIV, whose key makes a word, and half an issue of THE, whose key makes
-// none. The server sends the kept-count statement that it sent before. The owner and the reader who
-// sees neither project send the statement that subtracts hidden lines. That statement reads
-// search_items by its indexes alone, and reads fewer rows of it than the project's other items: only
-// the status comments that hold a picked word. The control is the hidden lines' word, which the server
-// and the owner count in every status comment and the other reader in none.
-func TestTheTermsStepReadsOnlyTheStatusLinesThatHoldAPickedWord(t *testing.T) {
+// TestTheTermsStepReadsOnlyTheStatusLinesThatHoldAPickedWordAndAHiddenKey: BRK holds 3,000 items that
+// hold the text's words and three sets of status comments: 40 name an issue of PRIV beside a rare word,
+// 160 name an issue of PRIV without it, and 160 name an issue of BRK beside it. The server sends the
+// kept-count statement that it sent before. The owner and the reader who does not see PRIV send the
+// statement that subtracts hidden lines. That statement reads search_items by its indexes alone, and
+// reads fewer rows of it than either set of 160: only the status comments that hold a picked word and a
+// word of the key of a project that the reader does not see. The control is the rare word, which the
+// server and the owner count in 200 status comments and the other reader in 160.
+func TestTheTermsStepReadsOnlyTheStatusLinesThatHoldAPickedWordAndAHiddenKey(t *testing.T) {
 	t.Parallel()
-	const items, perProject = 3000, 100
+	const items, hiddenPicked, apart = 3000, 40, 160
 	trace := &apitest.StatementTrace{}
-	line := func(hidden string) string {
-		return "Dispatch changed the issues below.\n\n- " + hidden + " moved from `vexmarrow` to `done` (`include_children`)"
+	line := func(key, status string) string {
+		return "Dispatch changed the issues below.\n\n- " + key + " moved from `" + status + "` to `done` (`include_children`)"
 	}
-	w := newStatusLinesWorld(t, testserver.TestServerOptions{Tracer: trace}, statusLinesKeyless, func(hidden, _ string) string { return line(hidden) })
-	private := w.rig.Issue(t, apitest.PrivateTestProject, "Ledger kept apart", nil)
-	w.rig.MakePrivate(t)
-	for index := range 2*perProject - 1 {
-		hidden := w.hidden
-		if index < perProject {
-			hidden = private
+	w := newStatusLinesWorld(t, testserver.TestServerOptions{Tracer: trace}, apitest.PrivateTestProject,
+		func(hidden, _ string) string { return line(hidden, "vexmarrow") })
+	for index := range hiddenPicked - 1 + 2*apart {
+		key, status := w.hidden, "vexmarrow"
+		switch {
+		case index < hiddenPicked-1:
+		case index < hiddenPicked-1+apart:
+			status = "review"
+		default:
+			key = w.visible
 		}
-		testserver.StoreLegacyStatusComment(t, w.rig, w.parent, line(hidden))
+		testserver.StoreLegacyStatusComment(t, w.rig, w.parent, line(key, status))
 	}
 	w.settle(t, false)
 	home := apitest.BrokerTestProject
@@ -232,7 +259,7 @@ func TestTheTermsStepReadsOnlyTheStatusLinesThatHoldAPickedWord(t *testing.T) {
 		statusLinesOwner:    searchkit.RelatedTermShownSetSQLForTest,
 		statusLinesOutsider: searchkit.RelatedTermShownSetSQLForTest,
 	}
-	wantHidden := map[string]int{statusLinesServer: 2 * perProject, statusLinesOwner: 2 * perProject, statusLinesOutsider: 0}
+	wantRare := map[string]int{statusLinesServer: hiddenPicked + apart, statusLinesOwner: hiddenPicked + apart, statusLinesOutsider: apart}
 	kept := []string{searchkit.RelatedTermSetSQLForTest, searchkit.RelatedTermShownSetSQLForTest,
 		searchkit.RelatedTermCountsSQLForTest, searchkit.RelatedTermShownCountsSQLForTest}
 	readers := w.readers(t)
@@ -247,12 +274,16 @@ func TestTheTermsStepReadsOnlyTheStatusLinesThatHoldAPickedWord(t *testing.T) {
 				t.Errorf("%s, %s: the count sent %d of the terms step's statements, want the one that %s sends", text, name, len(sent), name)
 				continue
 			}
-			if slices.Contains(lexemes, "vexmarrow") && df["vexmarrow"] != wantHidden[name] {
-				t.Errorf("%s counts the hidden lines' word in %d items, want %d (all counts %v)", name, df["vexmarrow"], wantHidden[name], df)
+			if slices.Contains(lexemes, "vexmarrow") && df["vexmarrow"] != wantRare[name] {
+				t.Errorf("%s counts the rare word in %d items, want %d (all counts %v)", name, df["vexmarrow"], wantRare[name], df)
 			}
 			arguments := []any{lexemes, home, "", nil}
 			if sent[0] == searchkit.RelatedTermShownSetSQLForTest {
-				arguments = append(arguments, access.VisibilityArgument(viewer))
+				words, keyless, err := searchkit.ReadRelatedHiddenKeyWordsForTest(t.Context(), w.rig.Database.Pool, viewer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				arguments = append(arguments, access.VisibilityArgument(viewer), words, keyless)
 			}
 			plan, raw := apitest.AnalyzePlan(t, w.rig.Database, sent[0], arguments...)
 			for _, node := range plan.EveryNode() {
@@ -262,9 +293,9 @@ func TestTheTermsStepReadsOnlyTheStatusLinesThatHoldAPickedWord(t *testing.T) {
 			}
 			rows := plan.RowsRead("search_items")
 			t.Logf("%s, %s: %.0f rows of search_items read in %.3f ms", text, name, rows, plan.TotalTime)
-			if rows >= items/3 {
-				t.Errorf("%s, %s: the statement reads %.0f rows of search_items, want fewer than %d: no more than the status comments that hold a picked word:\n%s",
-					text, name, rows, items/3, raw)
+			if rows >= apart {
+				t.Errorf("%s, %s: the statement reads %.0f rows of search_items, want fewer than %d: no more than the status comments that hold a picked word and a word of a hidden key:\n%s",
+					text, name, rows, apart, raw)
 			}
 		}
 	}

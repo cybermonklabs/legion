@@ -143,16 +143,30 @@ select l.lexeme, case when l.lexeme is null then (
 
 const relatedViewer = "$5"
 
-var relatedHiddenKeysSQL = `hidden_keys as materialized (
-  select string_agg(quote_literal(k.lexeme), ' | ')::tsquery as query,
-         coalesce(bool_or(k.lexeme is null), false) as keyless
-    from projects p
-    left join lateral unnest(tsvector_to_array(to_tsvector('english', p.key))) k (lexeme) on true
-   where not ` + access.ProjectClause("p.key", relatedViewer) + `
+var relatedHiddenKeyWordsSQL = `
+select coalesce(array_agg(distinct k.lexeme) filter (where k.lexeme is not null), '{}'),
+       coalesce(bool_or(k.lexeme is null), false)
+  from projects p
+  left join lateral unnest(tsvector_to_array(to_tsvector('english', p.key))) k (lexeme) on true
+ where not ` + access.ProjectClause("p.key", "$1")
+
+const relatedHiddenKeysSQL = `hidden_keys as materialized (
+  select (select string_agg(quote_literal(w.lexeme), ' | ')::tsquery from unnest($6::text[]) w (lexeme)) as query,
+         $7::boolean as keyless
 )`
 
 var relatedHiddenStatusRow = `(s.kind = 'comment' and ` + refs.StatusCommentAuthorSQL("s.author") + `
               and (coalesce(s.search @@ (select h.query from hidden_keys h), false) or (select h.keyless from hidden_keys h)))`
+
+func readRelatedHiddenKeyWords(ctx context.Context, q core.Queryer, viewer model.Viewer) (words []string, keyless bool, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, relatedHiddenKeyWordsSQL, access.VisibilityArgument(viewer)).Scan(&words, &keyless)
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("read the words of the keys of the projects that the reader does not see: %w", err)
+	}
+	return words, keyless, nil
+}
 
 func relatedStatusCountedVector(body string) string {
 	return searchStatusCommentVectorSQL(refs.StatusCommentCountedSQL(body, relatedViewer))
@@ -173,7 +187,9 @@ unread as materialized (
     join comments c on c.id = `+store.CastableUUID("s.id")+`
    where s.project_key = $2 and s.kind = 'comment'
      and (s.`+store.FilteredPassAuthorIDSQL+`) = `+store.QuoteLiteral(contracts.DispatchStatusCommentActor)+`
-     and s.search @@ (select string_agg(quote_literal(w.lexeme), ' | ')::tsquery from unnest($1::text[]) w (lexeme))
+     and s.search @@ (select case when h.keyless then picked.query else picked.query && h.query end
+                        from hidden_keys h
+                       cross join (select string_agg(quote_literal(l.lexeme), ' | ')::tsquery as query from unnest($1::text[]) l (lexeme)) picked)
      and `+relatedHiddenStatusRow+`
      and not (exists (select from held h where h.kind = s.kind and h.id = s.id) and `+relatedTermRowOwn+`)
 )`, `
@@ -316,7 +332,11 @@ func readRelatedTermCounts(
 	set, live := relatedTermSetSQL, relatedTermCountsSQL
 	arguments := []any{pgx.QueryExecModeCacheDescribe, lexemes, project, exclude.issueKey, exclude.artifact()}
 	if !access.SeesEveryRow(viewer) {
-		set, live, arguments = relatedTermShownSetSQL, relatedTermShownCountsSQL, append(arguments, access.VisibilityArgument(viewer))
+		words, keyless, err := readRelatedHiddenKeyWords(ctx, q, viewer)
+		if err != nil {
+			return core.RelatedTermCounts{}, err
+		}
+		set, live, arguments = relatedTermShownSetSQL, relatedTermShownCountsSQL, append(arguments, access.VisibilityArgument(viewer), words, keyless)
 	}
 	items, df, err := queryRelatedTermCounts(ctx, q, set, arguments...)
 	switch {
