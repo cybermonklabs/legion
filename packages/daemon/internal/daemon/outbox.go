@@ -1841,6 +1841,13 @@ func (r *outbox) publishGatedSteps(ctx context.Context, payload record.GatedStep
 	if err := r.dispatch.PutGatedSteps(ctx, payload.Project, record.StepNames(payload.Steps)); err != nil {
 		return fmt.Errorf("publish the gated steps of %s: %w", payload.Project, err)
 	}
+	// The gated steps decide which checks hold a verified close, and Dispatch's write of them
+	// changes no issue's revision and publishes no event of an issue. A settled issue whose close
+	// Dispatch refused for a check the old steps counted asks again only in a pass, so the roster's
+	// read gives each open issue one.
+	if r.requestRoster != nil {
+		r.requestRoster()
+	}
 	return nil
 }
 
