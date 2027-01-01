@@ -1144,7 +1144,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   // A run in the conversation, or a start on its way, shows the mode it went with until the person
   // chooses one.
   const keptSend =
-    shown?.error !== undefined && shown.retryKey !== undefined ? shown.ticket : undefined;
+    shown?.error !== undefined && shown.retryKey !== undefined && draft.trim() === ""
+      ? shown.ticket
+      : undefined;
   const mode = modeNow(
     keptSend === undefined ? (chosenMode ?? run?.mode ?? shown?.ticket.mode) : keptSend.mode,
     savedMode
@@ -1814,20 +1816,23 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           label: ACTION_LABELS.continue,
           run: () =>
             once(ticket, () =>
-              start({
-                after: ticket.ending,
-                back: ticket.back,
-                choices: shown.choices,
-                place: shown.place,
-                continues: ticket.continues,
-                earlier: shown.earlier,
-                from: ticket,
-                line: ticket.line,
-                lostPlan: false,
-                said: ticket.said,
-                typed: ticket.typed,
-                words: ticket.words,
-              })
+              carryQueue(
+                ticket,
+                start({
+                  after: ticket.ending,
+                  back: ticket.back,
+                  choices: shown.choices,
+                  place: shown.place,
+                  continues: ticket.continues,
+                  earlier: shown.earlier,
+                  from: ticket,
+                  line: ticket.line,
+                  lostPlan: false,
+                  said: ticket.said,
+                  typed: ticket.typed,
+                  words: ticket.words,
+                })
+              )
             ),
         },
         own: true,
@@ -1841,30 +1846,33 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     : startFailed !== undefined
       ? {
           own: false,
-          action: {
-            label: ACTION_LABELS.retry,
-            run: () =>
-              once(ticket, () =>
-                carryQueue(
-                  ticket,
-                  start({
-                    back: ticket.back,
-                    choices: shown.choices,
-                    place: shown.place,
-                    continues: ticket.continues,
-                    earlier: shown.earlier,
-                    from: ticket,
-                    key: shown.retryKey,
-                    level: ticket.level,
-                    line: ticket.line,
-                    lostPlan: shown.lostPlan,
-                    said: ticket.said,
-                    typed: ticket.typed,
-                    words: ticket.words,
-                  })
-                )
-              ),
-          },
+          action:
+            shown.retryKey !== undefined && keptSend === undefined
+              ? undefined
+              : {
+                  label: ACTION_LABELS.retry,
+                  run: () =>
+                    once(ticket, () =>
+                      carryQueue(
+                        ticket,
+                        start({
+                          back: ticket.back,
+                          choices: shown.choices,
+                          place: shown.place,
+                          continues: ticket.continues,
+                          earlier: shown.earlier,
+                          from: ticket,
+                          key: shown.retryKey,
+                          level: ticket.level,
+                          line: ticket.line,
+                          lostPlan: shown.lostPlan,
+                          said: ticket.said,
+                          typed: ticket.typed,
+                          words: ticket.words,
+                        })
+                      )
+                    ),
+                },
           text: startFailed,
         }
       : gone

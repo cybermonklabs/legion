@@ -551,6 +551,35 @@ test("after a failed start, Try again keeps the page it was sent from, and new w
   }
 });
 
+test("Continue after a Stop of a waiting line's start that had no run yet keeps the later page's line waiting", async () => {
+  const shell = openShell();
+  try {
+    await waitOnTwoPages(shell);
+    const makes = shell.answers.get("POST /api/v2/going-runs");
+    const held = Promise.withResolvers<void>();
+    let posts = 0;
+    shell.answers.set("POST /api/v2/going-runs", (body) => {
+      posts += 1;
+      return posts === 1 ? held.promise.then(() => makes?.(body)) : makes?.(body);
+    });
+    await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    await flush();
+    await shell.user.click(within(panel()).getByRole("button", { name: "Stop" }));
+    await flush();
+    await act(async () => held.resolve());
+    await flush();
+    await shell.user.click(within(panel()).getByRole("button", { name: "Continue" }));
+    await flush();
+    await answered(shell, "run-3", "DEMO-1 is P1 now.");
+    await flush();
+    const last = startsSent(shell).at(-1) as Started;
+    expect(startsSent(shell)).toHaveLength(4);
+    expect([last.words, last.context.issue]).toEqual(["and close this one", "DEMO-7"]);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("Close leaves the page with no panel", async () => {
   const shell = openShell();
   try {
