@@ -13,6 +13,12 @@ import { assertReportDestination, REPORT_ISSUE } from "./report-destination.ts";
 
 export class DispatchCreateUnknown extends Error {
   override name = "DispatchCreateUnknown";
+  readonly destination: string;
+
+  constructor(message: string, destination: string) {
+    super(message);
+    this.destination = destination;
+  }
 }
 
 export class DispatchCreateCommittedUnattributed extends DispatchCreateUnknown {
@@ -95,9 +101,9 @@ export async function sendFailureWithDestination(
     return `/api/v1/issues/${issue}/comments`;
   }
   const path = commentPath(delivery.issue);
-  const replacementEndpoint = delivery.replacementIssue && commentPath(delivery.replacementIssue);
+  const writeEndpoint = delivery.replacementIssue && commentPath(delivery.replacementIssue);
   const logicalKey = delivery.key;
-  const prepareReplacement = delivery.prepareReplacement;
+  const prepareBody = delivery.prepareBody;
   function matchedReceipt(
     endpoint: string,
     row: unknown,
@@ -149,6 +155,12 @@ export async function sendFailureWithDestination(
       .filter(Boolean);
     return matches.length > 1 ? null : (matches[0] ?? "");
   }
+  async function prepare(endpoint: string) {
+    const issue = commentIssuePath.exec(endpoint)?.[1];
+    if (!issue || !prepareBody) throw new Error("Invalid Dispatch comment preparation");
+    const body = await prepareBody(`dispatch://${issue}`);
+    return { body: failureCommentBody({ ...delivery, body }) };
+  }
   const result = await recoverDispatchCreate(
     path,
     logicalKey,
@@ -160,27 +172,21 @@ export async function sendFailureWithDestination(
         matchedReceipt(endpoint, row, body, actor.id, false),
       readConfirmed: true,
       reserveReplacement,
-      replacementEndpoint,
-      ...(prepareReplacement && {
-        async prepareReplacement(endpoint: string) {
-          const issue = commentIssuePath.exec(endpoint)?.[1];
-          if (!issue) throw new Error("Invalid Dispatch comment replacement endpoint");
-          const body = await prepareReplacement(`dispatch://${issue}`);
-          return { body: failureCommentBody({ ...delivery, body }) };
-        },
-      }),
+      initialEndpoint: writeEndpoint,
+      replacementEndpoint: writeEndpoint,
+      prepareInitial: prepareBody && prepare,
+      prepareReplacement: prepareBody && prepare,
     }
   );
-  if (result.status === "sent") {
-    const issue = commentIssuePath.exec(result.endpoint)?.[1];
-    if (!issue) throw new Error("Invalid Dispatch comment receipt endpoint");
-    return { receipt: result.receipt, destination: `dispatch://${issue}` };
-  }
   const detail = "detail" in result ? `: ${result.detail}` : "";
   const error = `Dispatch failure report has no confirmed receipt${detail}`;
-  if (result.status === "unknown") {
-    if (result.committed) throw new DispatchCreateCommittedUnattributed(error);
-    throw new DispatchCreateUnknown(error);
+  if (result.status === "sent" || result.status === "unknown") {
+    const issue = commentIssuePath.exec(result.endpoint)?.[1];
+    if (!issue) throw new Error("Invalid Dispatch comment receipt endpoint");
+    const destination = `dispatch://${issue}`;
+    if (result.status === "sent") return { receipt: result.receipt, destination };
+    if (result.committed) throw new DispatchCreateCommittedUnattributed(error, destination);
+    throw new DispatchCreateUnknown(error, destination);
   }
   throw new Error(error);
 }
