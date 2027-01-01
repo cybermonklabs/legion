@@ -42,10 +42,8 @@ type controllerKeeper struct {
 	launchProfile          func(ctx context.Context, token claim.Token, generation uint64) (string, error)
 	sameProfile            uint64
 	ticks                  <-chan time.Time
-	// reads bounds the GitHub reads of the launches the keeper starts (appauth.LaunchReads); nil
-	// bounds nothing. queued is whether the keeper last saw the claim queued.
-	reads  *appauth.LaunchReads
-	queued bool
+	reads                  *appauth.LaunchReads
+	queued                 bool
 }
 
 func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst time.Duration, log *slog.Logger) *controllerKeeper {

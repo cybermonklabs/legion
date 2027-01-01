@@ -73,8 +73,6 @@ func (r *chainRig) fails(when string) {
 	}
 }
 
-// parkAfterSixFailures fails the credential's listing six times on the machine's backoff in a chain
-// the spawn request began, then clears the fault.
 func (r *chainRig) parkAfterSixFailures() {
 	r.t.Helper()
 	before := r.g.requests().listings()

@@ -373,9 +373,6 @@ func (w *workflowRuntime) reads() repositoryReadBounds {
 
 const repositoryReads = 8
 
-// readInstallations asks GitHub whether each Legion App is installed on name. With stored, it
-// takes each App's answer from the one Legion keeps for name (keepRead) and asks GitHub only for an
-// App whose installation Legion holds no answer for.
 func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Repository, stored bool) (apps appInstallations, unread string) {
 	var held appInstallations
 	if stored {
@@ -424,17 +421,11 @@ func (a nameAnswer) refusal() string {
 	return a.readError
 }
 
-// readMode says where prepareName takes its answers from.
 type readMode int
 
 const (
-	// readLive asks GitHub for the installations and takes the name and default branch Legion kept
-	// for their TTL.
 	readLive readMode = iota
-	// readFresh asks GitHub for the installations, the name and the default branch.
 	readFresh
-	// readStored takes the installations, and the name and default branch, from the answers Legion
-	// keeps, and asks GitHub only for an answer it keeps none of.
 	readStored
 )
 
@@ -1800,8 +1791,6 @@ func (w *workflowRuntime) readCorrection(ctx context.Context, issue intake.Dispa
 	return issue, answer
 }
 
-// correctionReads reads the repository a correction moves an issue to: fresh at an event, and from
-// the answers Legion keeps at the retry of a hand-over whose earlier attempt read them (readStored).
 func (w *workflowRuntime) correctionReads(ctx context.Context, key, resolved string, mode readMode) correctionRead {
 	repo, err := ghrepo.Parse("the repository Dispatch resolves "+key+" to", resolved)
 	if err != nil {
@@ -1846,8 +1835,6 @@ func (w *workflowRuntime) correctionReads(ctx context.Context, key, resolved str
 	return correctionRead{read: &read}
 }
 
-// prepareHandover reads what a hand-over's correction needs. stored is a retry of a hand-over whose
-// earlier attempt GitHub answered: it takes those answers from what Legion keeps.
 func (w *workflowRuntime) prepareHandover(ctx context.Context, handover intake.Handover, stored bool) (intake.Handover, error) {
 	if handover.ResolvedRepo == "" {
 		return handover, nil

@@ -15,11 +15,7 @@ import (
 )
 
 const (
-	// launchSends is the failed sends of a launch chain's controller credential before the chain
-	// parks it: the first send and five more.
-	launchSends = 6
-	// launchHourlyTries is the hourly tries a parked credential gets before only a request or an
-	// answer from GitHub wakes a try.
+	launchSends       = 6
 	launchHourlyTries = 24
 	launchTryGap      = time.Hour
 )
@@ -33,9 +29,9 @@ const launchCredential = "the controller launch's GitHub credential"
 //     reads them only where it holds none, or where the listing lacks the owner the launch asks for;
 //   - a credential that fails on a GitHub read is sent again at most five times, then parked;
 //   - a parked credential sends nothing. It is tried once at a new spawn request, once at the first
-//     answer GitHub gives the App to any caller, and once an hour for 24 hours; after those, a spawn
-//     request, a relaunch or an answer wakes one try, at most one an hour. A restarted daemon holds
-//     nothing parked.
+//     answer GitHub gives the App to any caller, and at 24 hourly tries, each at least an hour after
+//     the try before it; after those, a spawn request, a relaunch or an answer wakes one try, at most
+//     one an hour. A restarted daemon holds nothing parked.
 //
 // Out of a chain, the credential reads as ControllerCredential does.
 type LaunchReads struct {
@@ -146,7 +142,6 @@ func (l *LaunchReads) ControllerCredential(source Source, served func(ghrepo.Rep
 	}
 }
 
-// appAnswers is what a Manager holds of GitHub's answers for LaunchReads.
 type appAnswers interface {
 	heldOwners(role AppRole) ([]string, bool)
 	answeredSince(role AppRole, since time.Time) bool
@@ -231,8 +226,6 @@ func (l *LaunchReads) clearLocked() {
 	l.lastTry = time.Time{}
 }
 
-// nextLocked names the next trigger of the parked credential and the wait until a launch can next
-// try it on its own.
 func (l *LaunchReads) nextLocked(now time.Time) (string, time.Duration) {
 	at := l.lastTry.Add(launchTryGap)
 	wait := at.Sub(now)
@@ -247,8 +240,6 @@ func (l *LaunchReads) nextLocked(now time.Time) (string, time.Duration) {
 		l.role, at.UTC().Format(time.RFC3339), launchHourlyTries), wait
 }
 
-// gitHubFailed reports a credential that failed on a GitHub read, or on the token command that
-// stands for GitHub in token mode.
 func gitHubFailed(err error) bool {
 	return errors.As(err, new(*TransientError)) || errors.As(err, new(*AnswerError)) || errors.As(err, new(*commandFailed))
 }

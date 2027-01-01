@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// failingControllerApps is a review App whose installation list GitHub answers 502.
 type failingControllerApps struct{ sends *atomic.Int64 }
 
 func (a failingControllerApps) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
@@ -73,7 +72,6 @@ func (r *keeperReadsRig) keep() {
 	}
 }
 
-// launch tries the controller's credential tries times and returns the GitHub sends they made.
 func (r *keeperReadsRig) launch(tries int) int64 {
 	r.t.Helper()
 	before := r.sends.Load()

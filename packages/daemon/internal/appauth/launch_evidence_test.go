@@ -18,13 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// This file measures the GitHub requests of a controller's launches. It names nothing LaunchReads
-// adds, so the same file runs on a tree without it, where the credential is ControllerCredential.
-
 var launchEvidenceStart = time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 
-// fakeAppGitHub is GitHub for one review App installed on acme. Every answer is a 502 while down
-// holds. It counts each request by method and path.
 type fakeAppGitHub struct {
 	url    string
 	client *http.Client
@@ -94,7 +89,6 @@ func (g *fakeAppGitHub) failWhile(down func(at time.Time) bool) {
 	g.down = down
 }
 
-// requests is every request GitHub was sent. The fake answers no request 304, so each one is charged.
 func (g *fakeAppGitHub) requests() launchRequests {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -122,7 +116,6 @@ func (r launchRequests) String() string {
 	return fmt.Sprintf("%d total (%s)", r.total, strings.Join(names, ", "))
 }
 
-// exceeds names each path, and the total, where r sends more than main does.
 func (r launchRequests) exceeds(main launchRequests) []string {
 	var over []string
 	if r.total > main.total {
@@ -137,7 +130,6 @@ func (r launchRequests) exceeds(main launchRequests) []string {
 	return over
 }
 
-// launchChain is what the keeper tells a controller's credential: LaunchReads where it exists.
 type launchChain interface {
 	Spawn()
 	Relaunch()
@@ -157,14 +149,6 @@ const (
 	emulatedRetryMax      = 30 * time.Minute
 )
 
-// emulatedKeeper launches a controller as the supervise machine and the daemon's keeper do. A
-// launch whose credential waits on GitHub tries it again after the machine's backoff from 2 s,
-// doubling five times (the top of backoff.Wait's jitter, so main's count is a floor), or after the
-// wait the credential names where that is longer, until an hour has passed since its first wait;
-// then the launch fails. The keeper relaunches a failed controller 1 min after it first sees it
-// failed, then on a timer doubling to 30 min. dies says which launches that hold a credential end in
-// a failure that is not GitHub's, such as a pod that died. The machine's own relaunches after a
-// death, within its launch budget, are left out: the keeper's relaunches stand for them.
 type emulatedKeeper struct {
 	g          *fakeAppGitHub
 	chain      launchChain
@@ -173,7 +157,6 @@ type emulatedKeeper struct {
 	launches   int
 }
 
-// run launches the controller until it runs or until the clock passes until, and reports whether it ran.
 func (k *emulatedKeeper) run(t *testing.T, until time.Time) bool {
 	t.Helper()
 	var retryAt time.Time
@@ -225,7 +208,6 @@ func (k *emulatedKeeper) launch(t *testing.T) bool {
 	}
 }
 
-// launchScenario is one measured path of a controller's launches.
 type launchScenario struct {
 	name  string
 	setup func(g *fakeAppGitHub)
@@ -242,7 +224,6 @@ var launchScenarios = []launchScenario{
 		}},
 }
 
-// measureLaunches runs a scenario against the credential chained returns and counts GitHub's requests.
 func measureLaunches(t *testing.T, scenario launchScenario, chained func(*fakeAppGitHub, *Manager) (launchChain, runtime.ControllerCredential)) launchRequests {
 	t.Helper()
 	g, manager := newFakeAppGitHub(t)
@@ -263,8 +244,6 @@ func unboundCredential(_ *fakeAppGitHub, manager *Manager) (launchChain, runtime
 	return unboundChain{}, ControllerCredential(manager, servesOneOf(), ghrepo.Renames{}, NewInstalled(), nil, quietBundleLog())
 }
 
-// plantedCredential is the unbound credential with one more GitHub request at its first launch,
-// sent past the Manager so nothing else it holds changes: the control of exceeds.
 func plantedCredential(g *fakeAppGitHub, manager *Manager) (launchChain, runtime.ControllerCredential) {
 	chain, credential := unboundCredential(g, manager)
 	var plant sync.Once

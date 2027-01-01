@@ -17,11 +17,8 @@ import (
 
 const handOverRetryRoot, handOverRetryChild = "LEGION-1301", "LEGION-1302"
 
-// handOverRetryReads is the GitHub reads a hand-over whose first attempt read GitHub makes by its
-// last attempt. The file names nothing this change adds, so it runs on a tree without it too.
 const handOverRetryReads = 3
 
-// refusedOnce is a handler whose first fact the database refuses: the failure after a hand-over's reads.
 type refusedOnce struct{ refused bool }
 
 func (h *refusedOnce) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {

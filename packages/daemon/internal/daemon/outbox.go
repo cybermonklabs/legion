@@ -88,9 +88,6 @@ type outbox struct {
 	catchUps              *catchUpPacing
 	readiedMu             sync.Mutex
 	readied               map[int64][]claim.Token
-	// handoverRead holds the hand-over rows an earlier attempt of which read GitHub's answer, until
-	// the row's fact applies: their retry takes the answers Legion keeps. A restart forgets them, so
-	// such a row reads GitHub again.
 	handoverReadMu        sync.Mutex
 	handoverRead          map[int64]bool
 	supervisor            *supervisor
