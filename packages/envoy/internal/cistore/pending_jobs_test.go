@@ -351,6 +351,7 @@ func TestADroppedRunWaitsForItsUnreadPendingAttemptBeforeCreatingARecord(t *test
 	run := actionsRun(h, "build", 7001, dropped.SuiteID, "2026-11-19T16:01:00Z", "2026-11-19T16:04:00Z")
 	run.RunAttempt = 2
 	r.record(run, completedSuite(h, dropped.SuiteID, 2, "2026-11-19T16:05:00Z"))
+	r.attemptEnds(h, dropped.SuiteID, 2, "2026-11-19T16:05:00Z")
 	if got := r.settle(h); got != 1 {
 		t.Fatalf("the healed attempt-2 suite published %d settlements, want 1", got)
 	}
@@ -720,6 +721,29 @@ func TestAJobAttemptIsRefusedWhereItsBucketWasReplaced(t *testing.T) {
 			r.requireNoted([]head{later})
 		})
 	}
+}
+
+// TestAJobAttemptIsRefusedWhereItsBucketWasReplacedWithNoRewatch: the bucket is made anew after the note's pending
+// entry was stored and before the note lists the commit's records.
+func TestAJobAttemptIsRefusedWhereItsBucketWasReplacedWithNoRewatch(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	stored := r.proxy.WithholdPublishAck("KV_"+bus.CIStateBucket, r.lastSequence()+1)
+	noted := r.noteUntilHeld(stored)
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	makeBucket(t, deleteBucket(t, direct))
+	stored.Release()
+	if err := testwait.Receive(t, "the note to return", noted); !errors.Is(err, errKVRewatched) {
+		t.Fatalf("the note whose bucket was replaced = %v, want %v", err, errKVRewatched)
+	}
+	r.writer = openStore(t, direct)
+	later := head{r.job.Owner, r.job.Repo, "137", r.job.SHA}
+	putRecord(t, r.writer, later, func(*State) {})
+	if _, err := r.store.NoteJobAttempt(testwait.Context(t), r.job); err != nil {
+		t.Fatalf("the redelivered note = %v, want no error", err)
+	}
+	r.requireNoted([]head{later})
 }
 
 func TestAJobAttemptReadsItsPendingEntryAgainAfterARewatch(t *testing.T) {

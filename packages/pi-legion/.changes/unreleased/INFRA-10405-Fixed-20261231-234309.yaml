@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The `legion` tool's help tells an architect to start a child it manages that never started by
+  adding the child's own `legion` label and setting it to `todo` in Dispatch. It said to set the
+  child to `todo` alone, which leaves the child out of admission.
+time: 2026-12-31T23:43:09Z
+custom:
+    Issue: INFRA-10405

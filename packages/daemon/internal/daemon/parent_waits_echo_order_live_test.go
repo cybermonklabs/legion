@@ -56,7 +56,7 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 	// acknowledgement together with the worker's read of the child's events shows that the daemon took
 	// the event.
 	r.eventHandled("notifications.dispatch.issue." + r.child + ".issue.updated")
-	events := "/api/v1/issues/" + r.child + "/events"
+	events := "/api/v2/issues/" + r.child + "/events"
 	if reads := r.board.stopCountingReads()[events]; reads == 0 {
 		t.Fatalf("the daemon acknowledged the move's envelope without a read of %s: the issue worker did not take the event", events)
 	}

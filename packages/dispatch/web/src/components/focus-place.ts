@@ -1,3 +1,4 @@
+import { isPopupStop } from "@legion/design/ui";
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
@@ -8,7 +9,7 @@ import {
   thePagesOwnScrollCount,
   watchPageScroll,
 } from "../features/doc/readers-place";
-import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
+import { commitsOnBlur, MODIFIER_KEYS, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { inputMethodKey } from "../hooks/inputMethodKey";
@@ -20,7 +21,7 @@ const FORM_FIELDS = ["button", "textarea", "input", "select"];
 
 const IN_TAB_ORDER = ':not([tabindex="-1"])';
 
-const TAB_STOP = `[tabindex]${IN_TAB_ORDER}`;
+const TAB_STOP = `[tabindex]:not(:disabled)${IN_TAB_ORDER}`;
 
 const SUMMARY = "details > summary:first-of-type";
 
@@ -137,7 +138,7 @@ function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | 
   return document.activeElement === region ? region : null;
 }
 
-export function returnFromPlaceOf(opener: HTMLElement): () => void {
+export function returnFromPlaceOf(opener: HTMLElement): (within?: Element | null) => boolean {
   const places: RegionPlace[] = [];
   for (
     let element: HTMLElement | null = opener.parentElement;
@@ -148,12 +149,11 @@ export function returnFromPlaceOf(opener: HTMLElement): () => void {
     const place = regionPlaceOf(element, opener);
     if (place !== null) places.push(place);
   }
-  return () => {
-    for (const place of places) {
-      if (!present(place.region)) continue;
-      walkBackInRegion(opener, place);
-      return;
-    }
+  return (within = null) => {
+    const place = places.find(
+      ({ region }) => present(region) && (within === null || within.contains(region))
+    );
+    return place !== undefined && walkBackInRegion(opener, place) !== null;
   };
 }
 
@@ -508,6 +508,11 @@ export function keepFocusThroughRedraw(press: WritePress, target: HTMLElement): 
   if (armed !== null && pressOf(press) === armed) armed.keepRedraw(target);
 }
 
+export function focusPanelOnPress(panel: HTMLElement | null, target: EventTarget): void {
+  if (panel === null || panel.contains(document.activeElement)) return;
+  if (target instanceof Node && panel.contains(target)) focusNoScroll(panel);
+}
+
 export function focusOnPressLandingFrom(dialog: HTMLElement): boolean {
   const press = armed;
   const landing = press?.redraw;
@@ -699,6 +704,10 @@ function clippingBoxesFrom(
   return boxes;
 }
 
+export function roomOver(element: Element): number {
+  return boxOf(element).bottom - sightOf(clippingBoxes(element)).top;
+}
+
 export function boxInSight(box: DOMRect, inside: Node): DOMRect | null {
   const nearest = inside instanceof HTMLElement ? inside : inside.parentElement;
   return meets(box, sightOf(clippingBoxesFrom(nearest))) ? box : null;
@@ -843,13 +852,6 @@ function isHeld(element: Element): boolean {
 
 export const ACTION_BOUND_MS = SEND_DEADLINE_MS + REQUEST_DEADLINE_MS;
 
-export const LONE_MODIFIERS: Readonly<Record<string, true>> = {
-  Alt: true,
-  Control: true,
-  Meta: true,
-  Shift: true,
-};
-
 interface ArmedPress {
   readonly addRoot: (root: Element, rows?: () => readonly Element[]) => void;
   readonly blankInBar: (pressed: Element) => boolean;
@@ -867,6 +869,7 @@ interface ArmedPress {
   readonly holds: (pressed: Element) => boolean;
   left: Element | null;
   note: { readonly element: Element; readonly region: Element | null } | null;
+  readonly placesAtArm: WeakSet<Element>;
   readonly regionAtArm: Element | null;
   readonly roots: ReadonlyMap<Element, (() => readonly Element[]) | undefined>;
   sight: Sight | null;
@@ -1208,6 +1211,12 @@ let pressedPath = "";
 const HOLDING_KEYS: readonly string[] = ["Enter", " "];
 const pressedOn = new Map<string, EventTarget | null>();
 
+const placeOf = ({ code, key }: KeyboardEvent): string => code || key;
+
+export function keepRepeatsAway(event: KeyboardEvent): void {
+  pressedOn.set(placeOf(event), event.target);
+}
+
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
     if (window.location.pathname !== pressedPath) armed?.end();
@@ -1215,18 +1224,24 @@ if (typeof window !== "undefined") {
   window.addEventListener(
     "keydown",
     (event) => {
-      const { key, target } = event;
-      if (!HOLDING_KEYS.includes(key)) return;
+      const { target } = event;
+      const place = placeOf(event);
+      const holds = HOLDING_KEYS.includes(event.key);
       if (!event.repeat) {
-        pressedOn.set(key, target);
-      } else if (pressedOn.get(key) !== target && !inputMethodKey(event)) {
+        if (holds) pressedOn.set(place, target);
+        else pressedOn.delete(place);
+      } else if (
+        (holds || pressedOn.has(place)) &&
+        pressedOn.get(place) !== target &&
+        !inputMethodKey(event)
+      ) {
         event.preventDefault();
         event.stopPropagation();
       }
     },
     true
   );
-  window.addEventListener("keyup", ({ key }) => pressedOn.delete(key), true);
+  window.addEventListener("keyup", (event) => pressedOn.delete(placeOf(event)), true);
 }
 
 function armPress(
@@ -1243,6 +1258,10 @@ function armPress(
 ): ArmedPress {
   const heldBefore = handedOver === undefined && isHeld(control);
   const madeIn = control.closest(PRESS_REGION) ?? control.closest("main");
+  const placesAtArm = new WeakSet<Element>();
+  for (let place = control.parentElement; place !== null; place = place.parentElement) {
+    placesAtArm.add(place);
+  }
   const roots = new Map<Element, (() => readonly Element[]) | undefined>();
   const heldAtArm = new Set<Element>();
   let markedList: Element | null = null;
@@ -1381,7 +1400,7 @@ function armPress(
   };
   const onKey = (event: KeyboardEvent) => {
     pointed = null;
-    if (!isPress(event) || LONE_MODIFIERS[event.key] === true) return;
+    if (!isPress(event) || MODIFIER_KEYS[event.key] === true) return;
     const { key, target } = event;
     if (key === "Tab") {
       if (madeIn !== null && writeOut()) tabbing = true;
@@ -1489,6 +1508,7 @@ function armPress(
     holds,
     left: null,
     note: null,
+    placesAtArm,
     regionAtArm: madeIn,
     roots,
     sight: null,
@@ -1561,7 +1581,7 @@ function pressPlaces(element: Element): Element[] {
 }
 
 function madeInPlace(press: ArmedPress, place: Element): boolean {
-  if (place.contains(press.control)) return true;
+  if (place.contains(press.control) || press.placesAtArm.has(place)) return true;
   for (const root of press.roots.keys()) {
     if (place.contains(root)) return true;
   }
@@ -1622,11 +1642,18 @@ interface Spot {
   readonly previous: Node | null;
 }
 
+function besideNode(node: Node, side: "nextSibling" | "previousSibling"): Node | null {
+  let beside = node[side];
+  while (beside instanceof Element && isPopupStop(beside)) beside = beside[side];
+  return beside;
+}
+
 function spotsOf(element: Element, within: Element): Spot[] {
   const spots: Spot[] = [];
   let node: Node = element;
   for (let parent = node.parentNode; parent !== null && node !== within; parent = node.parentNode) {
-    spots.push({ next: node.nextSibling, node, parent, previous: node.previousSibling });
+    const next = besideNode(node, "nextSibling");
+    spots.push({ next, node, parent, previous: besideNode(node, "previousSibling") });
     node = parent;
   }
   return spots;

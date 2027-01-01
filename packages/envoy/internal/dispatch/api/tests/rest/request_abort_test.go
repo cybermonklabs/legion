@@ -36,6 +36,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -57,8 +63,8 @@ import (
 // the statement on the issue list, which reads no 57014 of its own, and on each route that reads a
 // 57014 as its own statement bound, which are the references read's closure (issueClosure), the
 // references list's read of its excerpts' whole texts (graphExcerptBlockTexts), search
-// (core.SearchFailed), search coverage (coverageFailed), a create's near-copy check (nearCopyBoundHit),
-// write advice (core.ReadOnSavepoint) and a document's removal under the bound of one server
+// (searchkit.SearchFailed), search coverage (coverageFailed), a create's near-copy check (nearCopyBoundHit),
+// write advice (documentkit.ReadOnSavepoint) and a document's removal under the bound of one server
 // transaction (stoppedBeforeCommit). On each route that reads its own bound, a live request whose
 // statement is held the same way past that bound still answers the bound; the references list
 // answers its excerpt with the task form's empty comment drawn, as it draws it when no whole text
@@ -106,10 +112,16 @@ import (
 // request's 57014 and the abort handler marking no line (accesslog.MarkClientEnded), and the
 // closure's line reads 500 with an error line; the abort handler marking no line, and the
 // issue-state read's line reads 200. Write advice has no control: a client's close ends the advice
-// read, and core.ReadOnSavepoint's end then runs on the ended context, which pgx refuses before it
+// read, and documentkit.ReadOnSavepoint's end then runs on the ended context, which pgx refuses before it
 // sends it, so no 57014 reaches its reading.
 func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 	t.Parallel()
+	requireInternalError := func(t *testing.T, answer *httptest.ResponseRecorder) {
+		t.Helper()
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); answer.Code != http.StatusInternalServerError || refusal.Code != apicode.InternalError.V1Name() {
+			t.Errorf("the request answered %d %s, want the 500 %s it met", answer.Code, answer.Body.String(), apicode.InternalError.V1Name())
+		}
+	}
 	t.Run("the issue list, which reads no 57014 of its own", func(t *testing.T) {
 		t.Parallel()
 		rig := newClientCloseRig(t, testserver.TestServerOptions{})
@@ -119,7 +131,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			return apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice").WithContext(ctx)
 		}
 		answer := rig.requireClosedByItsClient(t, "lock table issues in access exclusive mode", http.MethodGet, "/api/v1/issues", list)
-		requireAnsweredInternalError(t, answer)
+		requireInternalError(t, answer)
 	})
 
 	for _, kind := range []string{"comment", "message"} {
@@ -157,7 +169,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			}
 
 			from = rig.logged.Len()
-			requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodPut, route, follow))
+			requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodPut, route, follow))
 			if !strings.Contains(rig.logged.String()[from:], apitest.ClosedByClientLine) {
 				t.Errorf("the %s follower write its client closed logged no client-closed classification:\n%s", kind, rig.logged.String()[from:])
 			}
@@ -174,7 +186,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			}
 			answer := testwait.Receive(t, "the follower write whose live owner read was cancelled to answer", answered)
 			rig.release(t, holder)
-			requireAnsweredInternalError(t, answer)
+			requireInternalError(t, answer)
 			if err := client.Err(); err != nil {
 				t.Fatalf("the database-cancelled follower write's client ended: %v", err)
 			}
@@ -201,11 +213,11 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		read := func(ctx context.Context) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/references", nil, "alice").WithContext(ctx)
 		}
-		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, read))
+		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, read))
 
 		*api.ServerReferencesBoundForTest(rig.served) = 100 * time.Millisecond
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, read, http.StatusServiceUnavailable)
-		if code, _ := testserver.RefusalOf(t, answer); code != "REFERENCES_TIMEOUT" {
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "REFERENCES_TIMEOUT" {
 			t.Errorf("a live references read past its closure's bound answered %s, want REFERENCES_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -220,11 +232,15 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		}
 		const lock = "lock table message_blocks in access exclusive mode"
 		search := func(ctx context.Context) *http.Request { return apitest.AliceSearch(ctx, path, query) }
-		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, path, search))
+		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, path, search))
 
 		const bound = time.Millisecond
 		testserver.EndSearchStatementsAt(t, rig.served, bound)
-		apitest.RequireSearchTimedOut(t, rig.requireOwnBound(t, lock, http.MethodGet, path, search, http.StatusServiceUnavailable), bound, issue.Key)
+		answer := rig.requireOwnBound(t, lock, http.MethodGet, path, search, http.StatusServiceUnavailable)
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "SEARCH_TIMEOUT" {
+			t.Errorf("a live search past its statement's bound answered %s, want SEARCH_TIMEOUT", answer.Body.String())
+		}
+		apitest.RequireSearchTimedOut(t, answer, bound, issue.Key)
 	})
 
 	t.Run("search coverage", func(t *testing.T) {
@@ -235,10 +251,10 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		coverage := func(ctx context.Context) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodGet, route, nil, "alice").WithContext(ctx)
 		}
-		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, coverage))
+		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, coverage))
 
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, coverage, http.StatusServiceUnavailable)
-		if code, _ := testserver.RefusalOf(t, answer); code != "SEARCH_COVERAGE_TIMEOUT" {
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "SEARCH_COVERAGE_TIMEOUT" {
 			t.Errorf("a live coverage read past its bound answered %s, want SEARCH_COVERAGE_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -254,6 +270,10 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			}, "alice").WithContext(ctx)
 		}
 		rig.requireClosedByItsClient(t, lock, http.MethodPost, route, create)
+		const pastBound = "near-copy check did not answer within its bound"
+		if lines := rig.logged.Lines(pastBound); lines != "" {
+			t.Errorf("a create whose client left during its near-copy check logged\n%s\nwant no line about the check's bound", lines)
+		}
 
 		const bound = 100 * time.Millisecond
 		*api.ServerDuplicateBoundForTest(rig.served) = bound
@@ -267,10 +287,13 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		rig.release(t, holder)
 		answer := testwait.Receive(t, "the create past its near-copy check's bound to answer", answered)
 		apitest.RequireCreatedIssue(t, answer)
-		if check, want := testserver.CreatedSuggestions(t, answer).NearCopyCheck, core.NearCopyCheckNotMadeForTest(bound); check != want {
+		if check, want := testserver.CreatedSuggestions(t, answer).NearCopyCheck, graphkit.NearCopyCheckNotMadeForTest(bound); check != want {
 			t.Errorf("near_copy_check = %q, want %q", check, want)
 		}
 		requireRouteStatus(t, rig.logged.String()[from:], http.MethodPost, route, http.StatusCreated)
+		if lines := rig.logged.Lines(pastBound); strings.Count(lines, "\n") != 1 {
+			t.Errorf("a live create past its near-copy check's bound logged\n%s\nwant one line about that bound", lines)
+		}
 	})
 
 	t.Run("write advice", func(t *testing.T) {
@@ -328,11 +351,11 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			}
 		}
 		closed := apitest.EmptyDocument(t, rig.handler, issue.Key, "Closed removal")
-		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodDelete, route, remove(closed)))
+		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodDelete, route, remove(closed)))
 
 		live := apitest.EmptyDocument(t, rig.handler, issue.Key, "Live removal")
 		answer := rig.requireOwnBound(t, lock, http.MethodDelete, route, remove(live), http.StatusServiceUnavailable)
-		if code, _ := testserver.RefusalOf(t, answer); code != "TRANSACTION_TIMEOUT" {
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "TRANSACTION_TIMEOUT" {
 			t.Errorf("a live removal past its transaction's bound answered %s, want TRANSACTION_TIMEOUT", answer.Body.String())
 		}
 	})
@@ -355,7 +378,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		if answer.Code != http.StatusOK {
 			t.Fatalf("the statement that finished during its cancel's flight answered %d %s, want 200 with its state", answer.Code, answer.Body.String())
 		}
-		read := apitest.DecodeBody[map[string]model.UserIssueState](t, answer)
+		read := apitest.DecodeBody[inbox.UserStateForTest](t, answer)
 		if got := read[issue.Key]; !got.Pinned || got.LastReadSeq != 7 {
 			t.Errorf("the closed read returned %+v for %s, want pinned with last_read_seq 7", got, issue.Key)
 		}
@@ -404,7 +427,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		if answer.Code != http.StatusCreated {
 			t.Fatalf("the detached upload answered %d %s, want 201 with its committed version", answer.Code, answer.Body.String())
 		}
-		uploaded := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, answer)
+		uploaded := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, answer)
 		var stored string
 		if err := rig.database.Pool.QueryRow(context.Background(),
 			`select convert_from(content, 'UTF8') from artifact_versions where artifact_id = $1 and number = $2`,
@@ -464,12 +487,12 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 		comment := apitest.CreateReferenceAPIComment(t, rig.handler, issue.Key, "See dispatch://CUTS/artifact/"+document.Slug+"#b-"+blocks[0].ID)
 		target := "/api/v1/references?" + url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + comment.ID}}.Encode()
 		node := document.RefKey + "#" + blocks[0].ID
-		excerptOf := func(t *testing.T, answer *httptest.ResponseRecorder) core.GraphExcerptReadForTest {
+		excerptOf := func(t *testing.T, answer *httptest.ResponseRecorder) graphkit.GraphExcerptReadForTest {
 			t.Helper()
 			var listed struct {
 				Edges []struct {
-					Node    model.GraphNode               `json:"node"`
-					Excerpt *core.GraphExcerptReadForTest `json:"excerpt"`
+					Node    model.GraphNode                   `json:"node"`
+					Excerpt *graphkit.GraphExcerptReadForTest `json:"excerpt"`
 				} `json:"edges"`
 			}
 			if err := json.Unmarshal(answer.Body.Bytes(), &listed); err != nil {
@@ -481,9 +504,9 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 				}
 			}
 			t.Fatalf("the references list %s lists no excerpt of %s", answer.Body.String(), node)
-			return core.GraphExcerptReadForTest{}
+			return graphkit.GraphExcerptReadForTest{}
 		}
-		requireCut := func(t *testing.T, name string, excerpt core.GraphExcerptReadForTest, hidden []int) {
+		requireCut := func(t *testing.T, name string, excerpt graphkit.GraphExcerptReadForTest, hidden []int) {
 			t.Helper()
 			if excerpt.Text != cut {
 				t.Fatalf("%s: the excerpt is %q, want the stored cut %q", name, excerpt.Text, cut)
@@ -522,7 +545,7 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 	})
 
 	t.Run("the references closure ending by its own bound while the server's cancel is held", func(t *testing.T) {
-		rig := newHeldCancelRig(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: api.ReferencesClosureBoundForTest}})
+		rig := newHeldCancelRig(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: issues.ReferencesClosureBoundForTest}})
 		apitest.CreateTestProject(t, rig.handler, "TEST")
 		issue := apitest.TitleIssue(t, rig.handler, "An issue whose references are read behind a held lock and a held cancel")
 		read := func(ctx context.Context) *http.Request {
@@ -563,14 +586,14 @@ func TestAGraphExcerptsTextsAreLeftUnreadOnlyAtTheirOwnBound(t *testing.T) {
 			if _, err := holder.Exec(context.Background(), "lock table document_block_texts in access exclusive mode"); err != nil {
 				t.Fatalf("hold document_block_texts: %v", err)
 			}
-			var texts api.GraphExcerptTextsForTest
+			var texts graph.GraphExcerptTextsForTest
 			request := aborttest.Serve(t, func(ctx context.Context) error {
 				tx, err := database.Pool.Begin(ctx)
 				if err != nil {
 					return err
 				}
 				defer func() { _ = tx.Rollback(ctx) }()
-				texts, err = api.GraphExcerptBlockTextsForTest(ctx, tx, model.Actor{Kind: "user", ID: "alice"}, []refs.Edge{edge})
+				texts, err = graph.GraphExcerptBlockTextsForTest(ctx, tx, model.Actor{Kind: "user", ID: "alice"}, []refs.Edge{edge})
 				return err
 			})
 			if row.closes {
@@ -584,10 +607,10 @@ func TestAGraphExcerptsTextsAreLeftUnreadOnlyAtTheirOwnBound(t *testing.T) {
 				t.Fatalf("let document_block_texts go: %v", err)
 			}
 			switch {
-			case row.closes && (answered == nil || api.GraphExcerptTextsTimedOutForTest(&texts)):
-				t.Errorf("the read its client closed answered unread %t and %v, want its error and nothing marked unread", api.GraphExcerptTextsTimedOutForTest(&texts), answered)
-			case !row.closes && (answered != nil || !api.GraphExcerptTextsTimedOutForTest(&texts)):
-				t.Errorf("the live read past its bound answered unread %t and %v, want its excerpts unread and no error", api.GraphExcerptTextsTimedOutForTest(&texts), answered)
+			case row.closes && (answered == nil || graph.GraphExcerptTextsTimedOutForTest(&texts)):
+				t.Errorf("the read its client closed answered unread %t and %v, want its error and nothing marked unread", graph.GraphExcerptTextsTimedOutForTest(&texts), answered)
+			case !row.closes && (answered != nil || !graph.GraphExcerptTextsTimedOutForTest(&texts)):
+				t.Errorf("the live read past its bound answered unread %t and %v, want its excerpts unread and no error", graph.GraphExcerptTextsTimedOutForTest(&texts), answered)
 			}
 		})
 	}
@@ -599,7 +622,7 @@ func TestAGraphExcerptsTextsAreLeftUnreadOnlyAtTheirOwnBound(t *testing.T) {
 //
 // Control: a live socket's context without its mark (accesslog.EndsWithItsClient in liveSocket)
 // closes the connection of the subscription's read, and a check's context without it
-// (whileCallerResolves) closes that of the project read.
+// (WhileCallerResolves) closes that of the project read.
 func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 	t.Parallel()
 	type socket struct {
@@ -637,7 +660,7 @@ func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 			return socket{
 				database: rig.Database, table: "artifacts", statement: "with current_viewer as materialized",
 				read: func() {
-					due := opened.Add(api.RoomReadIntervalForTest)
+					due := opened.Add(requestkit.RoomReadIntervalForTest)
 					apitest.AwaitArmedAt(t, fake, "the socket's first read of its project", due)
 					fake.Set(due)
 				},
@@ -715,6 +738,7 @@ func newHeldCancelRig(t *testing.T, options testserver.TestServerOptions) *clien
 
 type heldCancels struct {
 	held    atomic.Int64
+	dialed  sync.Map
 	let     chan struct{}
 	letting sync.Once
 }
@@ -812,6 +836,27 @@ func (c *heldCancels) dialThroughHold(config *pgxpool.Config) {
 		}
 		return &cancelHoldingConn{Conn: conn, cancels: c}, nil
 	}
+	connected := config.AfterConnect
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		c.dialed.Store(conn.PgConn().PID(), conn.PgConn())
+		if connected == nil {
+			return nil
+		}
+		return connected(ctx, conn)
+	}
+}
+
+func (c *heldCancels) cleanedUp(pid uint32) bool {
+	conn, dialed := c.dialed.Load(pid)
+	if !dialed {
+		return false
+	}
+	select {
+	case <-conn.(*pgconn.PgConn).CleanupDone():
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *heldCancels) letGo() { c.letting.Do(func() { close(c.let) }) }
@@ -840,6 +885,23 @@ func (rig *clientCloseRig) hold(t *testing.T, lock string, args ...any) pgx.Tx {
 		t.Fatalf("take %q: %v", lock, err)
 	}
 	return holder
+}
+
+func (rig *clientCloseRig) awaitConnectionsAtRest(t *testing.T, held *heldRequest) {
+	t.Helper()
+	testserver.AwaitBackgroundWrites(t, rig.served)
+	testwait.Until(t, "each connection of the closed request to answer a ping from the pool or to end its cleanup, which pgconn does only after the cancel it sends (the backends of those that did neither)", func() ([]uint32, bool) {
+		backends := held.backends()
+		var answers []uint32
+		for _, conn := range rig.database.Pool.AcquireAllIdle(context.Background()) {
+			if pid := conn.Conn().PgConn().PID(); slices.Contains(backends, pid) && conn.Conn().Ping(context.Background()) == nil {
+				answers = append(answers, pid)
+			}
+			store.ReleaseAsNew(context.Background(), conn)
+		}
+		moving := slices.DeleteFunc(backends, func(pid uint32) bool { return slices.Contains(answers, pid) || rig.cancels.cleanedUp(pid) })
+		return moving, len(moving) == 0
+	})
 }
 
 func (rig *clientCloseRig) release(t *testing.T, holder pgx.Tx) {
@@ -913,9 +975,9 @@ func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, meth
 	if held := rig.cancels.held.Load(); held != 1 {
 		t.Errorf("%s %s, closed by its client mid-statement, held %d of the server's cancels, want 1", method, route, held)
 	}
-	testwait.Span(t, time.Second, "pgconn sends the cancel of a connection whose write fails (asyncClose) on a goroutine of its own")
+	rig.awaitConnectionsAtRest(t, held)
 	if held := rig.cancels.held.Load(); held != 1 {
-		t.Errorf("%s %s, closed by its client mid-statement, sent %d cancels a second after its answer, want only the server's one: a later write on the connection it did not keep sent another", method, route, held)
+		t.Errorf("%s %s, closed by its client mid-statement, had sent %d cancels once its connections were at rest, want only the server's one: a later write on the connection it did not keep sent another", method, route, held)
 	}
 	present := func() bool {
 		var present bool
@@ -932,7 +994,7 @@ func (rig *clientCloseRig) requireClosedPastAHeldCancel(t *testing.T, lock, meth
 			return here, !here
 		})
 	} else if !present() {
-		t.Errorf("backend %d has left a second after its request's answer, want its connection kept: its statement ended and the server took its cancel within the bound", closed)
+		t.Errorf("backend %d has left after its request's answer, want its connection kept: its statement ended and the server took its cancel within the bound", closed)
 	}
 	requireClosedLine(t, rig.logged.String()[from:], method, route)
 	if lockGoes {

@@ -237,7 +237,7 @@ func TestAGroupWriteTakesALimitedMember(t *testing.T) {
 	}
 }
 
-func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
+func TestAGroupRevocationRecordsWhatItsMembersSessionsReached(t *testing.T) {
 	ctx := context.Background()
 	for _, change := range []string{"remove member", "remove principal", "delete group"} {
 		t.Run(change, func(t *testing.T) {
@@ -247,7 +247,12 @@ func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, `
 				insert into session_owners (session_id, login) values
 					('ses_limited', 'bob@other.example'), ('ses_full', 'dave@example.com'),
+					('ses_full_named', 'dave@example.com'), ('ses_full_placed', 'dave@example.com'),
 					('ses_retained', 'carol@example.com');
+				insert into agent_sessions (id, project_key, target_project_keys) values
+					('ses_limited', 'PUB', '{PUB}'), ('ses_full', 'PUB', '{PUB}'),
+					('ses_full_named', 'PUB', '{PUB,OTHER}'), ('ses_full_placed', 'OTHER', '{}'),
+					('ses_retained', 'OTHER', '{OTHER}');
 				insert into access_group_members (group_name, person) values ('crew', 'carol@example.com');
 				insert into project_access (project_key, principal_kind, principal, added_by)
 					values ('OTHER', 'person', 'carol@example.com', '{"kind":"user","id":"olga@example.com"}');
@@ -277,7 +282,9 @@ func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
 				want            []string
 			}{
 				{"ses_limited", bob, []string{"OTHER"}},
-				{"ses_full", dave, []string{"OTHER"}},
+				{"ses_full", dave, []string{}},
+				{"ses_full_named", dave, []string{"OTHER"}},
+				{"ses_full_placed", dave, []string{"OTHER"}},
 				{"ses_retained", carol, []string{}},
 			} {
 				var reached []string

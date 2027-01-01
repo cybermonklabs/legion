@@ -3,6 +3,15 @@ import { isMode, type Mode, parseDuration } from "./graph-config.ts";
 import { asObject, isStrings } from "./json.ts";
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const ISSUE_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
+
+export function learningIssueOf(value: unknown, mode: "off" | "propose") {
+  if (mode === "off") return;
+  const issue = typeof value === "string" ? value.trim().replace(/^dispatch:\/\//, "") : "";
+  if (!ISSUE_KEY.test(issue))
+    throw new ConfigError("learning: propose requires learning_to to name a Dispatch issue");
+  return issue;
+}
 
 export const MAX_REPORT_ITEMS = 50;
 export const MAX_REPORT_UNITS = 32_000;

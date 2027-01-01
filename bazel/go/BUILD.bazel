@@ -23,7 +23,11 @@ all_files()
 
 exports_files(
     ["by-hand.sh"],
-    visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
+    visibility = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch:__subpackages__",
+    ],
 )
 
 # keep
@@ -163,6 +167,7 @@ exports_files(
     visibility = [
         "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -200,37 +205,13 @@ sh_test(
     data = ["wrapper.sh"],
 )
 
-exports_files(
-    ["shard-partition-check.sh"],
-    visibility = ["//visibility:public"],
-)
-
-# Check runtime shard assignment through the public wrapper. The shell harness
-# reads the underlying test binary's native listings without executing cases.
+# The compiled Go fixture used by wrapper_shard_test.
 go_test(
     name = "shard_fixture_test",
     size = "small",
     srcs = ["testdata/shard_fixture_test.go"],
     shard_count = 3,
     shared_inner = True,
-)
-
-go_test(
-    name = "case_cap_reexec_test",
-    size = "small",
-    srcs = ["testdata/case_cap_reexec_test.go"],
-    deps = ["//packages/envoy/testwait"],
-)
-
-sh_test(
-    name = "shard_partition_check_test",
-    size = "small",
-    srcs = ["shard-partition-check.test.sh"],
-    args = ["$(rootpath :shard_fixture_test_inner)"],
-    data = [
-        "shard-partition-check.sh",
-        ":shard_fixture_test_inner",
-    ],
 )
 
 go_test(
@@ -257,7 +238,6 @@ go_sdk_command(
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
-        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//tools/models/internal/runner:__pkg__",
@@ -272,6 +252,7 @@ exports_files(
 workspace_import_skeleton(
     name = "workspace_import_skeleton",
     srcs = [
+        "//packages/atefake:go_import_tree",
         "//packages/daemon:go_import_tree",
         "//packages/envoy:go_import_tree",
         "//tools:go_import_tree",
@@ -310,6 +291,30 @@ tree_files(
     name = "go_mod_files",
     srcs = ["//:tree"],
     names = ["go.mod"],
+)
+
+tree_files(
+    name = "go_pins",
+    srcs = ["//:tree"],
+    name_suffixes = ["Dockerfile"],
+    paths = [
+        "packages/daemon/go.mod",
+        "packages/envoy/go.mod",
+        "packages/envoy/infra/go.mod",
+    ],
+)
+
+harness_test(
+    name = "check_go_pins",
+    size = "small",
+    src = "check-go-pins.sh",
+    args = ["$(rootpaths :go_pins)"],
+    data = [
+        ":go_pins",
+        "//:.github/actions/setup-bazel/go-version.sh",
+        "//:go.work",
+    ],
+    tags = ["block-network"],
 )
 
 tool_harness_test(

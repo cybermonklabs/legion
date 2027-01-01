@@ -15,7 +15,6 @@ import {
   getIssue,
   mintAgentToken,
   patchIssue,
-  publishAgentStreamFrame,
   putProjectDefaultRepository,
 } from "./api";
 import { documentEditor, openSpec } from "./editor";
@@ -50,6 +49,7 @@ import {
   referenceSession,
   SESSION_ID,
 } from "./reference-surfaces";
+import { answerAgentStream } from "./stack-bus";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 import { dispatchOrigin, verifiedPeople } from "./verified-identity";
@@ -146,6 +146,7 @@ async function checkDrawn(scope: Locator, pinned: string): Promise<void> {
         `the colours of ${href}`
       )
       .toBeGreaterThan(1);
+    await expect(figure.locator("pre")).toHaveCSS("border-radius", "0px");
   }
   await expect(scope.locator("figure[data-github-snippet]")).toHaveCount(drawn.length);
   await snippetAnswersHandled(scope.page());
@@ -164,6 +165,8 @@ function linkKey(href: string): string {
   const [, from = "", to = ""] = /^#L(\d+)(?:-L(\d+))?$/.exec(url.hash) ?? [];
   return queryKey(decodeURIComponent(url.pathname.split("/blob/")[1] ?? ""), from, to);
 }
+
+let stopAgentStream: (() => Promise<void>) | undefined;
 
 type Surface = "comment" | "ask" | "message" | "document" | "agent";
 
@@ -192,9 +195,10 @@ async function writeEverywhere(text: string, project = "SNIP"): Promise<Written>
     issue: issue.key,
     message: (await createMessage(issue.key, { body: text })).id,
   };
-  await publishAgentStreamFrame(
-    SESSION_ID,
-    {
+  await stopAgentStream?.();
+  stopAgentStream = await answerAgentStream(SESSION_ID, {
+    history: {},
+    replay: {
       frames: [
         {
           kind: "message",
@@ -212,8 +216,7 @@ async function writeEverywhere(text: string, project = "SNIP"): Promise<Written>
       session_id: SESSION_ID,
       v: 1,
     },
-    "replay"
-  );
+  });
   return written;
 }
 
@@ -281,6 +284,11 @@ async function checkPlainForBob(
 
 test.beforeEach(async ({ page }) => {
   await watchSnippetAnswers(page.context());
+});
+
+test.afterEach(async () => {
+  await stopAgentStream?.();
+  stopAgentStream = undefined;
 });
 
 for (const surface of ["comment", "ask", "message", "document", "agent"] as const) {
@@ -506,6 +514,23 @@ test("one line and inline sentence", async ({ page }) => {
     }
   }
   expect(errors, "errors the page raised").toEqual([]);
+});
+
+// SLOW(>=2s): signs in and draws one link's lines through both servers.
+test("a link alone in the first paragraph of a task item keeps its whole checkbox in the header", async ({
+  page,
+}) => {
+  const [source] = await seedSources([{ label: "task-item", visibility: "PUBLIC" }]);
+  if (source === undefined) throw new Error("one source seeded");
+  const project = await projectNaming(source.repo, "alice");
+  const item = `- [x] ${linkTo(source)}\n\n  A second paragraph.`;
+  const { scope } = await drawLinks(page, project, [item], 1);
+  const header = scope.locator("figure[data-github-snippet] > figcaption");
+  const box = header.getByRole("checkbox");
+  await expect(box).toBeChecked();
+  const [boxAt, headerAt] = [await box.boundingBox(), await header.boundingBox()];
+  if (boxAt === null || headerAt === null) throw new Error("the preview has no place on the page");
+  expect(boxAt.x - headerAt.x, "from the header's edge to its checkbox").toBeCloseTo(12, 0);
 });
 
 // SLOW(>=2s): reads two PUBLIC sources as alice, whose project names them, and as bob.

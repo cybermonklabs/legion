@@ -1,8 +1,8 @@
 package apicode
 
 var (
-	AskMissing        = Condition{"ask missing"}
-	EventIDMalformed  = Condition{"event id is not a positive integer"}
+	AskMissing         = Condition{"ask missing"}
+	EventIDMalformed   = Condition{"event id is not a positive integer"}
 	AskEventOutOfScope = Condition{"ask event missing or outside the requested scope"}
 )
 

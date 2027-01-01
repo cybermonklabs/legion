@@ -154,7 +154,7 @@ func (r *issueRestore) removalOf(ctx context.Context, ask, blockID string) (*dec
 	if removal.person == "" {
 		return nil, removal.read, removal.held, nil
 	}
-	event, err := versionEventID(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, r.spec.id, removal.version)
+	event, err := versionEventID(ctx, r.tx, &r.issue, r.spec.id, removal.version)
 	if err != nil {
 		return nil, "", nil, err
 	}

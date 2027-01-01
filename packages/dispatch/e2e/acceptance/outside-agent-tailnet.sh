@@ -90,27 +90,39 @@ if [ "$outside_gate" = browser ]; then
 fi
 
 work=''
+secrets=''
 background=''
 peer_tmux=''
+added_person=''
 # shellcheck disable=SC2329 # run by the EXIT trap below
 cleanup() {
+  local left='' listed=''
+  if [ -n "$added_person" ]; then
+    owner OUTSIDE_OWNER_REMOVE_COMMAND "$work/owner-remove" "$added_person" "$project" >/dev/null
+    listed=$(owner_lists "$added_person")
+    [ "$listed" = false ] || left=$added_person
+  fi
   [ -z "${control_credential:-}" ] ||
-    browser POST "/api/v1/machine-logins/$control_credential/revoke" "$work/control-revoke.json" >/dev/null 2>&1
+    browser DELETE "/api/v2/machine-logins/$control_credential" "$work/control-revoke.json" >/dev/null 2>&1
   reap
   peer_stop
   [ -z "$work" ] || rm -rf "$work"
+  [ -z "$secrets" ] || rm -rf "$secrets"
+  [ -n "$left" ] || return 0
+  say "REMOVE $left FROM $project'S ACCESS LIST BY HAND: this run added them, and after its removal the list does not read without them ($listed)"
+  exit 1
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 work_root=${TMPDIR:-/tmp}
-longest_socket="$work_root/outside-agent-tailnet.XXXXXX/control/helper.sock"
-case $OSTYPE in linux*) socket_limit=107 ;; *) socket_limit=103 ;; esac
-if [ "${#longest_socket}" -gt "$socket_limit" ]; then
-  say "$longest_socket is ${#longest_socket} bytes, past the $socket_limit a unix socket path holds; the scratch directory goes under /tmp"
+longest_socket="$work_root/outside-agent-tailnet.XXXXXX/peer-tmux.sock"
+if [ "${#longest_socket}" -gt 107 ]; then
+  say "$longest_socket is ${#longest_socket} bytes, past the 107 a unix socket path holds; the scratch directory goes under /tmp"
   work_root=/tmp
 fi
-work=$(mktemp -d "$work_root/outside-agent-tailnet.XXXXXX") || work=''
+secrets=$(mktemp -d -p /dev/shm outside-agent-tailnet.XXXXXX) || secrets=''
+[ -z "$secrets" ] || work=$(mktemp -d "$work_root/outside-agent-tailnet.XXXXXX") || work=''
 tools="$work/tools"
 tools_problem=''
 [ -z "$work" ] || tools_problem=$(real_tools "$tools" bun omp tmux agent-secrets agent-secrets-helper)
@@ -161,7 +173,7 @@ pin_names='broker dispatch edge-listener'
 want_pins="the broker's pin holds ${commit:-<OUTSIDE_ENROLL_REFUSAL_COMMIT>}; Dispatch serves its pin's build on every process (/healthz commit and fleet_commit), and that build holds ${dispatch_commits:-<OUTSIDE_DISPATCH_COMMITS>}; the pins printed"
 problem=$(lacking OUTSIDE_PINS OUTSIDE_ENROLL_REFUSAL_COMMIT OUTSIDE_DISPATCH_COMMITS OUTSIDE_TAILNET_DISPATCH_URL)
 [ -n "$project" ] || problem="${problem:+$problem; }the project key (\$1) is not given"
-[ -n "$work" ] || problem="${problem:+$problem; }mktemp -d made no scratch directory"
+[ -n "$work" ] || problem="${problem:+$problem; }mktemp -d made no scratch directory, or none in /dev/shm for the sign-ins"
 [ -z "$tools_problem" ] || problem="${problem:+$problem; }$tools_problem"
 if [ -z "$problem" ] && [ ! -r "$OUTSIDE_PINS" ]; then
   problem="OUTSIDE_PINS names $OUTSIDE_PINS, which cannot be read"
@@ -339,7 +351,7 @@ start_login() {
     login_problem="agent-secrets machine login printed no code within 60 s: $(text_of "$1/login.log")"
   fi
 }
-scratch="$work/scratch"
+scratch="$secrets/scratch"
 code=''
 scratch_login_pid=''
 helper_problem=''
@@ -372,7 +384,6 @@ EOF
   foreign_start
 fi
 
-browser_header="$work/full-browser.h"
 full_login=''
 browser_problem=$(lacking OUTSIDE_FULL_COOKIE_FILE)
 if [ -z "$browser_problem" ] && [ ! -r "$OUTSIDE_FULL_COOKIE_FILE" ]; then
@@ -380,8 +391,7 @@ if [ -z "$browser_problem" ] && [ ! -r "$OUTSIDE_FULL_COOKIE_FILE" ]; then
 fi
 if [ -z "$browser_problem" ]; then
   case $(tr -d '\r\n' <"$OUTSIDE_FULL_COOKIE_FILE") in
-    *=*) (umask 077 && printf 'Cookie: %s\n' "$(tr -d '\r\n' <"$OUTSIDE_FULL_COOKIE_FILE")" >"$browser_header") ||
-      browser_problem='the cookie header file could not be written' ;;
+    *=*) ;;
     *) browser_problem='OUTSIDE_FULL_COOKIE_FILE holds no <name>=<value>, as the Cookie header carries it' ;;
   esac
 fi
@@ -389,9 +399,10 @@ browser() {
   local status
   local -a data=()
   [ -z "${4:-}" ] || data=(-H 'Content-Type: application/json' --data-binary "@$4")
-  status=$(curl -q -sS -g --noproxy '*' --max-time 15 -X "$1" -o "$3" -w '%{http_code}' \
-    -H "@$browser_header" -H "Origin: $OUTSIDE_TAILNET_DISPATCH_URL" ${data[@]+"${data[@]}"} \
-    "$OUTSIDE_TAILNET_DISPATCH_URL$2" 2>"$work/browser.err" </dev/null)
+  status=$(printf 'Cookie: %s\n' "$(tr -d '\r\n' <"$OUTSIDE_FULL_COOKIE_FILE")" |
+    curl -q -sS -g --noproxy '*' --max-time 15 -X "$1" -o "$3" -w '%{http_code}' \
+    -H @- -H "Origin: $OUTSIDE_TAILNET_DISPATCH_URL" ${data[@]+"${data[@]}"} \
+    "$OUTSIDE_TAILNET_DISPATCH_URL$2" 2>"$work/browser.err")
   [ "${#status}" -eq 3 ] || status=000
   printf '%s' "$status"
 }
@@ -405,7 +416,6 @@ if [ -z "$browser_problem" ]; then
   esac
 fi
 
-token_header="$work/full-token.h"
 token_problem=$(token_setup)
 
 sweep_setup
@@ -450,11 +460,11 @@ owner_by_browser() {
     return
     ;;
   esac
-  path="/api/v1/projects/$key/access"
+  path="/api/v2/projects/$key/access"
   printf '{}\n' >"$work/owner-body.json"
   case $name in
-    OUTSIDE_OWNER_ADD_COMMAND) status=$(browser PUT "$path/people/$address" "$out.json" "$work/owner-body.json") ;;
-    OUTSIDE_OWNER_REMOVE_COMMAND) status=$(browser DELETE "$path/people/$address" "$out.json") ;;
+    OUTSIDE_OWNER_ADD_COMMAND) status=$(browser PUT "$path/persons/$address" "$out.json" "$work/owner-body.json") ;;
+    OUTSIDE_OWNER_REMOVE_COMMAND) status=$(browser DELETE "$path/persons/$address" "$out.json") ;;
     OUTSIDE_OWNER_INVITE_COMMAND) status=$(browser POST "$path/people/$address/invitations" "$out.json" "$work/owner-body.json") ;;
     OUTSIDE_OWNER_LIST_COMMAND) status=$(browser GET "$path" "$out.json") ;;
     *)
@@ -535,7 +545,15 @@ if [ "$outside_gate" = browser ]; then
     problem=$(owner_input "$each")
     [ -z "$problem" ] || link_problem="${link_problem:+$link_problem; }$problem"
   done
-  [ -n "$link_problem" ] || [ -n "$work" ] || link_problem='mktemp -d made no scratch directory'
+  [ -n "$link_problem" ] || [ -n "$work" ] || link_problem='mktemp -d made no scratch directory, or none in /dev/shm for the sign-ins'
+  if [ -z "$link_problem" ]; then
+    listed=$(owner_lists "$person")
+    case $listed in
+      true) ;;
+      false) added_person=$person ;;
+      *) link_problem="$project's access list was not read before the add, so nobody was added ($listed)" ;;
+    esac
+  fi
   if [ -z "$link_problem" ]; then
     say "the owner puts $person on $project's access list and makes their link"
     added=$(owner OUTSIDE_OWNER_ADD_COMMAND "$work/owner-add" "$person" "$project")
@@ -543,13 +561,13 @@ if [ "$outside_gate" = browser ]; then
     if [ "$listed" != true ]; then
       link_problem="the owner add command exited $added$(added_said=$(owner_refusal "$work/owner-add") && printf ' (%s)' "$added_said"), and then $person is not read on $project's access list ($listed)"
     else
-      invited=$(owner OUTSIDE_OWNER_INVITE_COMMAND "$work/owner-invite" "$person" "$project")
+      invited=$(owner OUTSIDE_OWNER_INVITE_COMMAND "$secrets/owner-invite" "$person" "$project")
       line=''
-      IFS= read -r line <"$work/owner-invite"
+      IFS= read -r line <"$secrets/owner-invite"
       line=${line%$'\r'}
       refused=''
-      [ "$invited" != 1 ] || refused=$(owner_refusal "$work/owner-invite")
-      rm -f "$work/owner-invite" "$work/owner-invite.err"
+      [ "$invited" != 1 ] || refused=$(owner_refusal "$secrets/owner-invite")
+      rm -f "$secrets/owner-invite" "$secrets/owner-invite.err"
       case $invited:$line in
         0:*[[:space:][:cntrl:]]*) link_problem="the owner invite command printed a first line holding a blank or a control character, which is no link (its output is not quoted)" ;;
         0:https://?*\#?*) invite_link=$line ;;
@@ -570,14 +588,14 @@ if [ "$outside_gate" = browser ]; then
   unlisted=${OUTSIDE_UNLISTED_PERSON:-outside-e2e-unlisted-$nonce@example.com}
   want_unlisted="the owner's invite for $unlisted, an address on no access list of $project, refused 409 PERSON_NOT_LISTED, beside the owner's invite for ${person:-<OUTSIDE_PERSON>} answered with a link; a link made reads FAIL, any other answer UNKNOWN"
   problem=$(owner_input OUTSIDE_OWNER_INVITE_COMMAND)
-  [ -n "$problem" ] || [ -n "$work" ] || problem='mktemp -d made no scratch directory'
+  [ -n "$problem" ] || [ -n "$work" ] || problem='mktemp -d made no scratch directory, or none in /dev/shm for the sign-ins'
   if [ -n "$problem" ]; then
     row unlisted "$want_unlisted" "$problem" UNKNOWN
   else
-    invited=$(owner OUTSIDE_OWNER_INVITE_COMMAND "$work/owner-unlisted" "$unlisted" "$project")
+    invited=$(owner OUTSIDE_OWNER_INVITE_COMMAND "$secrets/owner-unlisted" "$unlisted" "$project")
     refused=''
-    [ "$invited" != 1 ] || refused=$(owner_refusal "$work/owner-unlisted")
-    rm -f "$work/owner-unlisted" "$work/owner-unlisted.err"
+    [ "$invited" != 1 ] || refused=$(owner_refusal "$secrets/owner-unlisted")
+    rm -f "$secrets/owner-unlisted" "$secrets/owner-unlisted.err"
     case $invited:$refused in
       0:*) row unlisted "$want_unlisted" "the owner's invite made a link for $unlisted (exit 0; the link is not printed)" FAIL ;;
       1:'409 PERSON_NOT_LISTED')
@@ -788,12 +806,12 @@ approved=''
 if [ -z "$control_helper_problem" ]; then
   say "the full member's helper: the browser mints an agent token and approves a machine login"
   printf '{"name":"outside-e2e-control-%s"}\n' "$nonce" >"$work/mint-body.json"
-  minted=$(browser POST /api/v1/me/agent-tokens "$work/mint.json" "$work/mint-body.json")
-  token_id=$(json_field id "$(tr -d ' \n' <"$work/mint.json" 2>/dev/null)")
-  rm -f "$work/mint.json"
+  minted=$(browser POST /api/v2/me/agent-tokens "$secrets/mint.json" "$work/mint-body.json")
+  token_id=$(json_field id "$(tr -d ' \n' <"$secrets/mint.json" 2>/dev/null)")
+  rm -f "$secrets/mint.json"
   dropped=none
-  [ -z "$token_id" ] || dropped=$(browser DELETE "/api/v1/me/agent-tokens/$token_id" "$work/mint-revoke.json")
-  control="$work/control"
+  [ -z "$token_id" ] || dropped=$(browser DELETE "/api/v2/me/agent-tokens/$token_id" "$work/mint-revoke.json")
+  control="$secrets/control"
   helper_env "$control" "$full_login"
   control_env=("${helper_vars[@]}")
   start_login "$control"
@@ -804,7 +822,7 @@ if [ -z "$control_helper_problem" ]; then
     approved="no code: $login_problem"
   else
     printf '{"code":"%s"}\n' "$login_code" >"$work/code-body.json"
-    looked=$(browser POST /api/v1/credential-requests/machine-lookup "$work/lookup.json" "$work/code-body.json")
+    looked=$(browser POST /api/v2/machine-login-lookups "$work/lookup.json" "$work/code-body.json")
     record=$(json_field record_id "$(tr -d ' \n' <"$work/lookup.json" 2>/dev/null)")
     if [ "$looked" != 200 ] || [ -z "$record" ]; then
       approved="the lookup of its code answered $looked: $(text_of "$work/lookup.json")"
@@ -853,14 +871,14 @@ fi
 if [ -n "${control_helper_pid:-}" ]; then
   revoked=none
   [ -z "${control_credential:-}" ] ||
-    revoked=$(browser POST "/api/v1/machine-logins/$control_credential/revoke" "$work/control-revoke.json")
+    revoked=$(browser DELETE "/api/v2/machine-logins/$control_credential" "$work/control-revoke.json")
   [ -z "${control_login_pid:-}" ] || stop_child "$control_login_pid"
   stop_child "$control_helper_pid"
   case $revoked in
     2??) control_credential='' ;;
     *) say "the full member's helper's machine login was not revoked ($revoked); the leg's cleanup asks again" ;;
   esac
-  case $dropped in 2??) ;; *) say "the control's agent token was not revoked ($dropped)" ;; esac
+  case $dropped in 2??) ;; *) say "the control's agent token outside-e2e-control-$nonce was not revoked ($dropped)" ;; esac
   [ -z "$p7_control" ] || p7_control="$p7_control (revoked: $revoked)"
 fi
 
@@ -875,7 +893,7 @@ listed_now() {
     printf 'the full member'"'"'s browser session was not read: %s' "$browser_problem"
     return
   fi
-  status=$(browser GET "/api/v1/projects/$project/access" "$work/access.json")
+  status=$(browser GET "/api/v2/projects/$project/access" "$work/access.json")
   answer=$(tr -d ' \n' <"$work/access.json" 2>/dev/null)
   case $status:$answer in
     200:*'"people":['*)
@@ -886,7 +904,7 @@ listed_now() {
         *) printf false ;;
       esac
       ;;
-    *) printf 'GET /api/v1/projects/%s/access answered %s: %s' "$project" "$status" "${answer:0:200}" ;;
+    *) printf 'GET /api/v2/projects/%s/access answered %s: %s' "$project" "$status" "${answer:0:200}" ;;
   esac
 }
 window_read() {
@@ -964,7 +982,11 @@ if [ -z "$t5_problem" ]; then
     removal_from=$(now)
     if [ "$outside_gate" = browser ]; then
       removed=$(owner OUTSIDE_OWNER_REMOVE_COMMAND "$work/t5.remove" "$person" "$project")
-      [ "$removed" = 0 ] || say "T5: the owner remove command exited $removed"
+      if [ "$removed" = 0 ]; then
+        added_person=''
+      else
+        say "T5: the owner remove command exited $removed"
+      fi
     elif [ -n "${OUTSIDE_OWNER_REMOVE_COMMAND:-}" ]; then
       set -f
       # shellcheck disable=SC2086 # a command line, split on blanks on purpose

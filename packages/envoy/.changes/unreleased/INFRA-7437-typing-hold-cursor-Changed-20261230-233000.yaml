@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  When a document in Dispatch takes text again, the cursor and the selection are back where they
+  were, also in the answer box of a question, so that the person types on: after its connection
+  closed, after the server refused an edit, after a time in which it could only be read, and in an
+  issue that was opened again. Where the place is gone, the text waits for a click. A person who has
+  clicked or moved elsewhere meanwhile stays there.
+time: 2026-12-30T23:30:00Z
+custom:
+  Issue: INFRA-7437

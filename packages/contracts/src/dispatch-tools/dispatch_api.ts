@@ -10,22 +10,23 @@ export function dispatch_api() {
     name: "dispatch_api",
     order: 5900,
     example: {
-      path: "/api/v1/issues/DSP-1/events?limit=200",
+      path: "/api/v2/issues/DSP-1/events?limit=200",
       expect_owner: "owner@example.org",
     },
     description:
-      "Call a Dispatch HTTP API route under /api/v1 with this session's credential. " +
-      "List the routes with `dispatch api --path /api/v1`. " +
-      "Also reads /auth/whoami, /api/v2/events/<id>, and /api/v2/asks/<uuid>/my-answers. " +
-      "POST /api/v2/session-moves reserves a session move and takes no query. " +
+      "Call a Dispatch HTTP API route under /api/v2 or /api/v1 with this session's credential. " +
+      "List the routes of a version with `dispatch api --path /api/v2` or `dispatch api --path /api/v1`. " +
+      "The command also reads /auth/whoami. " +
+      "POST /api/v2/session-moves reserves a session move. Use the exact path without a query. " +
       "For writes with a named command, use that command. " +
       "For an issue comment POST through a local socket, use dispatch proxy with an Idempotency-Key. " +
       "A POST under /api/v1 can send a caller-supplied Idempotency-Key. " +
-      "POST /api/v2/asks/<uuid>/approval-review-corrections requires an Idempotency-Key and keyed_outcome. " +
-      "Use the same key, method, path and body when retrying an uncertain write. This command follows no redirects. " +
+      "POST /api/v2/asks/<uuid>/approval-review-corrections requires an Idempotency-Key and keyed_outcome. Use the exact path without a query. " +
+      "The command sends a new Idempotency-Key for each PUT or DELETE to /api/v2 whose route reads one. " +
+      "The command follows no redirects and does not repeat a write after a lost answer. " +
       "With keyed_outcome, standard output reports created or replayed with a receipt, committed_no_receipt, in_flight, or refused with a code. " +
       "Host warnings go to standard error in this mode. " +
-      "A known refusal exits 1. An uncertain response can also exit 1 without a JSON outcome. Use the original key when checking again. " +
+      "A known refusal exits 1. An uncertain response can also exit 1 without a JSON outcome. Use the same key, method, path and body when checking again. " +
       "\n\nA complete HTTP 2xx response exits 0 unless the body echoes a credential. " +
       "Dispatch JSON prints indented. A host configuration warning can precede ordinary JSON on standard output. " +
       "Other bodies and attachments print byte for byte. For raw bytes, CLI warnings go to standard error. " +
@@ -47,7 +48,7 @@ export function dispatch_api() {
       path: z
         .string({ min: 1 })
         .describe(
-          'Use a route under /api/v1 or one of the listed /api/v2 or /auth/whoami routes. Put the query after ?. For /api/v2/session-moves, use POST and no query. Omit the scheme and host. Use no . or .. segments. Before ?, percent-encode ", <, >, ^, `, { and }.'
+          'Use a route under /api/v2 or /api/v1, or /auth/whoami for a GET. Put the query after ?. For /api/v2/session-moves, use POST and no query. Omit the scheme and host. Use no . or .. segments. Before ?, percent-encode ", <, >, ^, `, {, | and }.'
         ),
       method: z
         .enum(DISPATCH_API_METHODS)

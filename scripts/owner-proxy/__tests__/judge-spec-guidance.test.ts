@@ -915,7 +915,8 @@ Bun.spawn = (input, options) => {
   if (cmd[0] === "timeout" && cmd[3] === ${JSON.stringify(model)})
     return modelProcess(options, cmd.at(-1));
   if (cmd[0] === "git") {
-    if (${remoteArchitecture}) throw new Error("Git used the unrelated checkout: " + cmd.join(" "));
+    if (${remoteArchitecture} && !(cmd[1] === "config" && input.cwd === "/"))
+      throw new Error("Git used the unrelated checkout: " + cmd.join(" "));
     const read = architectureGitRead(cmd);
     if (read) return read;
   }
@@ -1059,7 +1060,7 @@ test("a links-only principles document lets the verdict cite its second Spec", a
   const directory = await mkdtemp(join(tmpdir(), "guidance-linked-principles-"));
   try {
     const { judge } = await guidanceJudge(directory, "linked principles");
-    const { status, stderr, rows } = await judge();
+    const { status, stderr, rows, jobDir } = await judge();
     expect(status, stderr).toBe(0);
     expect(rows.at(-1)).toMatchObject({
       type: "verdict",
@@ -1068,6 +1069,17 @@ test("a links-only principles document lets the verdict cite its second Spec", a
       no_configured_specs: true,
       evidence: [{ link: governingSource, quote: governingLine }],
     });
+    const modelLog = await Bun.file(join(jobDir, "omp.jsonl")).text();
+    expect(
+      modelLog
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter((frame) => frame.type === "prompt_result")
+    ).toEqual([
+      { type: "prompt_result", id: "judgement-1", status: "completed" },
+      { type: "prompt_result", id: "judgement-2", status: "completed" },
+    ]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -1368,42 +1380,62 @@ test("an unrelated checkout uses the saved cutoff for GitHub architecture on res
   }
 });
 
-test("a failed main revision read retries and becomes cannot-judge after thirty minutes", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "guidance-main-read-failure-"));
-  try {
-    const gitDir = join(directory, ".git");
-    await seedArchitectureCheckout(gitDir, [
-      ["refs/remotes/origin/main", "Read the original architecture."],
-      ["refs/heads/main", "This local ref cannot replace a failed read."],
-    ]);
-    await writeFile(join(gitDir, "refs/remotes/origin/main"), `${"7".repeat(40)}\n`);
-    const { judge, ageFailure } = await guidanceJudge(directory, "failed main read");
-    const first = await judge();
-    expect(
-      first.rows.map(({ type }) => type),
-      first.stderr
-    ).toEqual(["judging", "retry"]);
-    expect(first.rows.at(-1)?.reason).toContain("refs/remotes/origin/main");
-    expect(await Bun.file(join(first.jobDir, "decision-main-revision.json")).exists()).toBe(false);
+test.each([
+  {
+    failure: "failed main revision read",
+    file: "refs/remotes/origin/main",
+    text: `${"7".repeat(40)}\n`,
+    reason: "refs/remotes/origin/main",
+  },
+  {
+    failure: "malformed Git config",
+    file: "config",
+    text: "[core\nrepositoryformatversion = 0\n",
+    reason: "bad config line 1",
+  },
+])(
+  "a $failure retries and becomes cannot-judge after thirty minutes",
+  async ({ file, text, reason: expectedReason }) => {
+    const directory = await mkdtemp(join(tmpdir(), "guidance-main-read-failure-"));
+    try {
+      const gitDir = join(directory, ".git");
+      await seedArchitectureCheckout(gitDir, [
+        ["refs/remotes/origin/main", "Read the original architecture."],
+        ["refs/heads/main", "This local ref cannot replace a failed read."],
+      ]);
+      await writeFile(join(gitDir, file), text);
+      const { judge, ageFailure } = await guidanceJudge(directory, "failed main read");
+      const first = await judge();
+      expect(
+        first.rows.map(({ type }) => type),
+        first.stderr
+      ).toEqual(["judging", "retry"]);
+      expect(first.rows.at(-1)?.reason).toContain(expectedReason);
+      expect(await Bun.file(join(first.jobDir, "decision-main-revision.json")).exists()).toBe(
+        false
+      );
 
-    const failedAt = new Date(Date.now() - 31 * 60_000).toISOString();
-    await ageFailure("Git main revision for decision architecture", failedAt);
-    const later = await judge();
-    expect(later.status, later.stderr).toBe(0);
-    expect(later.rows.at(-1)).toMatchObject({
-      type: "verdict",
-      verdict: "cannot_judge",
-      evidence: [],
-    });
-    const reason = later.rows.at(-1)?.cannot_judge_reason;
-    expect(reason).toBeString();
-    expect(reason).toContain("Git main revision");
-    expect(reason).toContain(failedAt);
-    expect(await Bun.file(join(later.jobDir, "decision-main-revision.json")).exists()).toBe(false);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
+      const failedAt = new Date(Date.now() - 31 * 60_000).toISOString();
+      await ageFailure("Git main revision for decision architecture", failedAt);
+      const later = await judge();
+      expect(later.status, later.stderr).toBe(0);
+      expect(later.rows.at(-1)).toMatchObject({
+        type: "verdict",
+        verdict: "cannot_judge",
+        evidence: [],
+      });
+      const reason = later.rows.at(-1)?.cannot_judge_reason;
+      expect(reason).toBeString();
+      expect(reason).toContain("Git main revision");
+      expect(reason).toContain(failedAt);
+      expect(await Bun.file(join(later.jobDir, "decision-main-revision.json")).exists()).toBe(
+        false
+      );
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }
-});
+);
 
 test.each([
   {

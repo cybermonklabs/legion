@@ -130,7 +130,7 @@ export function decisionsFoot(page: Page): Locator {
 }
 
 export function reviewFlag(page: Page): Locator {
-  return presetRow(page).locator('[data-preset-flag="to_review"] [data-author-text]');
+  return presetRow(page).locator('[data-signal="decisions"] [data-signal-flag] [data-author-text]');
 }
 
 export interface DecisionsLayoutSeed {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -318,15 +320,26 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			return http.StatusNotFound, []byte(`{"message":"Not Found"}`)
 		}
 		return encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]any{"type": "commit", "sha": sha}})
-	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/compare/main..."):
-		head := strings.TrimPrefix(path, runtimeRepoPath+"/compare/main...")
-		command := exec.CommandContext(r.Context(), "git", "--git-dir="+h.bare, "merge-base", "--", "refs/heads/main", head)
-		command.Env = h.origin.Environment()
-		base, err := command.Output()
-		if err != nil {
+	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/compare/"):
+		from, head, _ := strings.Cut(strings.TrimPrefix(path, runtimeRepoPath+"/compare/"), "...")
+		if from == "main" {
+			from = "refs/heads/main"
+		}
+		base, baseErr := h.bareGit("rev-parse", "--verify", "--quiet", from+"^{commit}")
+		shared, err := h.bareGit("merge-base", "--", from, head)
+		if baseErr != nil || err != nil {
 			return http.StatusNotFound, []byte(`{"message":"cannot compare commits"}`)
 		}
-		return encode(map[string]any{"merge_base_commit": map[string]string{"sha": strings.TrimSpace(string(base))}})
+		comparison := "diverged"
+		switch {
+		case base == head:
+			comparison = "identical"
+		case shared == head:
+			comparison = "behind"
+		case shared == base:
+			comparison = "ahead"
+		}
+		return encode(map[string]any{"status": comparison, "merge_base_commit": map[string]string{"sha": shared}})
 	case strings.HasPrefix(path, runtimeRepoPath+"/git/commits/"):
 		sha := strings.TrimPrefix(path, runtimeRepoPath+"/git/commits/")
 		tree, err := h.bareGit("rev-parse", "--verify", "--quiet", sha+"^{tree}")
@@ -382,10 +395,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
-	case path == runtimeCIResultsListing("ci-results.yaml") || path == runtimeCIResultsListing("ci-results-push.yaml"):
-		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	case path == runtimeCIResultsWorkflow("ci-results.yaml") || path == runtimeCIResultsWorkflow("ci-results-push.yaml"):
-		return encode(map[string]any{"state": "active"})
 	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/pulls"):
 		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/pulls")
 		pulls := []json.RawMessage{}
@@ -807,12 +816,4 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 	}
 	b, _ := json.Marshal(map[string]any{"status": m.Status, "details": details})
 	return http.StatusOK, b
-}
-
-func runtimeCIResultsWorkflow(file string) string {
-	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file
-}
-
-func runtimeCIResultsListing(file string) string {
-	return runtimeCIResultsWorkflow(file) + "/runs"
 }

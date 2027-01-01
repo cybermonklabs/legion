@@ -1,12 +1,23 @@
 import { beforeAll, expect, test } from "bun:test";
 import { watch } from "node:fs";
-import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { effectiveMode, loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
+  entrySection,
   hashVerdict,
   newEntry,
   type ProxyEntry,
@@ -26,6 +37,7 @@ import {
   readWork,
 } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { privateJudgeEnvironment } from "./fixtures/private-judge-environment.ts";
 
 const scripts = join(import.meta.dir, "../../../skills/owner-proxy/scripts");
 const cli = join(scripts, "owner-proxy.ts");
@@ -1572,4 +1584,667 @@ test("the CLI can still resume a claim on its original stopped ledger", async ()
     const records = await openLedger(fixture.job.ledger).readDays();
     expect(records.at(-1)).toMatchObject({ type: "cancelled", judge_session: fixture.job.session });
   });
+});
+
+const policyScratch = temporaryDirectory("owner-proxy-policy", { root: scratchRoot, real: true });
+const policySubject = "Fixture code-owner review";
+const policyFirstPrompt = "Judge the fixture review under its kind policy.";
+const policyRevisionPrompt = "Revise the fixture review under its kind policy.";
+const policyUnreadableReason = "Fixture facts unreadable";
+
+async function policyJudge({
+  argument = "",
+  cannotRead,
+  mode = "shadow",
+}: {
+  argument?: string;
+  cannotRead?: string;
+  mode?: "shadow" | "decide";
+} = {}) {
+  const directory = await mkdtemp(join(policyScratch, "worker-"));
+  const fixture = await savedJudge(directory, "code_owner_reviews");
+  const job = {
+    ...fixture.job,
+    work: { ...fixture.job.work, mode },
+    started: new Date().toISOString(),
+    configPath: fixture.activeConfig,
+    ledger: fixture.activeLedger,
+  };
+  const skill = join(directory, "skill");
+  const workerScripts = join(skill, "scripts");
+  const policies = join(workerScripts, "judge-policies");
+  await mkdir(policies, { recursive: true });
+  const { kind, item, project, revision, arrived } = job.work;
+  const evidence = [{ link: item, text: "The queue passed review." }];
+  const binding = { kind, item, project, revision, arrived };
+  const copy = { dereference: true, recursive: true };
+  await Promise.all([
+    cp(join(scripts, "lib"), join(workerScripts, "lib"), copy),
+    cp(join(scripts, "kinds"), join(workerScripts, "kinds"), copy),
+    cp(join(scripts, "../references"), join(skill, "references"), copy),
+    cp(join(scripts, "../SKILL.md"), join(skill, "SKILL.md"), copy),
+    writeFile(fixture.jobPath, JSON.stringify(job)),
+    writeFile(fixture.activeLedger, fixture.claimHistory),
+    writeFile(
+      join(fixture.jobDir, "packet", "facts.json"),
+      JSON.stringify({
+        item: { ...binding, evidence_at: decisionEvidenceCut(job.work) },
+        facts: { subject: policySubject, evidence, cannotRead },
+        withheld: [],
+      })
+    ),
+    writeFile(
+      join(fixture.jobDir, "packet", "argument.json"),
+      JSON.stringify({ binding, argument, entries: [] })
+    ),
+    ...["dispatch", "gh", "envoy"].map((name) =>
+      writeFile(
+        join(directory, name),
+        `#!/bin/sh\nprintf '%s\\n' 'Unexpected ${name} call in the policy fixture' >&2\nexit 92\n`,
+        { flag: "wx", mode: 0o700 }
+      )
+    ),
+  ]);
+
+  function writePolicy(name: string, source: string, outside = false) {
+    if (!/^\d{2}-[a-z-]+\.ts$/.test(name)) throw new Error(`Invalid fixture policy name: ${name}`);
+    const registration = outside ? "./lib" : "../lib";
+    return writeFile(
+      join(outside ? workerScripts : policies, name),
+      `import { registerJudgeKindPolicy } from "${registration}/judge-kind-policy.ts";\n${source}`,
+      { flag: "wx" }
+    );
+  }
+
+  async function runWorker(launcher?: string): Promise<CommandResult> {
+    const child = Bun.spawn(
+      [process.execPath, join(workerScripts, "lib", "judge-run.ts"), job.session],
+      {
+        cwd: directory,
+        env: privateJudgeEnvironment(directory, {
+          XDG_CONFIG_HOME: directory,
+          DISPATCH_URL: "http://127.0.0.1:1",
+          OWNER_PROXY_REPLAY_SOCKET: undefined,
+          ...(launcher === undefined ? {} : { OWNER_PROXY_OMP: launcher }),
+        }),
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    return { status, stdout, stderr };
+  }
+
+  return { ...fixture, directory, job, runWorker, workerScripts, writePolicy };
+}
+
+test("judge --work-json uses the installed kind policy command", async () => {
+  const fixture = await policyJudge();
+  const command = join(fixture.workerScripts, "owner-proxy.ts");
+  const work = { kind: "code_owner_reviews", fixture: "registered command input" };
+  const result = { session: fixture.job.session, pid: 42 };
+  await Promise.all([
+    cp(cli, command),
+    fixture.writePolicy(
+      "00-command.ts",
+      `import { deepStrictEqual, equal } from "node:assert/strict";
+registerJudgeKindPolicy("code_owner_reviews", {
+  async judgeCommand(work, config) {
+    deepStrictEqual(work, ${JSON.stringify(work)});
+    equal(config.path, ${JSON.stringify(fixture.activeConfig)});
+    return ${JSON.stringify(result)};
+  },
+});`
+    ),
+  ]);
+  const child = Bun.spawn(
+    [process.execPath, command, "judge", "--config", fixture.activeConfig, "--work-json", "-"],
+    {
+      cwd: fixture.directory,
+      env: privateJudgeEnvironment(fixture.directory),
+      stdin: new Blob([JSON.stringify(work)]),
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  const [status, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  expect(status, stderr).toBe(0);
+  expect(JSON.parse(stdout)).toEqual(result);
+  expect(await readFile(fixture.activeLedger, "utf8")).toBe(fixture.claimHistory);
+});
+
+const jsonLines = (rows: readonly unknown[]) =>
+  rows.map((row) => `${JSON.stringify(row)}\n`).join("");
+
+async function policyLog(path: string) {
+  return (await readFile(path, "utf8"))
+    .trimEnd()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+function policyDecisionRead(asOf: string, session: string) {
+  return { name: "dispatch_decision_support", value: { records: [], as_of: asOf, session } };
+}
+
+async function policyModel(
+  jobDir: string,
+  message: string,
+  output: object,
+  reads: readonly object[]
+) {
+  const launcher = join(jobDir, "fixture-omp");
+  const requests = join(jobDir, "policy-requests.jsonl");
+  const request = { type: "prompt", id: "judgement-1", message };
+  const response = jsonLines([
+    {
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: JSON.stringify(output) }] },
+    },
+    { type: "prompt_result", id: request.id, status: "completed" },
+  ]);
+  await writeFile(
+    launcher,
+    `#!/bin/sh
+IFS= read -r request || exit 91
+printf '%s\\n' "$request" >> ${shellWord(requests)} || exit 91
+[ "$request" = ${shellWord(JSON.stringify(request))} ] || exit 91
+printf '%s' ${shellWord(jsonLines(reads))} >> ${shellWord(join(jobDir, "reads.jsonl"))} || exit 91
+printf '%s' ${shellWord(response)} || exit 91
+if IFS= read -r request; then
+  printf '%s\\n' "$request" >> ${shellWord(requests)}
+  exit 91
+fi
+`,
+    { mode: 0o700 }
+  );
+  return { launcher, requests, request };
+}
+
+function policySavedVerdict(claim: ProxyEntry, verdict: object, initialReads?: string) {
+  return newEntry({
+    ...claim,
+    type: "verdict_before",
+    verdict_before: verdict,
+    verdict_before_hash: hashVerdict(verdict),
+    verdict_before_at: claim.at,
+    initial_reads: initialReads,
+  });
+}
+
+function policyLedgerText(rows: readonly ProxyEntry[]) {
+  return rows.reduce(
+    (text, row) => insertInDay(text, row.at.slice(0, 10), entrySection(row), renderEntry(row)),
+    ""
+  );
+}
+
+test("policy worker discovers first hooks and skips a blank argument", async () => {
+  const argument = " \t  ";
+  const fixture = await policyJudge({ argument });
+  const { job, jobDir } = fixture;
+  const registrationLog = join(fixture.directory, "registrations");
+  const qualification = { criterion: "fixture-qualified", passes: true };
+  const output = { decision: "fixture-approve" };
+  const alwaysAsk = ["Fixture owner-only decision"];
+  const config = JSON.parse(await readFile(fixture.activeConfig, "utf8"));
+  await writeFile(fixture.activeConfig, JSON.stringify({ ...config, always_ask: alwaysAsk }));
+  const verdict = {
+    verdict: "act",
+    action: "approve",
+    act_text: "Keep the reviewed queue.",
+    reason: "The fixture policy approved the queue.",
+    evidence: [{ link: job.work.item, quote: "The queue passed review." }],
+  };
+  await fixture.writePolicy(
+    "10-qualify.ts",
+    `import { deepStrictEqual, equal } from "node:assert/strict";
+import { appendFileSync } from "node:fs";
+registerJudgeKindPolicy("code_owner_reviews", {
+  async qualify(config, records, work) {
+    equal(config.path, ${JSON.stringify(fixture.activeConfig)});
+    equal(config.owner.email, "owner@example.org");
+    deepStrictEqual(work, ${JSON.stringify(job.work)});
+    deepStrictEqual(records.map(({ id }) => id), [${JSON.stringify(fixture.claim.id)}]);
+    return ${JSON.stringify(qualification)};
+  },
+});
+appendFileSync(${JSON.stringify(registrationLog)}, "qualify\\n");`
+  );
+  await fixture.writePolicy(
+    "00-first.ts",
+    `import { deepStrictEqual, equal } from "node:assert/strict";
+import { appendFileSync } from "node:fs";
+registerJudgeKindPolicy("code_owner_reviews", {
+  firstPrompt({ job, config, facts }) {
+    equal(job.session, ${JSON.stringify(job.session)});
+    equal(config.model, "fixture/model");
+    equal(facts.subject, ${JSON.stringify(policySubject)});
+    return ${JSON.stringify(policyFirstPrompt)};
+  },
+  decodeFirst(output, { job, config, facts }) {
+    deepStrictEqual(output, ${JSON.stringify(output)});
+    equal(job.work.revision, ${JSON.stringify(job.work.revision)});
+    deepStrictEqual(config.always_ask, ${JSON.stringify(alwaysAsk)});
+    equal(facts.evidence[0]?.text, "The queue passed review.");
+    return ${JSON.stringify(verdict)};
+  },
+  skipEmptyLateArgument: true,
+});
+appendFileSync(${JSON.stringify(registrationLog)}, "first\\n");`
+  );
+  await fixture.writePolicy(
+    "00-outside.ts",
+    `registerJudgeKindPolicy("code_owner_reviews", {
+  firstPrompt: () => "This prompt is outside the discovery directory.",
+});`,
+    true
+  );
+  const firstReads = [
+    { name: "owner_proxy_facts" },
+    { name: "owner_proxy_instructions" },
+    policyDecisionRead(job.started, "fixture-first"),
+    { name: "owner_proxy_thread" },
+  ];
+  const { launcher, request, requests } = await policyModel(
+    jobDir,
+    policyFirstPrompt,
+    output,
+    firstReads
+  );
+  const { status, stderr } = await fixture.runWorker(launcher);
+  expect(status, stderr).toBe(0);
+  expect(await readFile(registrationLog, "utf8")).toBe("first\nqualify\n");
+  expect(await policyLog(requests)).toEqual([request]);
+  expect(await policyLog(join(jobDir, "reads.jsonl"))).toEqual([
+    ...firstReads,
+    expect.objectContaining({
+      name: "owner_proxy_argument",
+      value: expect.objectContaining({ argument }),
+    }),
+  ]);
+  expect(await Bun.file(join(jobDir, "decision-request.json")).json()).toMatchObject({
+    item: { item: job.work.item, revision: job.work.revision },
+    qualification,
+  });
+  const rows = await openLedger(fixture.activeLedger).readDays();
+  expect(rows.map(({ type }) => type)).toEqual(["judging", "verdict_before", "verdict"]);
+  expect(rows[1]).toMatchObject({
+    verdict_before: verdict,
+    verdict_before_hash: hashVerdict(verdict),
+  });
+  expect(rows[2]).toMatchObject({
+    ...verdict,
+    verdict_before_hash: rows[1]?.verdict_before_hash,
+    act_text:
+      "Keep the reviewed queue.\n\nWritten by the owner's proxy, an agent that acts for the owner.",
+  });
+});
+
+test("policy worker decodes a saved verdict revision", async () => {
+  const argument = " The replacement queue is blocked.\nKeep the old queue. ";
+  const fixture = await policyJudge({ argument });
+  const { job, jobDir } = fixture;
+  const verdict = {
+    verdict: "act",
+    action: "approve",
+    act_text: "Switch queues.",
+    evidence: [{ link: job.work.item, quote: "The queue passed review." }],
+  };
+  const before = policySavedVerdict(
+    fixture.claim,
+    verdict,
+    jsonLines([policyDecisionRead(job.started, "saved-first-decision")])
+  );
+  const result = {
+    verdict: "cannot_judge",
+    cannot_judge_reason: "The kind policy could not confirm the replacement queue.",
+    evidence: [],
+  };
+  const output = { revised: "fixture-cannot-confirm" };
+  await Promise.all([
+    writeFile(fixture.activeLedger, policyLedgerText([before])),
+    fixture.writePolicy(
+      "00-revision.ts",
+      `import { deepStrictEqual, equal } from "node:assert/strict";
+function checkContext(context) {
+  deepStrictEqual(context.before, ${JSON.stringify(verdict)});
+  equal(context.argument, ${JSON.stringify(argument)});
+  equal(context.link, ${JSON.stringify(job.work.item)});
+  equal(context.replaying, true);
+  equal(context.firstPrompt, ${JSON.stringify(policyFirstPrompt)});
+  equal(context.optionLabels, undefined);
+  equal(context.multiple, false);
+}
+registerJudgeKindPolicy("code_owner_reviews", {
+  firstPrompt: () => ${JSON.stringify(policyFirstPrompt)},
+  revisionPrompt(context) {
+    checkContext(context);
+    return ${JSON.stringify(policyRevisionPrompt)};
+  },
+  decodeRevision(output, context) {
+    deepStrictEqual(output, ${JSON.stringify(output)});
+    checkContext(context);
+    return ${JSON.stringify(result)};
+  },
+});`
+    ),
+  ]);
+  const fresh = policyDecisionRead(job.started, "fresh-revision-decision");
+  const { launcher, request, requests } = await policyModel(jobDir, policyRevisionPrompt, output, [
+    fresh,
+  ]);
+  const { status, stderr } = await fixture.runWorker(launcher);
+  expect(status, stderr).toBe(0);
+  expect(await policyLog(requests)).toEqual([request]);
+  expect(await policyLog(join(jobDir, "reads.jsonl"))).toEqual([
+    expect.objectContaining({
+      name: "owner_proxy_argument",
+      value: expect.objectContaining({ argument }),
+    }),
+    fresh,
+  ]);
+  const [saved, final, ...extra] = await openLedger(fixture.activeLedger).readDays();
+  expect(extra).toHaveLength(0);
+  expect(saved).toEqual(before);
+  expect(final).toMatchObject({
+    type: "verdict",
+    ...result,
+    verdict_before: verdict,
+    verdict_before_hash: before.verdict_before_hash,
+  });
+});
+
+test("policy worker handles unreadable facts without a model", async () => {
+  const fixture = await policyJudge({ cannotRead: policyUnreadableReason });
+  const result = {
+    verdict: "cannot_judge",
+    cannot_judge_reason: "The kind policy could not establish the required facts.",
+    evidence: [],
+  };
+  await fixture.writePolicy(
+    "00-unreadable.ts",
+    `import { deepStrictEqual, equal } from "node:assert/strict";
+registerJudgeKindPolicy("code_owner_reviews", {
+  unreadableFirstVerdict(fallback, { job, facts }) {
+    deepStrictEqual(fallback, {
+      verdict: "cannot_judge",
+      cannot_judge_reason: ${JSON.stringify(policyUnreadableReason)},
+      evidence: [],
+    });
+    equal(job.session, ${JSON.stringify(fixture.job.session)});
+    equal(facts.cannotRead, ${JSON.stringify(policyUnreadableReason)});
+    return ${JSON.stringify(result)};
+  },
+});`
+  );
+  const { status, stderr } = await fixture.runWorker();
+  expect(status, stderr).toBe(0);
+  const rows = await openLedger(fixture.activeLedger).readDays();
+  expect(rows.map(({ type }) => type)).toEqual(["judging", "verdict_before", "verdict"]);
+  expect(rows[1]?.verdict_before).toEqual(result);
+  expect(rows[2]).toMatchObject(result);
+  expect(await Bun.file(join(fixture.jobDir, "omp.stderr")).exists()).toBe(false);
+});
+
+test("policy worker revalidates a stale final append", async () => {
+  const fixture = await policyJudge({ mode: "decide" });
+  const { activeConfig, activeLedger, claim, directory, job, jobDir } = fixture;
+  const { kind, project } = job.work;
+  const replacementConfig = join(directory, "replacement-config.json");
+  const replacementLedger = join(directory, "replacement-ledger.md");
+  const attemptsPath = join(directory, "append-attempts.jsonl");
+  const decisionRequest = join(jobDir, "decision-request.json");
+  const reason = "The fixture policy lost deciding authority.";
+  const credential = "POLICY_FIXTURE_GITHUB";
+  const grants = { [credential]: "fixture-grant" };
+  const expiries = { [credential]: null };
+  const config = {
+    ...JSON.parse(await readFile(activeConfig, "utf8")),
+    kinds: {
+      approvals: "off",
+      questions: "off",
+      code_owner_reviews: "decide",
+      deployments: "off",
+    },
+    github: { orgs: ["example"] },
+    credentials: { github: credential },
+  };
+  const initialText = JSON.stringify({ ...config, shadow_minimum_answers: { [kind]: 10 } });
+  const replacementText = JSON.stringify({ ...config, shadow_minimum_answers: { [kind]: 20 } });
+  await Promise.all([
+    writeFile(activeConfig, initialText),
+    writeFile(replacementConfig, replacementText),
+    writeFile(decisionRequest, JSON.stringify({ stale: true })),
+  ]);
+  const stamp = new Date(job.started);
+  await Promise.all([utimes(activeConfig, stamp, stamp), utimes(replacementConfig, stamp, stamp)]);
+  const initialConfig = loadConfig(activeConfig);
+  const nextConfig = loadConfig(replacementConfig);
+  expect(nextConfig.changed_at).toBe(initialConfig.changed_at);
+  const lifecycle = { kind: "proxy", actor: "policy-fixture", session: "policy-fixture" };
+  const start = newEntry({ ...lifecycle, type: "start", at: claim.at });
+  const round = newEntry({
+    type: "round",
+    kind,
+    at: claim.at,
+    state: "met",
+    measurement: "shadow",
+    report: "policy-fixture-round",
+    owner_answers: 30,
+    actor: lifecycle.actor,
+    session: lifecycle.session,
+  });
+  const report = newEntry({
+    ...lifecycle,
+    kind,
+    type: "shadow_report",
+    round_id: round.id,
+    report: round.report,
+    opened_at: round.at,
+    answered_at: round.at,
+    at: round.at,
+  });
+  const grant = newEntry({
+    ...lifecycle,
+    type: "grant_status",
+    at: initialConfig.changed_at,
+    start_id: start.id,
+    config_at: initialConfig.changed_at,
+    github_project_repositories: { [project]: "example/repo" },
+    read_grants: grants,
+    read_grant_expiries: expiries,
+    write_grants: grants,
+    write_grant_expiries: expiries,
+  });
+  const { revision: instructionsRevision } = await readJudgeInstructions(initialConfig, project, [
+    start,
+    round,
+    report,
+    grant,
+  ]);
+  const before = policySavedVerdict(
+    { ...claim, mode: "decide", instructions_revision: instructionsRevision },
+    {
+      verdict: "cannot_judge",
+      cannot_judge_reason: "Previously sealed fixture verdict.",
+      evidence: [],
+    }
+  );
+  const initialRows = [start, round, report, grant, before];
+  const nextRows = [start, { ...round, owner_answers: 15 }, report, grant, before];
+  expect(effectiveMode(initialConfig, initialRows, kind, project)).toBe("decide");
+  expect(effectiveMode(nextConfig, initialRows, kind, project)).toBe("decide");
+  expect(effectiveMode(initialConfig, nextRows, kind, project)).toBe("decide");
+  expect(effectiveMode(nextConfig, nextRows, kind, project)).toBe("shadow");
+  await Promise.all([
+    writeFile(activeLedger, policyLedgerText(initialRows)),
+    writeFile(replacementLedger, policyLedgerText(nextRows)),
+    fixture.writePolicy(
+      "00-append.ts",
+      `import { equal } from "node:assert/strict";
+import { appendFileSync, renameSync } from "node:fs";
+let firstAttempt = true;
+registerJudgeKindPolicy("code_owner_reviews", {
+  refreshReplayGuidance({ job, config, saved }) {
+    equal(job.work.mode, "decide");
+    equal(config.shadow_minimum_answers[job.work.kind], 10);
+    equal(saved.id, ${JSON.stringify(before.id)});
+    equal(saved.instructions_revision, ${JSON.stringify(instructionsRevision)});
+    return true;
+  },
+  async validateFinalAppend({ job, entry, seal, config, records, canDecide }) {
+    equal(seal.instructions_revision, ${JSON.stringify(instructionsRevision)});
+    const allowed = await canDecide();
+    appendFileSync(${JSON.stringify(attemptsPath)}, JSON.stringify({
+      candidate: entry.id,
+      session: job.session,
+      saved: records.find((row) => row.type === "verdict_before")?.id,
+      minimum: config.shadow_minimum_answers[job.work.kind],
+      answers: records.find((row) => row.type === "round")?.owner_answers,
+      allowed,
+    }) + "\\n");
+    if (firstAttempt) {
+      firstAttempt = false;
+      renameSync(${JSON.stringify(replacementConfig)}, ${JSON.stringify(activeConfig)});
+      renameSync(${JSON.stringify(replacementLedger)}, ${JSON.stringify(activeLedger)});
+    } else if (!allowed) {
+      return { cancel: true, reason: ${JSON.stringify(reason)} };
+    }
+  },
+});`
+    ),
+  ]);
+  const { status, stderr } = await fixture.runWorker();
+  expect(status, stderr).toBe(0);
+  expect(await Bun.file(decisionRequest).json()).toMatchObject({
+    item: { item: job.work.item, revision: job.work.revision },
+    owner: "owner@example.org",
+  });
+  const attempts = await policyLog(attemptsPath);
+  expect(attempts).toEqual([
+    {
+      candidate: expect.any(String),
+      session: job.session,
+      saved: before.id,
+      minimum: 10,
+      answers: 30,
+      allowed: true,
+    },
+    {
+      candidate: attempts[0]?.candidate,
+      session: job.session,
+      saved: before.id,
+      minimum: 20,
+      answers: 15,
+      allowed: false,
+    },
+  ]);
+  const rows = await openLedger(activeLedger).readDays();
+  expect(rows.find(({ id }) => id === round.id)?.owner_answers).toBe(15);
+  expect(rows.filter(({ judge_session }) => judge_session === job.session)).toEqual([
+    before,
+    expect.objectContaining({ type: "cancelled", state: "final", reason }),
+  ]);
+  expect(rows.some(({ type }) => type === "verdict")).toBe(false);
+  expect(await Bun.file(join(jobDir, "omp.stderr")).exists()).toBe(false);
+});
+
+test("policy worker rejects duplicate hooks before reading the ledger", async () => {
+  const fixture = await policyJudge();
+  const directoryLedger = join(fixture.directory, "ledger-directory");
+  await Promise.all([
+    mkdir(directoryLedger),
+    writeConfig(fixture.activeConfig, directoryLedger),
+    writeFile(fixture.jobPath, JSON.stringify({ ...fixture.job, ledger: directoryLedger })),
+    fixture.writePolicy(
+      "00-policy.ts",
+      `registerJudgeKindPolicy("code_owner_reviews", { firstPrompt: () => "Fixture prompt." });`
+    ),
+  ]);
+  const control = await fixture.runWorker();
+  expect(control.status, control.stderr).toBe(1);
+  expect(control.stderr).toContain("EISDIR");
+
+  await fixture.writePolicy(
+    "10-duplicate.ts",
+    `registerJudgeKindPolicy("code_owner_reviews", { firstPrompt: () => "Other fixture prompt." });`
+  );
+  const collision = await fixture.runWorker();
+  expect(collision.status, collision.stderr).toBe(1);
+  expect(collision.stderr).toContain("code_owner_reviews");
+  expect(collision.stderr).toContain("firstPrompt");
+  expect(collision.stderr).not.toContain("EISDIR");
+});
+
+test("policy worker preserves the saved verdict context when a late read fails", async () => {
+  const fixture = await policyJudge();
+  const { job, jobDir, activeConfig, activeLedger, claim } = fixture;
+  const evidence = [{ link: job.work.item, quote: "The queue passed review." }];
+  const firstVerdict = {
+    verdict: "act",
+    action: "approve",
+    act_text: "Keep the reviewed queue.",
+    evidence,
+  };
+  const config = loadConfig(activeConfig);
+  const { revision } = await readJudgeInstructions(config, job.work.project, [claim]);
+  const before = policySavedVerdict(
+    { ...claim, instructions_revision: revision },
+    firstVerdict,
+    jsonLines([policyDecisionRead(job.started, "saved-first-decision")])
+  );
+  const fallback = {
+    verdict: "cannot_judge",
+    cannot_judge_reason: "The late argument packet could not be read",
+    evidence: [],
+  };
+  const result = {
+    ...fallback,
+    cannot_judge_reason: "The fixture policy could not read the queue replacement argument.",
+  };
+  await Promise.all([
+    writeFile(activeLedger, policyLedgerText([before])),
+    writeFile(join(jobDir, "packet", "argument.json"), "unreadable late argument"),
+    fixture.writePolicy(
+      "00-unreadable-late.ts",
+      `import { deepStrictEqual, equal } from "node:assert/strict";
+registerJudgeKindPolicy("code_owner_reviews", {
+  unreadableLateVerdict(fallback, before, { job, config, facts }) {
+    deepStrictEqual(fallback, ${JSON.stringify(fallback)});
+    deepStrictEqual(before, ${JSON.stringify(firstVerdict)});
+    equal(job.session, ${JSON.stringify(job.session)});
+    equal(config.path, ${JSON.stringify(activeConfig)});
+    deepStrictEqual(facts, {
+      subject: ${JSON.stringify(policySubject)},
+      evidence: [{ link: job.work.item, text: "The queue passed review." }],
+    });
+    return ${JSON.stringify(result)};
+  },
+});`
+    ),
+  ]);
+  const { status, stderr } = await fixture.runWorker();
+  expect(status, stderr).toBe(0);
+  const [saved, final, ...extra] = await openLedger(activeLedger).readDays();
+  expect(extra).toHaveLength(0);
+  expect(saved).toEqual(before);
+  expect(final).toMatchObject({
+    type: "verdict",
+    ...result,
+    instructions_revision: revision,
+    verdict_before: firstVerdict,
+    verdict_before_hash: before.verdict_before_hash,
+  });
+  expect(await Bun.file(join(jobDir, "omp.stderr")).exists()).toBe(false);
 });

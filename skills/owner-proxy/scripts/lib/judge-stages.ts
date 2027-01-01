@@ -15,12 +15,15 @@ export type JudgeVerdict = { evidence: Evidence[] } & (
       verdict: "act";
       act_text: string;
       action?: string;
+      reason?: string;
       selected?: string[];
       review?: DailyReviewEvidence;
     }
   | { verdict: "hold"; hold_reason: string }
   | { verdict: "cannot_judge"; cannot_judge_reason: string }
 );
+
+export type UnreadableVerdict = Extract<JudgeVerdict, { verdict: "cannot_judge" }>;
 
 export class LateStageUnavailable extends Error {}
 
@@ -60,6 +63,9 @@ interface Stages {
   now?: () => Date;
   resume?: FixedVerdict;
   unreadableFact?: string;
+  unreadableLateVerdict?: (fallback: UnreadableVerdict, before: JudgeVerdict) => JudgeVerdict;
+  finishAfterFirst?: () => boolean;
+  skipEmptyLateArgument?: boolean;
 }
 
 export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
@@ -79,10 +85,18 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
     verdict_before_at: at,
     verdict_before_hash: hash,
   };
-  const cannotJudge = (reason: string): StagedJudgement => ({
-    ...recorded,
-    verdict: { verdict: "cannot_judge", cannot_judge_reason: reason, evidence: [] },
-  });
+  const cannotJudge = (reason: string): StagedJudgement => {
+    const fallback: UnreadableVerdict = {
+      verdict: "cannot_judge",
+      cannot_judge_reason: reason,
+      evidence: [],
+    };
+    return {
+      ...recorded,
+      verdict: stages.unreadableLateVerdict?.(fallback, before) ?? fallback,
+    };
+  };
+  if (stages.finishAfterFirst?.()) return { ...recorded, verdict: before };
   if (stages.resume && stages.unreadableFact) return cannotJudge(stages.unreadableFact);
   if (before.verdict !== "act") return { ...recorded, verdict: before };
 
@@ -90,6 +104,9 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
   let revised: LateJudgement;
   try {
     argument = await stages.readArgument();
+    if (stages.skipEmptyLateArgument && argument.trim() === "") {
+      return { ...recorded, verdict: before };
+    }
     revised = await stages.final(argument, before);
   } catch (error) {
     if (!(error instanceof LateStageUnavailable)) throw error;

@@ -1,0 +1,14 @@
+# nats-loss-locks-in-any-order: the locks of the counts are taken in the order in which they are named, so two sides can wait for each other.
+# package: ./internal/cipher/accesscount/
+# must fail: TestEachSideTakesItsLocksInOneOrder
+--- a/packages/envoy/internal/cipher/accesscount/accesscount.go
++++ b/packages/envoy/internal/cipher/accesscount/accesscount.go
+@@ -170,7 +170,7 @@
+ // one project could keep its loss out for ever. Behind a waiting advisory lock, new ones queue.
+ func lockNames(lock string) string {
+ 	return `select ` + lock + `(key) from (
+-		select hashtextextended('access ' || kind || ' ' || name, 0) as key from ` + asked + ` order by key) keys`
++		select hashtextextended('access ' || kind || ' ' || name, 0) as key from ` + asked + `) keys`
+ }
+ 
+ // Share keeps each Raise of names waiting until tx ends, and answers their counts.

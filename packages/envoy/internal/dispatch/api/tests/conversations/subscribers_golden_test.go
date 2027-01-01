@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -46,9 +48,7 @@ func newSubscriberRecords(t *testing.T) subscriberRecords {
 		if created.Code != http.StatusCreated {
 			t.Fatalf("create issue %q: status=%d body=%s", title, created.Code, created.Body.String())
 		}
-		return apitest.DecodeBody[struct {
-			Key string `json:"key"`
-		}](t, created).Key
+		return apitest.DecodeBody[model.Issue](t, created).Key
 	}
 	crowded, unfollowed := more("Crowded issue"), more("Unfollowed issue")
 	document := testserver.CreateProjectDocument(t, bootstrap, "TEST", "Followed notes", "# Followed notes\n")
@@ -92,7 +92,7 @@ func newSubscriberRecords(t *testing.T) subscriberRecords {
 }
 
 type subscriberRead struct {
-	name, method, target string
+	name, method, target, v2Route string
 }
 
 func (records subscriberRecords) Reads() []subscriberRead {
@@ -101,18 +101,18 @@ func (records subscriberRecords) Reads() []subscriberRead {
 		return "/api/" + version + "/artifacts/" + records.document + "/subscribers"
 	}
 	return []subscriberRead{
-		{"GET v1 issue", http.MethodGet, issue("v1", records.issue)},
-		{"GET v2 issue", http.MethodGet, issue("v2", records.issue)},
-		{"GET v1 issue of another stored project", http.MethodGet, issue("v1", subscriberRecordsDiffering)},
-		{"GET v2 issue of another stored project", http.MethodGet, issue("v2", subscriberRecordsDiffering)},
-		{"GET v1 document", http.MethodGet, document("v1")},
-		{"GET v2 document", http.MethodGet, document("v2")},
-		{"DELETE v1 issue: an exact topic", http.MethodDelete, issue("v1", records.issue) + "/legacy-exact"},
-		{"DELETE v2 issue: notifications.dispatch.> alone", http.MethodDelete, issue("v2", records.issue) + "/dispatch-wide"},
-		{"DELETE v1 document: no matching topic", http.MethodDelete, document("v1") + "/other-issue"},
-		{"DELETE v2 issue: every issue of the project alone", http.MethodDelete, issue("v2", records.issue) + "/project-wide"},
-		{"DELETE v1 issue of another stored project", http.MethodDelete, issue("v1", subscriberRecordsDiffering) + "/differing-project"},
-		{"DELETE v2 document: an exact topic", http.MethodDelete, document("v2") + "/document-exact"},
+		{"GET v1 issue", http.MethodGet, issue("v1", records.issue), ""},
+		{"GET v2 issue", http.MethodGet, issue("v2", records.issue), "GET /api/v2/issues/{key}/subscribers"},
+		{"GET v1 issue of another stored project", http.MethodGet, issue("v1", subscriberRecordsDiffering), ""},
+		{"GET v2 issue of another stored project", http.MethodGet, issue("v2", subscriberRecordsDiffering), "GET /api/v2/issues/{key}/subscribers"},
+		{"GET v1 document", http.MethodGet, document("v1"), ""},
+		{"GET v2 document", http.MethodGet, document("v2"), "GET /api/v2/artifacts/{id}/subscribers"},
+		{"DELETE v1 issue: an exact topic", http.MethodDelete, issue("v1", records.issue) + "/legacy-exact", ""},
+		{"DELETE v2 issue: notifications.dispatch.> alone", http.MethodDelete, issue("v2", records.issue) + "/dispatch-wide", "DELETE /api/v2/issues/{key}/subscribers/{session_id}"},
+		{"DELETE v2 document: no matching topic", http.MethodDelete, document("v2") + "/other-issue", "DELETE /api/v2/artifacts/{id}/subscribers/{session_id}"},
+		{"DELETE v2 issue: every issue of the project alone", http.MethodDelete, issue("v2", records.issue) + "/project-wide", "DELETE /api/v2/issues/{key}/subscribers/{session_id}"},
+		{"DELETE v1 issue of another stored project", http.MethodDelete, issue("v1", subscriberRecordsDiffering) + "/differing-project", ""},
+		{"DELETE v2 document: an exact topic", http.MethodDelete, document("v2") + "/document-exact", "DELETE /api/v2/artifacts/{id}/subscribers/{session_id}"},
 	}
 }
 
@@ -233,8 +233,12 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 		return response, lines
 	}
 
+	contract, issueList := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/issues/{key}/subscribers")
 	for _, subscribers := range records.Reads() {
 		response, _ := read(t, subscribers.method, subscribers.target)
+		if subscribers.v2Route != "" {
+			contract.HoldStatusOrDefault(t, testserver.TableRoute(t, subscribers.v2Route), response)
+		}
 		if subscribers.method == http.MethodGet {
 			if response.Code != http.StatusOK {
 				t.Errorf("%s (%s): status=%d body=%s, want 200", subscribers.name, subscribers.target, response.Code, response.Body.String())
@@ -245,6 +249,11 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 		if answer := (subscriberAnswer{Status: response.Code, Body: response.Body.String()}); answer != want {
 			t.Errorf("%s (%s) answers %d %q, want %d %q (%s)",
 				subscribers.name, subscribers.target, answer.Status, answer.Body, want.Status, want.Body, subscribersGolden)
+		}
+		if response.Code == http.StatusAccepted {
+			apitest.RequestNamedBy(t, subscribers.name, response)
+		} else if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); refusal.Code == "" || refusal.Error == "" {
+			t.Errorf("%s (%s) is refused with %+v, want a code and its words", subscribers.name, subscribers.target, refusal)
 		}
 	}
 
@@ -269,10 +278,13 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 			}
-			var answered []core.SubscriberForTest
+			if target != crowded {
+				contract.Hold(t, issueList, response)
+			}
+			var answered []conversationkit.SubscriberForTest
 			if target == crowded {
-				answered = apitest.DecodeBody[[]core.SubscriberForTest](t, response)
-			} else if onePage := apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response); onePage.Total != crowd {
+				answered = apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response)
+			} else if onePage := apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, response); onePage.Total != crowd {
 				t.Errorf("GET %s answers a total of %d, want %d", target, onePage.Total, crowd)
 			} else {
 				answered = onePage.Items
@@ -297,11 +309,12 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 		case response.Code != http.StatusOK:
 			t.Errorf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 		case version == "v1":
-			if response.Body.String() != "[]\n" {
+			if rows := apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response); len(rows) != 0 || response.Body.String() != "[]\n" {
 				t.Errorf("GET %s answers %q, want []", target, response.Body.String())
 			}
 		default:
-			if onePage := apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response); len(onePage.Items) != 0 || onePage.Total != 0 {
+			contract.Hold(t, issueList, response)
+			if onePage := apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, response); len(onePage.Items) != 0 || onePage.Total != 0 {
 				t.Errorf("GET %s answers %+v, want no item", target, onePage)
 			}
 		}

@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { beforeAll, expect, test } from "bun:test";
+import { cp, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import {
@@ -633,8 +633,6 @@ async function commitFixtureCheckout(checkout: string) {
         "user.name=fixture",
         "-c",
         "user.email=fixture@example.test",
-        "-c",
-        "core.hooksPath=/dev/null",
         ...args,
       ],
       {
@@ -654,15 +652,17 @@ async function commitFixtureCheckout(checkout: string) {
   };
   await git("init", "--template=", "-q");
   await git("add", "--", "skills");
-  await git("commit", "--no-gpg-sign", "-qm", "fixture");
-  return git("rev-parse", "HEAD");
+  const tree = await git("write-tree");
+  const revision = await git("commit-tree", tree, "-m", "fixture");
+  await git("update-ref", "HEAD", revision);
+  return revision;
 }
 
 interface CommandFixture {
   root: string;
-  lib: string;
+  dirtyCheckout: string;
   revision: string;
-  args(pin: string, out: string): string[];
+  args(pin: string, out: string, checkoutPath?: string): string[];
   read(path: string, at?: string): Promise<unknown>;
   bin: string;
 }
@@ -701,7 +701,7 @@ export function dispatchItemRoot(item) {
   return { link: "dispatch://" + item.issue, path: "/api/v1/issues/" + item.issue };
 }
 `;
-  const args = (pin: string, out: string) => [
+  const args = (pin: string, out: string, checkoutPath = checkout) => [
     "--corpus",
     corpus,
     "--out",
@@ -713,7 +713,7 @@ export function dispatchItemRoot(item) {
     "--roster",
     join(root, "roster.json"),
     "--checkout",
-    checkout,
+    checkoutPath,
     "--revision",
     pin,
   ];
@@ -772,14 +772,22 @@ esac
     writeFile(join(root, "principles.json"), "[]"),
     writeFile(join(bin, "dispatch"), dispatchScript, { mode: 0o700 }),
   ]);
-  return { root, lib, revision, args, read, bin };
+  const dirtyCheckout = join(root, "dirty-checkout");
+  await cp(checkout, dirtyCheckout, { recursive: true });
+  await writeFile(
+    join(dirtyCheckout, "skills/owner-proxy/scripts/lib/judge-packet.ts"),
+    "export const changed = true;\n"
+  );
+  return { root, dirtyCheckout, revision, args, read, bin };
 }
 
-let fixture: Promise<CommandFixture> | undefined;
-const sealFixture = () => (fixture ??= commandFixture());
+let fixture: CommandFixture;
+beforeAll(async () => {
+  fixture = await commandFixture();
+});
 
 test("the command loads the builder from the named clean checkout and revision", async () => {
-  const { root, lib, revision, args, read } = await sealFixture();
+  const { root, dirtyCheckout, revision, args, read } = fixture;
   const run = (pin: string, out: string) => runPacketSeal(args(pin, out), read);
   const wrong = await run("0".repeat(40), "wrong");
   expect(wrong).toMatchObject({
@@ -800,21 +808,14 @@ test("the command loads the builder from the named clean checkout and revision",
     },
   });
   expect(prepared.argument.argument).toBe(question);
-  const path = join(lib, "judge-packet.ts");
-  const builder = await Bun.file(path).text();
-  try {
-    await writeFile(path, "export const changed = true;\n");
-    expect(await run(revision, "dirty")).toMatchObject({
-      code: 2,
-      message: expect.stringContaining("uncommitted skill changes"),
-    });
-  } finally {
-    await writeFile(path, builder);
-  }
+  expect(await runPacketSeal(args(revision, "dirty", dirtyCheckout), read)).toMatchObject({
+    code: 2,
+    message: expect.stringContaining("uncommitted skill changes"),
+  });
 });
 
 async function runExternalSeal(out: string, { postdated = false, wrongPrincipal = false } = {}) {
-  const { root, revision, args, bin } = await sealFixture();
+  const { root, revision, args, bin } = fixture;
   const child = Bun.spawn(
     [process.execPath, join(import.meta.dir, "../c8-packets.ts"), ...args(revision, out)],
     {
@@ -838,7 +839,7 @@ async function runExternalSeal(out: string, { postdated = false, wrongPrincipal 
 }
 
 test("the external C8 sealer reads the native cutoff and refuses a postdated ask", async () => {
-  const { root } = await sealFixture();
+  const { root } = fixture;
   const [dated, later] = await Promise.all([
     runExternalSeal("cli-dated"),
     runExternalSeal("cli-later", { postdated: true }),
@@ -872,7 +873,7 @@ test("the external C8 sealer refuses another owner before reading or writing dat
     stdout: "",
     stderr: expect.stringContaining("wrong principal"),
   });
-  const directory = join((await sealFixture()).root, out);
+  const directory = join(fixture.root, out);
   expect(await Bun.file(join(directory, "requests.log")).text()).toBe("/api/v1/whoami\n");
   expect(await Bun.file(join(directory, "cases.json")).exists()).toBe(false);
   expect(await Bun.file(join(directory, "labels.json")).exists()).toBe(false);

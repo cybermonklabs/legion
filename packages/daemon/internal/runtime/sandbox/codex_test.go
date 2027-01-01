@@ -663,7 +663,7 @@ func TestScopedCodexIssueAttributesOnlyCarriedExperimentArms(t *testing.T) {
 			if files, present := env["PI_CONFIG_FILES"]; present {
 				t.Errorf("Codex start has PI_CONFIG_FILES=%q, want it absent", files)
 			}
-			const want = "legion.issue=" + testTree + ",legion.role=implementer,legion.arms=guidance%3Aon"
+			const want = "legion.issue=" + testTree + ",legion.role=implementer" + smokeRepositoryPair + ",legion.arms=guidance%3Aon"
 			if attrs != want {
 				t.Errorf("Codex spend attributes = %q, want %q without the alpha overlay arm", attrs, want)
 			}
@@ -688,7 +688,7 @@ func TestScopedCodexIssueAttributesOnlyCarriedExperimentArms(t *testing.T) {
 		if got, want := configuredWorkerOverlays(t, env["PI_CONFIG_FILES"], start.Generation), sharedOverlay+":"+armOverlay; got != want {
 			t.Errorf("Oh My Pi PI_CONFIG_FILES = %q, want %q", got, want)
 		}
-		const want = "legion.issue=" + testTree + ",legion.role=architect,legion.arms=alpha%3Aon%2Cguidance%3Aon"
+		const want = "legion.issue=" + testTree + ",legion.role=architect" + smokeRepositoryPair + ",legion.arms=alpha%3Aon%2Cguidance%3Aon"
 		if got := env[runtime.SpendAttributesVariable]; got != want {
 			t.Errorf("Oh My Pi spend attributes = %q, want %q", got, want)
 		}

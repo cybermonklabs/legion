@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The stored record of a search holds in `embed_us` only the time of a query embedding that the search waited for. Until now it also held that time where the embedding had failed and no time was left for the keyword read after a timeout, and where the client left before the search came to its embedding.
+time: 2026-12-31T23:12:28Z
+custom:
+    Issue: INFRA-4896

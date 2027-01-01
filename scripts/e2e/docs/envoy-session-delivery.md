@@ -106,7 +106,7 @@ Its one line names npm's log under `logs/` for a failed install or a missing bin
 The model preflight uses the same base URL and client credential the session will use: the loopback proxy in projected mode and `SESSION_DELIVERY_CODEX_BASE_URL` directly with an explicit static credential file.
 `GET <base>/models` must answer 200 and list the model.
 Then one non-streaming `POST <base>/responses` of `{"model": <model>, "input": "Reply with the one word: ready.", "stream": false}` must answer 200 with `status` `completed`, no `error`, and an assistant message whose `output_text` is not empty.
-The key reaches curl in a 0600 header file in a private directory under `/tmp`, which the preflight removes when it returns.
+The key reaches curl in a 0600 header file in a private directory under `/dev/shm`, which the preflight removes when it returns.
 Any other answer fails the run before any session starts, naming the method, the URL, the HTTP status and the file that keeps the answer; the answer itself is never printed, since an endpoint may quote the key in it, and no other key is tried.
 
 codex-envoy is built and packed from the tree the other plugins come from, as `release.yaml` packs it (`scripts/build.ts --codex-out`, then `bun pm pack`), by [`lib/codex-host.sh`](./lib/codex-host.md#libcodex-hostsh)'s `codex_build_market`.
@@ -144,7 +144,7 @@ Everything is built from the checkout, by the script itself unless a prebuilt in
 
 - `natsd` (`packages/envoy/internal/testnats/cmd/natsd`) with JetStream on a store directory of the run's own;
 
-- `fixturebuckets` (`packages/envoy/internal/testnats/cmd/fixturebuckets`), which provisions the run's NATS server with the buckets a listener copies before either listener starts;
+- `fixturebuckets` (`packages/envoy/internal/testnats/cmd/fixturebuckets`), which provisions the run's NATS server with the operator-managed buckets before either listener starts;
 
 - two listeners, machine id `shared`, where both sessions register, and machine id `dispatch`, the one Dispatch sends through, which names Dispatch's principal (below);
 

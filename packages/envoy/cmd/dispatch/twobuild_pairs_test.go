@@ -23,6 +23,15 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	return b
 }
 
+func openReleaseBeforeBuild(t *testing.T) previousBuild {
+	t.Helper()
+	build := openPreviousBuild(t)
+	if _, current := twoBuildCurrentSource(t); build.commit == current {
+		t.Skip("this lane uses the head as both builds; the case needs the release before")
+	}
+	return build
+}
+
 func newTwoBuildsOnThePreviousSchema(t *testing.T) *twoBuilds {
 	t.Helper()
 	build := openPreviousBuild(t)

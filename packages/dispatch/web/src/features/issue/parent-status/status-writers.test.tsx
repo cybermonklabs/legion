@@ -158,6 +158,7 @@ function Header({ shown }: { shown: IssueDetails }): ReactNode {
   return (
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={shown.closed_at !== null}
       issue={shown}
       priorityWrite={priorityWrite}
@@ -277,7 +278,10 @@ function layOutBoard() {
   ) {
     const column = this.closest<HTMLElement>("[data-board-column]");
     const status = column?.dataset.boardColumn;
-    if (column === null || status === undefined) return new DOMRect(0, 0, 0, 0);
+    if (column === null || status === undefined) {
+      const isBoardScroller = this.matches('[data-layout-scroll="board"]');
+      return new DOMRect(0, 0, isBoardScroller ? issueStatuses.length * 300 : 0, 0);
+    }
     const left = issueStatuses.indexOf(status as (typeof issueStatuses)[number]) * 300;
     if (this === column) return new DOMRect(left, 0, 288, 2000);
     const cards = [...column.querySelectorAll("[data-board-card]")];

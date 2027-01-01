@@ -10,24 +10,26 @@ import (
 )
 
 type TaskWaitFacts struct {
-	Issue     string
-	WaitingOn string
-	Runnable  bool
+	Issue           string
+	WaitingOn       string
+	Runnable        bool
+	ReleasedForWait bool
 }
 
 type taskWaitFactsKey struct{}
 
 func (a *Admission) ReconcileTaskWait(ctx context.Context, tx pgx.Tx, facts TaskWaitFacts) error {
-	ctx = context.WithValue(ctx, taskWaitFactsKey{}, facts)
-	op := &operation{Admission: a, fact: factRun{name: "task wait", began: a.now()}}
-	_, released, err := op.promote(ctx, tx)
-	if err != nil {
-		return err
+	if facts.ReleasedForWait && facts.Runnable {
+		ctx = context.WithValue(ctx, taskWaitFactsKey{}, facts)
+		op := &operation{Admission: a, fact: factRun{name: "task wait", began: a.now()}}
+		if _, _, err := op.promote(ctx, tx); err != nil {
+			return err
+		}
+		if err := op.endPass(ctx, tx, false, true); err != nil {
+			return err
+		}
+		op.endFact(ctx)
 	}
-	if err := op.endPass(ctx, tx, released, false, true); err != nil {
-		return err
-	}
-	op.endFact(ctx)
 	afterCommit(ctx, func() { a.taskWaitFacts.Store(facts.Issue, facts) })
 	return nil
 }

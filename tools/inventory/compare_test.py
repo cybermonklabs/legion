@@ -696,11 +696,7 @@ class SkippedNameTests(unittest.TestCase):
     the same test ended in another target of the same run, which the declaration of the skip
     names: a test that skips itself in one configuration and must run in another has both
     attempts in the list, and the skip stays visible. A test that skips everywhere ran nowhere,
-    and the run is not complete, by name.
-
-    The pair of this repository is `//packages/dispatch:e2e_full_shard_1083`, whose two cases
-    need `DISPATCH_E2E_EMBEDDER=fake`, and `//packages/dispatch:e2e_embedder`, the target that
-    sets it."""
+    and the run is not complete, by name."""
 
     OTHER = "//p:api_other_test"
 
@@ -865,10 +861,9 @@ class RunNumberTests(unittest.TestCase):
 
 
 class SharedParentTests(unittest.TestCase):
-    """A target whose shards each run one part of one test reports that test in every shard it
-    gave work to (`//packages/envoy/scripts:forced_order_intake_test`, whose 12 shards each run
-    one cell of a matrix inside one Go test). A name the report shows to have subtests may come
-    from several shards of one run number; a leaf may not."""
+    """A target whose shards each run some subtests of one test reports that test in every shard
+    that ran one. A name the report shows to have subtests may come from several shards of one run
+    number; a leaf may not."""
 
     def held(self):
         document = inventory()

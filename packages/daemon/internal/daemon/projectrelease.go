@@ -11,14 +11,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -50,18 +47,6 @@ func projectReleaseStartBound(bound time.Duration) time.Duration {
 
 const releaseUnknownKind = "its labels name no kind of Sandbox the release deletes"
 
-const releaseAskUnwritten = "the ask to its running roles could not be written"
-
-const releaseAskAtBound = "the ask to its running roles was written only at the bound, which left them no time to answer"
-
-const releaseAskUnreached = "the ask reached no session of its running roles by the bound"
-
-const releaseNoRoleAtLastRead = "no role process other than the reviewer's ran at the last read"
-
-const releaseLauncherRead = "no role process other than the reviewer's ran in it, so its launcher read its workspace (workspace-work), not the issue's unpushed work as a role's shim reads it"
-
-const releaseLauncherUnread = "no role process other than the reviewer's ran in it, and its launcher did not read its workspace (workspace-work): "
-
 const releaseNoMachine = "the daemon supervises no machine for it"
 
 const reasonSeparator = "; "
@@ -77,57 +62,13 @@ type projectReleaseStore interface {
 	ProjectReleaseStopSet(ctx context.Context, project string) ([]store.ProjectReleaseClaim, error)
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
-	IssueClaims(ctx context.Context, project, issue string) ([]record.IssueClaim, error)
 	ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error)
-	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]supervise.Hold, error)
-	PullRequestMerged(ctx context.Context, issue string) (bool, error)
-	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
 	EndPodHoldStreaks(ctx context.Context, project, issue string) error
 	PodReplacements(ctx context.Context, project string) ([]store.PodReplacement, error)
 	ForgetPodReplacement(ctx context.Context, project, issue, operation string) error
 }
 
 type releasingStore struct{ *store.Store }
-
-func (s releasingStore) PullRequestMerged(ctx context.Context, issue string) (bool, error) {
-	var merged bool
-	err := store.TransactWith(ctx, s.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		held, err := records.Issue(ctx, tx, issue)
-		if err != nil || held == nil {
-			return err
-		}
-		planned, err := records.Plan(ctx, tx, issue, held.Generation)
-		if err != nil {
-			return err
-		}
-		want := 1
-		if planned != nil {
-			want = len(planned.MergingTasks())
-		}
-		rows, err := records.MergeRunPullRequestRows(ctx, tx, issue)
-		if err != nil || len(rows) == 0 || len(rows) != want {
-			return err
-		}
-		for _, row := range rows {
-			if row.State != record.PullRequestMerged {
-				return nil
-			}
-		}
-		merged = true
-		return nil
-	})
-	if err != nil {
-		return false, fmt.Errorf("read the merge pull requests of %s: %w", issue, err)
-	}
-	return merged, nil
-}
-
-func (s releasingStore) IssueClaims(ctx context.Context, project, issue string) ([]record.IssueClaim, error) {
-	return store.ReadOnly(ctx, s.Pool(), "read the claims of "+issue, func(ctx context.Context, tx pgx.Tx) ([]record.IssueClaim, error) {
-		return record.NewStore().IssueClaims(ctx, tx, project, issue)
-	})
-}
 
 type projectReleaser struct {
 	ctx                context.Context
@@ -137,9 +78,10 @@ type projectReleaser struct {
 	store              projectReleaseStore
 	machines           *supervisor
 	pods               runtime.ProjectPods
+	agentRuns          *taskwayRuns
+	taskEnds           *taskEnds
 	noWorkflow         bool
 	taskWorkflow       *workflowRuntime
-	enqueue            func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	bootLeaves         func(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error)
 	defaultBound       time.Duration
 	stopTimeout        time.Duration
@@ -148,6 +90,7 @@ type projectReleaser struct {
 	now                func() time.Time
 	boundClock         clock.Clock
 	settleOnBoundClock bool
+	atFinish           func(context.Context)
 	log                *slog.Logger
 
 	mu  sync.Mutex
@@ -157,9 +100,9 @@ type projectReleaser struct {
 func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *projectReleaser {
 	r := &projectReleaser{
 		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release, store: releasingStore{st}, machines: s.supervisor,
+		agentRuns: s.plan.agentRuns, taskEnds: s.plan.taskEnds,
 		noWorkflow:   w == nil,
 		taskWorkflow: w,
-		enqueue:      s.plan.enqueue,
 		defaultBound: s.cfg.PodUpdateGrace, stopTimeout: s.cfg.WorkerStopTimeout,
 		reread: projectReleaseReread, poll: projectReleasePoll, retry: projectReleaseRetry, listPause: projectReleaseListPause,
 		now: time.Now, log: s.log,
@@ -170,6 +113,7 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 		r.now = r.boundClock.Now
 		r.settleOnBoundClock = timing.settleOnBoundClock
 	}
+	r.atFinish = timing.atFinish
 	if reread := s.plan.releaseTiming.reread; reread > 0 {
 		r.reread = reread
 	}
@@ -191,6 +135,9 @@ type projectReleaseTiming struct {
 	settleOnBoundClock bool
 	reread             time.Duration
 	poll               time.Duration
+	// atFinish stands for an operator who stops the daemon the moment the release finishes: the
+	// finish waits in it, and a daemon that stops meanwhile ends no hold.
+	atFinish func(context.Context)
 }
 
 func (r *projectReleaser) wallBound(at time.Time) time.Time {
@@ -214,41 +161,19 @@ type releaseRun struct {
 
 	mu          sync.Mutex
 	result      api.ProjectReleaseResult
-	asked       map[claim.Token]releaseAsk
 	held        []claim.Token
 	heldTasks   []heldTaskRelease
 	heldRefused *refusals
 	detail      map[claim.Token]string
+	cutStarts   map[claim.Token]string
 
 	recording sync.Mutex
 }
-
-type releaseAsk struct {
-	line    int
-	nudge   chan struct{}
-	reached bool
-}
-
-type podClass int
-
-const (
-	releaseReads podClass = iota
-	releaseByLauncher
-)
 
 type releasePod struct {
 	line    int
 	sandbox runtime.ProjectSandbox
 	stop    []store.ProjectReleaseClaim
-	class   podClass
-	nudge   chan struct{}
-}
-
-type releaseRead struct {
-	read     bool
-	launcher bool
-	work     runtime.UnpushedWork
-	refusal  string
 }
 
 func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun bool) (api.ProjectReleaseResponse, bool, error) {
@@ -291,16 +216,10 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		r.mark.unmark()
 		return api.ProjectReleaseResponse{}, false, err
 	}
-	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, asked: map[claim.Token]releaseAsk{},
-		heldRefused: newRefusals()}
-	var clockNow func() time.Time
-	if r.boundClock != nil {
-		clockNow = r.now
-	}
-	r.mark.recorded(releaseAskHook{id: release.ID, bound: run.bound, clockNow: clockNow,
-		reached: func(token claim.Token) { run.reach(token, r.now()) }})
+	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, heldRefused: newRefusals()}
+	r.mark.recorded(release.ID)
 	r.run = run
-	r.log.Info("project release: recorded; the daemon starts nothing of the project until its next boot",
+	r.log.Info("project release: recorded; the daemon starts nothing of the project until the release finishes",
 		"release", release.ID, "bound", bound.String(), "boundAt", release.BoundAt.Format(time.RFC3339),
 		"claims", len(stop))
 	go r.release(run)
@@ -315,103 +234,6 @@ func (r *projectReleaser) Read(ctx context.Context) (api.ProjectReleaseResponse,
 	}
 	view, err := api.ProjectReleaseResponseOf(release)
 	return view, true, err
-}
-
-func (r *projectReleaser) current() *releaseRun {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.run == nil || r.mark.finished() {
-		return nil
-	}
-	return r.run
-}
-
-func (r *projectReleaser) AskRound() string {
-	return r.mark.askRound()
-}
-
-func (r *projectReleaser) Answer(ctx context.Context, token claim.Token, session string, generation uint64, head string) error {
-	run := r.current()
-	if run == nil {
-		return &supervise.RefusedError{Request: "ready_for_update", Reason: "no project release runs now"}
-	}
-	m, ok := r.machines.Machine(token)
-	if !ok {
-		return &supervise.RefusedError{Request: "ready_for_update", Reason: "the daemon supervises no such claim"}
-	}
-	held := m.View()
-	if generation != held.Generation {
-		return fmt.Errorf("ready_for_update for %s at generation %d, the claim is at %d: %w", token, generation, held.Generation, claim.StaleGeneration)
-	}
-	if held.Session != "" && session != held.Session {
-		return fmt.Errorf("ready_for_update for %s as session %q, the claim resumes %q: %w", token, session, held.Session, claim.SameAgentRefusal)
-	}
-	if _, ok := run.askOf(token); !ok {
-		return &supervise.RefusedError{State: held.State, Request: "ready_for_update",
-			Reason: "the project release " + projectReleaseRound(run.id) + " did not ask this claim; it holds no answer from it"}
-	}
-	var (
-		bound    bool
-		asked    bool
-		nudgeOf  chan struct{}
-		answered = func() {
-			run.mu.Lock()
-			defer run.mu.Unlock()
-			ask, ok := run.askOfLocked(token)
-			if !ok {
-				return
-			}
-			asked = true
-			if ask.Bound {
-				bound = true
-				return
-			}
-			if ask.AnsweredAt == nil {
-				at := r.now().UTC()
-				ask.AnsweredAt = &at
-			}
-			nudgeOf = run.asked[token].nudge
-		}
-	)
-	if err := m.ReleaseAnswered(ctx, projectReleaseRound(run.id), generation, session, answered); err != nil {
-		return fmt.Errorf("record on %s that the release's ask ended its turn's assignment: %w", token, err)
-	}
-	if !asked {
-		return &supervise.RefusedError{State: held.State, Request: "ready_for_update",
-			Reason: "the project release " + projectReleaseRound(run.id) + " did not ask this claim; it holds no answer from it"}
-	}
-	if bound {
-		r.log.Info("project release: an asked role answered after its pod's bound; the release keeps the bound",
-			"release", run.id, "claim", token, "head", head)
-		return nil
-	}
-	r.log.Info("project release: an asked role answered", "release", run.id, "claim", token, "head", head)
-	r.record(ctx, run)
-	nudge(nudgeOf)
-	return nil
-}
-
-func (run *releaseRun) askOf(token claim.Token) (api.ReleasedAsk, bool) {
-	run.mu.Lock()
-	defer run.mu.Unlock()
-	ask, ok := run.askOfLocked(token)
-	if !ok {
-		return api.ReleasedAsk{}, false
-	}
-	return *ask, true
-}
-
-func (run *releaseRun) askOfLocked(token claim.Token) (*api.ReleasedAsk, bool) {
-	asked, ok := run.asked[token]
-	if !ok {
-		return nil, false
-	}
-	line := run.result.Sandboxes[asked.line].Asked
-	entry := slices.IndexFunc(line, func(ask api.ReleasedAsk) bool { return ask.Token == token })
-	if entry < 0 {
-		return nil, false
-	}
-	return &line[entry], true
 }
 
 func (r *projectReleaser) release(run *releaseRun) {
@@ -624,13 +446,15 @@ func (r *projectReleaser) writeFinish(ctx context.Context, run *releaseRun, resu
 		err := r.store.FinishProjectRelease(ctx, run.id, result, at)
 		switch {
 		case err == nil:
-			r.log.Info("project release: finished; the daemon's next boot starts each claim it stopped", "release", run.id)
+			r.log.Info("project release: finished", "release", run.id)
+			r.completed(ctx, run.id)
 			return
 		case ctx.Err() != nil:
 			return
 		case errors.Is(err, store.ErrNoUnfinishedProjectRelease):
-			r.log.Error("project release: record the release finished; the store holds no unfinished release of its id, so the finish is not written again",
+			r.log.Warn("project release: record the release finished; the store already holds its finish, from a write whose answer was lost",
 				"release", run.id, "error", err)
+			r.completed(ctx, run.id)
 			return
 		}
 		r.log.Error("project release: record the release finished; writing it again", "release", run.id, "retryIn", wait.String(), "error", err)
@@ -638,6 +462,23 @@ func (r *projectReleaser) writeFinish(ctx context.Context, run *releaseRun, resu
 			return
 		}
 		wait = min(2*wait, projectReleaseRetryMax)
+	}
+}
+
+// completed ends the pause of release id once its finish is stored, and lets the starts it held
+// go without waiting for a boot.
+func (r *projectReleaser) completed(ctx context.Context, id int64) {
+	if r.atFinish != nil {
+		if r.atFinish(ctx); ctx.Err() != nil {
+			return
+		}
+	}
+	if !r.mark.complete(id) {
+		return
+	}
+	r.log.Info("project release: its pause ended; the starts it held go now", "release", id)
+	if r.taskWorkflow != nil {
+		r.taskWorkflow.releaseEnded(ctx, true)
 	}
 }
 
