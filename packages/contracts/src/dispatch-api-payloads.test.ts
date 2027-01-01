@@ -11,6 +11,7 @@ import {
   AskSchema,
   CheckStateChangedEventPayloadSchema,
   CommentEventPayloadSchema,
+  DispatchTargetedCommentPayloadSchema,
   DocumentRetiredEventPayloadSchema,
   InboundNodeChangedEventPayloadSchema,
   MessageDeliverySchema,
@@ -346,6 +347,49 @@ test("delivery rows and written comment events keep an attempt's two times, one 
       comment,
     ]);
   }
+});
+
+test("the redelivery requester belongs in the HTTP receipt and stays out of comment events", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const author = { kind: "user", id: "alice" } as const;
+  const delivery = {
+    comment_id: id,
+    target: "session:ses_recipient",
+    attempt: 2,
+    delivery: "steer",
+    session_id: null,
+    envelope_id: null,
+    state: "pending",
+    error: null,
+    resolve_error: null,
+    reply_id: null,
+    created_at: "2026-12-27T10:01:00Z",
+  } as const;
+  const receipt = {
+    ...delivery,
+    requested_by: {
+      kind: "session",
+      id: "ses_writer",
+      act: { session: "ses_writer", session_proven: true },
+    },
+  } as const;
+  const event = {
+    id,
+    author,
+    issue_key: "TEST-1",
+    artifact_id: null,
+    artifact_name: "",
+    body: "An example comment",
+    reply_to: null,
+    ask_id: null,
+    mentions: [],
+    deliveries: [receipt],
+    created_at: delivery.created_at,
+  };
+
+  expect(WrittenCommentDeliverySchema.parse(receipt)).toEqual(receipt);
+  expect(CommentEventPayloadSchema.parse(event).deliveries).toEqual([delivery]);
+  expect(DispatchTargetedCommentPayloadSchema.parse(event).deliveries).toEqual([delivery]);
 });
 
 test("a retired document's superseded approval accepts a carried version, null and older events", () => {

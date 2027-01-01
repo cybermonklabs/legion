@@ -176,6 +176,7 @@ func (s *Server) CommentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comme
 		row = hydrated[0]
 		for index := range row.Deliveries {
 			row.Deliveries[index].FirstTriedAt, row.Deliveries[index].StoppedAt = nil, nil
+			row.Deliveries[index].RequestedBy = nil
 		}
 	}
 	if row.DeletedAt != nil {

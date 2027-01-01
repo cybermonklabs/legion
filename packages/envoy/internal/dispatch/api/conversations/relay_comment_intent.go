@@ -58,14 +58,13 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var requestedBy *model.Actor
 	var heldUntil *time.Time
 	attempt, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
-		select `+inboxsql.CommentDeliveryColumns+`, d.requested_by, d.claimed_at + `+model.DeliveryClaimLapseInterval+`
+		select `+inboxsql.CommentDeliveryColumns+`, d.claimed_at + `+model.DeliveryClaimLapseInterval+`
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 		for update
-	`, intent.PostID, intent.Target, intent.Attempt), &requestedBy, &heldUntil)
+	`, intent.PostID, intent.Target, intent.Attempt), &heldUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{missing: true}, nil
 	}
@@ -73,8 +72,8 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{}, err
 	}
 	c.read = attempt
-	if requestedBy != nil {
-		c.Actor = *requestedBy
+	if attempt.RequestedBy != nil {
+		c.Actor = *attempt.RequestedBy
 	}
 	if state, decided, err := laterReleaseThenDone(ctx, tx, commentAttemptLeftToLaterRelease,
 		[]any{intent.PostID, intent.Target, intent.Attempt}, attempt.State, attempt.Error); err != nil || decided {
@@ -253,7 +252,7 @@ func (c *CommentRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 			  and d.comment_id = $1 and d.target = $2 and d.attempt = $3
 			  and d.state = 'pending'
 			  and (d.claimed_at = $4 or d.claimed_at = i.claimed_at)
-			returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at`,
+			returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at, d.requested_by`,
 			intent.PostID, intent.Target, in.claim.attempt, in.claim.claimedAt,
 			in.attemptState, in.failure, intent.ID,
 		))
@@ -274,7 +273,7 @@ func (c *CommentRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 		  and d.comment_id = $1 and d.target = $2 and d.attempt = $3
 		  and d.state = 'pending'
 		  and (d.claimed_at = $4 or d.claimed_at = i.claimed_at)
-		returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at`,
+		returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at, d.requested_by`,
 		intent.PostID, intent.Target, in.claim.attempt, in.claim.claimedAt,
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
 		answered, sessionID, resolveError,

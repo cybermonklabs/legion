@@ -4,6 +4,7 @@ package delivery_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -88,6 +89,122 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 	}
 	for _, keyed := range rig.keyedRows() {
 		t.Run(keyed.name, func(t *testing.T) { rig.checkRepeat(t, keyed) })
+	}
+}
+
+func TestCommentRedeliveryReturnsItsProvenRequester(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	requester := testserver.NewBrokerCaller(t)
+	recipient := testserver.NewBrokerCaller(t)
+	const requesterToken = "comment-redelivery-requester"
+	const recipientToken = "comment-redelivery-recipient"
+	const recipientSession = "ses_112233445566"
+	const target = "session:" + recipientSession
+	const otherTarget = "session:ses_223344556677"
+	const wrongAttempt = 41
+	rig.Broker.Says(requesterToken, apitest.PersonScopedTokenAnswer(requester.Jkt))
+	answer := apitest.PersonScopedTokenAnswer(recipient.Jkt)
+	answer.Session = recipientSession
+	rig.Broker.Says(recipientToken, answer)
+
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "BRQ", "Comment redelivery", "# Spec\n")
+	comment := testserver.SeededID(t, rig, "comment", "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "A comment with two mention targets.",
+		"mentions": []map[string]any{
+			{"target": target, "delivery": "steer"},
+			{"target": otherTarget, "delivery": "steer"},
+		},
+	})
+	path := "/api/v1/comments/" + comment
+	refused := rig.Serve(recipient.Presenting(t, http.MethodPost, path+"/deliveries", recipientToken, map[string]any{
+		"target": target, "delivery": "aside", "actor": map[string]string{"kind": "session", "id": apitest.BrokerTestSession},
+	}))
+	apitest.RequireTaken(t, "the recipient cannot request as the other session", refused, http.StatusForbidden)
+	if got := apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code; got != "ACTOR_SESSION_MISMATCH" {
+		t.Fatalf("forged actor refusal = %q, want ACTOR_SESSION_MISMATCH", got)
+	}
+
+	response := rig.Serve(requester.Presenting(t, http.MethodPost, path+"/deliveries", requesterToken, map[string]any{
+		"target": target, "delivery": "aside", "attempt": wrongAttempt,
+		"requested_by": map[string]string{"kind": "session", "id": recipientSession},
+	}))
+	apitest.RequireTaken(t, "redelivery", response, http.StatusCreated)
+	type deliveryRow struct {
+		model.CommentDelivery
+		RequestedBy json.RawMessage `json:"requested_by"`
+	}
+	post := apitest.DecodeBody[deliveryRow](t, response)
+	if post.CommentID != comment || post.Target != target || post.Attempt != 2 || post.Delivery != "aside" || post.State != "pending" {
+		t.Fatalf("redelivery should return the pending next attempt for %s and %s: %s", comment, target, response.Body.String())
+	}
+
+	ctx := t.Context()
+	var stored []byte
+	if err := rig.Database.Pool.QueryRow(ctx, `
+		select requested_by from comment_deliveries where comment_id = $1 and target = $2 and attempt = 2
+	`, comment, target).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	var actor struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+		Act  struct {
+			Session       string          `json:"session"`
+			SessionProven bool            `json:"session_proven"`
+			TokenID       json.RawMessage `json:"token_id"`
+		} `json:"act"`
+	}
+	if err := json.Unmarshal(stored, &actor); err != nil {
+		t.Fatalf("decode persisted requester %s: %v", stored, err)
+	}
+	if actor.Kind != "session" || actor.ID != apitest.BrokerTestSession ||
+		actor.Act.Session != apitest.BrokerTestSession || !actor.Act.SessionProven || actor.Act.TokenID != nil {
+		t.Fatalf("persisted requester = %s, want the proven broker session %s without a personal token ID", stored, apitest.BrokerTestSession)
+	}
+	if len(post.RequestedBy) == 0 || !apitest.SameJSON(t, post.RequestedBy, stored) {
+		t.Errorf("pending POST requested_by = %s, want persisted requester %s", post.RequestedBy, stored)
+	}
+
+	wrong := rig.Serve(recipient.Presenting(t, http.MethodPost, path+"/reply", recipientToken, map[string]any{
+		"target": target, "attempt": wrongAttempt, "error": "Wrong attempt.",
+	}))
+	apitest.RequireTaken(t, "the recipient cannot answer a nonexistent attempt", wrong, http.StatusNotFound)
+	recipientError := rig.Serve(recipient.Presenting(t, http.MethodPost, path+"/reply", recipientToken, map[string]any{
+		"target": target, "attempt": 2, "error": "The recipient declined.",
+	}))
+	apitest.RequireTaken(t, "the recipient reports an error for its attempt", recipientError, http.StatusOK)
+	var eventActor string
+	if err := rig.Database.Pool.QueryRow(ctx, `
+		select actor->>'id' from events
+		where type = 'comment.delivery' and payload->>'comment_id' = $1 and payload->>'target' = $2 and payload->>'attempt' = '2'
+	`, comment, target).Scan(&eventActor); err != nil || eventActor != recipientSession {
+		t.Fatalf("delivery event actor = %q (%v), want recipient %s", eventActor, err, recipientSession)
+	}
+
+	read := rig.Serve(requester.Presenting(t, http.MethodGet, path, requesterToken, nil))
+	apitest.RequireTaken(t, "read the comment", read, http.StatusOK)
+	deliveries := apitest.DecodeBody[struct {
+		Comment struct {
+			Deliveries []deliveryRow `json:"deliveries"`
+		} `json:"comment"`
+	}](t, read).Comment.Deliveries
+	if len(deliveries) != 3 {
+		t.Fatalf("read %d delivery rows, want two original attempts and one redelivery: %s", len(deliveries), read.Body.String())
+	}
+	for _, row := range deliveries {
+		if row.Attempt == 1 && (row.Target == target || row.Target == otherTarget) {
+			if row.RequestedBy != nil {
+				t.Errorf("attempt 1 for %s has requested_by %s, want it omitted for the older row", row.Target, row.RequestedBy)
+			}
+			continue
+		}
+		if row.CommentID != comment || row.Target != target || row.Attempt != 2 || row.Delivery != "aside" || row.State != "failed" {
+			t.Errorf("read-back row = %+v, want the failed redelivery for %s and %s", row.CommentDelivery, comment, target)
+		}
+		if len(row.RequestedBy) == 0 || !apitest.SameJSON(t, row.RequestedBy, stored) {
+			t.Errorf("GET requested_by = %s, want persisted requester %s", row.RequestedBy, stored)
+		}
 	}
 }
 

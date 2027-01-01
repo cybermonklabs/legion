@@ -39,6 +39,9 @@
         "string"
       ]
     },
+    "requested_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
     "resolve_error": {
       "type": [
         "null",

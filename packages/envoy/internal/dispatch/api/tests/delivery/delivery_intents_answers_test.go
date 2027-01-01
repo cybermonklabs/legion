@@ -253,6 +253,19 @@ func (write answersWrite) Answer(t *testing.T, golden map[string][]byte, session
 	return answersGoldenAnswer(t, golden[write.retried[session]])
 }
 
+func (write answersWrite) readAttempt(t *testing.T, golden map[string][]byte, session string, attempt int) []byte {
+	t.Helper()
+	answer := write.Answer(t, golden, session, attempt)
+	if write.retried == nil {
+		return answer
+	}
+	delivery, _, found := bytes.Cut(answer, []byte(",\n    \"write_recipients\": "))
+	if !found {
+		t.Fatalf("the recorded Retry answer has no write recipients: %s", answer)
+	}
+	return encodeReadAsBefore(t, json.RawMessage(slices.Concat(delivery, []byte("}"))))
+}
+
 func (write answersWrite) pendingAnswer(t *testing.T, pending []byte) []byte {
 	t.Helper()
 	if write.retried == nil {
@@ -309,11 +322,7 @@ func answersWrites() []answersWrite {
 				body: body, attempt: 1,
 			}
 		}},
-		{name: "a Retry of a mention", retried: answersRetried(true), golden: map[string]string{
-			"s-connected": "a mention answered 200 connected",
-			"s-stopped":   "a mention of a stopped session answered 200 stopped",
-			"s-btw-only":  "a mention of a session that does not advertise its delivery mode",
-		}, prepare: func(t *testing.T, rig *answersRig, session, body string) *answersRequest {
+		{name: "a Retry of a mention", retried: answersRetried(true), prepare: func(t *testing.T, rig *answersRig, session, body string) *answersRequest {
 			target := "session:" + session
 			comment, _ := rig.Mention(t, body, target)
 			testserver.IntentsOf(t, rig.database, comment)
@@ -325,7 +334,7 @@ func answersWrites() []answersWrite {
 				body:  body, post: comment, target: target, attempt: 2,
 			}
 		}},
-		{name: "a Retry of a message", golden: messageRows, retried: answersRetried(false), prepare: func(t *testing.T, rig *answersRig, session, body string) *answersRequest {
+		{name: "a Retry of a message", retried: answersRetried(false), prepare: func(t *testing.T, rig *answersRig, session, body string) *answersRequest {
 			message := rig.DirectMessage(t, body, session, nil)
 			testserver.IntentsOf(t, rig.database, message)
 			testserver.RequireRelay(t, rig.served)
@@ -430,8 +439,8 @@ func answersRows() []answersRow {
 			testwait.Receive(t, "the request to end once its client went away", request.answered)
 			release()
 			testserver.AwaitAttemptSettled(t, rig.database, request.post, request.target, request.attempt)
-			if read, want := rig.attemptRead(t, request), answersGoldenAttempt(t, golden[write.golden["s-connected"]], request.attempt, "s-connected"); !bytes.Equal(read, want) {
-				t.Errorf("the attempt the relay settled after the client went away reads\n%s\nwant the base's\n%s", read, want)
+			if read, want := rig.attemptRead(t, request), write.readAttempt(t, golden, "s-connected", request.attempt); !bytes.Equal(read, want) {
+				t.Errorf("the attempt the relay settled after the client went away reads\n%s\nwant the recorded attempt\n%s", read, want)
 			}
 		}},
 	}
@@ -487,7 +496,7 @@ func (rig *answersRig) requireAnswered(t *testing.T, write answersWrite, request
 		attempt = created.Deliveries[0]
 	}
 	if read := encodeReadAsBefore(t, attempt); !bytes.Equal(read, want) {
-		t.Errorf("%s answered its attempt\n%s\nwant the base's for the same outcome\n%s", write.name, read, want)
+		t.Errorf("%s answered its attempt\n%s\nwant the recorded answer for the same outcome\n%s", write.name, read, want)
 	}
 }
 

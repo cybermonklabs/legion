@@ -1,3 +1,4 @@
+import { registerFollowCommand } from "./kinds/follow/command.ts";
 import { githubVerdictValidator, registerGitHubKinds } from "./kinds/github/register.ts";
 import type { WorkItem } from "./kinds/registry.ts";
 import { registerCommand, runCommand } from "./lib/cli.ts";
@@ -22,5 +23,6 @@ registerCommand("record", (args, configPath) =>
   recordCommand(args, configPath, { verdictValidator: githubVerdictValidator })
 );
 registerLoopCommands();
+registerFollowCommand();
 
 await runCommand(Bun.argv.slice(2));
