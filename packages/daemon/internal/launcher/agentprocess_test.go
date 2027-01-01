@@ -312,18 +312,6 @@ func TestNoSignalOfTheLauncherReachesItsOwnGroup(t *testing.T) {
 
 func TestAStopEndsTheRunsContext(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct{ ends, takes time.Duration }{
-		"a program that ends at once":   {0, 0},
-		"a program that needs its time": {20 * time.Second, 300 * time.Millisecond},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			stopEndsTheRunsContext(t, tc.ends, tc.takes)
-		})
-	}
-}
-
-func stopEndsTheRunsContext(t *testing.T, ends, takes time.Duration) {
 	m := agentManager(t)
 	signalled := make(chan int, 4)
 	m.signal = func(pid int, sig syscall.Signal) error {
@@ -331,10 +319,9 @@ func stopEndsTheRunsContext(t *testing.T, ends, takes time.Duration) {
 		return signalGeneration(pid, sig)
 	}
 	life, endRun := context.WithCancel(context.Background())
-	active := &child{generation: 1, ends: ends, endRun: endRun, unproven: make(chan struct{}), done: make(chan struct{})}
+	active := &child{generation: 1, endRun: endRun, unproven: make(chan struct{}), done: make(chan struct{})}
 	go func() {
 		<-life.Done()
-		time.Sleep(takes)
 		close(active.done)
 	}()
 	if err := m.endGeneration(active, 10*time.Second); err != nil {
@@ -347,5 +334,51 @@ func stopEndsTheRunsContext(t *testing.T, ends, takes time.Duration) {
 	case pid := <-signalled:
 		t.Fatalf("the stop signalled pid %d, although the run has no process of its own", pid)
 	default:
+	}
+}
+
+// If this regresses, each stop by the daemon kills Oh My Pi while it still stores its conversation.
+func TestAStopKillsOnlyAProgramThatNeedsNoTime(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		ends, grace time.Duration
+		killed      bool
+	}{
+		"a program that needs its time":             {20 * time.Second, 10 * time.Second, false},
+		"a program that needs none":                 {0, 10 * time.Second, true},
+		"a stop that gives less than it would need": {20 * time.Second, time.Millisecond, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := agentManager(t)
+			signals := make(chan syscall.Signal, 4)
+			m.signal = func(_ int, sig syscall.Signal) error {
+				signals <- sig
+				return nil
+			}
+			self, err := os.FindProcess(os.Getpid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			life, endRun := context.WithCancel(context.Background())
+			active := &child{generation: 1, process: self, pid: os.Getpid(), ends: tc.ends, endRun: endRun,
+				unproven: make(chan struct{}), done: make(chan struct{})}
+			go func() {
+				<-life.Done()
+				time.Sleep(300 * time.Millisecond)
+				close(active.done)
+			}()
+			if err := m.endGeneration(active, tc.grace); err != nil {
+				t.Fatalf("a stop of a run: %v", err)
+			}
+			close(signals)
+			killed := false
+			for sig := range signals {
+				killed = killed || sig == syscall.SIGKILL
+			}
+			if killed != tc.killed {
+				t.Errorf("the stop killed the program = %t, want %t", killed, tc.killed)
+			}
+		})
 	}
 }
