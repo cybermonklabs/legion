@@ -123,8 +123,9 @@ var (
 
 	// ErrOlderUpkeepOwed is a database whose only record of some text or failure is the older search
 	// upkeep's, which this release neither moves nor drops, since dropping it would lose that work.
-	ErrOlderUpkeepOwed = errors.New("the older search upkeep holds work that no other table records, so this release neither activates search upkeep nor removes anything of the older one: no release that could move that work can write on this schema, so restore the database from a backup from before this release migrated it, run " +
-		olderUpkeepRelease + " on it until it sets search_upkeep_state.activated_at, then upgrade again; what was written since that backup is lost")
+	// Migration 20270102090000 refuses such a database, so the work came into it later.
+	ErrOlderUpkeepOwed = errors.New("the older search upkeep holds work that no other table records, so this release neither activates search upkeep nor removes anything of the older one: the rows came in after this release migrated the database, as a restore of single tables brings them; on the database they came from, run " +
+		olderUpkeepRelease + " until it sets search_upkeep_state.activated_at, then restore from that database again")
 )
 
 // RetiredUpkeepStanding returns the qualified names of what RetireSearchUpkeep drops that still stands,

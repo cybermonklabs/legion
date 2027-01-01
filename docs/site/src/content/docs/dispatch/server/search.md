@@ -526,9 +526,8 @@ The refusal is an error in the log that names the release to run first.
 Until then no new text gets a vector, but search by keywords answers as before.
 The coverage route answers from the counts that the database holds.
 On an old copy whose counts were never recounted these can be too low until the named release has run.
-The named release cannot write on the schema of this one.
-Restore the database from a backup from before this release migrated it, run the named release on it until `select activated_at from search_upkeep_state` answers a time, and upgrade again.
-What was written since that backup is lost.
+The migration `20270102090000_events_delivery_columns_gone` refuses to run while such work waits, so a database that this release has migrated holds some only where a restore of single tables brought it.
+Run the named release on the database that the rows came from until `select activated_at from search_upkeep_state` answers a time, and restore from that database again: the named release cannot write on the schema of this one.
 An issue whose text waits only in `embeddings` causes no refusal, because the coverage repair queues it again from its title and its primary spec.
 
 A dump from before the removal restores with the older objects, and the first `worker` process on the copy removes them.

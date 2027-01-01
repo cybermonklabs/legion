@@ -2075,6 +2075,7 @@ This version does none of the work that they finish, and reads what that work wr
 7. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
    This version removes the columns of `events` that held how far the delivery of an event is.
    A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts.
+   Where text of the older search upkeep still waits, the migration `20270102090000_events_delivery_columns_gone` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
 
 This version goes back to `legion-envoy-v102.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
 
