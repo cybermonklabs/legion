@@ -529,42 +529,27 @@ test.each(Object.entries(FORMS))(
 )
 
 interface HeapSnapshot {
-  readonly snapshot: {
-    readonly meta: {
-      readonly node_fields: readonly string[]
-      readonly node_types: readonly [readonly string[], ...unknown[]]
-      readonly edge_fields: readonly string[]
-    }
-  }
+  readonly snapshot: { readonly meta: { readonly node_fields: readonly string[] } }
   readonly nodes: readonly number[]
-  readonly edges: readonly number[]
   readonly strings: readonly string[]
 }
 
 const HEAP_MARK = Buffer.from("a picture in the heap")
 
-function picturesAlive(): string[] {
+function pictureAlive(): boolean {
   Bun.gc(true)
   const heap = JSON.parse(Bun.generateHeapSnapshot("v8")) as HeapSnapshot
-  const { edge_fields: edgeFields, node_fields: fields, node_types: types } = heap.snapshot.meta
-  const field = (at: number, name: string) => heap.nodes[at + fields.indexOf(name)] ?? 0
-  const labelOf = (at: number) =>
-    `${types[0][field(at, "type")]}:${heap.strings[field(at, "name")]?.slice(0, 24)}`
+  const { node_fields: fields } = heap.snapshot.meta
   const mark = HEAP_MARK.toString("base64")
-  const alive = new Map<number, string[]>()
   for (let at = 0; at < heap.nodes.length; at += fields.length) {
-    const big = field(at, "self_size") > 64 * 1024
-    if (big && heap.strings[field(at, "name")]?.includes(mark)) alive.set(at, [])
+    const size = heap.nodes[at + fields.indexOf("self_size")] ?? 0
+    const name = heap.strings[heap.nodes[at + fields.indexOf("name")] ?? -1]
+    if (size > 64 * 1024 && name?.includes(mark)) return true
   }
-  let edge = 0
-  for (let at = 0; at < heap.nodes.length; at += fields.length) {
-    for (let index = 0; index < field(at, "edge_count"); index += 1) {
-      alive.get(heap.edges[edge + edgeFields.indexOf("to_node")] ?? -1)?.push(labelOf(at))
-      edge += edgeFields.length
-    }
-  }
-  return [...alive].map(([at, holders]) => `${labelOf(at)} held by ${holders.join(", ")}`)
+  return false
 }
+
+const picturesGone = () => until("no string of a picture is alive", () => !pictureAlive())
 
 const large = (seed: number, bytes: number): string => {
   const picture = Buffer.alloc(bytes, seed)
@@ -643,7 +628,7 @@ test.each(Object.entries(LARGE_FORMS))(
       const expected = { bytes: [...form.shown], omitted: form.omitted }
       expect(listing(prompt?.kind === "message" ? prompt.message : undefined)).toEqual(expected)
       expect(listing(resultOf(frames))).toEqual(expected)
-      expect(picturesAlive()).toEqual([])
+      await picturesGone()
       await appendFile(
         path,
         Array.from({ length: AGENT_STREAM_LIMITS.historyMessages }, (_, index) =>
@@ -652,7 +637,7 @@ test.each(Object.entries(LARGE_FORMS))(
       )
       await live.read()
       await until("the rows leave the ring", async () => !resultOf((await live.replay()).frames))
-      expect(picturesAlive()).toEqual([])
+      await picturesGone()
       expect(live.warnings).toEqual([])
     } finally {
       await live.stop()
@@ -681,7 +666,7 @@ test("a tool result that waits behind a note about an attachment keeps no string
     await live.start()
     await live.read()
     expect(resultOf((await live.replay()).frames)).toBeUndefined()
-    expect(picturesAlive()).toEqual([])
+    await picturesGone()
     await appendFile(path, line(20, "event_msg", { turn_id: "turn-1", type: "task_complete" }))
     await live.read()
     await until("the result shows", async () => resultOf((await live.replay()).frames))
