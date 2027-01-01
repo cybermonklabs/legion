@@ -402,3 +402,13 @@ type TaskCIFailure struct {
 	LogURL     *string `json:"log_url"`
 	JobName    *string `json:"job_name"`
 }
+
+// OutsideTaskGrant is one task of another project's issue that a team of the project holds.
+type OutsideTaskGrant struct {
+	Issue     string `json:"issue"`
+	Revision  int64  `json:"revision"`
+	Task      string `json:"task"`
+	Attempt   string `json:"attempt"`
+	TeamRun   string `json:"team_run"`
+	TeamIssue string `json:"team_issue"`
+}

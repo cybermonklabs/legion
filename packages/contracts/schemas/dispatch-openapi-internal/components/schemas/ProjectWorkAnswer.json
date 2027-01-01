@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "admission_block": {
+      "$ref": "#/components/schemas/AdmissionBlock",
+      "description": "With include=admission_block: the newest admission block of the project's daemon. admission and observed_at are null where Dispatch stored none."
+    },
+    "held_tasks": {
+      "description": "With include=held_tasks: the tasks of other projects' issues that a team of this project holds.",
+      "items": {
+        "$ref": "#/components/schemas/OutsideTaskGrant"
+      },
+      "type": "array"
+    },
+    "keys": {
+      "description": "The issues that may run, in the order in which they start.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "project": {
+      "type": "string"
+    },
+    "ranks": {
+      "$ref": "#/components/schemas/OpenRanks",
+      "description": "Without an order: the rank of each issue that is not done, for a caller that may ask for ranks."
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "unread": {
+      "$ref": "#/components/schemas/Unread",
+      "description": "Why the order cannot be read."
+    }
+  },
+  "required": [
+    "project",
+    "revision"
+  ],
+  "type": "object"
+}

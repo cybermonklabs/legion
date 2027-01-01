@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/internal/projects/{key}/work` answers the order in which a project's issues start, for the Legion daemon and
+  `legion rank-readers`. Where Dispatch can read no order, it says why, and gives the rank of each issue that is not done.
+  `include=held_tasks` adds the tasks of other projects' issues that the project's teams hold, and
+  `include=admission_block` adds the newest admission block of the project's daemon. The old addresses still answer.
+time: 2027-01-01T21:55:00Z
+custom:
+  Issue: INFRA-10463

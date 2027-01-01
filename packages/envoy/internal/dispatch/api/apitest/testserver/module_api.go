@@ -5,6 +5,15 @@ package testserver
 import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
+	"GET /api/v2/projects/{key}/work/admission-block": {Target: "/api/v2/projects/$project/work/admission-block?include=admission_block",
+		Statement: apitest.StatementOf(`\bfrom\s+legion_settings\s+s\s+left\s+join\s+legion_current\b`)},
+	apitest.HeldTasksReadRow: {
+		Target:       "/api/v2/projects/$outsideExecutor/work/held-tasks?include=held_tasks",
+		Statement:    apitest.StatementOf(`\bfrom\s+workflow_task_attempts\s+a\s+join\s+workflow_task_slots\s+t\b.*\bwhere\s+a\.team_project\s*=\s*\$1\b`),
+		ProvenDaemon: true,
+	},
+	"GET /api/v2/projects/{key}/work/order": {Target: "/api/v2/projects/$project/work/order",
+		Statement: apitest.StatementOf(`\bselect\s+array\(select\s+key\s+from\s+issues\s+where\s+project_key\s*=\s*\$1\s+and\s+status\s*<>\s*all\(`)},
 	"GET /api/v2/me/invocations/{id}": {Target: "/api/v2/me/invocations/drive-invocation",
 		Statement: apitest.StatementOf(`\bfrom\s+request_invocations\b`)},
 	"GET /api/v2/me/inbox": {Target: "/api/v2/me/inbox", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`),

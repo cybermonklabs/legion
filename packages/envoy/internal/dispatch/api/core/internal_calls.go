@@ -17,6 +17,7 @@ const (
 	SecretsBroker        Program = "the secrets broker"
 	SearchMeasure        Program = "scripts/search-measure"
 	CoverageProbe        Program = "the probe of the search index"
+	RankReaders          Program = "legion rank-readers"
 	MergeBotCheck        Program = "merge-bot-check"
 )
 

@@ -27,7 +27,8 @@ import (
 // A route with cases takes as_of for a case that answers a past time, whose handler then runs under
 // the cut, and which refuses a value that is no time. For another case the route refuses as_of and
 // names the cases that take it, and where no case answers a past time as_of is a key that it does
-// not declare. An as_of that does not decode is refused as a time that is none.
+// not declare. An as_of that does not decode is refused as a time that is none. A case that answers no
+// past time may refuse this caller, and the route refuses the as_of before that.
 func TestARouteWithCasesTakesAsOfForTheCasesThatAnswerAPastTime(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules, TestHooks: true})
@@ -57,8 +58,11 @@ func TestARouteWithCasesTakesAsOfForTheCasesThatAnswerAPastTime(t *testing.T) {
 				chain.ServeHTTP(response, request)
 				return response
 			}
-			if present := send(""); present.Code != http.StatusNoContent || !slices.Equal(recorder.Runs, []string{""}) {
-				t.Errorf("%s with no as_of answered %d %s with its handler's runs seeing the cuts %q, want one run with no cut",
+			present := send("")
+			ran := present.Code == http.StatusNoContent && slices.Equal(recorder.Runs, []string{""})
+			refusesTheCaller := present.Code == http.StatusForbidden && len(recorder.Runs) == 0 && !testserver.RowAnswersAsOf(entry.Route)
+			if !ran && !refusesTheCaller {
+				t.Errorf("%s with no as_of answered %d %s with its handler's runs seeing the cuts %q, want one run with no cut, or the refusal of its caller",
 					name, present.Code, strings.TrimSpace(present.Body.String()), recorder.Runs)
 			}
 			response := send(query)
