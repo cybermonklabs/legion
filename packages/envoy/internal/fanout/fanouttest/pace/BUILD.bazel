@@ -1,0 +1,258 @@
+load("@rules_go//go:def.bzl", "go_test_binary")  # keep
+load("@rules_oci//oci:defs.bzl", "oci_image")  # keep
+load("@tar.bzl", "tar")  # keep
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/images:defs.bzl", "built_image_loader")  # keep
+load("//bazel/images:oci_files.bzl", "oci_file")  # keep
+load("//bazel/images:tags.bzl", "built_image_tag")  # keep
+
+_NATS_SERVER_ENV = {"ENVOY_TEST_BINARIES": json.encode([{
+    "binaries": [{
+        "flags": [],
+        "path": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+    }],
+    "command": "nats-server",
+}])}
+
+go_library(
+    name = "pace",
+    srcs = [
+        "day.go",
+        "fill.go",
+        "limits.go",
+        "neighbour.go",
+        "record.go",
+        "result.go",
+        "slow.go",
+        "stop.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/fanouttest/pace",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/unanswered",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_test(
+    name = "pace_unit_test",
+    size = "small",
+    srcs = [
+        "limits_test.go",
+        "neighbour_test.go",
+        "play_live_test.go",
+        "record_test.go",
+        "result_test.go",
+        "sets_live_test.go",
+        "staged_day_test.go",
+        "stop_live_test.go",
+        "stop_test.go",
+    ],
+    data = ["//bazel/tools:nats_server_2_15_4"],
+    embed = [":pace"],
+    env = _NATS_SERVER_ENV,
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/unanswered",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/testexec",
+        "@com_github_klauspost_compress//zstd",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "pace_natslive_test",
+    size = "small",
+    of = "pace_unit_test",
+    deadline = 60,
+    tag = "natslive",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# keep
+go_test_binary(
+    name = "pace_live_control_test",
+    testonly = True,
+    srcs = [
+        "limits_test.go",
+        "play_live_test.go",
+        "record_test.go",
+        "result_test.go",
+        "sets_live_test.go",
+        "staged_day_test.go",
+        "stop_live_test.go",
+    ],
+    data = ["//bazel/tools:nats_server_2_15_4"],
+    embed = [":pace"],
+    env = _NATS_SERVER_ENV,
+    gotags = [
+        "natslive",
+        "testhooks",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/unanswered",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/testexec",
+        "@com_github_klauspost_compress//zstd",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        env = _NATS_SERVER_ENV,
+        filter = case,
+        library = ":pace",
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        test = ":pace_unit_test",
+    )
+    for fault, case, message in [
+        ("burst-without-its-reads-passes", "TestSettleGivesEachRunItsOutcome", "outcome \"pass\" with error <nil>, want \"no result\""),
+        ("control-with-fast-answers-is-shown", "TestAControlRunShowsWhatItsFillingDoesAndNeverMissesABar", "want \"repair the filling\" and nothing noted"),
+        ("fast-window-counts-as-slow", "TestARunWithSlowedServersHasToShowThemSlowThreeTimes", "one of them fast in the window: outcome \"pass\""),
+        ("late-storing-is-noted-only-alone", "TestLateStoringBesideAnotherReasonForNoResultIsNotedAsTheFirstTime", "late storing in a run that was stopped:"),
+        ("missing-disks-give-a-result", "TestSettleGivesEachRunItsOutcome", "outcome \"pass\" with error <nil>, want \"no result\""),
+        ("moved-lead-excuses-a-missed-bar", "TestSettleGivesEachRunItsOutcome", "outcome \"no result\" with error"),
+        ("own-end-counts-as-a-stop", "TestALoadThatEndsWithItsReplicaStoppedNothing", "want no stop"),
+        ("record-loses-the-loads-quiet-rule", "TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad", "want them judged again"),
+        ("server-without-room-excuses-late-storing", "TestSettleGivesEachRunItsOutcome", ", want \"once more\""),
+    ]
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        env = _NATS_SERVER_ENV,
+        filter = case,
+        library = library,
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        test = ":pace_live_control_test",
+    )
+    for fault, library, case, message in [
+        ("log-on-the-mailboxes-servers", "//packages/envoy/internal/fanout/fanouttest", "TestTheLogAndTheMailboxesStandOnServersOfTheirOwn", "log-n1 holds the day's message in [], want in [ENVOY_NOTIFICATIONS]"),
+        ("mailboxes-with-a-copy-are-empty", "//packages/envoy/internal/fanout/fanouttest", "TestARunPlaysNothingOnMailboxesThatHoldACopy", "played nothing: false; want no play"),
+        ("signal-takes-no-slices", ":pace", "TestARunThatASignalStopsKeepsItsWholeRecord", "want those of the 5 s before the signal"),
+    ]
+]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/fanouttest/pace/faults/"],
+    runs = [
+        ":control_burst_without_its_reads_passes",
+        ":control_control_with_fast_answers_is_shown",
+        ":control_fast_window_counts_as_slow",
+        ":control_late_storing_is_noted_only_alone",
+        ":control_log_on_the_mailboxes_servers",
+        ":control_mailboxes_with_a_copy_are_empty",
+        ":control_missing_disks_give_a_result",
+        ":control_moved_lead_excuses_a_missed_bar",
+        ":control_own_end_counts_as_a_stop",
+        ":control_record_loses_the_loads_quiet_rule",
+        ":control_server_without_room_excuses_late_storing",
+        ":control_signal_takes_no_slices",
+    ],
+)
+
+# keep
+go_test(
+    name = "pace_test",
+    size = "small",
+    srcs = [
+        "made_day_test.go",
+        "pace_test.go",
+        "staged_day_test.go",
+    ],
+    args = ["-test.v"],
+    data = [":hub_nats_server"],
+    deadline = 60,
+    embed = [":pace"],
+    env = {
+        "PACE_NATS_SERVER": "$(rlocationpath :hub_nats_server)",
+        "PACE_REPLICA_IMAGE": built_image_tag("//packages/envoy/internal/fanout/fanouttest/pace:replica_image_built_load"),
+    },
+    images = [":replica_image_built_load"],
+    tags = [
+        "exclusive",
+        "requires-docker",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/testbridge",
+        "//packages/envoy/internal/testimage",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_klauspost_compress//zstd",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_client//:client",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//wait",
+    ],
+)
+
+# keep
+oci_file(
+    name = "hub_nats_server",
+    image = "@ci_nats_hub",
+    path = "/usr/local/bin/nats-server",
+)
+
+# keep
+tar(
+    name = "replica_layer",
+    srcs = ["//packages/envoy/internal/fanout/fanouttest/cmd/pace"],
+    mtree = ["./usr/local/bin/pace uid=0 gid=0 mode=0755 time=0 type=file content=$(execpath //packages/envoy/internal/fanout/fanouttest/cmd/pace)"],
+)
+
+# keep
+oci_image(
+    name = "replica_oci",
+    base = "@ci_busybox",
+    entrypoint = [
+        "/usr/local/bin/pace",
+        "replica",
+    ],
+    tars = [":replica_layer"],
+)
+
+# keep
+built_image_loader(
+    name = "replica_image",
+    image = ":replica_oci",
+)

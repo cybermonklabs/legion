@@ -1,0 +1,15 @@
+# nats-hub-proofs-that-stay-do-not-stop-the-write: the StatefulSet is written though the proof could not be taken away.
+# package: ./infra/gcp/
+# must fail: TestAccountGateCompareTakesTheProofsAwayBeforeTheStatefulSetIsWritten
+--- a/packages/envoy/infra/gcp/clusteredhub_proofs.go
++++ b/packages/envoy/infra/gcp/clusteredhub_proofs.go
+@@ -22,7 +22,8 @@
+ 		if !ok {
+ 			return fmt.Errorf("the kubeconfig of %s is not known, so the proof of its accounts cannot be taken away", urn)
+ 		}
+-		return accountgate.Withdraw(ctx.Context(), text, namespace, clock.Real())
++		_ = accountgate.Withdraw(ctx.Context(), text, namespace, clock.Real())
++		return nil
+ 	}, nil)
+ 	if err != nil {
+ 		return nil, err

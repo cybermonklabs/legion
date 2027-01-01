@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,17 +40,16 @@ func keyedRestore(route core.ApiRouteForTest) bool {
 		(route.Pattern == "/api/v1/artifacts/{id}/restores" || route.Pattern == "/api/v2/artifacts/{id}/restores")
 }
 
-// An outage report is a computation by its kind, and the only one that stores rows.
 func keyedWrite(route core.ApiRouteForTest) bool {
-	return core.KeyedMethodForTest(route) && (!core.ApiRouteStoresNothingForTest(&route) ||
-		route.Method == http.MethodPost && route.Pattern == "/api/v2/projects/{key}/legion-outages")
+	method, pattern := route.KeyedAddress()
+	return usecases.KeyedMethodForTest(route) && (!core.ApiRouteStoresNothingForTest(&route) ||
+		method == http.MethodPost && pattern == "/api/v2/projects/{key}/legion-outages")
 }
 
 func keyedComputation(route core.ApiRouteForTest) bool {
-	return core.KeyedMethodForTest(route) && !keyedWrite(route)
+	return usecases.KeyedMethodForTest(route) && !keyedWrite(route)
 }
 
-// Test hooks are not served to clients that could retry a request.
 func keyedRoutes(inClass func(core.ApiRouteForTest) bool) []core.ApiRouteForTest {
 	return slices.DeleteFunc(apptest.Table(false), func(route core.ApiRouteForTest) bool { return !inClass(route) })
 }
@@ -80,6 +80,30 @@ func keyedWriteTests() []func(*testing.T) {
 		TestEveryKeyedWriteLandsOnceThroughARetry22,
 		TestEveryKeyedWriteLandsOnceThroughARetry23,
 		TestEveryKeyedWriteLandsOnceThroughARetry24,
+		TestEveryKeyedWriteLandsOnceThroughARetry25,
+		TestEveryKeyedWriteLandsOnceThroughARetry26,
+		TestEveryKeyedWriteLandsOnceThroughARetry27,
+		TestEveryKeyedWriteLandsOnceThroughARetry28,
+		TestEveryKeyedWriteLandsOnceThroughARetry29,
+		TestEveryKeyedWriteLandsOnceThroughARetry30,
+		TestEveryKeyedWriteLandsOnceThroughARetry31,
+		TestEveryKeyedWriteLandsOnceThroughARetry32,
+		TestEveryKeyedWriteLandsOnceThroughARetry33,
+		TestEveryKeyedWriteLandsOnceThroughARetry34,
+		TestEveryKeyedWriteLandsOnceThroughARetry35,
+		TestEveryKeyedWriteLandsOnceThroughARetry36,
+		TestEveryKeyedWriteLandsOnceThroughARetry37,
+		TestEveryKeyedWriteLandsOnceThroughARetry38,
+		TestEveryKeyedWriteLandsOnceThroughARetry39,
+		TestEveryKeyedWriteLandsOnceThroughARetry40,
+		TestEveryKeyedWriteLandsOnceThroughARetry41,
+		TestEveryKeyedWriteLandsOnceThroughARetry42,
+		TestEveryKeyedWriteLandsOnceThroughARetry43,
+		TestEveryKeyedWriteLandsOnceThroughARetry44,
+		TestEveryKeyedWriteLandsOnceThroughARetry45,
+		TestEveryKeyedWriteLandsOnceThroughARetry46,
+		TestEveryKeyedWriteLandsOnceThroughARetry47,
+		TestEveryKeyedWriteLandsOnceThroughARetry48,
 	}
 }
 
@@ -203,6 +227,126 @@ func TestEveryKeyedWriteLandsOnceThroughARetry24(t *testing.T) {
 	walkDealtKeyedWrites(t)
 }
 
+func TestEveryKeyedWriteLandsOnceThroughARetry25(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry26(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry27(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry28(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry29(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry30(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry31(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry32(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry33(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry34(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry35(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry36(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry37(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry38(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry39(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry40(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry41(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry42(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry43(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry44(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry45(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry46(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry47(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
+func TestEveryKeyedWriteLandsOnceThroughARetry48(t *testing.T) {
+	t.Parallel()
+	walkDealtKeyedWrites(t)
+}
+
 func TestEachKeyedWriteIsDealtToOneNumberedTest(t *testing.T) {
 	t.Parallel()
 	visits := apptest.VisitsOf(t, false, keyedWrite)
@@ -254,8 +398,6 @@ type keyedPart struct {
 	routes []core.ApiRouteForTest
 }
 
-// dealtKeyedWrites gives each test about as many requests as the others: the route with the most
-// requests goes first, and each goes to the test that has the fewest.
 func dealtKeyedWrites(t *testing.T) []keyedPart {
 	t.Helper()
 	tests := keyedWriteTests()
@@ -351,10 +493,13 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 	failed := &failedCommit{}
 	sent := call.request(t)
 	external := len(once.tables) == 0 && once.counts[brokerChanges] > 0
+	if len(once.tables) == 0 && !external && !once.Empty() {
+		t.Fatalf("%s changes only %v, and the walk has no failure for such a request", name, once.counts)
+	}
 	if external {
 		call.tour.Secrets.FailAfterChange()
 	}
-	first := call.tour.Serve(sent.WithContext(store.WithRequestWriteCommitObserver(sent.Context(), failed.step)))
+	first := call.tour.Serve(sent.WithContext(store.WithStepsObserverForTest(sent.Context(), failed.step)))
 	rawRefused := call.State(t)
 	failedTables, failedProblem := failed.Result()
 	if failedProblem != nil {
@@ -433,7 +578,7 @@ func brokerKeepsItsRefusal(request *http.Request) bool {
 
 func (call keyedCall) requireAskedOfBroker(t *testing.T, name string, before, after keyedState) {
 	t.Helper()
-	want := apitest.TourBrokerEffect{State: "revoked", Approver: "alice", Events: 1}
+	want := apitest.TourBrokerEffect{State: "revoked", Approver: cmp.Or(call.approver, "alice"), Events: 1}
 	asked := call.request(t)
 	switch path := asked.URL.Path; {
 	case strings.HasSuffix(path, "/approve"):
@@ -552,13 +697,14 @@ type keyedInput struct {
 }
 
 type keyedCall struct {
-	tour    *testserver.RouteTour
-	reads   *keyedReads
-	status  int
-	tie     string
-	writer  string
-	request func(t *testing.T) *http.Request
-	log     *keyedRewriteLog
+	tour     *testserver.RouteTour
+	reads    *keyedReads
+	status   int
+	tie      string
+	writer   string
+	approver string
+	request  func(t *testing.T) *http.Request
+	log      *keyedRewriteLog
 }
 
 func keyedInputs(t *testing.T, routes []core.ApiRouteForTest, sides ...*keyedServers) map[string][]keyedInput {
@@ -569,11 +715,15 @@ func keyedInputs(t *testing.T, routes []core.ApiRouteForTest, sides ...*keyedSer
 			steps[step.Route()] = append(steps[step.Route()], step)
 		}
 	}
-	written, shared, answers := callerWrites(), callerTourWrites(), readCallerAnswers(t).byRow(t)
+	written, shared, answers := callerWrites(), callerTourWrites(testserver.TourSteps()), readCallerAnswers(t).byRow(t)
 	inputs := map[string][]keyedInput{}
 	for _, route := range routes {
 		name := apptest.RouteName(route)
 		sent := steps[name]
+		if route.AtSecondAddress() {
+			method, pattern := route.KeyedAddress()
+			sent = steps[method+" "+pattern]
+		}
 		if write, ok := written[name]; ok && len(sent) == 0 {
 			inputs[name] = append(inputs[name], keyedCallerInput(route, write, answers))
 		} else if step, ok := shared[name]; ok && len(sent) == 0 {
@@ -636,8 +786,9 @@ func keyedTourInput(route core.ApiRouteForTest, step testserver.TourStep) keyedI
 func keyedCallerInput(route core.ApiRouteForTest, write callerRequest, answers map[callerRow]callerAnswer) keyedInput {
 	mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
 	server := callerServer{public: true}
-	caller := capturedCallers[slices.IndexFunc(capturedCallers, func(kind capturedCaller) bool { return kind.id == "cookie" })]
-	for _, kind := range capturedCallers {
+	callers := capturedCallers()
+	caller := callers[slices.IndexFunc(callers, func(kind capturedCaller) bool { return kind.id == "cookie" })]
+	for _, kind := range callers {
 		row := callerRow{mount.pattern, mount.method, callerSetting(server.hooks), server.issueCreateScopeSetting(), server.projectsSetting(), kind.id}
 		if answers[row].Reply().succeeded() {
 			caller = kind
@@ -648,27 +799,45 @@ func keyedCallerInput(route core.ApiRouteForTest, write callerRequest, answers m
 		name: "the callerWrites request as " + caller.id,
 		open: func(t *testing.T, servers *keyedServers) {
 			if servers.callers == nil {
-				servers.callers = newCallerWrites(t, server, apitest.NewServiceTokenIssuer(t), newCallerIAP(t))
+				servers.callers = newCallerWrites(t, server, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
 			}
 		},
 		make: func(t *testing.T, servers *keyedServers) keyedCall {
 			t.Helper()
 			world := servers.callers
 			built := write(t, world, mount)(t)
-			tie, writer := "", ""
+			tie, writer, person := "", "", "alice"
 			switch caller.id {
 			case "session-own":
 				writer = cmp.Or(built.target.session, world.session)
 				tie = writer + " alice"
 			case "shared":
 				writer = world.tour.WriterSession(testserver.TourRequest{Body: built.send.withBearerActor(world.session).body})
+			case "session-other":
+				writer = callerOtherSession
+				tie = writer + " alice"
+			case "service-only":
+				writer = callerMachineSession
+			case "job":
+				writer = callerJobSession
+			case "account-entry":
+				writer = callerAccountSession
 			case "results":
 				writer = callerResultsSession
+			case "restricted":
+				person = callerRestricted
+			case "outsider":
+				person = callerOutsider
+			case "session-none":
+			default:
+				if caller.credential == core.AuthBrokerTokenForTest {
+					t.Fatalf("the walk sends %s as the caller %s: name that caller's session here", route.Method+" "+route.Pattern, caller.id)
+				}
 			}
 			return keyedCall{
-				tour: world.tour, tie: tie, writer: writer,
+				tour: world.tour, tie: tie, writer: writer, approver: person,
 				reads:   servers.readsOf(world.tour.Database),
-				log:     keyedRewriteLogOf(t, world.tour, route, keyedPathID(built.send.target), "alice"),
+				log:     keyedRewriteLogOf(t, world.tour, route, keyedPathID(built.send.target), person),
 				request: func(t *testing.T) *http.Request { return caller.present(t, world, built.send, built.target) },
 			}
 		},
@@ -715,7 +884,7 @@ func (call keyedCall) fresh(t *testing.T) []string {
 		named += " " + string(body)
 	}
 	var fresh []string
-	for _, word := range keyedFreshPattern.FindAllString(apitest.ReaderUUIDPattern.ReplaceAllString(named, ""), -1) {
+	for _, word := range keyedFreshPattern.FindAllString(apitest.KeywordUUID.ReplaceAllString(named, ""), -1) {
 		if !slices.Contains(fresh, word) {
 			fresh = append(fresh, word)
 		}
@@ -777,7 +946,7 @@ func (call keyedCall) refusedProblems(t *testing.T, sent *http.Request, before, 
 }
 
 type keyedRewriteLog struct {
-	route, actor, project string
+	route, method, actor, project string
 }
 
 func keyedPathID(target string) string {
@@ -790,12 +959,8 @@ func keyedPathID(target string) string {
 
 func keyedRewriteLogOf(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, id, actor string) *keyedRewriteLog {
 	t.Helper()
-	if route.Method != http.MethodPost {
-		return nil
-	}
-	// The log names the /api/v1 pattern for a request at either version.
-	logged := strings.Replace(route.Pattern, "/api/v2/", "/api/v1/", 1)
-	if logged != "/api/v1/asks/{id}/rewrites" && logged != "/api/v1/asks/{id}/instructed-rewrites" {
+	logged := strings.Replace(route.Pattern, "/api/v1/", "/api/v2/", 1)
+	if !slices.Contains([]string{"POST /api/v2/asks/{id}/rewrites", "POST /api/v2/asks/{id}/instructed-rewrites", "PUT /api/v2/asks/{id}/rewrite"}, route.Method+" "+logged) {
 		return nil
 	}
 	var project string
@@ -805,7 +970,7 @@ func keyedRewriteLogOf(t *testing.T, tour *testserver.RouteTour, route core.ApiR
 		where q.id = $1::uuid`, id).Scan(&project); err != nil {
 		t.Fatalf("read the rewrite request log's project: %v", err)
 	}
-	return &keyedRewriteLog{route: logged, actor: actor, project: project}
+	return &keyedRewriteLog{route: logged, method: route.Method, actor: actor, project: project}
 }
 
 func (log *keyedRewriteLog) permits(row string) bool {
@@ -823,7 +988,7 @@ func (log *keyedRewriteLog) permits(row string) bool {
 		Rules, Fields                           []string
 	}
 	return json.Unmarshal([]byte(row), &event) == nil &&
-		event.Route == log.route && event.Method == http.MethodPost &&
+		event.Route == log.route && event.Method == log.method &&
 		event.Outcome == store.WritingCheckRewriteRequested && event.ActorKind == "user" &&
 		event.ActorID == log.actor && event.Reader == log.actor && event.Project == log.project &&
 		event.ActSession == nil && event.TokenID == nil && event.WriteID == nil && event.Detail == nil &&
@@ -937,7 +1102,7 @@ func (before keyedState) change(t *testing.T, after keyedState) keyedChange {
 	}
 	for record, effect := range after.broker {
 		if old, now := fmt.Sprintf("%+v", before.broker[record]), fmt.Sprintf("%+v", effect); old != now {
-			change.broker[apitest.ReaderUUIDPattern.ReplaceAllString(record, "<uuid>")] = now
+			change.broker[apitest.KeywordUUID.ReplaceAllString(record, "<uuid>")] = now
 		}
 	}
 	return change
@@ -960,7 +1125,7 @@ var keyedMeasured = []keyedColumn{
 	{"search_records", "embed_us"},
 }
 
-var keyedEventReferences = []string{"event_id", "event_ids", "_event", "source_seq"}
+var keyedEventReferences = []string{"event_id", "event_ids", "_event", "source_seq", "event_id_before_creation"}
 
 var keyedCoverageInputs = []string{"created_at", "embedding_id", "embedding_xmin", "version_id", "version_xmin", "content_hash", "title"}
 
@@ -1009,9 +1174,9 @@ func keyedColumns(t *testing.T, database *store.Store) (map[keyedColumn]keyedCol
 	defer rows.Close()
 	readSeq := keyedColumn{"ci_check_map_heads", "read_seq"}
 	serials := map[keyedColumn]keyedColumn{
-		readSeq: readSeq,
-		// The table leaves out the foreign key, which would change what TRUNCATE does.
+		readSeq:                         readSeq,
 		{"workflow_step_order", "edge"}: {"workflow_tuples", "seq"},
+		{"event_delivery_state", "id"}:  {"events", "id"},
 	}
 	xids := map[keyedColumn]bool{}
 	for rows.Next() {
@@ -1032,15 +1197,12 @@ func keyedColumns(t *testing.T, database *store.Store) (map[keyedColumn]keyedCol
 	return serials, xids
 }
 
-// A migration writes 65,536 slots with touched = 0. The rows of a state are the touched ones and one
-// row that counts every slot, since reading them all is slower than reading every other table.
 const (
 	keyedSlots    = "search_upkeep_window_slots"
 	keyedSlotRows = `(select to_jsonb(s) as written from search_upkeep_window_slots s where s.touched <> 0
 		union all select jsonb_build_object('slots', count(*)) from search_upkeep_window_slots) t`
 )
 
-// keyedReads keeps what the last read of a database found, so the next one reads only the tables written since.
 type keyedReads struct {
 	database *store.Store
 	tables   []string
@@ -1065,7 +1227,7 @@ func (reads *keyedReads) refresh(t *testing.T) {
 		}
 		value, from := "to_jsonb(t)", apitest.DatabaseFingerprintRows(table)
 		switch table {
-		case "events", "message_deliveries", "comment_deliveries", "delivery_intents":
+		case "events", "event_delivery_state", "message_deliveries", "comment_deliveries", "delivery_intents":
 			value = "t.written"
 		case keyedSlots:
 			value, from = "t.written", keyedSlotRows
@@ -1095,9 +1257,6 @@ func (reads *keyedReads) refresh(t *testing.T) {
 	reads.marks = marks
 }
 
-// mark answers one text for each table, which changes when a row of the table does: a write gives its
-// row a new place or a new transaction. A table without pages holds no row, and most tables of a test
-// database have none, so only the others are scanned.
 func (reads *keyedReads) mark(t *testing.T) map[string]string {
 	t.Helper()
 	rows, err := reads.database.Pool.Query(t.Context(), `
@@ -1141,7 +1300,8 @@ func (reads *keyedReads) open(t *testing.T) {
 	t.Helper()
 	rows, err := reads.database.Pool.Query(t.Context(), `
 		select tablename from pg_tables where schemaname = 'public'
-		and tablename not in ('duty_holds', 'duty_lease_generations') order by tablename`)
+		and tablename not in ('duty_holds', 'duty_lease_generations', 'event_delivery_rollout',
+			'event_delivery_queue', 'event_delivery_publications') order by tablename`)
 	if err != nil {
 		t.Fatalf("list tables for the keyed comparison: %v", err)
 	}
@@ -1283,7 +1443,7 @@ func keyedGoneBlocks(row map[string]json.RawMessage) string {
 		return ""
 	}
 	document, block, _ := strings.Cut(from, "#")
-	if len(block) != len(uuid.Nil.String()) || !apitest.ReaderUUIDPattern.MatchString(block) {
+	if len(block) != len(uuid.Nil.String()) || !apitest.KeywordUUID.MatchString(block) {
 		return ""
 	}
 	return "gone blocks of " + document + " in " + string(row["source_event"])
@@ -1305,7 +1465,7 @@ func keyedVersionTimes(t *testing.T, versions, events []string) map[string]int {
 		if err := json.Unmarshal([]byte(row), &version); err != nil {
 			t.Fatalf("read a version for the times in its text: %v", err)
 		}
-		widths[slot{version.Artifact, version.Number}] = len(version.Markdown) - len(apitest.ReaderTimePattern.ReplaceAllString(version.Markdown, ""))
+		widths[slot{version.Artifact, version.Number}] = len(version.Markdown) - len(apitest.KeywordTime.ReplaceAllString(version.Markdown, ""))
 	}
 	times := map[string]int{}
 	for _, row := range events {
@@ -1344,14 +1504,14 @@ func (names *keyedNames) Rows(t *testing.T, table string, rows []string) []keyed
 	t.Helper()
 	named := make([]keyedRow, len(rows))
 	for at, row := range rows {
-		named[at] = names.row(t, table, apitest.ReaderUUIDPattern.ReplaceAllStringFunc(row, func(id string) string { return names.object(t, id) }))
+		named[at] = names.row(t, table, apitest.KeywordUUID.ReplaceAllStringFunc(row, func(id string) string { return names.object(t, id) }))
 	}
 	return named
 }
 
 func (names *keyedNames) row(t *testing.T, table, text string) keyedRow {
 	t.Helper()
-	decoder := json.NewDecoder(strings.NewReader(apitest.ReaderTimePattern.ReplaceAllString(text, "<time>")))
+	decoder := json.NewDecoder(strings.NewReader(apitest.KeywordTime.ReplaceAllString(text, "<time>")))
 	decoder.UseNumber()
 	var value map[string]any
 	if err := decoder.Decode(&value); err != nil {
@@ -1474,7 +1634,7 @@ func (names *keyedNames) object(t *testing.T, id string) string {
 			}
 			for _, row := range rows {
 				if strings.Contains(row, id) {
-					row = apitest.ReaderUUIDPattern.ReplaceAllString(strings.ReplaceAll(row, id, "<self>"), "<uuid>")
+					row = apitest.KeywordUUID.ReplaceAllString(strings.ReplaceAll(row, id, "<self>"), "<uuid>")
 					naming := slices.DeleteFunc(names.row(t, table, row), func(field keyedField) bool {
 						return slices.Contains(keyedUnnaming, keyedColumn{table, strings.TrimPrefix(field.path, ".")})
 					})

@@ -16,17 +16,19 @@ import (
 
 const keptItem = "00000000-0000-4000-8000-0000000000a1"
 
+var keptDocument = "00000000-0000-4000-8000-0000000000a2"
+
 type keptPoint interface {
-	core.MessageRecovery | core.CommentRecoveryForTest | core.BroadcastRecovery | core.UploadRecoveryForTest | core.DefinitionRecovery |
+	core.MessageRecovery | core.CommentRecovery | core.BroadcastRecovery | core.UploadRecovery | core.DefinitionRecovery |
 		core.StatusChangeRecovery | core.IssueStateRecovery | core.IssueAdmissionRecovery | core.OutageRecovery | core.RunReportRecovery |
-		core.InterruptRecovery
+		core.NodeOperationsRecovery | core.AskRecovery | core.InterruptRecovery
 }
 
 func requireListedPoint[T keptPoint]() {}
 
 func bindPoint[T core.RecoveryPoint](point T) func(context.Context, pgx.Tx) error {
 	requireListedPoint[T]()
-	return func(ctx context.Context, tx pgx.Tx) error { return core.BindRequestKeyRecoveryForTest(ctx, tx, point) }
+	return func(ctx context.Context, tx pgx.Tx) error { return core.RecoveryHandle[T]{}.Bind(ctx, tx, point) }
 }
 
 // TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames: whatever kind of recovery point a request binds to its key, the key
@@ -47,6 +49,7 @@ func TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames(t *testing.T) {
 		`insert into broadcasts (id, author, body, delivery) values ('` + keptItem + `', '{"kind":"user","id":"alice","project":"ALPHA"}', 'words', 'btw')`,
 		`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values ('` + keptItem + `', 'ALPHA-1', 'ALPHA', 'kept', 'kept', 'doc', '{"kind":"user","id":"alice"}')`,
 		`insert into artifact_versions (artifact_id, number, markdown, authors) values ('` + keptItem + `', 1, 'words', '[]')`,
+		`insert into artifacts (id, project_key, slug, name, kind, created_by) values ('` + keptDocument + `', 'ALPHA', 'notes', 'notes', 'doc', '{"kind":"user","id":"alice"}')`,
 		`insert into definitions (id, person, words, artifact_id) values ('` + keptItem + `', 'alice', '{word}', '` + keptItem + `')`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -92,9 +95,9 @@ func TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames(t *testing.T) {
 		also []string
 	}{
 		{"a message", bindPoint(core.MessageRecovery{MessageID: keptItem}), nil},
-		{"a comment", bindPoint(core.CommentRecoveryForTest{CommentID: keptItem}), nil},
+		{"a comment", bindPoint(core.CommentRecovery{CommentID: keptItem}), nil},
 		{"a broadcast", bindPoint(core.BroadcastRecovery{BroadcastID: keptItem}), nil},
-		{"an uploaded version", bindPoint(core.UploadRecoveryForTest{ArtifactID: keptItem, Version: 1}), nil},
+		{"an uploaded version", bindPoint(core.UploadRecovery{ArtifactID: keptItem, Version: 1}), nil},
 		{"a definition", bindPoint(core.DefinitionRecovery{DefinitionID: keptItem}), nil},
 		{"the end of a change of status", bindPoint(core.StatusChangeRecovery{Finished: true, Issue: &named}), nil},
 		{"a close", bindPoint(core.IssueStateRecovery{Finished: true, Answer: core.StatusChangeAnswer{Issue: named}}), nil},
@@ -107,6 +110,11 @@ func TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames(t *testing.T) {
 		{"an admission", bindPoint(core.IssueAdmissionRecovery{Reply: "{}", Issue: "ALPHA-1", Project: "ALPHA"}), nil},
 		{"an outage", bindPoint(core.OutageRecovery{Answer: core.LegionOutageRecord{Project: "ALPHA", Item: 1, Issue: "ALPHA-1"}}), nil},
 		{"a report of a run", bindPoint(core.RunReportRecovery{Receipt: keptItem}), nil},
+		{"a write of an issue's nodes", bindPoint(core.NodeOperationsRecovery{Issue: core.PointIssue{Key: "ALPHA-1"}, Answer: core.NodeOperationsWritten{
+			Nodes: []core.NodeOperationWritten{{Address: "dispatch://requirement/" + keptItem, State: "settled", Revision: "1"}},
+		}}), nil},
+		{"an ask on an issue", bindPoint(core.AskRecovery{AskID: keptItem, Issue: &core.PointIssue{Key: "ALPHA-1"}}), nil},
+		{"an ask on a document", bindPoint(core.AskRecovery{AskID: keptItem, ArtifactID: &keptDocument}), nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			project, owner, also := standing(t, test.bind)
@@ -116,7 +124,7 @@ func TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames(t *testing.T) {
 		})
 	}
 	t.Run("the withdrawals of a stop", func(t *testing.T) {
-		project, owner, also := standing(t, bindPoint(core.InterruptRecovery{SessionID: keptItem, TurnID: "turn", Withdrawn: []string{keptItem}}))
+		project, owner, also := standing(t, bindPoint(core.InterruptRecovery{Actor: model.Actor{Kind: "user", ID: "alice"}, SessionID: keptItem, TurnID: "turn", Withdrawn: []string{keptItem}}))
 		if project != "" || owner != "deployment" || also == nil || len(also) != 0 {
 			t.Errorf("the key stands in %q, belongs to %q and needs %v, want no project, the deployment and none", project, owner, also)
 		}

@@ -61,7 +61,7 @@ type dueDateEvent struct {
 	Payload map[string]json.RawMessage `json:"payload"`
 }
 
-func (e dueDateEvent) Changed(t *testing.T) []string {
+func (e dueDateEvent) changed(t *testing.T) []string {
 	t.Helper()
 	raw, ok := e.Payload["changed"]
 	if !ok {
@@ -146,9 +146,9 @@ func TestAnIssueCreateTakesADueDate(t *testing.T) {
 						t.Fatalf("%s has no issue.created event", key)
 					}
 					assertDueDateMember(t, createdEvent.Payload, tc.want, "issue.created payload "+version+" "+tc.name)
-					hasChanged := slices.Contains(createdEvent.Changed(t), "due_date")
+					hasChanged := slices.Contains(createdEvent.changed(t), "due_date")
 					if hasChanged != tc.wantChanged {
-						t.Fatalf("issue.created changed = %v, want due_date present=%v", createdEvent.Changed(t), tc.wantChanged)
+						t.Fatalf("issue.created changed = %v, want due_date present=%v", createdEvent.changed(t), tc.wantChanged)
 					}
 				})
 			}
@@ -209,9 +209,9 @@ func TestAPatchSetsChangesAndClearsTheDueDate(t *testing.T) {
 			t.Fatalf("%s: latest event type = %q, want issue.updated", step.name, latest.Type)
 		}
 		assertDueDateMember(t, latest.Payload, step.want, step.name+" event payload")
-		hasChanged := slices.Contains(latest.Changed(t), "due_date")
+		hasChanged := slices.Contains(latest.changed(t), "due_date")
 		if hasChanged != step.wantChanged {
-			t.Fatalf("%s: event changed = %v, want due_date present=%v", step.name, latest.Changed(t), step.wantChanged)
+			t.Fatalf("%s: event changed = %v, want due_date present=%v", step.name, latest.changed(t), step.wantChanged)
 		}
 	}
 }
@@ -497,19 +497,6 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
 				}
 				assertDueDateMember(t, apitest.DecodeBody[map[string]json.RawMessage](t, resp), want, "PATCH /api/v2/issues/{key}")
-			},
-		},
-		{
-			name: "POST /api/v1/issues/{key}/status-writes",
-			run: func(t *testing.T) {
-				resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/status-writes", map[string]any{
-					"status": "backlog", "expected_sequence": apitest.ReadMarkedIssueState(t, database, key).LastSeq,
-					"write_id": uuid.NewString(),
-				}, "alice")
-				if resp.Code != http.StatusOK {
-					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
-				}
-				assertDueDateMember(t, apitest.DecodeBody[map[string]json.RawMessage](t, resp), want, "POST /api/v1/issues/{key}/status-writes")
 			},
 		},
 		{

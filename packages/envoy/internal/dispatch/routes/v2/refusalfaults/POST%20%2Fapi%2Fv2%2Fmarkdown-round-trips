@@ -1,0 +1,5 @@
+INVALID_ASK_BLOCK ask block refused
+INVALID_CHECK_BRANCHES check branches invalid
+INVALID_CI_CHECK ci check rule broken
+INVALID_MARKDOWN markdown refused
+NUL_CHARACTER round trip text holds a nul character

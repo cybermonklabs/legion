@@ -5,6 +5,7 @@ package apitest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,7 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,6 +45,37 @@ func (h *AfterTheViewerRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 
 func (h *AfterTheViewerRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
 	if read, _ := ctx.Value(viewerReadKey{}).(bool); read && h.Armed.CompareAndSwap(true, false) {
+		h.Act()
+		h.Ran.Store(true)
+	}
+}
+
+type AfterTheBatchOf struct {
+	SQL   string
+	Armed atomic.Bool
+	Ran   atomic.Bool
+	Act   func()
+}
+
+type batchOfKey struct{}
+
+func (*AfterTheBatchOf) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*AfterTheBatchOf) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (h *AfterTheBatchOf) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if slices.ContainsFunc(data.Batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return queued.SQL == h.SQL }) {
+		return context.WithValue(ctx, batchOfKey{}, true)
+	}
+	return ctx
+}
+
+func (*AfterTheBatchOf) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (h *AfterTheBatchOf) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	if of, _ := ctx.Value(batchOfKey{}).(bool); of && h.Armed.CompareAndSwap(true, false) {
 		h.Act()
 		h.Ran.Store(true)
 	}
@@ -102,12 +135,12 @@ func (h *BetweenTheStagesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 		return context.WithValue(ctx, relatedMatchKey{}, data.SQL == h.After)
 	}
 	switch data.SQL {
-	case core.RelatedKeywordMatchesQueryForTest:
+	case searchkit.RelatedKeywordMatchesQueryForTest:
 		if !h.Leg {
 			return context.WithValue(ctx, relatedMatchKey{}, true)
 		}
 		_, _ = testwait.ReceiveInHelper("betweenTheStagesReads", "the cross-project leg to read its grants", h.Acted)
-	case core.RelatedOtherProjectsSQLForTest:
+	case searchkit.RelatedOtherProjectsSQLForTest:
 		if h.Leg {
 			h.run()
 		}

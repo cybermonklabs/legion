@@ -1,6 +1,6 @@
 // Package githubreceipts reads the native-cost receipts that githubrate's ReceiptStream writes,
-// against a prospectively registered manifest and an independent membership census; the contract
-// is githubrate's native-cost.md. It is a package of its own so that the programs that write
+// against a prospectively registered manifest and an independent membership census. It is a
+// package of its own so that the programs that write
 // receipts, the Go legion among them, do not link the log reader it reads them through.
 package githubreceipts
 

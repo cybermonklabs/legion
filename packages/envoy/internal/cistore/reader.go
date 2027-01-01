@@ -63,31 +63,63 @@ func readerOptsOf(opts []ReaderOption) readerOpts {
 	return o
 }
 
-func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption) (*Reader, error) {
+// OpenReader waits for the CI bucket within ctx without closing the caller's connection.
+// A canceled read-only open may finish later, but its result is discarded.
+func OpenReader(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption) (*Reader, error) {
 	o := readerOptsOf(opts)
-	bucket, err := bus.OpenKeyValue(context.Background(), conn, js, bus.CIStateBucket)
+	bucket, _, err := bus.Bounded(ctx, nil, func() (bus.KeyValue, error) {
+		return bus.OpenKeyValue(ctx, conn, js, bus.CIStateBucket)
+	})
 	if err != nil {
 		return nil, err
 	}
 	return &Reader{bucket: bucket, settler: o.settler, clock: o.clock}, nil
 }
 
+// ReadCheckWaitHead reads the current record from the stream leader, including on listeners that do not write CI records.
+// Each spelling of a repository's name keeps its own record and settles on its own subject, so a head that also has
+// a record under another spelling is unknown here: the asked subject does not carry that record's verdicts.
+func ReadCheckWaitHead(ctx context.Context, client *bus.Client, owner, repo, number, sha string) (Summary, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	reader, err := OpenReader(ctx, client.Connection(), client.JS(), WithSettlerLookup())
+	if err != nil {
+		return Summary{}, false, err
+	}
+	held, found, err := reader.Head(ctx, owner, repo, number, sha)
+	if err != nil {
+		return Summary{}, false, err
+	}
+	if found && (len(held.HeadRecords) != 1 || held.HeadRecords[0].Owner != owner || held.HeadRecords[0].Repo != repo) {
+		return Summary{}, false, errors.New("the head's CI record is held under another spelling of the repository")
+	}
+	var state State
+	if found {
+		state = held.HeadRecords[0]
+	}
+	pending := waitsOnAnEnd(state)
+	if !found || stoppedAt(state, time.Now().UnixMilli()) || (!pending && !hasCheckRunID(observedRuns(state, currentRuns(state)))) {
+		return Summary{}, false, errors.New("current CI attempt is unknown")
+	}
+	return SummaryOf(state), pending, nil
+}
+
 type ClientReader struct {
 	client  *bus.Client
 	opts    []ReaderOption
 	clock   clock.Clock
-	mu      sync.Mutex
+	binding chan struct{}
 	conn    *nats.Conn
 	reader  *Reader
 	missing pace.Repeat
 }
 
 func NewClientReader(client *bus.Client, opts ...ReaderOption) *ClientReader {
-	return &ClientReader{client: client, opts: opts, clock: readerOptsOf(opts).clock}
+	return &ClientReader{client: client, opts: opts, clock: readerOptsOf(opts).clock, binding: make(chan struct{}, 1)}
 }
 
 func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
-	reader, err := r.bind()
+	reader, err := r.bind(ctx)
 	if err != nil {
 		return State{}, false, err
 	}
@@ -115,11 +147,30 @@ type headReadTimeout struct{ error }
 func (e headReadTimeout) Timeout() bool { return true }
 func (e headReadTimeout) Unwrap() error { return e.error }
 
-func (r *ClientReader) bind() (*Reader, error) {
-	if !r.client.Connected() {
-		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
+func (r *ClientReader) bind(ctx context.Context) (*Reader, error) {
+	select {
+	case r.binding <- struct{}{}:
+		defer func() { <-r.binding }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	reader, nameMissing, err := r.open(r.client.Connection(), r.client.JS())
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type connection struct {
+		conn *nats.Conn
+		js   nats.JetStreamContext
+	}
+	current, _, err := bus.Bounded(ctx, nil, func() (connection, error) {
+		if !r.client.Connected() {
+			return connection{}, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
+		}
+		return connection{r.client.Connection(), r.client.JS()}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	reader, nameMissing, err := r.open(ctx, current.conn, current.js)
 	if nameMissing {
 		slog.Error("cistore: the CI bucket is missing, so no head's CI record can be read", "bucket", bus.CIStateBucket,
 			"error", bus.MissingStore("KV_"+bus.CIStateBucket, r.client.StreamsOperatorMade(), false, err))
@@ -127,22 +178,37 @@ func (r *ClientReader) bind() (*Reader, error) {
 	return reader, err
 }
 
-func (r *ClientReader) open(conn *nats.Conn, js nats.JetStreamContext) (reader *Reader, nameMissing bool, err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+func (r *ClientReader) open(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) (reader *Reader, nameMissing bool, err error) {
 	if r.reader != nil && r.conn == conn {
 		return r.reader, false, nil
 	}
-	reader, err = OpenReader(conn, js, r.opts...)
+	reader, err = OpenReader(ctx, conn, js, r.opts...)
 	if err != nil {
 		return nil, bus.BucketMissing(err) && r.missing.Due(r.clock.Now(), 0), err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
 	}
 	r.missing.End()
 	r.conn, r.reader = conn, reader
 	return reader, false, nil
 }
 
+// Head waits for the CI record within ctx. A canceled read-only lookup may finish later;
+// no caller work runs in that lookup.
 func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
+	type answer struct {
+		state State
+		found bool
+	}
+	got, _, err := bus.Bounded(ctx, nil, func() (answer, error) {
+		state, found, err := r.head(ctx, owner, repo, number, sha)
+		return answer{state, found}, err
+	})
+	return got.state, got.found, err
+}
+
+func (r *Reader) head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
 	if r.settler {
 		return r.settlerHead(ctx, owner, repo, number, sha)
 	}

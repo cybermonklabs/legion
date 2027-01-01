@@ -12,8 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
-	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 )
 
@@ -54,11 +54,18 @@ func TestTheAgentHearsOnceWhyItsReportWasRefused(t *testing.T) {
 		key := r.savesIn("Do it.", nil)
 		r.daemon.refusal = replaced
 		r.launch()
+		v := r.view("watch")
 		r.turn("m1", "Do it.").next()
 		pass(time.Hour)
 		wantPrompts(t, r, "Do it.", "the task was replaced")
 		if told := r.prompts()[1]; !strings.Contains(told, "RUN_REPORT_CONFLICT") || !strings.Contains(told, r.savedPath(*key)) {
 			t.Fatalf("the agent heard %q, want the reason and the file of its report", told)
+		}
+		v.mu.Lock()
+		lines := slices.Clone(v.lines)
+		v.mu.Unlock()
+		if !slices.Contains(lines, "in from legion: "+r.prompts()[1]) {
+			t.Fatalf("a client saw %q, want the message about the refusal from Legion", lines)
 		}
 		if !r.keeps(*key) {
 			t.Fatal("the refused report is gone, and no other report of the attempt counts")
@@ -88,19 +95,16 @@ func TestTheAgentHearsOfARefusalOnlyAfterTheTurnThatRuns(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
+				r.wrap = answersAtOnce
 				finish := make(chan struct{})
 				r.savesIn("Do it.", finish)
-				r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
 				r.daemon.dispatchAway(true)
 				r.launch()
 				r.turn("m1", "Do it.").next()
 				r.turn("m2", "The long one.").next()
-				r.daemon.set(func(d *daemon) { d.noReport, d.refusal = false, replaced })
+				r.daemon.set(func(d *daemon) { d.away, d.refusal = nil, replaced })
 				pass(tc.lasts)
 				wantPrompts(t, r, "Do it.", "The long one.")
-				if answer, waits := r.startTask().(launcherwire.MustWait); !waits {
-					t.Fatalf("got the answer %+v, want wait: the agent does not know yet that its report was refused, and would do the work again", answer)
-				}
 				want := []string{"Do it.", "The long one.", "the task was replaced"}
 				if tc.dies {
 					r.dies()
@@ -110,36 +114,9 @@ func TestTheAgentHearsOfARefusalOnlyAfterTheTurnThatRuns(t *testing.T) {
 				}
 				pass(time.Hour)
 				wantPrompts(t, r, want...)
-				if answer, may := r.startTask().(launcherwire.MayStart); !may {
-					t.Fatalf("got the answer %+v, want may-start: the agent has heard of the refusal", answer)
-				}
 			})
 		})
 	}
-}
-
-func TestTheAgentMayStartInTheTurnThatTellsItOfTheRefusal(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		var answer launcherwire.StartTaskAnswer
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
-			if turn.Text() == "Do it." {
-				r.save(report())
-			} else {
-				answer = r.startTask()
-			}
-			return agentruntest.Outcome{}
-		}
-		r.daemon.answer, r.daemon.refusal = agentrun.StartAnswer{Launch: firstLaunch}, replaced
-		r.launch()
-		r.turn("m1", "Do it.").next()
-		pass(time.Hour)
-		if _, may := answer.(launcherwire.MayStart); !may {
-			t.Fatalf("got the answer %+v in the turn that tells of the refusal, want may-start", answer)
-		}
-	})
 }
 
 func TestARefusedReportStaysUntilAnotherOneOfItsAttemptCounts(t *testing.T) {
@@ -188,9 +165,8 @@ func TestTheAgentHearsNoMoreOfARefusalThatItsCommandAndTheLauncherBothGot(t *tes
 					turn.Show()
 					if turn.Text() == "Do it." {
 						key = r.save(report())
-						r.startTask()
 						if commandLast {
-							time.Sleep(time.Millisecond)
+							time.Sleep(3 * time.Minute)
 							r.refusesInTheCommand(key)
 						}
 					}
@@ -207,37 +183,6 @@ func TestTheAgentHearsNoMoreOfARefusalThatItsCommandAndTheLauncherBothGot(t *tes
 			})
 		})
 	}
-}
-
-func TestARefusalThatCannotGoOutHoldsNoOtherOneBack(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		var keys []string
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
-			keys = slices.Sorted(slices.Values([]string{r.save(report()), r.save(report())}))
-			for _, key := range keys {
-				r.refusesInTheCommand(key)
-			}
-			r.daemon.set(func(d *daemon) { d.unsent = keys[0] })
-			return agentruntest.Outcome{}
-		}
-		r.launch()
-		r.turn("m1", "Do it.").next()
-		pass(time.Hour)
-		heard := map[string]int{}
-		for _, sent := range r.daemon.reports {
-			for _, key := range keys {
-				if strings.Contains(sent, key) {
-					heard[key]++
-				}
-			}
-		}
-		if heard[keys[0]] < 2 || heard[keys[1]] != 1 {
-			t.Fatalf("the launcher sent the refusals %v times, want the one that cannot go out again and again, and the other one once", heard)
-		}
-	})
 }
 
 func TestARefusalIsNotFinalBeforeTheJournalOwesItToTheAgent(t *testing.T) {
@@ -264,76 +209,6 @@ func TestARefusalIsNotFinalBeforeTheJournalOwesItToTheAgent(t *testing.T) {
 		pass(time.Hour)
 		wantPrompts(t, r, "Do it.", "The long one.", "the task was replaced")
 	})
-}
-
-func TestTheDaemonHearsOnceOfARefusalThatOnlyTheCommandGot(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct{ corrected, ends, unsaved bool }{
-		"and no other report counts":                           {},
-		"and the next report counts":                           {corrected: true},
-		"and the agent ends while the daemon is away":          {ends: true},
-		"and the agent ends in a turn that no journal can end": {ends: true, unsaved: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				r := newRig(t)
-				var refused, next string
-				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					turn.Show()
-					if turn.Text() != "Do it." {
-						return agentruntest.Outcome{}
-					}
-					refused = r.save(report())
-					r.refusesInTheCommand(refused)
-					if tc.corrected {
-						next = r.save(report())
-					}
-					return agentruntest.Outcome{}
-				}
-				r.daemon.receipt, r.daemon.down = accepted, tc.ends
-				r.launch()
-				r.turn("m1", "Do it.").next()
-				pass(time.Hour)
-				r.turn("m2", "The next one.").next()
-				pass(time.Hour)
-				wantPrompts(t, r, "Do it.", "The next one.")
-				if tc.unsaved {
-					defer r.journalAway()()
-					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} })
-				}
-				if tc.ends {
-					r.host.die()
-					pass(time.Hour)
-					if !r.goesOn() {
-						t.Fatal("the launcher ended, and nobody told the daemon of the refusal")
-					}
-					r.daemon.set(func(d *daemon) { d.down, d.reports = false, nil })
-					pass(time.Hour)
-				}
-				var heard []string
-				for _, sent := range r.daemon.reports {
-					var said struct {
-						Kind, Answer string
-						Status       int
-						Report       struct{ Key string }
-					}
-					if err := json.Unmarshal([]byte(sent), &said); err != nil {
-						t.Fatal(err)
-					}
-					if said.Kind == "refused" && said.Status == http.StatusConflict && said.Answer == replaced {
-						heard = append(heard, said.Report.Key)
-					}
-				}
-				if len(heard) != 1 || heard[0] != refused || r.goesOn() == tc.ends {
-					t.Fatalf("the daemon heard of the refusals %q in %q, and the launcher goes on: %t; want one of the report %s", heard, r.daemon.reports, r.goesOn(), refused)
-				}
-				if tc.corrected && (r.keeps(refused) || r.keeps(next)) {
-					t.Fatalf("the refused report is kept: %t, and the one that counts: %t, want neither", r.keeps(refused), r.keeps(next))
-				}
-			})
-		})
-	}
 }
 
 func TestTheAgentHearsNotToReportAgainWhenDispatchHoldsOtherFactsOfItsLaunch(t *testing.T) {
@@ -375,23 +250,123 @@ func TestAReportThatNobodyCanReadIsToldAndHoldsNothingBack(t *testing.T) {
 			}
 			return agentruntest.Outcome{}
 		}
-		r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
 		r.launch()
 		r.turn("m1", "Do it.").next()
 		pass(time.Hour)
-		if len(r.daemon.reports) != 1 {
-			t.Fatalf("the daemon heard %d times of the file that nobody can read, want once: %q", len(r.daemon.reports), r.daemon.reports)
-		}
-		var told struct{ Kind, File, Error string }
-		if err := json.Unmarshal([]byte(r.daemon.reports[0]), &told); err != nil || told.Kind != "unreadable" || told.File != r.savedPath(key) || told.Error == "" {
-			t.Fatalf("the daemon heard %s, want the file %s and why nobody can read it", r.daemon.reports[0], r.savedPath(key))
+		if len(r.daemon.reports) != 0 {
+			t.Fatalf("the file that nobody can read was sent: %q", r.daemon.reports)
 		}
 		wantPrompts(t, r, "Do it.", r.savedPath(key))
-		if answer, may := r.startTask().(launcherwire.MayStart); !may {
-			t.Fatalf("got the answer %+v, want may-start: the file will never be read, and the agent and the architect know it", answer)
-		}
 		if !r.keeps(key) {
 			t.Fatal("the file that nobody could read is gone")
 		}
+	})
+}
+
+func TestTheAgentHearsOfNoRefusalBetweenAPersonsStopAndTheNextTurn(t *testing.T) {
+	t.Parallel()
+	for name, away := range map[string]bool{"the refusal comes in the turn": false, "the refusal comes after the stop": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						r.save(report())
+						return turn.Hold()
+					}
+					return agentruntest.Outcome{}
+				}
+				r.daemon.refusal = replaced
+				r.launch()
+				r.daemon.dispatchAway(away)
+				turn := r.turn("m1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(5 * time.Minute)
+				r.stopTurn(turn).next()
+				pass(time.Minute)
+				r.daemon.dispatchAway(false)
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.")
+				r.turn("m2", "Go on.").next()
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "Go on.", "the task was replaced")
+			})
+		})
+	}
+}
+
+func TestATurnAboutARefusalThatFailsHasOnlyTheNewTriesOfATurn(t *testing.T) {
+	t.Parallel()
+	for name, refused := range map[string]*acp.RequestError{"before the program takes the prompt": agentruntest.Overloaded().Error, "in the turn": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				fails := false
+				r.agent.Refuse = func(string) *acp.RequestError {
+					if fails {
+						return refused
+					}
+					return nil
+				}
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if fails {
+						return agentruntest.Overloaded()
+					}
+					if turn.Text() == "Do it." {
+						for range r.settings.NewTries + 2 {
+							r.save(report())
+						}
+					}
+					return agentruntest.Outcome{}
+				}
+				r.daemon.refusal = replaced
+				r.launch()
+				r.daemon.dispatchAway(true)
+				r.turn("m1", "Do it.").next()
+				pass(time.Minute)
+				fails = true
+				r.daemon.dispatchAway(false)
+				pass(24 * time.Hour)
+				if got, most := len(r.prompts())-1, 1+r.settings.NewTries; got == 0 || got > most {
+					t.Fatalf("every turn fails, and in a day %d turns told of the refused reports, want at least one and at most %d", got, most)
+				}
+			})
+		})
+	}
+}
+
+func TestTheAgentHearsOfARefusalWhoseTurnFailedWithANewReport(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		told := 0
+		r.agent.Refuse = func(prompt string) *acp.RequestError {
+			if !strings.Contains(prompt, "the task was replaced") {
+				return nil
+			}
+			if told++; told > 1 {
+				return nil
+			}
+			other := report()
+			other.Attempt = "a2"
+			r.daemon.set(func(d *daemon) { d.refusal, d.receipt = "", accepted })
+			r.save(other)
+			return agentruntest.Overloaded().Error
+		}
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				r.save(report())
+			}
+			return agentruntest.Outcome{}
+		}
+		r.daemon.refusal = replaced
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(24 * time.Hour)
+		wantPrompts(t, r, "Do it.", "the task was replaced", "the task was replaced")
 	})
 }

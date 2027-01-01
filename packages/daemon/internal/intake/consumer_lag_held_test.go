@@ -145,6 +145,43 @@ func TestTheLagGivesTheOldestMessageTheDaemonHoldsThroughItsRedeliveries(t *test
 	}
 }
 
+func TestAKeptWakeUpdatesLastHandledAtWhenItsHandoffIsAcknowledged(t *testing.T) {
+	t.Parallel()
+	js, stream := testJetStream(t)
+	pool := migratedPool(t)
+	createWrites(t, pool)
+	spec := specRedeliveringOnlyWhatIsNaked()
+	handoffs := make(chan func(error), 1)
+	spec.HandoffIssue = func(_ context.Context, hint IssueHint, complete func(error)) bool {
+		if hint.Issue != "CAPTURE-208" || !hint.Reload {
+			t.Errorf("kept wake handoff = %+v, want a reload of CAPTURE-208", hint)
+		}
+		handoffs <- complete
+		return true
+	}
+	consumers := openLagConsumers(t, js, pool, spec)
+	t.Cleanup(consumers.Close)
+	runConsumers(t, consumers, factMarks())
+
+	envelope := envelopeJSON(t, "kept-role-wake", "envoy", fmt.Sprintf(`{"kind":%q,"role":"legion-capture-capture-208-implementer","kept":true,"at":%d}`,
+		ListenerWakeRole, spec.Clock.Now().UnixMilli()))
+	wake := publish(t, js, legionWakeSubject, envelope)
+	complete := testwait.Receive(t, "the kept wake to reach the issue worker", handoffs)
+	if lag := wakeLag(t, consumers); !lag.LastHandledAt.IsZero() || lag.Waiting != 1 {
+		t.Fatalf("before the handoff callback, LastHandledAt = %s and waiting = %d, want zero time and one waiting", lag.LastHandledAt, lag.Waiting)
+	}
+
+	complete(nil)
+	assertAcknowledgedThrough(t, stream, wakeConsumerName(spec.Project), wake)
+	held := heldSequences(wakeProgress(t, consumers))
+	if got := wakeLag(t, consumers).LastHandledAt; got.IsZero() {
+		t.Fatal("LastHandledAt is still zero after the handoff callback acknowledged the wake")
+	}
+	if len(held) != 0 {
+		t.Fatalf("after the handoff callback, held sequences = %v, want none", held)
+	}
+}
+
 func TestEveryEndOfAMessageTakesItOutOfTheLag(t *testing.T) {
 	t.Parallel()
 	ignored := func(t *testing.T) []byte {

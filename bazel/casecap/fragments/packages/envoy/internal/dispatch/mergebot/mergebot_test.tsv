@@ -170,7 +170,6 @@
 ["TestMergeBotRedGroupTheFailedTargetsOfEveryJobCount"]	300
 ["TestMergeBotRedGroupTwoMembersReachingTheFailedTestSplit"]	300
 ["TestMergeBotRefDeletesTakeThePlainAccess"]	300
-["TestMergeBotRequiresAMergeableReadSinceProcessStart"]	300
 ["TestMergeBotRetractedResultsChangeTheNextGroup"]	300
 ["TestMergeBotStackALayerAboveAConflictLeavesWithIt"]	300
 ["TestMergeBotStackALayerThatLeavesTakesEveryLayerAboveIt"]	300
@@ -242,7 +241,6 @@
 ["TestMergeBotTellsTheIssueTheReasonTheRunAndTheTest"]	300
 ["TestMergeBotTellsTheMemberWhoseChangeEndsALanding"]	300
 ["TestMergeBotUnreadChangesNeverNameAnOwnFailure"]	300
-["TestMergeBotUsesTheWindowsApprovalCheckAndStillRequiresStrictSuccesses"]	300
 ["TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove"]	300
 ["TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest"]	300
 ["TestMergeBotWorkflowsDecisionIsReadForEachWrite"]	300
@@ -251,7 +249,6 @@
 ["TestNewerJudgementStopsAnotherPodsStaleRechecks"]	300
 ["TestObservedDepartureWithUnboundRunHasNoInventedCause"]	300
 ["TestObservedExitRemainsWhenTheSameHeadReturns"]	300
-["TestOlderReconcilerRefreshesForTheNewestLiveEvaluator"]	300
 ["TestOneSlowReadDoesNotCancelOtherCausesAndKeepsCompletedReads"]	300
 ["TestOutcomeReadBudgetRotatesAcrossEveryWatchedGroup"]	300
 ["TestPartialCauseReadsSurviveTheNextClaim"]	300
@@ -262,7 +259,6 @@
 ["TestQueueOrderGivesNoOrderToARepeatedOrSkippedPlace"]	300
 ["TestReadyAddsNoRepositoryList"]	300
 ["TestReadyHoldsAStackedLayerToTheRulesetsChecks"]	300
-["TestReadyMainRequiredPrivateNamesIsCheckedByWindow"]	300
 ["TestReadyRefusesAnUnreadDefaultBranch"]	300
 ["TestReadyRequiresTheRulesetsChecksAlone"]	300
 ["TestReauditManualQueueRemoval"]	300
@@ -304,7 +300,7 @@
 ["TestStagingMissingBoundRunGraceIsTheBotsInterval"]	300
 ["TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown"]	300
 ["TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict"]	300
-["TestStagingMultiUnitCancelHoldDoesNotApplyToALargerCandidate"]	300
+["TestStagingMultiUnitCancelHoldsItsMembersInsideALargerCandidate"]	300
 ["TestStagingNewerJudgementAtTheSameInputKeepsItsVerdict"]	300
 ["TestStagingNonHoldReadinessIsJudgedAtConclusion"]	300
 ["TestStagingObservedTimeoutSurvivesAnAnnotationReadFailure"]	300
@@ -316,11 +312,11 @@
 ["TestStagingPermanentBuildFailureEndsAtTheDatabaseBound"]	300
 ["TestStagingProgressSurvivesADeletedIssue"]	300
 ["TestStagingPushRunACancelledJobRunsTheGroupAgain"]	300
-["TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed"]	300
 ["TestStagingPushRunAMemberWhoseOwnTestFailedLeaves"]	300
 ["TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt"]	300
 ["TestStagingPushRunCancellationRecoversSameMembers"]	300
 ["TestStagingPushRunCancelledRunWithTimedOutJobSplits"]	300
+["TestStagingPushRunFailureOverridesSuccessfulCIOK"]	300
 ["TestStagingPushRunMissingRunUsesStartTimeoutRecovery"]	300
 ["TestStagingPushRunRequiresCIOKAtItsStagingHead"]	300
 ["TestStagingPushRunRequiresItsOwnCIOK"]	300
@@ -366,6 +362,5 @@
 ["TestUnobservedQueueEndExpiresWithoutAnInventedOutcome"]	300
 ["TestUnreadableArtifactCanRecoverBeforeReachEnds"]	300
 ["TestWatchedGroupReadFailuresExpireAtOutcomeReach"]	300
-["TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers"]	300
+["TestWindowAndBotExcludeAFailedRulesetCheckBeforeHoldingOthers"]	300
 ["TestWindowIssuesJudgementsUnderItsLeaseDespiteClockReversal"]	300
-["TestWindowStrictChecksApplyOnlyInStageOrLand"]	300

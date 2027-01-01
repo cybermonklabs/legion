@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -40,11 +41,11 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	parentRig := source
 	parentRig.Issue = parent
 	apitest.WantStatus(t, "publish the proven parent architect", parentRig.Call(t, http.MethodPut, "/role-holder-session-set", source.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
 
-	read := func() core.IssueWorkflowSnapshotForTest {
+	read := func() legionkit.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source task custody",
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source task custody",
 			source.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
 	}
 	localTeam := testserver.ActivateTaskTeam(t, source)
@@ -53,10 +54,12 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 		t.Fatalf("the source has no grant for its local planning team: %+v", localPlan)
 	}
 	const localTask, outsideTask, stopTask, endedTask, reservedTask, newTask = "local", "outside", "outside-stop", "outside-ended", "reserved", "unclaimed"
-	tasks := make([]map[string]any, 0, 6)
-	for _, task := range []string{localTask, outsideTask, stopTask, endedTask, reservedTask, newTask} {
+	work := []string{localTask, outsideTask, stopTask, endedTask, reservedTask, newTask}
+	tasks := make([]map[string]any, 0, len(work)+1)
+	for _, task := range work {
 		tasks = append(tasks, map[string]any{"id": task, "role": "implementer"})
 	}
+	tasks = append(tasks, apitest.GraphTester("check", work...))
 	apitest.WantStatus(t, "select one source plan for distinct local and outside work", source.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), source.Daemon,
 		map[string]any{"source": "default", "generation": 1, "plan_attempt": localPlan.Attempt, "architect_session": "session-architect", "tasks": tasks}), http.StatusOK)
 	apitest.WantStatus(t, "move the source child to verification", source.Call(t, http.MethodPatch, "", person, map[string]any{"status": "testing"}), http.StatusOK)

@@ -6,8 +6,16 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 `e2e/README.md` has the end-to-end suite, its projects and its Playwright configuration.
 `e2e/acceptance/README.md` has the acceptance drivers.
 `e2e/stub/README.md` has the stubbed layer.
-The repository's `docs/testing/` directory holds the unit test rules; `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md` cover browser tests.
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for the shared modules, layout and page design, editor boundary, and build and release.
+
+## Clean up as you go
+
+This codebase is messy and has a lot of duplication.
+Treat every feature as an opportunity to fix a mistake, and be ruthless about cleanup.
+When you spot duplicate components, consolidate them.
+When an existing component almost fits, generalize it for re-use instead of making a duplicate.
+When you add something new, delete the old thing that it replaces.
+Do not just do your task and leave a mess behind.
 
 ## Code (paths under `web/src/`)
 

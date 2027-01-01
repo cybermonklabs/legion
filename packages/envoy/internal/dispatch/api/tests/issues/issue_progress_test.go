@@ -4,19 +4,19 @@ package issues_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func wantNull(t *testing.T, what string, got *model.ProgressCount) {
@@ -24,15 +24,6 @@ func wantNull(t *testing.T, what string, got *model.ProgressCount) {
 	if got != nil {
 		t.Fatalf("%s = %d/%d, want null", what, got.Done, got.Total)
 	}
-}
-
-func reconcileTaskProgress(t *testing.T, service *docs.Service) (driftLeft bool) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	testcleanup.Add(t, cancel)
-	returned := make(chan bool, 1)
-	go func() { returned <- service.ReconcileTaskProgress(ctx) }()
-	return testwait.Receive(t, "the task progress reconciliation pass to return", returned)
 }
 
 func seedUncountedSpec(t *testing.T, database *store.Store, project string, number int, markdown string) string {
@@ -236,6 +227,102 @@ func TestIssueProgressCountsDirectChildren(t *testing.T) {
 	}
 }
 
+func TestIssueProgressCountsOnlyTheChildrenThatItsReaderSees(t *testing.T) {
+	t.Parallel()
+	handler, database, settle := issuestest.NewIssueAtCutServer(t)
+	for _, key := range []string{"PROPUB", "PROSEC"} {
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key}, "alice")
+	}
+	issue := func(project, title, parent string) string {
+		fields := map[string]any{"project": project, "title": title}
+		if parent != "" {
+			fields["parent"] = parent
+		}
+		return apitest.AsOfIssue(t, handler, fields).Key
+	}
+	finish := func(key string) {
+		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, "alice")
+	}
+	const priority = "counted-children"
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "Counted children"}, "alice")
+	top := issue("PROPUB", "The issue that is read", "")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+top, map[string]any{"advances": []string{priority}}, "alice")
+	visible := issue("PROPUB", "A visible child", top)
+	issue("PROPUB", "Another visible child", top)
+	hidden := issue("PROSEC", "A hidden child", top)
+	issue("PROSEC", "Another hidden child", top)
+	hiddenOnly := issue("PROPUB", "An issue whose one child is hidden", "")
+	issue("PROSEC", "Its hidden child", hiddenOnly)
+	finish(hidden)
+	apitest.SeedExec(t, database, "the hidden children's project is made private",
+		`update projects set owner = 'alice', visibility = 'private' where key = 'PROSEC'`)
+	cut := apitest.CutAfterSettling(t, database, settle)
+	finish(visible)
+	settle()
+
+	counts := func(login, target, key string) string {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: %d %s", target, login, answer.Code, answer.Body)
+		}
+		type row struct {
+			Key      string              `json:"key"`
+			Progress model.IssueProgress `json:"progress"`
+		}
+		var rows []row
+		switch body := answer.Body.Bytes(); {
+		case strings.Contains(target, "/issues/"):
+			rows = []row{apitest.DecodeBody[row](t, answer)}
+		case strings.Contains(target, "limit="):
+			rows = apitest.DecodeBody[struct {
+				Issues []row `json:"issues"`
+			}](t, answer).Issues
+		case strings.HasPrefix(target, "/api/v2/"):
+			rows = apitest.DecodeBody[struct {
+				Items []row `json:"items"`
+			}](t, answer).Items
+		default:
+			if err := json.Unmarshal(body, &rows); err != nil {
+				t.Fatalf("GET %s as %s: %v: %s", target, login, err, body)
+			}
+		}
+		for _, listed := range rows {
+			if listed.Key != key {
+				continue
+			}
+			if listed.Progress.Children == nil {
+				return "none"
+			}
+			return fmt.Sprintf("%d/%d", listed.Progress.Children.Done, listed.Progress.Children.Total)
+		}
+		t.Fatalf("GET %s as %s does not answer %s: %s", target, login, key, answer.Body)
+		return ""
+	}
+	require := func(target, key, outsider, member string) {
+		t.Helper()
+		for login, want := range map[string]string{"bob": outsider, "alice": member} {
+			if got := counts(login, target, key); got != want {
+				t.Errorf("GET %s answers %s the children %s of %s, want %s", target, login, got, key, want)
+			}
+		}
+	}
+	lists := []string{"/api/v1/issues?project=PROPUB", "/api/v1/issues?project=PROPUB&limit=50"}
+	priorityPage := "/api/v1/issues?advances=" + priority + "&limit=50"
+	require(priorityPage, top, "1/2", "2/4")
+	for _, list := range append(lists, "/api/v2/issues?project=PROPUB") {
+		require(list, top, "1/2", "2/4")
+		require(list, hiddenOnly, "none", "0/1")
+	}
+	for key, want := range map[string][2]string{top: {"1/2", "2/4"}, hiddenOnly: {"none", "0/1"}} {
+		require("/api/v1/issues/"+key, key, want[0], want[1])
+		require("/api/v2/issues/"+key+"?include=progress", key, want[0], want[1])
+	}
+	for _, target := range append(lists, priorityPage, "/api/v2/issues?project=PROPUB", "/api/v1/issues/"+top, "/api/v2/issues/"+top+"?include=progress") {
+		require(testserver.WithAsOf(t, target, cut), top, "0/2", "1/4")
+	}
+}
+
 // The reconciliation counts the spec of every issue owed its count whose stored count is not its
 // latest version's: never counted (an issue a build that records no count wrote, as the migration
 // that seeds the owed table finds every row the count columns' migration left), or versioned by
@@ -259,7 +346,7 @@ func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 	wantNull(t, "uncounted tasks before the pass", apitest.ProgressOf(t, handler, uncounted).Tasks)
 	apitest.WantCount(t, "stale tasks before the pass", apitest.ProgressOf(t, handler, stale.Key).Tasks, 0, 1)
 
-	reconcileTaskProgress(t, deps.Docs.(*docs.Service))
+	issuestest.ReconcileTaskProgress(t, deps.Docs.(*docs.Service))
 
 	apitest.WantCount(t, "counted", apitest.ProgressOf(t, handler, counted.Key).Tasks, 1, 2)
 	apitest.WantCount(t, "uncounted", apitest.ProgressOf(t, handler, uncounted).Tasks, 2, 3)
@@ -272,7 +359,7 @@ func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 	if remaining != 0 {
 		t.Fatalf("drifted issues after the pass = %d, want 0", remaining)
 	}
-	reconcileTaskProgress(t, deps.Docs.(*docs.Service))
+	issuestest.ReconcileTaskProgress(t, deps.Docs.(*docs.Service))
 	apitest.WantCount(t, "uncounted after a second pass", apitest.ProgressOf(t, handler, uncounted).Tasks, 2, 3)
 }
 
@@ -295,7 +382,7 @@ func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 		t.Fatalf("cleared rows = %d, want %d", drifted, issues)
 	}
 
-	reconcileTaskProgress(t, deps.Docs.(*docs.Service))
+	issuestest.ReconcileTaskProgress(t, deps.Docs.(*docs.Service))
 
 	var remaining int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from issues where project_key = 'MANY' and tasks_version is null`).Scan(&remaining); err != nil {
@@ -325,7 +412,7 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 		testserver.SafeHorizon(t, served)
 	}
 	const project = "CUTP"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Progress at a cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Progress at a cut"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{
 		"project": project, "title": "Counted at the cut", "spec": "- [x] one\n- [ ] two\n",
 	})
@@ -361,7 +448,7 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 	}
 
 	apitest.WantCount(t, "the present read", apitest.ProgressOf(t, handler, issue.Key).Tasks, 3, 4)
-	apitest.WantCount(t, "the present list", listedTasks(t, handler, "/api/v1/issues?project="+project, issue.Key), 3, 4)
+	apitest.WantCount(t, "the present list", issuestest.ListedTasks(t, handler, "/api/v1/issues?project="+project, issue.Key), 3, 4)
 	atCut := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v1/issues/"+issue.Key, cut), nil, "alice")
 	if atCut.Code != http.StatusOK {
 		t.Fatalf("the issue read at the cut: status=%d body=%s", atCut.Code, atCut.Body.String())
@@ -369,20 +456,5 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 	apitest.WantCount(t, "the read at the cut", apitest.DecodeBody[struct {
 		Progress model.IssueProgress `json:"progress"`
 	}](t, atCut).Progress.Tasks, 1, 2)
-	apitest.WantCount(t, "the list at the cut", listedTasks(t, handler, testserver.WithAsOf(t, "/api/v1/issues?project="+project, cut), issue.Key), 1, 2)
-}
-
-func listedTasks(t *testing.T, handler http.Handler, target, key string) *model.ProgressCount {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
-	}
-	for _, listed := range apitest.DecodeBody[[]displaymodel.IssueSummary](t, response) {
-		if listed.Key == key {
-			return listed.Progress.Tasks
-		}
-	}
-	t.Fatalf("GET %s lists no %s", target, key)
-	return nil
+	apitest.WantCount(t, "the list at the cut", issuestest.ListedTasks(t, handler, testserver.WithAsOf(t, "/api/v1/issues?project="+project, cut), issue.Key), 1, 2)
 }

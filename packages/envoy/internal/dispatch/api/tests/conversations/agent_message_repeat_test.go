@@ -340,7 +340,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 // takes between the two, and only the key's own state decides each answer: under the minute
 // production leases a key for (contracts.IdempotencyLease), a loaded machine could let it lapse and
 // a second request take the key over and make a second message. The lease's renewal
-// (renewRequestKeyLease) ticks on the server's clock, which is held here, so it never runs. The
+// (RenewRequestKeyLease) ticks on the server's clock, which is held here, so it never runs. The
 // held clock also keeps the listener client's window on the one send open however late the
 // stand-in's answer is read: the stand-in answers every call at once and nothing in the send tries
 // again, so no step of the run waits on a timer of the server's.
@@ -659,7 +659,7 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	delivery := "btw"
 	_, _, err := api.ServerCreateStoredMessageForTest(testserver.DirectServer(deps), slow, "", nil,
 		core.CreateMessageInputForTest{Body: "Status?", Target: &target, Delivery: &delivery}, "btw", false,
-		model.Actor{Kind: "user", ID: "alice"})
+		model.Actor{Kind: "user", ID: "alice"}, &core.RecoveryHandle[core.MessageRecoveryForTest]{})
 	if err != core.ErrRequestKeyTakenOverForTest {
 		t.Fatalf("the slow holder's write = %v, want %v", err, core.ErrRequestKeyTakenOverForTest)
 	}

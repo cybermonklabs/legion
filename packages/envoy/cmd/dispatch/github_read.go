@@ -51,11 +51,11 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 	if service != "" && !cipherclient.ValidService(service) {
 		problems.invalid(gitHubReadServiceSetting, fmt.Errorf("%s: %w", gitHubReadServiceSetting, cipherclient.ErrInvalidPodService))
 	}
-	readerStands := profile != "" ||
-		repo != "" && !problems.has(gitHubReadRepositorySetting) ||
-		service != "" && !problems.has(gitHubReadServiceSetting)
-	if !readerStands {
-		noWindow := boot.NATSDisabled || len(boot.MergeWindowRepos) == 0 && !problems.has("DISPATCH_MERGE_WINDOW_REPOS")
+	repoRefused := problems.has(gitHubReadRepositorySetting)
+	noWindow := boot.NATSDisabled ||
+		!problems.has("DISPATCH_MERGE_WINDOW_REPOS") && len(boot.MergeWindowRepos) == 0 ||
+		!repoRefused && conflicts.CheckRepo(repo) != nil
+	if repoRefused && problems.has(gitHubReadProfileSetting) && problems.has(gitHubReadServiceSetting) {
 		if noWindow && contentsProfile != "" {
 			problems.invalid(mergeWindowContentsProfileSetting, errContentsWithoutWindow)
 		}
@@ -76,7 +76,7 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 		}
 	}
 	switch {
-	case !problems.has("DISPATCH_MERGE_WINDOW_REPOS") && len(boot.MergeWindowRepos) == 0 && contentsProfile != "":
+	case noWindow && contentsProfile != "":
 		problems.invalid(mergeWindowContentsProfileSetting, errContentsWithoutWindow)
 	case contentsProfile != "" && contentsProfile == profile:
 		problems.invalid(mergeWindowContentsProfileSetting, fmt.Errorf("%s must differ from %s", mergeWindowContentsProfileSetting, gitHubReadProfileSetting))
@@ -86,7 +86,7 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 	if problems.stop() {
 		return
 	}
-	collectRefusedReadOnlyWindow(env, boot, problems, repo, contentsProfile)
+	collectRefusedReadOnlyWindow(env, boot, problems, repo)
 
 	const brokerURLSetting = "DISPATCH_AGENT_SECRETS_URL"
 	const githubAPIBaseSetting = "DISPATCH_GITHUB_API_BASE"
@@ -143,7 +143,7 @@ func readerTokenRefusal(err error) error {
 	return fmt.Errorf("configure the broker-backed GitHub comparison reader: %w", err)
 }
 
-func collectRefusedReadOnlyWindow(env settingValues, boot *bootConfig, problems *settingProblems, repo, contentsProfile string) {
+func collectRefusedReadOnlyWindow(env settingValues, boot *bootConfig, problems *settingProblems, repo string) {
 	if !problems.has("DISPATCH_MERGE_WINDOW_REPOS") {
 		return
 	}
@@ -161,19 +161,14 @@ func collectRefusedReadOnlyWindow(env settingValues, boot *bootConfig, problems 
 	if !problems.has("DISPATCH_MERGE_WINDOW_CI_GATE") && strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_CI_GATE")) != "" {
 		problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", errReadOnlyCIGate)
 	}
+	if boot.NATSDisabled || problems.has(gitHubReadRepositorySetting) {
+		return
+	}
 	var permitted []string
-	if !boot.NATSDisabled {
-		if problems.has(gitHubReadRepositorySetting) {
-			return
-		}
-		if conflicts.CheckRepo(repo) == nil {
-			permitted = []string{strings.ToLower(repo)}
-		}
-		collectMergeWindowMembership(env, permitted, problems)
+	if conflicts.CheckRepo(repo) == nil {
+		permitted = []string{strings.ToLower(repo)}
 	}
-	if len(permitted) == 0 && contentsProfile != "" && !problems.has(mergeWindowContentsProfileSetting) {
-		problems.invalid(mergeWindowContentsProfileSetting, errContentsWithoutWindow)
-	}
+	collectMergeWindowMembership(env, permitted, problems)
 }
 
 func collectMergeWindowMembership(env settingValues, repos []string, problems *settingProblems) {
@@ -193,12 +188,12 @@ func collectMergeWindowMembership(env settingValues, repos []string, problems *s
 		_, err := mergeBotStacks(env, repos)
 		problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
 	}
+	if !problems.has(mergeBotProfilesSetting) {
+		_, err := mergeBotProfiles(env, repos)
+		problems.invalid(mergeBotProfilesSetting, err)
+	}
 	if !problems.has("DISPATCH_MERGE_WINDOW_CI_GATE") {
 		_, err := mergeWindowCIGate(env, repos)
 		problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
-	}
-	if !problems.has("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID") {
-		_, err := mergeWindowApprovalCheck(env, repos)
-		problems.group("invalid", err, "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
 	}
 }

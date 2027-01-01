@@ -316,10 +316,37 @@ func TestTheHeadRecountRepairsCountsAndWindowAges(t *testing.T) {
 	withTableTriggersOff(t, db, "issues", func(q querier) {
 		mustExec(t, q, `update issues set title = 'An edit without marking' where key = 'REPR-1'`)
 	})
+	mustExec(t, db.Pool, `create table client_checks (written text, setting text);
+		create function witness_client_check() returns trigger language plpgsql as $$begin
+			insert into client_checks values (tg_table_name, current_setting('client_connection_check_interval'));
+			return null;
+		end$$;
+		create trigger witness_client_check after insert or update on search_upkeep_counts for each row execute function witness_client_check();
+		create trigger witness_client_check after insert or update on search_upkeep_issues for each row execute function witness_client_check();
+		create trigger witness_client_check after insert or update on search_upkeep_window_ages for each row execute function witness_client_check();
+		alter function search_upkeep_issue_classes(text[]) rename to unwatched_issue_classes;
+		create function search_upkeep_issue_classes(p_keys text[])
+		returns table (key text, has_text boolean, matched boolean, model text, dead boolean, waited_since timestamptz)
+		language plpgsql stable as $$begin
+			if p_keys is null and current_setting('client_connection_check_interval') <> '1s' then
+				raise exception 'the measurement would outlive its client';
+			end if;
+			return query select * from unwatched_issue_classes(p_keys);
+		end$$`)
 	active, err := (CountsDeps{Store: db}).recountUpkeep(t.Context())
 	if err != nil || !active {
 		t.Fatalf("recount returned active=%t, %v", active, err)
 	}
+	var checks string
+	if err := db.Pool.QueryRow(t.Context(), `select string_agg(written || ' ' || setting, ', ' order by written, setting)
+		from (select distinct written, setting from client_checks) c`).Scan(&checks); err != nil {
+		t.Fatal(err)
+	}
+	if want := "search_upkeep_counts 1s, search_upkeep_issues 1s, search_upkeep_window_ages 1s"; checks != want {
+		t.Errorf("the recount wrote with client_connection_check_interval %q, want %q: a write must end with its client", checks, want)
+	}
+	mustExec(t, db.Pool, `drop function search_upkeep_issue_classes(text[]);
+		alter function unwatched_issue_classes(text[]) rename to search_upkeep_issue_classes`)
 	requireHeadAnswer(t, db, "after the recount")
 	window := func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.DocumentBlock }
 	requireHeadAge(t, db, time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), configuredIdentity, window)

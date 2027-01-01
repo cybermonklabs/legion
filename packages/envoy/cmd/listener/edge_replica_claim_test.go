@@ -119,9 +119,9 @@ func (r *edgeRig) endRelayForWantOfAnAdmission(t *testing.T, sessionID string) {
 	}
 
 	r.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	testwait.Eventually(t, "the session's relay to stop", func() bool { return count("INFO", stopped)+count("WARN", stopped) > 0 })
-	r.relays.setOwned(true)
+	r.relays.setOwned(endlessTerm())
 	testwait.Eventually(t, "the session's relay to end for want of an admission", func() bool { return count("INFO", held) > 0 })
 }
 

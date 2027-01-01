@@ -33,7 +33,7 @@ func putList(t *testing.T, conn *nats.Conn, entry listentry.Entry) uint64 {
 	t.Helper()
 	header, body, err := listentry.Encode(entry)
 	require.NoError(t, err)
-	seq, err := kvpublish.UpdateHeaders(testnats.Context(t), conn, native.SessionListPrefix+"ses_a", body, header, entry.Before)
+	seq, err := kvpublish.UpdateHeaders(testnats.Context(t), conn, bus.Stream, native.SessionListPrefix+"ses_a", body, header, entry.Before)
 	require.NoError(t, err)
 	return seq
 }
@@ -130,7 +130,7 @@ func TestAMailboxReadKeepsAMissingNumberUnknown(t *testing.T) {
 	createStream(t, cluster, nats.StreamConfig{Name: "ENVOY_MAILBOXES", Subjects: []string{"mailbox.>"}, Replicas: 3, Storage: nats.FileStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: "mail-a", "envoy_recovery.before": "mail-old", "envoy_recovery.through": "3"}})
 	createStream(t, cluster, nats.StreamConfig{Name: "KV_" + native.FanoutBucket, Subjects: []string{"$KV." + native.FanoutBucket + ".>"}, Replicas: 3, Storage: nats.FileStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: "fanout-a"}})
 	for _, body := range []string{"one", "two", "three"} {
-		_, err := kvpublish.Put(testnats.Context(t), admin, "mailbox.ses_a", []byte(body))
+		_, err := js.Publish("mailbox.ses_a", []byte(body), nats.Context(testnats.Context(t)))
 		require.NoError(t, err)
 	}
 	through, err := js.GetMsg("ENVOY_MAILBOXES", 3)

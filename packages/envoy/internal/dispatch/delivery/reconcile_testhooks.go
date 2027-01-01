@@ -3,10 +3,21 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
+
+type reconcileHooks struct{ ciRepairLimit time.Duration }
+
+func (h reconcileHooks) afterRepairLimit(limit time.Duration) time.Duration {
+	return cmp.Or(h.ciRepairLimit, limit)
+}
+
+// SetCIRepairLimit ends each CI repair step limit after it starts; zero keeps the tick interval.
+func (r *Reconcile) SetCIRepairLimit(limit time.Duration) { r.testHooks.ciRepairLimit = limit }
 
 // RunFirstPass runs one leased pass at once, for an end-to-end test that must see a pass inside its
 // window (DISPATCH_TEST_RECONCILE_AT_START). The pass takes the lease for the period its start falls
@@ -14,7 +25,7 @@ import (
 // The first jittered tick of a Run after it comes within one tick interval of the start, so it can
 // land in that bucket and find it served.
 func (r *Reconcile) RunFirstPass(ctx context.Context, leases duty.Leases) {
-	if r.HasApp() || r.withoutApp != nil {
+	if !r.idle() {
 		r.leasedPass(ctx, leases, r.clock.Now())
 	}
 }

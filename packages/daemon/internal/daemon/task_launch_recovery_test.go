@@ -31,7 +31,7 @@ func TestTaskLaunchBootAdoptsTheProcessWhoseLocatorWasNotRecorded(t *testing.T) 
 		values ($1, 'LEGION', $1, 'Recover an existing worker', 'testing', 1, 'in_progress', 'A', 1)`, issue); err != nil {
 		t.Fatal(err)
 	}
-	lifecycle, err := st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestTaskLaunchBootAdoptsTheProcessWhoseLocatorWasNotRecorded(t *testing.T) 
 		t.Fatal(err)
 	}
 	const boot = "original-task-process-boot"
-	c := supervise.Claim{Token: token, Project: r.project, Tree: issue, TreeEpoch: lifecycle.Epoch, Issue: issue,
+	c := supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue,
 		Role: claim.RoleTester, State: supervise.StateLaunching, Generation: 1, BootTokenHash: supervise.HashBootToken(boot)}
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
@@ -90,6 +90,14 @@ type silentLauncher struct {
 	mu     sync.Mutex
 	asked  []runtime.Locator
 	answer error
+	unread error
+}
+
+func (r *silentLauncher) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	if r.unread != nil {
+		return runtime.Locator{}, false, r.unread
+	}
+	return r.Runtime.FindTaskProcess(ctx, token, generation)
 }
 
 func (r *silentLauncher) TaskScopeEnd(context.Context, runtime.Locator, uint64) (bool, error) {
@@ -134,6 +142,9 @@ func newOutsideStart(t *testing.T, state supervise.ClaimState, generation uint64
 	}
 	c := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), Issue: custodyTestIssue, Project: r.project,
 		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: state, Generation: generation}
+	if supervise.IsGone(state) {
+		c.Failure, c.FailureCause, c.FailedAt = "launch failures ran out", supervise.CauseDied, time.Now()
+	}
 	if err := r.st.AdmitTaskClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -397,6 +408,87 @@ func TestTheArchitectHearsOnceOfAnEndThatStaysUnproved(t *testing.T) {
 				if !strings.Contains(last, want) {
 					t.Errorf("the notice does not say %q: %s", want, last)
 				}
+			}
+		})
+	}
+}
+
+func TestTheArchitectHearsOnceOfAStartWhoseProcessCannotBeLookedUp(t *testing.T) {
+	t.Parallel()
+	r := newOutsideStart(t, supervise.StateLaunching, 1)
+	if err := r.st.BindTaskProcess(t.Context(), r.launch, 1); err != nil {
+		t.Fatal(err)
+	}
+	r.launcher.unread = errors.New("the record of the launcher is broken")
+	told, last := r.passesOver(time.Now().UTC(), taskPass(t.Context()))
+	if want := []int{0, 1, 1}; !slices.Equal(told, want) {
+		t.Fatalf("the architect has %v notices short of ten minutes, after ten and after twenty, want %v", told, want)
+	}
+	for _, want := range []string{r.launch.Task + " of " + r.launch.Issue, r.launcher.unread.Error()} {
+		if !strings.Contains(last, want) {
+			t.Errorf("the notice does not say %q: %s", want, last)
+		}
+	}
+}
+
+// A worker that failed for good and was retried without a stop waits in the queue, with its start still
+// open. Nobody asks for the end of that start while its launcher does not say that it is over.
+func TestTheArchitectHearsOnceOfARetriedStartThatIsNotOver(t *testing.T) {
+	t.Parallel()
+	for name, kind := range map[string]runtime.ObservationKind{"its launcher is not connected": runtime.Uncertain, "its process runs": runtime.Alive} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r := newOutsideStart(t, supervise.StateQueued, 1)
+			if err := r.bind(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for range 4 {
+				r.rt.ScriptProbe(fake.ProbeResult{Kind: kind, Detail: "the state of the start"})
+			}
+			told, last := r.passesOver(time.Now().UTC(), func(w *workflowRuntime, source dispatch.WorkflowSnapshot) error {
+				if err := taskPass(ctx)(w, source); err != nil {
+					t.Fatal(err)
+				}
+				if launch, _ := r.saved(); launch.EndedAt != nil || launch.ScopeEnd != nil {
+					t.Fatalf("control: the look recorded an end of the start: %+v", launch)
+				}
+				return errors.New("the start still waits")
+			})
+			if want := []int{0, 1, 1}; !slices.Equal(told, want) {
+				t.Fatalf("the architect has %v notices short of ten minutes, after ten and after twenty, want %v", told, want)
+			}
+			for _, want := range []string{r.launch.Task + " of " + r.launch.Issue, "UID team-pod", "the state of the start"} {
+				if !strings.Contains(last, want) {
+					t.Errorf("the notice does not say %q: %s", want, last)
+				}
+			}
+		})
+	}
+}
+
+// The failure of a worker that ended for good has a notice of its own, so its open start brings no second one.
+func TestTheArchitectHearsOnlyOfTheFailureOfAWorkerThatEnded(t *testing.T) {
+	t.Parallel()
+	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateExhausted} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r := newOutsideStart(t, state, 1)
+			if err := r.bind(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for range 4 {
+				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive, Detail: "the state of the start"})
+			}
+			told, last := r.passesOver(time.Now().UTC(), func(w *workflowRuntime, source dispatch.WorkflowSnapshot) error {
+				if err := taskPass(ctx)(w, source); err != nil {
+					t.Fatal(err)
+				}
+				return errors.New("the start still waits")
+			})
+			if want := []int{1, 1, 1}; !slices.Equal(told, want) {
+				t.Fatalf("the architect has %v notices short of ten minutes, after ten and after twenty, want %v; the last: %s", told, want, last)
 			}
 		})
 	}

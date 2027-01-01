@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -32,7 +34,7 @@ func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) 
 	if err != nil {
 		t.Fatalf("create the session's consumer: %v", err)
 	}
-	pull, err := consumers.Pull(ctx, sessionID, start.Name)
+	pull, err := consumers.Pull(ctx, sessionID, start.Name, nil)
 	if err != nil {
 		t.Fatalf("pull the session's consumer: %v", err)
 	}

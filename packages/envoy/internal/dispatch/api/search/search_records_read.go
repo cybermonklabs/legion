@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,14 +37,16 @@ func realCallerSQL(alias string) string {
 }
 
 func searchRecordSeenSQL(alias, viewerParam string) string {
-	return searchRecordSeenWhereSQL(alias, viewerParam, false)
+	return searchRecordSeenWhereSQL(alias, viewerParam, "")
 }
 
-func searchRecordOfItsMakerSeenSQL(alias, viewerParam string) string {
-	return searchRecordSeenWhereSQL(alias, viewerParam, true)
+func searchRecordOfItsMakerSeenSQL(alias, viewerParam, callerKindParam, callerIDParam string) string {
+	ofCredential := alias + `.caller_kind in (` + store.QuoteLiteral(accesslog.KindToken) + `, ` + store.QuoteLiteral(accesslog.KindService) + `) and ` +
+		alias + `.caller_kind = ` + callerKindParam + `::text and ` + alias + `.caller_id = ` + callerIDParam + `::text`
+	return searchRecordSeenWhereSQL(alias, viewerParam, ofCredential)
 }
 
-func searchRecordSeenWhereSQL(alias, viewerParam string, orItsMaker bool) string {
+func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 	open := access.OpenClause(viewerParam)
 	kept := `coalesce(` + alias + `.filters->'projects', '[]'::jsonb)`
 	named := `(select key from jsonb_array_elements_text(` + kept + `) as projects (key)
@@ -51,8 +55,8 @@ func searchRecordSeenWhereSQL(alias, viewerParam string, orItsMaker bool) string
 		return access.ProjectClause(key, viewerParam) + ` or (` + open + ` and not ` + access.HiddenPrivateProjectClause(key, viewerParam) + `)`
 	}
 	everyProject := access.EveryProjectClause(viewerParam)
-	directKey := alias + `.shape = ` + store.QuoteLiteral(core.SearchShapeIssueKey)
-	keyProjects := core.SearchKeyProjectsSQL(alias + ".words")
+	directKey := alias + `.shape = ` + store.QuoteLiteral(searchkit.SearchShapeIssueKey)
+	keyProjects := SearchKeyProjectsSQL(alias + ".words")
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
 	ownSession := caller + ` = (` + viewerParam + `::jsonb->>'session')`
@@ -63,7 +67,8 @@ func searchRecordSeenWhereSQL(alias, viewerParam string, orItsMaker bool) string
 		store.QuoteLiteral(accesslog.KindBrokerToken) + `) and ` + ownPerson
 	own := `coalesce(` + ofSession + ` or ` + alias + `.acting_session = (` + viewerParam + `::jsonb->>'session') or ` + ofPerson + `, false)`
 	noFilter := open
-	if orItsMaker {
+	if ofItsMaker != "" {
+		own = `(` + own + ` or (` + ofItsMaker + `))`
 		noFilter = `(` + open + ` or ` + own + `)`
 	}
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
@@ -73,9 +78,9 @@ func searchRecordSeenWhereSQL(alias, viewerParam string, orItsMaker bool) string
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) + case when ` + directKey + `
 		then (select count(*) from ` + keyProjects + ` as of_key (key) where not ` + kept + ` ? of_key.key) else 0 end or ` + everyProject + `)
 	and (not ` + directKey + ` or exists (
-		select from public.projects of_key where of_key.key in ` + keyProjects + ` and (` + seen("of_key.key") + `))
+		select from public.projects of_key where of_key.key = any(array` + keyProjects + `) and (` + seen("of_key.key") + `))
 		and not exists (
-			select from public.projects of_key where of_key.key in ` + keyProjects + ` and not (` + seen("of_key.key") + `)))
+			select from public.projects of_key where of_key.key = any(array` + keyProjects + `) and not (` + seen("of_key.key") + `)))
 	and (case
 		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then
 			case when ` + open + ` then ` + access.SessionClause(caller, viewerParam) + `
@@ -87,9 +92,9 @@ func searchRecordSeenWhereSQL(alias, viewerParam string, orItsMaker bool) string
 		else false end))`
 }
 
-var searchRecordsList = core.ListBoundsForAPI{Default: 100, Max: 500}
+var searchRecordsList = routing.ListBounds{Default: 100, Max: 500}
 
-var searchedAtPosition = core.PositionFieldForAPI{Field: "searched_at,id", Type: core.PositionTimeAndID}
+var searchedAtPosition = routing.PositionField{Field: "searched_at,id", Type: routing.PositionTimeAndID}
 
 const searchRecordsWindowMax = 24 * time.Hour
 
@@ -111,36 +116,36 @@ type searchRecordsQuery struct {
 }
 
 type searchRecordRead struct {
-	ID              string                   `json:"id"`
-	SearchedAt      time.Time                `json:"searched_at"`
-	Source          string                   `json:"source"`
-	CallerKind      string                   `json:"caller_kind"`
-	CallerID        string                   `json:"caller_id"`
-	Client          string                   `json:"client"`
-	Words           string                   `json:"words"`
-	WordsCut        bool                     `json:"words_cut"`
-	Filters         core.SearchRecordFilters `json:"filters"`
-	KeywordsOnly    bool                     `json:"keywords_only"`
-	PageLimit       int                      `json:"page_limit"`
-	PageOffset      int                      `json:"page_offset"`
-	Total           *int                     `json:"total"`
-	Broadened       bool                     `json:"broadened"`
-	Shape           string                   `json:"shape"`
-	FallbackReason  *string                  `json:"fallback_reason"`
-	Degraded        *string                  `json:"degraded"`
-	DegradedCause   *string                  `json:"degraded_cause"`
-	Embedder        *string                  `json:"embedder"`
-	TextVersion     *int                     `json:"text_version"`
-	Steps           []core.SearchStep        `json:"steps"`
-	TotalUS         int64                    `json:"total_us"`
-	EmbedUS         *int64                   `json:"embed_us"`
-	LessEmbedUS     int64                    `json:"less_embed_us"`
-	Status          string                   `json:"status"`
-	HTTPStatus      *int                     `json:"http_status"`
-	PipelineVersion string                   `json:"pipeline_version"`
-	RealCaller      bool                     `json:"real_caller"`
-	Results         []searchRecordResult     `json:"results"`
-	OpenedHits      []searchRecordOpening    `json:"opened_hits"`
+	ID              string                        `json:"id"`
+	SearchedAt      time.Time                     `json:"searched_at"`
+	Source          string                        `json:"source"`
+	CallerKind      string                        `json:"caller_kind"`
+	CallerID        string                        `json:"caller_id"`
+	Client          string                        `json:"client"`
+	Words           string                        `json:"words"`
+	WordsCut        bool                          `json:"words_cut"`
+	Filters         searchkit.SearchRecordFilters `json:"filters"`
+	KeywordsOnly    bool                          `json:"keywords_only"`
+	PageLimit       int                           `json:"page_limit"`
+	PageOffset      int                           `json:"page_offset"`
+	Total           *int                          `json:"total"`
+	Broadened       bool                          `json:"broadened"`
+	Shape           string                        `json:"shape"`
+	FallbackReason  *string                       `json:"fallback_reason"`
+	Degraded        *string                       `json:"degraded"`
+	DegradedCause   *string                       `json:"degraded_cause"`
+	Embedder        *string                       `json:"embedder"`
+	TextVersion     *int                          `json:"text_version"`
+	Steps           []searchkit.SearchStep        `json:"steps"`
+	TotalUS         int64                         `json:"total_us"`
+	EmbedUS         *int64                        `json:"embed_us"`
+	LessEmbedUS     int64                         `json:"less_embed_us"`
+	Status          string                        `json:"status"`
+	HTTPStatus      *int                          `json:"http_status"`
+	PipelineVersion string                        `json:"pipeline_version"`
+	RealCaller      bool                          `json:"real_caller"`
+	Results         []searchRecordResult          `json:"results"`
+	OpenedHits      []searchRecordOpening         `json:"opened_hits"`
 }
 
 type searchRecordShown struct {
@@ -180,11 +185,11 @@ type searchedPosition struct {
 	id string
 }
 
-func readSearchedPosition(r *http.Request, name string, raw *string) (*searchedPosition, error) {
+func readSearchedPosition(name string, raw *string) (*searchedPosition, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	refusal := core.Errorf(positionRefusalCode(r),
+	refusal := core.Errorf(apicode.PositionInvalid,
 		"%s reads the search records' %s, an RFC3339 time and a record's id joined by a comma; %q is none",
 		name, searchedAtPosition.Field, *raw)
 	at, id, found := strings.Cut(*raw, ",")
@@ -202,13 +207,6 @@ func readSearchedPosition(r *http.Request, name string, raw *string) (*searchedP
 	return &searchedPosition{at: when, id: parsed.String()}, nil
 }
 
-func positionRefusalCode(r *http.Request) apicode.Code {
-	if core.RequestAPIVersion(r) == core.ApiV2 {
-		return apicode.PositionInvalid
-	}
-	return apicode.InvalidQuery
-}
-
 func (s *Server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
@@ -219,12 +217,12 @@ func (s *Server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	after, err := readSearchedPosition(r, "after", query.After)
+	after, err := readSearchedPosition("after", query.After)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	before, err := readSearchedPosition(r, "before", query.Before)
+	before, err := readSearchedPosition("before", query.Before)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -249,7 +247,7 @@ func (s *Server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(records, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(records, total, query.PageQuery))
 }
 
 func (s *Server) searchRecordsReach(r *http.Request, raw string, after searchedPosition, viewer model.Viewer) error {
@@ -260,7 +258,7 @@ func (s *Server) searchRecordsReach(r *http.Request, raw string, after searchedP
 		return fmt.Errorf("read the newest search record: %w", err)
 	}
 	if !reached {
-		return core.Errorf(positionRefusalCode(r),
+		return core.Errorf(apicode.PositionInvalid,
 			"after is %q, above the newest search record's %s: no search was recorded at or after it", raw, searchedAtPosition.Field)
 	}
 	return nil
@@ -316,8 +314,8 @@ func (s *Server) pageOfSearchRecords(ctx context.Context, query searchRecordsQue
 		beforeAt, beforeID = &before.at, &before.id
 	}
 	rows, err := s.Deps.Store.Pool.Query(ctx, statement,
-		query.From, query.To, core.NullableText(query.CallerKind), core.NullableText(query.ClientPrefix), core.NullableText(query.Source),
-		query.KeywordsOnly, core.NullableText(query.FallbackReason), core.NullableText(query.Status), query.RealCallers,
+		query.From, query.To, searchkit.NullableText(query.CallerKind), searchkit.NullableText(query.ClientPrefix), searchkit.NullableText(query.Source),
+		query.KeywordsOnly, searchkit.NullableText(query.FallbackReason), searchkit.NullableText(query.Status), query.RealCallers,
 		afterAt, afterID, beforeAt, beforeID, query.Limit, query.Offset, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, 0, fmt.Errorf("read the search records: %w", err)
@@ -383,7 +381,7 @@ func (row *searchRecordRow) read(viewer model.Viewer) (searchRecordRead, error) 
 	for index := range record.Steps {
 		record.Steps[index].Dropped.KeepReadable(viewer)
 	}
-	if wait := slices.IndexFunc(record.Steps, func(step core.SearchStep) bool { return step.Name == core.SearchStepEmbedWait }); wait >= 0 {
+	if wait := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepEmbedWait }); wait >= 0 {
 		record.LessEmbedUS -= record.Steps[wait].US
 	} else if row.embedUS != nil {
 		record.LessEmbedUS -= *row.embedUS

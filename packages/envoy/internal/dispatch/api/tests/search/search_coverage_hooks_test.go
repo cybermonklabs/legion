@@ -78,7 +78,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	})
 
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/search/coverage", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/search-coverage", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	go func() {
 		response := httptest.NewRecorder()
@@ -90,7 +90,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	if got.Code != http.StatusServiceUnavailable {
 		t.Fatalf("coverage past its bound: status=%d body=%s, want 503", got.Code, got.Body.String())
 	}
-	if want := "did not finish within its " + bound.String() + " bound, so its counts are unknown: this is not a count of zero"; apitest.DecodeBody[apitest.ApiErrorBody](t, got).Code != "SEARCH_COVERAGE_TIMEOUT" ||
+	if want := "did not finish within its " + bound.String() + " bound, so its counts are unknown: this is not a count of zero"; apitest.DecodeBody[apitest.RefusalAnswer](t, got).Code != "SEARCH_COVERAGE_TIMEOUT" ||
 		!strings.Contains(got.Body.String(), want) {
 		t.Errorf("coverage past its bound answered %s, want the code SEARCH_COVERAGE_TIMEOUT and an error naming the %s bound and saying its counts are unknown (%q)",
 			got.Body.String(), bound, want)

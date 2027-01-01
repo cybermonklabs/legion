@@ -16,7 +16,6 @@
 ["TestAPlanWriteOfAHigherVersionReplacesItsFact"]	900
 ["TestAPlanWriteRefusesAValueOutsideItsForm"]	900
 ["TestAPlanWriteRefusesAttestersOutsideTheirForm"]	900
-["TestAPlanWriteSignalsItsIssueAtCommit"]	900
 ["TestAPullRequestWriteRefusesAValueOutsideItsForm"]	900
 ["TestARatingBeforeItsEndMakesTheRecord"]	900
 ["TestARatingIsWrittenOnceOnTheRetrosRecord"]	900

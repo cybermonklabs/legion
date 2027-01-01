@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -158,12 +159,18 @@ func TestPollsSeedReadsBackWhatALandedWriteMade(t *testing.T) {
 	issue := seedIssue{Key: "LGA-1"}
 	question := "Polls unanchored ask 001 on LGA-1: confirm rollout window?"
 	message := "Polls fixture message 001 on LGA-1 for question-map scope."
-	lists := map[string]string{
-		"/api/v1/issues/LGA-1/comments": `[{"id":"other","body":"Another comment."},` +
-			`{"id":"root","body":"Polls reply chain 001 root (depth 1) on LGA-1."},` +
-			`{"id":"reply","body":"Polls reply chain 001 step 1/1 on LGA-1."}]`,
-		"/api/v1/issues/LGA-1/asks":     fmt.Sprintf(`[{"id":"other","question":"Another question?"},{"id":"ask","question":%q}]`, question),
-		"/api/v1/issues/LGA-1/messages": fmt.Sprintf(`[{"message":{"id":"other","body":"Another message."}},{"message":{"id":"msg","body":%q}}]`, message),
+	lists := map[string][]map[string]any{
+		"/api/v2/issues/LGA-1/comments": {{"id": "other", "body": "Another comment."},
+			{"id": "root", "body": "Polls reply chain 001 root (depth 1) on LGA-1."},
+			{"id": "reply", "body": "Polls reply chain 001 step 1/1 on LGA-1."}},
+		"/api/v2/issues/LGA-1/asks":     {{"id": "other", "question": "Another question?"}, {"id": "ask", "question": question}},
+		"/api/v2/issues/LGA-1/messages": {{"id": "other", "body": "Another message."}, {"id": "msg", "body": message}},
+	}
+	for path, rows := range lists {
+		for n := range 230 {
+			rows = slices.Insert(rows, 1, map[string]any{"id": fmt.Sprintf("later-%d", n), "body": "A row between.", "question": "A row between?"})
+		}
+		lists[path] = rows
 	}
 	notKept := map[string]bool{"polls-chain-000-1": true, "polls-msg-000": true}
 	var mu sync.Mutex
@@ -176,7 +183,17 @@ func TestPollsSeedReadsBackWhatALandedWriteMade(t *testing.T) {
 				_, _ = io.WriteString(w, `{"error":"no such list","code":"NOT_FOUND"}`)
 				return
 			}
-			_, _ = io.WriteString(w, list)
+			limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
+			if err != nil {
+				limit = 50
+			}
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			if limit < 1 || limit > 200 {
+				http.Error(w, `{"code":"INVALID_LIMIT"}`, http.StatusBadRequest)
+				return
+			}
+			page := list[min(offset, len(list)):min(offset+limit, len(list))]
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": page, "total": len(list), "limit": limit, "offset": offset})
 			return
 		}
 		if r.Method != http.MethodPost {

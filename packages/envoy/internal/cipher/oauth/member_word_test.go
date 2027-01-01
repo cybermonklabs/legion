@@ -3,12 +3,15 @@ package oauth_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -25,16 +28,17 @@ const outsider = "eve@" + otherPersonDomain
 type memberTrade struct {
 	*exchangeFixture
 	narrowingTrade
-	renew string
 }
 
 type memberRow struct {
 	name       string
 	kind       string
 	noDispatch bool
+	noDomain   bool
 	trade      func(t *testing.T, adjust func(*oauth.Config)) memberTrade
 	rights     authorityRow
 	member     string
+	noWord     string
 
 	kindsAsked, kindsUnasked int
 }
@@ -55,6 +59,18 @@ func underAMachinesName(holder google.GoogleEntry) func(*testing.T, func(*oauth.
 		f.machineEnrols(t, holder, key, session)
 		return memberTrade{exchangeFixture: f.exchangeFixture, narrowingTrade: narrowingTrade{form: f.boxTrade(t, signInMachine, session), key: key, session: session}}
 	}
+}
+
+func underAPersonsName(t *testing.T, adjust func(*oauth.Config)) memberTrade {
+	f, box := newSignInFixtureWith(t, adjust), newKey(t)
+	f.enrolsBox(t, box, "box-session")
+	return memberTrade{exchangeFixture: f.exchangeFixture, narrowingTrade: narrowingTrade{form: f.boxTrade(t, signInMachine, "box-session"), key: box, session: "box-session"}}
+}
+
+func underTheNameOfAMachineThatIsListedNoMore(t *testing.T, adjust func(*oauth.Config)) memberTrade {
+	f, key := newSignInFixtureWith(t, adjust, machinesBeside(adasMachine)), newKey(t)
+	f.machineEnrols(t, adasMachine, key, "machine-session")
+	return memberTrade{exchangeFixture: f.restartedWith(t, adjust), narrowingTrade: narrowingTrade{form: f.boxTrade(t, signInMachine, "machine-session"), key: key, session: "machine-session"}}
 }
 
 var memberRows = []memberRow{
@@ -78,25 +94,22 @@ var memberRows = []memberRow{
 		f := newPersonPodFixture(t, adjust)
 		return memberTrade{exchangeFixture: f.exchangeFixture, narrowingTrade: narrowingTrade{form: f.adasPodForm(t, "pod-uid-ada", agentSession), key: newKey(t), session: agentSession}}
 	}, rights: authorityRow{scope: "person", projects: noProjects, owner: "theorem-session", connects: true, onBehalfOf: itsPerson, principal: itsPerson}, member: "full", kindsAsked: 2, kindsUnasked: 1},
-	{name: "machine-under-a-persons-name", kind: projectaccess.MemberFull, trade: func(t *testing.T, adjust func(*oauth.Config)) memberTrade {
-		f, box := newSignInFixtureWith(t, adjust), newKey(t)
-		f.enrolsBox(t, box, "box-session")
-		return memberTrade{exchangeFixture: f.exchangeFixture, narrowingTrade: narrowingTrade{form: f.boxTrade(t, signInMachine, "box-session"), key: box, session: "box-session"}}
-	}, rights: authorityRow{scope: "person", projects: noProjects, connects: true, onBehalfOf: "service:" + signInFleet, principal: "service:" + signInFleet}},
+	{name: "machine-under-a-persons-name", kind: projectaccess.MemberFull, trade: underAPersonsName,
+		rights: authorityRow{scope: "person", projects: noProjects, connects: true, onBehalfOf: "service:" + signInFleet, principal: "service:" + signInFleet}, member: "full", kindsAsked: 1},
 	{name: "machine-under-the-name-of-a-persons-machine", kind: projectaccess.MemberRestricted, trade: underAMachinesName(google.GoogleEntry{
 		Account: "example-ada-box@example-project.iam.gserviceaccount.com", Service: "example-ada-fleet", Project: project, Person: person,
-	}), rights: authorityRow{scope: "person", projects: noProjects, connects: true, onBehalfOf: "service:" + signInFleet, principal: "service:" + signInFleet}},
+	}), rights: authorityRow{scope: "person", projects: noProjects, connects: true, onBehalfOf: "service:" + signInFleet, principal: "service:" + signInFleet}, member: "limited", kindsAsked: 1},
+	{name: "machine-under-the-name-of-a-machine-that-is-listed-no-more", kind: projectaccess.MemberFull, trade: underTheNameOfAMachineThatIsListedNoMore,
+		rights: authorityRow{scope: "person", projects: noProjects, connects: true, onBehalfOf: "service:" + signInFleet, principal: "service:" + signInFleet},
+		noWord: "the name of the session belongs to a machine that no exchange entry lists, so nobody can tell whom it acts for"},
 	{name: "machine-under-a-programs-name", kind: projectaccess.MemberRestricted, trade: underAMachinesName(google.GoogleEntry{
 		Account: "example-other-fleet@example-project.iam.gserviceaccount.com", Service: "example-other-fleet",
 	}), rights: authorityRow{scope: "person", projects: noProjects, connects: true, onBehalfOf: "service:" + signInFleet, principal: "service:" + signInFleet}, member: "full"},
-	{name: "actor", kind: projectaccess.MemberFull, trade: func(t *testing.T, adjust func(*oauth.Config)) memberTrade {
-		f, key := pilotFixtureWith(t, adjust, nil), newKey(t)
-		binding := registerPilot(t, f, key, 1)
-		return memberTrade{exchangeFixture: f.exchangeFixture, renew: "/actor-bindings/" + binding.ID + "/renew", narrowingTrade: narrowingTrade{
-			form: exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key: key, session: pilotSession}}
-	}, rights: authorityRow{scope: "named", projects: oneProject, owner: pilotOwner, binding: "1", connects: true, onBehalfOf: itsPerson, principal: namedPrincipal}},
 	{name: "no-dispatch", noDispatch: true, trade: podOfPerson(person),
-		rights: authorityRow{scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal}},
+		rights: authorityRow{scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal}, member: "full"},
+	{name: "no-dispatch-and-no-domain", noDispatch: true, noDomain: true, trade: podOfPerson(person),
+		rights: authorityRow{scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal},
+		noWord: "this broker has neither Dispatch to ask for the member kind of a person nor a Workspace domain to go by (BROKER_PROJECT_ACCESS_URL, BROKER_SIGNIN_DOMAIN)"},
 }
 
 func asks(access projectaccess.Access) func(*oauth.Config) {
@@ -114,8 +127,13 @@ func (r memberRow) made(t *testing.T) (memberTrade, *fakeAccess) {
 	paths.answers(sessionpath.Told{Path: sessionpath.Native}, nil)
 	made := r.trade(t, func(c *oauth.Config) {
 		paths.configure(c)
-		if !r.noDispatch {
+		switch {
+		case !r.noDispatch:
 			asks(access)(c)
+		case !r.noDomain:
+			c.Exchange.Member = projectaccess.Members(nil, []string{signInDomain})
+		default:
+			c.Exchange.Member = projectaccess.Members(nil, nil)
 		}
 	})
 	made.form.Set(oauthwire.FormPaths, "legacy native")
@@ -147,9 +165,43 @@ func TestTheRightsSayWhoIsLimited(t *testing.T) {
 			want.member = row.member
 			made.requireOneAuthority(t, made.key, made.session, made.tradeAnswer(t, made.narrowingTrade, ""), want)
 			requireKindsAsked(t, access, row.kindsAsked)
-			if made.renew != "" {
-				renewed := made.answered(t, made.renew, nil, http.Header{"Dpop": {dpopProof(t, made.key, made.url+made.renew)}})
-				made.requireOneAuthority(t, made.key, made.session, renewed, want)
+		})
+	}
+}
+
+//nolint:paralleltest // logtest.SetDefault
+func TestARequestThatGetsNoWordIsLoggedWithTheReason(t *testing.T) {
+	const line = "broker: a token request asked for the word member and gets none, so its session counts as limited"
+	for _, row := range memberRows {
+		if row.noWord == "" && row.name != "full" {
+			continue
+		}
+		t.Run(row.name, func(t *testing.T) {
+			made, _ := row.made(t)
+			logs := &lockedBuffer{}
+			logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+			made.tradeAnswer(t, made.narrowingTrade, "")
+			if lines := logs.lines(line); len(lines) != 0 {
+				t.Fatalf("a request that does not ask wrote %q, want no line", lines)
+			}
+			made.form.Set(oauthwire.FormMember, "true")
+			refusedLater := maps.Clone(made.form)
+			refusedLater.Set(oauthwire.FormLauncherCredential, "no")
+			status, body := made.exchange(t, refusedLater, made.key)
+			refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "parameter takes 'true' or 'false'")
+			if lines := logs.lines(line); len(lines) != 0 {
+				t.Fatalf("a trade that is refused after the word is decided wrote %q, want no line", lines)
+			}
+			made.tradeAnswer(t, made.narrowingTrade, "")
+			lines := logs.lines(line)
+			if row.noWord == "" {
+				if len(lines) != 0 {
+					t.Fatalf("a request that gets the word %s wrote %q, want no line", row.member, lines)
+				}
+				return
+			}
+			if len(lines) != 1 || !strings.HasSuffix(lines[0], fmt.Sprintf("level=INFO msg=%q session=%s reason=%q", line, made.session, row.noWord)) {
+				t.Fatalf("the request that asks wrote %q, want one line with the session %s and the reason %q alone", lines, made.session, row.noWord)
 			}
 		})
 	}
@@ -234,6 +286,17 @@ func TestAnUnreadKindRefusesOnlyTheClientThatAsks(t *testing.T) {
 			f.requireOneAuthority(t, key, session, f.tradeAnswer(t, silent, ""), today)
 		})
 	}
+	t.Run("the-holder-of-the-name", func(t *testing.T) {
+		t.Parallel()
+		dispatch := newHoldDispatch(t, nil)
+		made := underAPersonsName(t, dispatch.configure)
+		dispatch.standIn.SetDown(true)
+		status, body := made.exchange(t, made.form, made.key)
+		accessTokenOf(t, status, body)
+		made.form.Set(oauthwire.FormMember, "true")
+		status, body = made.exchange(t, made.form, made.key)
+		refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "sees every public project; try again")
+	})
 	t.Run("a-kept-full", func(t *testing.T) {
 		t.Parallel()
 		dispatch := newHoldDispatch(t, nil, person)
@@ -244,10 +307,52 @@ func TestAnUnreadKindRefusesOnlyTheClientThatAsks(t *testing.T) {
 		dispatch.standIn.SetDown(true)
 		dispatch.pastCache()
 		f.requireOneAuthority(t, key, session, f.tradeAnswer(t, narrowingTrade{form: asking(t, f), key: key}, ""), full)
-		dispatch.ahead.Add(int64(projectaccess.KeptAnswerTTL))
-		status, body := f.exchange(t, asking(t, f), key)
-		refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "sees every public project; try again")
+		dispatch.ahead.Add(int64(2 * time.Hour))
+		f.requireOneAuthority(t, key, session, f.tradeAnswer(t, narrowingTrade{form: asking(t, f), key: key}, ""), full)
 	})
+}
+
+func TestAPodAndAMachineLoginTradeTwoHoursIntoADispatchOutage(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		member    string
+		makeTrade func(*testing.T, func(*oauth.Config)) memberTrade
+	}{
+		{"pod-without-a-project", "full", func(t *testing.T, configure func(*oauth.Config)) memberTrade {
+			f := newPersonPodFixture(t, configure)
+			form := f.adasPodForm(t, "pod-uid-ada", agentSession)
+			form.Set(oauthwire.FormMember, "true")
+			return memberTrade{exchangeFixture: f.exchangeFixture, narrowingTrade: narrowingTrade{form: form, key: newKey(t)}}
+		}},
+		{"machine-login-without-a-project", "", func(t *testing.T, configure func(*oauth.Config)) memberTrade {
+			f, key := newExchangeFixture(t, configure), newKey(t)
+			form := exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox")
+			return memberTrade{exchangeFixture: f, narrowingTrade: narrowingTrade{form: form, key: key}}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dispatch := newHoldDispatch(t, nil, person)
+			trade := row.makeTrade(t, dispatch.configure)
+			trade.tradeAnswer(t, trade.narrowingTrade, "")
+			if err := dispatch.access.AwaitKept(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			dispatch.standIn.SetDown(true)
+			dispatch.ahead.Add(int64(2 * time.Hour))
+			status, body := trade.exchange(t, trade.form, trade.key)
+			if status != http.StatusOK || body["access_token"] == nil {
+				t.Fatalf("trade two hours into the Dispatch outage = %d %v; want a token from the last full answer", status, body["error"])
+			}
+			if row.member != "" {
+				rights, _ := body[oauthwire.ExtraAuthority].(map[string]any)
+				if got := rights["member"]; got != row.member {
+					t.Errorf("the token's rights say member = %v; want %q", got, row.member)
+				}
+			}
+		})
+	}
 }
 
 //nolint:paralleltest // logtest.SetDefault

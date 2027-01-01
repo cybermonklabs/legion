@@ -6,6 +6,8 @@ import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
   type HandledIdentity,
   HandledIdentitySchema,
+  MAY_BE_A_REPEAT,
+  REPEAT_LINES,
   sayingRepeat,
 } from "@legion/envoy-client/host/identity"
 import type { StatusLine } from "@legion/envoy-client/host/records-outage"
@@ -550,12 +552,14 @@ export interface CodexDeliveries {
   context(text: string): readonly CodexInboxItem[] | undefined
   queued(text: string, clientId: string | undefined): CodexQueuedDelivery | undefined
   followed(at: number): boolean
+  reminded(clientId: string): boolean
 }
 
 export const NO_DELIVERIES: CodexDeliveries = {
   context: () => undefined,
   followed: () => false,
   queued: () => undefined,
+  reminded: () => false,
 }
 
 export function inputDigest(text: string): string {
@@ -714,6 +718,9 @@ function takenMessage(value: unknown): TakenMessage | undefined {
     : undefined
 }
 
+const withOwnRepeatLines = (text: string): string =>
+  REPEAT_LINES.reduce((words, line) => words.replaceAll(line, MAY_BE_A_REPEAT), text)
+
 function indexedContext(
   directory: string,
   digest: string,
@@ -722,7 +729,9 @@ function indexedContext(
   const items = readKeptFileSync(join(directory, "contexts", `${digest}.json`), (value) =>
     ContextFile.parse(value).items.map(asItem),
   )
-  return items !== undefined && inboxContext(items) === text ? items : undefined
+  const isSame =
+    items !== undefined && withOwnRepeatLines(inboxContext(items)) === withOwnRepeatLines(text)
+  return isSame ? items : undefined
 }
 
 export function contextOfAnyThread(
@@ -744,7 +753,10 @@ export function contextOfAnyThread(
     .find((items) => items !== undefined)
 }
 
-export function inboxDeliveries(directory: string): CodexDeliveries {
+export function inboxDeliveries(
+  directory: string,
+  reminded: (clientId: string) => boolean = () => false,
+): CodexDeliveries {
   const followings = join(directory, "following")
   const ended = new Map<string, { readonly from: number; readonly until: number }>()
   const following = (name: string, at: number): boolean => {
@@ -796,11 +808,15 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
       }
       return names.some((name) => name.endsWith(".json") && following(name, at))
     },
+    reminded,
   }
 }
 
-export function viewDeliveries(directory: string): CodexDeliveries {
-  const kept = inboxDeliveries(directory)
+export function viewDeliveries(
+  directory: string,
+  reminded?: (clientId: string) => boolean,
+): CodexDeliveries {
+  const kept = inboxDeliveries(directory, reminded)
   const orNone = <Value>(read: () => Value | undefined): Value | undefined => {
     try {
       return read()
@@ -812,5 +828,6 @@ export function viewDeliveries(directory: string): CodexDeliveries {
     context: (text) => orNone(() => kept.context(text)),
     followed: (at) => orNone(() => kept.followed(at)) ?? false,
     queued: (text, clientId) => orNone(() => kept.queued(text, clientId)),
+    reminded: (clientId) => orNone(() => kept.reminded(clientId)) ?? false,
   }
 }

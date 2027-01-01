@@ -3,11 +3,13 @@
 # must fail: TestAChangeFitsAfterItsRefusedWaitingTopicIsRemoved
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -241,4 +241,7 @@
- 		if !slices.Contains(next.Topics, topic) {
+@@ -262,6 +262,9 @@
+ 				continue
+ 			}
  			next.Topics = append(next.Topics, topic)
 +			if !r.Whole && topicBytes(next.TopicList) > topicListMaxBytes {
 +				return ListDecision{Status: "list_too_large"}
 +			}
- 			if r.Whole && topicBytes(next.TopicList) > topicListMaxBytes {
- 				next.Topics = next.Topics[:len(next.Topics)-1]
+ 		}
+ 		if since := waitsSince[topic]; since != 0 && !out.NewSession && (out.GapSince == 0 || since < out.GapSince) {
+ 			out.GapSince = since
