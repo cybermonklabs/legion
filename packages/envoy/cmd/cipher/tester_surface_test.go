@@ -78,6 +78,41 @@ func TestTesterStockGHAcrossGrantEnd(t *testing.T) {
 			t.Fatal("the session did not stop")
 		}
 	})
+	t.Run("operator revoke with its withhold before half-life then idle across the end", func(t *testing.T) {
+		t.Parallel()
+		// An operator's revoke (RevokeByApprover) ends the grant and withholds the names it got
+		// automatically from the session. This writes both: the session's own revoke and the
+		// withheld_secrets row the operator's withhold writes.
+		stand, ledger, dir, exited, stop, diagnostics := startTesterSession(t, 6*time.Second)
+		first := ledger.released(0)
+		testerGH(t, gh, dir, stand, ledger, "before-operator-revoke", true)
+		signer := ledger.signer
+		c := newClient(cipheraddr.New(stand.rig.URL))
+		if _, err := c.doProof(t.Context(), signer, "POST", "/v1/grants/"+first.grant+"/revoke", []byte(`{"session_id":"receiver-test-session"}`)); err != nil {
+			t.Fatalf("revoke: %v", err)
+		}
+		if _, err := stand.rig.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1, $2)`, signer.enrollmentID, pilotReadProfile); err != nil {
+			t.Fatalf("withhold %s: %v", pilotReadProfile, err)
+		}
+		sleepUntil(first.expires.Add(500 * time.Millisecond))
+		testerGH(t, gh, dir, stand, ledger, "after-end-of-operator-revoked-grant", false)
+		running := true
+		select {
+		case <-exited:
+			running = false
+		case <-time.After(3 * time.Second):
+		}
+		t.Logf("TESTER-E1-WITHHELD running_3s_after=%t diagnostics=%q", running, diagnostics.String())
+		if running {
+			t.Errorf("the session still runs after its first request past the end of a grant its operator revoked and withheld")
+			_ = stop.Close()
+			select {
+			case <-exited:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the session did not stop")
+			}
+		}
+	})
 	t.Run("successor refused because the broker ended the grant first", func(t *testing.T) {
 		t.Parallel()
 		// The broker ends the replaced grant as the successor request reaches it, as a broker
