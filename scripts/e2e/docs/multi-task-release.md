@@ -151,7 +151,8 @@ The gates each check waits on, where a release lacks them:
 
 - `p-done-once`: a release that writes P `done` more than once, or before its last child closed, fails it.
 
-- `p-tree-closes-at-once`: a release whose closed root's tree still runs, or whose root lingers for another time than `linger_hours` from its `done` or not at all, fails it, naming `treeRuns`, `admission.trees` or `lingerUntil`. `scripts/e2e/lib/tmux-proof-tree-close.test.ts` holds the judge's cases: the state of a recorded run, and a control for each of those faults.
+- `p-tree-closes-at-once`: a release whose closed root's tree still runs, or whose root lingers for another time than `linger_hours` from its `done` or not at all, fails it, naming `treeRuns`, `admission.trees` or `lingerUntil`.
+  `scripts/e2e/lib/tmux-proof-tree-close.test.ts` holds the judge's cases: the state of a recorded run, and a control for each of those faults.
 
 A run at a release that lacks a gate is the control of each check that gate decides and that the run judges: the check fails there for the reason it exists.
 A check that a release's earlier failure leaves unjudged has no control in that run.
