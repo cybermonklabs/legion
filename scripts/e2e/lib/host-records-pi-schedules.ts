@@ -35,7 +35,7 @@ import {
 import { killInTheSave } from "./host-records-pi-kill-in-save";
 import { toldOnReturn } from "./host-records-pi-gap";
 import { piBehindAPicture } from "./host-records-pi-behind-a-picture";
-import { piStopMeetsACard } from "./host-records-pi-card-at-a-stop";
+import { piStopMeetsACard, piStopMeetsACardThatWorksOn } from "./host-records-pi-card-at-a-stop";
 import { piCorrectedThenStopped } from "./host-records-pi-corrected-stop";
 import {
   piCorrectedWords,
@@ -314,6 +314,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   },
   { case: "origin", name: "session-dispatch-collision", placement: ["local"] },
   { case: "stop", name: "meets-a-card", placement: ["local"], run: piStopMeetsACard },
+  { case: "stop", name: "meets-a-card-that-works-on", placement: ["local"], run: piStopMeetsACardThatWorksOn },
   {
     case: "stop",
     name: "corrected-then-stopped",
