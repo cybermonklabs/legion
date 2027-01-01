@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { LedgerState } from "../src/delivery-ledger";
-import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../src/host/follows";
 import {
   type ActOutcome,
   type ExploreRun,
   explore,
   judge,
   type Observation,
+  playSteps,
   removable,
   type ScheduleEntry,
   type StepOutcome,
@@ -20,6 +20,7 @@ const ALPHA = "notifications.team.alpha";
 const BRAVO = "notifications.team.bravo";
 const QUALIFIED = "notifications.dispatch.issue.INFRA.INFRA-7";
 const LEGACY = "notifications.dispatch.issue.INFRA-7";
+const ALLOWANCE_MS = 2_000;
 const SHORT_KEY = "github.example-org.example-repo";
 const FULL_KEY = "notifications.github.example-org.example-repo";
 
@@ -339,8 +340,8 @@ describe("what a Dispatch removal may end", () => {
   test("it ends a follow made up to the clock allowance after the removal was stored, and no later one", () => {
     const ended = (storedAt: number) => removable([start("p1"), follow], [LEGACY], storedAt);
     expect({
-      within: ended(FOLLOWED_AT - FOLLOW_CLOCK_ALLOWANCE_MS),
-      beyond: ended(FOLLOWED_AT - FOLLOW_CLOCK_ALLOWANCE_MS - 1),
+      within: ended(FOLLOWED_AT - ALLOWANCE_MS),
+      beyond: ended(FOLLOWED_AT - ALLOWANCE_MS - 1),
     }).toEqual({ within: [LEGACY], beyond: [] });
   });
 
@@ -356,6 +357,70 @@ describe("what a Dispatch removal may end", () => {
       failedUnfollow: endedAfter("unfollow", "failed"),
       unfollow: endedAfter("unfollow", "removed"),
     }).toEqual({ failedFollow: [LEGACY], failedUnfollow: [LEGACY], unfollow: [] });
+  });
+});
+
+describe("a follow made while the message of an older removal still waits", () => {
+  const STORED_AT = 10_000;
+  const played = (
+    parts: {
+      readonly followedAt?: number;
+      readonly names?: readonly string[];
+      readonly arrival?: number;
+      readonly session?: string;
+      readonly again?: number;
+      readonly restarted?: boolean;
+    } = {}
+  ) => {
+    const { followedAt = STORED_AT + ALLOWANCE_MS, arrival = 2, again, restarted } = parts;
+    const unfollow = call(arrival, "p1", "unsubscribe", [T]);
+    const follow = call(arrival === 2 ? 1 : 2, "p1", "subscribe", [T], {
+      status: arrival === 2 ? 200 : 503,
+    });
+    return found({
+      schedule: [
+        start("p1"),
+        {
+          kind: "removal",
+          process: "p1",
+          session: parts.session ?? SESSION,
+          topics: [],
+          message: { topics: parts.names ?? [T], storedAt: STORED_AT },
+          at: STORED_AT,
+          calls: 1,
+        },
+        act("follow", "p1", arrival === 2 ? 1 : 2, [T], { at: followedAt }),
+        ...(again === undefined ? [] : [act("follow", "p1", 2, [T], { at: again })]),
+        ...(restarted === true ? [crash("p1"), start("p2")] : []),
+      ],
+      log: [call(0, "p1", "subscribe", []), follow, unfollow].sort((a, b) => a.index - b.index),
+      row: { topics: [AGENT] },
+      hosts: restarted === true ? [{ process: "p2", followed: [AGENT] }] : [],
+    });
+  };
+  const LOST = [["followed-survives", T]];
+
+  test("may be ended by it up to the allowance after the removal was stored, also as a restarted host shows it", () => {
+    expect({ live: played(), restarted: played({ restarted: true }) }).toEqual({
+      live: [],
+      restarted: [],
+    });
+  });
+
+  test("is a violation past the allowance, and where a later follow was made past it", () => {
+    const late = STORED_AT + ALLOWANCE_MS + 1;
+    expect({ late: played({ followedAt: late }), again: played({ again: late }) }).toEqual({
+      late: LOST,
+      again: LOST,
+    });
+  });
+
+  test("is a violation where the removal's call came before the follow, or the message names another topic or is another session's", () => {
+    expect({
+      before: played({ arrival: 1 }),
+      other: played({ names: [ALPHA] }),
+      elsewhere: played({ session: "ses_else" }),
+    }).toEqual({ before: LOST, other: LOST, elsewhere: LOST });
   });
 });
 
@@ -996,6 +1061,104 @@ describe("after each restart the followed set matches the user's last action per
   });
 });
 
+describe("one step beside a follow that was left out", () => {
+  const leftOut = act("follow", "p1", 0, [T], { outcome: "left-out" });
+
+  test("a second follow does not excuse it", () => {
+    const again = act("follow", "p1", 1, [T], { outcome: "left-out" });
+    expect(found({ schedule: [start("p1"), leftOut, again] })).toEqual([
+      ["follow-counts", T],
+      ["follow-counts", T],
+    ]);
+  });
+
+  test("an unfollow asked for after its answer does not hide it, since the judge looks after each step", async () => {
+    const acts = { follow: leftOut, unfollow: act("unfollow", "p1", 1, [T]) };
+    const schedule = [start("p1")];
+    const run: ExploreRun = {
+      options: () => Object.keys(acts),
+      play: async (id) => {
+        schedule.push(id === "follow" ? acts.follow : acts.unfollow);
+      },
+      observe: async (drained) => observed({ schedule: [...schedule], drained }),
+      drain: async () => true,
+      close: async () => undefined,
+    };
+    const kept = await playSteps(run, ["follow", "unfollow"]);
+    expect(kept.map(({ invariant, sequence }) => [invariant, sequence])).toEqual([
+      ["follow-counts", ["follow"]],
+    ]);
+  });
+
+  test("a removal that was stored before the follow does not excuse it", () => {
+    const pending = act("follow", "p1", 0, [T], { at: 600_000, outcome: "pending" });
+    const stale: ScheduleEntry = {
+      kind: "removal",
+      process: "p1",
+      topics: removable([pending], [T], 0),
+      at: 600_000,
+      calls: 1,
+    };
+    expect(found({ schedule: [start("p1"), leftOut, stale] })).toEqual([["follow-counts", T]]);
+  });
+});
+
+describe("one step beside a topic that an answered removal took off before", () => {
+  const twice = [
+    start("p1"),
+    act("unfollow", "p1", 1, [T]),
+    act("unfollow", "p1", 2, [T], { outcome: "owed" }),
+  ];
+  const sent = [call(0, "p1", "subscribe", [T]), call(1, "p1", "unsubscribe", [T])];
+  const unanswered = (index: number) => call(index, "p1", "unsubscribe", [T], { status: 503 });
+  const judged = (schedule: readonly ScheduleEntry[], log: readonly Arrival[]) =>
+    found({ schedule, log, row: { topics: [AGENT, T] }, durable: { state: { topics: [] } } });
+
+  test("a subscribe that was sent before the second unfollow and applied after it is reported", () => {
+    const late = call(2, "p1", "subscribe", [T], { appliedAt: 90 });
+    const schedule = [...twice.slice(0, 2), act("unfollow", "p1", 3, [T], { outcome: "owed" })];
+    expect(judged(schedule, [...sent, late, unanswered(3)])).toContainEqual([
+      "settles-what-was-sent",
+      T,
+    ]);
+  });
+
+  test("a subscribe of the same process that was sent after the second unfollow is reported", () => {
+    const after = call(3, "p1", "subscribe", [T]);
+    expect(judged(twice, [...sent, unanswered(2), after])).not.toEqual([]);
+  });
+
+  test("a subscribe of a later process is reported", () => {
+    const after = call(3, "p2", "subscribe", [T]);
+    const schedule = [...twice, crash("p1", { topics: [] }), start("p2")];
+    expect(judged(schedule, [...sent, unanswered(2), after])).not.toEqual([]);
+  });
+});
+
+describe("one step beside the act of another session", () => {
+  test("an act that names no session counts for the judged one", () => {
+    expect(
+      found({
+        schedule: [start("p1"), act("follow", "p1", 0, [T])],
+        log: [call(0, "p1", "subscribe", [T], { status: 503 })],
+        row: { topics: [AGENT] },
+      })
+    ).toEqual([["followed-survives", T]]);
+  });
+
+  test("a move away and back does not excuse a loss of what was followed before it", () => {
+    const own = act("follow", "p1", 0, [T], { session: SESSION });
+    const other = act("unfollow", "p1", 1, [T], { session: "ses_else" });
+    expect(
+      found({
+        schedule: [start("p1"), own, other],
+        log: [call(0, "p1", "subscribe", [T]), call(1, "p1", "unsubscribe", [T])],
+        row: { topics: [AGENT] },
+      })
+    ).toEqual([["followed-survives", T]]);
+  });
+});
+
 describe("the explorer", () => {
   const toy = (drainEnds = true): ExploreRun => {
     const schedule: ScheduleEntry[] = [start("p1")];
@@ -1052,6 +1215,21 @@ describe("the explorer", () => {
       played: 4,
       found: ["settles-what-was-sent"],
     });
+  });
+
+  test("leaves out only the finding that the caller knows, and plays on", async () => {
+    const { played, found: kept } = await explore({
+      depth: 3,
+      samples: 0,
+      length: 0,
+      seed: 1,
+      isKnown: ({ sequence }) => sequence.join() === "owe,answer",
+      open: async () => toy(),
+    });
+    const sequences = kept["settles-what-was-sent"]?.map(({ sequence }) => sequence.join());
+    expect({ played, known: sequences?.includes("owe,answer"), others: sequences?.length }).toEqual(
+      { played: 27, known: false, others: 5 }
+    );
   });
 
   test("a drain that did not come to its end is a finding of its schedule", async () => {

@@ -3,6 +3,7 @@ import {
   type ActOutcome,
   type ExploreRun,
   explore,
+  judge,
   type MailView,
   playSteps,
   recordStep,
@@ -252,6 +253,7 @@ function openRun(run: number): ExploreRun {
       session: sessionID,
       saves: savedLists(records(sessionID)).length,
       topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt, sessionID),
+      message: { topics: expandSubscriptionTopics([ISSUE]), storedAt },
       named: [ISSUE],
       at: process.now(),
       calls: model.log().length,
@@ -456,6 +458,29 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     expect(runs).toBe(ALPHABET.length)
   })
 
+  test.each([
+    { wait: [], what: "at once may be ended by it", stays: false },
+    { wait: ["advance:3000"], what: "3 s later stays", stays: true },
+  ])(
+    "a follow made while the message of an older removal still waits: one made $what",
+    async ({ wait, stays }) => {
+      const run = await opening(1)
+      try {
+        for (const step of ["p1:reconnect", "p1:dispatch-removal", ...wait, "p1:follow:issue"]) {
+          await run.play(step)
+        }
+        await run.drain()
+        const seen = await run.observe(true)
+        expect({ stays: seen.row?.topics.includes(ISSUE), found: judge(seen) }).toEqual({
+          stays,
+          found: [],
+        })
+      } finally {
+        await run.close()
+      }
+    },
+  )
+
   test("a topic followed again in a second process stays followed after a third one starts and both have ended", async () => {
     expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([])
   })
@@ -497,8 +522,9 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     ["p1:follow:base", "p1:unfollow:issue"],
     ["p1:follow:base", "p1:unfollow:twin"],
     ["p1:follow:base", "p1:dispatch-removal"],
+    ["p1:follow:base", "p1:unfollow:base", "p1:unfollow:issue"],
   ])(
-    "a removal beside or between follows is judged by what was asked for last: %s %s",
+    "a removal beside or between follows is judged by what was asked for last: %s %s %s",
     async (...steps: readonly unknown[]) => {
       expect(
         await playSteps(

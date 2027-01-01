@@ -5,6 +5,8 @@ import {
   type ExploreRun,
   explore,
   type HostView,
+  judge,
+  type Kept,
   type MailView,
   playSteps,
   recordStep,
@@ -77,6 +79,25 @@ const ROLE = "reviewer";
 
 type Act = Extract<ScheduleEntry, { readonly kind: "follow" | "unfollow" }>;
 
+const REPEATED_FOLLOW = [
+  "advance:4000",
+  "p1:follow:issue",
+  "p1:visit",
+  "lag:p1:-500",
+  "lag:p1:-2000",
+  "p1:dispatch-removal",
+] as const;
+
+function isRepeatedFollowLoss({ invariant, topic, read, sequence }: Kept): boolean {
+  return (
+    invariant === "followed-survives" &&
+    read === "p1's unsubscribe removed it after p1's follow" &&
+    topic !== undefined &&
+    names(expandSubscriptionTopics([ISSUE]), [topic]) &&
+    sequence.join() === REPEATED_FOLLOW.join()
+  );
+}
+
 const SCHEDULER_CHOICE = /^(call|frame|timer|advance|lag|kill):/;
 
 function names(list: unknown, topics: readonly string[]): boolean {
@@ -87,14 +108,14 @@ function names(list: unknown, topics: readonly string[]): boolean {
 function outcomeOf(
   kind: "follow" | "unfollow",
   topics: readonly string[],
-  { details }: ToolResult,
+  { details, isError }: ToolResult,
   isFollowOpen: boolean
 ): ActOutcome {
   if (kind === "follow") {
     if (names(details.added, topics) || names(details.already, topics)) return "followed";
-    const { added, refused, registration_error: error } = details;
+    const { refused, registration_error: error } = details;
     const isRefused = Array.isArray(refused) && refused.length > 0;
-    return Array.isArray(added) && error === undefined && !isRefused ? "left-out" : "failed";
+    return isError === true || error !== undefined || isRefused ? "failed" : "left-out";
   }
   const { removed, kept, registration_error: error } = details;
   if (names(removed, topics)) return error === undefined ? "removed" : "owed";
@@ -249,6 +270,7 @@ function openRun(run: number): ExploreRun {
       session: sessionID,
       saves: savedListsIn(entries).length,
       topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt, sessionID),
+      message: { topics: expandSubscriptionTopics([ISSUE]), storedAt },
       named: [ISSUE],
       at: now(),
       calls: model.log().length,
@@ -449,8 +471,9 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     ["p1:follow:base", "p1:unfollow:issue"],
     ["p1:follow:base", "p1:unfollow:twin"],
     ["p1:follow:base", "p1:dispatch-removal"],
+    ["p1:follow:base", "p1:unfollow:base", "p1:unfollow:issue"],
   ])(
-    "a removal beside or between follows is judged by what was asked for last: %s %s",
+    "a removal beside or between follows is judged by what was asked for last: %s %s %s",
     async (...steps) => {
       expect(
         await playSteps(
@@ -460,6 +483,59 @@ describe("the explorer over Pi hosts in simulated processes", () => {
       ).toEqual([]);
     }
   );
+
+  test.each([
+    { wait: [], what: "at once may be ended by it", stays: false },
+    { wait: ["advance:3000"], what: "3 s later stays", stays: true },
+  ])(
+    "a follow made while the message of an older removal still waits: one made $what",
+    async ({ wait, stays }) => {
+      const run = await opening(1);
+      try {
+        for (const step of ["p1:reconnect", "p1:dispatch-removal", ...wait, "p1:follow:issue"]) {
+          await run.play(step);
+        }
+        await run.drain();
+        const seen = await run.observe(true);
+        expect({ stays: names(seen.row?.topics, [ISSUE]), found: judge(seen) }).toEqual({
+          stays,
+          found: [],
+        });
+      } finally {
+        await run.close();
+      }
+    }
+  );
+
+  test("the one loss that the search knows: a topic followed a second time, before a move and a clock set back twice, ends by a removal stored after it", async () => {
+    const play = async (steps: readonly string[]) => await playSteps(await opening(1), steps);
+    const kept = await play(REPEATED_FOLLOW);
+    const longer = await play([...REPEATED_FOLLOW, "advance:"]);
+    const shorter: Kept[] = [];
+    for (const at of [0, 1, 2, 4]) shorter.push(...(await play(REPEATED_FOLLOW.toSpliced(at, 1))));
+    expect({
+      known: kept.filter(isRepeatedFollowLoss).map(({ topic }) => topic),
+      others: kept.filter((each) => !isRepeatedFollowLoss(each)),
+      longer: longer.map(isRepeatedFollowLoss),
+      shorter,
+    }).toEqual({
+      known: [TOPICS.base, TOPICS.issue],
+      others: [],
+      longer: [false, false],
+      shorter: [],
+    });
+  });
+
+  test("a follow's answer without an error that names no topic as followed counts as left out", () => {
+    const answered = (answer: Partial<ToolResult>) =>
+      outcomeOf("follow", [TEAM], { content: [], details: {}, ...answer }, false);
+    expect({
+      bare: answered({}),
+      error: answered({ isError: true }),
+      registration: answered({ details: { added: [], registration_error: "no answer" } }),
+      refused: answered({ details: { added: [], refused: [TEAM] } }),
+    }).toEqual({ bare: "left-out", error: "failed", registration: "failed", refused: "failed" });
+  });
 
   test("a topic followed again in a second process stays followed after a third one starts and both have ended", async () => {
     expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([]);
@@ -489,7 +565,11 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     async () => {
       useRowGuard(EXPLORE_GUARD_MS);
       let runs = 0;
-      const { found } = await explore({ ...EXPLORE, open: () => opening(++runs) });
+      const { found } = await explore({
+        ...EXPLORE,
+        isKnown: isRepeatedFollowLoss,
+        open: () => opening(++runs),
+      });
       expect(found).toEqual({});
     }
   );
