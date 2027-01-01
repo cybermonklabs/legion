@@ -335,8 +335,9 @@ func TestAReadThatGoesOnFailingHasOneRetryWaiting(t *testing.T) {
 }
 
 // TestAHubWhoseReadOfTheEventsFailsReadsThemAgain: one read of the events fails in the hub alone, and
-// the next event commits while the hub's listener is away, so no notice brings it. The hub reads again
-// a second after the failure, and the open board shows the event.
+// the next event commits while nothing wakes the hub for it: its process no longer looks at the event
+// log (events.LogWaker), and its listener is away. The hub reads again a second after the failure, and
+// the open board shows the event.
 func TestAHubWhoseReadOfTheEventsFailsReadsThemAgain(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -345,6 +346,7 @@ func TestAHubWhoseReadOfTheEventsFailsReadsThemAgain(t *testing.T) {
 	gate := storetest.NewStatementGate()
 	rig := testserver.HubOnStore(t, handler, database, deps, storetest.TracedStore(t, database, gate), clock, nil)
 	conn, snapshot := openBoard(t, rig)
+	rig.Notices.StopWaker()
 	rig.SettlePastQuiet(t)
 
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
