@@ -324,7 +324,7 @@ func (t *sessionCredentialTransport) send(r *http.Request) (*http.Response, bool
 	signer := t.signed
 	t.mu.Unlock()
 	resp, err := signer.RoundTrip(authorizedCredentialRequest(r, access.token.AccessToken))
-	inactive := err == nil && refusedAsNotActive(resp)
+	inactive := err == nil && resp.StatusCode == http.StatusUnauthorized
 	if inactive && !access.tokenFile {
 		t.credential.drop(r.Context(), access)
 	}
