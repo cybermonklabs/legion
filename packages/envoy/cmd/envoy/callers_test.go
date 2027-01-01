@@ -178,12 +178,13 @@ func (c formCheck) retires(command string) bool {
 	return slices.ContainsFunc(c.table, func(row clikit.MigrationRow) bool { return retiresCommand(row, command) })
 }
 
-// tableRefusal gives the lines of the program's own refusal of args by its migration table, in the
-// order it prints them: refuseOldForm through Before, or, for a word that a group does not know,
-// groupRefusal through GroupError, which the program reaches only once the group's flags parse.
-// group is that group, where the words reach one and its flags parse, and words are the words that
-// the parse leaves after it; the check's problem has already made both. It gives nil where the
-// program refuses nothing by the table.
+// tableRefusal gives the lines of the program's own refusal of args (refusalLines), in the order it
+// prints them. It asks Before, which runs refuseOldForm, the refusal by the migration table, and,
+// where that refuses nothing, refuseSourceEnvoy, which reads no table. Where Before refuses nothing
+// and the words reach a group whose flags parse and leave words after it, it asks GroupError,
+// groupRefusal, which the program reaches only there and which refuses a word after envoy role by
+// the table. group and words are that group and those words, from the Find and the strict parse
+// that the check's problem has already made. It gives nil where neither refuses args.
 func (c formCheck) tableRefusal(args []string, group *cobra.Command, words []string) []string {
 	if c.program == nil {
 		return nil
@@ -199,9 +200,11 @@ func (c formCheck) tableRefusal(args []string, group *cobra.Command, words []str
 	return refusalLines(refusal)
 }
 
-// refusalLines gives the lines that envoy prints for a usage refusal, in its order: each problem,
-// then each line of its hint. A table refusal puts its header in the problems and the new forms
-// and notes in the hint, one to a line.
+// refusalLines gives the lines of a usage refusal that envoy prints, in its order: each problem,
+// then each non-empty line of its hint. It leaves out what envoy adds as it prints any usage
+// refusal (clikit's refuse): the detail "<command> was not called: <n> problems" above the lines,
+// and the hint lines "Allowed flags: ..." and "Example: ..." below them. A table refusal puts its
+// header in the problems and the new forms and notes in the hint, one to a line.
 func refusalLines(refusal *clikit.CommandError) []string {
 	lines := slices.Clone(refusal.Problem.Problems)
 	for line := range strings.SplitSeq(refusal.Problem.Hint, "\n") {
@@ -1059,7 +1062,8 @@ func TestAnAgreementExceptionExcusesOnlyItsOwnDisagreement(t *testing.T) {
 }
 
 // TestProgramRefusesQuotesTheTableRefusal holds the reason that the agreement test prints to the
-// problems that envoy prints for an old form and for a bare envoy role.
+// lines that envoy prints for an old form and for a bare envoy role (refusalLines): each problem,
+// then each line of the hint, such as the new form and the note of envoy ps --json.
 func TestProgramRefusesQuotesTheTableRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
