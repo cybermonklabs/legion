@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { linkedGitHubItem, linkedReceiptMatches } from "../../lib/act-linked.ts";
+import { attestedDispatchOrigin } from "../../lib/act-request.ts";
 import { matchesActText } from "../../lib/act-state.ts";
 import type { ActCheck, ActContext, ActWrite, PreparedAct } from "../../lib/act-types.ts";
 import {
@@ -134,9 +135,17 @@ function completeAnswer(answer: unknown) {
   );
 }
 
+function readAttestedDispatchAct({ config }: ActContext): Read {
+  const origin = attestedDispatchOrigin();
+  return (path) => {
+    attestedDispatchOrigin(origin);
+    return readAsDispatchOwner(config, path);
+  };
+}
+
 export async function verifyDispatchAct(
   ctx: ActContext,
-  get: Read = (path) => readAsDispatchOwner(ctx.config, path)
+  get: Read = readAttestedDispatchAct(ctx)
 ): Promise<DispatchActCheck> {
   const target = targetOf(ctx);
   const path = `/api/v1/asks/${target.id}`;

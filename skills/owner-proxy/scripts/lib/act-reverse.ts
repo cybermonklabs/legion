@@ -109,7 +109,15 @@ export async function sendGitHubReversal(
         return { status: "settled" };
     }
     refusal = "GitHub did not confirm the stale act was still safe to reverse.";
-  } else {
+  }
+  if (
+    !refusal &&
+    source.kind === "deployments" &&
+    !(await refreshGitHubUndo({ ...context, entry: sending }, request, read).catch(() => false))
+  ) {
+    refusal = "The last source read did not confirm the replacement approval and pending gate.";
+  }
+  if (!refusal) {
     try {
       await recheckGitHubSendAuthority(ledger, config, source, sending, grant, authorization.scope);
     } catch (error) {
@@ -118,13 +126,6 @@ export async function sendGitHubReversal(
           ? error.message
           : "The act's authority could not be confirmed before reversing.";
     }
-  }
-  if (
-    !refusal &&
-    source.kind === "deployments" &&
-    !(await refreshGitHubUndo({ ...context, entry: sending }, request, read).catch(() => false))
-  ) {
-    refusal = "The last source read did not confirm the replacement approval and pending gate.";
   }
   if (refusal) {
     await transitionAct(ledger, sending, session, "stale_caught", {

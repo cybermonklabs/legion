@@ -20,7 +20,13 @@ import {
 } from "./act-dispatch-write.ts";
 import { finishAct, reportAct } from "./act-finish.ts";
 import { brokerCommand, writeCredential, writeGrant } from "./act-grant.ts";
-import { authenticatedAct, credentialEnv, decodeActRead, dispatchOrigin } from "./act-request.ts";
+import {
+  attestedDispatchOrigin,
+  authenticatedAct,
+  credentialEnv,
+  decodeActRead,
+  dispatchOrigin,
+} from "./act-request.ts";
 import { sendGitHubReversal } from "./act-reverse.ts";
 import {
   type ActResult,
@@ -38,6 +44,7 @@ import { field, stringField } from "./json.ts";
 import { recordedJudgeSample } from "./judge-records.ts";
 import { type Ledger, LedgerConflictError, openLedger } from "./ledger.ts";
 import { requireCurrentLedger, withLedgerLocationLock } from "./lifecycle-location.ts";
+import { isolatedReportOrigin } from "./report-destination.ts";
 
 export async function sendIntent(
   config: ProxyConfig,
@@ -48,9 +55,19 @@ export async function sendIntent(
   const ledger = openLedger(requireCurrentLedger(config));
   const grant = name && writeGrant(config, await ledger.readDays(), name);
   if (service === "dispatch" && grant) {
-    const failure = await dispatchActRouteFailure(entry.kind, dispatchOrigin(), (path) =>
-      readAsDispatchOwner(config, path)
-    );
+    const origin = isolatedReportOrigin();
+    if (!origin)
+      return cancelBeforeSend(
+        config,
+        ledger,
+        entry,
+        session,
+        "Acts require an attested Dispatch origin"
+      );
+    const failure = await dispatchActRouteFailure(entry.kind, origin, (path) => {
+      attestedDispatchOrigin(origin);
+      return readAsDispatchOwner(config, path);
+    });
     if (failure) return cancelBeforeSend(config, ledger, entry, session, failure);
   }
   const result =
@@ -308,22 +325,6 @@ async function runReleased(
       return cancelPreparation(config, ledger, sending, session, refreshed, true);
     if (refreshed.observed_attempt !== undefined)
       sending = { ...sending, write_observed_attempt: refreshed.observed_attempt };
-    try {
-      await recheckGitHubSendAuthority(
-        ledger,
-        config,
-        previous,
-        sending,
-        grant,
-        authorization.scope
-      );
-    } catch (error) {
-      const refusal =
-        error instanceof ActAuthorityChanged
-          ? error
-          : new ActAuthorityChanged("The act's authority could not be confirmed before sending.");
-      return cancelBeforeSend(config, ledger, sending, session, refusal.message, refusal.cause);
-    }
     if (previous.kind === "deployments" && prepared.write.body.state === "rejected") {
       const finalGate = await refreshDeploymentRejection(
         { ...context, entry: sending },
@@ -343,6 +344,22 @@ async function runReleased(
           },
           true
         );
+    }
+    try {
+      await recheckGitHubSendAuthority(
+        ledger,
+        config,
+        previous,
+        sending,
+        grant,
+        authorization.scope
+      );
+    } catch (error) {
+      const refusal =
+        error instanceof ActAuthorityChanged
+          ? error
+          : new ActAuthorityChanged("The act's authority could not be confirmed before sending.");
+      return cancelBeforeSend(config, ledger, sending, session, refusal.message, refusal.cause);
     }
   }
   let row = sending;

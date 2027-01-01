@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { recoverDispatchCheckpoint } from "../../../skills/owner-proxy/scripts/lib/act-dispatch-write.ts";
 import { finishAct } from "../../../skills/owner-proxy/scripts/lib/act-finish.ts";
+import { sendIntent } from "../../../skills/owner-proxy/scripts/lib/act-send.ts";
 import { transitionAct } from "../../../skills/owner-proxy/scripts/lib/act-state.ts";
 import { dispatchCreateKey } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
@@ -16,6 +18,7 @@ import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-forma
 import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { appendDecideMeasurements } from "./fixtures/decide-measurements.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const session = "fixture-recovery";
 const ask = "3adeca22-e1b7-4de6-aab5-55d3e1a47111";
@@ -153,9 +156,11 @@ test.each([
   ["partial content", 206, JSON.stringify(missing), false],
   ["not found", 404, JSON.stringify({ code: "NOT_FOUND", error: "ask not found" }), false],
   ["service failure", 503, JSON.stringify(missing), false],
+  ["unattested origin", 200, JSON.stringify(missing), false],
+  ["parent refuses an unattested Dispatch catalogue", 200, JSON.stringify(missing), false],
 ] as const)(
   "Dispatch recovery replays only after a complete read: %s",
-  async (_, status, body, replay) => {
+  async (scenario, status, body, replay) => {
     const directory = await mkdtemp(join(tmpdir(), "act-recovery-read-"));
     const calls: { path: string; method: string; key: string | null; body: string }[] = [];
     const server = Bun.serve({
@@ -176,11 +181,31 @@ test.each([
         );
       },
     });
-    const previous = process.env.DISPATCH_URL;
-    const previousState = process.env.XDG_STATE_HOME;
-    process.env.DISPATCH_URL = server.url.origin;
-    process.env.XDG_STATE_HOME = directory;
+    const restore = captureEnvironment([
+      "DISPATCH_URL",
+      "OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION",
+      "PATH",
+      "XDG_STATE_HOME",
+    ]);
+    const parent = scenario === "parent refuses an unattested Dispatch catalogue";
+    const unattested = parent || scenario === "unattested origin";
+    const readGrant = join(directory, "read-grant");
+    Object.assign(process.env, {
+      PATH: `${directory}:${process.env.PATH}`,
+      XDG_STATE_HOME: directory,
+      DISPATCH_URL: server.url.origin,
+    });
     try {
+      if (unattested) {
+        delete process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION;
+        await writeFile(
+          join(directory, "agent-secrets"),
+          `#!/bin/sh\nprintf requested > '${readGrant}'\nexit 60\n`,
+          { mode: 0o700 }
+        );
+      } else {
+        Object.assign(process.env, attestDispatchFixture(directory, server.url.origin));
+      }
       const path = join(directory, "proxy.json");
       await Bun.write(
         path,
@@ -195,7 +220,7 @@ test.each([
             code_owner_reviews: "off",
             deployments: "off",
           },
-          credentials: { dispatch: { write: "FIXTURE_WRITE" } },
+          credentials: { dispatch: { read: "FIXTURE_READ", write: "FIXTURE_WRITE" } },
           sample: 0,
         })
       );
@@ -233,6 +258,17 @@ test.each([
         act_text: "Proceed",
         sample: false,
       });
+      if (parent) {
+        const result = await sendIntent(config, intent, session);
+        expect(await Bun.file(readGrant).exists()).toBe(false);
+        expect(calls).toEqual([]);
+        expect(result.status).toBe("cancelled");
+        expect((await ledger.readDays()).find(({ id }) => id === result.entry)).toMatchObject({
+          reason: "Acts require an attested Dispatch origin",
+          state: "retry",
+        });
+        return;
+      }
       const saved = {
         path: `${readPath}/answer`,
         key: dispatchCreateKey("act", intent.id),
@@ -253,11 +289,16 @@ test.each([
         "fixture-bearer"
       );
       const rows = await ledger.readDays();
-      expect(calls).toEqual([
-        { path: "/auth/whoami", method: "GET", key: null, body: "" },
-        { path: readPath, method: "GET", key: null, body: "" },
-        ...(replay ? [{ ...saved, method: "POST" }] : []),
-      ]);
+      expect(calls).toEqual(
+        unattested
+          ? []
+          : [
+              { path: "/auth/whoami", method: "GET", key: null, body: "" },
+              { path: readPath, method: "GET", key: null, body: "" },
+              ...(replay ? [{ ...saved, method: "POST" }] : []),
+            ]
+      );
+      if (unattested) expect(await Bun.file(readGrant).exists()).toBe(false);
       expect(result.status).toBe(replay ? "cancelled" : "unknown");
       if (replay)
         expect(rows.find(({ id }) => id === result.entry)).toMatchObject({
@@ -276,10 +317,7 @@ test.each([
             ]
       );
     } finally {
-      if (previous === undefined) delete process.env.DISPATCH_URL;
-      else process.env.DISPATCH_URL = previous;
-      if (previousState === undefined) delete process.env.XDG_STATE_HOME;
-      else process.env.XDG_STATE_HOME = previousState;
+      restore();
       server.stop(true);
       await rm(directory, { recursive: true, force: true });
     }

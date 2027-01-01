@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,15 +8,21 @@ import {
 } from "../../../skills/owner-proxy/scripts/kinds/github/act-deployment.ts";
 import * as githubActs from "../../../skills/owner-proxy/scripts/kinds/github/acts.ts";
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
-import { transitionAct } from "../../../skills/owner-proxy/scripts/lib/act-state.ts";
+import { runReleasedAct } from "../../../skills/owner-proxy/scripts/lib/act-send.ts";
+import {
+  actText as releasedActText,
+  transitionAct,
+} from "../../../skills/owner-proxy/scripts/lib/act-state.ts";
 import type {
   ActContext,
   ActWrite,
   PreparedAct,
 } from "../../../skills/owner-proxy/scripts/lib/act-types.ts";
-import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { loadConfig, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { appendDecideMeasurements } from "./fixtures/decide-measurements.ts";
 
 const { prepareGitHubAct, verifyGitHubAct, verifyGitHubUndo } = githubActs;
 
@@ -440,6 +446,221 @@ test.each(["forward", "compensating"] as const)(
     const originalJobRead = reads.indexOf(originalJobs);
     expect(originalJobRead).toBeGreaterThanOrEqual(0);
     expect(reads.slice(originalJobRead + 1)).toContain(replacementHistory);
+  }
+);
+
+test.each(["send", "reverse"] as const)(
+  "released deployment %s refuses a stop recorded during the final gate read",
+  async (operation) => {
+    const directory = await mkdtemp(join(tmpdir(), "owner-proxy-deployment-stop-"));
+    const fetch = globalThis.fetch;
+    const originalPath = process.env.PATH;
+    const originalState = process.env.XDG_STATE_HOME;
+    try {
+      const f = fixture();
+      f.plantApprovedReplacement();
+      const project = "DEMO";
+      const grant = { name: "FIXTURE_GITHUB_WRITE", id: "fixture-grant" };
+      const credential = "fixture-github-credential";
+      const configPath = join(directory, "proxy.json");
+      const ledgerPath = join(directory, "ledger.md");
+      await Bun.write(
+        configPath,
+        JSON.stringify({
+          owner: config.owner,
+          ledger: ledgerPath,
+          report_to: `file:${join(directory, "reports.jsonl")}`,
+          model: "fixture",
+          kinds: {
+            approvals: "off",
+            questions: "off",
+            code_owner_reviews: "off",
+            deployments: "decide",
+          },
+          github,
+          credentials: { github: { example: { write: grant.name } } },
+        })
+      );
+      await writeFile(
+        join(directory, "dispatch"),
+        `#!/bin/sh
+[ "$#" = 3 ] && [ "$1" = api ] && [ "$2" = --path ] && [ "$3" = /api/v1/projects ] || exit 4
+printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: repo }])}'\n`,
+        { mode: 0o700 }
+      );
+      process.env.PATH = directory;
+      process.env.XDG_STATE_HOME = directory;
+      const loaded = loadConfig(configPath);
+      const ledger = openLedger(ledgerPath);
+      const { session } = entry;
+      const kind = "deployments";
+      const append = (fields: Record<string, unknown>) =>
+        ledger.append(newEntry({ session, actor: session, ...fields }));
+      await appendDecideMeasurements(ledger, loaded, kind, session);
+      const start = await append({ type: "start", kind: "proxy", state: "active" });
+      await append({
+        type: "grant_status",
+        kind: "proxy",
+        start_id: start.id,
+        config_at: loaded.changed_at,
+        read_grants: { [grant.name]: "fixture-read-grant" },
+        read_grant_expiries: { [grant.name]: null },
+        write_grants: { [grant.name]: grant.id },
+        write_grant_expiries: { [grant.name]: null },
+      });
+      const intent = newEntry({
+        ...entry,
+        id: undefined,
+        at: undefined,
+        project,
+        state: "intent",
+        mode: "decide",
+      });
+      const boundIntent = { ...intent, intent_id: intent.id };
+      let source: ProxyEntry;
+      let undo: ActWrite | undefined;
+      if (operation === "send") {
+        const depends_on = { item: newItem, revision: newRevision };
+        await append({
+          ...depends_on,
+          type: "confirmed",
+          kind,
+          project,
+          mode: "decide",
+          action: "approve",
+          judge_session: session,
+          token_id: "fixture-replacement-token",
+          source_id: "fixture-replacement-approval",
+          read_back: { review: f.history.get(42)?.[0] },
+        });
+        await append({
+          type: "sample_draw",
+          kind,
+          project,
+          item: oldItem,
+          revision: oldRevision,
+          mode: "decide",
+          rate: 0,
+          sampled: false,
+        });
+        const { revision } = await readJudgeInstructions(loaded, project, await ledger.readDays());
+        source = await ledger.append({
+          ...boundIntent,
+          action: "reject",
+          depends_on,
+          instructions_revision: revision,
+        });
+      } else {
+        const original = {
+          config: loaded,
+          entry: boundIntent,
+          records: [],
+          text: releasedActText(boundIntent),
+        };
+        f.history.set(41, [{ ...approval, comment: original.text }]);
+        f.old.status = "in_progress";
+        const sent = {
+          ...accepted(original).entry,
+          write_source_id: deploymentWriteSourceId(original),
+        };
+        const observed = await verifyGitHubAct({ ...original, entry: sent }, f.read);
+        if (observed.status !== "stale" || !observed.undo)
+          throw new Error("Expected the still-pending original gate to qualify for reversal");
+        undo = observed.undo;
+        source = await append({
+          ...sent,
+          id: undefined,
+          at: undefined,
+          type: "stale_caught",
+          state: "undo_pending",
+          undo_state: "pending",
+          undo_write: undo,
+          read_back: observed.receipt.read_back,
+        });
+      }
+
+      const sendingPhase =
+        operation === "send"
+          ? { type: "sending" }
+          : { type: "stale_caught", state: "undo_pending", undo_state: "sending" };
+      const finalGateRead = operation === "send" ? 3 : 4;
+      const posts: string[] = [];
+      let gateReadsWhileSending = 0;
+      let stopBoundary: unknown;
+      globalThis.fetch = Object.assign(
+        async (input: string | URL | Request, init?: RequestInit) => {
+          const url = new URL(input instanceof Request ? input.url : input);
+          if (url.origin !== "https://api.github.com")
+            throw new Error(`Unexpected origin ${url.origin}`);
+          const route = `${url.pathname}${url.search}`;
+          if (init?.method === "POST") {
+            posts.push(route);
+            return f.send({ path: route, method: "POST", body: JSON.parse(String(init.body)) });
+          }
+          if (route === "/user") return Response.json(owner);
+          const response = await f.read(loaded, repo, route);
+          if (route === actionPath) {
+            const phase = (await ledger.readDays()).findLast(
+              (row) => row.intent_id === source.intent_id
+            );
+            const sending =
+              operation === "send" ? phase?.type === "sending" : phase?.undo_state === "sending";
+            if (sending && ++gateReadsWhileSending === finalGateRead) {
+              stopBoundary = {
+                phase,
+                reads: f.calls.slice(-2),
+                gate: await response.clone().json(),
+              };
+              await append({ type: "stop", kind: "proxy" });
+            }
+          }
+          return response;
+        },
+        { preconnect: fetch.preconnect }
+      );
+      const result = await runReleasedAct(
+        operation,
+        configPath,
+        grant,
+        source.id,
+        session,
+        credential,
+        undo && JSON.stringify(undo)
+      );
+      expect(stopBoundary).toMatchObject({
+        phase: sendingPhase,
+        reads: [`${path}/actions/runs/41`, actionPath],
+        gate: pending,
+      });
+      expect(posts).toEqual([]);
+      const rows = await ledger.readDays();
+      expect(rows.some((row) => row.type === "stop")).toBe(true);
+      const terminal = rows.findLast((row) => row.intent_id === source.intent_id);
+      const reason = "The proxy is stopped";
+      if (operation === "send") {
+        expect(result.status).toBe("cancelled");
+        expect("entry" in result && result.entry).toBe(terminal?.id);
+        expect(terminal).toMatchObject({
+          type: "cancelled",
+          act_failure: "pre_send_failure",
+          reason,
+        });
+      } else {
+        expect(result).toEqual({ status: reason });
+        expect(terminal).toMatchObject({
+          type: "stale_caught",
+          undo_state: "not_sent",
+          undo_reason: reason,
+        });
+      }
+    } finally {
+      globalThis.fetch = fetch;
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+      if (originalState === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = originalState;
+      await rm(directory, { recursive: true, force: true });
+    }
   }
 );
 

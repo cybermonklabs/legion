@@ -20,6 +20,7 @@ import {
 } from "../../../skills/owner-proxy/scripts/lib/lifecycle-location.ts";
 import { actsProgram, bundleActsPrograms } from "./fixtures/acts-programs.ts";
 import { appendDecideMeasurements } from "./fixtures/decide-measurements.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 type CommandReply = [number, Partial<ActResult> & { error?: string }];
 
@@ -357,11 +358,7 @@ for (const scenario of [
       const ledgerPath = join(dir, "ledger.md");
       const noticePath = join(dir, "owner-notice");
       const privateReportPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
-      const attestation = join(dir, "isolated-dispatch-origin");
-      if (staged) {
-        await Bun.write(attestation, server.url.origin);
-        await chmod(attestation, 0o600);
-      }
+      const dispatchEnv = attestDispatchFixture(dir, server.url.origin);
       const releaseLog = join(dir, "write-release");
       const inheritanceLog = join(dir, "child-inheritance");
       const observe = (label: string) =>
@@ -531,9 +528,8 @@ printf '%s' "$body"
         PATH: `${dir}:${process.env.PATH}`,
         XDG_STATE_HOME: dir,
         OMP_SESSION_ID: judge,
-        DISPATCH_URL: server.url.origin,
+        ...dispatchEnv,
         DISPATCH_TOKEN_BROKER: "0",
-        OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: staged ? attestation : undefined,
         ACT_SCENARIO: scenario,
         ACT_RELEASE_LOG: releaseLog,
         ACT_INHERITANCE_LOG: inheritanceLog,

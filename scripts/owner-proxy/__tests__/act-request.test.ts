@@ -1,9 +1,14 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import {
   authenticatedAct,
   writeRefusal,
 } from "../../../skills/owner-proxy/scripts/lib/act-request.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const config = { owner: { github: "expected", email: "expected@example.com" } } as ProxyConfig;
 
@@ -58,6 +63,40 @@ test("the broker-released credential supplies both the identity read and the act
   await expect(
     authenticatedAct(config, "github", "ambient-token", "fixture-judge", wrong as typeof fetch)
   ).rejects.toThrow("different owner");
+});
+
+test("a Dispatch write credential stays on its privately attested origin", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-act-origin-"));
+  const restore = captureEnvironment(["DISPATCH_URL", "OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION"]);
+  const requests: string[] = [];
+  const send = Object.assign(
+    async (target: URL) => {
+      requests.push(target.href);
+      return Response.json({ login: config.owner.email, token_id: "fixture-token-id" });
+    },
+    { preconnect: fetch.preconnect }
+  ) as typeof fetch;
+  const origin = "http://127.0.0.1:31847";
+  const authenticate = () =>
+    authenticatedAct(config, "dispatch", "fixture-personal-token", "fixture-judge", send);
+  try {
+    process.env.DISPATCH_URL = origin;
+    delete process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION;
+    await expect(authenticate()).rejects.toThrow("attested Dispatch origin");
+    expect(requests).toEqual([]);
+
+    Object.assign(process.env, attestDispatchFixture(directory, origin));
+    const auth = await authenticate();
+    const path = "/api/v1/asks/example/answer";
+    const write = { method: "POST" as const, body: '{"text":"fixture"}', key: "saved-key" };
+    await auth.request(path, write);
+    process.env.DISPATCH_URL = "https://unrelated.invalid";
+    expect(() => auth.request(path, write)).toThrow("attested Dispatch origin");
+    expect(requests).toEqual([`${origin}/auth/whoami`, `${origin}${path}`]);
+  } finally {
+    restore();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("a source compare-and-set refusal differs from an ambiguous write failure", async () => {

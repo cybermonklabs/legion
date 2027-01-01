@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ActWrite } from "./act-types.ts";
 import type { ProxyConfig } from "./config.ts";
 import { asObject, field, stringField } from "./json.ts";
+import { isolatedReportOrigin } from "./report-destination.ts";
 
 export const credentialEnv = "OWNER_PROXY_ACT_CREDENTIAL";
 
@@ -44,6 +45,13 @@ export function dispatchOrigin(value = process.env.DISPATCH_URL): string {
   return url.origin;
 }
 
+export function attestedDispatchOrigin(expected?: string): string {
+  const origin = isolatedReportOrigin();
+  if (!origin || (expected !== undefined && origin !== expected))
+    throw new ActAuthError("Acts require an attested Dispatch origin");
+  return origin;
+}
+
 export async function authenticatedAct(
   config: ProxyConfig,
   service: "dispatch" | "github",
@@ -53,7 +61,7 @@ export async function authenticatedAct(
 ): Promise<AuthenticatedAct> {
   if (!token || (service === "github" && token.startsWith("agent-secrets-placeholder-")))
     throw new ActAuthError("The broker did not release a usable write credential");
-  const origin = service === "dispatch" ? dispatchOrigin() : "https://api.github.com";
+  const origin = service === "dispatch" ? attestedDispatchOrigin() : "https://api.github.com";
   const headers = {
     Authorization: `Bearer ${token}`,
     Accept: service === "github" ? "application/vnd.github+json" : "application/json",
@@ -63,6 +71,7 @@ export async function authenticatedAct(
     ...(service === "github" ? { "X-GitHub-Api-Version": "2022-11-28" } : {}),
   };
   function request(path: string, write?: SourceRequest) {
+    if (service === "dispatch") attestedDispatchOrigin(origin);
     const target = new URL(path, origin);
     if (
       !path.startsWith("/") ||

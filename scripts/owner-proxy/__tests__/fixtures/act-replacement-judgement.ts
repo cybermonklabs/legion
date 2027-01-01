@@ -27,6 +27,7 @@ import judgeTools from "../../../../skills/owner-proxy/scripts/lib/judge-tools.t
 import { openLedger } from "../../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { runWake } from "../../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { appendDecideMeasurements } from "./decide-measurements.ts";
+import { attestDispatchFixture } from "./dispatch-attestation.ts";
 
 const askId = "d45d5c9a-3e67-4708-961a-004ab45a7528";
 const project = "DEMO";
@@ -330,7 +331,7 @@ export async function runReplacement(dir: string): Promise<ReplacementObservatio
   const readFixture = join(dir, "dispatch-read.mjs");
   const env = {
     BUN_OPTIONS: `--preload=${readFixture}`,
-    DISPATCH_URL: server.url.origin,
+    ...attestDispatchFixture(dir, server.url.origin),
     OWNER_PROXY_OMP: omp,
     PATH: `${dir}:/usr/bin:/bin`,
     HOME: dir,
