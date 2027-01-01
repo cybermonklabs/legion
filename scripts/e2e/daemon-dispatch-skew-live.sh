@@ -353,14 +353,40 @@ printf 'Docker server %s\n' "$version" | tee "$evidence/docker-version.txt"
 daemon=a8d1243215896292303a83ca01ebe3213e20485f
 dispatch=05cdb479489f0cb6fca2362c549173e3d85161d2
 git init -q --template= --object-format=sha1 "$repo"
+proxies=()
 for source in daemon dispatch; do
   case $source in
-    daemon) commit=$daemon tree=e1bb7969bac5f60267fcc32de148782c909a5b50 ;;
-    dispatch) commit=$dispatch tree=96936e289b64c565941acc076dff9ca18bae9ab4 ;;
+    daemon)
+      commit=$daemon tree=e1bb7969bac5f60267fcc32de148782c909a5b50
+      modules=${SKEW_DAEMON_MODULES:?} made=${SKEW_DAEMON_MODULES_COMMIT:?}
+      ;;
+    dispatch)
+      commit=$dispatch tree=96936e289b64c565941acc076dff9ca18bae9ab4
+      modules=${SKEW_DISPATCH_MODULES:?} made=${SKEW_DISPATCH_MODULES_COMMIT:?}
+      ;;
   esac
   "$here/import-daemon-dispatch-skew-pack.sh" "$repo" "${pack_state%/*}/$source-pack" "$commit" "$tree" |
     tee -a "$evidence/sources.txt"
+  from=''
+  read -r from 2>/dev/null <"$runfiles/$made" || fail "cannot read $made, the commit of the $source pack's Go modules"
+  [[ $from == "$commit $tree" ]] || fail "the Go modules of $source-pack come from '$from', not from commit $commit tree $tree"
+  [[ -d $runfiles/$modules && $runfiles/$modules != *[,\|]* ]] ||
+    fail "$modules, the Go modules of $source-pack, is no directory, or its path holds a comma or a bar, which GOPROXY would split"
+  # -L: the runfiles tree may hold the directory, and each file in it, as a link.
+  zips=$(find -L "$runfiles/$modules" -type f -name '*.zip' | wc -l) || fail "cannot count the module zips in $modules"
+  ((zips > 0)) || fail "$modules, the Go modules of $source-pack, holds no module zip"
+  printf 'skew pack: %s module zips for commit %s, from its own go.work, go.work.sum, go.mod and go.sum files, in %s\n' \
+    "$zips" "$commit" "$modules" | tee -a "$evidence/sources.txt"
+  proxies+=("file://$runfiles/$modules")
 done
+# The daemon's go test and the Dispatch build that its tests run share one environment: go test puts
+# GOROOT/bin first on the tests' PATH and passes its own environment on. So GOPROXY holds both packs'
+# trees, the daemon's first, in place of the go tool's tree of main's modules, and go holds each module
+# it reads to the go.sum and go.work.sum files of the build that reads it.
+GOPROXY=$(IFS=,; printf '%s' "${proxies[*]}")
+export GOPROXY GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly"
+printf 'skew pack: GOPROXY is the daemon pack'\''s modules, then the Dispatch pack'\''s; GOFLAGS=%s\n' "$GOFLAGS" |
+  tee -a "$evidence/sources.txt"
 mkdir -p "$repo/scripts/e2e"
 cp -- "$here/daemon-dispatch-skew.sh" "$repo/scripts/e2e/"
 
@@ -412,8 +438,8 @@ arm_error() {
 }
 
 keep_go_output() {
-  local log=$1 stderr=$2 kept=$3
-  awk '/^=== output of failed / {on = 1} on || /^RESULT / {print} /^=== end of / {on = 0}' "$log" |
+  local log=$1 stderr=$2 kept=$3 events=$4
+  bash "$here/daemon-dispatch-skew-go-failures.sh" "$log" "$events" |
     sanitize_log | cut -b 1-1000 | tail -n 400 >"$kept/go-failures.txt" || return 1
   if [[ -e $stderr ]]; then
     { grep -v '^go: downloading ' "$stderr" || (($? == 1)); } |
@@ -529,7 +555,8 @@ run_arm() {
   if [[ -n $sampler ]]; then wait "$sampler" || sample_status=$?; sampler=''; fi
 
   printf '%s arm: script exited %s\n' "$arm" "$rc" | tee "$SKEW_ARM_EVIDENCE/exit.txt"
-  keep_go_output "$log" "$SKEW_ARM_PRIVATE/out/go-test.stderr.log" "$SKEW_ARM_EVIDENCE" || output_status=$?
+  keep_go_output "$log" "$SKEW_ARM_PRIVATE/out/go-test.stderr.log" "$SKEW_ARM_EVIDENCE" "$SKEW_ARM_PRIVATE/out/go-test.json" ||
+    output_status=$?
   check_cleanup | tee "$SKEW_ARM_EVIDENCE/cleanup.txt" || cleanup_status=$?
   for file in env-file.txt cleanup-control.txt postgres-limits.txt postgres-final.txt go-failures.txt go-test-stderr.txt; do
     if [[ -s $SKEW_ARM_EVIDENCE/$file ]]; then cat "$SKEW_ARM_EVIDENCE/$file"; fi

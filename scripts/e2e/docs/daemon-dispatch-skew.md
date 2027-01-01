@@ -121,6 +121,10 @@ These pages describe the parts of the test:
 
 - [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md), which selects the named test's passing event from go test's JSON output.
 
+- [`daemon-dispatch-skew-pack-module-files.sh`](daemon-dispatch-skew-pack-module-files.md), which takes the module files of a pack's commit, from which the test's repository rule makes the Go modules that the commit pins.
+
+- [`daemon-dispatch-skew-go-failures.sh`](daemon-dispatch-skew-go-failures.md), which writes each arm's record of failed tests, builds and packages.
+
 ## Output and exit status
 
 While the tests run, the script prints go test's result lines, the package's own output and the whole output of each failed test.
