@@ -105,14 +105,15 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 	return m.relaunchFailed(ctx, true, place, ending)
 }
 
-// relaunchFailed makes the relaunch that relaunchAfterFailure owes a claim whose process no task launch holds. The
-// task gate (launchGated) leaves an exact task claim's launch that nobody asked for to the task roster's pass. But
-// the machine made the process of an exact task claim, other than an architect, that holds no task (the worker of a
-// by-command start row, say): the roster's pass handed its start back (AnswerTaskStart), because the pass starts
-// nothing for the claim. So the machine makes the relaunch past the gate, as it retries a handed-back launch that
-// waits, within the claim's launch failure budget. Sent back through the gate, the relaunch asked the roster for
-// nothing, and the claim stayed launching with no process and nothing armed. A death of such a process queues the
-// claim for the roster instead (taskProcessDied), and charges nothing.
+// relaunchFailed makes the relaunch that relaunchAfterFailure owes a claim whose process no task launch holds, and the
+// uncharged relaunch of such a process onto the current plugin (relaunchMarked). The task gate (launchGated) leaves an
+// exact task claim's launch that nobody asked for to the task roster's pass. But the machine made the process of an
+// exact task claim, other than an architect, that holds no task (the worker of a by-command start row, say): the
+// roster's pass handed its start back (AnswerTaskStart), because the pass starts nothing for the claim. So the machine
+// makes the relaunch past the gate, as it retries a handed-back launch that waits, within the claim's launch failure
+// budget. Sent back through the gate, the relaunch asked the roster for nothing, and the claim stayed launching with
+// no process and nothing armed. A death of such a process queues the claim for the roster instead (taskProcessDied),
+// and charges nothing.
 func (m *Machine) relaunchFailed(ctx context.Context, charged bool, place *wakepace.Place, ending string) error {
 	if c := m.claim; m.deps.TaskClaim != nil && c.Role != claim.RoleArchitect && c.Pending == nil && !c.StopHolds() {
 		exact, err := m.deps.TaskClaim(ctx, c.Token)

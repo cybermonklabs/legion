@@ -101,9 +101,16 @@ func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger stri
 	return m.relaunchMarked(ctx, kind, "the process on another plugin contract is replaced mid-turn")
 }
 
+// relaunchMarked replaces the claim's process, which the machine made (relaunchStale sends a process that the task
+// roster holds back to the roster), and relaunches the claim onto the current plugin. An exact task claim that holds no
+// task of its own relaunches past the task gate, as after a failed process (relaunchFailed): the gate asks the roster for
+// nothing for a relaunch that nobody asked for, and the roster handed the start of this process to the machine. The
+// relaunch charges nothing. Every other claim launches as before.
 func (m *Machine) relaunchMarked(ctx context.Context, kind WakeKind, interruption string) error {
 	m.markPluginRelaunch(kind)
-	_, err := m.replaceProcess(ctx, interruption, ordinaryEnd, endStalePlugin)
+	_, err := m.replaceProcessBy(ctx, interruption, ordinaryEnd, endStalePlugin, func(ctx context.Context, ending string) error {
+		return m.relaunchFailed(ctx, false, nil, ending)
+	})
 	return err
 }
 
