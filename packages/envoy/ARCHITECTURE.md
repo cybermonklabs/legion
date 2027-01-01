@@ -632,7 +632,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
   `asks.SettleAtOnce`, through which a seed of a test database writes, takes no such proof.
   A write leaves its result with the transaction (`asks.Unsent`), and the next write of the same ask starts from it and not from the table.
-  Who follows an ask, and whom it waits on, are read from the tables.
+  Who follows an ask is read from the graph, and whom it waits on from the tables.
   It hands its caller the event to append, and a commit that misses one of those events fails, so no ask changes without an open page hearing of it.
   `asks.RespellAnchor` hands out none: it writes the id of the document in its canonical spelling, and the ask quotes the same text of the same document as before.
   Asks know no document: `docs` calls them for the asks a document holds, and what touches an ask and a document at once is a use case.
@@ -646,7 +646,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An ask of this package (`asks.Ask`) has no JSON names and refuses to be encoded or decoded, since it would lose fields there without an error.
   `Ask.Wire` makes the form that answers and stored events carry, `model.Ask`, and the compiler refuses it when the two types differ.
   A list that joins several subjects puts a finished select of `asks/rows` in its statement, by the names of the columns that it needs, and pays for no lookup that it does not name.
-  `asks/followrows` holds the select of the followers' rows alone and imports nothing, because the append of an event reads them too (`internal/dispatch/recipients`) and `asks/rows` stands above `events`.
+  `asks/followrows` holds only the select of who follows each ask and imports nothing, because the append of an event reads it too (`internal/dispatch/recipients`) and `asks/rows` stands above `events`.
   Two places keep a rule of their own.
   The answers of a session (`internal/dispatch/sessionanswers`) show an ask on a file of an agent's conversation to everyone who gets the session's list, except to a reader for whom the answers of that agent are closed, as the text of their route says.
   The delivery audit (`internal/dispatch/deliveryaudit/trace.sql` and `comments.sql`) names the table `asks`, because people also run it with `psql`, and a test holds the state that `trace.sql` shows of an ask to the one that `asks/rows` reads.
@@ -873,11 +873,14 @@ The four share one module, which pins their dependency versions, and one image; 
   Where a fast batch's answer is that confirmation, it writes the row only while the batch's take still holds the publisher hold, since a later take may have sent the event again.
 
 - The view `ask_follows` lists who follows each question, from the graph alone: the newest `followed_by` fact of a question and a session counts, unless it ends the follow.
-  It is read from both sides, by question and by session, and two parts of its SQL keep each read to its own rows.
+  Each list reads the followers from it, except the references, which `graph_edges` answers.
+  The server writes the table `ask_followers` only for a server of the release before, which reads the followers there.
+  The view is read from both sides, by question and by session, and two parts of its SQL keep each read to its own rows.
   It looks the newest fact up by the question and never by the session, because PostgreSQL expects one row for a session and would read all its follows again for each question.
   The expression `newest.to_id || ''` does that, because no index holds it.
   Its joins start from conditions that cast no column of the table they look in, each behind an `offset 0`.
   Under a row policy PostgreSQL takes no condition that casts a column of the protected table as an index condition, so a cast there would read every follow for one question.
+  The cast of a fact's id to `uuid` checks the id first, so that a fact with an id of another form leaves the list and does not fail the read.
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
