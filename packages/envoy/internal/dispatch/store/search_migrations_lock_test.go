@@ -107,12 +107,28 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	replayCtx := context.WithValue(ctx, searchReplayProbeKey{}, func(migration pgmigrate.Migration, recorded bool, elapsed time.Duration) {
 		measured = append(measured, measuredStep{migration, recorded, elapsed})
 	})
+	type phaseTotals struct {
+		calls   int
+		elapsed time.Duration
+	}
+	transactions := make(map[string]phaseTotals)
+	replayCtx = context.WithValue(replayCtx, searchReplayTransactionProbeKey{}, func(phase string, elapsed time.Duration) {
+		total := transactions[phase]
+		total.calls++
+		total.elapsed += elapsed
+		transactions[phase] = total
+	})
 	replayStarted := time.Now()
 	go func() { migrated <- store.Migrate(replayCtx) }()
 	if err := receiveMovingPastTheKeyPauses(t, store, fake, "migrate to return once the holder ended", migrated); err != nil {
 		t.Fatalf("migrate once the holder ended: %v", err)
 	}
 	t.Logf("store lock phase post-release replay: %s", time.Since(replayStarted))
+	for _, name := range []string{"lock-begin", "pin", "recheck", "baseline-check", "xid", "sql", "record", "commit-release"} {
+		if phase, ok := transactions[name]; ok {
+			t.Logf("search replay tx phase=%s calls=%d ns=%d", name, phase.calls, phase.elapsed.Nanoseconds())
+		}
+	}
 	for _, step := range measured {
 		t.Logf("search replay step version=%d name=%s marked=%t recorded=%t ns=%d",
 			step.migration.Version, step.migration.Name, step.migration.NonTransactional, step.recorded, step.elapsed.Nanoseconds())

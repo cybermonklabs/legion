@@ -700,17 +700,34 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 }
 
+type searchReplayTransactionProbeKey struct{}
+
 func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (bool, error) {
 	if migration.NonTransactional {
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration, step)
 	}
+	measure, _ := ctx.Value(searchReplayTransactionProbeKey{}).(func(string, time.Duration))
+	var started time.Time
+	if measure != nil {
+		started = time.Now()
+	}
+	lap := func(phase string) {
+		if measure != nil {
+			ended := time.Now()
+			measure(phase, ended.Sub(started))
+			started = ended
+		}
+	}
 	var fixes []pgmigrate.Fix
 	var ran bool
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		lap("lock-begin")
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
+		lap("pin")
 		applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
+		lap("recheck")
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
 		}
@@ -727,7 +744,10 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			if len(missing) > 0 {
 				return fmt.Errorf("record baseline %s: %s records no row of the versions %v it covers, so the baseline is not recorded; the next run applies them and records it", migration.Name, versionTable, missing)
 			}
-			return pgmigrate.Record(ctx, tx, versionTable, migration)
+			lap("baseline-check")
+			err = pgmigrate.Record(ctx, tx, versionTable, migration)
+			lap("record")
+			return err
 		}
 		if migration.Name == ownerLockGateContractMigration {
 			if err := s.awaitOwnerLockGateDrain(ctx, tx); err != nil {
@@ -740,6 +760,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
 		}
+		lap("xid")
 		if migration.Name == documentBlockPositionMigration {
 			if err := locking.LockTableGivingWay(ctx, tx, migration.Name, "document_blocks", pgmigrate.AccessExclusiveLock); err != nil {
 				return executeError{err}
@@ -750,8 +771,12 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}); err != nil {
 			return executeError{err}
 		}
-		return pgmigrate.Record(ctx, tx, versionTable, migration)
+		lap("sql")
+		err = pgmigrate.Record(ctx, tx, versionTable, migration)
+		lap("record")
+		return err
 	})
+	lap("commit-release")
 	if err != nil {
 		return false, err
 	}
