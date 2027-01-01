@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -412,6 +413,46 @@ func TestAReaperPassListsTheSessionsMailOnceAndOnlyWhereItFreesARole(t *testing.
 	}
 	if listed := lists(false, store.RoleClaimSweep{Reaped: 2}); listed != len(mailLanes) {
 		t.Errorf("a pass that frees two roles listed the mail's lanes %d times, want each of the %d lanes once", listed, len(mailLanes))
+	}
+}
+
+// TestAReaperPassWhoseLookRunsOutOfTimeLooksNoMoreAndRecordsEachRole stalls the look at the first of two
+// holders until its time is over. The pass then knows nothing of either holder, so it writes a record for
+// both roles, with one line in the log, and does not stall again at the second.
+func TestAReaperPassWhoseLookRunsOutOfTimeLooksNoMoreAndRecordsEachRole(t *testing.T) {
+	t.Parallel()
+	rig := newCrashRig(t)
+	roles := []string{"stalled-first", "stalled-second"}
+	for _, role := range roles {
+		claimRoleFor(t, rig.harness.registry, rig.harness.sessions, "ses_of_"+role, role, nil)
+		rig.storeToSession("ses_of_"+role, 1)
+		ageRoleClaim(t, rig.deps, role, 2*session.LiveWindow)
+	}
+	bounds, held := rig.harness.config.clock.(*heldBounds)
+	if !held {
+		t.Fatalf("UNKNOWN: the rig's bounds run on a %T, want a held clock", rig.harness.config.clock)
+	}
+	var looked []string
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{mailCheckRead: func(ctx context.Context, previous string) error {
+		looked = append(looked, previous)
+		bounds.Advance(handoverMailCheckWindow)
+		<-ctx.Done()
+		return ctx.Err()
+	}})
+	sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, func(string) bool { return false }, rig.harness.sessions.TTL(), session.LiveWindow)
+	if want := (store.RoleClaimSweep{Reaped: len(roles)}); err != nil || sweep != want {
+		t.Errorf("the pass answered %+v (%v), want %+v", sweep, err, want)
+	}
+	if len(looked) != 1 {
+		t.Errorf("the pass stalled at %q, want one holder", looked)
+	}
+	for _, role := range roles {
+		if records := rig.records(role, "ses_of_"+role); len(records) != 1 {
+			t.Errorf("the pass wrote %d takeover records of %s, want one", len(records), role)
+		}
+	}
+	if lines := strings.Count(rig.harness.logs.String(), "role reaper could not read what the holder of a claim left unread"); lines != 1 {
+		t.Errorf("the pass logged its look %d times, want once", lines)
 	}
 }
 
