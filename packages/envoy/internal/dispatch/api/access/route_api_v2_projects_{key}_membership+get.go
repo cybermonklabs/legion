@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/membership", Caller: core.CallerRule{Kind: core.CallerAccessAccountForAPI},
-		Sight: core.SightPathForAPI, AccessAccountsReach: true,
+		Sight: core.SightPathForAPI, FullMembersOnly: true, AccessAccountsReach: true,
 		Description: "Read whether the person ?person= names may see the project, with the project's owner, visibility " +
 			"and Slack channels and the person's member kind; with no person, visible is whether the project is public: " +
 			"the membership answer the secrets broker reads. Only a verified service-account token whose subject and " +

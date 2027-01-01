@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: routing.Caller{Kind: routing.CallerRoleHolderDaemon}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue, a "+
 			"bearer naming its session in actor: role one of architect, planner, "+
 			"implementer, tester, reviewer and merger or a role the issue's plan defines "+

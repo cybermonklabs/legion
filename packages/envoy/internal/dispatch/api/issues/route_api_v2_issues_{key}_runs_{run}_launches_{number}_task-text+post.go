@@ -14,7 +14,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/runs/{run}/launches/{number}/task-text", Caller: routing.Caller{Kind: routing.CallerReportSession}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: "Read the text of a task as the worker that its launch is bound to, with that worker's own credential. " +
 			"The daemon saved the text when it confirmed the launch. " +
 			"The launch must still be the one that may work on the task, and its inputs must be ready. " +
