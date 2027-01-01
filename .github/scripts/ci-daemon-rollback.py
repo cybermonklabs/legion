@@ -518,8 +518,8 @@ def replay_closure(tree, checkout, deadline):
         matched = set()
         for package in listed:
             # A package go cannot find has no Dir. A package it finds but cannot load, such as one with a
-            # file whose import block does not parse, keeps its Dir and is caught only by Incomplete, which
-            # go sets whenever it sets Error or DepsErrors. go list reads a file only up to its imports.
+            # file whose import block does not parse, keeps its Dir, and go sets its Error or DepsErrors and
+            # Incomplete. go list reads a file only up to its imports.
             if not isinstance(package, dict) or not package.get("ImportPath") or not package.get("Dir"):
                 raise ClosureError(f"go list printed a package without its import path or directory: {package!r:.200}")
             if package.get("Incomplete") or package.get("Error") or package.get("DepsErrors"):
