@@ -374,7 +374,7 @@ func dueIntent(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		with due as (update delivery_intents set next_attempt_at = now() where id = $1 returning event_id)
-		update events set next_attempt_at = now() where id = (select event_id from due) and published_at is null
+		update event_delivery_state set next_attempt_at = now() where id = (select event_id from due) and published_at is null
 	`, id); err != nil {
 		t.Fatalf("make the delivery intent %s and its event due: %v", id, err)
 	}

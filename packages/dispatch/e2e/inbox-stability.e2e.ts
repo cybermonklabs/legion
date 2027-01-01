@@ -711,7 +711,7 @@ test("the Inbox drawer holds the row the hand rests on when a row above it is an
   try {
     const page = await alice.newPage();
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await page.locator("body").click({ position: { x: 5, y: 400 } });
     await page.keyboard.press("i");
     const drawer = page.getByRole("dialog", { name: "Inbox" });

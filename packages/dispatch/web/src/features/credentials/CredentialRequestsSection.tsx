@@ -24,7 +24,7 @@ import {
 } from "../../theme/shell-classes";
 import { useAgentStates } from "../refs/agent-registry";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialSessionLines } from "./CredentialSessionLines";
 import { brokerPage } from "./logic/brokerPage";
@@ -145,11 +145,12 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
       </p>
       {dismiss.isError ? (
         <p className={`mt-1 text-xs ${dangerText}`}>
-          {dismiss.error instanceof SendStoppedError
-            ? stoppedWriteNote("the dismissal of this request", "made", {
-                anew: "Pressing Dismiss again sends a new dismissal.",
-              })
-            : apiErrorMessage(dismiss.error, "Could not dismiss this request.")}
+          {doubtedNote(
+            dismiss.error,
+            "the dismissal of this request",
+            "made",
+            "Pressing Dismiss again sends a new dismissal."
+          ) ?? apiErrorMessage(dismiss.error, "Could not dismiss this request.")}
         </p>
       ) : null}
       {!dismiss.isError && unsettled !== undefined ? (
