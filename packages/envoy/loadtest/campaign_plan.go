@@ -112,6 +112,7 @@ type campaignRun struct {
 	WaitingSince      *time.Time   `json:"waiting_since,omitempty"`
 	Steps             []string     `json:"steps,omitempty"`
 	GraphWaitS        float64      `json:"graph_wait_s"`
+	SearchReadS       float64      `json:"search_read_s,omitempty"`
 	WaitBytes         float64      `json:"wait_bytes,omitempty"`
 	WaitRateBytesPerS float64      `json:"wait_rate_bytes_per_s,omitempty"`
 	CloneStart        time.Time    `json:"clone_start"`
@@ -249,7 +250,7 @@ func (m campaignPlanMove) Set(v string) error { return m.copies.add(campaignPlan
 
 type campaignWaveRun struct {
 	name         string
-	wait         time.Duration
+	wait, read   time.Duration
 	waitGiven    bool
 	bytes, rate  float64
 	kind         shapeRunKind
@@ -331,10 +332,11 @@ func (n *campaignNamedNumbers) Set(v string) error {
 	return nil
 }
 
-func resolveWaits(waves campaignWaves, bytes, rates map[string]float64) error {
+func resolveWaits(waves campaignWaves, bytes, rates, reads map[string]float64) error {
 	for _, wave := range waves {
 		for i := range wave {
 			r := &wave[i]
+			r.read = time.Duration(reads[r.name] / searchReadSlowestBytesPerS * float64(time.Second))
 			if r.waitGiven {
 				continue
 			}
@@ -575,9 +577,13 @@ func scheduleCampaign(ready time.Time, others campaignPlanCopies, steps campaign
 			if t := readyAt(spec); t.After(at) {
 				at = t
 			}
-			r := campaignRun{Name: spec.name, Kind: spec.kind, WaitingSince: spec.waitingSince, Steps: spec.steps, GraphWaitS: spec.wait.Seconds(),
+			read := spec.read
+			if spec.kind == shapeKindControl {
+				read = 0
+			}
+			r := campaignRun{Name: spec.name, Kind: spec.kind, WaitingSince: spec.waitingSince, Steps: spec.steps, GraphWaitS: spec.wait.Seconds(), SearchReadS: read.Seconds(),
 				WaitBytes: spec.bytes, WaitRateBytesPerS: spec.rate, CloneStart: at}
-			r.ReplayStart = at.Add(steps.clone + spec.wait)
+			r.ReplayStart = at.Add(steps.clone + max(spec.wait, read))
 			end := r.ReplayStart.Add(steps.warmup + steps.measured)
 			if spec.kind != shapeKindControl {
 				end = end.Add(steps.afterHour)
@@ -626,7 +632,7 @@ func renderCampaignPlan(plan campaignPlan) string {
 		}
 		fmt.Fprintf(&b, "Copy %s is ready at %s for %s.\n\n", c.Copy, stamp(c.Ready), strings.Join(c.Runs, ", "))
 	}
-	fmt.Fprintf(&b, "Each run: clone %s, its graph wait, warm-up %s, measured hour %s, item 2's restart and counts %s (a run at the head's build), headroom steps %s (wave 1's runs, where the plan keeps them), restart steps %s.\n\n",
+	fmt.Fprintf(&b, "Each run: clone %s, its graph wait or, where that is longer, the servers' read of search_items beside it, warm-up %s, measured hour %s, item 2's restart and counts %s (a run at the head's build), headroom steps %s (wave 1's runs, where the plan keeps them), restart steps %s.\n\n",
 		seconds(plan.CloneS), seconds(plan.WarmupS), seconds(plan.WindowS), seconds(plan.AfterHourS), seconds(plan.HeadroomS), seconds(plan.RestartsS))
 	if plan.Headroom {
 		b.WriteString("**Headroom: kept.** With the headroom steps in each of wave 1's runs, every replay starts by its start_by.\n\n")
@@ -663,8 +669,8 @@ func renderCampaignPlan(plan campaignPlan) string {
 			fmt.Fprintf(&b, "| %s | %s | %d | %s | %s |\n", rc.Copy, rc.Run, rc.Wave, stamp(rc.Start), stamp(rc.End))
 		}
 	}
-	b.WriteString("\n| Wave | Run | Kind | Waiting since | Graph wait | Clone start | Replay start | Headroom start | End | Clone fits | Replay fits | Instance hours | Instance USD |\n")
-	b.WriteString("| ---: | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | ---: | ---: |\n")
+	b.WriteString("\n| Wave | Run | Kind | Waiting since | Graph wait | Search read | Clone start | Replay start | Headroom start | End | Clone fits | Replay fits | Instance hours | Instance USD |\n")
+	b.WriteString("| ---: | --- | --- | --- | ---: | ---: | --- | --- | --- | --- | --- | --- | ---: | ---: |\n")
 	usd := func(v *float64) string {
 		if v == nil {
 			return "-"
@@ -686,8 +692,8 @@ func renderCampaignPlan(plan campaignPlan) string {
 			if r.WaitingSince != nil {
 				since = stamp(*r.WaitingSince)
 			}
-			fmt.Fprintf(&b, "| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %.2f | %s |\n", w.Wave, r.Name, cmp.Or(string(r.Kind), "-"), since,
-				seconds(r.GraphWaitS), stamp(r.CloneStart), stamp(r.ReplayStart), headroom, stamp(r.End), yes(r.CloneFits), yes(r.ReplayFits), r.InstanceHours, usd(r.InstanceUSD))
+			fmt.Fprintf(&b, "| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %.2f | %s |\n", w.Wave, r.Name, cmp.Or(string(r.Kind), "-"), since,
+				seconds(r.GraphWaitS), seconds(r.SearchReadS), stamp(r.CloneStart), stamp(r.ReplayStart), headroom, stamp(r.End), yes(r.CloneFits), yes(r.ReplayFits), r.InstanceHours, usd(r.InstanceUSD))
 		}
 	}
 	fmt.Fprintf(&b, "\nAt most %d runs at once. The runs' instances: %.2f instance-hours, list price %s USD.\n", plan.Places, plan.InstanceHours, usd(plan.InstanceUSD))
@@ -723,8 +729,9 @@ whether or not a place was free. Every other run clones, whatever its planned pr
 lateness is measured. The next wave starts when the wave's last run ends. A run is its
 clone (-clone), its graph wait, the measured replay's warm-up (-warmup) and measured hour
 (-window), the headroom steps (-headroom, in wave 1's runs only) and the restart steps
-(-restarts); its replay starts when its graph wait ends, and its headroom steps when its measured
-hour ends. An owed run for
+(-restarts); its replay starts when its graph wait ends and, but for a control, the servers have
+read its search_items (-search-read-bytes) at 40 MB/s, the slowest they allow themselves, beside
+that wait, and its headroom steps when its measured hour ends. An owed run for
 readings an earlier run lost (next_dump's steps) runs those steps alone: no headroom step, and the
 restart steps only where its steps name a prewarm step. A run's graph wait is
 the WAIT its -wave gives it, or, for a run named with no WAIT, its scope's bytes (-scope-bytes)
@@ -766,7 +773,7 @@ JSON fields:
   name and replay_start of each run
   whose replay started past the deadline with them); waves, each with wave (1 for the first),
   start, end and runs: name, kind (its -wave's, or an owed run's) and waiting_since and steps (an
-  owed run's), graph_wait_s, wait_bytes and
+  owed run's), graph_wait_s, search_read_s (with -search-read-bytes), wait_bytes and
   wait_rate_bytes_per_s (a wait from a rate), clone_start, replay_start, headroom_start (null where
   the run takes no headroom step), end, recall_end (null but on a recall check's host), start_by
   (24 hours after its copy, or for a run of n4-48's move the prepared copy, was ready), copy_fits
@@ -801,6 +808,8 @@ JSON fields:
 	fs.Var(&rates, "rate", "a run's cold read rate as NAME=BYTES_PER_S, the dry run's (prod-32's serves the PD-SSD shapes), for a -wave run named with no WAIT; repeated for each")
 	scopeBytes := campaignNamedNumbers{flag: "scope-bytes", values: map[string]float64{}}
 	fs.Var(&scopeBytes, "scope-bytes", "the copy's bytes in a run's prewarm scope as NAME=BYTES, for a -wave run named with no WAIT; repeated for each")
+	reads := campaignNamedNumbers{flag: "search-read-bytes", values: map[string]float64{}}
+	fs.Var(&reads, "search-read-bytes", "the bytes of search_items that a run's servers read into the database machine's memory before its load, as NAME=BYTES; repeated for each (default: no such read)")
 	prices := campaignNamedNumbers{flag: "price", values: map[string]float64{}}
 	fs.Var(&prices, "price", "a run's shape's monthly list price as NAME=USD_PER_MONTH, which prices its instance-hours and puts the cheaper run first; given once, it must name every run; repeated for each")
 	fs.DurationVar(&steps.recall, "recall-time", 0, "a copy's recall check's expected length, after its host run; required with -recall-copy (default: no recall check)")
@@ -856,7 +865,7 @@ JSON fields:
 			}
 		}
 	}
-	if err := resolveWaits(waves, scopeBytes.values, rates.values); err != nil {
+	if err := resolveWaits(waves, scopeBytes.values, rates.values, reads.values); err != nil {
 		return err
 	}
 	snapshot, err := time.Parse(time.RFC3339, *snapshotFlag)

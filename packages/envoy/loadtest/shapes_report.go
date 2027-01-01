@@ -860,6 +860,7 @@ type shapeRun struct {
 	ConnectionMemory   *shapeConnectionMemory  `json:"connection_memory,omitempty"`
 	StartTables        []string                `json:"start_tables,omitempty"`
 	SearchLeftOut      string                  `json:"search_left_out,omitempty"`
+	SearchWarmBytes    string                  `json:"search_pages_warm_bytes,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
 	Schedule           *mixScheduleRecord      `json:"schedule"`
 	ScheduleOver       []scheduleOverMinute    `json:"schedule_over,omitempty"`
@@ -1293,7 +1294,28 @@ func instanceDifferences(shape tableShape, inst shapeInstance, env map[string]st
 	if scope := cmp.Or(env[shapeScopeSetting], shapeScopeDefault); shape.Scope != "" && scope != shape.Scope {
 		differs("prewarm scope", scope, shape.Scope)
 	}
+	if got := env[tableSearchPagesWarmEnv]; shape.SearchWarmBytes > 0 && got != strconv.FormatInt(shape.SearchWarmBytes, 10) {
+		differs("setting "+tableSearchPagesWarmEnv, cmp.Or(got, "unset"), shape.SearchWarmBytes)
+	}
 	return diff
+}
+
+func (r shapeRun) searchReadText() string {
+	if r.SearchWarmBytes == "" && r.SearchLeftOut == "" {
+		return ""
+	}
+	s := "; the read of search_items into the memory of " + r.Instance.Tier
+	switch {
+	case r.SearchLeftOut == "":
+		return s + " takes at most " + r.SearchWarmBytes + " bytes"
+	case r.SearchWarmBytes != "":
+		s += ", at most " + r.SearchWarmBytes + " bytes,"
+	}
+	s += " left out " + r.SearchLeftOut
+	if searchReadOfWords.MatchString(r.SearchLeftOut) {
+		s += ". The table or its index by words was not whole in memory when the load began, so this time does not compare with a run that had both there"
+	}
+	return s
 }
 
 func expectedShape(t shapeTable, arg shapeRunArg, kind shapeRunKind) (shape tableShape, found bool, err error) {
@@ -1387,6 +1409,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	}
 	if haveSettings && kind != shapeKindControl && settings.DispatchEnv != nil {
 		run.env = maps.Clone(settings.DispatchEnv)
+		run.SearchWarmBytes = run.env[tableSearchPagesWarmEnv]
 	}
 	if opts.table != nil {
 		shape, known, err := expectedShape(*opts.table, arg, kind)
@@ -3388,8 +3411,8 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		for _, r := range s.Runs {
 			for _, l := range r.Lines {
 				state := string(l.State)
-				if r.SearchLeftOut != "" && strings.HasPrefix(l.ID, "family."+string(familySearch)+".") {
-					state += "; the read of search_items into the memory of " + r.Instance.Tier + " left out " + r.SearchLeftOut
+				if strings.HasPrefix(l.ID, "family."+string(familySearch)+".") {
+					state += r.searchReadText()
 				}
 				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", s.Name, r.Dir, l.ID, exact(l.Value), exact(l.Limit), state)
 			}

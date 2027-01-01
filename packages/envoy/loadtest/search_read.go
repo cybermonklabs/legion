@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +26,11 @@ const (
 	searchReadNoRoom        = ", no room in memory"
 	searchReadGrowthBytes   = 256 << 20
 	searchReadSlowS         = 15
+
+	searchReadSlowestBytesPerS = 40e6
 )
+
+var searchReadOfWords = regexp.MustCompile(`(^|[;,] )(table|index by words)(:|,|$)`)
 
 const searchReadRelationsSQL = `select w.name, pg_relation_size(w.oid), pg_size_bytes(current_setting('effective_cache_size'))
   from pg_class t

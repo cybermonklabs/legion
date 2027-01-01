@@ -1072,7 +1072,7 @@ func (c *campaign) productionSettings(shape tableShape) []campaignSetting {
 		probe = fmt.Sprintf(" and, on the rerank scope, probing %g ms at a time", cfg.PrewarmProbeMs)
 	}
 	sessions := prewarmSessions(shape.Scope, shape.ReadLimitIOPS, shape.ReadLimitMiBps, cfg.PrewarmSessionMiBps, cfg.PrewarmProbeMs)
-	return []campaignSetting{
+	settings := []campaignSetting{
 		{Name: tableGraphBuildCPUsEnv, Value: strconv.Itoa(max(1, vcpus/8)), Rule: fmt.Sprintf("an eighth of %s's %d vCPUs, rounded down, at least 1", shape.Tier, vcpus)},
 		{Name: tableGraphBuildMemoryEnv, Value: written, Rule: fmt.Sprintf("min(R/4, 7R/12 - S) in whole MB as PostgreSQL writes it (1GB is 1024MB): "+
 			"R %d MiB, %s's memory, and S %d MiB, its shared_buffers, Cloud SQL's default of a third of R, which every shape keeps; R/4 %d MiB, 7R/12 - S %d MiB",
@@ -1083,6 +1083,11 @@ func (c *campaign) productionSettings(shape tableShape) []campaignSetting {
 			"and a quarter of its %g read MiB/s, one session reading %g MiB/s in 128 KiB reads%s; at least 1",
 			shape.ReadLimitIOPS, shape.ReadLimitMiBps, cfg.PrewarmSessionMiBps, probe)},
 	}
+	if shape.SearchWarmBytes > 0 {
+		settings = append(settings, campaignSetting{Name: tableSearchPagesWarmEnv, Value: strconv.FormatInt(shape.SearchWarmBytes, 10),
+			Rule: "the shape's search_pages_warm_bytes in the table, the most that a server reads of search_items into the database machine's memory after the database's start"})
+	}
+	return settings
 }
 
 type campaignWaveState struct {
@@ -1683,7 +1688,7 @@ func (c *campaign) estimate(ctx context.Context) error {
 		USD           float64    `json:"usd"`
 		Basis         string     `json:"basis"`
 	}{Plan: c.path("estimate-plan.json"), ShapesMonthly: monthly, Copies: copies,
-		Basis: fmt.Sprintf("the first runs of the table's shapes as campaign-plan times them, each at its shape's zonal list price from shape-price; each copy until the sweeper deletes it, %s after its create, and prepare's 1x clone for at most %s", cfg.copyLife(), cfg.m1Life())}
+		Basis: fmt.Sprintf("the first runs of the table's shapes as campaign-plan times them, with the servers' read of search_items where the table gives its bytes, each at its shape's zonal list price from shape-price; each copy until the sweeper deletes it, %s after its create, and prepare's 1x clone for at most %s", cfg.copyLife(), cfg.m1Life())}
 	est.Runs.InstanceHours, est.Runs.USD = plan.InstanceHours, plan.InstanceUSD
 	if plan.InstanceUSD == nil {
 		return errors.New("campaign-plan priced no instance-hours, though -price named every run")
@@ -6959,6 +6964,9 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 			planned[r.Shape] = true
 			args = append(args, "-scope-bytes", r.Shape+"="+strconv.FormatFloat(cfg.ScopeBytes.of(r.Shape), 'g', -1, 64),
 				"-rate", r.Shape+"="+strconv.FormatFloat(c.prewarmRate(r.Shape), 'g', -1, 64))
+			if s, err := c.shapeOf(r.Shape); err == nil && s.SearchWarmBytes > 0 && c.searchReadWait(campaignPlannedRun{Shape: r.Shape}) > 0 {
+				args = append(args, "-search-read-bytes", r.Shape+"="+strconv.FormatInt(s.SearchWarmBytes, 10))
+			}
 		}
 		if key := recallCopy(r.Shape); key != "" && r.Kind != shapeKindControl && !slices.Contains(recalls[key], r.Shape) {
 			if recalls[key] == nil {
@@ -7978,7 +7986,10 @@ In order:
      memory R and its shared_buffers S (Cloud SQL's default, a third of R),
      DISPATCH_MEANING_GRAPH_BUILD_CPUS an eighth of its vCPUs (at least 1),
      DISPATCH_MEANING_GRAPH_BUILD_WORKERS 0, DISPATCH_MEANING_PREWARM_SCOPE the shape's scope and
-     DISPATCH_MEANING_PREWARM_SESSIONS the session count below at that scope. Every run, the base's
+     DISPATCH_MEANING_PREWARM_SESSIONS the session count below at that scope, and, where the table
+     gives the shape search_pages_warm_bytes, the setting of how much of search_items a server reads
+     into the database machine's memory after a start (a ladder's tier, another machine than the
+     shape it is made from, takes none). Every run, the base's
      control too, and every prepared copy also take DISPATCH_VERSION_PASS at -version-pass,
      production's value on the day of the calibration. The base's control also takes
      DISPATCH_FILE_SEARCH all, as every shape's dispatch_env must give it: the record of each prepared

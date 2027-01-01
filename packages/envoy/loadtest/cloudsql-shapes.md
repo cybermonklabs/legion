@@ -154,9 +154,13 @@ So no load starts before each server whose log line `dispatch: jobs` names that 
 *start-tables.json* holds each such server's seconds from its start to that line, the time from the worker's start until the count was reached, the count before the load, and how many documents have a row in `document_scope_questions`, which holds no run.
 With `--expect-search-read TEXT`, the message that a server logs once it has read the pages of `search_items` into the database machine's memory, the load also waits for that line: a worker reads them once after each start of the database.
 A line from before the database's start does not count, and after 2 hours the run ends with the line named, or at once where a server says that no read will come, which a worker's last failed try says only for itself, so each worker must have logged it; the campaign takes those 2 hours from a run's life.
-They hold an hour for the prewarm of the meaning graphs, which the worker may do first or beside it, and 44 minutes for 105 GB at 40 MB/s, the slowest rate that the worker allows itself.
+They hold an hour for the prewarm of the meaning graphs and, beside it, the read at 40 MB/s, the slowest rate that the worker allows itself: 29 minutes for 65 GiB, 80 minutes for 178 GiB.
+A worker that read 178 GiB only after the graphs would need 140 minutes, more than the limit.
+A shape's `search_pages_warm_bytes` in the table is the most that this read takes into memory; without it the server goes by `effective_cache_size`, as on a ladder's tier, which is another machine than its shape.
+The campaign sets it on the servers at the head's build and prices the longer of the graphs' wait and that read at 40 MB/s.
+The shapes report names it beside the shape's search times, and voids a run whose servers did not have it.
 The line alone is no proof of the read.
-It counts with `complete=true`, and with `complete=false` where every part of `left_out` ends in `, no room in memory`: then the shapes report names `left_out` and the machine beside the shape's search times.
+It counts with `complete=true`, and with `complete=false` where every part of `left_out` ends in `, no room in memory`: then the shapes report names `left_out` and the machine beside the shape's search times, and says so where the table or its index by words is part of it, since those times do not compare with others.
 With another reason, as `, out of time`, the run ends with the line's own text.
 A line without the field `complete` counts where its `bytes` reach `expected_bytes`, the main forks of the relations that the worker reads, in its order and as far as `effective_cache_size` has room for them; else the run ends.
 At most 256 MB, and at most a tenth, may be missing, since the table can grow between the read and the check: that is about 38,000 rows of 6.8 KB.
