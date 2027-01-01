@@ -1101,6 +1101,51 @@ test("a child's status move refreshes its parent's detail and no other issue's",
   }
 });
 
+function stepRecorded(id: number): DispatchEvent {
+  return {
+    actor: { id: "legion", kind: "session" },
+    created_at: "2026-09-23T00:00:00Z",
+    id,
+    issue_key: null,
+    notify: false,
+    payload: { changed: ["ended_at"], id: `run-${id}`, issue: "CORE-1" },
+    project: "",
+    seq: 0,
+    type: "step.recorded",
+  } as unknown as DispatchEvent;
+}
+
+test("ten run records in one second on an open timeline read it twice, not ten times", async () => {
+  jest.useFakeTimers();
+  const queryClient = newClient();
+  let reads = 0;
+  const unsubscribe = new QueryObserver(queryClient, {
+    queryFn: async () => {
+      reads += 1;
+      return { reads };
+    },
+    queryKey: ["issue", "CORE-1", "timeline"],
+  }).subscribe(() => {});
+  let hook: { unmount: () => void } | undefined;
+
+  try {
+    await waitFor(() => expect(reads).toBe(1));
+    await advance(1_200);
+    hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+    const { socket, sub } = openFeed();
+    for (let index = 1; index <= 10; index += 1) {
+      receive(socket, eventFrame(sub, stepRecorded(index)));
+      await advance(100);
+    }
+    await advance(2_000);
+    expect(reads).toBe(3);
+  } finally {
+    realClock();
+    hook?.unmount();
+    unsubscribe();
+  }
+});
+
 test("a steady event trickle on a slow first load gives that load and one more after it settles", async () => {
   jest.useFakeTimers();
   const queryClient = newClient({ staleTime: 30_000 }, DispatchQueryClient);

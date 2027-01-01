@@ -1206,13 +1206,21 @@ function changesSteps(event: DispatchEvent): boolean {
 function changesTimeline(event: DispatchEvent): boolean {
   switch (event.type) {
     case "artifact.created":
+    case "artifact.removed":
+    case "artifact.renamed":
+    case "artifact.restored":
     case "artifact.version":
+    case "document.retired":
     case "issue.pull_request_attribution_changed":
     case "issue.pull_request_closed":
     case "pull_request.finalized":
       return true;
-    case "issue.updated":
-      return changesSteps(event) || issueChanges(event)?.has("due_date") === true;
+    case "issue.updated": {
+      const changes = issueChanges(event);
+      return (
+        changesSteps(event) || changes?.has("due_date") === true || changes?.has("title") === true
+      );
+    }
     default:
       return changesSteps(event);
   }
@@ -1416,7 +1424,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [];
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
-    return [{ queryKey: ["project-plans", event.project || issueProject(event.payload.issue)] }];
+    const issue = event.payload.issue;
+    return [
+      { queryKey: ["project-plans", event.project || issueProject(issue)] },
+      { exact: true, queryKey: ["issue", issue, "timeline"] },
+    ];
   }
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
