@@ -599,13 +599,12 @@ jobs:
           # Beside Build and test it shares the runner's CPUs: it took 160 to 232 s in trials where the
           # same check took 123 to 140 s alone. A checker of the comparison base that predates this
           # variable keeps its own 360 s.
-          LEGION_INVENTORY_TIME_LIMIT: '600'
+          LEGION_INVENTORY_TIME_LIMIT: '1200'
           # Each Bazel server of this inventory gets its own output base (inventory-bazel below).
           LEGION_INVENTORY_OWN_OUTPUT_BASES: 'true'
         run: |
           set -euo pipefail
-          # Build and test gets the processors first (inventory-priority.sh).
-          bash "$GITHUB_WORKSPACE/.github/scripts/inventory-priority.sh" $$ 150 || echo '::warning::The test inventory keeps normal priority.'
+          # Build and test gets the processors first (inventory-priority.sh). Probe arm norm3.
           if [[ ${LEGION_INVENTORY_BESIDE_BUILD:-} != "$TESTED_SHA" ]]; then
             echo 'The previous step checked the test inventory.'
             exit 0

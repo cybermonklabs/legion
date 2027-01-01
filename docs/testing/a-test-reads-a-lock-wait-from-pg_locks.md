@@ -10,6 +10,7 @@ It returns that backend's process id.
 Pass the id to `storetest.WaitForQueuedBehind`, which waits for that backend to queue behind a lock the test's transaction holds.
 Its second return value is true when the request answers before it queues.
 When it is true, fail the test, even when the answer has the expected status.
+`apitest.StartBehind` does so for a request that uses more than one connection: it watches each one that the request has used.
 
 The other `storetest` helpers that read a lock wait name their backends too:
 
