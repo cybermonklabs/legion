@@ -539,7 +539,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	for _, step := range []string{searchkit.SearchStepIndexesForTest, searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepMeaningSlotForTest, searchkit.SearchStepEmbedForTest, searchkit.SearchStepBM25ReadForTest, searchkit.SearchStepEmbedWait,
 		searchkit.SearchStepCountForTest, searchkit.SearchStepRound1ForTest, searchkit.SearchStepSlowestWalkForTest, searchkit.SearchStepSlowestExactForTest, searchkit.SearchStepRound2ForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepHelpersForTest, searchkit.SearchStepStatementForTest,
-		searchkit.SearchStepKeywordFallbackForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest} {
+		searchkit.SearchStepKeywordFallbackForTest, searchkit.SearchStepRerankForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest} {
 		switch step {
 		case searchkit.SearchStepIndexesForTest:
 			searchkit.SearchStepClockEndForTest(searchkit.SearchTraceStartForTest(trace, step), contracts.SearchDegradedIndexesBuilding)
@@ -578,6 +578,14 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		{Name: searchkit.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "message"},
 	}
 	searchkit.AppendSearchTraceStepsForTest(trace, passes...)
+	for index, step := range searchkit.SearchTraceStepsForTest(trace) {
+		switch {
+		case step.Name == searchkit.SearchStepStatementForTest:
+			searchkit.SearchTraceStepsForTest(trace)[index].US = int64(searchkit.SearchStatementBound/time.Microsecond) - 1 - random.Int64N(1_000)
+		case step.US < int64(10*time.Millisecond/time.Microsecond):
+			searchkit.SearchTraceStepsForTest(trace)[index].US = int64(10*time.Millisecond/time.Microsecond) + random.Int64N(int64(990*time.Millisecond/time.Microsecond))
+		}
+	}
 	searchkit.SearchTraceNoteShapeForTest(trace, searchkit.SearchShapeMeaningAsOfScopedForTest)
 	searchkit.SearchTraceNoteVectorSetForTest(trace, embed.BedrockModel)
 	searchkit.SearchTraceSettleForTest(trace, context.Background(), answered, nil)

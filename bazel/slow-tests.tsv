@@ -43,7 +43,6 @@
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite	300	moved from //packages/envoy/internal/dispatch/api:api_test TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_5
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_4	-	-	moved from //packages/daemon/internal/api:api_test_shard_9
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_32
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_8
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_11
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_12
@@ -74,6 +73,7 @@
 //packages/envoy/internal/dispatch/api/tests/plain:plain_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_23
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_7
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_24
+//packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/api/tests/checks:no_database_test
 //packages/envoy/internal/dispatch/api/tests/rest:write_matrix_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/rest:capability_matrix_issues_test
 //packages/envoy/internal/dispatch/api/tests/rest:write_rows_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/rest:capability_checks_test
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_at_a_cut_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_47

@@ -667,7 +667,6 @@
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_6
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_7
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_4	medium	moderate	300	//packages/daemon/internal/api:api_test_shard_9
-//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_32
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_8
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_9
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_11
@@ -702,6 +701,7 @@
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_7
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_24
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_25
+//packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/checks:no_database_test
 //packages/envoy/internal/dispatch/api/tests/rest:write_matrix_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:capability_matrix_issues_test
 //packages/envoy/internal/dispatch/api/tests/rest:write_rows_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:capability_checks_test
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_at_a_cut_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_47
