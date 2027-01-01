@@ -1,21 +1,27 @@
-"""near.py <replay.json> <out dir> [a=z_fill_a] [b=z_fill_b] [only=36,37] [rounds=5] [passes=6] [skip=check,alone,five,inner]
+"""near.py <replay.json> <out dir> [db=z_fill_b] [only=36,37] [rounds=5] [passes=6] [cold=2] [skip=check,alone,five,cold,inner]
 
-Reads the nearest texts of the ten searches by meaning at a past time in three forms, and compares answers, times and blocks.
+Reads the nearest texts of the ten searches by meaning at a past time in four forms, all in one database, and compares answers,
+times, blocks and reads from disk.
 
-  A   the copy meaning_vectors with the vector outside its row: the database a.
-  B   the copy with the vector in its row: the database b.
-  Ea  today's statement in the database a: every text by its vector of embeddings. A is compared with it.
-  Eb  the same in the database b. B is compared with it.
+  E   today's statement: every text by its vector of embeddings, which stands outside its row.
+  C   the copy meaning_vectors.item_vector, half precision, in the row for messages, parts of asks and issues alone.
+  D   C, where PostgreSQL may not walk an index row by row, so that it reads the pages of each partition ahead.
+  F   the full vector in the row of a table of its own, for the same three kinds. No second distance.
 
 The statement is the program's own at #17803, in its two parts, which run on two connections at once, as the program sends
-them: the blocks of messages, and the issues with the parts of asks. A and B differ from it in the read of the nearest texts
-alone. Each takes the first texts by half-precision distance, orders them by the vectors of embeddings up to the distance below
-which it holds every text, and tests them in that order as today. Only where that gives too few texts does it run today's read,
+them: the blocks of messages, and the issues with the parts of asks. The forms differ in the read of the nearest texts alone.
+C and D take the first texts by half-precision distance, order them by the vectors of embeddings up to the distance below
+which they hold every text, and test them in that order as today. Only where that gives too few texts do they run today's read,
 for the texts behind them.
 
-It needs DISPATCH_TEST_DATABASE_URL, whose database name it replaces, and psql. It makes the schema z_near in the databases a
-and b, and changes nothing else. It prints no word of a search: numbers, ids of searches and names of tables and plan nodes.
-Exit 0: every answer is the same in the three forms. Exit 1: one differs. Exit 2: it proves nothing.
+The lane "cold" drops the pages of the vector tables from the shared buffers before each search and counts what comes back:
+pages, and requests, which are fewer where PostgreSQL reads several pages at once. It says what a disk does only on a server with
+debug_io_direct = data; else the pages come from the memory of the system. It needs the extension pg_buffercache.
+
+It needs DISPATCH_TEST_DATABASE_URL, whose database name it replaces, and psql, and form-c.sql run in that database before. It
+makes the schema z_near there, and changes nothing else. It prints no word of a search: numbers, ids of searches and names of
+tables and plan nodes.
+Exit 0: every answer is the same in the four forms. Exit 1: one differs. Exit 2: it proves nothing.
 """
 import collections, json, os, random, re, statistics as S, subprocess, sys, threading, time, urllib.parse as U
 
@@ -1302,8 +1308,9 @@ nearest as not materialized (
          'ask', (select coalesce(json_agg(n), '[]') from (select * from meaning_ask found(kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers, issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r)) n)) as held
 )
 select held from nearest where $9 is not null'''}
-COPY = r'''-- The nearest texts of one kind, compared on the half-precision vectors of meaning_vectors. Form A and form B run this
--- same function, each in its own database: A keeps the vector outside its row, B inside.
+COPY = r'''-- The nearest texts of one kind, compared on the half-precision vectors of meaning_vectors.item_vector, which stand in the
+-- row for messages, parts of asks and issues alone. Form C runs copy_first; form D runs copy_ahead, the same function that may
+-- not walk an index row by row, so that PostgreSQL reads the pages of each partition ahead of their use.
 --
 -- The rows come from embeddings, as today: it says which texts there are, when each was embedded and what it covers.
 -- A text takes the vector of its copy only where the copy stands in the partition of the text's own project label, has
@@ -1330,7 +1337,7 @@ begin
       from (select x.id, x.covers,
                    case when v.distance < 'NaN' then v.distance else (x.embedding <=> p_query) + 0 end as distance
               from public.embeddings x
-              left join (select c.project_key, c.id, c.embedding <=> v_query as distance
+              left join (select c.project_key, c.id, c.item_vector <=> v_query as distance
                            from public.meaning_vectors c
                           where c.kind = p_kind and c.model = p_model and (p_project is null or c.project_key = p_project)
                             and split_part(c.id, '#', 1) <> all (v_queued)) v
@@ -1339,6 +1346,43 @@ begin
                and (p_project is null or x.project_key = p_project)
              order by 3, x.id
              limit p_first) compared;
+end
+$$;
+
+do $ahead$
+declare
+  v_text constant text := pg_get_functiondef('z_near.copy_first(text, text, timestamptz, text, public.vector, bigint)'::regprocedure);
+  v_new constant text := replace(replace(v_text, 'z_near.copy_first', 'z_near.copy_ahead'), ' SET work_mem TO ', ' SET enable_indexscan TO off SET work_mem TO ');
+begin
+  if v_new !~ 'enable_indexscan' then raise exception 'copy_ahead is copy_first'; end if;
+  execute v_new;
+end
+$ahead$;
+
+-- Form F: every text by its full vector, as today, where that vector stands in the row of a table of its own (z_near.item_full,
+-- which form-c.sql makes). It needs no second distance, so no margin and no read behind it.
+create or replace function z_near.full_nearest(p_kind text, p_model text, p_by timestamptz, p_project text, p_query public.vector)
+  returns table (id text, covers text[], distance double precision)
+  language plpgsql stable rows 30000
+  set plan_cache_mode = force_custom_plan
+  set max_parallel_workers_per_gather = 2
+  set parallel_setup_cost = 10
+  set parallel_tuple_cost = 0
+  set min_parallel_index_scan_size = 0
+  set enable_indexscan = off
+  set work_mem = '32MB'
+as $$
+begin
+  return query
+    select compared.id, compared.covers, compared.distance
+      from (select x.id, x.covers, (coalesce(f.embedding, x.embedding) <=> p_query) + 0 as distance
+              from public.embeddings x
+              left join z_near.item_full f on f.kind = x.kind and f.id = x.id and f.model = x.model
+             where x.kind = p_kind and x.embedding is not null and x.model = p_model and x.embedded_at <= p_by
+               and (p_project is null or x.project_key = p_project)
+             order by 3, x.id
+            offset 0) compared
+     where compared.distance < 'NaN';
 end
 $$;
 
@@ -1381,8 +1425,9 @@ ARGS = ['@QUERY@', '', 20, '@QUERY@', 'MaxWords=24, MinWords=12, MaxFragments=1'
 # A person at their own sign-in who is a member of no private project, in the shape of access.VisibilityArgument.
 VIEWER = """select jsonb_build_object('person', 'alice', 'session', null, 'own_sign_in', true, 'open', true, 'all', false,
   'sees', coalesce(jsonb_agg(key order by key collate "C") filter (where visibility = 'public'), '[]'::jsonb), 'private', coalesce(bool_or(visibility <> 'public'), false), 'lists', '[]'::jsonb) from public.projects;"""
-FORMS = ('Ea', 'A', 'Eb', 'B')
-OF = {'A': 'Ea', 'B': 'Eb'}
+FORMS = ('E', 'C', 'D', 'F')
+OF = {'C': 'E', 'D': 'E', 'F': 'E'}
+HALF = {'C': 'z_near.copy_first', 'D': 'z_near.copy_ahead'}  # the forms that compare at half precision first
 
 
 def stop(why):
@@ -1482,13 +1527,14 @@ class Session:
 
 class Statements:
     """The prepared statements of one form on one connection."""
-    def __init__(self, form, dsn, function='z_near.copy_first', margin=MARGIN):
-        self.form, self.session, self.function, self.margin, self.ready = form, Session(dsn), function, margin, set()
+    def __init__(self, form, dsn, function=None, margin=MARGIN):
+        self.form, self.session, self.function, self.margin, self.ready = form, Session(dsn), function or HALF.get(form), margin, set()
 
     def text(self, part, row, before='', quiet=False):
         cut = row['as_of']
         sql = SQL[part].replace('@CUT@', cut)
-        if self.form in OF: sql = copied(sql, self.function, self.margin)
+        if self.form in HALF: sql = copied(sql, self.function, self.margin)
+        if self.form == 'F': sql = sql.replace('public.search_texts_nearest(', 'z_near.full_nearest(')
         name, made = f"near_{part}_{row['n']}", ''
         if name not in self.ready: made = f"prepare {name} ({', '.join(TYPES)}) as {sql};\n"; self.ready.add(name)
         values = [row['vector_text'] if a == '@VECTOR@' else row['query'] if a == '@QUERY@' else row['model'] if a == '@MODEL@' else row['viewer'] if a == '@VIEWER@' else cut if a == '@CUT@' else a for a in ARGS]
@@ -1538,7 +1584,7 @@ def seen(plan):
     """Time and blocks of a statement: all of it, the comparison of all texts, the exact distances, and whether today's read ran after all."""
     root = plan['Plan']
     took = lambda n: n.get('Actual Total Time', 0) * n.get('Actual Loops', 1)
-    first = [n for n in nodes(root) if n['Node Type'] == 'Function Scan' and n.get('Actual Loops') and (n.get('Function Name') == 'search_texts_nearest' or str(n.get('Function Name')).startswith('copy_'))]
+    first = [n for n in nodes(root) if n['Node Type'] == 'Function Scan' and n.get('Actual Loops') and (n.get('Function Name') == 'search_texts_nearest' or str(n.get('Function Name')).startswith(('copy_', 'full_')))]
     fell = [n for n in first if n['Function Name'] == 'search_texts_nearest']
     exact = [n for n in nodes(root) if n.get('Relation Name') == 'embeddings' and n['Node Type'] == 'Index Scan' and n.get('Actual Loops')]
     return dict(ms=plan['Planning Time'] + plan['Execution Time'], compared=sum(map(took, first)), fell=len(fell), exact_ms=sum(map(took, exact)), exact=sum(n['Actual Loops'] for n in exact),
@@ -1561,18 +1607,23 @@ def rows_of(replay, model, viewer, only):
 
 def check(dsns, rows):
     """What the margin and the copy rest on, read once from each database that has a filled copy."""
-    for form in ('A', 'B'):
+    for form in ('C',):
         s = Session(dsns[form])
         for line in s.run("""set max_parallel_workers_per_gather = 4; set parallel_setup_cost = 0; set parallel_tuple_cost = 0;
-            select 'CHECK', e.kind, 'texts', count(*), 'without the copy of their project', count(*) filter (where v.id is null), 'copies with another vector whose owner waits for no repair', count(*) filter (where v.embedding <> e.embedding::public.halfvec(1536) and not exists (select from public.meaning_vectors_owner_repairs r where r.kind = e.kind and r.owner_id = split_part(e.id, '#', 1))),
+            select 'CHECK', e.kind, 'texts', count(*), 'without the copy of their project', count(*) filter (where v.id is null), 'copies with another vector whose owner waits for no repair', count(*) filter (where v.item_vector <> e.embedding::public.halfvec(1536) and not exists (select from public.meaning_vectors_owner_repairs r where r.kind = e.kind and r.owner_id = split_part(e.id, '#', 1))),
                    'lengths outside 0.1 to 1000', count(*) filter (where not public.vector_norm(e.embedding) between 0.1 and 1000)
               from public.embeddings e left join public.meaning_vectors v on v.kind = e.kind and v.id = e.id and v.project_key = e.project_key and v.model = e.model
              where e.kind in ('ask_part', 'issue', 'message_block') and e.embedding is not null and e.model is not null group by e.kind order by e.kind;
-            select 'CHECK owners that wait for a repair', count(*) from public.meaning_vectors_owner_repairs;""").splitlines(): print(f'form {form}:', line.replace('|', ' '))
+            select 'CHECK owners that wait for a repair', count(*) from public.meaning_vectors_owner_repairs;
+            select 'CHECK', v.kind, 'rows', count(*), 'rows a page', round(count(*)::numeric / count(distinct (v.tableoid, (v.ctid::text::point)[0])), 2), 'outside the row: item_vector', count(pg_column_toast_chunk_id(v.item_vector)),
+                   'embedding', count(pg_column_toast_chunk_id(v.embedding)), 'prefix', count(pg_column_toast_chunk_id(v.embedding_prefix)), 'id', count(pg_column_toast_chunk_id(v.id)), 'owner', count(pg_column_toast_chunk_id(v.owner_id)), 'model', count(pg_column_toast_chunk_id(v.model)), 'item_vector null', count(*) filter (where v.item_vector is null)
+              from public.meaning_vectors v group by v.kind order by v.kind;
+            select 'CHECK', f.kind, 'rows of the full copy', count(*), 'rows a page', round(count(*)::numeric / count(distinct (f.ctid::text::point)[0]), 2), 'outside the row', count(pg_column_toast_chunk_id(f.embedding)), 'unlike embeddings', count(*) filter (where f.embedding <> e.embedding) from z_near.item_full f join public.embeddings e on e.kind = f.kind and e.id = f.id group by f.kind order by f.kind;
+            select 'CHECK SIZE of meaning_vectors, its rows', pg_size_pretty(sum(pg_relation_size(c.oid))), 'outside them', pg_size_pretty(sum(pg_relation_size(c.reltoastrelid))), '| of the full copy', (select pg_size_pretty(pg_relation_size('z_near.item_full'))) from pg_inherits i join pg_class c on c.oid = i.inhrelid where i.inhparent = 'public.meaning_vectors'::regclass;""").splitlines(): print(f'form {form}:', line.replace('|', ' '))
         worst = 0.0
         for row in rows:
             v = literal(row['vector_text'])
-            worst = max(worst, float(s.run(f"""select coalesce(max(abs((e.embedding <=> {v}::public.vector) - (v.embedding <=> {v}::public.vector::public.halfvec(1536)))), 0)
+            worst = max(worst, float(s.run(f"""select coalesce(max(abs((e.embedding <=> {v}::public.vector) - (v.item_vector <=> {v}::public.vector::public.halfvec(1536)))), 0)
               from public.embeddings e join public.meaning_vectors v on v.kind = e.kind and v.id = e.id and v.project_key = e.project_key and v.model = e.model where e.kind in ('ask_part', 'issue', 'message_block') and not exists (select from public.meaning_vectors_owner_repairs r where r.kind = e.kind and r.owner_id = split_part(e.id, '#', 1));""").split()[-1]))
         print(f'form {form}: CHECK the largest difference between a distance of the copy and the exact one: {worst:.7f}; the margin is {MARGIN}{"" if worst <= MARGIN else ": TOO SMALL"}')
         if worst > MARGIN: stop('the margin is too small')
@@ -1587,9 +1638,9 @@ def answers(dsns, rows, out, functions=None):
         for part, kinds in PARTS.items():
             got = {f: side.answer(part, row) for f, side in sides.items()}
             for kind in kinds:
-                want = got['Ea'][kind]
+                want = got['E'][kind]
                 for f in got:
-                    if f == 'Ea': continue
+                    if f == 'E': continue
                     same = got[f][kind] == want
                     unlike += not same
                     out.write(json.dumps(dict(what='answer', n=row['n'], kind=kind, form=f, same=same, texts=len(want), got=len(got[f][kind]))) + '\n')
@@ -1628,14 +1679,15 @@ class Worker:
             for s in side.values(): s.session.close()
 
 
-READS = "select pg_stat_force_next_flush(); select blks_read::bigint || ' ' || blks_hit::bigint from pg_stat_database where datname = current_database();"
+READS = """select pg_stat_force_next_flush(); select d.blks_read::bigint || ' ' || d.blks_hit::bigint || ' ' || (select coalesce(sum(reads), 0)::bigint || ' ' || coalesce(sum(read_bytes), 0)::bigint || ' ' || round(coalesce(sum(read_time), 0))::bigint
+  from pg_stat_io where backend_type in ('client backend', 'background worker', 'io worker') and object = 'relation') from pg_stat_database d where d.datname = current_database();"""
 
 
 def lane(name, dsns, rows, out, together, passes, explained):
     """Each form asks all searches, `together` at a time, pass after pass. The first pass of each form counts for nothing."""
     workers, forms, held = [Worker(dsns) for _ in range(together)], list(dsns), collections.defaultdict(list)
     books, outside = {f: Session(dsns[f]) for f in dsns}, collections.defaultdict(list)
-    read = lambda form: [int(x) for x in books[form].run(READS).split()[-2:]]
+    read = lambda form: [int(x) for x in books[form].run(READS).split()[-5:]]
     for turn in range(passes + 1):
         order = rows[:]
         random.Random(7377 + turn).shuffle(order)
@@ -1655,17 +1707,53 @@ def lane(name, dsns, rows, out, together, passes, explained):
             for t in threads: t.join()
             for w in workers: w.counted(form)
             after = read(form)
-            outside[form].append([(after[i] - before[i]) / len(rows) for i in (0, 1)])
+            outside[form].append([(after[i] - before[i]) / len(rows) for i in range(5)])
     for s in [*workers, *books.values()]: s.close()
-    print(f'\nBLOCKS {name}: for each search, from outside the shared buffers and from inside, in the pass that counts for nothing and in the median of the others')
-    for f in forms: print(f'  {f:2}  first {outside[f][0][0]:8.0f} {outside[f][0][1]:9.0f}   later {median([o[0] for o in outside[f][1:]]):8.0f} {median([o[1] for o in outside[f][1:]]):9.0f}')
+    print(f'\nBLOCKS {name}: for each search, from outside the shared buffers and from inside, in the pass that counts for nothing and in the median of the others; and the requests to the system for the pages from outside')
+    for f in forms: print(f'  {f:2}  first {outside[f][0][0]:8.0f} {outside[f][0][1]:9.0f}   later {median([o[0] for o in outside[f][1:]]):8.0f} {median([o[1] for o in outside[f][1:]]):9.0f}   requests {median([o[2] for o in outside[f][1:]]):7.0f}')
     return held
+
+
+VECTORS = """with t as (select c.oid, c.reltoastrelid from pg_class c where c.oid in ('public.embeddings'::regclass, 'z_near.item_full'::regclass) or c.oid in (select inhrelid from pg_inherits where inhparent = 'public.meaning_vectors'::regclass)),
+  r as (select oid from t union select reltoastrelid from t where reltoastrelid <> 0), every as (select oid from r union select indexrelid from pg_index where indrelid in (select oid from r))
+  select string_agg(oid::text, ',') from every;"""
+
+
+def cold(dsns, rows, out, turns):
+    """Each search of each form finds no page of the vector tables in the shared buffers. One search at a time."""
+    worker, book, found = Worker(dsns), Session(dsns['E']), collections.defaultdict(list)
+    book.run('create extension if not exists pg_buffercache;')
+    oids = book.run(VECTORS).strip()
+    direct = book.run('show debug_io_direct;').strip()
+    print(f"\nCOLD: debug_io_direct is '{direct}'" + ('' if 'data' in direct else ': THE PAGES COME FROM THE MEMORY OF THE SYSTEM, so the times say nothing about a disk; the counts hold'))
+    for side in worker.sides.values():
+        for s in side.values(): s.session.run('set track_io_timing = on;')
+    for turn in range(turns):
+        for at, row in enumerate(rows):
+            forms = list(FORMS[(turn + at) % len(FORMS):] + FORMS[:(turn + at) % len(FORMS)])
+            for form in forms:
+                book.run(f"select count(*) from (select pg_buffercache_evict_relation(o::regclass) from unnest(array[{oids}]::oid[]) o offset 0) x;")
+                before = [int(x) for x in book.run(READS).split()[-5:]]
+                got = worker.search(form, row, turn % 2 == 1)
+                worker.counted(form)
+                after = [int(x) for x in book.run(READS).split()[-5:]]
+                io = [y - x for x, y in zip(before, after)]
+                found[form, turn % 2].append((max(g[0] for g in got.values()), *io, *[sum(seen(g[1])[k] if g[1] else 0 for g in got.values()) for k in ('exact', 'exact_ms', 'compared')]))
+                out.write(json.dumps(dict(what='cold', turn=turn, form=form, n=row['n'], explained=turn % 2 == 1, io=io, ms={p: round(g[0], 1) for p, g in got.items()}, **({'plans': {p: g[1] for p, g in got.items()}} if turn % 2 else {}))) + '\n')
+    print('form  explain   wait ms  (lowest, highest)   pages read  requests   MB read   ms of reading, all processes   pages from memory | with EXPLAIN: exact texts, ms of their distances, ms of the comparison of all texts')
+    for (form, explained), got in sorted(found.items(), key=lambda x: (x[0][1], FORMS.index(x[0][0]))):
+        m = [median([g[i] for g in got]) for i in range(9)]
+        print(f"{form:4}  {'yes' if explained else 'no ':3} {m[0]:12.0f}  ({min(g[0] for g in got):.0f}, {max(g[0] for g in got):.0f}) {m[1]:12.0f} {m[3]:9.0f} {m[4] / 1e6:9.0f} {m[5]:10.0f} {m[2]:20.0f}" + (f'          | {m[6]:.0f}, {m[7]:.0f}, {m[8]:.0f}' if explained else ''))
+    for f, e in OF.items():
+        each = sorted(x[0] - y[0] for x, y in zip(found[e, 0], found[f, 0]))
+        print(f"SAVED cold: form {f} against {e}, the median over the {len(rows)} searches: {median(each):.0f} ms (each, sorted: {' '.join(f'{x:.0f}' for x in each)})")
+    for s in (worker, book): s.close()
 
 
 def told(name, held, rows, explained):
     wait = lambda got: max(g[0] for g in got.values())
     print(f"\n== {name}: the wait for both parts of a search, in ms: median of its reads, and what the whole main statement would save")
-    print('search ' + ' '.join(f'{f:>7}' for f in FORMS) + '   A saves   B saves  | of the main statement: A    B')
+    print('search ' + ' '.join(f'{f:>7}' for f in FORMS) + ''.join(f'{f + " saves":>10}' for f in OF) + '  | of the main statement, in the same order')
     for row in rows:
         m = {f: median([wait(g) for g in held[f, row['n']]]) for f in FORMS}
         share = SHARE[row['n']] if name.startswith('five') else SHARE[0]
@@ -1698,7 +1786,7 @@ def inner(dsns, rows, out):
         s.run("load 'auto_explain'; set auto_explain.log_min_duration = 0; set auto_explain.log_nested_statements = on; set auto_explain.log_analyze = on; set auto_explain.log_buffers = on; set auto_explain.log_timing = on; set auto_explain.log_parameter_max_length = 0; set auto_explain.log_format = json; set client_min_messages = log;")
         for kind in ('message_block', 'ask_part', 'issue'):
             first = FIRST[kind]
-            call = f"public.search_texts_nearest('{kind}', {literal(row['model'])}, '{row['as_of']}', null, {literal(row['vector_text'])}::vector)" if form not in OF else f"z_near.copy_first('{kind}', {literal(row['model'])}, '{row['as_of']}', null, {literal(row['vector_text'])}::vector, {first})"
+            call = f"public.search_texts_nearest('{kind}', {literal(row['model'])}, '{row['as_of']}', null, {literal(row['vector_text'])}::vector)" if form == 'E' else f"z_near.full_nearest('{kind}', {literal(row['model'])}, '{row['as_of']}', null, {literal(row['vector_text'])}::vector)" if form == 'F' else f"{HALF[form]}('{kind}', {literal(row['model'])}, '{row['as_of']}', null, {literal(row['vector_text'])}::vector, {first})"
             for turn in range(2):
                 s.said.clear()
                 s.run(f'select count(*) from {call};')
@@ -1734,21 +1822,19 @@ def main():
     options = dict(a.split('=', 1) for a in sys.argv[3:])
     base = U.urlsplit(os.environ.get('DISPATCH_TEST_DATABASE_URL') or stop('DISPATCH_TEST_DATABASE_URL is not set'))
     at = lambda name: U.urlunsplit(base._replace(path='/' + name))
-    a, b = at(options.get('a', 'z_fill_a')), at(options.get('b', 'z_fill_b'))
-    dsns = {'Ea': a, 'A': a, 'Eb': b, 'B': b}
+    dsns = dict.fromkeys(FORMS, at(options.get('db', 'z_fill_b')))
     only, skip = [int(n) for n in options['only'].split(',')] if 'only' in options else TEN, options.get('skip', '').split(',')
     os.makedirs(sys.argv[2], exist_ok=True)
     if 'bar' in options: ARGS[9] = float(options['bar']); print('THE BAR OF NEARNESS IS', ARGS[9], 'and not the program\'s: this is a try')
-    for form in ('A', 'B'):
-        s = Session(dsns[form]); s.run('set client_min_messages = warning;\n' + COPY); s.close()
-    s = Session(dsns['Ea'])
+    s = Session(dsns['E']); s.run('set client_min_messages = warning;\n' + COPY); s.close()
+    s = Session(dsns['E'])
     model = s.run("select model from public.embeddings where kind = 'issue' and embedding is not null limit 1;").strip()
     viewer = s.run(VIEWER).strip()
     print('READER a person who sees', len(json.loads(viewer)['sees']), 'projects; private projects exist:', json.loads(viewer)['private'])
-    print('SERVER, AS THE PROGRAM CONNECTS', s.run("select string_agg(name || ' ' || current_setting(name), ', ' order by name) from pg_settings where name in ('shared_buffers', 'max_parallel_workers', 'max_worker_processes', 'max_parallel_workers_per_gather', 'effective_io_concurrency', 'io_method', 'jit', 'default_transaction_isolation', 'extra_float_digits', 'work_mem', 'server_version');").strip(), '| processors', os.cpu_count())
+    print('SERVER, AS THE PROGRAM CONNECTS', s.run("select string_agg(name || ' ' || current_setting(name), ', ' order by name) from pg_settings where name in ('shared_buffers', 'max_parallel_workers', 'max_worker_processes', 'max_parallel_workers_per_gather', 'effective_io_concurrency', 'io_method', 'io_combine_limit', 'debug_io_direct', 'jit', 'default_transaction_isolation', 'extra_float_digits', 'work_mem', 'server_version');").strip(), '| processors', os.cpu_count())
     s.close()
     rows = rows_of(sys.argv[1], model, viewer, only)
-    for form in ('Ea', 'B'):
+    for form in ('E', 'D'):
         for part in PARTS:
             side = Statements(form, dsns[form])
             for turn, state in enumerate(('off', 'on', 'off')):
@@ -1759,15 +1845,16 @@ def main():
     with open(os.path.join(sys.argv[2], 'near.jsonl'), 'w') as out:
         if 'check' not in skip: check(dsns, rows)
         unlike = answers(dsns, rows, out)
-        cases = len(rows) * 9
-        print(f"ANSWERS {cases - unlike} of {cases} are the same, byte for byte, as today's in the database a: {len(rows)} searches, three kinds of texts, the forms A and B, and today's in the database b")
+        cases = len(rows) * 3 * len(OF)
+        print(f"ANSWERS {cases - unlike} of {cases} are the same, byte for byte, as today's: {len(rows)} searches, three kinds of texts, the forms {', '.join(OF)}")
         if 'inner' not in skip: inner(dsns, rows, out)
+        if 'cold' not in skip: cold(dsns, rows, out, int(options.get('cold', 2)))
         if 'alone' not in skip: told('one at a time, with EXPLAIN', lane('alone', dsns, rows, out, 1, int(options.get('rounds', 5)), True), rows, True)
         if 'alone' not in skip: told('one at a time, by the clock, without EXPLAIN', lane('alone-clock', dsns, rows, out, 1, int(options.get('passes', 6)), False), rows, False)
         if 'five' not in skip:
             told('five at a time, with EXPLAIN', lane('five-explained', dsns, rows, out, 5, int(options.get('rounds', 5)), True), rows, True)
             told('five at a time, by the clock, without EXPLAIN', lane('five-clock', dsns, rows, out, 5, int(options.get('passes', 6)), False), rows, False)
-    print('\nEVERY ANSWER IS THE SAME in the three forms' if not unlike else f'\n{unlike} ANSWERS DIFFER: the form goes no further')
+    print('\nEVERY ANSWER IS THE SAME in the four forms' if not unlike else f'\n{unlike} ANSWERS DIFFER: the form goes no further')
     sys.exit(1 if unlike else 0)
 
 

@@ -1,0 +1,8 @@
+file near.py befb4993342c31c057e26ebf7471f98be96bb885fc753f0433cc6f9744db2127
+file form-c.sql 07dc6590ee88fca51a838b04fd6014e3f85bf919c60eac9d13a44f75cfa51aa1
+step sql form-c.sql z_fill_b
+step sizes z_fill_b public.meaning_vectors
+step sizes z_fill_b z_near.item_full
+step run one db=z_fill_b skip=cold
+step server debug_io_direct=data shared_buffers=262144
+step run two db=z_fill_b skip=check,inner,alone cold=4
