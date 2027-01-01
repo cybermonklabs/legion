@@ -3448,7 +3448,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A token that names no person keeps its word until it ends: when it expires, or as soon as Dispatch tells the broker that the person it is held for became a restricted member.
   A machine that writes with the key that a person, or a person's machine, enrolled for the session has the word of that person, though its token does not name them.
   A broker that has neither Dispatch to ask nor a Workspace domain to go by (`BROKER_PROJECT_ACCESS_URL`, `BROKER_SIGNIN_DOMAIN`) gives no word to a token of a person or of such a machine, so its session counts as limited.
-  So a machine that writes with a person's enrolled key acts on the word of its trade until its token expires, `BROKER_ACCESS_TOKEN_SECONDS` after that trade (900 seconds by default).
+  So a machine that writes with a person's enrolled key acts on the word of its trade until its token ends.
+  It ends when Dispatch tells the broker that the person became a restricted member, else when it expires, `BROKER_ACCESS_TOKEN_SECONDS` after that trade (900 seconds by default).
   `on_behalf_of` is personal data, and no log line that is written from an `authority` holds its text.
 
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.
