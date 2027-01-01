@@ -13,7 +13,7 @@ import {
   listPriorities,
 } from "./api";
 import { watchDocumentWrites } from "./document-writes";
-import { documentEditor, openSpec, placeCaret } from "./editor";
+import { documentEditor, dragAcrossCells, openSpec, placeCaret, tableCell } from "./editor";
 import { sql } from "./psql";
 import { engineTables } from "./read-back";
 import { spendPageClock } from "./round-trips";
@@ -66,23 +66,6 @@ async function expectSettled(id: string): Promise<void> {
   await expect
     .poll(() => sql(owed), { message: "the server never settled the document" })
     .toBe("0");
-}
-
-async function dragAcrossCells(page: Page, editor: Locator, from: string, to: string) {
-  const middle = async (text: string) => {
-    const cell = editor.locator("th, td").filter({ hasText: new RegExp(`^${text}$`) });
-    await expect(cell, `the editor draws no one cell holding ${text}`).toHaveCount(1);
-    await expect(cell, `the cell holding ${text} is not drawn`).toBeVisible();
-    const box = await cell.boundingBox();
-    if (box === null) throw new Error(`the cell holding ${text} has no layout`);
-    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  };
-  const start = await middle(from);
-  const end = await middle(to);
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await page.mouse.move(end.x, end.y, { steps: 10 });
-  await page.mouse.up();
 }
 
 test.describe("opening a document whose table has a header row alone", () => {
@@ -247,7 +230,7 @@ test.describe("the arrow keys and a drag in a table with a header row alone that
       const sent = await watchDocumentWrites(page);
       await openSpec(page, issue.key, "h1");
       const editor = documentEditor(page);
-      await dragAcrossCells(page, editor, "h1", "h2");
+      await dragAcrossCells(page, tableCell(editor, "h1"), tableCell(editor, "h2"));
       await expect(
         editor.locator(".selectedCell"),
         "the drag selected other cells than h1 and h2"
@@ -338,7 +321,7 @@ test.describe("a drag across a short row of a table in a priority's description,
         await expect
           .poll(() => cellsPerRow(editor), "the editor does not draw the short row unrepaired")
           .toEqual(drawn);
-        await dragAcrossCells(page, editor, from, to);
+        await dragAcrossCells(page, tableCell(editor, from), tableCell(editor, to));
         await expect(
           editor.locator(".selectedCell"),
           `the drag selected other cells than ${from} and ${to}`

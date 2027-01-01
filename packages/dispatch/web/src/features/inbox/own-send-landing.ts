@@ -3,6 +3,7 @@ import { type Context, type RefObject, useContext, useLayoutEffect, useRef, useS
 
 import { useReadBound } from "../../api/read-bound";
 import type { WritePress } from "../../components/focus-place";
+import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { type AskPress, useInboxWrites } from "./ask-writes";
 import {
@@ -20,7 +21,6 @@ import {
   AskReplyWritesContext,
   type OutstandingAnswerWrites,
 } from "./outstanding-answers";
-import type { PlacedRow } from "./selection-place";
 import { type InboxOwnSend, InboxOwnSendContext } from "./send-form-landing";
 
 export function useInboxAskForm() {
