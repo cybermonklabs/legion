@@ -405,7 +405,7 @@ func drainArmRun(t *testing.T, arm drainArm, message func(*testing.T, bool, int)
 		perStream[stream]++
 	}
 	got, stored, raw := map[string]int{}, map[string]int{}, map[string][]time.Duration{}
-	for _, row := range strings.Split(store.Query(t, telemetrytest.Admin, "SELECT stream, subject, lower(hex(MD5(body))), toUnixTimestamp64Milli(written_at) FROM events.bus WHERE written_at >= toDateTime64('"+began+"', 3, 'UTC') ORDER BY written_at"), "\n") {
+	for _, row := range strings.Split(store.Query(t, telemetrytest.Admin, "SELECT stream, subject, lower(hex(MD5(body))), toUnixTimestamp64Milli(written_at) FROM events.bus WHERE written_at >= toDateTime64('"+began+"', 3, 'UTC') SETTINGS max_threads = 1, max_block_size = 256"), "\n") {
 		cell := strings.Split(row, "\t")
 		if len(cell) != 4 {
 			t.Fatalf("a row of events.bus has %d cells: %q", len(cell), row)
