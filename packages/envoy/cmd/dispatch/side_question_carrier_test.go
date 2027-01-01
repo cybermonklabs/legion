@@ -156,8 +156,13 @@ const release82LapseSideQuestions = `
 
 func (r carrierRig) lapseAsRelease82(t *testing.T) {
 	t.Helper()
+	r.lapseAsRelease82After(t, core.SideQuestionWait)
+}
+
+func (r carrierRig) lapseAsRelease82After(t *testing.T, wait time.Duration) {
+	t.Helper()
 	settled, err := r.database.Pool.Exec(t.Context(), release82LapseSideQuestions,
-		core.IntervalOf(core.SideQuestionWait), 100, core.IntervalOf(core.SideQuestionClaimBound))
+		core.IntervalOf(wait), 100, core.IntervalOf(core.SideQuestionClaimBound))
 	if err != nil || settled.RowsAffected() != 1 {
 		t.Fatalf("the lapse of legion-envoy-v82.0.0's sweep (b19cafb0 internal/dispatch/api/graph/delivery_sweep.go:103,116-123) settled %d questions (%v), want the one",
 			settled.RowsAffected(), err)
@@ -290,6 +295,85 @@ func TestTheCarrierReplaysNoSideQuestionWhoseDeliveryWasWitnessed(t *testing.T) 
 			}
 			if got := rig.read(t); got != row.want {
 				t.Fatalf("after the carrier: %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
+func (r carrierRig) another(t *testing.T) carrierRig {
+	t.Helper()
+	next := r
+	if err := r.database.Pool.QueryRow(t.Context(), `
+		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, created_at)
+		select gen_random_uuid(), person, artifact_id, array['word 2'], $2, $3, true, now() from definitions where id = $1::uuid
+		returning id::text`, r.id, carriedWriter, carriedQuestion).Scan(&next.id); err != nil {
+		t.Fatalf("seed a second side question: %v", err)
+	}
+	return next
+}
+
+func TestTheCarrierDeliversAQuestionThatAppearedAfterItsFirstRun(t *testing.T) {
+	t.Parallel()
+	for _, shape := range []struct {
+		name  string
+		lapse bool
+	}{
+		{"W1: the earlier release's sweep settled it before the final run", true},
+		{"W2: this release's API still serves and keeps it owed", false},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			first := newCarrierRig(t)
+			first.sendAsThisRelease(t)
+			if shape.lapse {
+				first.age(t, time.Hour)
+				first.lapseAsRelease82(t)
+			}
+			if code, printed := first.carry(t); code != 0 || !strings.Contains(printed, "definition "+first.id+": session "+carriedWriter+": delivered\n") {
+				t.Fatalf("the first run exited %d, want 0 with the first question delivered\n%s", code, printed)
+			}
+			later := first.another(t)
+			later.sendAsThisRelease(t)
+			if shape.lapse {
+				later.lapseAsRelease82After(t, 0)
+			}
+			code, printed := later.carry(t)
+			if code != 0 || !strings.Contains(printed, "definition "+later.id+": session "+carriedWriter+": delivered\n") {
+				t.Fatalf("the final run exited %d, want 0 with the question that appeared after the first run delivered\n%s", code, printed)
+			}
+			if strings.Contains(printed, "definition "+first.id) {
+				t.Fatalf("the final run sent the first run's question again\n%s", printed)
+			}
+			if sends, _ := first.listener.taken(); len(sends) != 2 || sends[1].TargetSession != carriedWriter || sends[1].Message != carriedQuestion {
+				t.Fatalf("the listener took %+v, want the two questions, the second to %s", sends, carriedWriter)
+			}
+			if got := later.read(t); got != (carriedRow{Unavailable: true, Sent: true, Writer: carriedWriter, Question: carriedQuestion}) {
+				t.Fatalf("after the final run: %+v, want it sent", got)
+			}
+		})
+	}
+}
+
+func TestTheCarrierKeepsOwedAQuestionAnEarlierListenerRefuses(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			rig := newCarrierRig(t)
+			rig.listener.mu.Lock()
+			rig.listener.refuse = status
+			rig.listener.mu.Unlock()
+			rig.sendAsThisRelease(t)
+			rig.age(t, time.Hour)
+			rig.lapseAsRelease82(t)
+			code, printed := rig.carry(t)
+			summary := "carry-side-questions: 1 side questions owed after the way back: delivered 0, kept 0, owed 1, unsent 0"
+			if code != 3 || !strings.Contains(printed, summary) {
+				t.Fatalf("carry-side-questions exited %d, want 3 with %q: a refusal of the earlier release's route must keep the question owed\n%s",
+					code, summary, printed)
+			}
+			if got, want := rig.read(t), (carriedRow{Owed: true, Unavailable: true, Writer: carriedWriter, Question: carriedQuestion}); got != want {
+				t.Fatalf("after the carrier: %+v, want %+v", got, want)
 			}
 		})
 	}
