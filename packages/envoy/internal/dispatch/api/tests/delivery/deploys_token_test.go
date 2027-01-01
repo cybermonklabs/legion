@@ -462,13 +462,17 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 		}
 	}
 
-	recorded := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/deploys", token, apitest.DeployBody("worker", apitest.AfterMergeC1)))
-	if recorded.Code != http.StatusCreated {
-		t.Fatalf("the deploys token's deploy record = %d %s; want 201", recorded.Code, recorded.Body.String())
-	}
-	writer := apitest.DecodeBody[model.Deploy](t, recorded).RecordedBy
-	if writer.Kind != "session" || writer.ID != apitest.DeploysTokenSession || writer.Service == nil || *writer.Service != apitest.DeploysTokenService || writer.Owner != nil {
-		t.Fatalf("the deploy's writer = %+v; want the session %s for the service %s and no person", writer, apitest.DeploysTokenSession, apitest.DeploysTokenService)
+	for _, program := range []string{"worker", "scheduler"} {
+		recorded := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/deploys", token, apitest.DeployBody(program, apitest.AfterMergeC1)))
+		if recorded.Code != http.StatusCreated {
+			t.Fatalf("the deploys token's record of %s = %d %s; want 201", program, recorded.Code, recorded.Body.String())
+		}
+		deploy := apitest.DecodeBody[model.Deploy](t, recorded)
+		writer := deploy.RecordedBy
+		if deploy.Program != program || writer.Kind != "session" || writer.ID != apitest.DeploysTokenSession || writer.Service == nil ||
+			*writer.Service != apitest.DeploysTokenService || writer.Owner != nil {
+			t.Fatalf("the deploy of %s = %+v; want it written by the session %s for the service %s and no person", program, deploy, apitest.DeploysTokenSession, apitest.DeploysTokenService)
+		}
 	}
 
 	const comment, question, broadcast = "a deploys token's comment", "May a deploys token ask this?", "a deploys token's broadcast"

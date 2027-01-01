@@ -1690,7 +1690,7 @@ func (s *Server) PublishFirst(ctx context.Context, ledger *docs.Ledger, written 
 	ledger.AfterPublish(func() { s.Publish(ctx, AppendedEvents(written...)...) })
 }
 
-// clock is the clock the server's timers run on and the deploy routes and every route that judges
+// clock is the clock the server's timers run on and the write of a deploy and every route that judges
 // an agent-state cutoff read their now from (Deps.Clock names each): Deps.Clock, clock.Real()
 // where that is nil, for a server Register builds and for one built directly alike, so no server
 // literal sets a clock.

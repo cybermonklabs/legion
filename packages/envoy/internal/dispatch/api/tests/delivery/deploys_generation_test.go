@@ -14,16 +14,9 @@ import (
 
 var deployVersions = []string{"v1", "v2"}
 
-func postGenerationDeploy(t *testing.T, handler http.Handler, body map[string]any, status int) (apitest.GenerationDeploy, string) {
+func postGenerationDeploy(t *testing.T, handler http.Handler, body map[string]any, status int) apitest.GenerationDeploy {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/deploys", body, "alice")
-	if response.Code != status {
-		t.Fatalf("POST /api/v2/deploys %v: HTTP %d, want %d: %s", body, response.Code, status, response.Body)
-	}
-	if status != http.StatusOK && status != http.StatusCreated {
-		return apitest.GenerationDeploy{}, response.Body.String()
-	}
-	return apitest.DecodeBody[apitest.GenerationDeploy](t, response), ""
+	return apitest.DecodeBody[apitest.GenerationDeploy](t, apitest.SendDeploy(t, handler, body, status))
 }
 
 func generationBody(program, commit string, generation int64, fingerprint string) map[string]any {
@@ -51,11 +44,11 @@ func TestAConfigOnlyRollRecordsANewDeployAndOpensANewWindow(t *testing.T) {
 	apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 400, apitest.HeadCommit, issue, "main", apitest.AfterMergeM)
 	rig.Github.Carry("main", apitest.AfterMergeM, apitest.AfterMergeC1)
 	rig.Github.Hold(apitest.AfterMergeM, apitest.AfterMergeC1)
-	first, _ := postGenerationDeploy(t, rig.Handler, generationBody("renderer", apitest.AfterMergeC1, 1, "config-a"), http.StatusCreated)
+	first := postGenerationDeploy(t, rig.Handler, generationBody("renderer", apitest.AfterMergeC1, 1, "config-a"), http.StatusCreated)
 	pass := rig.Record(t, issue, "live", "tester", "pass", apitest.AfterMergeC1)
 	apitest.RequireLiveDecision(t, "the pass of the first generation", apitest.ReadLiveCheck(t, rig.Handler, issue, ""), "yes", "", apitest.AfterMergeC1, &first.ObservedDeploy)
 
-	roll, _ := postGenerationDeploy(t, rig.Handler, generationBody("renderer", apitest.AfterMergeC1, 2, "config-b"), http.StatusCreated)
+	roll := postGenerationDeploy(t, rig.Handler, generationBody("renderer", apitest.AfterMergeC1, 2, "config-b"), http.StatusCreated)
 	if roll.ID == first.ID || roll.Commit != first.Commit || roll.Generation == nil || *roll.Generation != 2 ||
 		roll.ConfigFingerprint == nil || *roll.ConfigFingerprint != "config-b" {
 		t.Fatalf("the config roll is %+v, want a new deploy of the same commit at generation 2 with config-b", roll)
@@ -70,8 +63,8 @@ func TestAConfigOnlyRollRecordsANewDeployAndOpensANewWindow(t *testing.T) {
 func TestTheSameGenerationAgainRecordsNothing(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAfterMergeRig(t)
-	first, _ := postGenerationDeploy(t, rig.Handler, generationBody("renderer", apitest.AfterMergeC1, 2, "config-a"), http.StatusCreated)
-	again, _ := postGenerationDeploy(t, rig.Handler, generationBody("renderer", apitest.AfterMergeC2, 2, "config-b"), http.StatusOK)
+	first := postGenerationDeploy(t, rig.Handler, generationBody("renderer", apitest.AfterMergeC1, 2, "config-a"), http.StatusCreated)
+	again := postGenerationDeploy(t, rig.Handler, generationBody("renderer", apitest.AfterMergeC2, 2, "config-b"), http.StatusOK)
 	if again.ID != first.ID || again.Commit != apitest.AfterMergeC1 || *again.ConfigFingerprint != "config-a" {
 		t.Fatalf("the same generation again answered %+v, want the stored deploy %+v", again, first)
 	}
@@ -86,10 +79,10 @@ func TestARollbackRecordsADistinctDeploy(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("ab", 32)
 	forward := generationBody("renderer", apitest.AfterMergeC2, 1, "")
 	forward["image_digest"] = digest
-	newer, _ := postGenerationDeploy(t, rig.Handler, forward, http.StatusCreated)
+	newer := postGenerationDeploy(t, rig.Handler, forward, http.StatusCreated)
 	back := generationBody("renderer", apitest.AfterMergeC1, 2, "config-back")
 	back["image_digest"] = digest
-	rollback, _ := postGenerationDeploy(t, rig.Handler, back, http.StatusCreated)
+	rollback := postGenerationDeploy(t, rig.Handler, back, http.StatusCreated)
 	if rollback.ID == newer.ID || rollback.Commit != apitest.AfterMergeC1 {
 		t.Fatalf("the rollback is %+v, want a deploy of its own of %s", rollback, apitest.AfterMergeC1)
 	}
@@ -107,7 +100,7 @@ func TestAGenerationBelowTheNewestIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAfterMergeRig(t)
 	postGenerationDeploy(t, rig.Handler, generationBody("renderer", apitest.AfterMergeC1, 3, ""), http.StatusCreated)
-	_, refusal := postGenerationDeploy(t, rig.Handler, generationBody("renderer", apitest.AfterMergeC2, 2, ""), http.StatusConflict)
+	refusal := apitest.SendDeploy(t, rig.Handler, generationBody("renderer", apitest.AfterMergeC2, 2, ""), http.StatusConflict).Body.String()
 	if !strings.Contains(refusal, "DEPLOY_NOT_NEWEST") || !strings.Contains(refusal, "generation of the program is 3") {
 		t.Fatalf("a generation below the newest answered %s, want DEPLOY_NOT_NEWEST naming generation 3", refusal)
 	}
@@ -119,17 +112,17 @@ func TestAGenerationBelowTheNewestIsRefused(t *testing.T) {
 func TestADeployWithNoGenerationKeepsTodaysRule(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAfterMergeRig(t)
-	first, _ := postGenerationDeploy(t, rig.Handler, apitest.DeployBody("renderer", apitest.AfterMergeC1), http.StatusCreated)
+	first := postGenerationDeploy(t, rig.Handler, apitest.DeployBody("renderer", apitest.AfterMergeC1), http.StatusCreated)
 	if first.Generation != nil || first.ImageDigest != nil || first.ConfigFingerprint != nil {
 		t.Fatalf("a deploy with no generation answered %+v, want no generation, digest or fingerprint", first)
 	}
-	same, _ := postGenerationDeploy(t, rig.Handler, apitest.DeployBody("renderer", apitest.AfterMergeC1), http.StatusOK)
+	same := postGenerationDeploy(t, rig.Handler, apitest.DeployBody("renderer", apitest.AfterMergeC1), http.StatusOK)
 	if same.ID != first.ID {
 		t.Fatalf("the current commit again answered %+v, want %+v", same, first)
 	}
 	older := apitest.DeployBody("renderer", apitest.AfterMergeC2)
 	older["deployed_at"] = first.DeployedAt.Add(-1e9)
-	if _, refusal := postGenerationDeploy(t, rig.Handler, older, http.StatusConflict); !strings.Contains(refusal, "DEPLOY_NOT_NEWEST") {
+	if refusal := apitest.SendDeploy(t, rig.Handler, older, http.StatusConflict).Body.String(); !strings.Contains(refusal, "DEPLOY_NOT_NEWEST") {
 		t.Fatalf("an older deploy answered %s, want DEPLOY_NOT_NEWEST", refusal)
 	}
 	if rows := deployRows(t, rig); rows != 1 {
