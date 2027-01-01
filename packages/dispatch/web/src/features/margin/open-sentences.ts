@@ -9,7 +9,7 @@ export interface MarkedSentence {
   readonly after: string;
 }
 
-export interface OpenSentence extends MarkedSentence {
+interface OpenSentence extends MarkedSentence {
   readonly connected: boolean;
 }
 
