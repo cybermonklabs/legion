@@ -333,3 +333,26 @@ test("after an Undo and a Redo of typing over a word my next key leaves what som
     SHARED_UNDO
   );
 });
+
+test("what I type over a selected word arrives after two others emptied the list above it at once", async () => {
+  await withTwoEditors(
+    "- one\n- two\n\nHello big world\n",
+    ({ alice, aliceDoc, bob, server, sync }) => {
+      const word = alice.state.doc.content.size - 10;
+      selectText(alice, word, word + 3);
+      const before = Y.encodeStateAsUpdate(aliceDoc);
+      for (const item of [0, 1]) {
+        const other = new Y.Doc();
+        Y.applyUpdate(other, before);
+        const known = Y.encodeStateVector(other);
+        lineOf(other).delete(item, 1);
+        Y.applyUpdate(aliceDoc, Y.encodeStateAsUpdate(other, known), "another reader");
+      }
+      typeText(alice, "Q");
+      sync();
+      expect(shown(server)).toBe("Hello Q world");
+      expect(bob.state.doc.textContent).toBe("Hello Q world");
+    },
+    SHARED_UNDO
+  );
+});

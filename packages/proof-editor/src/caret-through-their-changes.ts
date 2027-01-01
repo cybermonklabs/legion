@@ -23,9 +23,13 @@ export function caretThroughTheirChangesPlugin(ydoc: Y.Doc) {
       new Plugin({
         view: (view) => {
           const beforeTransaction = (transaction: Y.Transaction): void => {
-            if (!transaction.local) holdTheSelection(view);
-            else if (transaction.origin === ySyncPluginKey) holdThePlaceOfAnUndo(view);
-            else if (transaction.origin instanceof Y.UndoManager) beginAnUndoOrRedo(view);
+            try {
+              if (!transaction.local) holdTheSelection(view);
+              else if (transaction.origin === ySyncPluginKey) holdThePlaceOfAnUndo(view);
+              else if (transaction.origin instanceof Y.UndoManager) beginAnUndoOrRedo(view);
+            } catch (error) {
+              console.warn("caretThroughTheirChangesPlugin: could not hold a place", error);
+            }
           };
           ydoc.on("beforeTransaction", beforeTransaction);
           return { destroy: () => ydoc.off("beforeTransaction", beforeTransaction) };
