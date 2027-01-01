@@ -994,11 +994,13 @@ func TestAWriteIsSentOnlyUntilPostSendByAfterItsReservation(t *testing.T) {
 }
 
 // installationLockWaits is whether a session waits for the lock of installation 1, which publicationJournal.reserveCheckWrite
-// takes.
+// takes. It reads the locks of its own database alone: pg_locks holds those of every database on the server, and each
+// database takes that lock under the same key.
 func installationLockWaits(t *testing.T, database *store.Store) (bool, error) {
 	t.Helper()
 	var waiting bool
 	err := database.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks where locktype='advisory' and not granted
+		and database=(select oid from pg_database where datname=current_database())
 		and classid=$1::oid and objid=hashtext('installation:1')::oid and objsubid=2)`, int64(0x4d575254)).Scan(&waiting)
 	return waiting, err
 }
