@@ -350,9 +350,11 @@ function DetailsDrawer({
       const lost = focus === null || focus === document.body || drawerBox?.contains(focus) === true;
       if (!lost) return;
       const back =
-        opener.current?.isConnected === true
-          ? opener.current
-          : document.querySelector<HTMLElement>(`button[${DETAILS_ATTRIBUTE}]`);
+        opener.current === null
+          ? document.querySelector<HTMLElement>(`button[${DETAILS_ATTRIBUTE}]`)
+          : opener.current.isConnected
+            ? opener.current
+            : null;
       back?.focus({ preventScroll: true });
     };
   }, [isPhoneViewport, open]);
