@@ -182,6 +182,11 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 		if refusals, last := directRefusals(merges, unit); len(unit) == 1 && refusals >= directRefusalLimit {
 			return memberLeft(l.leaveNotReady(ctx, unit[0], unit[0].Head, refusedTwice(last), nil))
 		}
+		if head, headErr := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch); headErr != nil {
+			return headErr
+		} else if head != mainAt {
+			return l.fail(ctx, "RED-CONTROL-C: main moved: it is at "+head+", not "+mainAt+" where the landing left it")
+		}
 		rest := members[slices.IndexFunc(members, func(m Member) bool { return m.Number == unit[0].Number }):]
 		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, i == 0, readAll)
 		if err != nil || !landedNow {
