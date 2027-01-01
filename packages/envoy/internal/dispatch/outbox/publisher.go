@@ -623,7 +623,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				return err
 			}
 			updated = append(updated, recorded.updated...)
-			deps.observePublished(due, recorded.closed, window)
+			if len(together) == len(parts) {
+				deps.observePublished(due, recorded.closed, window)
+			}
 			for _, result := range outcomes {
 				if result.marks(holds) {
 					done.published++
