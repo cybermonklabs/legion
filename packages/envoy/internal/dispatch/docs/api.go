@@ -22,6 +22,7 @@ type API interface {
 	Text(ctx context.Context, artifactID string) (string, error)
 	ChangedSinceVersion(ctx context.Context, artifactID, markdown string) (bool, error)
 	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
+	UploadRefusal(ctx context.Context, artifactID string, precondition *model.EditPrecondition) error
 	TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error)
 	Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error)
 	TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error)

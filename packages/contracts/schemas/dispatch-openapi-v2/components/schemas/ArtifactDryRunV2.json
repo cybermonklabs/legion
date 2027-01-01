@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "enum": [
+        "doc",
+        "file",
+        "image"
+      ],
+      "type": "string"
+    },
+    "markdown": {
+      "type": "string"
+    },
+    "mime": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "kind"
+  ],
+  "type": "object"
+}

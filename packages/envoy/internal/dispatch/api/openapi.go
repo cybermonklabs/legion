@@ -806,7 +806,7 @@ func (e *openAPIEmitter) operation(route core.ApiRoute) (*openapi31.Operation, e
 		}
 		operation.RequestBody = &openapi31.RequestBodyOrReference{RequestBody: body}
 	case shape.HasRequestBody() || shape.OptionalRequest:
-		body, err := e.requestBody(shape, name, route.WritesContent)
+		body, err := e.requestBody(shape, name, route.StoresContent())
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}

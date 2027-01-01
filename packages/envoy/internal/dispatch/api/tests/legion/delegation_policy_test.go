@@ -51,6 +51,11 @@ var delegationComputationRows = map[string]bool{
 	"POST /api/v2/issues/{key}/results/dry-run":    true,
 	"POST /api/v1/delivery-rank":                   true,
 	"POST /api/v2/delivery-rank":                   true,
+
+	"POST /api/v2/issues/{key}/artifact-dry-runs":        true,
+	"POST /api/v2/projects/{key}/artifact-dry-runs":      true,
+	"POST /api/v2/agents/{session_id}/artifact-dry-runs": true,
+	"POST /api/v2/artifact-dry-runs":                     true,
 }
 
 func delegationInventoryRead(route core.ApiRouteForTest) bool {
