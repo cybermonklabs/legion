@@ -125,6 +125,10 @@ type ReferenceLink struct {
 // a comment or a message carries its post's EditedAt and mark too, so a block quoted from a
 // corrected post says so.
 //
+// MovedTo is the canonical dispatch:// address of the item that an ask or a comment became by a
+// change of its kind, the last of a chain of such changes (graphstore.ItemMovedToSQL), and absent
+// on an item whose kind never changed and on every node of another kind.
+//
 // A read that shows a node's text answers the tree of that text beside it on a read shape of its
 // own (api's GraphNodeRead), never here: this row is the one the whole deployment shares, and an
 // event payload carries it.
@@ -144,6 +148,7 @@ type GraphNode struct {
 	EditedAt       *time.Time  `json:"edited_at,omitempty"`
 	DeletedAt      *time.Time  `json:"deleted_at,omitempty"`
 	DeletedBy      *Actor      `json:"deleted_by,omitempty"`
+	MovedTo        string      `json:"moved_to,omitempty"`
 	Parent         *NodeParent `json:"parent"`
 	ParentVersion  *int        `json:"parent_version"`
 	State          string      `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`

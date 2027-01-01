@@ -87,6 +87,7 @@ type commentReadV2 struct {
 	commentThreadV2
 	Blocks             *displaymodel.ItemBlocks `json:"blocks,omitempty"`
 	SuggestionDecision *suggestionDecisionRead  `json:"suggestion_decision,omitempty" description:"Actor and time of the recorded suggestion acceptance or rejection, independent of the current thread resolution."`
+	MovedTo            string                   `json:"moved_to,omitempty" description:"The canonical dispatch:// address of the item this comment became by a change of its kind, the last of a chain of such changes; absent where its kind never changed."`
 }
 
 type suggestionDecisionRead struct {
@@ -224,10 +225,10 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includeBlocks := slices.Contains(core.V2Query[commentReadV2Query](r).Include, "blocks")
-	decision := new(suggestionDecisionRead)
+	decision, movedTo := new(suggestionDecisionRead), new(string)
 	read, blocks, err := s.readCommentThread(r.Context(), s.RequestReader(r), id, commentThreadOptions{
 		trees: texttrees.Wanted(r), v2: true, includeBlocks: includeBlocks,
-		suggestionDecision: decision,
+		suggestionDecision: decision, movedTo: movedTo,
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -237,7 +238,7 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		decision = nil
 	}
 	routing.WriteJSON(w, http.StatusOK, commentReadV2{
-		commentThreadV2: commentThreadOf(read), Blocks: blocks, SuggestionDecision: decision,
+		commentThreadV2: commentThreadOf(read), Blocks: blocks, SuggestionDecision: decision, MovedTo: *movedTo,
 	})
 }
 

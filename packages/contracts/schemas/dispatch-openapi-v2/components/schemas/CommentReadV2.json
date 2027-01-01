@@ -111,6 +111,10 @@
         "null"
       ]
     },
+    "moved_to": {
+      "description": "The canonical dispatch:// address of the item this comment became by a change of its kind, the last of a chain of such changes; absent where its kind never changed.",
+      "type": "string"
+    },
     "question_document": {
       "type": [
         "string",

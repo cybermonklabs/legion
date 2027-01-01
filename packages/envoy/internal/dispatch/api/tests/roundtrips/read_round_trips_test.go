@@ -70,13 +70,14 @@ var (
 	readDocumentStage      = apitest.ReadStage{"artifactByIDStatement", "sightArtifactNowStatement"}
 	readCommentStage       = apitest.ReadStage{"commentRowQuery", "commentThreadRepliesQuery"}
 	readCommentBlocksStage = apitest.ReadStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
+	movedStage             = apitest.ReadStage{"graphstore.QueueItemMovedTo"}
 	commentAbsenceStage    = apitest.ReadStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
 )
 
 var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, apitest.SingleAskRoute, "", []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One", "store.LocalSettingSQL"}, apitest.AskDetailsStage, apitest.ReadStage{"store.LocalSettingSQL"}, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
-	{http.MethodGet, v2AskRoute, "", []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage)}},
-	{http.MethodGet, v2AskRoute, "include=thread", []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
+	{http.MethodGet, v2AskRoute, "", []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage, movedStage)}},
+	{http.MethodGet, v2AskRoute, "include=thread", []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage, movedStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
 	{http.MethodGet, apitest.IssueAsksRoute, "", []apitest.ReadStage{{apitest.BeginSnapshot, "sightIssueNowStatement", "asks.OfIssue"}, lastDetailsStage}},
 	{http.MethodGet, apitest.IssueAsksRoute, "thread=1", []apitest.ReadStage{{apitest.BeginSnapshot, "sightIssueNowStatement", "asks.OfIssue"}, slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides, {apitest.CommitRead}}},
 	{http.MethodGet, apitest.IssueAsksRoute, activityForm, []apitest.ReadStage{{"asks.ThreadPageStatements"}, slices.Concat(apitest.ReadStage{apitest.BeginSnapshot, "sightIssueNowStatement", "asks.Picked"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides, {apitest.CommitRead}}},
@@ -101,8 +102,8 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, apitest.InboxRoute, "project=RINB", inboxStages()},
 	{http.MethodGet, apitest.InboxRoute, "project=RDOC", inboxStages()},
 	{http.MethodGet, apitest.V1CommentRoute, "", slices.Concat(commentGuardStages, []apitest.ReadStage{readCommentStage, apitest.ReadReplySides})},
-	{http.MethodGet, apitest.V2CommentRoute, "", slices.Concat(commentGuardStages, []apitest.ReadStage{readCommentStage, apitest.ReadReplySides})},
-	{http.MethodGet, apitest.V2CommentRoute, "include=blocks", slices.Concat(commentGuardStages, []apitest.ReadStage{{apitest.BeginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), apitest.ReadReplySides, {apitest.CommitRead}})},
+	{http.MethodGet, apitest.V2CommentRoute, "", slices.Concat(commentGuardStages, []apitest.ReadStage{slices.Concat(readCommentStage, movedStage), apitest.ReadReplySides})},
+	{http.MethodGet, apitest.V2CommentRoute, "include=blocks", slices.Concat(commentGuardStages, []apitest.ReadStage{{apitest.BeginSnapshot}, slices.Concat(readCommentStage, movedStage, readCommentBlocksStage), apitest.ReadReplySides, {apitest.CommitRead}})},
 }
 
 func (r roundTripRoute) missingRootStages() []apitest.ReadStage {

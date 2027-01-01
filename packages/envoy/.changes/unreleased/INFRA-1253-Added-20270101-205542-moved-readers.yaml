@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Reads follow a `moved_to` link out of an ask, a comment, a requirement or a check, which a
+  change of an item's kind writes from the old item to the new one. `GET /api/v2/asks/{id}`,
+  `GET /api/v2/comments/{id}` and the ask and comment nodes of the references reads answer
+  `moved_to`, the `dispatch://` address of the last item of the chain. The conversation tree
+  leaves out an item that moved and the rows still under it, and a `responds_to` or an
+  `informed_by` that names a moved item names the last item. The graph census resolves these
+  links. A new SQL function, `item_moved_to(kind, id)`, follows at most 8 links and answers
+  nothing for a longer chain or a loop.
+time: 2027-01-01T20:55:42Z
+custom:
+    Issue: INFRA-1253

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,6 +29,9 @@ func mainC38ec898Registry(t *testing.T) map[string]nodeKind {
 			statement := mainC38ec898Statement(frozen, read.who, kind, byRefKey, ids)
 			statement.sql = withMainsScopes(t, statement.sql, kind, read.scopes)
 			statement = withMainsAccess(t, statement, read.who, kind, byRefKey)
+			if kind == graphstore.KindAsk || kind == graphstore.KindComment {
+				statement.sql = withMainsMovedTo(statement.sql, kind)
+			}
 			if kind == "artifact" && byRefKey {
 				issues := withMainsAccess(t, recordedStatement{frozen.Issue, []any{ids, VisibilityArg(read.who)}}, read.who, "issue", false)
 				statement.sql = withMainsRetiredIssues(t, statement.sql, issues.sql)
@@ -45,6 +49,10 @@ func mainC38ec898Registry(t *testing.T) map[string]nodeKind {
 		registry[kind] = entry
 	}
 	return registry
+}
+
+func withMainsMovedTo(sql, kind string) string {
+	return `select mains.*, coalesce(` + graphstore.ItemMovedToSQL(`'`+kind+`'`, "mains.moved_from_id") + `, '') from (` + sql + `) mains (moved_from_id)`
 }
 
 func withMainsRetiredIssues(t *testing.T, documents, issues string) string {

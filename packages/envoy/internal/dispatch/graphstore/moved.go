@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -47,4 +49,22 @@ func MovedTo(ctx context.Context, q store.Queryer, address string) (Moved, bool,
 		return Moved{Address: "dispatch://" + *project + "/artifact/" + *slug + "/ask/" + *id, Ask: *id}, true, nil
 	}
 	return Moved{Ask: *id}, true, nil
+}
+
+func ItemMovedToSQL(kind, id string) string {
+	return `(select case when moved.kind in ('` + KindRequirement + `', '` + KindCheck + `') then 'dispatch://' || moved.kind || '/' || moved.id
+		else 'dispatch://' || coalesce(
+			(select k.issue_key from asks k where moved.kind = '` + KindAsk + `' and k.id = ` + store.CastableUUID("moved.id") + `),
+			(select c.issue_key from comments c where moved.kind = '` + KindComment + `' and c.id = ` + store.CastableUUID("moved.id") + `)
+		) || '/' || moved.kind || '/' || moved.id end
+		from public.item_moved_to(` + kind + `, ` + id + `) moved)`
+}
+
+func QueueItemMovedTo(b *store.ReadBatch, kind, id string, address *string) {
+	b.Queue(`select coalesce(`+ItemMovedToSQL("$1::text", "$2::text")+`, '')`, kind, id).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(address); err != nil {
+			return fmt.Errorf("follow the changes of %s %s: %w", kind, id, err)
+		}
+		return nil
+	})
 }

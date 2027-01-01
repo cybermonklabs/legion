@@ -518,7 +518,7 @@ func loadAskNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]s
 		         when k.block_artifact_id is not null then case when first.known then first.version end
 		         else k.written_version
 		       end,
-		       `+read.scopes.column(askNodeScope)+`, `+storedColumns+`
+		       `+read.scopes.column(askNodeScope)+`, `+storedColumns+`, coalesce(`+graphstore.ItemMovedToSQL(`'`+graphstore.KindAsk+`'`, "k.id::text")+`, '')
 		from asks k
 		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
 		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
@@ -541,7 +541,7 @@ func loadAskNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]s
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
 		`+storedJoin+`
 		where k.id = any(`+listedUUIDs+`) and `+seen+readable, args, func(row pgx.CollectableRow) error {
-		var id, project, slug, name, question string
+		var id, project, slug, name, question, movedTo string
 		var issueKey, scope *string
 		var author, editedBy []byte
 		var createdAt time.Time
@@ -550,10 +550,10 @@ func loadAskNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]s
 		var version *int
 		var stored StoredNode
 		targets := append([]any{&id, &issueKey, &project, &slug, &name, &question, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
-		if err := row.Scan(append(targets, &version, &scope, &stored.State, &stored.Visibility)...); err != nil {
+		if err := row.Scan(append(targets, &version, &scope, &stored.State, &stored.Visibility, &movedTo)...); err != nil {
 			return fmt.Errorf("scan ask node: %w", err)
 		}
-		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, id)}
+		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, id), MovedTo: movedTo}
 		if err := setMadeAndChanged(&node, author, createdAt, editedBy, editedAt, storedActor); err != nil {
 			return err
 		}
@@ -618,7 +618,7 @@ func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
 		       `+nodeScope+`, `+parentScope+`,
-		       `+storedColumns+`
+		       `+storedColumns+`, coalesce(`+graphstore.ItemMovedToSQL(`'`+graphstore.KindComment+`'`, "c.id::text")+`, '')
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
 		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
@@ -628,7 +628,7 @@ func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		) doc on true
 		`+storedJoin+`
 		where c.id = any(`+listedUUIDs+`) and `+seen+ItemComment.andOwned("c")+readable, args, func(row pgx.CollectableRow) error {
-		var id, project, slug, name, body string
+		var id, project, slug, name, body, movedTo string
 		var issueKey, replyTo, replyBlock, askID, scope, scopeOfParent *string
 		var author, deletedBy []byte
 		var createdAt time.Time
@@ -637,10 +637,10 @@ func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		var version *int
 		var stored StoredNode
 		targets := append([]any{&id, &issueKey, &project, &slug, &name, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
-		if err := row.Scan(append(targets, &version, &scope, &scopeOfParent, &stored.State, &stored.Visibility)...); err != nil {
+		if err := row.Scan(append(targets, &version, &scope, &scopeOfParent, &stored.State, &stored.Visibility, &movedTo)...); err != nil {
 			return fmt.Errorf("scan comment node: %w", err)
 		}
-		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, id), EditedAt: editedAt}
+		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, id), EditedAt: editedAt, MovedTo: movedTo}
 		if err := setMadeAndChanged(&node, author, createdAt, author, editedAt, storedActor); err != nil {
 			return err
 		}

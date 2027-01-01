@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -244,6 +245,67 @@ func TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone(t *testing.T) 
 		t.Fatalf("a moved_to into a gone ask node whose row stands reads %+v and refused=%t, want %q and a refusal:\n%s",
 			moved, report.Refused(), line, printed.String())
 	}
+}
+
+func TestTheCensusResolvesAMovedToOutOfAnItemWhereItsChainEndsAtANodeTheStoreHolds(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seeded := seedAgreeingStore(t, database)
+	var ask string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which shelf?')
+		returning id::text
+	`).Scan(&ask); err != nil {
+		t.Fatalf("write the ask: %v", err)
+	}
+	if _, err := Backfill(ctx, database, io.Discard); err != nil {
+		t.Fatalf("backfill the ask: %v", err)
+	}
+	newID := func() string {
+		t.Helper()
+		var id string
+		if err := database.Pool.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&id); err != nil {
+			t.Fatalf("make an id: %v", err)
+		}
+		return id
+	}
+	requirement := newID()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+		values ('requirement', $1, 'requirement', 'project', 'proposed', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'CORE')
+	`, requirement); err != nil {
+		t.Fatalf("write the requirement's node: %v", err)
+	}
+	moved := func(fromKind, fromID, toKind, toID string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, $2, 'moved_to', $3, $4, now(), '{"kind":"user","id":"alice"}', 0, true)
+		`, fromKind, fromID, toKind, toID); err != nil {
+			t.Fatalf("state the moved_to from %s %s to %s %s: %v", fromKind, fromID, toKind, toID, err)
+		}
+	}
+	counted := func(what string, tuples, unresolved int64) {
+		t.Helper()
+		report := storeCensusOf(t, database)
+		var printed strings.Builder
+		report.Write(&printed)
+		stated := storeOnlyKind(t, report, graphstore.TupleMovedTo)
+		line := "census: store-only kind=moved_to tuples=" + strconv.FormatInt(tuples, 10) + " unresolved=" + strconv.FormatInt(unresolved, 10) + " left_out=0\n"
+		if stated.Tuples != tuples || stated.Unresolved != unresolved || stated.LeftOut != 0 || report.Refused() != (unresolved != 0) || !strings.Contains(printed.String(), line) {
+			t.Fatalf("%s reads %+v and refused=%t, want %q:\n%s", what, stated, report.Refused(), line, printed.String())
+		}
+	}
+
+	moved(graphstore.KindComment, seeded.comment, graphstore.KindAsk, ask)
+	moved(graphstore.KindAsk, ask, graphstore.KindRequirement, requirement)
+	counted("a comment that became an ask that became a requirement the store holds", 2, 0)
+	moved(graphstore.KindCheck, newID(), graphstore.KindComment, newID())
+	counted("beside them, a check that became a comment no node holds", 3, 1)
+	first, second := newID(), newID()
+	moved(graphstore.KindRequirement, first, graphstore.KindAsk, second)
+	moved(graphstore.KindAsk, second, graphstore.KindRequirement, first)
+	counted("beside them, a requirement and an ask that became each other", 5, 3)
 }
 
 func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, arguments ...any) json.RawMessage {
