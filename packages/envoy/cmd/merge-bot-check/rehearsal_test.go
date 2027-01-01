@@ -132,7 +132,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"second-run-rerun-names-repeat", 3, []string{"UNKNOWN: second-run:", "two jobs named test"}},
 		{"second-run-rerun-no-conclusion", 3, []string{"UNKNOWN: second-run:", "job test", "no conclusion"}},
 		{"merge405-no-refusal-time", 3, []string{"UNKNOWN: merge-405:", "names no refusal time"}},
-		{"merge405-refusal-before-window", 1, []string{"FAIL: merge-405:", "lacks a merge call that GitHub refused with 405"}},
+		{"merge405-refusal-before-window", 1, []string{"FAIL: merge-405:", "lacks a merge call that GitHub refused with 405", "\n", "FAIL: land:", "lacks a group that merged whole"}},
 		{"second-call-intent-only", 1, []string{"FAIL: merge-405:", "#401", "made no second call"}},
 		{"second-call-too-soon", 1, []string{"FAIL: merge-405:", "less than 1 minute"}},
 		{"second-call-found-done", 3, []string{"UNKNOWN: merge-405:", "#401", "found"}},
@@ -176,7 +176,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"silent-page-read-too-soon", 3, []string{"UNKNOWN: silent:", "read at 2027-01-02T11:26:00Z"}},
 		{"silent-others-not-merged", 1, []string{"FAIL: silent:", "#303 did not merge"}},
 		{"silent-others-new-staging", 1, []string{"FAIL: silent:", "#303 merged only after a new staging"}},
-		{"silent-others-unanswered", 3, []string{"UNKNOWN: silent:", "#303", "each member's silence"}},
+		{"silent-others-unanswered", 3, []string{"UNKNOWN: silent:", "#303", "each member's silence", "\n", "UNKNOWN: silent:", "0.standstill301", "the bot's line at 2027-01-02T11:24:10Z"}},
 		{"silent-others-merged-before", 1, []string{"FAIL: silent:", "#303 merged at", "before #301 left"}},
 		{"silent-others-merged-before-departure", 1, []string{"FAIL: silent:", "#303 merged at 2027-01-02T11:24:44Z", "before #301 left at 2027-01-02T11:24:50Z"}},
 		{"silent-others-merged-during-departure", 3, []string{"UNKNOWN: silent:", "#303 merged at 2027-01-02T11:24:44Z", "between 2027-01-02T11:24:40Z and 2027-01-02T11:24:50Z"}},
@@ -209,9 +209,17 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"silent-survivor-found-done", 3, []string{"UNKNOWN: silent:", "#303", "journal row 9", "found the merge done"}},
 		{"planted-survivor-found-done", 3, []string{"UNKNOWN: planted:", "#202", "journal row 7", "found the merge done"}},
 		{"repo-mixed-case", 3, nil},
-		{"silent-page-late-alert-other-line", 3, []string{"UNKNOWN: silent:", "0.standstill301", "the bot's line at 2027-01-02T11:34:00Z"}},
+		{"silent-page-late-alert-other-line", 3, []string{"UNKNOWN: silent:", "0.standstill301", "the bot's line at 2027-01-02T11:24:45Z"}},
 		{"log-foreign-container-copy", 3, nil},
 		{"restart-replica-unseen", 3, []string{"UNKNOWN: restart:", "pods of the bot that started during the landing", ": 2 (dispatch-1, dispatch-3)", "ran when it began: 1 (dispatch-0)", "missing from the log"}},
+		{"restart-replica-unseen-late-start", 3, []string{"UNKNOWN: restart:", "pods of the bot that started during the landing", ": 2 (dispatch-1, dispatch-3)", "ran when it began: 1 (dispatch-0)", "2027-01-02T12:00:00Z"}},
+		{"restart-new-pod-started-before-landing", 3, nil},
+		{"log-entry-no-resource-type", 3, []string{"UNKNOWN: restart:", "names no resource type"}},
+		{"log-entry-unparseable-other-container", 3, nil},
+		{"tree-member-adds-left-file", 3, []string{"UNKNOWN: tree:", "#303", "change/301.txt", "member's own head"}},
+		{"tree-member-adds-left-file-changed", 1, []string{"FAIL: tree:", "#303", "change/301.txt"}},
+		{"land-run-other-commit", 1, []string{"FAIL: land:", "run 9001 ran at another commit"}},
+		{"silent-page-alert-after-read", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
 		{"planted-merged-in-until-second", 3, []string{"UNKNOWN: planted:", "#201", "holds only part of that second"}},
 		{"staging-started-day-before", 3, []string{"UNKNOWN: merge-405:", "started on 2027-01-01, before 2027-01-02"}},
 		{"planted-reason-of-other-departure", 1, []string{"FAIL: planted:", "#201", "gives the bot's reason for not_ready"}},
@@ -1166,8 +1174,8 @@ func TestRehearsalReplayReadsOnlyTheLinesTheLiveReadKeeps(t *testing.T) {
 }
 
 // A Google list whose list key is null is no list: it reads as an error, where an empty list reads
-// as no rows. A list whose pages hold fewer rows than Cloud Monitoring's estimate of its size may be
-// partial, and reads as an error; one that holds as many or more is whole.
+// as no rows. A list whose last page holds rows, and whose pages hold fewer rows than Cloud Monitoring's
+// estimate of its size, may be partial and reads as an error; an empty last page with no next page ends a whole list.
 func TestRehearsalGooglePagesRefusesANullList(t *testing.T) {
 	t.Parallel()
 	page := func(body string) func(string) ([]byte, error) {
@@ -1179,8 +1187,17 @@ func TestRehearsalGooglePagesRefusesANullList(t *testing.T) {
 	if got, err := googlePages("list", "entries", page(`{"entries":[]}`)); err != nil || string(got) != `{"entries":[]}` {
 		t.Errorf("an empty list reads %s, %v", got, err)
 	}
-	if _, err := googlePages("list", "alerts", page(`{"alerts":[],"totalSize":3}`)); err == nil {
-		t.Error("a list estimated at 3 rows whose pages hold none reads with no error")
+	if got, err := googlePages("list", "alerts", page(`{"alerts":[],"totalSize":3}`)); err != nil || string(got) != `{"alerts":[]}` {
+		t.Errorf("a list estimated at 3 rows whose only page is empty and names no next page reads %s, %v", got, err)
+	}
+	if _, err := googlePages("list", "alerts", page(`{"alerts":[{"name":"a"}],"totalSize":3}`)); err == nil {
+		t.Error("a list estimated at 3 rows whose last page holds 1 reads with no error")
+	}
+	byToken := func(bodies map[string]string) func(string) ([]byte, error) {
+		return func(token string) ([]byte, error) { return []byte(bodies[token]), nil }
+	}
+	if got, err := googlePages("list", "alerts", byToken(map[string]string{"": `{"alerts":[{"name":"a"}],"totalSize":2,"nextPageToken":"t"}`, "t": `{"totalSize":2}`})); err != nil || string(got) != `{"alerts":[{"name":"a"}]}` {
+		t.Errorf("a list whose last page is empty and names no next page reads %s, %v", got, err)
 	}
 	if got, err := googlePages("list", "alerts", page(`{"alerts":[{"name":"a"}],"totalSize":1}`)); err != nil || string(got) != `{"alerts":[{"name":"a"}]}` {
 		t.Errorf("a whole list of 1 row reads %s, %v", got, err)

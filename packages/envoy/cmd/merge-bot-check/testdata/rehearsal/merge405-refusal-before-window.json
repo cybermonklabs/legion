@@ -1,5 +1,5 @@
 {
-  "note": "The window starts after the 405: the rehearsal's window holds no 405.",
+  "note": "The window starts after the 405: the rehearsal's window holds no 405. The same window starts after group 1 merged, so land fails too, and the restart reads UNKNOWN for the new pods, whose starts are before the window.",
   "repo": "cybermonklabs/merge-queue-spike",
   "since": "2027-01-02T10:26:00Z",
   "until": "2027-01-02T12:00:00Z",
