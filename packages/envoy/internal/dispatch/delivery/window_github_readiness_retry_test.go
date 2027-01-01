@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -765,5 +766,172 @@ func TestATestMergeOfAnOlderCommitOfAnotherBaseBranchKeepsNoConflictResult(t *te
 	primeReadiness(t, r)
 	if got := readGitHubReadinessTest(t, r); got["conflict"] != "UNKNOWN" || got["base"] != "base" || got["base_ref"] != "release" {
 		t.Fatalf("a test merge of an older commit of release counted as a conflict result: %v", got)
+	}
+}
+
+func olderBaseReadinessPull(fake *windowTestGitHub, tip string) map[string]any {
+	pull := readinessTestPull("MERGEABLE", "older-base")
+	pull["baseRefOid"] = "older-base"
+	pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 1)
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	pull["baseRef"] = map[string]any{"target": map[string]any{"oid": tip}}
+	fake.base = tip
+	fake.pulls = []map[string]any{pull}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	return pull
+}
+
+func moveReadinessTip(fake *windowTestGitHub, pull map[string]any, tip string) {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	fake.base = tip
+	pull["baseRef"] = map[string]any{"target": map[string]any{"oid": tip}}
+}
+
+func olderBaseComparisons(fake *windowTestGitHub) []string {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	asked := slices.DeleteFunc(slices.Clone(fake.comparisons), func(pair string) bool { return !strings.Contains(pair, "older-base") })
+	fake.comparisons = nil
+	return asked
+}
+
+// GitHub can keep a test merge of the head on an older commit of the default branch for hours while
+// the branch moves on. The readiness read keeps no GitHub conflict result there, since the git
+// worker answers the conflict, so no read asks GitHub's comparison about that commit: not the first
+// read, and none of the reads of 12 later passes, at the same tip and after the branch moves on.
+//
+// Fails where a readiness read asks GitHub whether the test merge's base is in the default branch:
+// #21494 asked once a pass, about 880 comparisons an hour for legion and agent-infra on 2027-01-01.
+func TestATestMergeThatGitHubKeepsAsksGitHubNoComparison(t *testing.T) {
+	t.Parallel()
+	for name, firstTip := range map[string]string{"older_than_the_tip": "base", "seen_as_the_tip": "older-base"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			pull := olderBaseReadinessPull(fake, firstTip)
+			primeReadiness(t, r)
+			asked := olderBaseComparisons(fake)
+			readAt := readGitHubReadinessTest(t, r)["read_at"]
+			for sweep := 1; sweep <= 12; sweep++ {
+				tip := firstTip
+				if sweep > 6 {
+					tip = fmt.Sprintf("base-%d", sweep-5)
+					moveReadinessTip(fake, pull, tip)
+				}
+				if err := r.sweepGitHubReadiness(ctx); err != nil {
+					t.Fatalf("sweep %d is incomplete: %v", sweep, err)
+				}
+				asked = append(asked, olderBaseComparisons(fake)...)
+				conflict := "UNKNOWN"
+				if tip == "older-base" {
+					conflict = "MERGEABLE"
+				}
+				got := readGitHubReadinessTest(t, r)
+				if got["read_at"] == readAt || got["base"] != tip || got["conflict"] != conflict {
+					t.Fatalf("sweep %d did not read #7 again at %s with GitHub's conflict result %s (read before at %v): %v", sweep, tip, conflict, readAt, got)
+				}
+				readAt = got["read_at"]
+			}
+			if len(asked) != 0 {
+				t.Fatalf("the first read and 12 more sweeps asked GitHub %d comparisons, %q; want none", len(asked), asked)
+			}
+		})
+	}
+}
+
+// The readiness repair reads a landing's member again at each run, every 2 seconds, while
+// Dispatch's record of the tip is another commit than the base of the member's facts. Each read
+// gets the test merge that the first read got, on an older commit of the branch, and none of them
+// asks GitHub's comparison.
+//
+// Fails where a readiness read asks GitHub about the test merge's base: 30 comparisons a minute for
+// one member.
+func TestTheRepairsReadsOfALandingsMemberAskGitHubNoComparison(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	olderBaseReadinessPull(fake, "base")
+	primeReadiness(t, r)
+	asked := olderBaseComparisons(fake)
+	if _, err := r.pool.Exec(ctx, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
+		values ('acme/widgets', gen_random_uuid(), gen_random_uuid(), 'base', '[{"number":7,"head":"head-7"}]', '[]', 'passed')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_sha = 'older-base' where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	for run := 1; run <= 30; run++ {
+		reads := readinessReadsOfSeven(fake)
+		next, err := r.refreshGitHubReadiness(ctx)
+		if err != nil {
+			t.Fatalf("run %d of the repair: %v", run, err)
+		}
+		if readinessReadsOfSeven(fake) <= reads {
+			t.Fatalf("run %d of the repair did not read the landing's member", run)
+		}
+		asked = append(asked, olderBaseComparisons(fake)...)
+		if wait := next.Sub(clk.Now()); next.IsZero() || wait > windowWakeGap {
+			t.Fatalf("run %d of the repair asks for the next run in %v, want within %v", run, wait, windowWakeGap)
+		}
+		clk.Advance(windowWakeGap)
+	}
+	if len(asked) != 0 {
+		t.Fatalf("the first read and 30 runs of the repair, each of which read the landing's member, asked GitHub %d comparisons, %q; want none", len(asked), asked)
+	}
+}
+
+// Facts that Dispatch holds about the default branch change nothing in how a readiness read treats
+// GitHub's test merge of an older commit of the branch: after a rewrite of the branch that Dispatch
+// recorded, while Dispatch owes a move of the branch, and where the facts of a merged or an open
+// pull request, read after a rewrite, hold that commit as their base, the read keeps no GitHub
+// conflict result at that commit and asks GitHub's comparison nothing.
+//
+// Fails where such facts let a read keep GitHub's answer at the older commit, or where the read asks
+// GitHub whether the branch holds that commit.
+func TestFactsOfTheDefaultBranchMakeAReadAskGitHubNoComparison(t *testing.T) {
+	t.Parallel()
+	const rewrite = `insert into merge_window_base_force_pushes (repo, base_ref, pushed_at, invalidated_at)
+		values ('acme/widgets', 'main', $1, $1)`
+	const otherRead = `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+		values ('acme/widgets', 9, 'head-9', jsonb_build_object('head', 'head-9', 'base_ref', 'main', 'base', 'older-base',
+			'conflict', 'MERGEABLE', 'read_at', $1::timestamptz + interval '1 microsecond'))`
+	const merged = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, checked_at)
+		values ('acme/widgets', 9, 'head-9', 'branch-9', 'main', 'merged', $1)`
+	for name, steps := range map[string][]string{
+		"rewrite_recorded":                  {rewrite},
+		"move_owed":                         {`insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ('acme/widgets', 'main', $1)`},
+		"merged_pull_request_after_rewrite": {rewrite, otherRead, merged},
+		"open_pull_request_after_rewrite":   {rewrite, otherRead},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			pull := olderBaseReadinessPull(fake, "base")
+			primeReadiness(t, r)
+			asked := olderBaseComparisons(fake)
+			var at time.Time
+			if err := r.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+			for _, sql := range steps {
+				if _, err := r.pool.Exec(ctx, sql, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			moveReadinessTip(fake, pull, "base-2")
+			swept := r.sweepGitHubReadiness(ctx)
+			asked = append(asked, olderBaseComparisons(fake)...)
+			if len(asked) != 0 {
+				t.Errorf("the reads asked GitHub %d comparisons, %q; want none", len(asked), asked)
+			}
+			if got := readGitHubReadinessTest(t, r); got["conflict"] != "UNKNOWN" || got["base"] != "base-2" {
+				t.Fatalf("the read after the change kept GitHub's answer at the older commit, or no read at base-2 (sweep %v): %v", swept, got)
+			}
+		})
 	}
 }
