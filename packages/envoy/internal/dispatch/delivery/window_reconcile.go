@@ -65,6 +65,8 @@ type WindowReconcile struct {
 	rulesMu             sync.Mutex
 	rulesCache          map[string]windowRulesRead
 	approvalCheck       mergewindow.ApprovalCheck
+	readinessWaitMu     sync.Mutex
+	readinessWaitWarned map[string]time.Time
 	selection           string
 	mergeableReadSince  time.Time
 	mergeableLiveWindow time.Duration
@@ -199,6 +201,7 @@ type windowPassCost struct {
 type windowUnreadCause struct {
 	message string
 	fields  []any
+	err     error
 }
 
 func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts ...string) {
@@ -207,7 +210,7 @@ func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts
 
 func (c *windowPassCost) leftUnreadError(repo string, number int, cause string, err error, fact string) {
 	fields := append(apirefusal.LogFields(err), "cause", cause)
-	c.keepUnread(repo, number, windowUnreadCause{message: cause, fields: fields}, fact)
+	c.keepUnread(repo, number, windowUnreadCause{message: cause, fields: fields, err: err}, fact)
 }
 
 func init() {

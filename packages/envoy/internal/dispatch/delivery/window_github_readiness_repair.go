@@ -1,10 +1,14 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -56,8 +60,6 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 				var err error
 				next, err = r.refreshGitHubReadiness(ctx)
 				if err != nil && ctx.Err() == nil {
-					// An incomplete read leaves the facts it did not cover owed, and a later run or the
-					// readiness sweep reads them again: only another failure is an ERROR.
 					level := slog.LevelError
 					if readinessIncompleteOnly(err) {
 						level = slog.LevelWarn
@@ -65,8 +67,9 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 					r.logger.Log(ctx, level, "dispatch: merge window readiness repair", "error", err)
 				}
 			})
-			if !served {
-				return r.clock.Now().Add(windowWakeGap)
+			soon := r.clock.Now().Add(windowWakeGap)
+			if !served || !next.IsZero() && next.Before(soon) {
+				return soon
 			}
 			return next
 		},
@@ -74,10 +77,6 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 	return ordinary
 }
 
-// refreshGitHubReadiness reads again the GitHub facts each repository owes, and answers when to run
-// again: after windowWakeGap where more stays owed than one run reads, or a landing member's read
-// did not cover it; after windowReadinessRetryAfter where a repository's facts are owed before the
-// window's first complete read has stored its default branch; and never (zero) otherwise.
 func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time, error) {
 	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
@@ -121,13 +120,11 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 			continue
 		}
 		if due[0].trunk == "" {
-			// No pull request is a candidate without the trunk (windowReadinessRepo.candidate), so no
-			// read could cover one: the facts stay owed until the window's read stores the trunk.
-			r.logger.Warn("dispatch: merge window readiness repair waits for the window's first read of the repository",
-				"repo", full)
+			r.warnReadinessWait(full)
 			waits = true
 			continue
 		}
+		r.endReadinessWait(full)
 		var numbers [windowRepairReads]int
 		for i, p := range due[:n] {
 			numbers[i] = p.number
@@ -156,6 +153,9 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 		more = more || len(due) > n
 	}
 	r.logUnread(&cost)
+	if failure := readinessReadFailed(&cost); failure != nil {
+		errs = append(errs, failure)
+	}
 	var next time.Time
 	if waits {
 		next = r.clock.Now().Add(windowReadinessRetryAfter)
@@ -166,8 +166,46 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 	return next, errors.Join(errs...)
 }
 
-// readinessIncompleteOnly reports whether err holds nothing but errReadinessIncomplete: each error
-// that it joins or wraps, at any depth, ends in errReadinessIncomplete.
+func (r *WindowReconcile) warnReadinessWait(full string) {
+	r.readinessWaitMu.Lock()
+	defer r.readinessWaitMu.Unlock()
+	now := r.clock.Now()
+	if warned, ok := r.readinessWaitWarned[full]; ok && now.Before(warned.Add(windowReadinessRetryAfter)) {
+		return
+	}
+	if r.readinessWaitWarned == nil {
+		r.readinessWaitWarned = make(map[string]time.Time)
+	}
+	r.readinessWaitWarned[full] = now
+	r.logger.Warn("dispatch: merge window readiness repair waits for the window's first read of the repository", "repo", full)
+}
+
+func (r *WindowReconcile) endReadinessWait(full string) {
+	r.readinessWaitMu.Lock()
+	defer r.readinessWaitMu.Unlock()
+	delete(r.readinessWaitWarned, full)
+}
+
+func readinessReadFailed(cost *windowPassCost) error {
+	pulls := slices.SortedFunc(maps.Keys(cost.unread), func(a, b PullRequestKey) int {
+		return cmp.Or(strings.Compare(a.Repo, b.Repo), cmp.Compare(a.Number, b.Number))
+	})
+	for _, pull := range pulls {
+		for _, fact := range slices.Sorted(maps.Keys(cost.unread[pull])) {
+			cause := cost.unread[pull][fact]
+			if cause.err == nil || readinessChecksFact(fact) && !errors.As(cause.err, new(readinessReadFailure)) {
+				continue
+			}
+			return fmt.Errorf("%s#%d %s: %s: %w", pull.Repo, pull.Number, fact, cause.message, cause.err)
+		}
+	}
+	return nil
+}
+
+func readinessChecksFact(fact string) bool {
+	return fact == "github_readiness_head_checks" || fact == "github_readiness_merge_checks"
+}
+
 func readinessIncompleteOnly(err error) bool {
 	switch e := err.(type) {
 	case interface{ Unwrap() []error }:
@@ -184,8 +222,4 @@ func readinessIncompleteOnly(err error) bool {
 	return errors.Is(err, errReadinessIncomplete)
 }
 
-// windowReadinessRetryAfter is how long the readiness repair waits to run again when it cannot read
-// a repository's due facts yet: before the window's first complete read stores the repository's
-// default branch, no pull request is a candidate (windowReadinessRepo.candidate), so a read could
-// cover none of them.
 const windowReadinessRetryAfter = time.Minute

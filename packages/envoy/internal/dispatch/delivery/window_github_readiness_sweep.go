@@ -340,12 +340,25 @@ type windowReadinessSubject struct {
 	started time.Time
 }
 
+type readinessReadFailure struct{ error }
+
+func (f readinessReadFailure) Unwrap() error { return f.error }
+
 func readinessCoverageError(uncovered map[int]error) error {
 	if len(uncovered) == 0 {
 		return nil
 	}
-	first := slices.Min(slices.Collect(maps.Keys(uncovered)))
-	return fmt.Errorf("%w: %v", errReadinessIncomplete, uncovered[first])
+	numbers := slices.Sorted(maps.Keys(uncovered))
+	errs := []error{fmt.Errorf("%w: %v", errReadinessIncomplete, uncovered[numbers[0]])}
+	for _, number := range numbers {
+		if failure, failed := uncovered[number].(readinessReadFailure); failed {
+			errs = append(errs, failure.error)
+		}
+	}
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	return errors.Join(errs...)
 }
 
 func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int,
@@ -373,6 +386,9 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 		p := data.Repository.Pulls["p"+strconv.Itoa(i)]
 		if p == nil || p.Number != number || p.Refused != "" {
 			missing[number] = fmt.Errorf("the batch did not answer #%d", number)
+			if failure := data.Repository.failures["p"+strconv.Itoa(i)]; failure != nil {
+				missing[number] = readinessReadFailure{fmt.Errorf("the batch did not answer #%d: %w", number, failure)}
+			}
 			continue
 		}
 		if head, ok := expected[number]; ok && (p.State != "OPEN" || head != repo.censusHead(*p)) {

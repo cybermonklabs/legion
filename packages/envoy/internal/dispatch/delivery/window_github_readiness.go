@@ -233,7 +233,7 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 		repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{commit{oid}
 		contexts(`+windowReadinessCheckArgs+`,after:$after){`+windowReadinessRollupNodes+`}}}}} rateLimit{cost}}`,
 			windowCheckPageVariables{Owner: repo.owner, Name: repo.name, OID: sha, After: cursor}, &data, cost); err != nil {
-			return nil, fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)
+			return nil, readinessReadFailure{fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)}
 		}
 		raw = data.Repository.Commit.Checks
 	}
