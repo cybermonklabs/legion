@@ -255,6 +255,7 @@ go_test(
         "statement_reads_test.go",
         "statement_timing_test.go",
         "target_of_test.go",
+        "typed_reads_plan_test.go",
         "version_texts_test.go",
         "visibility_census_author_test.go",
         "visibility_census_seed_test.go",
