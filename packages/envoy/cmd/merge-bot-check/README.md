@@ -41,13 +41,17 @@ An alert that names the repository from a policy whose condition does not match 
 The check finds a line has no page only where `read_at` is 10 minutes or more after the line.
 From the bot's log it reads each process's start, its `dispatch: merge window on` and `dispatch: shutting down` lines, the merge window's pass lines, the two lines that page, and each member's departure line.
 The API pods share the bot's container: a process whose lines carry a pod label `app` (`k8s-pod/app` in Cloud Logging) other than the worker pods' `app` (`--log-app`) is not one of the bot's, and a process whose lines carry no `app` counts as the bot's.
-A journal row that two days give differently, or a staging that the lists by start day and by end day give differently, is left out, and the steps read UNKNOWN for it.
+A journal row that two days give differently, or a staging that two of its lists give differently (two start days, two end days, or its start day and its end day), is left out, and the steps read UNKNOWN for it.
+A staging's receipts and merge calls are judged where the journal of each day from its start to its end was read and no journal row is left out: an unread journal day of another staging does not hide them.
+A receipt found_done, where the bot found the merge done and made no call, does not show that the bot merged the member: `land` and `restart` read it UNKNOWN.
+GitHub gives merge times in whole seconds: a merge in the second where the window starts or ends, or in the second of the restart, reads UNKNOWN.
 From Dispatch it reads the stagings by the day each started, from the day before the window, and by the day each ended (`by=ended`).
 From GitHub it reads each staging's chain of commits and their trees for the planted file, and each pull request's issue events (base branch changes) and comments.
 `--log-project`, `--log-cluster`, `--log-namespace` and `--log-container` name the bot's log, and `--log-app` the `app` label of its worker pods: a live run needs each of them, and none has a default.
 The record holds them with `--repo`, `--since` and `--until`, and the replay rule below holds for each.
 Run `rehearsal` as a built binary: `go run` exits 1 where the binary exits 3, so it cannot tell UNKNOWN from FAIL.
-Where a live read stops on an error, `rehearsal` records the error (`read_error`) and still judges the reads it made: a FAIL exits 1, and otherwise the command exits 3.
+Where a live read stops before the steps ask for nothing new (its context ended, or after 64 rounds), `rehearsal` records the error (`read_error`) and still judges the reads it made: a FAIL exits 1, and otherwise the command exits 3.
+A replay takes a setting the record lacks from its flag, and `--record` writes the record's own settings, not the flag's.
 GitHub reads use `GH_TOKEN` when set.
 `goal` and `verdict-time` send a read that GitHub refuses for a rate limit again at most 3 times; with `--github-token-command`, a 401 adds one more try with a new token.
 They send no refused read again more than 30 minutes after the first refusal since GitHub last answered one of the command's reads (a 401 is not an answer), so a limit that lifts later stops the command at once.

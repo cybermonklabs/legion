@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -439,7 +440,21 @@ func (v *rehearsalView) inWindow(t time.Time) bool {
 	return !t.Before(v.since) && !t.After(v.until)
 }
 
-func dayRows[T any, R any](v *rehearsalView, route string, days []string, rows func(T) []R, id func(R) string) ([]R, error) {
+func (v *rehearsalView) inWindowSecond(github time.Time) (in, known bool) {
+	switch {
+	case github.After(v.until) || !github.Add(time.Second).After(v.since):
+		return false, true
+	case github.Before(v.since) || github.Add(time.Second).After(v.until):
+		return false, false
+	}
+	return true, true
+}
+
+func (v *rehearsalView) partSecondText() string {
+	return fmt.Sprintf("a time GitHub gives in whole seconds, and the window from %s to %s holds only part of that second", utcText(v.since), utcText(v.until))
+}
+
+func dayRows[T any, R any](v *rehearsalView, route string, days []string, rows func(T) []R, id func(R) string) ([]R, map[string]bool, error) {
 	var out []R
 	byID := map[string]R{}
 	disputed := map[string]bool{}
@@ -463,16 +478,18 @@ func dayRows[T any, R any](v *rehearsalView, route string, days []string, rows f
 			out = append(out, row)
 		}
 	}
-	return slices.DeleteFunc(out, func(row R) bool { return disputed[id(row)] }), first
+	return slices.DeleteFunc(out, func(row R) bool { return disputed[id(row)] }), disputed, first
 }
 
 func (v *rehearsalView) stagings() ([]rehearsalStaging, error) {
 	rows := func(a rehearsalStagings) []rehearsalStaging { return a.Stagings }
 	id := func(s rehearsalStaging) string { return s.ID }
-	started, startedErr := dayRows(v, "staging", rehearsalDays(v.since.AddDate(0, 0, -1), v.until), rows, id)
-	ended, endedErr := dayRows(v, rehearsalStagingEnded, v.days, rows, id)
+	started, startedDisputed, startedErr := dayRows(v, "staging", rehearsalDays(v.since.AddDate(0, 0, -1), v.until), rows, id)
+	ended, endedDisputed, endedErr := dayRows(v, rehearsalStagingEnded, v.days, rows, id)
 	byID := map[string]rehearsalStaging{}
 	disputed := map[string]bool{}
+	maps.Copy(disputed, startedDisputed)
+	maps.Copy(disputed, endedDisputed)
 	var differs error
 	var out []rehearsalStaging
 	for _, s := range slices.Concat(started, ended) {
@@ -494,9 +511,34 @@ func (v *rehearsalView) stagings() ([]rehearsalStaging, error) {
 }
 
 func (v *rehearsalView) journal() ([]rehearsalEntry, error) {
-	rows, err := dayRows(v, "journal", v.days, func(a rehearsalJournal) []rehearsalEntry { return a.Entries }, func(e rehearsalEntry) string { return strconv.FormatInt(e.ID, 10) })
-	slices.SortFunc(rows, func(a, b rehearsalEntry) int { return cmp.Compare(a.ID, b.ID) })
+	rows, _, err := v.journalRows()
 	return rows, err
+}
+
+func (v *rehearsalView) journalRows() ([]rehearsalEntry, map[string]bool, error) {
+	rows, disputed, err := dayRows(v, "journal", v.days, func(a rehearsalJournal) []rehearsalEntry { return a.Entries }, func(e rehearsalEntry) string { return strconv.FormatInt(e.ID, 10) })
+	slices.SortFunc(rows, func(a, b rehearsalEntry) int { return cmp.Compare(a.ID, b.ID) })
+	return rows, disputed, err
+}
+
+func (v *rehearsalView) journalGap(st rehearsalStaging) error {
+	if _, disputed, _ := v.journalRows(); len(disputed) > 0 {
+		return fmt.Errorf("two days of Dispatch's journal give row %s differently", slices.Sorted(maps.Keys(disputed))[0])
+	}
+	end := v.until
+	if st.EndedAt != nil && st.EndedAt.Before(end) {
+		end = *st.EndedAt
+	}
+	from, to := st.StartedAt.UTC().Format(time.DateOnly), end.UTC().Format(time.DateOnly)
+	for _, day := range v.days {
+		if day < from || day > to {
+			continue
+		}
+		if _, err := readAs[rehearsalJournal](v.reads, rehearsalDispatchKey("journal", day)); err != nil {
+			return fmt.Errorf("the journal of %s, a day of staging %s, is unread: %w", day, st.ID, err)
+		}
+	}
+	return nil
 }
 
 func (v *rehearsalView) unlisted() ([]string, error) {
@@ -542,7 +584,7 @@ func (v *rehearsalView) unlisted() ([]string, error) {
 
 func (v *rehearsalView) groups() (map[string]rehearsalGroup, error) {
 	days := rehearsalDays(v.since.AddDate(0, 0, -1), v.until)
-	rows, err := dayRows(v, "groups", days, func(a rehearsalGroups) []rehearsalGroup { return a.Groups }, func(g rehearsalGroup) string { return g.ID })
+	rows, _, err := dayRows(v, "groups", days, func(a rehearsalGroups) []rehearsalGroup { return a.Groups }, func(g rehearsalGroup) string { return g.ID })
 	out := map[string]rehearsalGroup{}
 	for _, g := range rows {
 		out[g.ID] = g
@@ -564,8 +606,15 @@ func (v *rehearsalView) landed(e rehearsalEntry) ([]rehearsalLayer, map[int]erro
 		case layer.Commit == "":
 		case layer.LandedAt == nil:
 			unknown[layer.Number] = fmt.Errorf("journal row %d names #%d's merge commit %s and no merge time", e.ID, layer.Number, layer.Commit)
-		case v.inWindow(*layer.LandedAt):
-			out = append(out, layer)
+		default:
+			in, known := v.inWindowSecond(*layer.LandedAt)
+			switch {
+			case !known:
+				unknown[layer.Number] = fmt.Errorf("journal row %d names #%d's merge at %s, %s, so whether #%d landed in the window is unknown",
+					e.ID, layer.Number, utcText(*layer.LandedAt), v.partSecondText(), layer.Number)
+			case in:
+				out = append(out, layer)
+			}
 		}
 	}
 	return out, unknown

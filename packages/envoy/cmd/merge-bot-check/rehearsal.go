@@ -25,7 +25,9 @@ their issue events and comments, commits, trees, comparisons and Actions runs an
 log (Cloud Logging); and the pages: Cloud Monitoring's alert policies and alerts, and its log of
 failed notification deliveries.
 Each step prints FAIL or UNKNOWN lines that start with its name:
-  land        one group merged whole in land mode, each member of the group from its staging
+  land        one group merged whole in land mode, each member of the group from its staging by a call of
+              the bot's; a member whose only receipt is a found_done row, which found the merge done and
+              made no call, reads UNKNOWN
   tree        after each merge in the window, main's tree is the tree of the member's staging commit, and
               the merge is on main; a file main and the staging both changed, a file both removed while
               each added others (two renames), a path that is a file on one side and a directory on the
@@ -41,7 +43,8 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               the failed staging's end bounds the split for attempt 2; each attempt read is judged where
               others are unread; the bot's record of both runs is t-second-run's, so that part reads UNKNOWN
   merge-405   a merge call refused with 405 was made once more, 1 minute or more later, and merged, and
-              the bot made no third call; a call is in the window where its status post is
+              the bot made no third call; a call is in the window where its status post is; where a
+              journal day of the staging is unread, only a third call is judged
   silent      the member whose read GitHub left unanswered left after 10 minutes with the layers above it,
               with a WARN line for which Cloud Monitoring opened an alert of the production policy from
               the line's pod in 5 minutes, and the others merged from the same staging after it left; an
@@ -59,8 +62,9 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               shutdown line, as a merge unit it began before then runs on), or a process whose start the
               log does not hold and whose first line is after the landing began, reads UNKNOWN, as does a
               process that may have run the landing and whose stop the log does not show, where no other
-              staging shows the restart; in each staging where a process stopped or may have, also where
-              the stagings or the journal are partly unread, no member merged twice or had a merge call
+              staging shows the restart; a staging whose journal days are all read is judged where other
+              reads failed; in each staging where a process stopped or may have, also where the stagings
+              or the journal are partly unread, no member merged twice or had a merge call
               after it merged (a call comes after its journal row's status post; GitHub gives merge times
               in whole seconds, so a post or a refusal in the second of the merge, a post before the merge
               that GitHub refused after it, and a row GitHub did not answer read UNKNOWN); and each member
@@ -68,8 +72,11 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               merge done and made no call, reads UNKNOWN
 A step that lacks its part of the rehearsal reads UNKNOWN where the journal or the bot's log names a
 staging in the window that Dispatch's staging routes do not list. A journal row that two days give
-differently, or a staging that the lists by start day and by end day give differently, is left out,
-and the steps read UNKNOWN for it.
+differently, or a staging that two of its lists give differently (two start days, two end days, or
+its start day and its end day), is left out, and the steps read UNKNOWN for it. A staging's receipts
+and calls are judged where the journal of each day from its start to its end was read and no journal
+row is left out. GitHub gives merge times in whole seconds: a merge in the second where the window
+starts or ends reads UNKNOWN.
 Four facts read UNKNOWN in a good rehearsal, as the check text does not name their source:
 t-second-run's record of the runs; GitHub's unknown answer before the 405, and how long GitHub left
 the silent member unanswered while it answered the others (the fault proxy's log); and whether a
@@ -78,9 +85,10 @@ A live run reads what the steps ask for until they ask for nothing new: --record
 answer or error, and --from-file judges that record again. A live run needs --repo, --since, --until
 and the five --log-* flags, none of which has a default. Beside --from-file, each of them that is
 given must name the record's value, or the replay reads UNKNOWN and names the flag; an empty value,
-or a time that is not RFC 3339, exits 2; a record that holds no app takes --log-app. Where a live run
-stops on a read, the record holds the error, and the steps still judge the reads made: a FAIL exits
-1, and otherwise the run exits 3. A live run needs DISPATCH_URL and DISPATCH_TOKEN, GH_TOKEN, and a
+or a time that is not RFC 3339, exits 2; a record that holds no app takes --log-app, which --record
+does not write into the record. Where a live run stops before the steps ask for nothing new (its
+context ended, or after 64 rounds), the record holds the error (read_error), and the steps still
+judge the reads made: a FAIL exits 1, and otherwise the run exits 3. A live run needs DISPATCH_URL and DISPATCH_TOKEN, GH_TOKEN, and a
 Google token for the logs, the alert policies and the alerts.
 Build the command and run the binary: "go run" does not pass on its exit status 3.`
 
@@ -163,10 +171,6 @@ func rehearsalCommand() subcommand {
 		}
 		return nil
 	}
-	command.prepare = func(data any, o options, _ *flag.FlagSet) error {
-		data.(*rehearsalRecord).takeLogFlags(o)
-		return nil
-	}
 	command.decodeReplay = func(b []byte, data any) (string, error) {
 		file, g := decodeStrict[rehearsalFile]("the rehearsal record", b, true)
 		if len(g) > 0 {
@@ -196,22 +200,22 @@ func (r *rehearsalRecord) logSettings(o options) []rehearsalSetting {
 	}
 }
 
-func (r *rehearsalRecord) takeLogFlags(o options) {
-	if o.fromFile == "" {
-		return
-	}
-	for _, setting := range r.logSettings(o) {
-		if *setting.recorded == "" {
-			*setting.recorded = setting.supplied
+func (r *rehearsalRecord) withLogFlags(o options) *rehearsalRecord {
+	out := *r
+	if o.fromFile != "" {
+		for _, setting := range out.logSettings(o) {
+			if *setting.recorded == "" {
+				*setting.recorded = setting.supplied
+			}
 		}
 	}
+	return &out
 }
 
 func (r *rehearsalRecord) replayDiffers(o options) error {
 	if o.fromFile == "" {
 		return nil
 	}
-	r.takeLogFlags(o)
 	if err := replayRepo(r.Repo, o); err != nil {
 		return err
 	}
@@ -227,11 +231,11 @@ func (r *rehearsalRecord) replayDiffers(o options) error {
 		}
 	}
 	for _, setting := range r.logSettings(o) {
-		if setting.supplied != "" && setting.supplied != *setting.recorded {
+		if setting.supplied != "" && *setting.recorded != "" && setting.supplied != *setting.recorded {
 			return fmt.Errorf("--%s=%q differs from recorded %q", setting.flag, setting.supplied, *setting.recorded)
 		}
 	}
-	if r.Log.App == "" {
+	if r.Log.App == "" && o.logApp == "" {
 		return errors.New("the record holds no app label of the bot's worker pods, so its replay needs --log-app")
 	}
 	return nil

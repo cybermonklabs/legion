@@ -40,7 +40,7 @@ func checkRehearsal(r *rehearsalRecord, o options) result {
 		out.unread("%v", err)
 		return out
 	}
-	out, _ := judgeRehearsal(r)
+	out, _ := judgeRehearsal(r.withLogFlags(o))
 	return out
 }
 
@@ -91,17 +91,29 @@ func (s rehearsalStep) failed() int {
 
 func (v *rehearsalView) receiptOf(journal []rehearsalEntry, staging string, m rehearsalMember) (rehearsalEntry, rehearsalLayer, bool, error) {
 	var unknown error
+	var foundRow rehearsalEntry
+	var foundLayer rehearsalLayer
+	found := false
 	for _, e := range journal {
 		if e.Staging != staging {
 			continue
 		}
 		layers, unknownLayers := v.landed(e)
 		for _, layer := range layers {
-			if layer.Number == m.Number && layer.Head == m.Head {
+			if layer.Number != m.Number || layer.Head != m.Head {
+				continue
+			}
+			if e.Action != "found_done" {
 				return e, layer, true, nil
+			}
+			if !found {
+				foundRow, foundLayer, found = e, layer, true
 			}
 		}
 		unknown = cmp.Or(unknown, unknownLayers[m.Number])
+	}
+	if found {
+		return foundRow, foundLayer, true, nil
 	}
 	return rehearsalEntry{}, rehearsalLayer{}, false, unknown
 }
@@ -237,7 +249,11 @@ func (v *rehearsalView) merged(number int, commit string) (time.Time, bool, stri
 	if p.MergedAt == nil {
 		return time.Time{}, false, "", fmt.Errorf("GitHub's pull request #%d is merged and names no merge time", number)
 	}
-	if !v.inWindow(*p.MergedAt) {
+	in, known := v.inWindowSecond(*p.MergedAt)
+	switch {
+	case !known:
+		return *p.MergedAt, false, "", fmt.Errorf("GitHub merged #%d at %s, %s, so whether #%d merged in the window is unknown", number, utcText(*p.MergedAt), v.partSecondText(), number)
+	case !in:
 		return *p.MergedAt, false, fmt.Sprintf("GitHub merged #%d at %s, outside the window", number, utcText(*p.MergedAt)), nil
 	}
 	return *p.MergedAt, true, "", nil
@@ -262,7 +278,7 @@ func (v *rehearsalView) land(s rehearsalStep) {
 		s.unread(err)
 		return
 	}
-	journal, journalErr := v.journal()
+	journal, _ := v.journal()
 	groups, groupsErr := v.groups()
 	var unknown error
 	var part []string
@@ -270,17 +286,20 @@ func (v *rehearsalView) land(s rehearsalStep) {
 		if st.HalfOf != nil || len(st.Members) < 2 || len(st.Left) > 0 {
 			continue
 		}
-		if journalErr != nil {
-			unknown = journalErr
+		if gap := v.journalGap(st); gap != nil {
+			unknown = gap
 			continue
 		}
 		var layers []rehearsalLayer
 		var receiptErr error
 		for _, m := range st.Members {
-			_, layer, ok, err := v.receiptOf(journal, st.ID, m)
+			e, layer, ok, err := v.receiptOf(journal, st.ID, m)
 			switch {
 			case err != nil:
 				receiptErr = cmp.Or(receiptErr, err)
+			case ok && e.Action == "found_done":
+				receiptErr = cmp.Or(receiptErr, fmt.Errorf("#%d's only receipt from staging %s is journal row %d, which found the merge done at %s: the journal holds no call that made it, so whether the bot merged #%d is unknown",
+					m.Number, st.ID, e.ID, utcText(e.IntendedAt), m.Number))
 			case ok:
 				layers = append(layers, layer)
 			}
@@ -1258,19 +1277,17 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 }
 
 func (v *rehearsalView) merge405(s rehearsalStep) {
-	stagings, err := v.stagings()
-	if err != nil {
-		s.unread(err)
-		return
+	stagings, stagingsErr := v.stagings()
+	if stagingsErr != nil {
+		s.unread(stagingsErr)
 	}
-	journal, err := v.journal()
-	if err != nil {
-		s.unread(err)
-		return
+	journal, journalErr := v.journal()
+	if journalErr != nil {
+		s.unread(journalErr)
 	}
-	inWindow := map[string]bool{}
+	inWindow := map[string]rehearsalStaging{}
 	for _, st := range stagings {
-		inWindow[st.ID] = true
+		inWindow[st.ID] = st
 	}
 	type unit struct {
 		staging string
@@ -1288,7 +1305,8 @@ func (v *rehearsalView) merge405(s rehearsalStep) {
 	untimed := false
 	for _, first := range journal {
 		u, ok := unitOf(first)
-		if !ok || !inWindow[first.Staging] || judged[u] || first.RefusedKind != "github_refused" || !strings.HasPrefix(first.RefusedReason, "status 405") {
+		st, listed := inWindow[first.Staging]
+		if !ok || !listed || judged[u] || first.RefusedKind != "github_refused" || !strings.HasPrefix(first.RefusedReason, "status 405") {
 			continue
 		}
 		if first.RefusedAt == nil {
@@ -1319,10 +1337,14 @@ func (v *rehearsalView) merge405(s rehearsalStep) {
 				unsure = append(unsure, e)
 			}
 		}
-		switch {
-		case len(calls) > 1:
+		if len(calls) > 1 {
 			s.fail("#%d had a third merge call (journal row %d) after the 405 and the second call", u.number, calls[1].ID)
-		case len(calls) == 0 && len(unsure) == 0:
+		}
+		if gap := v.journalGap(st); gap != nil {
+			s.unread(fmt.Errorf("#%d's merge call was refused with 405, and %w, so which calls the bot made after it is unknown", u.number, gap))
+			continue
+		}
+		if len(calls) == 0 && len(unsure) == 0 {
 			s.fail("#%d's merge call was refused with 405, and the bot made no second call", u.number)
 			continue
 		}
@@ -1336,7 +1358,7 @@ func (v *rehearsalView) merge405(s rehearsalStep) {
 	switch {
 	case len(judged) > 0:
 		s.unread(errors.New(faultProxyUnknownAnswer))
-	case !untimed:
+	case !untimed && stagingsErr == nil && journalErr == nil:
 		v.lacks(s, "the rehearsal lacks a merge call that GitHub refused with 405 in the window")
 	}
 }
@@ -1801,7 +1823,7 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 			v.mergedOnce(s, st, journal)
 		}
 		switch {
-		case partial:
+		case v.journalGap(st) != nil:
 			continue
 		case len(ranOn) > 0:
 			if stopped {
@@ -1966,11 +1988,14 @@ func (v *rehearsalView) remainingAt(st rehearsalStaging, restart time.Time) ([]r
 		if err != nil {
 			return nil, err
 		}
-		if p.Merged && p.MergedAt != nil && restart.After(*p.MergedAt) {
-			if restart.Before(p.MergedAt.Add(time.Second)) {
+		if p.Merged && p.MergedAt != nil {
+			after, known := afterSecond(restart, *p.MergedAt)
+			if !known {
 				return nil, fmt.Errorf("GitHub merged #%d at %s, a time it gives in whole seconds, and the restart was at %s in that second, so whether #%d remained is unknown", m.Number, utcText(*p.MergedAt), utcText(restart), m.Number)
 			}
-			continue
+			if after {
+				continue
+			}
 		}
 		out = append(out, m)
 	}
