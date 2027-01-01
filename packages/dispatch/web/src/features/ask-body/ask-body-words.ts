@@ -9,6 +9,8 @@ export const ASK_CARD_WORDS = Object.freeze({
   copy_title: "title",
   copy_title_what: "session title",
   copy_tmux_what: "tmux target",
+  unsent_after_answer:
+    "Your answer was recorded with the words you sent. The words you changed after that were not sent. Your text is here to copy.",
   unsent_answer:
     "This question closed before you sent your answer, so it was not sent. Your text is here to copy.",
   urgency: "Urgency:",

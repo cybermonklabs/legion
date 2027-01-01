@@ -644,12 +644,12 @@ At `FileSearchOff` the search items worker takes a file's queue row as that of a
 **Search upkeep keeps the embedding queue and the coverage counts outside the request's transaction.**
 While marking is on, a write records a mark in its own transaction, and the worker applies each committed mark and deletes it in one later transaction.
 The delete of a comment or a message is an exception: it removes the item's waiting windows in its own transaction.
-While the kept triggers (`kepttriggers/drop.sql`) stand and a process of a build from before search upkeep runs, marking is off: a write records no mark, and the worker deletes the waiting marks without applying them.
+Until the permanent switch (`search_upkeep_switched`), while the kept triggers (`kepttriggers/drop.sql`) stand and a process of a build from before search upkeep runs, marking is off: a write records no mark, and the worker deletes the waiting marks without applying them.
 `embedding_queue` holds waiting text and retry state apart from `embeddings`, so that a retry does not write the row that holds the vector again.
-While the kept triggers stand, a changed text and a dead item are written to that row too, for a rollback.
+Until the permanent switch, the older triggers write a changed text to that row too, for a rollback.
 Use `DELETE` on `embedding_queue`: its trigger refuses a truncate.
 `server_process_search_upkeep` is a table of its own and no column of `server_processes`, so that its migration takes no lock on that table.
-Until a later release ends the work of the kept triggers, they still do it in the write's transaction; `kepttriggers/drop.sql` gives tests the schema that their removal leaves.
+Until the permanent switch, the kept triggers still do that work in the write's transaction; `kepttriggers/drop.sql` gives tests the schema that their removal leaves.
 
 **Build the search indexes outside schema migrations** (`store.BuildSearchIndexes`): over 3.84 GB of text in 696,000 rows, their measured builds took 18 min 22 s.
 Write a build as text that the migration runner's own scanner reads, or from its parts (`pgmigrate.IndexBuild`), and do not parse its text with libpg_query, because the serving process would then carry the cost of the parser's WebAssembly module, which `packages/envoy/ARCHITECTURE.md` gives.
@@ -915,6 +915,10 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
 - A trigger takes the lock of a value, such as a commit or the number of a pull request, in a statement of its own, so that the reads after it see what the holder left (`stampValueSteps`).
 - One new version of a conversation's file at a time passes its keys on, because two files whose comments link to each other would each hold a comment that the other one needs (`conversationFileLockSQL`).
 - A new row whose primary key is stored already takes the stored keys, after a lock in a statement of its own. If the holder deleted the row, the new one gets keys of its own (`storedKeysSQL`).
+
+- On the full way of a stamp whose table has `primaryKeyRead` set (the stamps of `20261231231143_primary_key_stamp_read` and the later ones that the generator renders), a source joined only by the source's `id` (`p.id = t.<column>`) that the stamp locks where a lock is owed is read by that `id` in a statement of its own, after the stamp's conditional `for key share` statement, in place of the search that gathers the source's rows (`primaryKeyReadSQL`).
+  Where that source is the row's one parent and gives it only its project, the stamp sets the key from that read, without the query that chooses the keys (`projectAssignment`).
+
 - An insert of a link has a short way, for a row whose sources each stand once with one project and nothing else. At any doubt the full way judges the row from the start, and only the full way sets up its many variables (`plainStampSQL`).
 - A link whose source has no keys is left to the key fill while the fill of its table has not begun. The source stays locked until the commit, so either the source's first keys reach the row or the fill still has to come (`withoutKeysSQL`).
 - An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: a row below that reads those keys waits for them itself, and its fill reads them. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
@@ -1064,6 +1068,7 @@ The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.Mar
 The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they can hold owners' locks that other writes wait for.
 
 The counts fill of an activation of search upkeep (`fillCounts`) locks its tables with `upkeep.LockInputs` before its first read, because that read takes the one snapshot of the whole fill.
+Before them it takes `search_upkeep_switched` (`upkeep.HoldUpkeepSwitch`), because its commit records the switch there, and a removal of the older upkeep locks that table first and the inputs after it.
 Keep that order.
 With the read first, the fill would miss what another session commits between the snapshot and the lock, and a table that the session truncates, or rewrites with `alter table`, would read as empty.
 

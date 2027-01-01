@@ -17,6 +17,8 @@ import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
 
 const HELD_BY_THE_CARD: ReadonlySet<string> = new Set(["ASK_RESOLVED"]);
 
+export const QUESTION_CHANGED = "Your answer was not saved, because the question changed.";
+
 function cardFormNextStep(send: string): string {
   return `To send these findings to the author, choose ${send}.`;
 }
@@ -30,7 +32,6 @@ function cardReason(error: Error): string | undefined {
   if (!(error instanceof ApiError)) return undefined;
   const doubted = endedWithoutVerdict(error);
   const tried = doubted ? "the last try" : "your answer";
-  const Tried = doubted ? "The last try" : "Your answer";
   switch (error.code) {
     case "ASK_ANSWER_CHANGED":
       return "The answer changed since you opened it; here is the current one.";
@@ -43,7 +44,9 @@ function cardReason(error: Error): string | undefined {
     case "ASK_RESOLVED":
       return `This ask was closed, so ${tried} was not saved.`;
     case "ASK_EDITED":
-      return `${Tried} was not saved, because the question changed.`;
+      return doubted
+        ? "The last try was not saved, because the question changed."
+        : QUESTION_CHANGED;
     default:
       return undefined;
   }
