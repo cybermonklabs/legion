@@ -36,7 +36,9 @@ type stored struct {
 	missing     bool
 	noted       bool
 	passed      bool
-	judgedFrom  time.Time
+	// unheard says that the last receipt which passed this copy went out before the library could know of it.
+	unheard    bool
+	judgedFrom time.Time
 }
 
 type mailbox struct {

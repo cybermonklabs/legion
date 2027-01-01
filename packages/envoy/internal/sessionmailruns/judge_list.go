@@ -151,8 +151,12 @@ type listKnown struct {
 	strikes       map[string][]string
 	followedAgain map[string]bool
 	addsBack      *adoption
-	gate          *adoption
-	afterFollow   bool
+	// saveEnded is when the last save had its answer.
+	saveEnded time.Time
+	// mayTakeList is an answer that came while the save was out that a recovery is over, and that save is through.
+	mayTakeList *adoption
+	gate        *adoption
+	afterFollow bool
 
 	context       string
 	restateFrom   time.Time
@@ -342,6 +346,8 @@ func (w *world) judgeList(c call) {
 	if r.Start {
 		w.starts[c.requestID] = true
 		w.beatConn = w.known.conn
+	} else if w.owesRights {
+		w.statesRights[c.requestID] = true
 	}
 	if w.mayHaveGivenUp && !w.replacesOpenList(c) && !w.unfitTold[c.verb] {
 		w.fail("standstill", "%s goes on with a list that the service called malformed, and the host has not heard of that", c)
@@ -383,7 +389,7 @@ func (w *world) judgeList(c call) {
 	if r.Start && r.Base == nil && !w.owesStart && w.asksLeft != "" && !w.signedFor[w.asksLeft] {
 		w.signedFor[w.asksLeft], w.asksLeft, w.mayStart = true, "", true
 	}
-	if r.Start && r.Base == nil && w.mayStart && !w.owesStart {
+	if r.Start && r.Base == nil && w.mayStart && (!w.owesStart || w.owesNames) {
 		w.base, w.owesStart = nil, true
 	}
 	if r.Start && w.mayOweNames && !w.owesStart {
@@ -957,7 +963,7 @@ func (w *world) hearsStored(t carried, result *native.SessionListResult) {
 		if !w.recovers && !w.owesNames && w.firstPage && w.firstWaiting() != nil {
 			w.afterStart = true
 		}
-		w.owesStart, w.owesNames, w.recovers, w.mayRead = false, false, false, true
+		w.owesStart, w.owesNames, w.recovers, w.mayRead = false, false, false, !w.readBesideTheSignIn
 		if w.droppedOne {
 			w.droppedOne = false
 			w.asks(&w.owesAnother)
@@ -1087,7 +1093,7 @@ func (w *world) hearsChanged(t carried, result *native.SessionListResult) {
 	if !adds {
 		return
 	}
-	w.addsBack, a.had = a, had
+	w.addsBack, w.mayTakeList, a.had = a, nil, had
 	if t.request.Whole && base == nil {
 		w.addBack(a)
 	}
@@ -1341,6 +1347,18 @@ func (w *world) clock(t time.Time) string {
 	return fmt.Sprintf("%.2f", t.Sub(w.begin).Seconds())
 }
 
+// savesACompletion says that the save is out that a recovery is over.
+func (w *world) savesACompletion() bool {
+	return w.saveOut && w.saveNow != nil && w.saveNow.ListAskIsOver
+}
+
+// takesItsListAsItIs is for a library that asks no question after changed, since the recovery before is over by then (rule 7).
+func (w *world) takesItsListAsItIs() {
+	if w.addsBack != nil && w.addsBack == w.mayTakeList && !w.asksHost {
+		w.addsBack = nil
+	}
+}
+
 func (w *world) judgeHostAsked() {
 	w.letsOpenListEnd()
 	if !w.noList && w.addsBack == nil {
@@ -1354,6 +1372,9 @@ func (w *world) judgeHostAsked() {
 	}
 	if w.noList && !w.isNew && !w.host.ListWasAsked {
 		w.fail("whole list", "the host is asked for its topics before it has saved that the list was asked for")
+	}
+	if w.noList && w.savesACompletion() {
+		w.fail("whole list", "the host is asked for its topics while the save is out that an older recovery is over")
 	}
 	w.asksHost = true
 	w.check()
@@ -1473,6 +1494,9 @@ func (w *world) judgeSave(n News) {
 	defer w.check()
 	now := time.Now()
 	w.saveOut, w.saveNow = true, &n
+	if n.List != nil && w.addsBack != nil && n.List.At == w.addsBack.at {
+		w.takesItsListAsItIs()
+	}
 	if o := w.overtaken; o != nil && o.answer.isSavedBy(n) {
 		w.letsOpenListEnd()
 	}
@@ -1796,7 +1820,7 @@ func (w *world) compareWords(what string, want map[string]string, words []TopicW
 
 func (w *world) judgeSaved(n News, err error) {
 	defer w.check()
-	w.saveOut = false
+	w.saveOut, w.saveEnded = false, time.Now()
 	if err != nil {
 		w.saveAgain = &n
 		w.saveFrom, w.saveUntil = time.Now().Add(offFor), time.Now().Add(aQuarterMore(offFor))
@@ -1836,7 +1860,7 @@ func (w *world) judgeSaved(n News, err error) {
 		w.mark, w.markReady = true, false
 	}
 	if n.ListAskIsOver && !w.noList {
-		w.mark, w.markReady, w.pastGaps = false, false, false
+		w.mark, w.markReady, w.pastGaps, w.mayTakeList = false, false, false, w.addsBack
 	}
 }
 
@@ -1871,9 +1895,12 @@ func (w *world) owesList() []debt {
 		return out
 	}
 	needsHost := w.noList && w.base == nil && !w.knowsNamed && (w.isNew || w.host.ListWasAsked) || w.addsBack != nil
-	if waits := w.takesOrBrings(); needsHost && !w.asksHost && w.strikesFirst() == nil && !w.saveStrikes() && !(waits && w.saveOut) {
-		// The question may wait for such a save, also for the next try of one that has failed (rule 7).
+	if waits := w.takesOrBrings(); needsHost && !w.asksHost && w.strikesFirst() == nil && !w.saveStrikes() && !(waits && w.saveOut) && !w.savesACompletion() {
+		// The question may wait for such a save, also for the next try of one that has failed (rule 7). It waits for one try of a completion.
 		from := time.Time{}
+		if w.saveNow != nil && w.saveNow.ListAskIsOver {
+			from = w.saveEnded
+		}
 		if waits {
 			from = w.saveUntil
 		}
