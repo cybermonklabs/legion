@@ -1,0 +1,164 @@
+import argparse
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import tempfile
+import uuid
+
+
+LABEL = '//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test'
+PARENT = 'ed34e573a04cd4d054c51a5ad5283a12a921811c'
+BASE = 'f000b40545f9f17bf0210c5461c0be8654f86edf'
+INPUT_SHA256 = {
+    'packed-comparison.py': '33e9f7bd427b9bf70c3d0f613c1055182f990a8ad8404844cb713f0ed9cbcc92',
+    'case-reader.py': '6460a76ee95c526a802eb66b373544dc4a5ee5a471e8530e30076a3849a68b4c',
+    'packed-reader.py': '70f3e0c0a21c5d81210e3dfd197b299c1d7f583d94b9a2c11a778f821e0f7871',
+    'packed-helpers.py': '76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90',
+    'labels.txt': '068aeb0096524ed0a7aca6fc96e836b54732a349ba35192012ca24a0145a1b10',
+}
+SNAPSHOT = '//bazel/postgres:dispatch_full_margin_snapshot'
+
+
+def git(source, *args):
+    return subprocess.check_output(['git', *args], cwd=source, text=True, timeout=60).strip()
+
+
+def snapshot_profile(path):
+    result = []
+    if not path.is_file():
+        return {'status': 'UNKNOWN', 'reason': 'Bazel profile missing'}
+    with gzip.open(path, 'rt') as source:
+        for line in source:
+            if SNAPSHOT not in line:
+                continue
+            try:
+                item = json.loads(line.strip().rstrip(','))
+            except ValueError:
+                continue
+            duration = item.get('dur')
+            if isinstance(duration, int) and duration > 0:
+                result.append({'category': item.get('cat'), 'name': item.get('name'), 'duration_us': duration})
+    return {'events': result}
+
+
+def measure(load, source, commit, parent, base, baseline, flags, names, output, work, bazel):
+    output.mkdir()
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(('ACTIONS_ID_TOKEN', 'BUILD_SERVICE')) and key not in ('GH_TOKEN', 'GITHUB_TOKEN')}
+    env.update(GITHUB_SHA=commit, GITHUB_WORKSPACE=str(source), LEGION_BASE_SHA=base,
+               LEGION_BASE_SNAPSHOTS=str(baseline), CI='true', GITHUB_ACTIONS='true')
+    helpers = load['packed-helpers.py']
+    startup = helpers['startup_args'](bazel, work / 'output')
+    result = []
+    try:
+        install = ['bun', 'install', '--frozen-lockfile', '--ignore-scripts']
+        wrapper = Path('/work/bin/rt-npm-cache')
+        if wrapper.is_file():
+            install.insert(0, str(wrapper))
+        deps = helpers['timed'](install, cwd=source, env=env, log=work / 'bun.log')
+        if deps['status']:
+            raise ValueError('pinned Bun install failed before timing')
+        release = helpers['timed']([*startup, 'info', 'release'], cwd=source, env=env, log=work / 'start.log')
+        if release['status']:
+            raise ValueError('Bazel failed to start before timing')
+        for temperature in ('cold', 'warm'):
+            dest = output / temperature
+            dest.mkdir()
+            profile = work / f'{temperature}.profile.gz'
+            command = helpers['test_args'](sha=commit, base=base, snapshots=baseline, repo_cache=work / 'repo-cache',
+                                           invocation=str(uuid.uuid4()), bep=dest / 'bep.json', exec_log=work / f'{temperature}.zst',
+                                           remote=flags, names=names, dry_run=False)
+            command[command.index('--'):command.index('--')] = [
+                '--disk_cache=',
+                '--remote_download_regex=.*testlogs/packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test/test[.]log$',
+                f'--profile={profile}',
+            ]
+            wall = helpers['timed']([*startup, *command], cwd=source, env=env, log=work / f'{temperature}.log')
+            locations = list((work / 'output' / 'execroot' / '_main' / 'bazel-out').glob(
+                             '*/testlogs/packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test/test.log'))
+            margin = locations[0] if len(locations) == 1 else work / 'no-margin.log'
+            observed = load['packed-comparison.py']['evaluate'](helpers, load['packed-reader.py'], load['case-reader.py'],
+                                                                  dest, commit, names, margin)
+            fixture_checks = []
+            if margin.is_file():
+                fixture_checks = re.findall(r'^.*: (.*) restored fixture matches the live fill across ([1-9]\d*) catalog tables$',
+                                            margin.read_text(errors='replace'), re.MULTILINE)
+            actions = snapshot_profile(profile)
+            problems = observed['problems']
+            if commit != parent:
+                if temperature == 'cold' and not any(
+                        item['category'] == 'action processing' for item in actions.get('events', [])):
+                    problems.append('UNKNOWN: no measured execution of the physical snapshot in the cold profile')
+                if len({shape for shape, _ in fixture_checks}) != 9:
+                    problems.append(f'expected nine restored fixture comparisons, found {len(fixture_checks)}')
+                if len(observed['cases']) != 9 or any(
+                        case['verdict'] != 'PASS' or case['seconds'] >= 30 for case in observed['cases'].values()):
+                    problems.append('expected all nine original leaves to pass below 30 seconds')
+            row = {'commit': commit, 'temperature': temperature, 'wall': wall, 'fixture_checks': fixture_checks,
+                   'snapshot_profile': actions, **observed}
+            (dest / 'receipt.json').write_text(json.dumps(row, indent=2) + '\n')
+            (dest / 'bep.json').unlink(missing_ok=True)
+            result.append({key: value for key, value in row.items() if key not in {'placement', 'attempts'}})
+            print(json.dumps(result[-1]), flush=True)
+    finally:
+        subprocess.run([*startup, 'shutdown'], cwd=source, env=env, timeout=120, check=False)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('head')
+    parser.add_argument('--inputs', type=Path, default=Path('/work/in'))
+    parser.add_argument('--out', type=Path, default=Path('/work/tmp/art/full-margin-snapshot-pairs'))
+    parser.add_argument('--pairs', type=int, choices=[1, 3], default=1)
+    args = parser.parse_args()
+    for name, expected in INPUT_SHA256.items():
+        with (args.inputs / name).open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != expected:
+                raise ValueError(f'wrong input bytes for {name}')
+    load = {name: runpy.run_path(str(args.inputs / name)) for name in INPUT_SHA256 if name.endswith('.py')}
+    names = (args.inputs / 'labels.txt').read_text().splitlines()
+    if len(names) != 77 or len(set(names)) != 77 or LABEL not in names:
+        raise ValueError('expected the exact 77-label Larger selection')
+    bazel = shutil.which('bazel')
+    if not bazel:
+        raise ValueError('pinned Bazel is unavailable')
+    packed = load['packed-reader.py']
+    flags = packed['remote_config'](Path(os.environ.get('LEGION_CI_REMOTE_FLAGS_FILE') or '/work/client/legion-ci.flags'))
+    sources = {'head': Path.cwd(), 'parent': Path(os.environ['RT_SECOND_ROOT']).resolve()}
+    revisions = {'head': args.head, 'parent': PARENT}
+    for arm, source in sources.items():
+        if git(source, 'rev-parse', 'HEAD') != revisions[arm] or git(source, 'status', '--porcelain', '--untracked-files=no'):
+            raise ValueError(f'wrong or dirty {arm} checkout')
+    if packed['checkout_parents'](sources['head']) != [PARENT]:
+        raise ValueError('the snapshot revision must be a sole child of the exact baseline')
+    args.out.mkdir(parents=True)
+    base = BASE
+    comparison = []
+    with tempfile.TemporaryDirectory(dir='/work/tmp', prefix='full-margin-snapshot-') as tmp:
+        root = Path(tmp)
+        baseline = root / 'snapshots'
+        if subprocess.run(['git', 'cat-file', '-e', f'{base}^{{commit}}'], cwd=sources['head'], timeout=30).returncode:
+            subprocess.run(['git', 'fetch', '--quiet', '--no-tags', '--depth=1', 'origin', base],
+                           cwd=sources['head'], check=True, timeout=300)
+        subprocess.run(['python3', '-I', 'bazel/stage-change-base.py', '--fetch-missing-blobs', base, str(baseline)],
+                       cwd=sources['head'], check=True, timeout=1200)
+        for pair in range(1, args.pairs + 1):
+            for arm in (('parent', 'head') if pair % 2 else ('head', 'parent')):
+                with tempfile.TemporaryDirectory(dir=root, prefix=f'{pair}-{arm}-') as scratch:
+                    result = measure(load, sources[arm], revisions[arm], PARENT, base, baseline, flags, names,
+                                     args.out / f'{pair}-{arm}', Path(scratch), bazel)
+                    comparison.extend({'pair': pair, 'arm': arm, **row} for row in result)
+                (args.out / 'summary.json').write_text(json.dumps(comparison, indent=2) + '\n')
+    if any(row['problems'] or row['other_reds'] for row in comparison):
+        raise SystemExit('one or more arms have missing or failing evidence; read summary.json')
+
+
+if __name__ == '__main__':
+    main()

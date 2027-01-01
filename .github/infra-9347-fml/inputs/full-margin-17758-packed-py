@@ -1,0 +1,164 @@
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+import uuid
+
+
+PARENT = '4539a117b2b1b5d6b2a9deb06660cdafed42cc90'
+HEAD = '75fd300f83477f61173fc876b0bfd0fefbcee13c'
+PUBLISHED = '7606e79e790bb2d884c29298d88a79980b2b3b3d'
+HEAD_TREE = 'af3f20d298a41447e860700c20c45ce92a59958f'
+BASE = '7c0253392d7820f9ef56d9f2fe383b989be831d5'
+LABEL = '//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test'
+INPUTS = {
+    'case-reader.py': '6460a76ee95c526a802eb66b373544dc4a5ee5a471e8530e30076a3849a68b4c',
+    'packed-reader.py': '70f3e0c0a21c5d81210e3dfd197b299c1d7f583d94b9a2c11a778f821e0f7871',
+    'packed-helpers.py': '76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90',
+    'labels.txt': '068aeb0096524ed0a7aca6fc96e836b54732a349ba35192012ca24a0145a1b10',
+}
+
+
+def git(source, *command):
+    return subprocess.check_output(['git', '-C', str(source), *command], text=True, timeout=60).strip()
+
+
+def validate_checkout(sources, packed):
+    if git(sources['parent'], 'rev-parse', 'HEAD') != PARENT or git(sources['head'], 'rev-parse', 'HEAD') != HEAD:
+        raise ValueError('wrong exact comparison checkouts')
+    if packed['checkout_parents'](sources['head']) != [PARENT, PUBLISHED] or packed['checkout_parents'](sources['parent']) != [BASE]:
+        raise ValueError('wrong comparison parent relationship')
+    if git(sources['head'], 'rev-parse', 'HEAD^{tree}') != HEAD_TREE:
+        raise ValueError('wrong #17758 integration tree')
+    for tree in sources.values():
+        if git(tree, 'status', '--porcelain', '--untracked-files=no'):
+            raise ValueError('comparison checkout has tracked edits')
+
+
+def evaluate(helpers, packed, case_reader, output, sha, names, margin_log):
+    events = helpers['read_bep'](output / 'bep.json', sha, names, False)
+    attempts = events['tests']
+    problems = [p for p in events['problems'] if not p.startswith('attempts not executed by the remote executor:')]
+    margin = [row for row in attempts if row['label'] == LABEL]
+    if len(margin) != 1 or (margin[0]['run'], margin[0]['shard'], margin[0]['attempt']) != (1, 1, 1):
+        problems.append('expected one first attempt for the original full-margin target')
+    for attempt in attempts:
+        if not attempt['duration_ms'] or attempt['attempt'] != 1:
+            problems.append(f'incomplete or retried attempt {attempt["label"]}')
+    placement = packed['overlaps']([{**attempt, 'worker': None} for attempt in attempts])
+    matching = [p for p in placement if p['label'] == LABEL]
+    if len(matching) != 1 or not matching[0]['overlaps']:
+        problems.append('no overlapping uncached remote test attempt for the full-margin target')
+    for attempt in attempts:
+        attempt.pop('hostname', None)
+    for target in placement:
+        for neighbor in target['overlaps']:
+            neighbor.pop('worker', None)
+    cases = {}
+    if margin_log.is_file():
+        shutil.copyfile(margin_log, output / 'margin.log')
+        try:
+            cases = case_reader['observe_case_log'](margin_log.read_text(errors='replace'))
+        except ValueError as error:
+            problems.append(str(error))
+    else:
+        problems.append('margin test.log missing')
+    other_reds = [row for row in attempts if row['label'] != LABEL and row['status'] != 'PASSED']
+    return {'problems': problems, 'margin': margin, 'cases': cases, 'other_reds': other_reds,
+            'placement': placement, 'attempts': attempts, 'build_finished': events['exit']}
+
+
+def run_arm(helpers, packed, case_reader, output, work, bazel, source, sha, snapshots, flags, names):
+    output.mkdir()
+    startup = helpers['startup_args'](bazel, work / 'output')
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(('ACTIONS_ID_TOKEN', 'BUILD_SERVICE')) and k not in ('GH_TOKEN', 'GITHUB_TOKEN')}
+    env.update(GITHUB_SHA=sha, GITHUB_WORKSPACE=str(source), LEGION_BASE_SHA=BASE,
+               LEGION_BASE_SNAPSHOTS=str(snapshots), CI='true', GITHUB_ACTIONS='true')
+    record = {'commit': sha, 'comparison_base': BASE, 'labels_sha256': INPUTS['labels.txt'], 'problems': []}
+    try:
+        npm_wrapper = Path('/work/bin/rt-npm-cache')
+        bun_install = ['bun', 'install', '--frozen-lockfile', '--ignore-scripts']
+        if npm_wrapper.is_file():
+            bun_install.insert(0, str(npm_wrapper))
+        bun = helpers['timed'](bun_install, cwd=source, env=env, log=work / 'bun.log')
+        if bun['status']:
+            raise ValueError('frozen Bun install failed before timing')
+        command = helpers['test_args'](sha=sha, base=BASE, snapshots=snapshots, repo_cache=work / 'repo-cache',
+                                       invocation=str(uuid.uuid4()), bep=output / 'bep.json', exec_log=work / 'exec.zst',
+                                       remote=flags, names=names, dry_run=False)
+        command.insert(command.index('--'), '--remote_download_regex=.*testlogs/packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test/test[.]log$')
+        launch = helpers['timed']([*startup, 'info', 'release'], cwd=source, env=env, log=work / 'startup.log')
+        if launch['status']:
+            raise ValueError('Bazel launch failed before timing')
+        record['build_and_test'] = helpers['timed']([*startup, *command], cwd=source, env=env, log=work / 'bazel.log')
+        locations = list((work / 'output' / 'execroot' / '_main' / 'bazel-out').glob(
+                         '*/testlogs/packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test/test.log'))
+        if len(locations) != 1:
+            locations = [work / 'missing-margin.log']
+        record.update(evaluate(helpers, packed, case_reader, output, sha, names, locations[0]))
+    except (KeyError, OSError, ValueError) as error:
+        record['problems'].append(str(error))
+    finally:
+        (output / 'receipt.json').write_text(json.dumps(record, indent=2) + '\n')
+        (output / 'bep.json').unlink(missing_ok=True)
+        subprocess.run([*startup, 'shutdown'], cwd=source, env=env, timeout=120, check=False)
+    print(json.dumps({k: v for k, v in record.items() if k not in {'attempts', 'placement'}}), flush=True)
+    return record
+
+
+def main():
+    cli = argparse.ArgumentParser()
+    cli.add_argument('--inputs', type=Path, default=Path('/work/in'))
+    cli.add_argument('--output', type=Path, default=Path('/work/tmp/art/full-margin-17758-packed'))
+    cli.add_argument('--pairs', type=int, choices=[1, 3], default=1)
+    args = cli.parse_args()
+    for name, digest in INPUTS.items():
+        with (args.inputs / name).open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+                raise ValueError(f'wrong input bytes for {name}')
+    packed = runpy.run_path(str(args.inputs / 'packed-reader.py'))
+    helpers = runpy.run_path(str(args.inputs / 'packed-helpers.py'))
+    case_reader = runpy.run_path(str(args.inputs / 'case-reader.py'))
+    flags = packed['remote_config'](Path(os.environ.get('LEGION_CI_REMOTE_FLAGS_FILE') or '/work/client/legion-ci.flags'))
+    bazel = shutil.which('bazel')
+    if not bazel:
+        raise ValueError('expected pinned Bazel on PATH')
+    sources = {'head': Path.cwd(), 'parent': Path(os.environ['RT_SECOND_ROOT']).resolve()}
+    validate_checkout(sources, packed)
+    names = (args.inputs / 'labels.txt').read_text().splitlines()
+    if len(names) != len(set(names)) or len(names) != 77 or LABEL not in names:
+        raise ValueError('incomplete Larger cohort')
+    args.output.mkdir(parents=True, exist_ok=False)
+    (args.output / 'worker.json').write_text(json.dumps(packed['identity'](flags, os.urandom(32))) + '\n')
+    summary = []
+    with tempfile.TemporaryDirectory(dir='/work/tmp', prefix='margin-17758-') as tmp:
+        scratch = Path(tmp)
+        snapshots = scratch / 'snapshots'
+        if subprocess.run(['git', 'cat-file', '-e', f'{BASE}^{{commit}}'], cwd=sources['head'], timeout=30).returncode:
+            subprocess.run(['git', 'fetch', '--quiet', '--no-tags', '--depth=1', 'origin', BASE], cwd=sources['head'],
+                           check=True, timeout=300)
+        subprocess.run(['python3', '-I', 'bazel/stage-change-base.py', '--fetch-missing-blobs', BASE, str(snapshots)],
+                       cwd=sources['head'], check=True, timeout=1200)
+        for pair in range(1, args.pairs + 1):
+            order = ('parent', 'head') if pair % 2 else ('head', 'parent')
+            for arm in order:
+                sha = HEAD if arm == 'head' else PARENT
+                key = f'{pair}-{arm}-{sha[:12]}'
+                with tempfile.TemporaryDirectory(dir=scratch, prefix=f'{key}-') as temporary:
+                    record = run_arm(helpers, packed, case_reader, args.output / key, Path(temporary), bazel,
+                                     sources[arm], sha, snapshots, flags, names)
+                    summary.append({'pair': pair, 'arm': arm, **{k: v for k, v in record.items() if k in
+                                    {'commit', 'build_and_test', 'problems', 'margin', 'cases', 'other_reds'}}})
+    (args.output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+    if any(record['problems'] or record.get('other_reds') for record in summary):
+        raise SystemExit('at least one arm lacks qualifying timing evidence; read all saved results')
+
+
+if __name__ == '__main__':
+    main()

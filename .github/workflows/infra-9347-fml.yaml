@@ -1,0 +1,302 @@
+name: INFRA-9347 full-margin runs on rocq/legion-ci
+run-name: INFRA-9347 full-margin run ${{ github.ref_name }}
+
+# Dispatch INFRA-9347: CULLLG's briefs full-margin-snapshot-pairs-four-cpu-brief@1,
+# full-margin-17758-packed-brief@1 and full-margin-snapshot-pairs-brief@1. This runner is the brief's
+# client. It signs in to the build service the way CI's Larger package tests do (build-service.sh,
+# environment build-service), so every test runs on rocq/legion-ci, and it runs the brief's measure.py
+# with the sign-in's options in a private flags file (LEGION_CI_REMOTE_FLAGS_FILE). run.json beside the
+# inputs names the brief, the two commits, each input with its SHA-256, and the command. The first step
+# after checkout stops the run if one input's bytes differ from its SHA-256. Each arm is published, with
+# the build service's private values made x's (build-service.sh publish), as soon as it ends.
+on:
+  push:
+    branches:
+      - infra-9347/fml-snapshot-4cpu
+      - infra-9347/fml-17758-packed
+      - infra-9347/fml-snapshot-pairs
+
+permissions:
+  contents: read
+  # build-service.sh signs in with an OIDC token (bazel/remote/README.md).
+  id-token: write
+
+concurrency:
+  group: infra-9347-fml-runs
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    environment:
+      name: build-service
+      deployment: false
+    steps:
+      - name: Name the directories
+        run: |
+          set -euo pipefail
+          {
+            echo "FML_DRIVER=$RUNNER_TEMP/driver/.github/infra-9347-fml"
+            echo "FML_SECOND=$RUNNER_TEMP/second"
+          } >> "$GITHUB_ENV"
+          date -u +%FT%TZ
+          nproc
+          free -m
+          df -h / /mnt /dev/shm || true
+
+      - name: Free disk space and make /work on the larger disk
+        run: |
+          set -euo pipefail
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          root=$(df --output=avail -B1 / | tail -n 1)
+          mnt=$(df --output=avail -B1 /mnt 2> /dev/null | tail -n 1 || echo 0)
+          if (( ${mnt:-0} > root )); then
+            sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/work
+            sudo ln -sfn /mnt/work /work
+          else
+            sudo install -d -o "$(id -u)" -g "$(id -g)" /work
+          fi
+          mkdir -p /work/in /work/tmp/art
+          df -h / /mnt /work/tmp || true
+
+      - name: Check out the driver
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: driver
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: /.github/infra-9347-fml/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Keep the driver outside the workspace
+        run: mv "$GITHUB_WORKSPACE/driver" "$RUNNER_TEMP/driver"
+
+      - name: Check each input against the brief and stage it in /work/in
+        run: python3 -I "$FML_DRIVER/stage.py" check --run "$FML_DRIVER/run.json" --inputs "$FML_DRIVER/inputs" --dest /work/in
+
+      - name: Check out the second commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.FML_SECOND_REF }}
+          path: second-checkout
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Keep the second checkout outside the workspace
+        run: mv "$GITHUB_WORKSPACE/second-checkout" "$FML_SECOND"
+
+      - name: Check out the tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.FML_HEAD }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up CI's Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Set up CI's Bazel, Go and sandbox
+        uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+
+      - name: Stop setup's Bazel server and size /dev/shm as the brief asks
+        run: |
+          set -euo pipefail
+          bazel shutdown || true
+          sudo mount -o "remount,size=$FML_SHM" /dev/shm
+          cat "$HOME/.bazelrc"
+          install -d -m 700 "$RUNNER_TEMP/fml"
+          python3 -I "$FML_DRIVER/stage.py" client --out "$RUNNER_TEMP/fml/client.json"
+
+      - name: Read the build service's private network
+        id: tailnet
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: '[[ -z $BUILD_SERVICE ]] || bash "$GITHUB_WORKSPACE/.github/scripts/build-service.sh" tailnet >> "$GITHUB_OUTPUT"'
+
+      - name: Join the build service's private network
+        if: steps.tailnet.outputs.join == 'true'
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf
+        with:
+          oauth-client-id: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).client }}
+          audience: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).audience }}
+          tags: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).tag }}
+          version: 1.104.2
+          sha256sum: 512f613ed7d04fc7282f7dc5bd76aa105aae28168fbb9357eb749ebcbc29f0ae
+          use-cache: 'false'
+          args: --accept-dns=false
+          log-mode: quiet
+
+      - name: Sign in and start the measurement
+        id: start
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+        run: bash "$FML_DRIVER/start.sh"
+
+      - name: Arm 1
+        id: arm-1
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && fromJSON(env.FML_ARM_COUNT) >= 1 }}
+        timeout-minutes: 190
+        run: |
+          set -euo pipefail
+          python3 -I "$FML_DRIVER/stage.py" arm-done --run "$FML_DRIVER/run.json" --index 0 --state "$RUNNER_TEMP/fml"
+          read -r -a arms <<< "$FML_ARMS"
+          echo "name=arm-1-${arms[0]}" >> "$GITHUB_OUTPUT"
+          bash "$FML_DRIVER/publish.sh" arm 0 || echo "::warning::publish.sh arm 0 exited $?"
+          tail -n 5 "$RUNNER_TEMP/fml/measure.log" | cut -c1-2000
+      - name: Keep arm 1
+        if: ${{ always() && steps.arm-1.outputs.name != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fml-${{ env.FML_LABEL }}-${{ steps.arm-1.outputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/published/${{ steps.arm-1.outputs.name }}
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Arm 2
+        id: arm-2
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && fromJSON(env.FML_ARM_COUNT) >= 2 }}
+        timeout-minutes: 190
+        run: |
+          set -euo pipefail
+          python3 -I "$FML_DRIVER/stage.py" arm-done --run "$FML_DRIVER/run.json" --index 1 --state "$RUNNER_TEMP/fml"
+          read -r -a arms <<< "$FML_ARMS"
+          echo "name=arm-2-${arms[1]}" >> "$GITHUB_OUTPUT"
+          bash "$FML_DRIVER/publish.sh" arm 1 || echo "::warning::publish.sh arm 1 exited $?"
+          tail -n 5 "$RUNNER_TEMP/fml/measure.log" | cut -c1-2000
+      - name: Keep arm 2
+        if: ${{ always() && steps.arm-2.outputs.name != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fml-${{ env.FML_LABEL }}-${{ steps.arm-2.outputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/published/${{ steps.arm-2.outputs.name }}
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Arm 3
+        id: arm-3
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && fromJSON(env.FML_ARM_COUNT) >= 3 }}
+        timeout-minutes: 190
+        run: |
+          set -euo pipefail
+          python3 -I "$FML_DRIVER/stage.py" arm-done --run "$FML_DRIVER/run.json" --index 2 --state "$RUNNER_TEMP/fml"
+          read -r -a arms <<< "$FML_ARMS"
+          echo "name=arm-3-${arms[2]}" >> "$GITHUB_OUTPUT"
+          bash "$FML_DRIVER/publish.sh" arm 2 || echo "::warning::publish.sh arm 2 exited $?"
+          tail -n 5 "$RUNNER_TEMP/fml/measure.log" | cut -c1-2000
+      - name: Keep arm 3
+        if: ${{ always() && steps.arm-3.outputs.name != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fml-${{ env.FML_LABEL }}-${{ steps.arm-3.outputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/published/${{ steps.arm-3.outputs.name }}
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Arm 4
+        id: arm-4
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && fromJSON(env.FML_ARM_COUNT) >= 4 }}
+        timeout-minutes: 190
+        run: |
+          set -euo pipefail
+          python3 -I "$FML_DRIVER/stage.py" arm-done --run "$FML_DRIVER/run.json" --index 3 --state "$RUNNER_TEMP/fml"
+          read -r -a arms <<< "$FML_ARMS"
+          echo "name=arm-4-${arms[3]}" >> "$GITHUB_OUTPUT"
+          bash "$FML_DRIVER/publish.sh" arm 3 || echo "::warning::publish.sh arm 3 exited $?"
+          tail -n 5 "$RUNNER_TEMP/fml/measure.log" | cut -c1-2000
+      - name: Keep arm 4
+        if: ${{ always() && steps.arm-4.outputs.name != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fml-${{ env.FML_LABEL }}-${{ steps.arm-4.outputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/published/${{ steps.arm-4.outputs.name }}
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Arm 5
+        id: arm-5
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && fromJSON(env.FML_ARM_COUNT) >= 5 }}
+        timeout-minutes: 190
+        run: |
+          set -euo pipefail
+          python3 -I "$FML_DRIVER/stage.py" arm-done --run "$FML_DRIVER/run.json" --index 4 --state "$RUNNER_TEMP/fml"
+          read -r -a arms <<< "$FML_ARMS"
+          echo "name=arm-5-${arms[4]}" >> "$GITHUB_OUTPUT"
+          bash "$FML_DRIVER/publish.sh" arm 4 || echo "::warning::publish.sh arm 4 exited $?"
+          tail -n 5 "$RUNNER_TEMP/fml/measure.log" | cut -c1-2000
+      - name: Keep arm 5
+        if: ${{ always() && steps.arm-5.outputs.name != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fml-${{ env.FML_LABEL }}-${{ steps.arm-5.outputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/published/${{ steps.arm-5.outputs.name }}
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Arm 6
+        id: arm-6
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && fromJSON(env.FML_ARM_COUNT) >= 6 }}
+        timeout-minutes: 190
+        run: |
+          set -euo pipefail
+          python3 -I "$FML_DRIVER/stage.py" arm-done --run "$FML_DRIVER/run.json" --index 5 --state "$RUNNER_TEMP/fml"
+          read -r -a arms <<< "$FML_ARMS"
+          echo "name=arm-6-${arms[5]}" >> "$GITHUB_OUTPUT"
+          bash "$FML_DRIVER/publish.sh" arm 5 || echo "::warning::publish.sh arm 5 exited $?"
+          tail -n 5 "$RUNNER_TEMP/fml/measure.log" | cut -c1-2000
+      - name: Keep arm 6
+        if: ${{ always() && steps.arm-6.outputs.name != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fml-${{ env.FML_LABEL }}-${{ steps.arm-6.outputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/published/${{ steps.arm-6.outputs.name }}
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Wait for the measurement to end
+        if: ${{ !cancelled() && steps.start.outcome == 'success' }}
+        timeout-minutes: 190
+        run: |
+          while [[ ! -e $RUNNER_TEMP/fml/measure.exit ]]; do sleep 15; done
+          echo "measure.py exited $(< "$RUNNER_TEMP/fml/measure.exit")"
+          kill "$(< "$RUNNER_TEMP/fml/refresh.pid")" 2> /dev/null || true
+          cat "$RUNNER_TEMP/fml/refresh.log" 2> /dev/null || true
+
+      - name: Publish the results
+        id: results
+        if: ${{ always() && steps.start.outcome != 'skipped' }}
+        run: bash "$FML_DRIVER/publish.sh" results
+
+      - name: Keep the results
+        if: ${{ always() && steps.start.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fml-${{ env.FML_LABEL }}-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/published/results
+            ${{ runner.temp }}/published/${{ env.FML_LABEL }}-results.tgz
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: End with the measurement's exit status
+        if: ${{ always() && steps.start.outcome == 'success' }}
+        run: |
+          status=$(cat "$RUNNER_TEMP/fml/measure.exit" 2> /dev/null || echo unknown)
+          echo "measure.py exit: $status"
+          tail -n 20 "$RUNNER_TEMP/fml/measure.log" | cut -c1-3000
+          date -u +%FT%TZ
+          [[ $status == 0 ]]

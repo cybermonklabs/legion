@@ -1,0 +1,181 @@
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+import zipfile
+from urllib.parse import unquote, urlsplit
+
+PACKAGE = 'packages/envoy/cmd/dispatch'
+LABEL = f'//{PACKAGE}:dispatch_full_margin_memory_test'
+CASE = 'TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound'
+LEAVES = {')_', 'a_two-column_table', 'headings', 'hard_breaks_of_two_spaces',
+          'HTML_spans', 'images', 'linked_images', 'empty_list_items', 'empty_footnote_definitions'}
+STORETEST = Path('packages/envoy/internal/dispatch/store/storetest/storetest.go')
+ORIGINAL = b' + " strategy file_copy"\n'
+TRIAL = b' + " strategy wal_log"\n'
+STRATEGIES = {'processwrapper-sandbox', 'linux-sandbox', 'local', 'standalone'}
+LAUNCH_RE = re.compile(r'Executing test: .*\s-test\.parallel=8(?:\s|$)')
+CHECKPOINT_RE = re.compile(r'checkpoint (?:starting|complete):')
+
+
+def strict_replace(value, old, new):
+    if value.count(old) != 1:
+        raise ValueError('the exact clone-strategy statement must appear once')
+    return value.replace(old, new, 1)
+
+
+def observe_case_log(text):
+    log = text.translate({14: None, 15: None, 22: None}).splitlines()
+    launches = [line for line in log if 'Executing test:' in line]
+    if len(launches) != 1 or not LAUNCH_RE.search(launches[0]):
+        raise ValueError('expected the original launch with -test.parallel=8')
+    runs, results = {}, {}
+    for number, line in enumerate(log, 1):
+        p = re.fullmatch(r'=== RUN\s+' + CASE + r'/(\S+)', line)
+        q = re.fullmatch(r'\s*--- (PASS|FAIL|SKIP): ' + CASE + r'/(\S+) \(([0-9.]+)s\)', line)
+        if p:
+            if p[1] in runs:
+                raise ValueError(f'duplicate RUN for {p[1]}')
+            runs[p[1]] = number
+        if q:
+            if q[2] in results:
+                raise ValueError(f'duplicate outcome for {q[2]}')
+            results[q[2]] = {'verdict': q[1], 'seconds': float(q[3]), 'line': number}
+    if runs.keys() != LEAVES or results.keys() != LEAVES:
+        raise ValueError(f'expected all nine RUN and result lines, got {sorted(runs)}, {sorted(results)}')
+    if any(results[name]['verdict'] == 'SKIP' or runs[name] >= results[name]['line'] for name in LEAVES):
+        raise ValueError('a Go case skipped or lacks an ordered verdict')
+    return {name: {'run_line': runs[name], **results[name]} for name in sorted(LEAVES)}
+
+
+def read_events(events, revision):
+    metadata, attempts, finished = [], [], []
+    with events.open() as stream:
+        for line in stream:
+            row = json.loads(line)
+            if 'buildMetadata' in row:
+                metadata.append(row['buildMetadata']['metadata'].get('COMMIT_SHA'))
+            if 'finished' in row:
+                finished.append(row['finished']['exitCode']['code'] if 'code' in row['finished']['exitCode'] else 0)
+            if 'testResult' in row:
+                attempts.append((row['id']['testResult'], row['testResult']))
+    if metadata != [revision] or len(attempts) != 1 or len(finished) != 1:
+        raise ValueError('expected one exact checkout, one test attempt and one terminal event')
+    identity, result = attempts[0]
+    if identity.get('label') != LABEL or any(identity.get(key) != 1 for key in ('run', 'shard', 'attempt')):
+        raise ValueError(f'unexpected test attempt {identity}')
+    execution = result['executionInfo']
+    if execution.get('strategy') not in STRATEGIES or result.get('cachedLocally') or execution.get('cachedRemotely'):
+        raise ValueError('test must execute uncached on this worker')
+    if result.get('status') not in ('PASSED', 'FAILED', 'TIMEOUT') or int(result.get('testAttemptDurationMillis', 0)) <= 0:
+        raise ValueError('missing terminal outcome or action wall clock')
+    return result
+
+
+def save_checkpoints(log_dir, output):
+    result = []
+    source = log_dir / 'test.outputs'
+    pglogs = sorted(source.glob('postgres-*.log'))
+    if pglogs:
+        for path in pglogs:
+            with path.open(errors='replace') as stream:
+                result.extend(line for line in stream if CHECKPOINT_RE.search(line))
+    else:
+        for archive_path in (source / 'outputs.zip', log_dir / 'test.outputs.zip'):
+            if not archive_path.is_file():
+                continue
+            with zipfile.ZipFile(archive_path) as archive:
+                for name in archive.namelist():
+                    if re.fullmatch(r'postgres-\d+\.log', Path(name).name):
+                        with archive.open(name) as stream:
+                            for raw in stream:
+                                line = raw.decode(errors='replace')
+                                if CHECKPOINT_RE.search(line):
+                                    result.append(line)
+            break
+    (output / 'checkpoints.log').write_text(''.join(result))
+    if not result:
+        return {'status': 'UNKNOWN', 'reason': 'no checkpoint log markers found'}
+    return {'starts': sum('checkpoint starting:' in line for line in result),
+            'completions': sum('checkpoint complete:' in line for line in result)}
+
+
+def measure(bazel, revision, arm, output, work, original):
+    output.mkdir()
+    source = original if arm == 'file_copy' else strict_replace(original, ORIGINAL, TRIAL)
+    STORETEST.write_bytes(source)
+    events = output / 'bep.jsonl'
+    cli = [bazel, f'--output_base={work}', '--host_jvm_args=-Xmx4g']
+    command = [*cli, 'test', '--config=ci', '--nocache_test_results', '--remote_accept_cached=false',
+               '--remote_executor=', '--remote_cache=', '--disk_cache=', '--flaky_test_attempts=1',
+               '--build_tests_only', f'--build_metadata=COMMIT_SHA={revision}',
+               f'--build_event_json_file={events}', '--nobuild_event_json_file_path_conversion', LABEL]
+    record = {'base_revision': revision, 'storetest_blob_sha256': hashlib.sha256(source).hexdigest(),
+              'arm': arm, 'command': command}
+    try:
+        with (output / 'bazel.log').open('wb') as stream:
+            began = time.monotonic()
+            proc = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT)
+            record.update(wall_seconds=time.monotonic() - began, bazel_exit=proc.returncode)
+        attempt = read_events(events, revision)
+        outputs = [urlsplit(item['uri']) for item in attempt['testActionOutput'] if item['name'] == 'test.log']
+        if len(outputs) != 1 or outputs[0].scheme != 'file' or outputs[0].netloc:
+            raise ValueError('expected one local test.log in the test attempt')
+        log = Path(unquote(outputs[0].path)).resolve(strict=True)
+        if not log.is_relative_to(work.resolve()):
+            raise ValueError('test.log was outside the measured Bazel output base')
+        shutil.copyfile(log, output / 'test.log')
+        record['checkpoints'] = save_checkpoints(log.parent, output)
+        record.update(result=attempt['status'], action_seconds=int(attempt['testAttemptDurationMillis']) / 1000)
+        record['cases'] = observe_case_log(log.read_text(errors='replace'))
+    except (ValueError, KeyError, OSError) as error:
+        record['evidence_error'] = str(error)
+    finally:
+        (output / 'receipt.json').write_text(json.dumps(record, indent=2) + '\n')
+    print(json.dumps(record), flush=True)
+    return record
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('base')
+    parser.add_argument('--output', type=Path, default=Path('/work/tmp/art/full-margin-checkpoints'))
+    args = parser.parse_args()
+    bazel = shutil.which('bazel')
+    assert bazel, 'pinned Bazel is required on PATH'
+    checked = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True, timeout=45).strip()
+    original = STORETEST.read_bytes()
+    tracked = subprocess.check_output(['git', 'show', f'{args.base}:{STORETEST}'], timeout=45)
+    if checked != args.base or original != tracked:
+        raise ValueError('controller checkout or clone source differs from the requested exact main')
+    strict_replace(original, ORIGINAL, TRIAL)
+    args.output.mkdir(parents=True)
+    identity = {'host': socket.gethostname(), 'boot': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+                'cpus': sorted(os.sched_getaffinity(0))}
+    (args.output / 'worker.json').write_text(json.dumps(identity) + '\n')
+    rows = []
+    try:
+        with tempfile.TemporaryDirectory(prefix='margin-checkpoints-', dir='/work/tmp') as name:
+            work = Path(name) / 'bazel'
+            try:
+                for arm in ('file_copy', 'wal_log'):
+                    rows.append(measure(bazel, args.base, arm, args.output / arm, work, original))
+                    if 'wall_seconds' not in rows[-1]:
+                        break
+            finally:
+                subprocess.run([bazel, f'--output_base={work}', 'shutdown'], timeout=90, check=False)
+    finally:
+        STORETEST.write_bytes(original)
+    if len(rows) != 2 or any('evidence_error' in row for row in rows):
+        raise SystemExit('incomplete exploratory comparison; see saved receipts')
+
+
+if __name__ == '__main__':
+    main()
