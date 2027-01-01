@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 )
 
-const eventsWaitMaxDeadline = 24 * time.Hour
-
 func newEventsCommand(stdout, stderr io.Writer) *cobra.Command {
 	return clicmd.Group(&cobra.Command{Use: "events", Short: "wait for Envoy events of GitHub's lane"},
 		newEventsWaitCommand(stdout, stderr),
@@ -66,7 +64,7 @@ func eventsWaitOf(subject, since string, match, contains []string, deadline time
 	if err != nil {
 		return listenerwire.EventWait{}, errors.New("--since needs an RFC 3339 time")
 	}
-	if deadline <= 0 || deadline > eventsWaitMaxDeadline {
+	if deadline <= 0 || deadline > listenerwire.EventWaitMaxTimeout {
 		return listenerwire.EventWait{}, errors.New("--deadline must be positive and at most 24h")
 	}
 	wait := listenerwire.EventWait{Subject: subject, Since: start, Timeout: deadline}
@@ -89,8 +87,6 @@ func eventsWaitOf(subject, since string, match, contains []string, deadline time
 	return wait, nil
 }
 
-// runEventsWait asks the listener's event wait (listenerwire.EventWaitPath) and checks its answer
-// against the wait before printing it. It reaches Envoy alone.
 func runEventsWait(ctx context.Context, wait listenerwire.EventWait, stdout, stderr io.Writer) int {
 	end := func(err error, message string) int {
 		code := 1
@@ -146,12 +142,9 @@ func runEventsWait(ctx context.Context, wait listenerwire.EventWait, stdout, std
 	if response.StatusCode != http.StatusOK {
 		var problem listenerwire.APIError
 		_ = json.NewDecoder(io.LimitReader(response.Body, 4<<10)).Decode(&problem)
-		switch {
-		case response.StatusCode == http.StatusBadRequest:
+		if response.StatusCode == http.StatusBadRequest {
 			fmt.Fprintf(stderr, "legion events wait: Envoy refused the wait: %s\n", problem.Error)
 			return 2
-		case response.StatusCode == http.StatusUnauthorized && problem.Code == listenerwire.CheckWaitCredentialExpired:
-			return end(ctx.Err(), "Envoy credentials expired while waiting")
 		}
 		status := fmt.Sprintf("HTTP %d", response.StatusCode)
 		if problem.Error != "" {

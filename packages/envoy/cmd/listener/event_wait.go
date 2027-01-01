@@ -23,15 +23,6 @@ const eventWaitDeadline = "no matching event before the deadline"
 
 var errEventWaitSubject = errors.New("at an edge listener a wait names one repository of the caller's projects")
 
-// eventWaitHandler answers GET /v1/github/events/wait with the first envelope of GitHub's lane on
-// the wait's subject that the notification stream stored at or after its start time and whose
-// payload matches every named field. It reads no GitHub API: the stream holds what the webhook
-// listener published.
-//
-// Its authorization is the checks wait's (checkWaitHandler): every admitted caller reads GitHub's
-// lane, and at an edge listener a caller reads only a subject of one repository of its projects, as a
-// subscription there does (edgeTopicRule), and only an envelope whose own repository is one of
-// them. A broker caller's credential is checked again before an envelope is returned.
 func eventWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
@@ -81,11 +72,11 @@ func eventWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 		projects, edge := heldProjects(r)
 		access := eventWaitAccess{projects: projects, edge: edge, repositories: d.repositories}
 		var body []byte
-		err := access.subject(ctx, wait.Subject)
+		err := access.checkSubject(ctx, wait.Subject)
 		if err == nil {
 			var cleanup func()
 			body, cleanup, err = waitForEvent(ctx, d.client, wait, func(msg *nats.Msg) (bool, error) {
-				if shown, err := access.frame(ctx, msg); err != nil || !shown {
+				if shown, err := access.shows(ctx, msg); err != nil || !shown {
 					return shown, err
 				}
 				return true, revalidateCheckWaitCredential(r.WithContext(ctx))
@@ -126,11 +117,6 @@ func eventWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 	}
 }
 
-// waitForEvent reads the wait's subject from its start time through a temporary pull consumer on
-// the notification stream, and returns the first envelope that matches the wait and that release
-// lets out. A subject of a kind a subscriber gets only by naming it (contracts.GithubKindNamedOnly)
-// is read only when the wait's subject names that kind. The consumer keeps no place and sends no
-// acknowledgment; cleanup deletes it, and it expires after checkWaitInactive where the delete fails.
 func waitForEvent(ctx context.Context, client *bus.Client, wait listenerwire.EventWait, release func(*nats.Msg) (bool, error)) (_ []byte, cleanup func(), err error) {
 	if ctx.Err() != nil {
 		return nil, nil, context.Cause(ctx)
@@ -153,12 +139,11 @@ func waitForEvent(ctx context.Context, client *bus.Client, wait listenerwire.Eve
 			err = fmt.Errorf("%w: %w", errCheckWaitLost, err)
 		}
 	}()
-	since := wait.Since
 	pull, err := client.CreateNotificationPull(setup, jetstream.ConsumerConfig{
 		Name:              name,
 		FilterSubject:     wait.Subject,
 		DeliverPolicy:     jetstream.DeliverByStartTimePolicy,
-		OptStartTime:      &since,
+		OptStartTime:      &wait.Since,
 		AckPolicy:         jetstream.AckNonePolicy,
 		MemoryStorage:     true,
 		InactiveThreshold: checkWaitInactive,
@@ -202,16 +187,13 @@ func waitForEvent(ctx context.Context, client *bus.Client, wait listenerwire.Eve
 	return nil, cleanup, context.Cause(ctx)
 }
 
-// eventWaitAccess holds an edge listener's caller to the repositories of its projects.
 type eventWaitAccess struct {
 	projects     []string
 	edge         bool
 	repositories *edgeRepositories
 }
 
-// subject refuses, at an edge listener, a subject that names no single repository or one outside the
-// caller's projects, as the edge refuses a subscription to it (edgeTopicRule).
-func (a eventWaitAccess) subject(ctx context.Context, subject string) error {
+func (a eventWaitAccess) checkSubject(ctx context.Context, subject string) error {
 	if !a.edge {
 		return nil
 	}
@@ -219,35 +201,35 @@ func (a eventWaitAccess) subject(ctx context.Context, subject string) error {
 	if !single {
 		return errEventWaitSubject
 	}
-	return a.among(ctx, func(repositories []string) bool { return repositoryAmong(repositories, owner, name) })
+	return a.requireRepository(ctx, func(repositories []string) bool { return repositoryAmong(repositories, owner, name) })
 }
 
-// frame lets out, at an edge listener, only an envelope whose own repository is one of the caller's
-// projects', read fresh, as the edge's delivery judges a GitHub frame (edgeRules.repository).
-func (a eventWaitAccess) frame(ctx context.Context, msg *nats.Msg) (bool, error) {
+func (a eventWaitAccess) shows(ctx context.Context, msg *nats.Msg) (bool, error) {
 	if !a.edge {
 		return true, nil
 	}
-	owner, name, named, err := eventRepository(msg.Subject, msg.Data)
+	subject := msg.Subject
+	if contracts.IsGithubCIKindSubject(subject) && a.repositories != nil {
+		subject = a.repositories.renames.CanonicalTopic(subject)
+	}
+	owner, name, named, err := eventRepository(subject, msg.Data)
 	if err != nil || !named {
 		return false, nil
 	}
-	err = a.among(ctx, func(repositories []string) bool { return repositoryNamed(repositories, owner, name) })
+	err = a.requireRepository(ctx, func(repositories []string) bool { return repositoryNamed(repositories, owner, name) })
 	if errors.Is(err, errCheckWaitRepository) {
 		return false, nil
 	}
 	return err == nil, err
 }
 
-// among reads the repositories of the caller's projects fresh and refuses with
-// errCheckWaitRepository when holds finds none it wants.
-func (a eventWaitAccess) among(ctx context.Context, holds func([]string) bool) error {
+func (a eventWaitAccess) requireRepository(ctx context.Context, wanted func([]string) bool) error {
 	if a.repositories == nil {
 		return errRepositoriesUnknown
 	}
 	return waitForCheckAuthorization(ctx, func() error {
 		repositories, err := a.repositories.readFresh(ctx, a.projects)
-		if err == nil && !holds(repositories) {
+		if err == nil && !wanted(repositories) {
 			return errCheckWaitRepository
 		}
 		return err

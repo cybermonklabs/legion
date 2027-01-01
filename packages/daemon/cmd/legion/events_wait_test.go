@@ -19,8 +19,8 @@ import (
 
 const eventsWaitSubject = "notifications.github.example.repo.pr.42.comment"
 
+//nolint:paralleltest // it sets environment variables of the whole process (eventsWaitEnvironment).
 func TestEventsWaitPrintsOnlyAMatchingEnvelope(t *testing.T) {
-	// Not parallel: sets the command's Envoy URL, PATH and GitHub CLI.
 	matching := eventsWaitEnvelope(t, "github", eventsWaitSubject, `{"repo":"example/repo","number":"42","body":"attempt 1234 done"}`)
 	for _, test := range []struct {
 		name        string
@@ -70,18 +70,19 @@ func TestEventsWaitPrintsOnlyAMatchingEnvelope(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (eventsWaitEnvironment).
 func TestEventsWaitRefusesInvalidArgumentsBeforeAskingEnvoy(t *testing.T) {
-	// Not parallel: sets the command's Envoy URL, PATH and GitHub CLI.
 	for _, test := range []struct {
-		name string
-		args []string
+		name    string
+		args    []string
+		message string
 	}{
-		{"no since", []string{"--subject", eventsWaitSubject}},
-		{"an unreadable since", []string{"--subject", eventsWaitSubject, "--since", "yesterday"}},
-		{"a subject outside GitHub's lane", []string{"--subject", "notifications.dispatch.infra", "--since", "2027-01-01T00:00:00Z"}},
-		{"a match with no equals sign", []string{"--subject", eventsWaitSubject, "--since", "2027-01-01T00:00:00Z", "--match", "number"}},
-		{"a deadline beyond a day", []string{"--subject", eventsWaitSubject, "--since", "2027-01-01T00:00:00Z", "--deadline", "25h"}},
-		{"a word", []string{"--subject", eventsWaitSubject, "--since", "2027-01-01T00:00:00Z", "extra"}},
+		{"no since", []string{"--subject", eventsWaitSubject}, "--since needs an RFC 3339 time"},
+		{"an unreadable since", []string{"--subject", eventsWaitSubject, "--since", "yesterday"}, "--since needs an RFC 3339 time"},
+		{"a subject outside GitHub's lane", []string{"--subject", "notifications.dispatch.infra", "--since", "2027-01-01T00:00:00Z"}, "subject must be a NATS subject under notifications.github."},
+		{"a match with no equals sign", []string{"--subject", eventsWaitSubject, "--since", "2027-01-01T00:00:00Z", "--match", "number"}, `--match "number" needs FIELD=VALUE`},
+		{"a deadline beyond a day", []string{"--subject", eventsWaitSubject, "--since", "2027-01-01T00:00:00Z", "--deadline", "25h"}, "--deadline must be positive and at most 24h"},
+		{"a word", []string{"--subject", eventsWaitSubject, "--since", "2027-01-01T00:00:00Z", "extra"}, `unexpected argument "extra"`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var requests atomic.Int32
@@ -90,15 +91,15 @@ func TestEventsWaitRefusesInvalidArgumentsBeforeAskingEnvoy(t *testing.T) {
 			eventsWaitEnvironment(t, listener.URL)
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), append([]string{"legion", "events", "wait"}, test.args...), &stdout, &stderr)
-			if code != 2 || stdout.Len() != 0 || requests.Load() != 0 {
-				t.Errorf("exit %d stdout %q stderr %q, %d listener requests; want exit 2 and no listener request", code, &stdout, &stderr, requests.Load())
+			if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), test.message) || requests.Load() != 0 {
+				t.Errorf("exit %d stdout %q stderr %q, %d listener requests; want exit 2, %q and no listener request", code, &stdout, &stderr, requests.Load(), test.message)
 			}
 		})
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (eventsWaitEnvironment).
 func TestEventsWaitRejectsAnEnvelopeAfterItsDeadline(t *testing.T) {
-	// Not parallel: sets the command's Envoy URL, PATH and GitHub CLI.
 	envelope := eventsWaitEnvelope(t, "github", eventsWaitSubject, `{"number":"42"}`)
 	var sent atomic.Bool
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,8 +128,6 @@ func TestEventsWaitRejectsAnEnvelopeAfterItsDeadline(t *testing.T) {
 	}
 }
 
-// eventsWaitEnvironment points the command at listener with a dispatch that prints a credential and
-// a GitHub CLI that leaves the returned marker when run.
 func eventsWaitEnvironment(t *testing.T, listener string) string {
 	t.Helper()
 	dir := t.TempDir()

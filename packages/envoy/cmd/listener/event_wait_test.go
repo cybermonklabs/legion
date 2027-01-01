@@ -135,6 +135,7 @@ func TestEventWaitRefusesWhatNoWaitCanAnswer(t *testing.T) {
 }
 
 func TestEventWaitHoldsAnEdgeCallerToItsRepositories(t *testing.T) {
+	t.Parallel()
 	rig := newEdgeRig(t)
 	rig.repositories.answer("PRIV", "acme/private_repo")
 	token := rig.personToken("ses_event_wait", "PRIV")
@@ -198,8 +199,6 @@ func TestEventWaitStopsAtDirectCredentialExpiry(t *testing.T) {
 	}
 }
 
-// TestEventWaitThroughLegionSendsNoGitHubRequest runs the real legion events wait against the route,
-// with the GitHub CLI and every proxied HTTP request counted: the wait reads Envoy alone.
 func TestEventWaitThroughLegionSendsNoGitHubRequest(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "legion", Dir: "../../../daemon/cmd/legion"})
@@ -270,8 +269,6 @@ func eventWaitMux(client *bus.Client) *http.ServeMux {
 	return mux
 }
 
-// eventWaitPath is the wait's request path; fields alternate a parameter, match or contains, and its
-// FIELD=VALUE.
 func eventWaitPath(subject string, since time.Time, timeout string, fields ...string) string {
 	query := url.Values{"subject": {subject}, "since": {since.Format(time.RFC3339Nano)}, "timeout": {timeout}}
 	for i := 0; i+1 < len(fields); i += 2 {
@@ -286,8 +283,6 @@ func serveEventWait(handler http.Handler, path string) *httptest.ResponseRecorde
 	return reply
 }
 
-// publishEventWaitFixture stores an envelope of GitHub's lane and returns the stored form a wait
-// answers with and the time the stream stored it.
 func publishEventWaitFixture(t *testing.T, client *bus.Client, subject, payload string) (string, time.Time) {
 	t.Helper()
 	publish(t, client, newEnvelope("github", subject, payload))

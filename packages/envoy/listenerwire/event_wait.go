@@ -8,7 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // EventWaitPath is the listener's wait for the first envelope of GitHub's lane on a subject whose
@@ -21,6 +22,9 @@ const EventWaitMaxPayload = CheckWaitMaxPayload
 // EventWaitLookback is how long before its request a wait's start time may lie.
 const EventWaitLookback = 24 * time.Hour
 
+// EventWaitMaxTimeout is the longest wait the listener takes.
+const EventWaitMaxTimeout = 24 * time.Hour
+
 const (
 	eventWaitSubjectPrefix = "notifications.github."
 	eventWaitMaxSubject    = 512
@@ -32,13 +36,9 @@ const (
 // EventWait names a subject pattern of GitHub's lane, the payload fields an envelope must match, the
 // stream time to read from and the wait's bounds.
 type EventWait struct {
-	// Subject is a NATS subject under notifications.github., where * and > stand for whole tokens.
-	Subject string
-	// Match holds fields whose payload value's text equals Value.
-	Match []EventField
-	// Contains holds fields whose payload string holds Value.
+	Subject  string
+	Match    []EventField
 	Contains []EventField
-	// Since is the earliest time the stream stored a returned envelope, inclusive.
 	Since    time.Time
 	Timeout  time.Duration
 	Deadline time.Time
@@ -70,29 +70,14 @@ func (w EventWait) Problem() string {
 		return "each match and contains is FIELD=VALUE, FIELD a dotted path of payload keys of at most 256 bytes and VALUE at most 4096 bytes; a contains needs a text"
 	case w.Since.IsZero():
 		return "since is required, as an RFC 3339 time"
-	case w.Timeout <= 0 || w.Timeout > 24*time.Hour:
+	case w.Timeout <= 0 || w.Timeout > EventWaitMaxTimeout:
 		return "timeout must be positive and at most 24h"
 	}
 	return ""
 }
 
 func eventWaitSubject(subject string) bool {
-	if len(subject) > eventWaitMaxSubject || !strings.HasPrefix(subject, eventWaitSubjectPrefix) ||
-		strings.ContainsFunc(subject, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-		return false
-	}
-	tokens := strings.Split(subject, ".")
-	for i, token := range tokens {
-		switch {
-		case token == "":
-			return false
-		case token == ">" && i != len(tokens)-1:
-			return false
-		case token != "*" && token != ">" && strings.ContainsAny(token, "*>"):
-			return false
-		}
-	}
-	return true
+	return len(subject) <= eventWaitMaxSubject && strings.HasPrefix(subject, eventWaitSubjectPrefix) && native.ValidFollowedSubject(subject)
 }
 
 func eventWaitFields(fields []EventField, text bool) bool {
@@ -157,7 +142,7 @@ func eventWaitQueryFields(texts []string) []EventField {
 // value, or a number or boolean whose JSON text is the value; for Contains, a string that holds the
 // value.
 func (w EventWait) Matches(envelope Envelope) bool {
-	if envelope.Source != "github" || !eventWaitSubjectHolds(w.Subject, envelope.Topic) {
+	if envelope.Source != "github" || !subjectMatches(w.Subject, envelope.Topic) {
 		return false
 	}
 	if len(w.Match)+len(w.Contains) == 0 {
@@ -178,7 +163,7 @@ func (w EventWait) Matches(envelope Envelope) bool {
 		}
 	}
 	for _, field := range w.Contains {
-		value, _ := eventFieldValue(payload, field.Path)
+		value := eventFieldValue(payload, field.Path)
 		if text, ok := value.(string); !ok || !strings.Contains(text, field.Value) {
 			return false
 		}
@@ -186,22 +171,20 @@ func (w EventWait) Matches(envelope Envelope) bool {
 	return true
 }
 
-func eventFieldValue(payload map[string]any, path string) (any, bool) {
+func eventFieldValue(payload map[string]any, path string) any {
 	var value any = payload
 	for key := range strings.SplitSeq(path, ".") {
 		object, ok := value.(map[string]any)
 		if !ok {
-			return nil, false
+			return nil
 		}
-		if value, ok = object[key]; !ok {
-			return nil, false
-		}
+		value = object[key]
 	}
-	return value, true
+	return value
 }
 
 func eventFieldText(payload map[string]any, path string) (string, bool) {
-	value, _ := eventFieldValue(payload, path)
+	value := eventFieldValue(payload, path)
 	switch value := value.(type) {
 	case string:
 		return value, true
@@ -213,8 +196,7 @@ func eventFieldText(payload map[string]any, path string) (string, bool) {
 	return "", false
 }
 
-// eventWaitSubjectHolds reports whether the subject pattern takes subject, as a NATS filter does.
-func eventWaitSubjectHolds(pattern, subject string) bool {
+func subjectMatches(pattern, subject string) bool {
 	patternTokens, subjectTokens := strings.Split(pattern, "."), strings.Split(subject, ".")
 	for i, token := range patternTokens {
 		switch {
