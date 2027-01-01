@@ -555,7 +555,7 @@ const kept: Readonly<Record<string, Kept>> = {
   moved_posts_copy: {
     class: "server",
     reason:
-      "the one row of the moved posts' copy (migration 20261230200110), which its migration inserts and a release pass moves: without it readiness finds no copy that is done, and a process started later serves nothing (internal/dispatch/readiness)",
+      "the one row of the moved posts' copy (migration 20261230200110), which its migration inserts and the moved posts' tick keeps its place in (internal/dispatch/docs/moved_window_marks.go): without it a process of the release before this one is never ready",
   },
   session_projects_filled: { class: "server", reason: "marks a fill done" },
   task_run_starts_fill_unreadable: {

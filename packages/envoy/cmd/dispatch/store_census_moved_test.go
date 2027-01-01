@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,7 +40,7 @@ var (
 )
 
 // TestTheStoreCensusCountsMovedPostsInTheirOwnClass takes `census --store` over a database where
-// release 1's copy has run and its comment pass has not (movedCensusStore): the comment rows of the
+// release 1's copy has run and the comment pass has not (movedCensusStore): the comment rows of the
 // two moved posts name no node and carry comments.moved, and the census counts them in a class of
 // their own, as no difference of the comment kind and no finding of the project census, and counts
 // neither post's writer, a person and a session no other row names, as a person or a session
@@ -125,15 +126,9 @@ func TestTheStoreCensusCountsMovedPostsInTheirOwnClass(t *testing.T) {
 func movedCensusStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := testwait.Context(t)
-	db := copiedPostsBase(t)
-	migrateSQL(t, db, `
-		insert into messages (id, issue_key, author, body) values
-			($1, 'REL-1', jsonb_build_object('kind', 'user', 'id', $3::text), 'A message only its author wrote.'),
-			($2, 'REL-1', jsonb_build_object('kind', 'session', 'id', $4::text), 'A message only its session wrote.')`,
-		movedCensusByPerson, movedCensusBySession, movedCensusPerson, movedCensusSession)
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the base's messages through release 1: %v", err)
-	}
+	db := storetest.Open(t)
+	facts.LetRowsDiffer(t, db.Pool)
+	migrateSQL(t, db, migrateProject)
 
 	service := docs.New(docs.Deps{Store: db, Events: events.NewBroker(), Origins: text.NewOrigins("https://dispatch.example"), Settle: time.Hour})
 	t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
@@ -161,10 +156,14 @@ func movedCensusStore(t *testing.T) *store.Store {
 		movedCensusHeld)
 	drainMovedCensusBlockIndex(t, service)
 	if _, err := graphcensus.Backfill(ctx, db, io.Discard); err != nil {
-		t.Fatalf("backfill the store before the copy: %v", err)
+		t.Fatalf("backfill the store before the moved posts: %v", err)
 	}
 	drainMovedCensusBlockIndex(t, service)
-	storetest.CopyMovedPosts(t, db)
+	migrateSQL(t, db, `
+		insert into comments (id, issue_key, author, body, moved) values
+			($1, 'REL-1', jsonb_build_object('kind', 'user', 'id', $3::text), 'A message only its author wrote.', true),
+			($2, 'REL-1', jsonb_build_object('kind', 'session', 'id', $4::text), 'A message only its session wrote.', true)`,
+		movedCensusByPerson, movedCensusBySession, movedCensusPerson, movedCensusSession)
 	return db
 }
 

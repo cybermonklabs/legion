@@ -41,8 +41,7 @@ type releasePassEnv struct {
 }
 
 const (
-	movedPostsCopyReleasePass = iota
-	issueLastEventReleasePass
+	issueLastEventReleasePass = iota
 	versionCountsReleasePass
 	personAnswersReleasePass
 	workflowStepOrderReleasePass
@@ -54,12 +53,6 @@ const (
 )
 
 var releasePasses = [...]releasePass{
-	movedPostsCopyReleasePass: {
-		Name: readiness.PassMovedPostsCopy,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			return copyMovedPosts(ctx, env.Database)
-		},
-	},
 	issueLastEventReleasePass: {
 		Name: readiness.PassIssueLastEventFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
