@@ -6,12 +6,23 @@
 # In a pair of pull requests run at the same time (19648 and 19649), Build and test took 300 s beside the
 # inventory at the same priority and 200 s beside it at the lowest priority; the inventory took 346 s and
 # 240 s. This lowers the CPU and disk priority of the step's shell, which its inventory and the
-# inventory's Bazel servers inherit. After SECONDS it gives normal priority back to every process of this
-# user, so a long, busy Build and test holds the inventory back by SECONDS at most and the inventory's time
-# limit keeps its meaning; it ends without that when the step's shell ends first. Only root can raise a
-# priority again, so without sudo it changes nothing. It never fails the step.
+# inventory's Bazel servers inherit. After SECONDS, while the step's shell still runs, it gives normal
+# priority back to the processes it lowered: every process of this user at nice 19, since the Bazel
+# servers leave the step's process tree, and no other process of the job runs at nice 19. So a long, busy
+# Build and test holds the inventory back by SECONDS at most, the inventory's time limit keeps its meaning,
+# and no process of Build and test changes. Only root can raise a priority again, so without sudo it
+# changes nothing. It never fails the step.
 set -uo pipefail
 step=$1 seconds=$2
+# The start time of a process, so that a later process with the step shell's PID does not pass for it.
+started() {
+  local stat fields
+  { stat=$(< "/proc/$1/stat"); } 2> /dev/null || return 1
+  read -r -a fields <<< "${stat##*) }"
+  printf '%s\n' "${fields[19]}"
+}
+born=$(started "$step") || exit 0
+alive() { [[ "$(started "$step")" == "$born" ]]; }
 if ! sudo -n true 2> /dev/null || ! renice --priority 19 -p "$step" > /dev/null; then
   echo 'The test inventory keeps normal priority: it needs sudo to get normal priority back later.'
   exit 0
@@ -19,9 +30,16 @@ fi
 ionice -c 2 -n 7 -p "$step" || echo '::warning::The test inventory could not lower its disk priority.'
 (
   for ((waited = 0; waited < seconds; waited++)); do
-    kill -0 "$step" 2> /dev/null || exit 0
+    alive || exit 0
     sleep 1
   done
-  sudo -n renice --priority 0 -u "$UID" > /dev/null && sudo -n ionice -c 0 -u "$UID" ||
-    echo '::warning::The test inventory could not get normal priority back, so a busy Build and test can hold it past its time limit.'
-) < /dev/null &
+  # A process can start from a lowered one while a pass runs, so each pass reads them again.
+  for _ in 1 2 3; do
+    alive || exit 0
+    mapfile -t lowered < <(ps -u "$UID" -o pid=,ni= | awk '$2 == 19 { print $1 }')
+    (( ${#lowered[@]} > 0 )) || exit 0
+    sudo -n renice --priority 0 -p "${lowered[@]}"
+    sudo -n ionice -c 0 -p "${lowered[@]}"
+  done
+# The watcher holds none of the step's pipes, so the step's output ends when its shell does.
+) < /dev/null > /dev/null 2>&1 &

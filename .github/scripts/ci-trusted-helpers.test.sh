@@ -154,9 +154,10 @@ if commands[-6] != "(" or commands[-6:] != foreground[-6:]:
 # inventory-priority.sh, which lowers the step's priority and gives normal priority back while at least
 # half of the inventory's time limit remains. The foreground step runs alone and keeps its priority.
 lowers = [m for line in beside[:early_exit]
-          if (m := re.fullmatch(r"bash \.github/scripts/inventory-priority\.sh \$\$ (\d+) \|\| echo '.*'", line))]
-if len(lowers) != 1 or 2 * int(lowers[0][1]) > int(beside_step["env"]["LEGION_INVENTORY_TIME_LIMIT"]):
-    sys.exit("Before its inventory, the background step must lower its priority for at most half of its time limit")
+          if (m := re.fullmatch(r'bash "\$GITHUB_WORKSPACE/\.github/scripts/inventory-priority\.sh" \$\$ (\d+) \|\| echo \'.*\'', line))]
+# 150 s: in the probes of pull request 19757 a longer window made the inventory the job's last step.
+if len(lowers) != 1 or lowers[0][1] != "150" or 2 * int(lowers[0][1]) > int(beside_step["env"]["LEGION_INVENTORY_TIME_LIMIT"]):
+    sys.exit("Before its inventory, the background step must run the target's inventory-priority.sh for 150 s, at most half of its time limit")
 if any("inventory-priority" in line or "renice" in line for line in foreground):
     sys.exit("Only the background inventory lowers its priority")
 # The inventory overlaps Build and test only between the background step and the wait right after it.
@@ -424,6 +425,40 @@ inventory=$(line_of beside-sudo "^$ran\$")
 check "the step lowers its own CPU and disk priority before its inventory starts" \
   "$(is "$([[ -n $cpu && -n $disk && -n $inventory && $cpu -lt $inventory && $disk -lt $inventory ]] && echo before)" before)"
 tested_tree_kept beside-sudo
+
+echo "case: inventory-priority.sh gives normal priority back only to what it lowered, and only while its step runs"
+# Stand-ins that record each call. The ps stand-in answers the process list the case writes, so the
+# case does not depend on the priority the test itself runs at: one process at nice 19 stands for the
+# inventory's processes, and the step shell at nice 0 for every process the helper did not lower.
+mkdir -p "$work/priority/record"
+for tool in sudo renice ionice; do
+  printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" "${0##*/}" "$*" >> "%s"\n' "$work/priority/calls" > "$work/priority/record/$tool"
+done
+printf '#!/usr/bin/env bash\nprintf "ps %%s\\n" "$*" >> "%s"\ncat "%s"\n' "$work/priority/calls" "$work/priority/processes" \
+  > "$work/priority/record/ps"
+chmod +x "$work/priority/record/"*
+priority_case() { # <window> <seconds until the step shell ends, or empty>
+  : > "$work/priority/calls"
+  sleep 30 & step=$!
+  sleep 30 & lowered=$!
+  printf '%s 19\n%s 0\n' "$lowered" "$step" > "$work/priority/processes"
+  PATH="$work/priority/record:$PATH" bash "$script_dir/inventory-priority.sh" "$step" "$1"
+  if [[ -n $2 ]]; then sleep "$2"; kill "$step"; wait "$step" 2> /dev/null || true; fi
+  sleep $(($1 + 3))
+  kill "$step" "$lowered" 2> /dev/null || true
+  wait "$step" "$lowered" 2> /dev/null || true
+  cpu_back=$(grep -m 1 '^sudo -n renice --priority 0 -p ' "$work/priority/calls" || true)
+  disk_back=$(grep -m 1 '^sudo -n ionice -c 0 -p ' "$work/priority/calls" || true)
+}
+priority_case 1 ''
+check "after its window it gives normal CPU priority back to a process at nice 19" "$(is "$(grep -cw -- "$lowered" <<< "$cpu_back")" 1)"
+check "and normal disk priority" "$(is "$(grep -cw -- "$lowered" <<< "$disk_back")" 1)"
+check "it leaves a process at normal priority alone" "$(is "$(grep -cw -- "$step" <<< "$cpu_back"$'\n'"$disk_back")" 0)"
+check "it reads this user's processes with their nice values" \
+  "$(is "$(grep -c "^ps -u $UID -o pid=,ni=\$" "$work/priority/calls" | awk '{ print ($1 > 0) }')" 1)"
+priority_case 3 1
+check "after its step shell ends it gives no priority back" "$(is "$cpu_back$disk_back" '')"
+check "it lowered that step shell first" "$(is "$(grep -c "^renice --priority 19 -p $step\$" "$work/priority/calls")" 1)"
 
 for given in LEGION_BUILD_SERVICE=true LEGION_BUILD_SERVICE=false; do
   echo "case: a pull request with package tests, an OIDC token for false only, and $given"
