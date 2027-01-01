@@ -37,9 +37,9 @@ tool_harness_test(
         "rollback_block_texts_test",
     ],
     data = [
-        "README.md",
         "rollback-block-texts.sh",
         "rollback_block_texts_test.py",
+        "//docs/site:src/content/docs/dispatch/server/past-block-texts.md",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
     services = ["postgres"],

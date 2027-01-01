@@ -11,6 +11,7 @@ import uuid
 
 SCRIPTS = Path(__file__).resolve().parent
 MIGRATIONS = SCRIPTS.parent / "internal/dispatch/store/migrations"
+GUIDE = SCRIPTS.parents[2] / "docs/site/src/content/docs/dispatch/server/past-block-texts.md"
 STEMS = ("20261229071433_document_block_texts_kept_text", "20261229071434_document_block_text_ranges",
          "20261229071435_document_block_text_version_key", "20261229071436_document_block_text_validate_key")
 DOCUMENT = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
@@ -121,7 +122,7 @@ class RollbackTest(unittest.TestCase):
         self.require_restored()
 
     def test_giving_up_rollback_starts_a_whole_table_pass_at_once(self):
-        instructions = (SCRIPTS / "README.md").read_text().split("To give up a rollback", 1)[1]
+        instructions = GUIDE.read_text().split("To give up a rollback", 1)[1]
         command = instructions.split("```sh\n", 1)[1].split("```", 1)[0]
         for applied in (4, 3, 2):
             with self.subTest(migrations=applied):
