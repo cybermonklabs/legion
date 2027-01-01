@@ -2,7 +2,12 @@
  *  among their attributes, and from the step records Legion's daemon persists through the steps
  *  route, which the server's steps read answers task by task in its own order */
 import { PLAN_WORDS } from "../web/src/features/issue-page/page-words";
+import { createComment, createIssue, createProject } from "./api";
 import { setDefaultFont } from "./default-font";
+import { nextFrames } from "./frames";
+import { gotoIssue } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
+import { asUser } from "./users";
 import { DESKTOP, PHONE } from "./issue-page-g";
 import { planChart, stepLayouts } from "./issue-page-k";
 import {
@@ -497,4 +502,38 @@ test("on a phone the Plan view's chart draws each task as a card whose track hol
       await assertPageFits(page);
     }
   });
+});
+
+// SLOW(>=2s): a scratch reading.
+test("PROBE the wide table on a slowed processor", async ({ browser }) => {
+  test.setTimeout(900_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A turn with a wide table" });
+  const columns = Array.from({ length: 8 }, (_, index) => `Column${index}heading`);
+  const body = [
+    `| ${columns.join(" | ")} |`,
+    `| ${columns.map(() => "---").join(" | ")} |`,
+    `| ${columns.map((_, index) => `finding${index}withoutanybreak`).join(" | ")} |`,
+  ].join("\n");
+  await createComment(issue.key, { body });
+  const out: string[] = [];
+  for (const rate of [4, 10]) {
+    for (let turn = 0; turn < 7; turn += 1) {
+      const context = await asUser(browser, "alice", { viewport: { height: 844, width: 390 } });
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      const session = await context.newCDPSession(page);
+      await session.send("Emulation.setCPUThrottlingRate", { rate });
+      await gotoIssue(page, `/issues/${issue.key}/activity`);
+      const table = page.locator('[data-testid="desktop-margin-shell"] table').first();
+      await table.waitFor({ timeout: 60_000 });
+      await nextFrames(page);
+      const once = await table.evaluate((one) => one.scrollWidth);
+      await page.waitForTimeout(1500);
+      const later = await table.evaluate((one) => one.scrollWidth);
+      out.push(`x${rate} ${once}>${later}`);
+      await context.close();
+    }
+  }
+  expect(out, `PROBE ${out.join(", ")}`).toEqual([]);
 });
