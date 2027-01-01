@@ -89,6 +89,9 @@ ci_receipt_debts server repositories
 ci_receipt_uncovered asker repositories
 ci_reconcile_passes server repositories
 ci_repair_needs asker repositories
+ci_repair_outbox server repositories
+ci_repair_passes none repositories
+ci_repair_turns none repositories
 ci_workflow_jobs link repositories
 ci_workflow_runs link repositories
 comment_block_refs link repositories

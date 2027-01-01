@@ -237,6 +237,7 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/deliveryrank.(*Loaded).readInputs":   {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/deliveryrank.readClosure":            {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/goingrun.Create":                     {"issues", "projects"},
+	"internal/dispatch/refs.writeWindows":                   {"embeddings"},
 	"internal/dispatch/workflowstore.readTaskWorkflowFacts": {"artifact_reviews"},
 }
 
