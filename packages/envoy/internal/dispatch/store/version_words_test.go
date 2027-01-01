@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,13 +34,6 @@ func takeVersionWordsOut(t *testing.T, database *Store, artifactID string) {
 	for _, table := range []string{"artifact_versions", "document_search"} {
 		asReplica(t, database, `update `+table+` set search = null where artifact_id = $1::uuid`, artifactID)
 	}
-}
-
-func saveWithoutWords(t *testing.T, database *Store) {
-	t.Helper()
-	execFixture(t, t.Context(), database, "let a save leave the words of its version out", `
-		create or replace function public.artifact_versions_search() returns trigger language plpgsql as
-		$$ begin new.search := null; return new; end $$`)
 }
 
 func storedVersionWords(t *testing.T, database *Store, artifactID string) []string {
@@ -86,6 +80,12 @@ func TestEachVersionWithoutWordsGetsTheWordsOfItsSaveOldestFirst(t *testing.T) {
 		"# Rigging\n\nThe belaying pin lies forward.\n",
 	}
 	document := seedPrimaryDocument(t, database, "DEM-1", texts...)
+	if stored := storedVersionWords(t, database, document); slices.ContainsFunc(stored, func(words string) bool { return !strings.HasSuffix(words, ": none") }) {
+		t.Errorf("the saves store the words %q, want none", stored)
+	}
+	asReplica(t, database, `update artifact_versions set search = document_version_words(markdown) where artifact_id = $1::uuid`, document)
+	asReplica(t, database, `update document_search d set search = v.search from artifact_versions v
+		where d.artifact_id = $1::uuid and v.artifact_id = d.artifact_id and v.number = d.number`, document)
 	saved := storedVersionWords(t, database, document)
 	sum := sha256.Sum256([]byte(texts[1]))
 	execFixture(t, t.Context(), database, "keep version 2 as a difference", versions.DemoteStatement,
@@ -129,7 +129,8 @@ func TestEachSaveWithoutWordsTellsThePresentSearch(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	document := seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft.")
-	saveWithoutWords(t, database)
+	for fillVersionWords(t, database) != 0 {
+	}
 	execFixture(t, t.Context(), database, "empty the queue of the present search", `delete from search_items_queue`)
 	insertDocumentVersion(t, database, document, 2, "The sextant lies aft.")
 	insertDocumentVersion(t, database, document, 3, "The belaying pin lies aft.")
@@ -283,5 +284,39 @@ func TestASaveMayLeaveItsWordsOutWhileLittleTextWaitsForAShortTime(t *testing.T)
 		}); err != nil {
 			t.Fatalf("%s: %v", waits.name, err)
 		}
+	}
+}
+
+func TestASaveMakesItsOwnWordsOnlyWhereTooMuchTextWaits(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	document := seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft.")
+	stored := func(number int) (words bool) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select v.search is not null from artifact_versions v join document_search d using (artifact_id, number)
+			where v.artifact_id = $1::uuid and v.number = $2 and (v.search is null) = (d.search is null)
+			  and coalesce(v.search = document_version_words(v.markdown), true)`, document, number).Scan(&words); err != nil {
+			t.Fatalf("read whether version %d has its words: %v", number, err)
+		}
+		return words
+	}
+	if stored(1) {
+		t.Error("with no text that waits, a save made the words of its version")
+	}
+	asReplica(t, database, `update artifact_versions set created_at = clock_timestamp() - interval '6 seconds' where artifact_id = $1::uuid`, document)
+	insertDocumentVersion(t, database, document, 2, "The sextant lies aft.")
+	if !stored(2) {
+		t.Error("with a version that has waited for 6 seconds, a save left the words of its version out")
+	}
+	if filled := fillVersionWords(t, database); filled != 1 {
+		t.Fatalf("the words of version %d are made, want 1", filled)
+	}
+	insertDocumentVersion(t, database, document, 3, strings.Repeat("The belaying pin lies aft. ", 3<<20/27+1))
+	if stored(3) {
+		t.Error("with no text that waits, a save made the words of its version of 3 MB")
+	}
+	insertDocumentVersion(t, database, document, 4, "The sextant lies forward.")
+	if !stored(4) {
+		t.Error("with 3 MB of text that waits, a save left the words of its version out")
 	}
 }

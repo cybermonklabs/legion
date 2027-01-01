@@ -1,0 +1,26 @@
+-- A save stores a document version without its search words, and the builders of the worker processes make them after it
+-- (Store.FillVersionWords). Most of the time of storing a large version goes into its words.
+--
+-- Where too much text waits for its words, or waits for too long (document_version_words_may_wait), a save makes the
+-- words of its version itself, so a step that is stopped or too slow costs slower saves, and no search at a past time
+-- has more than that text to make words from.
+--
+-- Every build that can serve beside this one, and the one before it, makes missing words in a search at a past time. Do
+-- not go back to a build without 20270101090000_document_version_words: its searches at a past time would miss the
+-- versions that stand without words, and it would never make them.
+--
+-- The file replaces one function, so it locks no table.
+create or replace function public.artifact_versions_search() returns trigger
+language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' and new.markdown is null and old.markdown is not null then
+    new.search := old.search;
+    return new;
+  end if;
+  if tg_op = 'INSERT' and new.mime is null and public.document_version_words_may_wait() then
+    new.search := null;
+    return new;
+  end if;
+  new.search := public.document_version_words(new.markdown);
+  return new;
+end $$;

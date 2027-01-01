@@ -3149,6 +3149,7 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 		With:          RenderStampHead,
 		Columns:       `artifact_id, number, authors, named, summary, doc_update_version, created_at, ` + RenderStampColumns,
 		Values:        `$1, $2, $3, $4, $5, $6, $7, ` + RenderStampValues + `, $8, $9`,
+		Returning:     "search is not null",
 		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer, stamp.otherTree},
 		Markdown:      markdown,
 		SchemaVersion: schemaVersion,
@@ -3160,7 +3161,17 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	}
 	return version, func(b *store.WriteBatch) error {
 		restore := b.QueueStatementTimeout(versionInsertStatementTimeout)
-		b.Queue("write document version", statement, args...)
+		b.Queue("write document version", statement, args...).QueryRow(func(row pgx.Row) error {
+			var madeWords bool
+			if err := row.Scan(&madeWords); err != nil {
+				return err
+			}
+			if madeWords {
+				slog.Info("dispatch: a save made the search words of its version itself, because too much text waits for its words",
+					"artifact", artifactID, "version", number, "bytes", size)
+			}
+			return nil
+		})
 		restore()
 		return nil
 	}, nil
