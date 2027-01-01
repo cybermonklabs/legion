@@ -156,6 +156,7 @@ func (o *rowsInOrder) enter(ctx context.Context, run string) (leave func(), err 
 func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted ResolvedCaller, try goingTry, busy *time.Duration) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	var none agentwire.CallAnswer
 	denied := func(reason string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+		a.S.logGoingWriteRefused(request, reason)
 		return none, GoingAgentRefusal(apicode.AgentWriteNotApproved, "%s", reason)
 	}
 	unless := func(err error, reason string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
@@ -715,6 +716,14 @@ func (s *Server) goingApprovalStands(ctx context.Context, q Queryer, run string,
 		return Errorf(apicode.GoingPlanChanged, "your sign-in ended")
 	}
 	return err
+}
+
+func (s *Server) logGoingWriteRefused(request agentwire.CallRequest, reason string) {
+	fields := []any{"run", request.Run, "step", request.Step, "call", request.Call, "tool", request.Tool, "reason", reason}
+	if request.Row != nil {
+		fields = append(fields, "plan", request.Row.Plan, "row", request.Row.Row)
+	}
+	s.Log().Warn("dispatch: the server refused a command-bar write outside its approved plan", fields...)
 }
 
 func (s *Server) goingRowCheckRefusal(run, reason string, err error) *apirefusal.AgentRefusal {

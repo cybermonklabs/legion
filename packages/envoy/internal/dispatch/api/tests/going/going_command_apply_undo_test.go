@@ -41,7 +41,8 @@ func newHeaderCommandWitness(t *testing.T) testserver.CommandWitness {
 func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 	t.Parallel()
 	t.Run("ordered_split_with_selective_approval_and_real_reversal", func(t *testing.T) {
-		w := testserver.NewCommandWitness(t)
+		logged, logger := apitest.ServerLog()
+		w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) { options.Logger = logger })
 		parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 		first := w.NewChild(t, "Dock timetable", parent)
 		second := w.NewChild(t, "Crew rota", parent)
@@ -80,6 +81,16 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 				Tool: agentwire.ToolDispatch, Arguments: move(omitted, 4).Arguments},
 			agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: 6},
 				Tool: agentwire.ToolDispatch, Arguments: apitest.E4Rename(t, first, "Unapproved replacement title").Arguments})
+		var refusedRows []string
+		for line := range strings.Lines(logged.String()) {
+			if strings.Contains(line, `msg="dispatch: the server refused a command-bar write outside its approved plan"`) && strings.Contains(line, "run="+plan.Run+" ") {
+				_, row, _ := strings.Cut(strings.TrimSpace(line), " row=")
+				refusedRows = append(refusedRows, row)
+			}
+		}
+		if slices.Sort(refusedRows); !slices.Equal(refusedRows, []string{"4", "5", "6"}) {
+			t.Fatalf("the server's log records refused writes of rows %v, want each of the three refused rows 4, 5 and 6", refusedRows)
+		}
 
 		applied := w.Issues(t)
 		if len(applied) != len(before)+2 {
