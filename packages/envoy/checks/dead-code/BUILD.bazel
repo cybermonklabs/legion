@@ -10,6 +10,8 @@ _PENDING = [
     "internal/dispatch/access",
     "internal/dispatch/rank",
     # keep: dead-only-legion
+    "internal/dispatch/legion",
+    "internal/dispatch/legion/metrics",
     "internal/dispatch/roles",
     "internal/dispatch/rolesend",
     # keep: dead-only-search

@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func KeyedRequest(t *testing.T, handler http.Handler, method, target string, body any, login, key string) *httptest.ResponseRecorder {
+func KeyedRequest(t testing.TB, handler http.Handler, method, target string, body any, login, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	var data []byte
 	if body != nil {
