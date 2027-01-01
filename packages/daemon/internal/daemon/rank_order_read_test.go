@@ -542,6 +542,11 @@ func TestATodoThatComesWhileTheOwedPassWaitsForTheOrderGetsTheSlot(t *testing.T)
 	rig := newBacklogStopRig(t, true)
 	rig.list(first, "C", "backlog")
 	rig.haveOrder(t, backlogStopRoot, first, backlogStopWaiting)
+	dbg := func(at string) {
+		owed, paid, last := rig.w.admission.OwedPasses()
+		f, n := readIssue(t, rig.w.pool, first), readIssue(t, rig.w.pool, backlogStopWaiting)
+		t.Logf("DBG %s: holder %q owed %d paid %d last %s %s..%s first %+v second %+v", at, rig.slotHolder(t), owed, paid, last.Fact, last.Began, last.Ended, f, n)
+	}
 	asked, end := make(chan struct{}), make(chan struct{})
 	var reads atomic.Int64
 	rig.readOrder(time.Hour, func(_ context.Context, project string) (dispatch.RankOrder, error) {
@@ -559,13 +564,19 @@ func TestATodoThatComesWhileTheOwedPassWaitsForTheOrderGetsTheSlot(t *testing.T)
 		passed <- err
 	}()
 	testwait.Receive(t, "the owed pass to ask for the order", asked)
+	dbg("hung")
 	rig.move(t, first, "todo")
+	dbg("todo moved")
 	rig.settle(t)
+	dbg("todo settled")
 	rig.move(t, backlogStopRoot, record.DoneStatus)
+	dbg("root done")
 	close(end)
 	if err := testwait.Receive(t, "the owed pass to end", passed); err != nil {
 		t.Fatal(err)
 	}
+	dbg("hung pass ended")
+	t.Logf("DBGLOG\n%s", rig.logs.String())
 	if got := rig.slotHolder(t); got != "" {
 		t.Fatalf("the pass gave the slot to %s, want none: it read the issues before %s was in the line", got, first)
 	}
