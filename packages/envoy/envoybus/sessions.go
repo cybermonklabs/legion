@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -58,7 +59,7 @@ type DispatchSessions struct {
 
 // ConnectDispatchSessions connects in the background, as Dispatch's identity. It refuses an empty
 // inboxPrefix: the listener drops a request whose reply is not under Dispatch's own prefix.
-func ConnectDispatchSessions(name string, urls []string, environment func(string) (string, bool), inboxPrefix, identity string) (*DispatchSessions, error) {
+func ConnectDispatchSessions(name string, urls []string, environment func(string) (string, bool), inboxPrefix, identity string, options ...bus.DialOption) (*DispatchSessions, error) {
 	subjects := make(map[string]string)
 	for _, endpoint := range native.DispatchEndpoints() {
 		subject, err := native.DispatchEndpointSubject(endpoint, identity)
@@ -67,7 +68,7 @@ func ConnectDispatchSessions(name string, urls []string, environment func(string
 		}
 		subjects[endpoint] = subject
 	}
-	requester, err := bus.ConnectEndpointRequester(name, urls, environment, inboxPrefix)
+	requester, err := bus.ConnectEndpointRequester(name, urls, environment, inboxPrefix, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -132,9 +133,21 @@ func dispatchAnswerError(id, echoed, outcome, reason, words string, retry int64)
 	return nil
 }
 
-func callDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint string, request any, acts bool, decode func([]byte) (T, error), verdict func(T) error) (answer T, err error) {
+func callDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint string, request any, acts bool, decode func([]byte) (T, error), verdict func(T) error) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchCallWindow)
 	defer cancel()
+	answer, err := askDispatch(ctx, s, endpoint, request, acts, decode, verdict)
+	var unavailable *ErrUnavailable
+	if !errors.As(err, &unavailable) || unavailable.Reason != listenerwire.DispatchUnavailableBusy {
+		return answer, err
+	}
+	if clock.Real().Sleep(ctx, unavailable.RetryAfter) != nil {
+		return answer, err
+	}
+	return askDispatch(ctx, s, endpoint, request, acts, decode, verdict)
+}
+
+func askDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint string, request any, acts bool, decode func([]byte) (T, error), verdict func(T) error) (answer T, err error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return answer, &ErrBadRequest{Words: err.Error()}
@@ -208,7 +221,16 @@ func (s *DispatchSessions) Read(ctx context.Context, request listenerwire.SendsR
 
 func (s *DispatchSessions) resolve(ctx context.Context, request any, id string, acts bool) (listenerwire.SendsResolveAnswer, error) {
 	return callDispatch(ctx, s, native.DispatchEndpointSendsResolve, request, acts, listenerwire.DecodeSendsResolveAnswer, func(a listenerwire.SendsResolveAnswer) error {
-		return dispatchAnswerError(id, a.RequestID, a.Outcome, a.Reason, a.Error, a.RetryAfterMs)
+		err := dispatchAnswerError(id, a.RequestID, a.Outcome, a.Reason, a.Error, a.RetryAfterMs)
+		if err != nil || !acts {
+			return err
+		}
+		switch a.Outcome {
+		case listenerwire.DispatchOutcomeConnected, listenerwire.DispatchOutcomeNoReceiver, listenerwire.DispatchOutcomeStopped, listenerwire.DispatchOutcomeHandedOff,
+			listenerwire.DispatchOutcomeUnknown, listenerwire.DispatchOutcomeRefused, listenerwire.DispatchOutcomeOutsideProjects:
+			return nil
+		}
+		return fmt.Errorf("the outcome %q answers no send", a.Outcome)
 	})
 }
 

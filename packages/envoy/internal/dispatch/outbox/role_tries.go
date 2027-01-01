@@ -84,6 +84,7 @@ func (d Deps) roleTries(event *batchEvent) []eventRecipient {
 		}
 		rows = append(rows, eventRecipient{
 			Kind: model.RecipientKindRole, Addressee: send.dest.role, Reason: send.dest.reason, Place: event.placeOf(send.dest), try: try,
+			WhileHeld: send.state == reached && send.dest.forward.storedByRoleService(),
 		})
 	}
 	return rows
