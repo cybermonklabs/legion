@@ -53,7 +53,7 @@ func TestOnceItsFillHasBegunARowsFirstKeysCanCostOneWriterATry(t *testing.T) {
 				pair.plant(t, database)
 				beginFillsOf(t, database, state.begun...)
 				if filled {
-					if err := database.FillKeys(ctx, discardLog); err != nil {
+					if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 						t.Fatal(err)
 					}
 					if requestErr, otherErr := pair.meet(t, ctx, database); requestErr != nil || otherErr != nil {

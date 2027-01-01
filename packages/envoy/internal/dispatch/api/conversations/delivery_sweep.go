@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
@@ -48,7 +49,9 @@ func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
 		s.resumeStoppedDefinitions(ctx)
 		return nil
 	}
-	s.Detached.Begin(1)
+	if !s.Detached.Begin(1) {
+		return nil
+	}
 	defer s.Detached.Done()
 	questions := &graph.Server{Server: s.Server}
 	if err := apiMoveCore.RunSweep(ctx, "lapsed side questions", func() error { return questions.SettleLapsedSideQuestions(ctx) }); err != nil {
@@ -137,12 +140,12 @@ func (s *Server) SettleSupersededMentions(ctx context.Context) error {
 			where `+supersededCommentAttempt+`
 			order by d.created_at
 			limit $1
-		`, s.SweepBatchSize())
+		`, conversationkit.Of(s.Server).SweepBatchSize())
 		if err != nil {
 			return fmt.Errorf("read the superseded comment mention attempts: %w", err)
 		}
 		overtaken, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
-			return core.ScanCommentDelivery(row)
+			return conversationkit.ScanCommentDelivery(row)
 		})
 		if err != nil {
 			return fmt.Errorf("read the superseded comment mention attempts: %w", err)
@@ -168,7 +171,7 @@ func (s *Server) SettleSupersededMentions(ctx context.Context) error {
 			}
 		}
 		total += settled
-		if len(overtaken) < s.SweepBatchSize() || settled == 0 {
+		if len(overtaken) < conversationkit.Of(s.Server).SweepBatchSize() || settled == 0 {
 			return nil
 		}
 	}
@@ -178,7 +181,7 @@ func (s *Server) settleSupersededMention(ctx context.Context, attempt model.Comm
 	if apiMoveCore.SweepStopped(ctx) {
 		return false, apiMoveCore.ErrSweepCutoff
 	}
-	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, attempt.CommentID)
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, s.Deps.Store.Pool, attempt.CommentID)
 	if err != nil {
 		return false, err
 	}
@@ -201,7 +204,7 @@ func (s *Server) UndeliverableDeliveries(ctx context.Context) ([]UndeliverableAt
 		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
 		order by d.created_at
 		limit $1
-	`, s.SweepBatchSize())
+	`, conversationkit.Of(s.Server).SweepBatchSize())
 	if err != nil {
 		return nil, false, fmt.Errorf("read the undeliverable comment mention attempts: %w", err)
 	}
@@ -220,14 +223,14 @@ func (s *Server) UndeliverableDeliveries(ctx context.Context) ([]UndeliverableAt
 	if err != nil {
 		return nil, false, fmt.Errorf("read the undeliverable comment mention attempts: %w", err)
 	}
-	return mentions, len(mentions) == s.SweepBatchSize(), nil
+	return mentions, len(mentions) == conversationkit.Of(s.Server).SweepBatchSize(), nil
 }
 
 func (s *Server) SettleUndeliverableMention(ctx context.Context, undeliverable UndeliverableAttempt) (bool, error) {
 	if core.SweepStopped(ctx) {
 		return false, core.ErrSweepCutoff
 	}
-	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, undeliverable.commentID)
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, s.Deps.Store.Pool, undeliverable.commentID)
 	if err != nil {
 		return false, err
 	}
@@ -240,7 +243,7 @@ func (s *Server) SettleUndeliverableMention(ctx context.Context, undeliverable U
 		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt})); err != nil {
 		return false, err
 	}
-	failed, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
+	failed, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
 		  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
@@ -293,6 +296,8 @@ type settlementTx struct {
 	pgx.Tx
 	cutoff apiMoveCore.SweepCutoff
 }
+
+func (t *settlementTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t *settlementTx) before(ctx context.Context) error {
 	left := t.cutoff.At.Sub(t.cutoff.Clock.Now())

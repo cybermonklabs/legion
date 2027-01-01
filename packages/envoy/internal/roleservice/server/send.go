@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -68,6 +69,9 @@ func checkMessage(kind string, request native.RoleSendRequest, stated contracts.
 	}
 	if own := sourceOf(kind); stated.Source != own {
 		return refuse(http.StatusForbidden, "a %s states the source %s, not %s", kind, own, stated.Source)
+	}
+	if err := roleframe.SingleEnvelopeFields(request.Envelope); err != nil {
+		return refuse(http.StatusBadRequest, "the envelope states a field in two ways: %v", err)
 	}
 	return nil
 }

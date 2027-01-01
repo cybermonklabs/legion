@@ -311,6 +311,14 @@ test("eventDescription says a session or a person with no role recorded with no 
   expect(eventDescription({ ...hidden, payload: { ...visible, role: "" } })).toEqual([
     `Check k1 passed at ${payload.commit_sha}, recorded by a session with no role`,
   ]);
+  const check = { result_id: "res-1", check_issue: "CORE-1", check_block_id: "k1" };
+  const cut = (type: string, fields: object = check) =>
+    eventDescription({ ...hidden, payload: fields, type } as DispatchEvent);
+  expect(cut("result.recorded")).toEqual(["A result was recorded for check k1"]);
+  expect(cut("result.retracted")).toEqual(["A result of check k1 was retracted"]);
+  expect(cut("result.superseded", { ...check, supersedes: "res-0" })).toEqual([
+    "The result for check k1 was replaced.",
+  ]);
 });
 
 test("eventDescription labels an edited ask with its new question", () => {

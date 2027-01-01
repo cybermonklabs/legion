@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -21,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-func answersDeliveries(route core.ApiRoute) bool {
+func answerTypes(route core.ApiRoute) map[reflect.Type]bool {
 	shape := route.ShapeForAPI()
 	reached := map[reflect.Type]bool{}
 	for _, answer := range append([]core.RouteAnswer{{Body: shape.Response}}, shape.Also...) {
@@ -29,8 +30,13 @@ func answersDeliveries(route core.ApiRoute) bool {
 			openAPIReach(reflect.TypeOf(answer.Body), reached, nil)
 		}
 	}
-	return reached[reflect.TypeFor[model.CommentDelivery]()] || reached[reflect.TypeFor[model.MessageDelivery]()] ||
-		reached[reflect.TypeFor[core.AcceptedDelivery]()]
+	return reached
+}
+
+func answersDeliveries(route core.ApiRoute) bool {
+	types := answerTypes(route)
+	return types[reflect.TypeFor[model.CommentDelivery]()] || types[reflect.TypeFor[model.MessageDelivery]()] ||
+		types[reflect.TypeFor[conversations.AcceptedDelivery]()]
 }
 
 func (s *server) hidesRows(ctx context.Context) bool {

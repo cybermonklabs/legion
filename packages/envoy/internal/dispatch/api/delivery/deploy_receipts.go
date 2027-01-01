@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -143,7 +144,7 @@ func (s *Server) recordReceiptDeploy(ctx context.Context, actor model.Actor, inp
 	}
 	created := written.Status == delivery.ReceiptStored
 	if created {
-		core.PartialWriteRecipients(ctx)
+		conversationkit.PartialWriteRecipients(ctx)
 	}
 	return written.Described(), created, nil
 }

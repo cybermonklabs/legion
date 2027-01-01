@@ -1377,6 +1377,10 @@ if [ "${0##*/}" = skopeo ]; then
 fi
 if [ "${0##*/}" = docker ]; then
   last=${*: -1}
+  if [[ -n ${FAILED_READ:-} && "$* " == *"$FAILED_READ "* ]] && (($(grep -cxF -- "docker $*" "$CALLS") <= FAILED_TRIES)); then
+    printf '%s\\n' "$REGISTRY_ERROR" >&2
+    exit 1
+  fi
   case "$*" in
     'buildx imagetools create --dry-run '*) printf 'fixture index %s\\n' "${last%@*}" ;;
     *'inspect '*'ghcr.io/example/project-worker:test-'*) printf '%s\\n' "$WORKER_DIGEST" ;;
@@ -1388,9 +1392,12 @@ if [ "${0##*/}" = docker ]; then
 fi
 """)
         binary.chmod(0o755)
-    calls, layouts, summary, output = (root / name for name in ("calls", "layouts", "summary", "output"))
+    pause = work / "bin" / "sleep"
+    pause.write_text('#!/bin/bash\nprintf \'%s\\n\' "$*" >> "$WAITS"\n')
+    pause.chmod(0o755)
+    calls, layouts, summary, output, waits = (root / name for name in ("calls", "layouts", "summary", "output", "waits"))
     env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
-               LAYOUTS=str(layouts),
+               LAYOUTS=str(layouts), WAITS=str(waits),
                DIGEST=digest, WORKER_DIGEST=digest, RUNNER_TEMP=str(root),
                POSTGRES_DIGEST=postgres_digest,
                DIST_DIGEST=dist_digest, DIST_FIXTURE_SHA=sha,
@@ -1474,6 +1481,7 @@ fi
         layouts.unlink(missing_ok=True)
         summary.unlink(missing_ok=True)
         output.unlink(missing_ok=True)
+        waits.unlink(missing_ok=True)
         result = run(publish, **requirements)
         assert not list(root.glob("checked-images.*")), "staged layouts survived"
         return result
@@ -1523,12 +1531,68 @@ fi
             signed[given["subject-name"]] = given["subject-digest"]
         assert signed == {image: index_digest(image) for image in (f"ghcr.io/{repo}/envoy", f"ghcr.io/{repo}/envoy-merge-window")}, signed
 
+    def check_reads_after_a_push():
+        def publish_with(requirements=dispatch_required, **faults):
+            result = run_publisher(**requirements, **faults)
+            waited = [int(line) for line in waits.read_text().splitlines()] if waits.exists() else []
+            return result, re.sub(r"checked-images\.\w+", "checked-images", calls.read_text()).splitlines(), waited
+
+        envoy, worker_image = f"ghcr.io/{repo}/envoy", f"ghcr.io/{repo}-worker"
+        tag = f"{envoy}:test-{selected}"
+        inspect = "inspect --format {{.Manifest.Digest}}"
+        by_tag = f"ERROR: {tag}: not found"
+        by_digest = f"ERROR: {envoy}@{digest}: not found"
+        missing_child = (f"httpReadSeeker: failed open: content at https://ghcr.io/v2/{repo}/envoy/manifests/{digest}"
+                         " not found: not found")
+        reads = (
+            (f"{inspect} {tag}", by_tag),
+            (f"{inspect} {tag}", f"ERROR: failed to copy: {missing_child}"),
+            (f"create --dry-run --annotation index:org.opencontainers.image.revision={selected} {envoy}@{digest}", by_digest),
+            (f"create --tag {tag}", f"ERROR: {missing_child}"),
+        )
+        clean, clean_log, waited = publish_with()
+        assert clean.returncode == 0 and waited == [], (clean, waited)
+        published = summary.read_text(), output.read_text()
+        for read, error in reads:
+            result, log, waited = publish_with(FAILED_READ=read, FAILED_TRIES="2", REGISTRY_ERROR=error)
+            assert result.returncode == 0, (read, error, result.stderr)
+            assert len(waited) == 2, (read, waited)
+            [call] = [line for line in clean_log if f"{read} " in f"{line} "]
+            assert log == [line for entry in clean_log for line in [entry] * (3 if entry == call else 1)], (read, log)
+            assert (summary.read_text(), output.read_text()) == published, read
+
+        for read, error in reads[1:]:
+            result, log, waited = publish_with(FAILED_READ=read, FAILED_TRIES="99", REGISTRY_ERROR=error)
+            assert result.returncode != 0 and result.stderr.endswith(f"{error}\n"), (read, result)
+            assert len(log) > 6 and len(set(log[-6:])) == 1 and f"{read} " in f"{log[-1]} " and log[-7] != log[-1], (read, log)
+            assert len(waited) == 5 and 45 <= sum(waited) <= 75, (read, waited)
+            assert not output.exists(), read
+
+        manifest_url = f"https://ghcr.io/v2/{repo}/envoy/manifests/{digest}"
+        for read, error in (
+            (reads[0][0], f"ERROR: unexpected status from HEAD request to {manifest_url}: 403 Forbidden"),
+            (reads[0][0], f"ERROR: failed to copy: httpReadSeeker: failed open: content at https://ghcr.io/v2/{repo}/envoy/blobs/{digest} not found: not found"),
+            (reads[0][0], f"{by_tag}\nERROR: failed to do request: Head \"{manifest_url}\": EOF"),
+            (reads[2][0], f"ERROR: {envoy}-merge-window@{digest}: not found"),
+            (reads[3][0], "ERROR: docker buildx: not found"),
+        ):
+            result, log, waited = publish_with(FAILED_READ=read, FAILED_TRIES="1", REGISTRY_ERROR=error)
+            assert result.returncode != 0 and result.stderr.endswith(f"{error}\n"), (read, result)
+            assert f"{read} " in f"{log[-1]} " and log.count(log[-1]) == 1 and waited == [], (read, log, waited)
+
+        other = "sha256:" + "9" * 64
+        result, log, waited = publish_with(old_required | {"RELEASE_SHA": selected}, WORKER_DIGEST=other)
+        assert result.returncode != 0, result
+        assert result.stderr.endswith(f"{worker_image}:test-{selected} holds digest {other}; expected {digest}.\n"), result.stderr
+        assert len(log) == 2 and waited == [], (log, waited)
+
     assert_published(archives)
     assert_signed()
     assert_published(("envoy", "envoy-merge-window"), requirements=dispatch_required)
     assert_signed()
     assert_published(archives.keys() - {"dist"}, current, current_required)
     assert_published(archives.keys() - {"dist", "loadtest", "postgres-fixture"}, old, old_required)
+    check_reads_after_a_push()
     amd64, arm64 = [(inputs / archive).parent for archive, _ in archives["loadtest"]]
     for missing in ((amd64, arm64), (amd64,), (arm64,)):
         for artifact in missing:

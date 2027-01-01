@@ -43,9 +43,10 @@ func TestGraphPassStartsNothingWhileASearchIndexBuildRuns(t *testing.T) {
 
 // TestAGraphBuildHoldsBackNoSearchAtAPastTime: a search is answered for a time after a running graph
 // build began, since a build writes no event. The build is held at its first row, by a predicate
-// that waits for a session's lock, so no other transaction is open. A transaction with the build's
-// name alone, or with the graph builds' key alone, still ends the reach at its start, since it may
-// write an event that carries that time.
+// that waits for a session's lock, so no other transaction is open. So is one for a time after the
+// start of a transaction that has the graph builds' key and the name of an earlier release's build. A
+// transaction with either name alone, or with the key alone, still ends the reach at its start, since
+// it may write an event that carries that time.
 func TestAGraphBuildHoldsBackNoSearchAtAPastTime(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -89,15 +90,22 @@ func TestAGraphBuildHoldsBackNoSearchAtAPastTime(t *testing.T) {
 		t.Fatalf("the graph build: %v", err)
 	}
 
-	for what, take := range map[string]string{
-		"the build's name and not its key": `set local application_name = ` + QuoteLiteral(MaintenanceIndexBuildApplication),
-		"the build's key and not its name": fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d)`, MeaningGraphBuildsKey),
+	name := `set local application_name = `
+	key := fmt.Sprintf(`; select pg_advisory_xact_lock_shared(%d)`, MeaningGraphBuildsKey)
+	for what, session := range map[string]struct {
+		take   string
+		writes bool
+	}{
+		"the build's name and not its key":                         {take: name + QuoteLiteral(IndexBuildApplication), writes: true},
+		"an earlier release's name of a build and not its key":     {take: name + QuoteLiteral(EarlierGraphBuildApplication), writes: true},
+		"the build's key and not its name":                         {take: name + `'another client'` + key, writes: true},
+		"the build's key and an earlier release's name of a build": {take: name + QuoteLiteral(EarlierGraphBuildApplication) + key},
 	} {
 		writer, err := connectForTest(t, ctx, s).Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := writer.Exec(ctx, take); err != nil {
+		if _, err := writer.Exec(ctx, session.take); err != nil {
 			t.Fatal(err)
 		}
 		var start time.Time
@@ -105,7 +113,11 @@ func TestAGraphBuildHoldsBackNoSearchAtAPastTime(t *testing.T) {
 			t.Fatal(err)
 		}
 		var refused *TextVersionsNotReachedError
-		if _, err := s.TextVersionsAt(ctx, cutAfter(start), time.Minute); !errors.As(err, &refused) || refused.Reach.After(start) {
+		if _, err := s.TextVersionsAt(ctx, cutAfter(start), time.Minute); !session.writes {
+			if err != nil {
+				t.Errorf("a search after the start of a transaction with %s: %v, want an answer", what, err)
+			}
+		} else if !errors.As(err, &refused) || refused.Reach.After(start) {
 			t.Errorf("a search after the start of a transaction with %s: %v, want a refusal that names a reach no later than %s", what, err, start)
 		}
 		if err := writer.Rollback(ctx); err != nil {

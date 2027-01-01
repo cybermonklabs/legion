@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -44,8 +45,8 @@ func (r *receiptRig) closeDecision(t *testing.T, issue string) string {
 	state := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close of "+issue,
 		apitest.DispatchRequest(t, r.Handler, http.MethodGet, "/api/v2/issues/"+issue+"/close", nil, "alice"), http.StatusOK))
 	decision, err := json.Marshal(struct {
-		State    string                   `json:"state"`
-		Blockers []core.IssueCloseBlocker `json:"blockers"`
+		State    string                              `json:"state"`
+		Blockers []issuekit.IssueCloseBlockerForTest `json:"blockers"`
 	}{state.State, state.Blockers})
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +71,7 @@ func TestARowThatIsNotCurrentChangesNoLiveResultAndNoCloseDecision(t *testing.T)
 			apitest.RequireLiveDecision(t, "the receipt-backed build's live result",
 				apitest.ReadLiveCheck(t, rig.Handler, issue, ""), "yes", "", apitest.AfterMergeC1, &basis)
 			decided := rig.closeDecision(t, issue)
-			confirmed, err := rig.Served.ReadCloseChecks(t.Context(), issue, nil, false)
+			confirmed, err := issuekit.Of(rig.Served.Server).ReadCloseChecks(t.Context(), issue, nil, false)
 			if err != nil || confirmed == nil || confirmed.Refusal != nil {
 				t.Fatalf("the close of %s read %+v, %v; want a close that confirms", issue, confirmed, err)
 			}
@@ -83,7 +84,7 @@ func TestARowThatIsNotCurrentChangesNoLiveResultAndNoCloseDecision(t *testing.T)
 				read := apitest.ReadLiveCheck(t, rig.Handler, issue, "")
 				apitest.RequireLiveDecision(t, "after "+what+", the live result", read, "yes", "", apitest.AfterMergeC1, &basis)
 				apitest.RequireNotCounted(t, read, pass, "")
-				if _, err := rig.Served.ConfirmCloseCheckRead(t.Context(), rig.Database.Pool, issue, confirmed); err != nil {
+				if _, err := issuekit.Of(rig.Served.Server).ConfirmCloseCheckRead(t.Context(), rig.Database.Pool, issue, confirmed); err != nil {
 					t.Fatalf("after %s, the close no longer confirms on deploy %d: %v", what, current.ID, err)
 				}
 				if now := rig.closeDecision(t, issue); now != decided {

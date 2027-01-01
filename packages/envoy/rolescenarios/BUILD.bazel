@@ -12,6 +12,7 @@ _PARTS = {
     ],
     "rolescenarios_send_test": [
         "TestAFullStoreRefusesInTheOpen",
+        "TestAHolderGetsOnlyADeliveryModeThatItTakes",
         "TestEverySendHasOneOutcome",
         "TestTheLargestMessageCanBeRead",
     ],
