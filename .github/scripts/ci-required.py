@@ -121,12 +121,15 @@ BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/p
 SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
 API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-test-hooks)?/.+|'
                           r'scripts/(gen-api|openapi-files)\.ts)')
+API_LABELS = '//packages/contracts:api_(documents|generated)'
+API_ROUTES = ':(glob)packages/contracts/schemas/dispatch-openapi*/paths/*'
 API_DOCUMENT_READERS = {
     ENVOY + '/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'},
     ENVOY + '/cmd/merge-bot-check': {'merge-bot-check_test'},
     'packages/pi-legion': {'bun_test_controller_p0_api_fields'},
     'scripts/search-measure': {'unittest_measure_test'},
 }
+REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
@@ -140,6 +143,7 @@ RELATED_TESTS = {
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **API_DOCUMENT_READERS,
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
+    **{package: names | API_DOCUMENT_READERS[package] for package, names in REMOVED_ROUTE_READERS.items()},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
@@ -314,7 +318,8 @@ def changed_inputs(base, head, *, exclude_docs=False):
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
-        documents_changed |= API_DOCUMENT.fullmatch(path) is not None
+        documents_changed |= API_DOCUMENT.fullmatch(path) is not None or (
+            path == 'packages/contracts/BUILD.bazel' and status == 'M' and documents_rule(base) != documents_rule(head))
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
         if is_proof_selection_input(path):
@@ -355,6 +360,22 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
             entries, build_changed, notes_changed, documents_changed, script_tests)
+
+
+def documents_rule(commit):
+    build = ast.parse(git('show', f'{commit}:packages/contracts/BUILD.bazel'))
+    return [ast.dump(call) for call in ast.walk(build) if isinstance(call, ast.Call) and any(
+        keyword.arg == 'name' and getattr(keyword.value, 'value', None) == 'api_documents' for keyword in call.keywords)]
+
+
+def operations(commit, path):
+    return json.loads(git('show', f'{commit}:{path}')).keys()
+
+
+def routes_removed(base, head):
+    fields = iter(git('diff', '--name-status', '--no-renames', '-z', base, head, '--', API_ROUTES).split('\0')[:-1])
+    return any(status == 'D' or status == 'M' and not operations(base, path) <= operations(head, path)
+               for status, path in zip(fields, fields, strict=True))
 
 
 def root_module(paths):
@@ -430,13 +451,13 @@ def related_targets(changed, definitions, script_tests, census):
     if dispatch_tests := {name for tree, names in DISPATCH_TEST_INPUTS.items()
                           if any(within(package, tree) for package in changed) for name in names}:
         targets[DISPATCH_WEB] = dispatch_tests
-    if unnamed := sorted({f'//{package}:{name}' for package, names in targets.items() for name in names} - NAMED_LABELS):
-        sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
-                 'guards them.')
     return labels_in(targets, definitions)
 
 
 def labels_in(targets, definitions):
+    if unnamed := sorted({f'//{package}:{name}' for package, names in targets.items() for name in names} - NAMED_LABELS):
+        sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
+                 'guards them.')
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
@@ -525,6 +546,53 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
+def bazel_query(query, *flags, cwd=None):
+    base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
+    return subprocess.check_output([
+        base_bazel or os.environ.get('BAZEL') or 'bazel', *([] if cwd else head_startup()), 'query',
+        '--package_path=%workspace%', '--nokeep_going', '--order_output=no', *flags, query,
+    ], cwd=cwd, text=True)
+
+
+def names_bound(text, uses):
+    for statement in ast.parse(text).body:
+        if not uses.search(ast.get_source_segment(text, statement)):
+            continue
+        if isinstance(statement, ast.FunctionDef):
+            yield statement.name
+        elif isinstance(statement, ast.Assign):
+            yield from (node.id for target in statement.targets for node in ast.walk(target)
+                        if isinstance(node, ast.Name))
+        elif isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
+            yield from (word.arg for word in statement.value.keywords if uses.search(ast.unparse(word.value)))
+
+
+def document_packages(commit, definitions):
+    names, known = {API_LABELS}, set()
+    while names != known:
+        known = set(names)
+        uses = '|'.join(sorted(names))
+        files = git('grep', '-lzwE', uses, commit, '--', '*BUILD', '*BUILD.bazel', '*.bzl').split('\0')[:-1]
+        for file in files:
+            if file.endswith('.bzl'):
+                names.update(names_bound(git('show', file), re.compile(rf'(?<!\w)({uses})(?!\w)')))
+    parents = ([parent.as_posix() if parent.parts else '' for parent in PurePosixPath(file.partition(':')[2]).parents]
+               for file in files)
+    return {next(parent for parent in above if parent in definitions) for above in parents}
+
+
+def route_tests(commit, definitions):
+    # Bazel needs a minute or more to load all of //..., so the query reads only these packages.
+    packages = ' '.join(f'//{package}:*' for package in sorted(document_packages(commit, definitions)))
+    held = ' union '.join(rf'attr({name}, "{API_LABELS}[,\]]", $all)' for name in ('data', 'generated', 'srcs'))
+    labels = bazel_query(rf'let all = set({packages}) in let held = {held} in attr(size, "^small$", '
+                         r'kind(".*_test rule$", $held union same_pkg_direct_rdeps($held))) '
+                         r'except attr(tags, "[\[ ]manual[,\]]", $all)', '--output=label').split()
+    if not labels:
+        sys.exit('No small test holds the API documents of //packages/contracts, so nothing checks a removed route.')
+    return set(labels)
+
+
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
@@ -539,14 +607,9 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         sizes = {'required': '^small$', 'larger': '^(medium|large|enormous)$', 'medium': '^medium$'}[mode]
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
-    base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
-    rows = subprocess.check_output([
-        base_bazel or os.environ.get('BAZEL') or 'bazel', *([] if cwd else head_startup()), 'query',
-        '--package_path=%workspace%', '--nokeep_going',
-        '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
-        '--noproto:rule_inputs_and_outputs', *query_flags, query,
-    ], cwd=cwd, text=True)
+    rows = bazel_query(query, '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
+                       '--noproto:rule_inputs_and_outputs', *query_flags, cwd=cwd)
     loaded, labels, skipped = set(), set(), {}
     for row in rows.splitlines():
         entry = json.loads(row)
@@ -684,14 +747,17 @@ def select(base, head, mode='required'):
         changed = before | packages
         census = census_wanted(changed, census_inputs(base))
         readers = API_DOCUMENT_READERS if documents_changed else {}
-        compared = related_targets(changed, old_tree, script_tests, census) | labels_in(readers, old_tree)
+        removed = REMOVED_ROUTE_READERS if routes_removed(base, head) else {}
+        compared = (related_targets(changed, old_tree, script_tests, census) | labels_in(readers, old_tree) |
+                    labels_in(removed, old_tree))
         gone = sorted(label for label in compared
                       if label[2:].partition(':')[0] not in new_tree and label not in DEMOTION_EXCEPTIONS)
         if gone:
             sys.exit(f'The change removes the package of {", ".join(gone)}')
         if census and CENSUS not in new_tree:
             sys.exit(f'No BUILD file for test package {CENSUS!r}')
-        related = related_targets(changed, new_tree, script_tests, census) | labels_in(readers, new_tree)
+        related = (related_targets(changed, new_tree, script_tests, census) | labels_in(readers, new_tree) |
+                   labels_in(removed, new_tree))
         if macros_changed(base, head):
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related
@@ -711,6 +777,8 @@ def select(base, head, mode='required'):
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         labels.difference_update(guarded)
+        if removed:
+            labels.update(route_tests(head, new_tree))
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
         check_kept((ALWAYS_REQUIRED | BUILD_SERVICE_REQUIRED).intersection(KNOWN_FAILURES), new_tree.keys())

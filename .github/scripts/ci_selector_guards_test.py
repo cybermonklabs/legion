@@ -72,6 +72,7 @@ emit() {
     if [ -n "$rows" ]; then printf '%s\n' "$rows"; fi
 }
 case "$*" in
+    *'set(//packages/envoy-client:*)'*'same_pkg_direct_rdeps($held)'*) cat holders ;;
     *'attr(size,'*)
         emit results
         case "$*" in
@@ -456,34 +457,6 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(set(), related({package}, {client: '100644'}, set(), False))
 
-    def test_a_route_that_an_api_document_gains_or_loses_selects_the_tests_that_hold_the_documents(self):
-        contracts = 'packages/contracts'
-        readers = {
-            'packages/envoy/cmd/dispatch': ['openapi_check', 'openapi_hooks_check'],
-            'packages/envoy/cmd/merge-bot-check': ['merge-bot-check_test'],
-            'packages/pi-legion': ['bun_test_controller_p0_api_fields'],
-            'scripts/search-measure': ['unittest_measure_test'],
-        }
-        routes = contracts + '/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2F'
-        for package in (contracts, *readers):
-            self.write(package + '/BUILD.bazel')
-        self.write(routes + 'old.json')
-        self.base = self.commit()
-        self.write(routes + 'new.json')
-        gained = self.commit()
-        self.git('checkout', '-q', '--detach', self.base)
-        (self.root / (routes + 'old.json')).unlink()
-        lost = self.commit()
-        tests = [f'//{package}:{name}' for package, names in readers.items() for name in names]
-        schemas = '//packages/pi-legion:bun_test_schemas_at_import'
-        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (contracts, *readers))
-        rows += ''.join(f'sh_test rule {label}\n' for label in (*tests, schemas, '//packages/pi-legion:other_test'))
-        self.comparison(rows)
-        for change, head in (('gained', gained), ('lost', lost)):
-            with self.subTest(change=change):
-                self.git('checkout', '-q', '--detach', head)
-                self.assertEqual(sorted([*tests, schemas]), self.select(head, rows).stdout.splitlines())
-
     def test_a_change_of_an_api_handler_alone_selects_no_test_that_holds_the_documents(self):
         handlers = 'packages/envoy/internal/dispatch/api/checks'
         census = 'packages/envoy/internal/dispatch/api/tests/issues'
@@ -513,6 +486,122 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual({f'//{routes}:no_database_test'} if expected else set(),
                                  related({package}, {routes: '100644'}, set(), False))
+
+
+class ApiDocumentTest(RequiredFixture):
+    contracts = 'packages/contracts'
+    route = contracts + '/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues.json'
+    readers = [
+        '//packages/envoy/cmd/dispatch:openapi_check',
+        '//packages/envoy/cmd/dispatch:openapi_hooks_check',
+        '//packages/envoy/cmd/merge-bot-check:merge-bot-check_test',
+        '//packages/pi-legion:bun_test_controller_p0_api_fields',
+        '//scripts/search-measure:unittest_measure_test',
+    ]
+    schemas = '//packages/pi-legion:bun_test_schemas_at_import'
+    checkout = '//packages/envoy/cmd/dispatch:dispatch_checkout_builds_test'
+    holders = ['//packages/envoy-client:bun_test', '//packages/envoy-client:typecheck']
+
+    def setUp(self):
+        super().setUp()
+        self.write('.git/info/exclude', '/base\n/holders\n/present\n/query\n/results\n')
+        self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test']
+        self.packages = sorted({label[2:].partition(':')[0] for label in self.tests})
+        for package in (self.contracts, *self.packages):
+            self.write(package + '/BUILD.bazel')
+        self.write('packages/envoy-client/BUILD.bazel', 'sh_test(data = ["//packages/contracts:api_generated"])')
+        self.write(self.route, '{"get": {"summary": "old"}, "post": {}}')
+        self.write('holders', '\n'.join(self.holders))
+        self.base = self.commit()
+        self.workspace = self.comparison('')
+
+    def rows(self, packages, without=''):
+        return ''.join(f'source file //{package}:BUILD.bazel\n' for package in packages) + ''.join(
+            f'sh_test rule {label}\n' for label in self.tests
+            if label != without and label[2:].partition(':')[0] in packages)
+
+    def change(self, path, text):
+        self.git('checkout', '-q', '--detach', self.base)
+        if text is None:
+            (self.root / path).unlink()
+        else:
+            self.write(path, text)
+        return self.commit()
+
+    def selected(self, path, text, packages):
+        rows = self.rows([self.contracts, *packages])
+        self.results(rows, path=self.workspace / 'results')
+        return self.select(self.change(path, text), rows).stdout.splitlines()
+
+    def test_each_file_of_the_api_documents_selects_the_tests_that_read_them_whole(self):
+        for path in ('schemas/dispatch-openapi/paths/new.json', 'schemas/dispatch-openapi-v2/components/new.json',
+                     'schemas/dispatch-openapi-test-hooks/paths/new.json', 'scripts/gen-api.ts',
+                     'scripts/openapi-files.ts'):
+            with self.subTest(path=path):
+                self.assertEqual(sorted([*self.readers, self.schemas]),
+                                 self.selected(f'{self.contracts}/{path}', '{}', self.packages))
+
+    def test_another_file_of_the_contracts_selects_no_test_that_reads_the_documents(self):
+        self.assertEqual([self.schemas],
+                         self.selected(self.contracts + '/fixtures/new.json', '{}', ['packages/pi-legion']))
+
+    def test_only_a_removed_route_selects_the_tests_that_use_single_routes(self):
+        whole = sorted([*self.readers, self.schemas])
+        every = sorted([*whole, self.checkout, *self.holders])
+        for change, text, tests in (
+            ('the path file is deleted', None, every),
+            ('an operation is gone', '{"get": {"summary": "old"}}', every),
+            ('an operation is added', '{"get": {"summary": "old"}, "post": {}, "put": {}}', whole),
+            ('an operation is edited', '{"get": {"summary": "new"}, "post": {}}', whole),
+        ):
+            with self.subTest(change=change):
+                self.assertEqual(tests, self.selected(self.route, text, self.packages))
+
+    def test_a_removed_route_that_no_test_would_notice_fails_selection(self):
+        self.write('holders')
+        rows = self.rows([self.contracts, *self.packages])
+        self.results(rows, path=self.workspace / 'results')
+        self.assertIn('No small test holds the API documents',
+                      self.select(self.change(self.route, None), rows, fails=True).stderr)
+
+    def test_a_package_that_names_the_documents_through_a_macro_is_found(self):
+        self.write('macros/BUILD.bazel')
+        self.write('macros/documents.bzl', 'DOCUMENTS = "//packages/contracts:api_generated"\n'
+                   'def reading_test(name):\n    native.sh_test(name = name, data = [DOCUMENTS])\n'
+                   'def other_test(name):\n    native.sh_test(name = name)\n')
+        self.write('wrapper/BUILD.bazel')
+        self.write('wrapper/wrapped.bzl', 'load("//macros:documents.bzl", _reading_test = "reading_test")\n'
+                   'def wrapped_test(name):\n    _reading_test(name = name)\n')
+        self.write('reader/BUILD.bazel', 'load("//wrapper:wrapped.bzl", "wrapped_test")\nwrapped_test(name = "a")\n')
+        self.write('other/BUILD.bazel', 'load("//macros:documents.bzl", "other_test")\nother_test(name = "a")\n')
+        selector, head = runpy.run_path(str(SCRIPT)), self.commit()
+        with contextlib.chdir(self.root):
+            self.assertEqual({'macros', 'packages/envoy-client', 'reader', 'wrapper'},
+                             selector['document_packages'](head, selector['tree_files'](head)[0]))
+
+    def test_only_an_edit_of_the_documents_rule_in_the_build_file_changes_the_documents(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        build = 'filegroup(name = "api_documents", srcs = ["{}"])\nfilegroup(name = "other", srcs = ["{}"])\n'
+        self.base = self.change(self.contracts + '/BUILD.bazel', build.format('a', 'a'))
+        for documents, other, changed in (('b', 'a', True), ('a', 'b', False)):
+            with self.subTest(documents=documents, other=other), contextlib.chdir(self.root):
+                head = self.change(self.contracts + '/BUILD.bazel', build.format(documents, other))
+                self.assertEqual(changed, inputs(self.base, head)[-2])
+
+    def test_a_rename_of_a_test_that_the_document_rules_name_is_refused(self):
+        for label in (*self.readers, self.checkout):
+            with self.subTest(label=label):
+                package = label[2:].partition(':')[0]
+                self.results(self.rows([package]), path=self.workspace / 'results')
+                rows = self.rows([package], without=label)
+                self.results(rows, path='present')
+                refused = self.select(self.change(package + '/edited', 'edited'), rows, fails=True)
+                self.assertIn(f'Removed or renamed a required test that the selector names: {label}\n', refused.stderr)
+
+    def test_a_label_that_related_tests_does_not_name_is_refused(self):
+        labels_in = runpy.run_path(str(SCRIPT))['labels_in']
+        with self.assertRaisesRegex(SystemExit, '//pkg:unnamed_test'):
+            labels_in({'pkg': {'unnamed_test'}}, {'pkg': '100644'})
 
 
 class SelectionGuardTest(RequiredFixture):
