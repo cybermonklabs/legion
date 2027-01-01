@@ -48,6 +48,7 @@ const roleOf = (topic: string): RoleName | undefined =>
 export function createNativeRegistry(options: NativeRegistryOptions): NativeRegistry {
   const { sessionID, native, listener, clock } = options;
   const held = new Map<string, RoleName>();
+  const lost = new Set<string>();
   const waiting = new Map<string, ReturnType<typeof Promise.withResolvers<boolean>>>();
   let known: Set<string> | undefined;
 
@@ -76,7 +77,8 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     }
   };
 
-  const otherHolder = async (role: string): Promise<string | undefined> => {
+  const giveUp = async (role: string): Promise<string | undefined> => {
+    void native.releaseRole(roleName(role), "release").catch(() => undefined);
     const { holder } = await listener.getRole(role).catch(() => ({ holder: sessionID }));
     return holder === sessionID ? undefined : holder;
   };
@@ -124,6 +126,8 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
       const key = roleKey(name);
       const isClaimedAgain = soft !== true && native.claimUnderWay(name) !== undefined;
       if (held.has(key) && !isClaimedAgain) return { claimed: true, warnings: [] };
+      if (lost.delete(key) && soft === true)
+        return { claimed: false, holder: (await giveUp(role)) ?? UNNAMED_HOLDER };
       const answer = waiting.get(key) ?? Promise.withResolvers<boolean>();
       waiting.set(key, answer);
       try {
@@ -141,8 +145,7 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
       } finally {
         if (waiting.get(key) === answer) waiting.delete(key);
       }
-      void native.releaseRole(name, "release").catch(() => undefined);
-      const holder = await otherHolder(role);
+      const holder = await giveUp(role);
       if (holder === undefined && soft !== true) {
         throw new LoggableError(
           `Envoy did not give this session role ${role}, and named no holder`
@@ -174,8 +177,11 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     roleAnswered(role, isHeld) {
       const key = roleKey(role);
       const isLost = held.has(key) && !isHeld;
-      if (isHeld) held.set(key, role);
-      else held.delete(key);
+      if (isLost) lost.add(key);
+      if (isHeld) {
+        held.set(key, role);
+        lost.delete(key);
+      } else held.delete(key);
       const answer = waiting.get(key);
       answer?.resolve(isHeld);
       if (answer === undefined || isLost) options.roleMoved(isHeld);
