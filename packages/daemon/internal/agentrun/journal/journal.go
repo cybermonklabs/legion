@@ -637,7 +637,7 @@ func (j *Journal) Words() []Words {
 	defer j.mu.Unlock()
 	var said []Words
 	for id, m := range j.state.Messages {
-		if m.Words != nil {
+		if m.Words != nil && m.Proof == "" {
 			said = append(said, Words{Message: id, Said: slices.Clone(m.Words)})
 		}
 	}

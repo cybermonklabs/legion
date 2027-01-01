@@ -1853,6 +1853,29 @@ func TestOweKeepsWhatTheJournalKnowsOfAMessage(t *testing.T) {
 	}
 }
 
+// TestTheWordsOfAMessageGoWithATurnOfItsOwnThatCompleted: a message whose words the journal keeps gets a turn of its
+// own, and the turn completes. The model read the message, so the launcher does not give its words again after a
+// restart, and the journal lets the message go when its time is over.
+func TestTheWordsOfAMessageGoWithATurnOfItsOwnThatCompleted(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.NewRun("run-1"))
+	other := r.begin("other")
+	_, err := r.Steer("kept", "", 1, json.RawMessage(`["a"]`))
+	r.must(err)
+	r.end(other, launcherwire.EndReasonCompleted)
+	own, err := r.BeginTurn(KindWork, "kept", "", 1, true)
+	r.must(err)
+	r.end(own.ID, launcherwire.EndReasonCompleted)
+	r.reopen()
+	if got := r.Words(); len(got) != 0 {
+		t.Errorf("after the turn of its own completed, the journal still gives the words %+v", got)
+	}
+	r.at = r.at.Add(2 * messageLife)
+	r.must(r.NewRun("run-2"))
+	r.wantMessage("much later, in the next run", "kept", Message{})
+}
+
 func TestTheWordsOfAMessageStayUntilTheConversationShowsIt(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

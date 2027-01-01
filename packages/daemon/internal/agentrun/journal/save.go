@@ -109,7 +109,8 @@ func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 		}
 		switch own := id == open.Message; {
 		case own && well:
-			m.Proof, m.ProofTurn, m.At = launcherwire.ProofTurn, open.ID, now
+			// The model read the message in its own turn, so nothing gives its words again.
+			m.Proof, m.ProofTurn, m.At, m.Words = launcherwire.ProofTurn, open.ID, now, nil
 		case own && died:
 			m.Lost++
 		case well || died:
