@@ -65,14 +65,14 @@ func TestLagIsTheAgeOfTheOldestOwedMessage(t *testing.T) {
 		name      string
 		owing     slice.Owing
 		log       hourlyLog
-		pass      time.Duration
+		pass      int64
 		lag, late int
 		unknown   bool
 	}{
 		{name: "caught up", owing: read},
 		{name: "a copy that waits for fan-out", owing: with(func(o *slice.Owing) { o.Owed, o.Late = known(40, 40), known(70, 70) }), lag: 60, late: 30},
 		{name: "mail that waits for another reason", owing: with(func(o *slice.Owing) { o.Owed = known(40, 40) }), lag: 60},
-		{name: "a session that only the old-log pass knows as late", owing: read, pass: 7 * time.Hour, lag: 7, late: 7},
+		{name: "a session that only the old-log pass knows as late", owing: read, pass: known(93, 93).StoredAt, lag: 7, late: 7},
 		{name: "a mark without the time of its message", owing: with(func(o *slice.Owing) { o.Owed.Seq = 30 }), lag: 70},
 		{name: "a mark whose message has ended", owing: with(func(o *slice.Owing) { o.Owed.Seq = 30 }), log: hourlyLog{first: 45}, lag: 55},
 		{name: "a mark at a number that nothing has yet", owing: with(func(o *slice.Owing) { o.Owed.Seq = 91 })},
@@ -90,7 +90,7 @@ func TestLagIsTheAgeOfTheOldestOwedMessage(t *testing.T) {
 			log := c.log
 			log.first, log.last, log.hour = cmp.Or(log.first, 1), cmp.Or(log.last, 90), 100
 			s := fanout.New(registry, clocktest.New(logStart)).Slice(3, &log)
-			s.Runs(&fakeSlice{owing: c.owing}, func() time.Duration { return c.pass })
+			s.Runs(&fakeSlice{owing: c.owing}, func() int64 { return c.pass })
 			if err := s.Sample(t.Context()); (err != nil) != c.unknown {
 				t.Fatalf("the sample gives %v, want an error: %t", err, c.unknown)
 			}
