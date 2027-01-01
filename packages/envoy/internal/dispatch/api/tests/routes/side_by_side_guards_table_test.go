@@ -3,16 +3,14 @@
 package routes_test
 
 import (
-	"maps"
-	"net/http"
-	"testing"
-
 	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
+	"maps"
+	"net/http"
+	"testing"
 )
 
 var (

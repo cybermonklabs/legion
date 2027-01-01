@@ -16,12 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func ReadOnlyProbePath(pattern string) string {
 	path := apitest.RouteProbePath(pattern)
-	for _, name := range core.PatternWildcards(pattern) {
+	for _, name := range routing.PatternWildcards(pattern) {
 		path = strings.ReplaceAll(path, "{"+name+"}", "x")
 		path = strings.ReplaceAll(path, "{"+name+"...}", "x")
 	}
@@ -39,7 +41,7 @@ func (token ReadOnlyWalkToken) Presenting(t *testing.T, caller *BrokerCaller, me
 func (token ReadOnlyWalkToken) Probe(t *testing.T, caller *BrokerCaller, route core.ApiRouteForTest) *http.Request {
 	t.Helper()
 	request := token.Presenting(t, caller, route.Method, ReadOnlyProbePath(route.Pattern), RouteProbePayload(route))
-	if slices.Contains(core.PatternWildcards(route.Pattern), "session_id") {
+	if slices.Contains(routing.PatternWildcards(route.Pattern), "session_id") {
 		request.SetPathValue("session_id", apitest.RouteProbePath("{session_id}"))
 	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
@@ -100,22 +102,25 @@ func ReadOnlyPersonalTokens(t *testing.T, rig *BrokerTokenRig) []ReadOnlyWalkTok
 	return tokens
 }
 
-func DeclaredClass(route core.ApiRouteForTest) core.ReadEntryForTest {
+func DeclaredClass(route core.ApiRouteForTest) routing.Read {
+	if route.Ref.NamesOperation() {
+		return route.Read
+	}
 	if core.ApiRouteColumnsForTest(&route) {
 		return declaredRowReads()[route.RowAddress().Method+" "+route.RowAddress().Pattern]
 	}
 	name := route.Method + " " + route.Pattern
 	for _, declaration := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
 		if declaration.Method+" "+declaration.Pattern == name ||
-			(declaration.TestHook && declaration.Method+" "+core.TestHookV2PatternForTest(declaration.Pattern) == name) {
+			(declaration.TestHook && declaration.Method+" "+issues.TestHookV2PatternForTest(declaration.Pattern) == name) {
 			return declaration.Read
 		}
 	}
-	return core.ReadEntryForTest{}
+	return routing.Read{}
 }
 
-var declaredRowReads = sync.OnceValue(func() map[string]core.ReadEntryForTest {
-	reads := map[string]core.ReadEntryForTest{}
+var declaredRowReads = sync.OnceValue(func() map[string]routing.Read {
+	reads := map[string]routing.Read{}
 	for _, row := range api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}})) {
 		for _, stated := range append(row.EntriesOfCases(), row) {
 			reads[stated.Method+" "+stated.Pattern] = stated.Read

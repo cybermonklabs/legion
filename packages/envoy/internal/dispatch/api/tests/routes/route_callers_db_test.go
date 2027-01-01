@@ -5,12 +5,6 @@ package routes_test
 import (
 	"context"
 	"fmt"
-	"maps"
-	"net/http"
-	"slices"
-	"strings"
-	"testing"
-
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -26,6 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
 )
 
 func init() {
@@ -272,9 +271,9 @@ func callerJudge(t *testing.T, run *callerRun, w *callerfixture.CallerWorld, mou
 			run.Count(passRuleTable, requestkit.CallerKindNameForTest(rule.Kind)+" "+credential.admission.String())
 		}
 		if inTable && credential.admission != callerAdmits {
-			if _, ran, _ := probe(); ran != 0 {
-				run.Fail(passGate, "%s: callerRuleTable says the %s rule %s, and the route's own chain ran the handler %d times before it answered %s",
-					where, requestkit.CallerKindNameForTest(rule.Kind), credential.admission, ran, want)
+			if reply, ran, _ := probe(); ran != 0 || reply != want {
+				run.Fail(passGate, "%s: the base answered %s, callerRuleTable says the %s rule %s, and the route's own chain ran the handler %d times and answered %s",
+					where, want, requestkit.CallerKindNameForTest(rule.Kind), credential.admission, ran, reply)
 			} else {
 				run.Count(passGate, "a caller callerRuleTable refuses never reaches the handler, "+requestkit.CallerKindNameForTest(rule.Kind))
 			}

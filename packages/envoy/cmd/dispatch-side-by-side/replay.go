@@ -103,7 +103,8 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 	if len(where) == 0 {
 		where = append(where, rowWithoutKey(name, sideMade(columns, shape)))
 	}
-	overwrite := func(prior map[string]json.RawMessage, changed []string) (bool, error) {
+	changed := membersIn(written, columns.names, before)
+	overwrite := func(prior map[string]json.RawMessage) (bool, error) {
 		if len(changed) == 0 {
 			return true, nil
 		}
@@ -116,22 +117,21 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 			strings.Join(where, " and "), written, prior)
 		return updated.RowsAffected() > 0, err
 	}
-	changed := membersIn(written, columns.names, before)
 	switch row.Op {
 	case "INSERT":
-		made, err := madeByATrigger(ctx, tx, row.Table, shape.Key, written)
+		made, err := aTriggerInserted(ctx, tx, row.Table, shape.Key, written)
 		if err != nil {
 			return false, err
 		}
 		if made {
-			return overwrite(written, changed)
+			return overwrite(written)
 		}
 		list := strings.Join(changed, ", ")
 		_, err = tx.Exec(ctx, "insert into "+name+" ("+list+") overriding system value select "+list+
 			" from jsonb_populate_record(null::"+name+", $1::jsonb)", written)
 		return true, err
 	case "UPDATE":
-		return overwrite(before, changed)
+		return overwrite(before)
 	case "DELETE":
 		deleted, err := tx.Exec(ctx, "delete from "+name+" using jsonb_populate_record(null::"+name+", $1::jsonb) prior where "+
 			strings.Join(where, " and "), before)
@@ -140,9 +140,10 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 	return false, fmt.Errorf("the operation %q is not one the change log writes", row.Op)
 }
 
-// madeByATrigger reports whether a trigger of a row replayed earlier in this transaction inserted the
-// row: where one recorded statement wrote a row and the row its trigger writes, the trigger comes first here.
-func madeByATrigger(ctx context.Context, tx pgx.Tx, table string, key []string, row map[string]json.RawMessage) (bool, error) {
+// aTriggerInserted reports whether a trigger of a row replayed earlier in this transaction inserted a row
+// with the key of row: where one recorded statement wrote a row and the row its trigger writes, the
+// trigger comes first here. It reads the change log and not the table, so the row may be gone since.
+func aTriggerInserted(ctx context.Context, tx pgx.Tx, table string, key []string, row map[string]json.RawMessage) (bool, error) {
 	if len(key) == 0 {
 		return false, nil
 	}
@@ -156,7 +157,7 @@ func madeByATrigger(ctx context.Context, tx pgx.Tx, table string, key []string, 
 	if err := tx.QueryRow(ctx, "select exists (select from side_by_side.changes logged, "+record+"logged.new) made, "+record+"$2::jsonb) replayed"+
 		" where logged.xact = pg_current_xact_id() and logged.tbl = $1 and logged.op = 'INSERT' and logged.depth > 1 and "+
 		strings.Join(same, " and ")+")", table, row).Scan(&made); err != nil {
-		return false, fmt.Errorf("read whether a trigger made the row: %w", err)
+		return false, fmt.Errorf("read whether a trigger inserted the row: %w", err)
 	}
 	return made, nil
 }
