@@ -15,9 +15,10 @@ import (
 func TestTheRepairCountReadsAcrossARestart(t *testing.T) {
 	t.Parallel()
 	const (
-		repairs     = "envoy_dispatch_document_repairs_total"
-		refusalLine = "dispatch: refused an upload that names no version of the document it replaces"
-		repairLine  = "dispatch: an upload repaired a document outside the Proof schema; a repair names no token"
+		refusedLogin = "bob"
+		repairs      = "envoy_dispatch_document_repairs_total"
+		refusalLine  = "dispatch: refused an upload that names no version of the document it replaces"
+		repairLine   = "dispatch: an upload repaired a document outside the Proof schema; a repair names no token"
 	)
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()
@@ -38,13 +39,17 @@ func TestTheRepairCountReadsAcrossARestart(t *testing.T) {
 			t.Errorf("after %s the sample line of %s reads %q, want %q", after, repairs, sample, want)
 		}
 	}
-	send := func(process *dispatchProcess, key, content string, status int) []byte {
+	send := func(process *dispatchProcess, login, key, content string, status int) []byte {
 		t.Helper()
 		body, err := json.Marshal(map[string]string{"name": "notes.md", "content": content})
 		if err != nil {
 			t.Fatalf("encode the upload: %v", err)
 		}
-		return process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), status)
+		answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(login))
+		if answer.status != status {
+			t.Fatalf("upload notes.md as %s: %s, want %d", login, answer, status)
+		}
+		return answer.body
 	}
 	upload := func(process *dispatchProcess, key, content string) string {
 		t.Helper()
@@ -53,7 +58,7 @@ func TestTheRepairCountReadsAcrossARestart(t *testing.T) {
 				ID string `json:"id"`
 			} `json:"artifact"`
 		}
-		answer := send(process, key, content, http.StatusCreated)
+		answer := send(process, dispatchTestLogin, key, content, http.StatusCreated)
 		if err := json.Unmarshal(answer, &uploaded); err != nil || uploaded.Artifact.ID == "" {
 			t.Fatalf("upload notes.md: %s (%v), want the document's id", answer, err)
 		}
@@ -66,7 +71,7 @@ func TestTheRepairCountReadsAcrossARestart(t *testing.T) {
 	key, _ := first.createIssue(t)
 	notes := upload(first, key, "# Notes\n\nbefore\n")
 	counted(first, "the document's creation", 0)
-	if refused := send(first, key, "# Notes\n\nreplaced\n", http.StatusBadRequest); !strings.Contains(string(refused), `"code":"PRECONDITION_REQUIRED"`) {
+	if refused := send(first, refusedLogin, key, "# Notes\n\nreplaced\n", http.StatusBadRequest); !strings.Contains(string(refused), `"code":"PRECONDITION_REQUIRED"`) {
 		t.Fatalf("a replacement naming no version answered %s, want the code PRECONDITION_REQUIRED", refused)
 	}
 	counted(first, "the refused replacement", 0)
@@ -94,7 +99,7 @@ func TestTheRepairCountReadsAcrossARestart(t *testing.T) {
 		message string
 		fields  []string
 	}{
-		{refusalLine, []string{"caller_kind", "user", "caller", dispatchTestLogin}},
+		{refusalLine, []string{"caller_kind", "user", "caller", refusedLogin}},
 		{repairLine, []string{"kind", "repair"}},
 	} {
 		var lines []dispatchlog.Line

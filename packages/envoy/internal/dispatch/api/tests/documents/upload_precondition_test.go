@@ -204,39 +204,39 @@ func TestUploadReplacingADocumentWithNoTokenIsRefusedAndLogged(t *testing.T) {
 		{"an issue", "/issues/" + issue.Key, testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n"), issue.Key + "/notes-md"},
 		{"a project", "/projects/TEST", ofProject.ID, ofProject.RefKey},
 	}
-	sendJSON := func(target, content string, base map[string]string, members map[string]any) *httptest.ResponseRecorder {
+	sendJSON := func(login, target, content string, base map[string]string, members map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		body := map[string]any{"name": "notes.md", "content": content}
 		maps.Copy(body, members)
 		if base != nil {
 			body["precondition"] = base
 		}
-		return apitest.DispatchRequest(t, handler, http.MethodPost, target, body, "alice")
+		return apitest.DispatchRequest(t, handler, http.MethodPost, target, body, login)
 	}
-	sendForm := func(target, content string, base map[string]string, members map[string]string) *httptest.ResponseRecorder {
+	sendForm := func(login, target, content string, base map[string]string, members map[string]string) *httptest.ResponseRecorder {
 		t.Helper()
 		fields := map[string]string{"name": "notes.md"}
 		maps.Copy(fields, members)
 		if base != nil {
 			fields["precondition"] = apitest.EncodeUploadBase(t, base)
 		}
-		return apitest.MultipartRequest(t, handler, target, fields, "notes.md", "text/markdown", []byte(content), "alice")
+		return apitest.MultipartRequest(t, handler, target, fields, "notes.md", "text/markdown", []byte(content), login)
 	}
 	shapes := []struct {
 		name string
-		send func(target, content string, base map[string]string) *httptest.ResponseRecorder
+		send func(login, target, content string, base map[string]string) *httptest.ResponseRecorder
 	}{
-		{"JSON", func(target, content string, base map[string]string) *httptest.ResponseRecorder {
-			return sendJSON(target, content, base, nil)
+		{"JSON", func(login, target, content string, base map[string]string) *httptest.ResponseRecorder {
+			return sendJSON(login, target, content, base, nil)
 		}},
-		{"JSON with a delete count", func(target, content string, base map[string]string) *httptest.ResponseRecorder {
-			return sendJSON(target, content, base, map[string]any{"delete_count": 0})
+		{"JSON with a delete count", func(login, target, content string, base map[string]string) *httptest.ResponseRecorder {
+			return sendJSON(login, target, content, base, map[string]any{"delete_count": 0})
 		}},
-		{"multipart", func(target, content string, base map[string]string) *httptest.ResponseRecorder {
-			return sendForm(target, content, base, nil)
+		{"multipart", func(login, target, content string, base map[string]string) *httptest.ResponseRecorder {
+			return sendForm(login, target, content, base, nil)
 		}},
-		{"multipart with a delete count", func(target, content string, base map[string]string) *httptest.ResponseRecorder {
-			return sendForm(target, content, base, map[string]string{"delete_count": "0"})
+		{"multipart with a delete count", func(login, target, content string, base map[string]string) *httptest.ResponseRecorder {
+			return sendForm(login, target, content, base, map[string]string{"delete_count": "0"})
 		}},
 	}
 	uploads := 0
@@ -251,7 +251,7 @@ func TestUploadReplacingADocumentWithNoTokenIsRefusedAndLogged(t *testing.T) {
 					versionsBefore := apitest.UploadedVersionCount(t, database, owner.document)
 					loggedBefore := logs.Lines(refusalLine)
 
-					refused := shape.send(target, content, nil)
+					refused := shape.send("bob", target, content, nil)
 					code, message := testserver.RefusalOf(t, refused)
 					if refused.Code != http.StatusBadRequest || code != "PRECONDITION_REQUIRED" {
 						t.Fatalf("a replacement naming no token = %d %s, want 400 PRECONDITION_REQUIRED: %s", refused.Code, code, refused.Body.String())
@@ -271,13 +271,13 @@ func TestUploadReplacingADocumentWithNoTokenIsRefusedAndLogged(t *testing.T) {
 					if strings.Count(logged, "\n") != 1 {
 						t.Fatalf("the refusal logged %q, want one line", logged)
 					}
-					for _, want := range []string{"level=INFO", "artifact=" + owner.document, "document=" + owner.refKey, "caller_kind=user", "caller=alice"} {
+					for _, want := range []string{"level=INFO", "artifact=" + owner.document, "document=" + owner.refKey, "caller_kind=user", "caller=bob"} {
 						if !strings.Contains(logged, want) {
 							t.Errorf("the refusal logged %q, want it to hold %s", logged, want)
 						}
 					}
 
-					taken := shape.send(target, content, apitest.UploadBase(t, handler, owner.document))
+					taken := shape.send("alice", target, content, apitest.UploadBase(t, handler, owner.document))
 					if taken.Code != http.StatusCreated {
 						t.Fatalf("the upload sent again naming the token the document has = %d, want 201: %s", taken.Code, taken.Body.String())
 					}

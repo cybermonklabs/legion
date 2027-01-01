@@ -937,8 +937,8 @@ func TestConcurrentUploadsUnderOneNameAndItsSlugLeaveNoReferenceNamingTwo(t *tes
 			`, ownerKey).Scan(&created); err != nil {
 				t.Fatalf("count the artifacts the uploads created: %v", err)
 			}
-			if stored != created {
-				t.Fatalf("%d of the %d uploads were stored and created %d artifacts, want each stored upload to create its own", stored, uploads, created)
+			if stored == 0 || stored != created {
+				t.Fatalf("%d of the %d uploads were stored and created %d artifacts, want at least one stored, and each to create its own", stored, uploads, created)
 			}
 
 			rows, err := database.Pool.Query(context.Background(), `

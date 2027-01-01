@@ -207,8 +207,7 @@ func stringOf(value *string) string {
 //
 // Repaired is whether the write replaced a live tree outside the Proof schema, which has no token
 // to name: a repair, which ReplaceText knows under the write's own locks and records on the ledger
-// (Ledger.wroteWholeText). The upload route counts a repair apart from a replacement that names no
-// token. A seed repairs nothing.
+// (Ledger.wroteWholeText). The upload route counts each repair. A seed repairs nothing.
 type WrittenText struct {
 	Markdown string
 	Version  model.Version
