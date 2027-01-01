@@ -5,7 +5,7 @@
 
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
-import { defineRule, keptRewrite, rewriteRule, selectWords } from "./ask-card";
+import { askNow, defineRule, keptRewrite, rewriteRule, selectWords } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -388,15 +388,6 @@ for (const [width, height, touch] of [
   });
 }
 
-async function rewriteState(id: string): Promise<string | undefined> {
-  const response = await fetch(new URL(`/api/v1/asks/${id}`, baseUrl), {
-    headers: await userHeaders("alice"),
-  });
-  expect(response.status, `the ask read: ${await response.clone().text()}`).toBe(200);
-  const read = (await response.json()) as { readonly rewrite?: { readonly state?: string } };
-  return read.rewrite?.state;
-}
-
 // SLOW(>=2s): one page load; one Rewrite press, the rewrite run to its end, then a second's wait.
 test("tree-ask-rewrite-once: one press of Rewrite in the question's menu sends one request, and the question is rewritten", async ({
   page,
@@ -425,7 +416,9 @@ test("tree-ask-rewrite-once: one press of Rewrite in the question's menu sends o
   );
   await page.locator('[data-ask-menu] [data-ask-menu-item="rewrite"]').click();
   expect((await answered).status()).toBe(202);
-  await expect.poll(() => rewriteState(id), { timeout: 30_000 }).toBe("rewritten");
+  await expect
+    .poll(async () => (await askNow(id)).rewrite?.state, { timeout: 30_000 })
+    .toBe("rewritten");
   await page.waitForTimeout(1_000);
   expect(sent, "one press, one request").toEqual([`/api/v2/asks/${id}/rewrites`]);
 });
