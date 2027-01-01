@@ -19,7 +19,6 @@ var messageRecipientControl = flag.String("message-recipient-control", "",
 func openMessageRecipientStore(t *testing.T) (*Store, *Pool) {
 	t.Helper()
 	database := openTestStore(t)
-	setSessionHistory(t, database, "-infinity")
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values
 		('RECPUB', 'recipient public', 'alice', 'public', null),
 		('RECPRIV', 'recipient private', 'alice', 'private', 'alice')`)
