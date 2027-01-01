@@ -1107,6 +1107,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from", Requests: true},
 	"search_word_counts":                   {Class: RowSecurityServer, Holds: "how many items of a project hold a word", Surface: "relationships", Activated: true},
 	"search_word_projects":                 {Class: RowSecurityServer, Holds: "how many items of a project hold a word, and the item that a fill reached", Requests: true, Surface: "relationships", Activated: true},
+	"session_assignments":                  {Class: RowSecurityServer, Holds: "a session, where it runs, its principal and the key of its proofs", Requests: true},
 	"session_history_complete":             {Class: RowSecurityServer, Holds: "from when the record of every session's use is complete", Requests: true, Surface: "content", Activated: true},
 	"session_moves":                        {Class: RowSecurityServer, Holds: "a session, its person and its Sandbox", Requests: true},
 	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in, until the table is dropped", Requests: true},

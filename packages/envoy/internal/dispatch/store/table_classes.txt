@@ -420,6 +420,7 @@ server_process_search_upkeep none content
 server_process_session_recording none content
 server_process_version_forms none content
 server_processes none issues
+session_assignments server content
 session_history_complete server content
 session_moves server content
 session_owners owned content
