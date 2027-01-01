@@ -204,7 +204,7 @@ type passSlice interface {
 	OwedAnew(session string, turn uint64)
 }
 
-func (p passMail) Judge(asked route.Judgement) (route.Answer, route.Shown, error) {
+func (p passMail) Judge(asked route.Judgement) visible.Verdict {
 	p.judged[asked.Session] = p.of.of.on.Load()
 	return p.Visibility.Judge(asked)
 }

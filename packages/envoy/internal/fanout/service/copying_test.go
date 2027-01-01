@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/oldlog"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/slice"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 type handed struct {
@@ -25,8 +26,8 @@ func (h *handed) OwedAnew(_ string, turn uint64) { h.anew = append(h.anew, turn)
 
 type everything struct{}
 
-func (everything) Judge(route.Judgement) (route.Answer, route.Shown, error) {
-	return route.Whole, route.Shown{}, nil
+func (everything) Judge(route.Judgement) visible.Verdict {
+	return visible.Verdict{Answer: visible.Whole}
 }
 
 func TestMailThatThePassJudgedBeforeAMoveIsAskedAgain(t *testing.T) {
@@ -36,11 +37,7 @@ func TestMailThatThePassJudgedBeforeAMoveIsAskedAgain(t *testing.T) {
 	to := &handed{}
 	s := &copier{of: c, next: before}
 	pass := passMail{passSlice: to, Visibility: everything{}, of: s, judged: map[string]*Stores{}}
-	judge := func() {
-		if _, _, err := pass.Judge(route.Judgement{Session: "ses_a"}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	judge := func() { pass.Judge(route.Judgement{Session: "ses_a"}) }
 	var gaveBack []error
 	give := func(seq uint64, kind string) {
 		pass.Owed("ses_a", 7, route.Message{Seq: seq}, []route.Copy{{Session: "ses_a", Kind: kind}}, func(err error) { gaveBack = append(gaveBack, err) })
