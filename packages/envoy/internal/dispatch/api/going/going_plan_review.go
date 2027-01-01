@@ -269,6 +269,9 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 		return nil, core.Errorf(apicode.GoingPlanSourceLost,
 			"you can no longer see something this plan was made from, so you cannot approve it; reject it, or ask again")
 	}
+	if earlierPlan(plan) && input.Decision != "reject" {
+		return nil, goingPlanFromEarlier()
+	}
 	_, err = ReadGoingGrant(ctx, tx, id, true)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

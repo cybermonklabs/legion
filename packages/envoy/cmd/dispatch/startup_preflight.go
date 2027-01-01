@@ -37,6 +37,7 @@ func prepareStartup(build buildOptions) *startupState {
 	env := processSettings()
 	slog.Info("dispatch: starting", "processor", processor.Name())
 	memory := memorybudget.SetFromContainer()
+	slog.Info("dispatch: starting", "processor", processor.Name())
 	slog.Info("dispatch: Go memory limit", "limit_bytes", debug.SetMemoryLimit(-1), "from_container", memory.Server > 0,
 		"agent_ceiling_bytes", memory.AgentCeiling, "agent_limit_bytes", memory.AgentLimit)
 	boot, err := resolveBootConfig(env)

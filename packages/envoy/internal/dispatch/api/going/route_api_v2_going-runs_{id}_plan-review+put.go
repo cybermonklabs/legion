@@ -30,6 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.GoingPlanReviewMalformed, Code: apicode.GoingPlanReviewInput},
 			apicode.Refusal{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged},
 			apicode.Refusal{Condition: apicode.GoingPlanSourceUnseen, Code: apicode.GoingPlanSourceLost},
+			apicode.Refusal{Condition: apicode.GoingPlanFromEarlierServer, Code: apicode.GoingPlanFromEarlier},
 			apicode.Refusal{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired},
 			core.EnvoyUnreachableRefusal, documentkit.TransactionPastBoundRefusal, documentkit.CommitPastBoundRefusal),
 	}

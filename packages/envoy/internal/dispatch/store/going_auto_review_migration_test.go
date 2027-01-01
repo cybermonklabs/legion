@@ -11,8 +11,9 @@ const goingAutoReviewVersion = 20270101045622
 
 // TestTheAutoReviewMigrationStampsWhatARunStoresOverMainsSchema: over a database that main's migrations made, where a run
 // of shape 2 and a run of GoingRunShapeWithSources have stored their steps, events and plans, the Auto-review migration
-// gives the three stamps the text that the generator renders, the primary-key read of 20261231231143 in it, and each later
-// write to those rows takes the run's projects only from GoingRunShapeWithSources on.
+// gives the three stamps the text that the generator renders, the primary-key read of 20261231231143 in it, a row that was
+// stamped before it keeps its projects when it is written again, and a new row takes the run's projects only from
+// GoingRunShapeWithSources on.
 func TestTheAutoReviewMigrationStampsWhatARunStoresOverMainsSchema(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, goingAutoReviewVersion-1)
@@ -92,7 +93,7 @@ func TestTheAutoReviewMigrationStampsWhatARunStoresOverMainsSchema(t *testing.T)
 	for _, row := range rows {
 		changeRow(t, database, `update `+row.table+` set run_id = run_id where run_id = any($1::uuid[])`, []string{autoReview, noted})
 	}
-	require("a row of a shape 2 run written again after the migration", autoReview, 1, nil)
+	require("a row of a shape 2 run written again after the migration", autoReview, 1, both)
 	require("a row of a run that notes its sources written again after the migration", noted, 1, both)
 	write(autoReview, 2)
 	write(noted, 2)
