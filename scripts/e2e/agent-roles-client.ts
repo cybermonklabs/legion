@@ -156,9 +156,8 @@ function commandsIn(script: string): string[] {
   };
 
   const add = (words: string[]) => {
-    const head = words[0];
     let rest = leading(words);
-    if (doubt > 0 || head === "!" || closes.has(head)) return;
+    if (doubt > 0) return;
     for (;;) {
       while (rest.length > 0 && assigns.test(rest[0])) rest = rest.slice(1);
       const name = (rest[0] ?? "").replace(/^.*\//, "");

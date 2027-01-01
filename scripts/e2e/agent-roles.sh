@@ -274,6 +274,9 @@ def saw($homes): reduce ($homes | to_entries[]) as {$key, $value} (.;
   .homes[$key] = ((.homes[$key] // []) + [$value.program] | unique)
   | .sessions[$value.session] |= {program: $value.program, lines: ((.lines // []) + $value.lines | unique_by(.n))});'
 
+answers='def refusals($turn; $since; $status):
+  [.[] | select(.status == $status and .agent == $turn.agent and .at >= $since and .at <= $turn.at)] | length;'
+
 commands='def commands($with; $verbs):
   [.[] | select(.done == true) | .runs[]? | select(test("^" + $with + " (" + $verbs + ")( |$)"))] | last // "";'
 
@@ -513,7 +516,7 @@ self_test() {
   gives() { asked+=("$1") filters+=("$3 | try ($2) catch \"unreadable\"") gave+=("$4"); }
   compare_all() {
     local i got=()
-    mapfile -t got < <(jq -nc "$rules$targets$said_to$commands$work$kinds$(printf '(%s), ' "${filters[@]}")\"end\"")
+    mapfile -t got < <(jq -nc "$rules$targets$said_to$answers$commands$work$kinds$(printf '(%s), ' "${filters[@]}")\"end\"")
     [ "${#got[@]}" = $((${#asked[@]} + 1)) ] || amiss "${#got[@]} lines for ${#asked[@]} questions"
     for i in "${!asked[@]}"; do [ "${got[i]:-}" = "${gave[i]}" ] || amiss "${asked[i]}: want ${gave[i]}, got ${got[i]:-}"; done
   }
@@ -585,6 +588,14 @@ agent|read its inbox|envoy inbox view
 agent|get a message from a topic|envoy topic follow x
 tester|report its task|dispatch report --body x
 EOF
+  }
+
+  test_refusals() {
+    local requests='[{"at": 5, "agent": "a", "status": 429}, {"at": 6, "agent": "a", "status": 200}, {"at": 7, "agent": "b", "status": 429}, {"at": 9, "agent": "a", "status": 429}]'
+    gives 'the refusals before the failed turn' 'refusals({agent: "a", at: 8}; 1; 429)' "$requests" 1
+    gives 'the refusals of a turn of another agent' 'refusals({agent: "c", at: 8}; 1; 429)' "$requests" 0
+    gives 'the refusals since a later time' 'refusals({agent: "a", at: 8}; 6; 429)' "$requests" 0
+    gives 'the refusals with another status' 'refusals({agent: "a", at: 8}; 1; 401)' "$requests" 0
   }
 
   test_work() {
@@ -664,6 +675,7 @@ EOF
   gives 'the reply of a turn that runs' "said_to(\"m2\")" "$lines" null
   gives 'the reply to no message' "said_to(\"m3\")" "$lines" null
   test_commands
+  test_refusals
   test_work
   test_target
   test_finish
@@ -1066,8 +1078,7 @@ refusal() {
   write_to implementer "Answer with OK." || return 1
   within 1800 "the $1 refused a turn" failed_since "$since" || failed='[]'
   turn_ends || lack "nobody can read the daemon's record" || return 1
-  given=$(model requests "$issue" | jq --argjson since "$since" --argjson status "$2" --argjson failed "$failed" \
-    '($failed[-1] // {}) as $turn | [.[] | select(.at >= $since and .status == $status and .agent == $turn.agent and .at <= $turn.at)] | length') || given=0
+  given=$(model requests "$issue" | jq --argjson since "$since" --argjson status "$2" --argjson failed "$failed" "$answers"'refusals($failed[-1] // {}; $since; $status)') || given=0
   keep ".refused[\"$1\"]" "$(jq -c --argjson given "$given" '{given: $given, record: (.[-1] // {})}' <<<"$failed")"
   model_again
 }
