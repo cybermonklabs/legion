@@ -144,6 +144,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/agent-skill-completion.e2e.ts",
+            "e2e/check-ins.e2e.ts",
             "e2e/composer-body-cap.e2e.ts",
             "e2e/coverage.e2e.ts",
             "e2e/create-issue-related.e2e.ts",

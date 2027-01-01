@@ -3064,6 +3064,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
           "Decision",
           "Approval",
           "Threads",
+          "Check-ins",
         ]);
         for (const label of ["Priority", "Assignee"]) {
           const names = await fieldOptionNames(user, label);
@@ -3093,6 +3094,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
         "Decision, 0 rows",
         "Approval, 0 rows",
         "Threads, 2 rows",
+        "Check-ins, 0 rows",
       ]);
       const priorities = await fieldOptionNames(user, "Priority");
       expect(priorities.length, "Priority's values").toBeGreaterThan(0);
@@ -3186,8 +3188,14 @@ test.each([
       const allCounted = dismissed === "answered" && answers === "answered";
       expect(await fieldOptionNames(user, "Type")).toEqual(
         allCounted
-          ? ["Question, 1 rows", "Decision, 0 rows", "Approval, 0 rows", "Threads, 2 rows"]
-          : ["Question", "Decision", "Approval", "Threads"]
+          ? [
+              "Question, 1 rows",
+              "Decision, 0 rows",
+              "Approval, 0 rows",
+              "Threads, 2 rows",
+              "Check-ins, 0 rows",
+            ]
+          : ["Question", "Decision", "Approval", "Threads", "Check-ins"]
       );
     } finally {
       unmount();
@@ -3502,7 +3510,7 @@ test.each(["held", "refused"] as const)(
       });
       await user.keyboard("{Escape}");
       for (const [label, values] of [
-        ["Type", 4],
+        ["Type", 5],
         ["Priority", 5],
         ["Urgency", 5],
       ] as const) {
@@ -3515,6 +3523,9 @@ test.each(["held", "refused"] as const)(
           },
           `${label}, replies ${how}`
         ).toEqual({ notes: 0, values });
+        if (label === "Type") {
+          expect(within(listbox).getByRole("option", { name: /^Check-ins$/ })).toBeVisible();
+        }
         await user.keyboard("{Escape}");
       }
     } finally {

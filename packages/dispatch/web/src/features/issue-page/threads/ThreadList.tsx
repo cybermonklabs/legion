@@ -16,7 +16,8 @@ import {
   useState,
 } from "react";
 
-import { isNotOfferedYet } from "../../../api/client";
+import { issueCheckInQuery } from "../../../api/check-ins";
+import { type IssueCheckIn, isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { backgroundRead, readContext, readingAs } from "../../../api/read-purpose";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
@@ -421,6 +422,15 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
   waiting: EMPTY_STATE_LINES.threads_waiting,
 };
 
+function recordCheckIn(
+  record: ThreadRecord,
+  checkIn: IssueCheckIn | null | undefined
+): "active" | "paused" | undefined {
+  if (checkIn === null || checkIn === undefined) return undefined;
+  const here = record.kind === "comment" && record.thread === checkIn.thread_id;
+  return here ? checkIn.state : undefined;
+}
+
 export function ThreadList({
   issue,
   lastOpened,
@@ -445,6 +455,7 @@ export function ThreadList({
     stays: () => newThread.current,
     stopOf: controlOrRow,
   });
+  const checkIn = useQuery({ ...issueCheckInQuery(issue.key), ...EVENT_FRESH }).data?.check_in;
   return (
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />
@@ -472,6 +483,7 @@ export function ThreadList({
         <ol className="min-w-0" ref={list}>
           {view.rows.map((record) => (
             <ThreadRow
+              checkIn={recordCheckIn(record, checkIn)}
               href={buildIssuePath({ key: issue.key, kind: "threads", record: record.id })}
               issueKey={issue.key}
               key={record.id}
