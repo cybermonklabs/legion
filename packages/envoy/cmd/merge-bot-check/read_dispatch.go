@@ -222,9 +222,13 @@ func readDispatchJournal(source string, raw []byte) ([]dispatchJournalEntry, gap
 	return journal.Entries, append(g, repeated.from(source)...)
 }
 
+// dispatchTargetReports is the answer of GET /api/internal/merges?kind=target_reports: every
+// batch of the commit in one page, so a next that is not null names batches this check did not read.
 type dispatchTargetReports struct {
 	closedObject
-	Batches []dispatchTargetBatch `json:"batches"`
+	Items []dispatchTargetBatch `json:"items"`
+	Total int                   `json:"total"`
+	Next  *string               `json:"next"`
 }
 
 type dispatchTargetBatch struct {
@@ -271,11 +275,19 @@ type dispatchReportMember struct {
 
 func readTargetReports(source string, raw []byte) ([]dispatchTargetBatch, gaps) {
 	reports, g := decodeStrict[dispatchTargetReports](source, raw, true)
-	for i, batch := range reports.Batches {
-		_, repeated := uniqueBy(fmt.Sprintf("batches[%d].reports", i), batch.Reports, func(r dispatchTargetReport) string { return r.Target })
+	var page gaps
+	if reports.Next != nil {
+		page.at("next", "names a further page of batches, which this check does not read")
+	}
+	if reports.Total != len(reports.Items) {
+		page.at("total", "counts %d batches where items holds %d", reports.Total, len(reports.Items))
+	}
+	g = append(g, page.from(source)...)
+	for i, batch := range reports.Items {
+		_, repeated := uniqueBy(fmt.Sprintf("items[%d].reports", i), batch.Reports, func(r dispatchTargetReport) string { return r.Target })
 		g = append(g, repeated.from(source)...)
 	}
-	return reports.Batches, g
+	return reports.Items, g
 }
 
 // dispatchRaw reads a Dispatch route and keeps the bytes. A record of the bytes holds what the
@@ -290,8 +302,12 @@ func (c *apiClient) dispatchDayRaw(ctx context.Context, path, repo, day string) 
 	return c.dispatchRaw(ctx, "merge-bot/"+path, url.Values{"repo": {repo}, "day": {day}})
 }
 
+// dispatchTargetReportsRaw reads the target reports at Dispatch's internal address. A Dispatch that
+// does not serve it answers 404, which stays an error, so the check never reads it as no batch.
 func (c *apiClient) dispatchTargetReportsRaw(ctx context.Context, repo, commit string) (json.RawMessage, error) {
-	return c.dispatchRaw(ctx, "merge-bot/target-reports", url.Values{"repo": {repo}, "commit": {commit}})
+	var raw json.RawMessage
+	err := c.dispatchJSON(ctx, "/api/internal/merges", "/api/internal/merges", url.Values{"kind": {"target_reports"}, "repo": {repo}, "commit": {commit}}, &raw)
+	return raw, err
 }
 
 // buildExit reads a part's Bazel exit from group_exit, which holds the trimmed text of the part's

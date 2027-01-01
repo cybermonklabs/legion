@@ -14,15 +14,20 @@ func (c *apiClient) dispatchGet(ctx context.Context, path, repo, day string, dst
 }
 
 func (c *apiClient) dispatchRead(ctx context.Context, path string, query url.Values, dst any) error {
-	return c.dispatchAnswer(ctx, "/api/v2/"+path, path, query, func(body io.Reader) error {
+	return c.dispatchJSON(ctx, "/api/v2/"+path, path, query, dst)
+}
+
+// dispatchJSON reads the JSON answer of route into dst. name names the read in its errors.
+func (c *apiClient) dispatchJSON(ctx context.Context, route, name string, query url.Values, dst any) error {
+	return c.dispatchAnswer(ctx, route, name, query, func(body io.Reader) error {
 		b, err := io.ReadAll(io.LimitReader(body, inputLimit+1))
 		if err != nil || len(b) > inputLimit {
 			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-			return fmt.Errorf("Dispatch %s: response unreadable", path)
+			return fmt.Errorf("Dispatch %s: response unreadable", name)
 		}
 		if err := json.Unmarshal(b, dst); err != nil {
 			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-			return fmt.Errorf("Dispatch %s: invalid JSON", path)
+			return fmt.Errorf("Dispatch %s: invalid JSON", name)
 		}
 		return nil
 	})

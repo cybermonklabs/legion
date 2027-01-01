@@ -92,7 +92,8 @@ func readerShapes() []readerShape {
 			typ:     reflect.TypeFor[dispatchTargetReports](),
 			closed:  true,
 			read:    func(raw []byte) gaps { _, g := readTargetReports("the target-report route", raw); return g },
-			keyed:   map[string]string{"batches[*].reports": "target"},
+			counted: map[string]string{"items": "total"},
+			keyed:   map[string]string{"items[*].reports": "target"},
 		},
 		{
 			name:    "a recorded GitHub list",

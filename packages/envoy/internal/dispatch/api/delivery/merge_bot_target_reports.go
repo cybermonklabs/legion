@@ -18,17 +18,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type mergeBotTargetReportsQuery struct {
-	Repo   string `query:"repo" required:"true"`
-	Commit string `query:"commit" required:"true"`
+// MergeBotTargetReportsQuery is the query of GET /api/internal/merges. kind names what the call
+// reads, and the merge bot's target reports are its one kind.
+type MergeBotTargetReportsQuery struct {
+	Kind   string `query:"kind" required:"true" enum:"target_reports" description:"What the call reads: target_reports, the test results and selection of the complete accepted build-service runs at a staging commit."`
+	Repo   string `query:"repo" required:"true" description:"The repository, as owner/name."`
+	Commit string `query:"commit" required:"true" description:"The staging commit, as 40 hexadecimal characters."`
 }
 
-type mergeBotTargetReportsV2 struct {
-	Batches []mergebot.BuildTargetReportBatch `json:"batches" nullable:"false"`
+// MergeBotTargetReportsPage is the answer of GET /api/internal/merges?kind=target_reports: each
+// complete accepted batch of the commit, in one page.
+type MergeBotTargetReportsPage struct {
+	Items []mergebot.BuildTargetReportBatch `json:"items" nullable:"false"`
+	Total int                               `json:"total" description:"The number of batches of the commit."`
+	Next  *string                           `json:"next" description:"Always null: the one page holds every batch of the commit."`
 }
 
-func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request) {
-	q := core.V2Query[mergeBotTargetReportsQuery](r)
+// GetMergeBotTargetReports reads the batches before the caller's projects, so that a batch that
+// is stored after a change of the caller's projects is never blanked by the projects of before.
+func (s *Server) GetMergeBotTargetReports(w http.ResponseWriter, r *http.Request) {
+	q := core.V2Query[MergeBotTargetReportsQuery](r)
+	if q.Kind == "" {
+		core.WriteError(w, r, apicode.InvalidQuery, "kind names what the call reads: target_reports")
+		return
+	}
 	owner, name, err := checkkit.ParseSourceRepo(q.Repo)
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, q.Repo))
@@ -50,13 +63,13 @@ func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.ViewerAt(r.Context(), caller)
+	repo := owner + "/" + name
+	batches, err := s.Deps.MergeBot.TargetReportBatches(r.Context(), repo, q.Commit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	repo := owner + "/" + name
-	batches, err := s.Deps.MergeBot.TargetReportBatches(r.Context(), repo, q.Commit)
+	viewer, err := s.ViewerAt(r.Context(), caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -65,7 +78,10 @@ func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mergeBotTargetReportsV2{Batches: batches})
+	if batches == nil {
+		batches = []mergebot.BuildTargetReportBatch{}
+	}
+	core.WriteJSON(w, http.StatusOK, MergeBotTargetReportsPage{Items: batches, Total: len(batches)})
 }
 
 // blankMergeBotTargetReports keeps, of a batch that holds a pull request the viewer does not see,
