@@ -159,7 +159,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 
 func membersLeftOutAtACut(routes []core.ApiRoute) map[rawFieldKeyOf]bool {
 	members := map[rawFieldKeyOf]bool{}
-	for _, route := range routes {
+	for route := range core.AnsweringRoutes(routes) {
 		if !route.Decoded() || route.Read.AsOf != routing.AsOfAnswers {
 			continue
 		}
@@ -752,7 +752,11 @@ func (e *openAPIEmitter) operation(route core.ApiRoute) (*openapi31.Operation, e
 	operation.WithID(routing.OperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
 	facts := routeFactsOf(route)
-	operation.WithMapOfAnything(Extensions(mountedPolicy(route), facts))
+	extensions := Extensions(mountedPolicy(route), facts)
+	if route.HasCases() {
+		extensions = caseExtensions(route, extensions)
+	}
+	operation.WithMapOfAnything(extensions)
 	if route.AtInternal() {
 		operation.WithMapOfAnythingItem("x-programs", route.Internal.Programs)
 	}
@@ -848,6 +852,9 @@ func v2Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 	if len(p.Authorities) > 0 {
 		authorities := make([]authorityExtension, 0, len(p.Authorities))
 		for _, rule := range p.Authorities {
+			if rule.Anyone {
+				continue
+			}
 			authorities = append(authorities, authorityExtension{
 				In: string(rule.Where.In), Name: rule.Where.Name, Value: rule.Value, Absent: rule.Absent,
 				Scopes: slices.Clone([]string(rule.Scopes)), Alternative: rule.Alternative.String(),
@@ -878,8 +885,12 @@ func CallerCodes() []apicode.Code {
 }
 
 func RefusalCodes(p routing.Policy, facts RouteFacts) map[string]any {
+	return codeStatuses(operationCodes(p, facts))
+}
+
+func codeStatuses(codes []apicode.Code) map[string]any {
 	named := map[string]any{}
-	for _, code := range operationCodes(p, facts) {
+	for _, code := range codes {
 		named[code.Name()] = CodeStatus(code)
 	}
 	return named
@@ -1512,14 +1523,20 @@ func (e *openAPIEmitter) responses(route core.ApiRoute, shape core.RouteShape, f
 	}
 	description := routing.DefaultRefusalDescription
 	if facts.Problem {
-		description = "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does " +
-			"not give a richer body writes (writeError)."
+		description = problemRefusalDescription
 	}
-	responses.WithDefault(openapi31.ResponseOrReference{Response: (&openapi31.Response{
+	responses.WithDefault(refusalResponse(mediaType, refusal, description))
+	return responses, nil
+}
+
+const problemRefusalDescription = "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does " +
+	"not give a richer body writes (writeError)."
+
+func refusalResponse(mediaType string, refusal map[string]any, description string) openapi31.ResponseOrReference {
+	return openapi31.ResponseOrReference{Response: (&openapi31.Response{
 		Headers: openAPIAnswerHeaders(),
 		Content: map[string]openapi31.MediaType{mediaType: {Schema: refusal}},
-	}).WithDescription(description)})
-	return responses, nil
+	}).WithDescription(description)}
 }
 
 func (e *openAPIEmitter) response(entry routing.ResponseEntry, refusal, problem map[string]any, form refusalform.Form, stepped bool) (*openapi31.Response, error) {
