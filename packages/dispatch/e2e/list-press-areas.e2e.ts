@@ -306,7 +306,7 @@ for (const width of WIDTHS) {
   });
 }
 
-// SLOW(>=2s): twelve priorities are seeded, and an issue's Details are opened at two widths.
+// SLOW(>=2s): twelve priorities are seeded, and an issue's Details are opened at three widths.
 test("by touch, each priority's chip in an issue's Details takes a 44 px press that meets no other control, with three of them and with twelve", async ({
   browser,
 }) => {
@@ -319,7 +319,7 @@ test("by touch, each priority's chip in an issue's Details takes a 44 px press t
     await patchIssue(many.key, { advances });
     if (index <= 2) await patchIssue(few.key, { advances });
   }
-  for (const width of WIDTHS) {
+  for (const width of [390, 800, 1280]) {
     await byTouch(browser, width, async (page) => {
       for (const { chips, controls, key } of [
         { chips: 3, controls: 4, key: few.key },
