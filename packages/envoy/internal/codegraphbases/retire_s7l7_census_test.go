@@ -331,3 +331,45 @@ func TestRetirementVerdictRestartsASavedFirstPassWithoutACensus(t *testing.T) {
 		})
 	}
 }
+
+func TestRetirementRouteKeepsTheCheckpointWhenAResumedFinalPassIsTimeCapped(t *testing.T) {
+	c, checkout, index, evidence, native := s7l7CensusRoute(t, "match",
+		retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope)))
+	native.final = s7l7Reply(t, index, "unknown", `,"verificationCheckpoint":{"cursor":"2","checkedFiles":1,"reason":"time-cap"}`)
+	retirementRouteRetire(t, c, checkout)
+	before, saved := s7l7SavedCheckpoint(t, c, checkout)
+	if saved == nil || string(saved["phase"]) != `"native-final"` || string(saved["cursor"]) != `"2"` {
+		t.Fatalf("saved checkpoint = %s, want phase native-final at cursor 2", before)
+	}
+
+	native.mu.Lock()
+	native.final = s7l7Reply(t, index, "unknown", `,"verificationCheckpoint":{"cursor":"2","checkedFiles":0,"reason":"time-cap"}`)
+	native.mu.Unlock()
+	retirementRouteRetire(t, c, checkout)
+	assertLegacyIndex(t, index, true)
+	lifecycleExists(t, retirePendingFile(c, checkout), true)
+	after, _ := s7l7SavedCheckpoint(t, c, checkout)
+	if after == nil {
+		t.Fatalf("the time-capped resumed final pass cleared the saved checkpoint %s\n%s", before, retirementRouteLog(t, evidence))
+	}
+	if string(after) != string(before) {
+		t.Fatalf("saved checkpoint after the time-capped resumed final pass = %s, want it unchanged: %s", after, before)
+	}
+
+	native.mu.Lock()
+	native.final = s7l7Reply(t, index, "match", `,"verificationStats":{"finalPathStats":1}`)
+	native.mu.Unlock()
+	retirementRouteRetire(t, c, checkout)
+	if got, want := native.kinds(), []string{"first", "final:", "final:2", "final:2"}; !slices.Equal(got, want) {
+		t.Fatalf("native requests = %q, want %q", got, want)
+	}
+	final := native.last(t)
+	if string(final["census"]) != s7l7Census || string(final["records"]) != `[`+retirementRouteRecord+`]` {
+		t.Fatalf("resumed final-pass request census %s records %s, want the saved first pass's", final["census"], final["records"])
+	}
+	if requests := retirementRouteRequests(t, evidence); len(requests) != 1 {
+		t.Fatalf("in-sandbox requests = %+v, want the one before the checkpoint", requests)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, retirePendingFile(c, checkout), false)
+}

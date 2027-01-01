@@ -95,6 +95,13 @@ func retirementTimeCap(status retirementStatus) bool {
 		status.VerificationCheckpoint.valid()
 }
 
+func retirementTimeCapWithoutProgress(status retirementStatus) bool {
+	checkpoint := status.VerificationCheckpoint
+	return status.Mode == "shared" && status.State == "ready" &&
+		(status.ContentCheck == "pending" || status.ContentCheck == "unknown") && len(status.Unreadable) == 0 &&
+		checkpoint != nil && checkpoint.Reason == "time-cap" && checkpoint.CheckedFiles == 0
+}
+
 type retirementVerificationYield struct {
 	checkpoint retirementCheckpoint
 }
@@ -386,6 +393,10 @@ func decideRetirementVerdict(request retirementRequest, resume *retirementCheckp
 	}
 	if verdict := sameReading(*final); verdict.action != "" || verdict.restart {
 		return verdict
+	}
+	if phase == retirementPhaseNativeFinal && retirementTimeCapWithoutProgress(*final) {
+		checkpoint := *resume
+		return retirementVerdict{action: retirementYield, indexPath: final.IndexPath, checkpoint: &checkpoint}
 	}
 	verdict := retirementReaderVerdict(*final)
 	if verdict.action == retirementYield {
