@@ -1,8 +1,11 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 func TestTheDumpCleanupPreservesSQLContent(t *testing.T) {
@@ -83,5 +86,76 @@ func TestTheDumpCleanupRefusesAnUnterminatedLiteral(t *testing.T) {
 	got, err := withoutSessionLines("SET lock_timeout = 0;\ninsert into t values ('unterminated\nSET lock_timeout = 5;\n")
 	if err == nil || got != "" || !strings.Contains(err.Error(), "scan the dump's SQL") {
 		t.Errorf("cleanup writes %q, %v; want a scan error and no SQL", got, err)
+	}
+}
+
+func TestTheColumnGrantsOfOneTableAreOneStatement(t *testing.T) {
+	t.Parallel()
+	entry := func(name string, statements ...string) string {
+		return "--\n-- Name: " + name + "; Type: ACL; Schema: public; Owner: -\n--\n\n" + strings.Join(statements, "\n") + "\n\n\n"
+	}
+	for _, row := range []struct {
+		name string
+		dump []string
+		want []string
+	}{
+		{"columns of two tables", []string{
+			entry("TABLE t", "GRANT INSERT ON TABLE public.t TO app;"),
+			entry("COLUMN t.b", "GRANT SELECT(b) ON TABLE public.t TO reader;"),
+			entry("COLUMN t.a", "GRANT SELECT(a) ON TABLE public.t TO reader;"),
+			entry("COLUMN u.a", "GRANT SELECT(a) ON TABLE public.u TO reader;"),
+			entry("COLUMN t.c", "GRANT SELECT(c) ON TABLE public.t TO reader;"),
+		}, []string{
+			"GRANT INSERT ON TABLE public.t TO app",
+			"GRANT SELECT(b, a, c) ON TABLE public.t TO reader",
+			"GRANT SELECT(a) ON TABLE public.u TO reader",
+		}},
+		{"two roles in each entry", []string{
+			entry("COLUMN t.a", "GRANT SELECT(a) ON TABLE public.t TO app;", "GRANT SELECT(a) ON TABLE public.t TO reader;"),
+			entry("COLUMN t.b", "GRANT SELECT(b) ON TABLE public.t TO app;", "GRANT SELECT(b) ON TABLE public.t TO reader;"),
+		}, []string{
+			"GRANT SELECT(a, b) ON TABLE public.t TO app",
+			"GRANT SELECT(a, b) ON TABLE public.t TO reader",
+		}},
+		{"two rights, and a statement that gives both", []string{
+			entry("COLUMN t.a", "GRANT SELECT(a) ON TABLE public.t TO app;"),
+			entry("COLUMN t.b", "GRANT SELECT(b),UPDATE(b) ON TABLE public.t TO app;"),
+			entry("COLUMN t.c", "GRANT UPDATE(c) ON TABLE public.t TO app;"),
+			entry("COLUMN t.d", "GRANT SELECT(d) ON TABLE public.t TO app;"),
+		}, []string{
+			"GRANT SELECT(a, d) ON TABLE public.t TO app",
+			"GRANT SELECT(b),UPDATE(b) ON TABLE public.t TO app",
+			"GRANT UPDATE(c) ON TABLE public.t TO app",
+		}},
+		{"quoted names", []string{
+			entry("COLUMN t.window", `GRANT SELECT("window") ON TABLE public.t TO reader;`),
+			entry("COLUMN t.of), \"two;", `GRANT SELECT("of), ""two;") ON TABLE public.t TO reader;`),
+			entry("COLUMN t.plain", "GRANT SELECT(plain) ON TABLE public.t TO reader;"),
+		}, []string{`GRANT SELECT("window", "of), ""two;", plain) ON TABLE public.t TO reader`}},
+		{"a grant that the role can pass on", []string{
+			entry("COLUMN t.a", "GRANT SELECT(a) ON TABLE public.t TO reader;"),
+			entry("COLUMN t.b", "GRANT SELECT(b) ON TABLE public.t TO reader WITH GRANT OPTION;"),
+			entry("COLUMN t.c", "GRANT SELECT(c) ON TABLE public.t TO reader;"),
+		}, []string{
+			"GRANT SELECT(a, c) ON TABLE public.t TO reader",
+			"GRANT SELECT(b) ON TABLE public.t TO reader WITH GRANT OPTION",
+		}},
+		{"a revoke between two grants", []string{
+			entry("COLUMN t.a", "GRANT SELECT(a) ON TABLE public.t TO reader;"),
+			entry("COLUMN t.b", "REVOKE SELECT(a) ON TABLE public.t FROM reader;", "GRANT SELECT(b) ON TABLE public.t TO reader;"),
+			entry("COLUMN t.c", "GRANT SELECT(c) ON TABLE public.t TO reader;"),
+		}, []string{
+			"GRANT SELECT(a) ON TABLE public.t TO reader",
+			"REVOKE SELECT(a) ON TABLE public.t FROM reader",
+			"GRANT SELECT(b, c) ON TABLE public.t TO reader",
+		}},
+		{"no right", nil, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := pgmigrate.Statements(joinedRights(strings.Join(row.dump, ""))); !slices.Equal(got, row.want) {
+				t.Errorf("the rights are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(row.want, "\n"))
+			}
+		})
 	}
 }
