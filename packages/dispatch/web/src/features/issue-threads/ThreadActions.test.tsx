@@ -22,6 +22,7 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
 } from "../../api/types";
+import { liveTextQueryOptions } from "../doc/live-text";
 import type { ThreadTurn } from "../inbox/ThreadBody";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { resetPinState } from "../issue/pin-write";
@@ -38,6 +39,7 @@ const THREAD = { kind: "comment", thread_id: ROOT.id } as MyReplyRow;
 const RETRY_READ = "Retry loading this thread";
 const RETRY_RESOLVE = "Retry resolving the thread";
 const NOT_REFRESHED = "Could not refresh this thread. Showing what was last loaded.";
+const SPEC_TOKEN = "sha256:spec";
 const ANCHORED = {
   ...ROOT,
   anchor: {
@@ -82,6 +84,11 @@ function seeded(root: Comment, issue?: Partial<IssueDetails>): DispatchQueryClie
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(userStateQuery().queryKey, {});
   client.setQueryData(commentQuery(root.id).queryKey, { ...READ, comment: root });
+  if (root.anchor !== null && root.anchor !== undefined) {
+    client.setQueryData(liveTextQueryOptions(root.anchor.artifact_id).queryKey, {
+      token: SPEC_TOKEN,
+    } as never);
+  }
   if (issue !== undefined) client.setQueryData(issueQuery(ISSUE).queryKey, issue as IssueDetails);
   return client;
 }
@@ -183,7 +190,7 @@ test("an open suggestion offers Accept and Reject in place of Resolve, and each 
   const user = userEvent.setup();
   const client = seeded(ANCHORED);
   const accept = spyOn(api, "acceptComment").mockResolvedValue({ ...ANCHORED, lost: false });
-  const reject = spyOn(api, "rejectComment").mockResolvedValue(ANCHORED);
+  const reject = spyOn(api, "rejectCommentHeld").mockResolvedValue(ANCHORED as never);
   drawActions(client, turnOf(ANCHORED));
   expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Accept suggestion" }));
@@ -191,6 +198,7 @@ test("an open suggestion offers Accept and Reject in place of Resolve, and each 
   await user.click(screen.getByRole("button", { name: "Reject suggestion" }));
   await waitFor(() => expect(reject).toHaveBeenCalledTimes(1));
   expect([accept.mock.calls[0]?.[0], reject.mock.calls[0]?.[0]]).toEqual([ROOT.id, ROOT.id]);
+  expect(reject.mock.calls[0]?.[1]).toEqual({ document: SPEC_TOKEN });
 });
 
 test("Discard puts a failed Resolve's words away, and the next failure shows its own", async () => {
@@ -210,7 +218,7 @@ test("Discard puts a failed Resolve's words away, and the next failure shows its
 test.each([
   ["Resolve", ROOT, "resolveComment"],
   ["Accept suggestion", ANCHORED, "acceptComment"],
-  ["Reject suggestion", ANCHORED, "rejectComment"],
+  ["Reject suggestion", ANCHORED, "rejectCommentHeld"],
 ] as const)(
   "Discard by keyboard on a refused %s gives the focus back to it",
   async (name, root, write) => {
@@ -308,7 +316,7 @@ test("Discard of a Reject refused while a Resolve of another thread waited behin
   const client = seeded(ANCHORED);
   client.setQueryData(commentQuery(other.id).queryKey, { ...READ, comment: other });
   const refused = Promise.withResolvers<Comment>();
-  spyOn(api, "rejectComment").mockReturnValue(refused.promise);
+  spyOn(api, "rejectCommentHeld").mockReturnValue(refused.promise as never);
   spyOn(api, "resolveComment").mockResolvedValue({ ...other, resolved: true });
   const drawn = (root: Comment) => (
     <QueryClientProvider client={client}>
@@ -615,13 +623,13 @@ test.each([
     kept: REJECTED,
     name: "Reject suggestion",
     root: ANCHORED,
-    write: "rejectComment",
+    write: "rejectCommentHeld",
   },
 ] as const)("Enter on $name puts the focus on $after once it lands", async (row) => {
   const user = userEvent.setup();
   const client = seeded(row.root, { closed_at: null });
   spyOn(api, "getComment").mockResolvedValue({ ...READ, comment: row.kept });
-  const write = spyOn(api, row.write).mockResolvedValue(row.kept);
+  const write = spyOn(api, row.write).mockResolvedValue(row.kept as never);
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
     drawPane(client);
