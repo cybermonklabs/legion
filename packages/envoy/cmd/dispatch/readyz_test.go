@@ -278,7 +278,7 @@ func TestAttemptKeyListsWaitForMigrateToFinishTheFill(t *testing.T) {
 	testwait.Eventually(t, "/readyz to name the owed attempt key fill", func() bool {
 		got := readReadyz(t, on.url(""), 2*time.Second)
 		if got.matches(nil) {
-			t.Fatal("step-on reported ready before migrate ran the attempt key fill")
+			t.Fatal("the server reported ready before migrate ran the attempt key fill")
 		}
 		return got.matches([]string{missing})
 	})

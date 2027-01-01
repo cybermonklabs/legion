@@ -1198,7 +1198,7 @@ unsetting it replaces the app's pods as any change to its pod template does.
 With `roles`, the Job runs the pod of the entry that runs `api` (Dispatch role Deployments).
 With `false` the component renders no Job, and you run `envoy-dispatch migrate` yourself, with the new image, before each update.
 No server migrates at its start: the Job and every app workload get `DISPATCH_MIGRATE_STEP=on`, and no app pod is ready until the step has run.
-So with `false`, an apply that keeps app pods waits for your run of the step, and fails at the end of its wait without it.
+So with `false`, an apply that keeps app pods waits for your run of the step, and fails at the end of its wait without it, unless `replaceUnderHold` skips the wait.
 An `envoyImage` that lacks the migrate command needs an earlier version of this component, whatever the input says.
 
 The Job uses the app's database credentials and the Cloud SQL Proxy, not a transaction pooler.
@@ -1220,6 +1220,9 @@ Pulumi's engine reads as a duration, and the input beside `migrateStep: false`, 
 A new value makes a new Job, so `envoy-dispatch migrate` runs again: Pulumi replaces the migrate Job
 on any change of it and never updates it in place, because Kubernetes refuses a change of a Job's
 pod template.
+
+After you restore the database from a backup, run the step again before Dispatch serves.
+An apply that changes nothing of the Job runs no step, so name the Job: `pulumi stack --show-urns` prints the URN of `migrate-<hostname>`, and `pulumi up --replace <URN of the Job>` replaces it and then updates the app's Deployments.
 
 `eventStore`, unset by default, is the ClickHouse of Legion's event store, whose event schema
 Dispatch applies and whose views it reads. It is an object of three required fields and an

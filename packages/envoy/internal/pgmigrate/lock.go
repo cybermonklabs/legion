@@ -78,9 +78,9 @@ const MigrationStatementTimeout = 5 * time.Minute
 // The default is twice IndexBuildLockTimeout, ten minutes, since a statement's first
 // lock wait alone may take IndexBuildLockTimeout. In Dispatch's database the session would
 // otherwise start at the role's default (store.RoleStatementTimeout), which a statement waiting
-// behind serving pods outlasts. Ten minutes is under Dispatch's startup probe of 30 minutes, so a
-// drop that runs too long fails with its error and migration's name, rather than the kubelet ending
-// a pod whose backend still runs it. A drop that needs longer declares its own bound
+// behind serving pods outlasts. Ten minutes is under the 30 minutes that Dispatch's migrate Job has
+// by default, so a drop that runs too long fails with its error and migration's name before the
+// Job's deadline ends the whole run. A drop that needs longer declares its own bound
 // (-- pgmigrate:statement-timeout). A build, and the drop of its leftover, run with no statement
 // bound (indexBuildSettings): one that ends a build before it commits leaves the index INVALID.
 const IndexBuildStatementTimeout = 2 * IndexBuildLockTimeout
@@ -1193,7 +1193,7 @@ func (e *LockTimeoutError) Error() string {
 	case e.CallerRetries:
 		fmt.Fprintf(&b, "; end the holder or let it finish; the drop is tried again later: %v", e.Err)
 	default:
-		fmt.Fprintf(&b, "; end the holder or let it finish, then start the service again: %v", e.Err)
+		fmt.Fprintf(&b, "; end the holder or let it finish, then run the migrations again: %v", e.Err)
 	}
 	return b.String()
 }

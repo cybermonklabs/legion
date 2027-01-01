@@ -562,7 +562,7 @@ var (
 	Migration = Row{
 		Name: "migration", Key: single(literal(MigrationKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
 		Guards:     "Application and recording of Dispatch schema migrations, including concurrent index builds.",
-		Why:        "Booting runners must not apply the same migration twice, and a migration can span more than one transaction.",
+		Why:        "Two runners must not apply the same migration twice, and a migration can span more than one transaction.",
 		Statements: []Statement{{Tried, Session, migrationSQL}}, unlockSQL: migrationUnlock,
 	}
 	WorkflowTaskAttemptKeysFill = Row{

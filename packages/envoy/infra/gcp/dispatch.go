@@ -344,7 +344,7 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 		"Whether the component runs envoy-dispatch migrate in a Job before it updates the app's pods. "+
 			"True when unset. "+
 			"No app pod is ready until that command of envoyImage has run on the database, so with false somebody else runs it: "+
-			"an apply that keeps app pods waits for that run, and fails at the end of its wait without it. "+
+			"an apply that keeps app pods waits for that run, and fails at the end of its wait without it, unless replaceUnderHold skips the wait. "+
 			"clusterOnly refuses true.")
 	an.Describe(&a.SigningKeys,
 		"The ordered key set of DISPATCH_SIGNING_KEY. "+

@@ -16,7 +16,7 @@ const giveWayLine = "pgmigrate: cancelled a background index build that blocked 
 // On a database migrated up to the marked build of ib_things_kind on
 // ib_things, a table of 1,000 rows, while H, a session of the test's own, holds an older snapshot
 // (holdOlderSnapshot), migrate at bound 1 records the build as owed and exits 0 within 10 s of its
-// start; a step-on server of the same settings then answers ready on /readyz while its job's build
+// start; a server of the same settings then answers ready on /readyz while its job's build
 // of the index waits for H, so the catalog reads the index not valid.
 //
 //nolint:paralleltest // bounded by wall time, migrate's exit within 10 s of its start.

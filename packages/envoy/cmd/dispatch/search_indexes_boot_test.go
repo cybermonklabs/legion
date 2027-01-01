@@ -98,7 +98,7 @@ func requireNoSearchIndexBuildLogged(t *testing.T, process *dispatchProcess, whe
 	process.awaitLinesQueuedSoFar(t)
 	for _, message := range messages {
 		if lines := process.linesMatching(logLine(message)); len(lines) != 0 {
-			t.Fatalf("%s, the step-on process logged %q: %q; want no build of its own", when, message, rawLines(lines))
+			t.Fatalf("%s, the process logged %q: %q; want no build of its own", when, message, rawLines(lines))
 		}
 	}
 }

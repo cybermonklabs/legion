@@ -369,12 +369,12 @@ func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
 	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.ModeDrain + ":rollback-1"
 	env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = brokerBotRepo + "=4"
 	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WithoutStep: true, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
-	process.WaitExit(t, "its step-on boot in drain mode with no App key")
+	process.WaitExit(t, "its boot in drain mode with no App key")
 	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(logLine("dispatch: start the merge bot").holding("error", "private key")) {
-		t.Fatalf("the step-on process with no App key exited %d; want 1, refusing the merge bot:\n%s", code, process.Output.String())
+		t.Fatalf("the process with no App key exited %d; want 1, refusing the merge bot:\n%s", code, process.Output.String())
 	}
 	if !process.loggedLine(registeredLine) {
-		t.Fatalf("the step-on process refused its merge bot before it registered, so this test proves nothing:\n%s", process.Output.String())
+		t.Fatalf("the process refused its merge bot before it registered, so this test proves nothing:\n%s", process.Output.String())
 	}
 	if got := migrateRead[int](t, db, `select count(*) from server_processes`); got != 0 {
 		t.Errorf("server processes = %d after the refused boot, want none", got)

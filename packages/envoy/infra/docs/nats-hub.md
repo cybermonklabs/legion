@@ -372,7 +372,8 @@ hub's own listener sets none), and at 1 neither sends a raise.
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state`,
 `envoy_merge_state` and `envoy_dpop_proofs`, with `envoy_webhook_redelivery` for
-`DispatchPermissions` alone.
+`DispatchPermissions` alone. No program raises the copies of that one: Dispatch only opens it, and
+the topology Job makes it.
 `ListenerPermissions`, and the sets built on it, also hold `$JS.API.STREAM.PURGE.KV_envoy_merge_state`,
 which retires one merge-state key's old generation.
 Each is granted to every one of these users.

@@ -341,10 +341,10 @@ func TestAStepOnProcessIsReadyOverAMissingPartitionAndItsFirstStoreMakesIt(t *te
 	process := stepProcess(t, database, env)
 	waitReadyz(t, process)
 	if textTreePartitionOf(t, database, version) {
-		t.Fatalf("the step-on process made the partition of version %d before it was ready:\n%s", version, process.Output.String())
+		t.Fatalf("the process made the partition of version %d before it was ready:\n%s", version, process.Output.String())
 	}
 	if !slices.Equal(catalog, publicCatalog(t, database)) {
-		t.Errorf("the public catalog changed by the time the step-on process was ready:\n%s", process.Output.String())
+		t.Errorf("the public catalog changed by the time the process was ready:\n%s", process.Output.String())
 	}
 	assertNoDDL()
 	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"TREE","name":"Display trees"}`, http.StatusCreated)
@@ -386,15 +386,15 @@ func TestAStepOnBootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T)
 		t.Fatal(err)
 	}
 	process := stepProcess(t, database, env)
-	process.WaitExit(t, "a step-on boot over a text_trees a revert left plain")
+	process.WaitExit(t, "a boot over a text_trees a revert left plain")
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
-		t.Errorf("the step-on process exited 0, want a refusal:\n%s", process.Output.String())
+		t.Errorf("the process exited 0, want a refusal:\n%s", process.Output.String())
 	}
 	if refused := process.linesMatching(logLine("dispatch: text_trees is not partitioned; refusing to start")); len(refused) != 1 {
-		t.Errorf("the step-on process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
+		t.Errorf("the process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
 	}
 	if process.loggedLine(gateOpenedLine) {
-		t.Errorf("the step-on process opened its readiness gate before it refused:\n%s", process.Output.String())
+		t.Errorf("the process opened its readiness gate before it refused:\n%s", process.Output.String())
 	}
 	var kind string
 	if err := database.Pool.QueryRow(ctx, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`).Scan(&kind); err != nil {

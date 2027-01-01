@@ -126,7 +126,7 @@ func NewObserver(registry *metrics.Registry, methods []string) *Observer {
 }
 
 // Mount sets the methods the router mounts: a request of every other method is timed under
-// OtherMethod. A server that listens before its router is built, as cmd/dispatch's step-on server
+// OtherMethod. A server that listens before its router is built, as cmd/dispatch's server
 // does while its readiness gate is shut, makes its observer with no methods and mounts them before
 // the gate hands a request to a route. Mount may run concurrently with observations; each
 // observation uses one complete method-set snapshot.

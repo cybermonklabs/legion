@@ -108,7 +108,8 @@ Dispatch ignores both, and warns at startup about each one that is set.
 The sweep that recovers failed webhook deliveries keeps its state in the NATS bucket `envoy_webhook_redelivery`.
 Dispatch only opens this bucket: it never creates it and never changes its number of copies.
 The topology Job (`envoy-infra topology apply`) makes it, with three copies, which a single NATS server cannot hold.
-On a single NATS server, make the bucket yourself, once:
+A hub where a release before this one ran the sweep already holds the bucket, and needs nothing.
+On a single NATS server without it, make the bucket yourself, once, before you start this version:
 
 ```sh
 nats kv add envoy_webhook_redelivery --history=1 --ttl=72h --storage=file --replicas=1
@@ -1884,7 +1885,7 @@ This version first runs on a database in `envoy-dispatch migrate` (step 2 below)
 Dispatch applies migrations and the other work of a release in `envoy-dispatch migrate`, never in a server.
 `gcp:Dispatch` runs it as a Job before it changes the servers, unless its `migrateStep` is `false`.
 In `aws:Dispatch` and the two Compose files, the server's container runs it and then starts the server.
-The shell that runs it there passes no signal on, so a stop during the step kills it once the container's time to stop is over, and the next start runs it again.
+A stop during the step reaches it there: the step cancels the statement that it runs, no server starts, and the next start runs the step again.
 In any other deployment, run it with the new image and the same database, dashboard
 files and configuration that its servers will use:
 
@@ -2221,6 +2222,7 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
 7. Start Dispatch from the release that you start next.
    Where that is a release before this version, go on with [the upgrade steps](#migrations) from there: the auto-deployer's service starts only in their last step, once the query on the work of `legion-envoy-v79.6.0` answers `0`.
    Otherwise start that service now.
+   On `gcp:Dispatch`, an apply that changes nothing of the migrate Job runs no step on the restored database: [Migration jobs and the event store](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#migration-jobs-and-the-event-store) says how to run it again.
 
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
 
@@ -2483,9 +2485,9 @@ To undo it, run `alter database <database> reset max_parallel_maintenance_worker
 
 Leave the row of either migration in `schema_migrations`: no later run sets the default again while it stands, and this version refuses a database without it.
 
-Every server whose roles include `worker` starts three background repairs; none of them holds up serving.
+Every server whose roles include `worker` starts background repairs; none of them holds up serving.
 The leased repairs wait until the server's gate opens.
-The overdue check starts earlier, while the server waits for release prerequisites.
+The overdue check starts earlier, while the server waits for release prerequisites, and only reads until they pass.
 `retire-plain-refresh-tokens` runs on a lease-pool reservation, under a lease of its own.
 The parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
@@ -2509,10 +2511,10 @@ What a repair committed stays written (tokens in batches of 500), so a server th
   Each `a sign-in replaced a refresh token the pool did not revoke` line names a person whose
   old token must be revoked at the issuer.
   The repair cannot revoke a token that a sign-in or logout already removed from `people`.
-- The third, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
+- `issue-ask-repair` first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
-- The fourth, the parent status repair, reopens each listed issue that a server of
+- The parent status repair reopens each listed issue that a server of
   the earlier list closed over an open one after `migrate` repaired them and before this run, as
   the release pass does
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one
