@@ -112,3 +112,15 @@ test("an icon button that fills its place takes the size of the place, not of a 
   const words = [...screen.getByRole("button", { name: "Show" }).classList];
   expect(words.filter((word) => /^(?:md:)?(?:size|[hw])-/.test(word))).toEqual(["size-full"]);
 });
+
+test("an icon button fills its icon only when it is told to", () => {
+  render(
+    <>
+      <IconButton icon="pin" iconFilled label="Unpin" />
+      <IconButton icon="pin" label="Pin" />
+    </>
+  );
+  const fill = (name: string) =>
+    screen.getByRole("button", { name }).querySelector("svg")?.getAttribute("fill");
+  expect([fill("Unpin"), fill("Pin")]).toEqual(["currentColor", "none"]);
+});

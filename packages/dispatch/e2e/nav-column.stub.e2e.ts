@@ -83,6 +83,62 @@ function columnColours(nav: Locator): Promise<unknown> {
   });
 }
 
+function columnPlaces(nav: Locator): Promise<unknown> {
+  return nav.evaluate((column) => {
+    const frame = column.closest("aside")?.getBoundingClientRect();
+    if (frame === undefined) throw new Error("The column stands in no aside");
+    const between = (parts: readonly Element[]) =>
+      parts.slice(1).map((part, at) => {
+        const above = parts[at]?.getBoundingClientRect().bottom ?? 0;
+        return Math.round(part.getBoundingClientRect().top - above);
+      });
+    const rows = (area: Element) => [...area.querySelectorAll('[data-slot="nav-row"]')];
+    const groups = [...column.children].filter(
+      (part) => getComputedStyle(part).position !== "absolute"
+    );
+    return {
+      betweenGroups: [...new Set(between(groups))],
+      betweenRows: [
+        ...new Set([...column.querySelectorAll("ul")].flatMap((list) => between(rows(list)))),
+      ],
+      left: [
+        ...new Set(
+          rows(column).map((row) => Math.round(row.getBoundingClientRect().left - frame.left))
+        ),
+      ],
+      width: Math.round(frame.width),
+    };
+  });
+}
+
+async function expectPeekInPlaceOfTheCount(page: Page, nav: Locator, peek: Locator): Promise<void> {
+  const row = nav.getByRole("link", { name: /^Inbox/ });
+  const count = row.locator('[data-slot="attention-mark"]');
+  const shown = async () => ({
+    count: await count.evaluate((node) => node.checkVisibility({ opacityProperty: true })),
+    peek: await peek.evaluate((node) => node.checkVisibility({ opacityProperty: true })),
+  });
+  const places = () =>
+    nav
+      .locator('[data-slot="nav-row"]')
+      .evaluateAll((rows) => rows.map((one) => JSON.stringify(one.getBoundingClientRect())));
+  const away = () => page.mouse.move(900, 4);
+  await away();
+  await expect.poll(shown, { message: "at rest" }).toEqual({ count: true, peek: false });
+  const rest = await places();
+  await row.hover();
+  await expect.poll(shown, { message: "on hover" }).toEqual({ count: false, peek: true });
+  expect(await places(), "no row moves on hover").toEqual(rest);
+  await expect(row, "the hidden count stays in the row's name").toHaveAccessibleName(/4/);
+  await away();
+  await expect.poll(shown, { message: "after the hover" }).toEqual({ count: true, peek: false });
+  await row.focus();
+  await page.keyboard.press("Tab");
+  await expect(peek).toBeFocused();
+  await expect.poll(shown, { message: "on focus" }).toEqual({ count: false, peek: true });
+  expect(await places(), "no row moves on focus").toEqual(rest);
+}
+
 for (const width of [1440, 1024, 390]) {
   const phone = width === 390;
   test(`navigation sizes, counts, keyboard hints and drawer at ${width}${phone ? " @phone @phone-only" : ""}`, async ({
@@ -130,6 +186,24 @@ for (const width of [1440, 1024, 390]) {
       expect(size.height, await row.innerText()).toBe(phone ? 36 : 28);
       if (phone) expect(size.missed, await row.innerText()).toEqual([]);
     }
+    expect(await columnPlaces(nav), "the column's width and distances").toEqual({
+      betweenGroups: [phone ? 8 : 16],
+      betweenRows: [phone ? 8 : 2],
+      left: [8],
+      width: 240,
+    });
+    for (const [href, icon] of [
+      ["/", "inbox"],
+      ["/agents", "agents"],
+      ["/priorities", "priorities"],
+      ["/settings", "settings"],
+    ])
+      await expect(nav.locator(`a[href="${href}"] svg[data-icon="${icon}"]`)).toHaveCount(1);
+    await expect(
+      nav
+        .getByRole("button", { exact: true, name: "Unpin Planner from the sidebar" })
+        .locator('svg[data-icon="pin"]')
+    ).toHaveCSS("fill", /^(?!none)/);
     for (const theme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: theme });
       await inbox.evaluate((node) =>
@@ -224,6 +298,7 @@ for (const width of [1440, 1024, 390]) {
     ] as const) {
       await expect(peek, `Peek's ${side}`).toHaveCSS(side, size);
     }
+    if (width === 1440) await expectPeekInPlaceOfTheCount(page, nav, peek);
     if (!phone) return;
     for (const [font, narrow] of [
       [LARGE_FONT, 280],
