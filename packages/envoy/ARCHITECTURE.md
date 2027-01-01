@@ -4880,7 +4880,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A batch commits only while the block schema that its pass began to read under is still served; after an install the document stays owed, and the next pass writes again each block that the new schema spells otherwise.
   A write that would hold the owner's lock for much of an index leaves the blocks of its version to the pass (`indexPart` in `internal/dispatch/docs/reference_excerpts.go`).
   An upload and a settlement do so where the version holds over 2,000 blocks, and where its index takes over 4,000 rows and links, as when a large document loses most of its blocks.
-  An edit does so where an index of over 2,000 blocks is still owed, and where its own changes take over 500 rows and links; else the blocks that it adds can be named at once.
+  An edit does so where an index of over 2,000 blocks is still owed, where its own changes take over 500 rows and links, and where it gives over 5,000 stored blocks another number; else the blocks that it adds can be named at once.
+  The pass leaves gaps between the numbers, so the next edit moves no block, unless an edit deletes the old first block while the pass runs: the numbers then rise without gaps, and the next insertion at the top leaves the index again.
   Such a write notifies `dispatch_block_index_owed` in its transaction, so the pass starts at the commit; the tick every 30 seconds finds what a lost notice left.
   While the index stands behind the newest version, coverage, an issue's decisions, an approval request's answer and the issue tree name the document in `index_owed`, a reference's target carries `index_owed` beside its name, and a recorded result counts for a check only by the words of the stored version.
   The pass that completes such an index appends `references.published`, also where it has no link to publish, and an open page then reads those answers again.
