@@ -126,10 +126,8 @@ function parseBlockRef(holder: string, fragment: string): ParsedDispatchRef | nu
 }
 
 export function parseDispatchRef(ref: string): ParsedDispatchRef | null {
-  const hash = ref.indexOf("#");
-  if (hash !== -1 && ref.startsWith("b-", hash + 1)) {
-    return parseBlockRef(ref.slice(0, hash), ref.slice(hash + 3));
-  }
+  const block = ref.indexOf("#b-");
+  if (block !== -1) return parseBlockRef(ref.slice(0, block), ref.slice(block + 3));
   const projectDocument = ref.match(
     /^dispatch:\/\/([A-Z][A-Z0-9]{1,9})\/artifact\/([^/@]+)(?:@v(\d+))?(?:\/(ask|comment)\/([^/]+))?$/
   );

@@ -45,7 +45,7 @@ func StoreWriteCallSites() map[string]string {
 		"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 		"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
 		"going/eval/write.go#writeDocumentVersion":      "going/eval#TestTheSeededStoreHoldsTheSeed",
-		"docs/block_index.go#indexStoredVersion":        "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+		"docs/block_index.go#statePass":                 "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 		// The comment path, which the comment route and the comment an issue write leaves share: the
 		// comment's node before the comments row that names it (queueCommentRow, through
 		// graphstore.QueueNodes), then its tuples and its cause under the event appended after both,
@@ -133,7 +133,7 @@ func StoreWriteCallSites() map[string]string {
 		// tuples, with no owner row. graphcensus' TestEveryBackfillBatchTakesTheStoreLockOrder holds it
 		// to those steps.
 		"graphcensus/backfill.go#writeOwedRun": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-		// Creating a turn holds the run row before writing its new interaction and author nodes.
+		// Creating a turn writes its new interaction node and its author's node before the run row.
 		// It never waits on an existing interaction node. The sweep instead tries the person's run
 		// lock, locks existing interaction nodes, then locks the run rows without waiting. It marks
 		// the nodes gone before deleting the runs. The graph writer test holds Write and WriteState
