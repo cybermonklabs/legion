@@ -200,7 +200,7 @@ func TestAnUnsubscribeThatTookATopicOffTheRowFencesARegistrationHeldBehindIt(t *
 				return
 			}
 			if got.Code != http.StatusServiceUnavailable || slices.Contains(record.Topics, added) {
-				t.Errorf("the retry held behind the unsubscribe of %s answered %d %s and the record holds %v; want it fenced and %s not landed", added, got.Code, got.Body.String(), record.Topics, added)
+				t.Errorf("the retry held behind the unsubscribe of %q answered %d %s and the record holds %v; want it fenced and %s not landed", row.second, got.Code, got.Body.String(), record.Topics, added)
 			}
 		})
 	}
