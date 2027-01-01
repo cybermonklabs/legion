@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
-
 	"context"
 	"fmt"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -22,33 +20,6 @@ import (
 	"time"
 )
 
-func (s *Server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
-	credential, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	caller, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	limit, offset, err := ownhistory.Page(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	read, shown, err := s.ReadPersonNodes(r.Context(), caller, credential, r.PathValue("login"), nil, limit, offset)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if !shown {
-		core.WriteError(w, r, apicode.NotFound, "not found")
-		return
-	}
-	PersonNodeTitleTrees(read.Rows, texttrees.Wanted(r))
-	core.WriteJSON(w, http.StatusOK, read)
-}
-
 type personNodesV2Query struct {
 	core.PageQuery `dispatch:"private"`
 	Person         *string  `query:"person"`
@@ -60,8 +31,7 @@ func (s *Server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	caller, ok := s.ActingPerson(w, r)
-	if !ok {
+	if _, ok := s.ActingPerson(w, r); !ok {
 		return
 	}
 	query := core.V2Query[personNodesV2Query](r)
@@ -80,13 +50,13 @@ func (s *Server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 			projects = append(projects, project)
 		}
 	}
-	read, _, err := s.ReadPersonNodes(r.Context(), caller, credential, *query.Person, projects, query.Limit, query.Offset)
+	nodes, total, err := s.ReadPersonNodes(r.Context(), credential, *query.Person, projects, query.Limit, query.Offset)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	PersonNodeTitleTrees(read.Rows, texttrees.Wanted(r))
-	core.WriteJSON(w, http.StatusOK, core.NewPage(read.Rows, read.Total, query.PageQuery))
+	PersonNodeTitleTrees(nodes, texttrees.Wanted(r))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(nodes, total, query.PageQuery))
 }
 
 const personNodeTitleRunes = 240
@@ -106,14 +76,6 @@ type PersonNode struct {
 	DeletedAt  *time.Time               `json:"deleted_at,omitempty"`
 	DeletedBy  *model.Actor             `json:"deleted_by,omitempty"`
 	model.NamedDocument
-}
-
-type PersonNodes struct {
-	Person string       `json:"person"`
-	Rows   []PersonNode `json:"rows"`
-	Total  int          `json:"total"`
-	Limit  int          `json:"limit"`
-	Offset int          `json:"offset"`
 }
 
 var personNodeTies = `
@@ -283,26 +245,22 @@ func personNodesShowing(hides bool) string {
 	order by page.created_at desc, page.kind, page.id desc`
 }
 
-func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (PersonNodes, bool, error) {
+func (s *Server) ReadPersonNodes(ctx context.Context, credential model.Actor, rawLogin string, projects []string, limit, offset int) ([]PersonNode, int, error) {
 	login := model.CanonicalLogin(rawLogin)
-	if projects == nil {
-		projects = []string{}
-	}
 	seen := refs.VisibilityArg(credential)
 	reader, err := s.GraphReader(ctx, credential)
 	if err != nil {
-		return PersonNodes{}, false, err
+		return nil, 0, err
 	}
 	viewer, err := refs.ViewerArg(reader)
 	if err != nil {
-		return PersonNodes{}, false, err
+		return nil, 0, err
 	}
 	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
-		return PersonNodes{}, false, err
+		return nil, 0, err
 	}
 	defer tx.Rollback(ctx)
-	response := PersonNodes{Person: login, Rows: []PersonNode{}, Limit: limit, Offset: offset}
 	query, isShown, asked := personNodesQuery, personPageShownQuery, []any{login, seen}
 	if !access.SeesEveryRow(*reader.Viewer) {
 		query, isShown, asked = personNodesHidingQuery, personPageShownHidingQuery, append(asked, viewer)
@@ -312,17 +270,18 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	err = tx.QueryRow(ctx, isShown, asked...).Scan(&shown)
 	stop()
 	if err != nil {
-		return PersonNodes{}, false, err
+		return nil, 0, err
 	}
 	if !shown {
-		return response, login == caller.ID, nil
+		return []PersonNode{}, 0, nil
 	}
 	s.Hooks.BeforePersonPageRows()
 	rows, err := tx.Query(ctx, query, login, seen, limit, offset, projects, viewer)
 	if err != nil {
-		return PersonNodes{}, false, err
+		return nil, 0, err
 	}
 	defer rows.Close()
+	nodes, total := []PersonNode{}, 0
 	for rows.Next() {
 		var row PersonNode
 		var body string
@@ -330,9 +289,9 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		var editedAt, deletedAt *time.Time
 		var deletedBy []byte
 		var scope *string
-		if err := rows.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
+		if err := rows.Scan(&total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
 			&stored.State, &stored.Visibility, &editedAt, &deletedAt, &deletedBy, &scope); err != nil {
-			return PersonNodes{}, false, err
+			return nil, 0, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
 		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.Deps.Origins, personNodeTitleRunes)
@@ -342,7 +301,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 			row.EditedAt = &edited
 		}
 		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-			return PersonNodes{}, false, err
+			return nil, 0, err
 		}
 		if row.DeletedBy != nil {
 			row.DeletedBy = new(core.VisibleActor(ctx, "", *row.DeletedBy))
@@ -350,9 +309,9 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		if row.Kind == graphstore.KindComment {
 			row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 		}
-		response.Rows = append(response.Rows, row)
+		nodes = append(nodes, row)
 	}
-	return response, true, rows.Err()
+	return nodes, total, rows.Err()
 }
 
 func PersonNodeTitleTrees(rows []PersonNode, trees bool) {

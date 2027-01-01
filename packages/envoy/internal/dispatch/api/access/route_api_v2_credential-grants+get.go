@@ -11,7 +11,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/credential-grants", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOwnForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/credential-grants"),
+		Read:  core.ReadNoHistory,
 		Description: "The live credential grants of the caller's Live grants page, from the secrets broker, newest " +
 			"first: those whose recorded approver is the caller, including those the model judge approved in the " +
 			"caller's stead; those whose approver is a group that lists the caller; and those of the sessions that " +

@@ -105,7 +105,12 @@ func missingAgentTokenV2(id string) error {
 }
 
 func (s *Server) authorizeStoredAgentTokenV2(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.authorizeStoredAgentToken(w, r, missingAgentTokenV2(r.PathValue("id")))
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return false
+	}
+	_, held := s.requireAgentToken(w, r, actor.ID, missingAgentTokenV2(r.PathValue("id")))
+	return held
 }
 
 func (s *Server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {

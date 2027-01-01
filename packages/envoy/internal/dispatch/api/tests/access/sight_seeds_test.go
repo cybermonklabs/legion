@@ -220,7 +220,6 @@ func (p sightPlanter) plantMarks() {
 	seedHiddenLabel(t, tour, f)
 	seedHiddenNearCopyCheck(t, f)
 	seedHiddenWorkflowChange(t, tour, f)
-	f.WalkValues["GET /api/v1/people/{login}/nodes {login}"] = apitest.BrokerTestPerson
 	f.WalkValues["GET /api/v2/nodes ?"] = "person=" + apitest.BrokerTestPerson
 	seedHiddenLiveSession(t, tour)
 	seedHiddenDocumentMark(t, tour, f)
@@ -379,11 +378,9 @@ func seedHiddenSnippet(t *testing.T, tour *testserver.RouteTour, f *testserver.S
 		apitest.SightSnippetCommit, apitest.SightSnippetPath, content,
 		len(sightSnippetRepository)+len(apitest.SightSnippetCommit)+len(apitest.SightSnippetPath)+len(content)+github.SnippetEntryBytes)
 	owner, repo, _ := strings.Cut(sightSnippetRepository, "/")
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		route := http.MethodGet + " " + version + "/repositories/{owner}/{repo}/snippet"
-		f.WalkValues[route+" {owner}"] = owner
-		f.WalkValues[route+" {repo}"] = repo
-	}
+	const route = "GET /api/v2/repositories/{owner}/{repo}/snippet"
+	f.WalkValues[route+" {owner}"] = owner
+	f.WalkValues[route+" {repo}"] = repo
 }
 
 func sightHiddenDaemon(t *testing.T) string {

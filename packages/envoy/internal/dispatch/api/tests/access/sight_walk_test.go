@@ -40,11 +40,9 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/ci-reconcile-passes":                          "what each pass over GitHub's CI counted, over all repositories: numbers and no project's row",
 	"GET /api/v2/ci-verification":                              "it repeats the commit that the call names; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as a missing one, with a naming token as its control",
 	"GET /api/v2/covered-repositories":                         "a service caller's alone: every person, the control viewer among them, is refused 403 SERVICE_CALLER_REQUIRED before anything is read",
-	"GET /api/v1/credential-grants":                            "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v2/credential-grants":                            "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v1/credential-requests":                          "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v2/credential-requests":                          "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
-	"GET /api/v1/credentials/capabilities":                     "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v2/dashboard-builds":                             "the builds of the page that the server hands out, no project's row",
 	"GET /api/v1/dashboard/builds":                             "the builds of the page that the server hands out, no project's row",
 	"GET /api/v2/definitions/{id}/stream":                      "it says something only while a model looks up a word of the caller's own; its definitions stand in /me/definitions, which this walk reads",
@@ -58,7 +56,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/limits":                                       "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/machine-logins":                               "the caller's own sign-ins and devices, no project's row",
 	"GET /api/v2/machine-logins":                               "the caller's own sign-ins and devices, no project's row",
-	"GET /api/v1/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v2/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v2/me/asks/waiting-count":                        "the number of entries of the caller's Inbox, which this walk reads; TestTheCountReadsAgreeWithTheInbox holds the two together",
 	"GET /api/v1/me/documents/{id}/read":                       "the caller's own mark, a version number and a time: no text and no id beyond the document the call names",
@@ -94,9 +91,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/search/coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
 	"GET /api/v2/server-processes":                             "the processes that serve Dispatch, no project's row",
 	"GET /api/v2/settings/credential-broker":                   "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
 	"GET /api/v2/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",

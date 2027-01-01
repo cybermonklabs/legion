@@ -373,14 +373,14 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		t.Parallel()
 		person := signInOn(t, a, "token.owner@d.example")
 		var minted expiringToken
-		if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v1/me/agent-tokens", encodedBody(t, map[string]any{"name": "revoked", "scopes": []string{model.ScopePerson}}), person, http.StatusCreated), &minted); err != nil || minted.Token == "" {
+		if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v2/me/agent-tokens", encodedBody(t, map[string]any{"name": "revoked", "scopes": []string{model.ScopePerson}}), person, http.StatusCreated), &minted); err != nil || minted.Token == "" {
 			t.Fatalf("mint the token: %v", err)
 		}
 		bearer := http.Header{"Authorization": {"Bearer " + minted.Token}}
 		row := &revokeRow{name: "a personal token's revoke", bound: revokeBound, sockets: map[string]*revokeSocket{}}
 		row.sockets["live socket"] = openLiveOn(t, b, bearer)
 		row.began = time.Now()
-		revokeCall(t, a, http.MethodDelete, "/api/v1/me/agent-tokens/"+minted.ID, "", person, http.StatusNoContent)
+		revokeCall(t, a, http.MethodDelete, "/api/v2/me/agent-tokens/"+minted.ID, "", person, http.StatusNoContent)
 		row.revoked = time.Now()
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return bearer })
 		await(t, row)
@@ -394,7 +394,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		person := signInOn(t, a, "token.expiry@d.example")
 		expiry := expiryDatabaseNow(t, pair.database).Add(personalTokenTestLifetime)
 		var minted expiringToken
-		if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v1/me/agent-tokens", encodedBody(t, map[string]any{"name": "expires", "scopes": []string{model.ScopePerson}, "expires_at": expiry.Format(time.RFC3339Nano)}), person, http.StatusCreated), &minted); err != nil || minted.Token == "" {
+		if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v2/me/agent-tokens", encodedBody(t, map[string]any{"name": "expires", "scopes": []string{model.ScopePerson}, "expires_at": expiry.Format(time.RFC3339Nano)}), person, http.StatusCreated), &minted); err != nil || minted.Token == "" {
 			t.Fatalf("mint the token: %v", err)
 		}
 		bearer := http.Header{"Authorization": {"Bearer " + minted.Token}}

@@ -13,7 +13,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightFilteredForAPI,
 		OwnerRules: []store.OwnerRule{
 			dispatchgithub.OwnerReadsSnippetAuthority, dispatchgithub.OwnerClaimsSnippetRead,

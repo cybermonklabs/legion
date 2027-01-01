@@ -706,8 +706,6 @@ func scopedReadInventory() []scopedRead {
 			texts: []scopedTextAt{{path: "links.deliberate[].node"}, {path: "links.mentions.items[].node"},
 				{path: "linked_from.deliberate[].node"}, {path: "linked_from.mentions.items[].node"}}, expect: mentioning, etag: true},
 
-		{route: "/api/v1/people/{login}/nodes", kinds: comment, target: fixed("/api/v1/people/alice/nodes"),
-			texts: []scopedTextAt{{path: "rows[]"}}, expect: scopedNames("cS", "cD2", "cD3")},
 		{route: "/api/v2/nodes", form: "a person", kinds: comment, target: fixed("/api/v2/nodes?person=alice&limit=200"),
 			texts: []scopedTextAt{{path: "items[]"}}, expect: scopedNames("cS", "cD2", "cD3")},
 

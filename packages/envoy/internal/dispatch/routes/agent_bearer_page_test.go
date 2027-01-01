@@ -223,7 +223,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		default:
 		}
 
-		if revoked := rig.cookieRequest(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+token.ID, nil); revoked.Code >= http.StatusMultipleChoices {
+		if revoked := rig.cookieRequest(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+token.ID, nil); revoked.Code >= http.StatusMultipleChoices {
 			t.Fatalf("revoke the bearer: %d %s", revoked.Code, revoked.Body.String())
 		}
 		closeByTheNextHeartbeat(t, fake, next, peer.Ended, live.ended)
@@ -273,7 +273,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			default:
 			}
 
-			if narrowed := rig.cookieRequest(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+token.ID, map[string]any{"scopes": narrowing.scopes}); narrowed.Code != http.StatusOK {
+			if narrowed := rig.cookieRequest(t, http.MethodPatch, "/api/v2/me/agent-tokens/"+token.ID, map[string]any{"scopes": narrowing.scopes}); narrowed.Code != http.StatusOK {
 				t.Fatalf("narrow the token to %v: %d %s", narrowing.scopes, narrowed.Code, narrowed.Body.String())
 			}
 			closeByTheNextHeartbeat(t, fake, next, peer.Ended)
@@ -940,7 +940,7 @@ func requireTokenExpiry(t *testing.T, what string, header http.Header, token min
 
 func (rig *agentBearerRig) mint(t *testing.T, name string, scopes ...string) mintedToken {
 	t.Helper()
-	response := rig.cookieRequest(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": name, "scopes": scopes})
+	response := rig.cookieRequest(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": name, "scopes": scopes})
 	var minted mintedToken
 	if err := json.Unmarshal(response.Body.Bytes(), &minted); response.Code != http.StatusCreated || err != nil || minted.Token == "" || minted.ID == "" {
 		t.Fatalf("mint %q holding %v: %d %s (%v)", name, scopes, response.Code, response.Body.String(), err)

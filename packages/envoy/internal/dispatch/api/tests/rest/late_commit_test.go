@@ -246,7 +246,7 @@ func TestAWriteWhoseTokenEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 		code string
 	}{
 		{name: "revoked", code: "TOKEN_REVOKED", end: func(t *testing.T, pair *testserver.CheckPair, id string) {
-			if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
+			if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
 				t.Fatalf("revoke the token on A: %d %s", revoked.Code, revoked.Body)
 			}
 		}},

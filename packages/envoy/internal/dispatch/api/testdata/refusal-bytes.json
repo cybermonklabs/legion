@@ -47,7 +47,7 @@
         "\u003c/api/v2/issues\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny, POST /api/v1/machine-logins/{id}/revoke, POST /api/v1/signins/{id}/revoke; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/machine-logins/{id}/revoke, POST /api/v1/signins/{id}/revoke; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
   },
   "v1/architecture-source-sync-access": {
     "status": 409,
@@ -94,7 +94,7 @@
     "content_type": "application/json",
     "headers": {
       "Link": [
-        "\u003c/api/v2/credential-grants/grant1\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/machine-logins/cred1\u003e; rel=\"successor-version\""
       ]
     },
     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n"
@@ -187,7 +187,7 @@
     "content_type": "application/json",
     "headers": {
       "Link": [
-        "\u003c/api/v2/credential-grants/grant1\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/machine-logins/cred1\u003e; rel=\"successor-version\""
       ]
     },
     "body": "{\"code\":\"GRANT_SHIFTING\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n"

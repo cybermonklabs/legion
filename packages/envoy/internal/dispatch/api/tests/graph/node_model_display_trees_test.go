@@ -62,37 +62,32 @@ func TestAPersonsPageTitlesCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 		nodes.finding.ID: graphstore.KindLensBlock, nodes.risk.ID: graphstore.KindRisk,
 		nodes.constraint.ID: graphstore.KindConstraint, nodes.run.ID: graphstore.KindInteraction,
 	}
-	for _, target := range []string{"/api/v1/people/alice/nodes", "/api/v2/nodes?person=alice"} {
-		var page struct {
-			Rows  []graph.PersonNodeForTest `json:"rows"`
-			Items []graph.PersonNodeForTest `json:"items"`
+	const target = "/api/v2/nodes?person=alice"
+	page := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, apitest.TreesRequest(t, rig.Handler, target, true))
+	listed := map[string]bool{}
+	for _, row := range page.Items {
+		kind, written := want[row.ID]
+		if !written {
+			continue
 		}
-		if err := json.Unmarshal(apitest.TreesRequest(t, rig.Handler, target, true).Body.Bytes(), &page); err != nil {
-			t.Fatalf("decode GET %s: %v", target, err)
+		listed[row.ID] = true
+		if row.Kind != kind {
+			t.Errorf("GET %s lists %s as a %s, want a %s", target, row.ID, row.Kind, kind)
 		}
-		listed := map[string]bool{}
-		for _, row := range slices.Concat(page.Rows, page.Items) {
-			kind, written := want[row.ID]
-			if !written {
-				continue
-			}
-			listed[row.ID] = true
-			if row.Kind != kind {
-				t.Errorf("GET %s lists %s as a %s, want a %s", target, row.ID, row.Kind, kind)
-			}
-			apitest.RequireTreeOf(t, "GET "+target+": the title of "+row.ID, json.RawMessage(row.TitleTree), row.Title, texttrees.ModeOfKind(row.Kind))
-		}
-		for id, kind := range want {
-			if !listed[id] {
-				t.Errorf("GET %s lists no row of the %s %s", target, kind, id)
-			}
-		}
-		apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
+		apitest.RequireTreeOf(t, "GET "+target+": the title of "+row.ID, json.RawMessage(row.TitleTree), row.Title, texttrees.ModeOfKind(row.Kind))
 	}
+	for id, kind := range want {
+		if !listed[id] {
+			t.Errorf("GET %s lists no row of the %s %s", target, kind, id)
+		}
+	}
+	apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 
-	node, _ := testserver.ReadOpenAPITree(t)
-	document, _ := node.(map[string]any)
-	apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/people/{login}/nodes", "rows.0.title_tree")
+	var document map[string]any
+	if err := json.Unmarshal(testserver.RenderOpenAPI(t, core.ApiV2ForTest), &document); err != nil {
+		t.Fatal(err)
+	}
+	apitest.RequireTreeInAnswerSchema(t, document, "/api/v2/nodes", "items.0.title_tree")
 }
 
 // If this test fails because it is brittle, delete it.

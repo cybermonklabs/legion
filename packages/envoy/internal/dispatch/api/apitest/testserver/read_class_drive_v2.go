@@ -22,15 +22,15 @@ func init() {
 	for _, path := range []string{
 		"", "/agents", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/spec-form", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
-		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
+		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/reference-reads",
 		"/issues/{key}/constraints", "/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
-		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/github-account",
+		"/me/answers", "/me/asks/by-session", "/me/github-account",
 		"/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
 		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
 		"/projects/{key}/plans", "/reference-targets",
-		"/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery", "/settings/new-issue",
+		"/search-records",
 	} {
 		copyRead(path, path, "")
 	}
@@ -68,14 +68,12 @@ func init() {
 	copyRead("/me/threads", "/me/replies", "/me/threads?state=inbox")
 	copyRead("/messages/{id}", "/messages/{id}", "/messages/$message?include=blocks")
 	copyRead("/messages/{id}/corrections", "/messages/{id}/history", "/messages/$correctedMessage/corrections")
-	copyRead("/nodes", "/people/{login}/nodes", "/nodes?person=$person")
 	copyRead("/priorities/{id}/acts", "/priorities/{id}/history", "/priorities/$priority/acts")
 	copyRead("/search-coverage", "/search/coverage", "/search-coverage")
 	copyRead("/references", "/references", "/references?to=$issueRef&after=0")
 	copyRead("/issues/{key}/reference-summary", "/issues/{key}/references", "/issues/$issue/reference-summary")
 	copyRead("/related-check-stats", "/related-checks", "/related-check-stats")
 	copyRead("/search-results", "/search/results", "/search-results?q=drive")
-	copyRead("/settings/credential-broker", "/credentials/capabilities", "/settings/credential-broker")
 	copyRead("/settings/text-model", "/going/capability", "/settings/text-model")
 	copyRead("/_test/artifacts/rooms", "/artifacts/_test/rooms", "/_test/artifacts/rooms")
 	copyRead("/_test/artifacts/room-faults", "/artifacts/_test/room-faults", "/_test/artifacts/room-faults")
@@ -190,15 +188,9 @@ func init() {
 	pods := apitest.GetWriteDrives["GET /api/v1/agents/pods"]
 	pods.Target = strings.Replace(pods.Target, "/api/v1", "/api/v2", 1)
 	apitest.GetWriteDrives["GET /api/v2/agents/pods"] = pods
-	for _, pattern := range []string{"/credential-grants", "/credential-requests"} {
-		key := "GET /api/v2" + pattern
-		drive := ReadRowDrives[key]
-		drive.Target = "/api/v2" + pattern
-		if pattern == "/credential-requests" {
-			drive.Status = http.StatusNotFound
-		}
-		ReadRowDrives[key] = drive
-	}
+	requests := ReadRowDrives["GET /api/v2/credential-requests"]
+	requests.Target, requests.Status = "/api/v2/credential-requests", http.StatusNotFound
+	ReadRowDrives["GET /api/v2/credential-requests"] = requests
 	ReadRowDrives["GET /api/v2/covered-repositories"] = apitest.RowDrive{
 		Target:     "/api/v2/covered-repositories",
 		FromMemory: "it refuses 403 SERVICE_CALLER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",

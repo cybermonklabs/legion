@@ -338,27 +338,17 @@ func callerWrites() map[string]callerRequest {
 		return callerSend{target: "/api/v2/projects/" + key + "/spec-check-results", body: passingResult(t, tour, key)}
 	})
 
-	broker := func(path, action string, body any, answer func(record string) any) callerWrite {
-		return func(t *testing.T, tour *testserver.RouteTour) callerSend {
-			record := "caller-" + uuid.NewString()
-			tour.Secrets.Answer(http.MethodPost, "/v1/credential-requests/"+record+action, http.StatusOK, answer(record))
-			return callerSend{target: path + record + action, body: body}
-		}
-	}
-	add("POST /api/v1/credential-requests/{id}/approve", broker("/api/v1/credential-requests/", "/approve", map[string]any{"code": "ABCD-1234"},
-		func(string) any { return map[string]any{"credential_id": "caller-credential", "state": "approved"} }))
-	add("POST /api/v1/credential-requests/{id}/deny", broker("/api/v1/credential-requests/", "/deny", map[string]any{"code": "ABCD-1234"},
-		func(string) any { return map[string]any{"state": "denied"} }))
-	add("POST /api/v1/credential-requests/{id}/dismiss", broker("/api/v1/credential-requests/", "/dismiss", nil,
-		func(record string) any {
-			return map[string]any{"record_id": record, "dismissed_by": "alice", "dismissed_at": "2026-11-19T00:00:00Z"}
-		}))
+	add("POST /api/v1/credential-requests/{id}/approve", func(t *testing.T, tour *testserver.RouteTour) callerSend {
+		record := "caller-" + uuid.NewString()
+		tour.Secrets.Answer(http.MethodPost, "/v1/credential-requests/"+record+"/approve", http.StatusOK,
+			map[string]any{"credential_id": "caller-credential", "state": "approved"})
+		return callerSend{target: "/api/v1/credential-requests/" + record + "/approve", body: map[string]any{"code": "ABCD-1234"}}
+	})
 	revoke := func(path string) callerWrite {
 		return func(*testing.T, *testserver.RouteTour) callerSend {
 			return callerSend{target: path + uuid.NewString() + "/revoke"}
 		}
 	}
-	add("POST /api/v1/credential-grants/{id}/revoke", revoke("/api/v1/credential-grants/"))
 	add("POST /api/v1/machine-logins/{id}/revoke", revoke("/api/v1/machine-logins/"))
 	add("POST /api/v1/signins/{id}/revoke", revoke("/api/v1/signins/"))
 

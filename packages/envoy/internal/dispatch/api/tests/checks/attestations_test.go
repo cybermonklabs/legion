@@ -318,7 +318,7 @@ func TestTheAssigneeRecordsAnAcceptanceOfAPullRequest(t *testing.T) {
 		}
 	}
 
-	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
+	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": "acceptor", "scopes": []string{"person"}}, "alice")
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint alice's token: status=%d body=%s", minted.Code, minted.Body.String())
@@ -341,7 +341,7 @@ func TestAnAcceptanceTakesTheSessionTheBodyNames(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "Accepted by an agent its body names")
-	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
+	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": "acceptor", "scopes": []string{"person"}}, "alice")
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint alice's token: status=%d body=%s", minted.Code, minted.Body.String())

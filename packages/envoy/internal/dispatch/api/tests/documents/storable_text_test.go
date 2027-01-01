@@ -151,7 +151,7 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 		field   string
 	}{
 		{"create project: name", nulRequest{method: http.MethodPost, target: "/api/v1/projects", body: map[string]any{"key": "NUL", "name": nulText}}, "name"},
-		{"mint agent token: name", nulRequest{method: http.MethodPost, target: "/api/v1/me/agent-tokens", body: map[string]any{"name": nulText}}, "name"},
+		{"mint agent token: name", nulRequest{method: http.MethodPost, target: "/api/v2/me/agent-tokens", body: map[string]any{"name": nulText}}, "name"},
 		{"set default repository: default_repository", nulRequest{method: http.MethodPatch, target: "/api/v2/projects/TEST", body: map[string]any{"default_repository": nulText}}, "default_repository"},
 		{"set architecture source: branch", nulRequest{method: http.MethodPut, target: "/api/v2/projects/TEST/architecture-sources/acme/widgets", body: map[string]any{"branch": nulText}}, "branch"},
 
@@ -305,17 +305,20 @@ func TestTheCredentialRelayRefusesANulBeforeTheBroker(t *testing.T) {
 	t.Parallel()
 	rig := apitest.NewFakeBrokerRig(t)
 	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
-	for _, target := range []string{
-		"/api/v1/credential-requests/rec1/approve",
-		"/api/v1/credential-requests/rec1/deny",
-		"/api/v1/credential-requests/machine-lookup",
+	for _, relay := range []struct {
+		method, target string
+		body           map[string]any
+	}{
+		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", map[string]any{"code": nulText}},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "denied", "code": nulText}},
+		{http.MethodPost, "/api/v2/machine-login-lookups", map[string]any{"code": nulText}},
 	} {
-		t.Run(target, func(t *testing.T) {
+		t.Run(relay.target, func(t *testing.T) {
 			before := rig.Calls
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]any{"code": nulText}, "alice")
-			apitest.AssertRefusal(t, "POST "+target, response.Code, response.Body.Bytes(), "NUL_CHARACTER", "code")
+			response := apitest.DispatchRequest(t, handler, relay.method, relay.target, relay.body, "alice")
+			apitest.AssertRefusal(t, relay.method+" "+relay.target, response.Code, response.Body.Bytes(), "NUL_CHARACTER", "code")
 			if rig.Calls != before {
-				t.Errorf("POST %s relayed the code to the broker", target)
+				t.Errorf("%s %s relayed the code to the broker", relay.method, relay.target)
 			}
 		})
 	}

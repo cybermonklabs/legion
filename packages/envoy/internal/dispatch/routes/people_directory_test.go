@@ -42,21 +42,24 @@ func TestVerifiedSignInNamesReachThePeopleDirectory(t *testing.T) {
 		}
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/people", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/users", nil)
 	req.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, req)
 	if response.Code != http.StatusOK {
 		t.Fatalf("directory: %d %s", response.Code, response.Body.String())
 	}
-	var people []struct {
-		Name  *string `json:"name"`
-		Email string  `json:"email"`
+	var directory struct {
+		Items []struct {
+			Name  *string `json:"name"`
+			Login string  `json:"login"`
+		} `json:"items"`
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &people); err != nil {
+	if err := json.Unmarshal(response.Body.Bytes(), &directory); err != nil {
 		t.Fatal(err)
 	}
-	if len(people) != 2 || people[0].Email != "sam.one@example.com" || people[0].Name == nil || *people[0].Name != "Sam One" || people[1].Email != "sam.two@example.com" || people[1].Name == nil || *people[1].Name != "Sam Two" {
+	people := directory.Items
+	if len(people) != 2 || people[0].Login != "sam.one@example.com" || people[0].Name == nil || *people[0].Name != "Sam One" || people[1].Login != "sam.two@example.com" || people[1].Name == nil || *people[1].Name != "Sam Two" {
 		t.Fatalf("directory = %#v", people)
 	}
 }

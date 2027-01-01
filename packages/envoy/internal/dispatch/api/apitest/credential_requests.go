@@ -100,9 +100,7 @@ func MachineCredentialRelays(id, code, action string) []struct {
 		Body         any
 		Relays       []string
 	}{
-		{http.MethodPost, "/api/v1/credential-requests/machine-lookup", lookupBody, []string{brokerLookup}},
 		{http.MethodPost, "/api/v1" + path + "/approve", lookupBody, []string{brokerDecision + "approve"}},
-		{http.MethodPost, "/api/v1" + path + "/deny", lookupBody, []string{brokerDecision + "deny"}},
 		{http.MethodPost, "/api/v2/machine-login-lookups", lookupBody, []string{brokerLookup}},
 		{http.MethodPut, "/api/v2" + path + "/state", map[string]string{"state": state, "code": code}, []string{brokerLookup, brokerDecision + action, brokerLookup}},
 	}
