@@ -774,7 +774,7 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 			return noAnswer(fmt.Errorf("%w: the server refused the publish, and neither the call nor a flush after it gave a verdict within the caller's budget", errNoDefiniteAnswer))
 		case errors.Is(got.err, errNoDefiniteAnswer):
 			return noAnswer(got.err)
-		case ctx.Err() != nil || endedUnanswered(got.err) || !after.connected && after.received == 0:
+		case ctx.Err() != nil || endedUnanswered(got.err) || !after.connected:
 			return noAnswer(fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err))
 		default:
 			return got.value, got.err
