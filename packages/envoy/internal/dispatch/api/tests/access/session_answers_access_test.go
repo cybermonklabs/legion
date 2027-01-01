@@ -420,11 +420,21 @@ func TestAProjectPublicAtTheAnswersCursorIsNoGain(t *testing.T) {
 	}
 }
 
+// recordAnswersSession has Dispatch know the session. While a project is private, one without a record
+// reads like a hidden one.
+func recordAnswersSession(t *testing.T, f *testserver.AnswersFixture) {
+	t.Helper()
+	apitest.SeedExec(t, f.Database, "record the session that reads its answers",
+		`insert into agent_sessions (id) values ($1) on conflict do nothing`, apitest.AnswersSession)
+	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
+}
+
 func commentAfterBobsCursor(t *testing.T, f *testserver.AnswersFixture, bobs func(query string) *httptest.ResponseRecorder) (cursor, comment string) {
 	t.Helper()
 	for _, person := range []string{"alice", "bob@example.com", "carol@example.com"} {
 		testserver.SeedMember(t, f.Database, f.Deps, person, "full", "")
 	}
+	recordAnswersSession(t, f)
 	f.Route(t, "session:"+apitest.AnswersSession)
 	first := apitest.WantStatus(t, "bob's first full read", bobs(""), http.StatusOK)
 	if cursor = apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, first).Cursor; cursor == "" {
@@ -454,6 +464,7 @@ func commentOfAPrivateProject(t *testing.T, f *testserver.AnswersFixture) string
 	for _, person := range []string{"alice", "bob@example.com", "carol@example.com"} {
 		testserver.SeedMember(t, f.Database, f.Deps, person, "full", "")
 	}
+	recordAnswersSession(t, f)
 	apitest.AccessWrite(t, f.Database, "put bob in the group crew", func(tx pgx.Tx) error {
 		_, _, err := access.PutGroup(t.Context(), tx, f.Deps.Events, "crew", "alice", []string{"bob@example.com"}, model.BrowserActor("alice"))
 		return err
