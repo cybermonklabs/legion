@@ -5,11 +5,11 @@
 # must fail: TestEachHolderOfARoleIsJudgedByTheProjectsThatProtectItsCopy
 --- a/packages/envoy/internal/frameprojects/cut.go
 +++ b/packages/envoy/internal/frameprojects/cut.go
-@@ -248,7 +248,6 @@
- 	if protected == nil && bytes.Equal(payload, event["payload"]) {
- 		return data, nil
+@@ -273,7 +273,6 @@
+ 		return data, nil, nil
  	}
+ 	sources = contracts.SourceProjects(fields, roleframe.JSONText(event["type"]) == CheckStateEventType)
 -	delete(event, contracts.ProtectedProjectsField)
  	event["payload"] = payload
- 	return Text{Data: data, Delivery: delivery}.encode(event, func(map[string]json.RawMessage) {})
- }
+ 	shown, err = Text{Data: data, Delivery: delivery}.encode(event, func(map[string]json.RawMessage) {})
+ 	return shown, sources, err

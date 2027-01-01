@@ -83,8 +83,12 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 	batch := &pgx.Batch{}
 	for _, delivery := range deliveries {
 		batch.Queue(`
-			insert into events (seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-			values (0, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false, $1, $1, $2)
+			with written as (
+				insert into events (seq, type, actor, payload, notify, created_at)
+				values (0, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false, $1)
+				returning id, created_at
+			)
+			insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, $2::text[] from written
 		`, delivery.at, delivery.destinations)
 	}
 	if err := database.Pool.SendBatch(ctx, batch).Close(); err != nil {
@@ -125,6 +129,15 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 		t.Errorf("Read answers %+v, want %+v", subjects, want)
 	}
 
+	// A schema without the view keeps a delivery in the columns of events alone, and has no trigger that can refuse
+	// a write to them.
+	if _, err := database.Pool.Exec(ctx, `
+		drop trigger event_delivery_legacy on events;
+		update events e set published_at = s.published_at, published_destinations = s.published_destinations
+		from event_delivery_state s where s.id = e.id
+	`); err != nil {
+		t.Fatalf("put the deliveries in the columns of events: %v", err)
+	}
 	if _, err := database.Pool.Exec(ctx, `drop view public.event_delivery`); err != nil {
 		t.Fatalf("take the window back to a schema with no view event_delivery: %v", err)
 	}

@@ -277,7 +277,7 @@ export const POST_HISTORY_PAGE_LIMIT = 200;
 
 /**
  * The longest priority id, in characters: an id is ASCII, so in bytes too. Two readers take it,
- * so they hold one number. `POST /api/v1/priorities` refuses an `id` the caller names that is
+ * so they hold one number. `POST /api/v2/priorities` refuses an `id` the caller names that is
  * longer, as `400 PRIORITY_INPUT` naming this bound. The same route cuts the id it derives from
  * the title, when the body names none, to fit it. The cut keeps a slug of at most this many
  * characters whole; it cuts a longer one to its longest start that fits and ends at the end of a
@@ -522,7 +522,9 @@ export const REFERENCE_TARGETS_MAX = 256;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of these routes answers a
  * repeat of an answer a delete so ended from what it made, that replay keeps none of the first
  * answer's other members, such as its `advice`. A post named only in a text, a citation, holds no
- * part of it and ends nothing, and a stored refusal is replayed with its first status and code. A
+ * part of it and ends nothing, and a stored refusal is replayed with its first status and code.
+ * Dispatch stores an `/api/v2` refusal as its plain `{code, error}` form, which a build that
+ * answers no problems can repeat, and repeats it as the problem (RFC 9457) that it first was. A
  * replay leaves out each issue that the caller may not read now, and the stored
  * `Dispatch-Token-Expires`: the answer names the expiry of the personal token that sent the repeat,
  * or none for another credential. Without the header there
@@ -644,9 +646,10 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * 401 and for `403 ISSUE_CREATE_SCOPE_REQUIRED`, which wrote nothing and whose missing grant can be
  * turned on. The page and the `dispatch` command both retry by this rule, and each first takes
  * some answers as Dispatch's refusal, before consulting it. The page takes a Define's 5xx that
- * names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`), and a close's
- * `503 ISSUE_CHECKS_UNREADABLE` (the reads of the issue's checks failed). The command takes an
- * answer that carries `TEXT_REFUSAL_HEADER`.
+ * names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`), a Rewrite's
+ * `503 REWRITE_NO_MODEL` (the deployment configures no model for it; a model busy or down for a
+ * moment never answers it), and a close's `503 ISSUE_CHECKS_UNREADABLE` (the reads of the issue's
+ * checks failed). The command takes an answer that carries `TEXT_REFUSAL_HEADER`.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
@@ -935,6 +938,13 @@ export const SEARCH_OPERATORS = [
 export const SEARCH_BROADENED_NOTICE =
   "No item met the phrase, -word or OR as written, so those conditions were dropped.";
 
+/** The line a client shows beside the hits of an answer whose keyword half left words out
+ *  (`query.words_left_out`). The dashboard and `dispatch search` word it once, here. */
+export function searchWordsLeftOutNotice(count: number): string {
+  const left = count === 1 ? "1 word was" : `${count} words were`;
+  return `This search has too many different words, so ${left} left out of the keyword search. Items that match only what was left out can be missing from the results and the count.`;
+}
+
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
  *  `session` is among them because every build's search accepts it, so a request carrying it is one
  *  an older build
@@ -1016,8 +1026,8 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the
  * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
  * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
- * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi`,
- * `GET /api/v2/me/invocations/{id}` and `POST /api/v2/me/capability-checks`, answer with no cut.
+ * `GET /api/v2/me` name the cut; the caller-introspection routes, `GET /api/v2/openapi` and
+ * `GET /api/v2/me/invocations/{id}`, answer with no cut.
  * Dispatch refuses the request and names the cut rather than answering with the present.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";

@@ -243,7 +243,12 @@ test("a gap of a full record has to say that they slept, but where the library m
     [4, "has to", "has to"],
     [5, "if given", "may"],
   ] as const) {
-    const facts = { ...NOTHING, listResetThrough, slept: { ...NOTHING.slept, from: 1 } };
+    const facts = {
+      ...NOTHING,
+      listResetThrough,
+      signedInOn: NOTHING.link,
+      slept: { ...NOTHING.slept, from: 1 },
+    };
     const full = { ...page(), gaps: [gap], gaps_full: true as const };
     const at = { host: { isAsked: false }, isLate: false, now: 1 };
     const brought = fullPageFacts(facts, 5, full, at);
@@ -256,6 +261,50 @@ test("a gap of a full record has to say that they slept, but where the library m
     };
     expect([isTold(true), isTold(false)]).toEqual([true, false]);
   }
+});
+
+test("an own loss on a page of a full record has to say that they slept until a sign-in of its connection is stored, and then may not", () => {
+  const gap = {
+    gap_id: "1".padStart(32, "0"),
+    kind: "lost" as const,
+    session: SESSION,
+    mailbox_id: "mailbox-1",
+    since: 1,
+  };
+  const restates: SessionRequest = { verb: "list", request: { ...saysSaved(), base: list } };
+  const before = {
+    "no sign-in": (b: Bench) => b.judge.connects(b.now),
+    "a start": (b: Bench) => b.signed(),
+    "a start on the connection before": (b: Bench) => {
+      b.signed();
+      b.judge.connects(b.now);
+    },
+    "the first list under new rights": (b: Bench) => {
+      b.signed();
+      b.judge.newRights();
+      b.judge.connects(b.now);
+      b.answer(b.send(restates), { status: "stored", list, added: [], refused: [] });
+    },
+  };
+  const words = Object.entries(before).map(([name, plays]) => {
+    const b = new Bench();
+    plays(b);
+    b.answer(b.send(read), { ...page(), gaps: [gap], gaps_full: true });
+    const [says, isSilent] = [{ followsSlept: true as const }, {}].map((word) => {
+      const judge = b.judge.copy();
+      judge.given({ kind: "gap", gap, ...word }, b.seen);
+      return judge.faults.filter((fault) => fault.startsWith("follows: a gap")).length === 0;
+    });
+    return [name, { says, isSilent }];
+  });
+  const slept = { says: true, isSilent: false };
+  const awake = { says: false, isSilent: true };
+  expect(Object.fromEntries(words)).toEqual({
+    "no sign-in": slept,
+    "a start": awake,
+    "a start on the connection before": slept,
+    "the first list under new rights": awake,
+  });
 });
 
 test("a read that has found no list beside a sign-in that is out may go again at once, and may wait like any such read", () => {

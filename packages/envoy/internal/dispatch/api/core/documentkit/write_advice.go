@@ -58,9 +58,16 @@ var sessionWritesSinceHumanQuery = `
 		  and (type <> 'comment.created' or not coalesce(
 			split_part(payload->>'body', E'\n', 1) ~ any(array[` + store.QuoteLiterals(store.CadenceRecordLineForms) + `]), false
 		  ))
-		  and id > (
-			select coalesce(max(id), 0) from events
-			where issue_key = $1 and actor->>'kind' = 'user'
+		  and id > greatest(
+			(select coalesce(max(id), 0) from events
+			where issue_key = $1 and actor->>'kind' = 'user'),
+			(select coalesce(max(reminder.id), 0)
+			from check_ins ci cross join lateral (
+				select id from events
+				where type = 'check_in.reminded' and payload->>'check_in_id' = ci.id::text
+				  and payload->>'session_id' = $2 and id > ci.event_id_before_creation
+				order by (payload->>'inserted_at') collate "C" desc, id desc limit 1
+			) reminder where ci.issue_key = $1)
 		  )
 		order by id desc
 		limit ` + strconv.Itoa(contracts.SessionWritesSinceHumanMax) + `

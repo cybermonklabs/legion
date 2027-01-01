@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // callerDeal is a kind of mounts that parts of their own send. The start of a world takes most of a
@@ -1142,6 +1144,9 @@ func holdCallerPartition(t *testing.T, mounts []callerMount) {
 			t.Errorf("callerWholeMounts names %s, which no route mounts", name)
 		}
 	}
+	for _, problem := range callerKindProblems(callerKindMounts, mounts, listedRoutes(t, v2Going)) {
+		t.Error(problem)
+	}
 	want := readCallerAnswers(t).byRow(t)
 	var witnesses []callerWitness
 	if callerRuleChecks != nil {
@@ -1182,6 +1187,8 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 	}
 	owed := map[callerRow]bool{}
 	served := map[callerMounted]bool{}
+	mounted := map[string]bool{}
+	var lacking []string
 	for _, server := range callerServers {
 		for _, mount := range mounts {
 			if !server.sends(mount) {
@@ -1189,6 +1196,7 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 			}
 			at := callerMounted{server, mount.Name()}
 			served[at] = true
+			mounted[mount.Name()] = true
 			switch parts := senders[at]; len(parts) {
 			case 0:
 				add("no part sends %s", at)
@@ -1196,7 +1204,7 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 			default:
 				add("%s is sent by %s, want one part", at, strings.Join(parts, " and "))
 			}
-			for _, kind := range capturedCallers {
+			for _, kind := range capturedCallers() {
 				if !kind.sentTo(server, mount) {
 					continue
 				}
@@ -1204,6 +1212,9 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 				owed[row] = true
 				if _, ok := want[row]; !ok {
 					add("%s holds no row for %s as %s: a mount or a caller the table was not captured with", callerAnswersPath, at, kind.id)
+					if !slices.Contains(lacking, mount.Name()) {
+						lacking = append(lacking, mount.Name())
+					}
 				}
 			}
 		}
@@ -1214,7 +1225,7 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 		}
 	}
 	for row, answer := range want {
-		if !owed[row] {
+		if !owed[row] && mounted[answer.mounted().mount] {
 			add("%s holds a row that no part sends, %s", callerAnswersPath, answer.where())
 		}
 	}
@@ -1224,7 +1235,35 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 		}
 	}
 	slices.Sort(problems)
+	if len(lacking) > 0 {
+		add("%d mounts lack rows%s", len(lacking), callerRowsCommand(lacking))
+	}
 	return problems
+}
+
+// TestEveryPartOfTheWriteWalkIsInAGroup holds the tests that walk the writes of callerParts to the
+// groups caller_writes_1, caller_writes_2 and so on, each test in one of them. A part whose test no
+// group holds would run in the package's own shards, among its other tests and under the race detector.
+func TestEveryPartOfTheWriteWalkIsInAGroup(t *testing.T) {
+	t.Parallel()
+	var want, held []string
+	for _, part := range callerParts() {
+		if part.deal == callerWritesAlone {
+			want = append(want, part.Name())
+		}
+	}
+	markers, err := filepath.Glob("test_membership/caller_writes_*/*")
+	if err != nil {
+		t.Fatalf("list the walk's groups: %v", err)
+	}
+	for _, marker := range markers {
+		held = append(held, filepath.Base(marker))
+	}
+	slices.Sort(want)
+	slices.Sort(held)
+	if !slices.Equal(held, want) {
+		t.Errorf("the groups caller_writes_* hold the tests\n%s\nwant each test that walks writes, once:\n%s", strings.Join(held, "\n"), strings.Join(want, "\n"))
+	}
 }
 
 func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
@@ -1270,18 +1309,78 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 		}
 		held := maps.Clone(want)
 		delete(held, row)
-		expect(t, dealt, held, nil, callerAnswersPath+" holds no row for "+answer.mounted().String()+" as daemon")
+		expect(t, dealt, held, nil, callerAnswersPath+" holds no row for "+answer.mounted().String()+" as daemon",
+			"1 mounts lack rows"+callerRowsCommand([]string{answer.mounted().mount}))
 	})
-	stray := callerAnswer{Method: http.MethodGet, Pattern: "/api/v1/nowhere", Hooks: callerSetting(false), Caller: capturedCallers[0].id}
 	t.Run("a table row no part sends", func(t *testing.T) {
+		unsent := callerAnswer{Method: first.mounts[0].method, Pattern: first.mounts[0].pattern, Hooks: callerSetting(false), Caller: "nobody"}
+		held := maps.Clone(want)
+		held[unsent.row()] = unsent
+		expect(t, dealt, held, nil, callerAnswersPath+" holds a row that no part sends, "+unsent.mounted().mount)
+	})
+	stray := callerAnswer{Method: http.MethodGet, Pattern: "/api/v1/nowhere", Hooks: callerSetting(false), Caller: capturedCallers()[0].id}
+	t.Run("a table row of a route that is gone", func(t *testing.T) {
 		held := maps.Clone(want)
 		held[stray.row()] = stray
-		expect(t, dealt, held, nil, callerAnswersPath+" holds a row that no part sends, "+stray.mounted().mount)
+		if problems := callerPartitionProblems("TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit", dealt, mounts, held, nil); len(problems) > 0 {
+			t.Errorf("the check of the partition says %q of it, want nothing", problems)
+		}
 	})
 	t.Run("a witness no part sends", func(t *testing.T) {
 		witness := callerWitness{callerReach: callerReach{"a listed check", stray.mounted()}}
 		expect(t, dealt, want, []callerWitness{witness}, "the witness of "+witness.entry)
 	})
+}
+
+func TestAKindOfRuleKeepsItsChosenMount(t *testing.T) {
+	t.Parallel()
+	mount := func(name string, kind core.CallerKindForTest) callerMount {
+		method, pattern, _ := strings.Cut(name, " ")
+		made := callerMount{method: method, pattern: pattern}
+		made.route.Caller = core.CallerRuleForTest{Kind: kind}
+		return made
+	}
+	const (
+		older, old, later, stays = "GET /api/v1/things", "GET /api/v2/things", "GET /api/v2/zebras", "GET /api/v2/yaks"
+		person, browser          = core.CallerPersonForTest, core.CallerBrowserForTest
+	)
+	kind := mount(old, person).kind()
+	other := mount("GET /api/v2/me", browser)
+	rows := func(name string) string { return callerRowsCommand([]string{name}) }
+	gone := "callerKindMounts names " + old + " for the kind " + kind + ", and no deployed route has that name and that kind: name "
+	held := mount(later, person)
+	held.whole = true
+	for _, row := range []struct {
+		name   string
+		mounts []callerMount
+		chosen string
+		want   string
+	}{
+		{"every route stands", []callerMount{mount(older, person), mount(old, person), other}, old, ""},
+		{"another route of the kind goes", []callerMount{mount(old, person), other}, old, ""},
+		{"a route of the kind comes that stays", []callerMount{mount(older, person), mount(old, person), mount(stays, person), other}, old, ""},
+		{"the chosen route goes", []callerMount{mount(older, person), mount(later, person), other}, old, gone + later + " in its place" + rows(later)},
+		{"the chosen route goes, and another stays", []callerMount{mount(later, person), mount(stays, person), other}, old, gone + stays + " in its place" + rows(stays)},
+		{"the chosen route goes, and another has every row", []callerMount{mount(older, person), held, other}, old, gone + later + " in its place"},
+		{"the chosen route gets another kind", []callerMount{mount(older, person), mount(old, browser), other}, old, gone + older + " in its place" + rows(older)},
+		{"a kind has its first route", []callerMount{mount(old, person), other}, "", "callerKindMounts names no mount for the kind " + kind + ": name " + old + rows(old)},
+		{"a kind has its last route gone", []callerMount{other}, old, "callerKindMounts names " + old + " for the kind " + kind + ", which no deployed route has: take its line out"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			chosen := map[string]string{other.kind(): other.Name()}
+			if row.chosen != "" {
+				chosen[kind] = row.chosen
+			}
+			var want []string
+			if row.want != "" {
+				want = []string{row.want}
+			}
+			if problems := callerKindProblems(chosen, row.mounts, []string{old, later}); !slices.Equal(problems, want) {
+				t.Errorf("the choice's problems are %q, want %q", problems, want)
+			}
+		})
+	}
 }
 
 var callerShared struct {

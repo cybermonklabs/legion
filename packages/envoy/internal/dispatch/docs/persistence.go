@@ -119,7 +119,7 @@ func (loaded StoredLoad) loadResult() persistence.LoadResult {
 // returns once more, in the room's load hook (onLoadDocument).
 func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	var update []byte
-	stored, err := p.loadStored(ctx, room, nil, refuseUncutRows, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stored, err := p.loadStored(ctx, room, nil, false, refuseUncutRows, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		update, err = stateThrough(ctx, p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil {
 			return err
@@ -163,19 +163,19 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 // loadStored folds the stored edits up to the version that end reads in the same snapshot, or up to the head
 // where end is nil. The stamp and the generation are those of the whole history in both cases, and the rows and
 // bytes those of the edits it folds.
-func (p *PgVersioned) loadStored(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), uncut uncutRows, use func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
+func (p *PgVersioned) loadStored(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), forEdit bool, uncut uncutRows, use func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
 	if err := ctx.Err(); err != nil {
 		return storedLog{}, err
 	}
 	var stored storedLog
 	err := store.Within(ctx, p.log(), coldReadTimeout, "a stored document's load", func(ctx context.Context) (err error) {
-		stored, err = p.loadStoredWithin(ctx, room, end, uncut, use)
+		stored, err = p.loadStoredWithin(ctx, room, end, forEdit, uncut, use)
 		return err
 	})
 	return stored, loadTimedOut(err)
 }
 
-func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), uncut uncutRows, use func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
+func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), forEdit bool, uncut uncutRows, use func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) error) (storedLog, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
 		return storedLog{}, err
@@ -191,7 +191,7 @@ func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, end fun
 			return storedLog{}, err
 		}
 	}
-	stored, err := readStoredLogThrough(ctx, tx, room, bound)
+	stored, err := readStoredLogThrough(ctx, tx, room, bound, forEdit)
 	if err != nil {
 		return storedLog{}, err
 	}
@@ -288,7 +288,8 @@ func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string
 	if err := refuseUpdateItemCap(update); err != nil {
 		return 0, err
 	}
-	return p.appendUpdateTxClass(ctx, tx, room, update, contentChanged, appendDerived)
+	version, _, err := p.appendUpdatesTx(ctx, tx, room, []BrowserUpdate{{Update: update, ContentChanged: contentChanged}}, appendDerived, nil, false)
+	return version, err
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
@@ -687,7 +688,7 @@ func (p *PgVersioned) pruneTransactions(ctx context.Context, conn *pgx.Conn, roo
 	if _, err := tx.Exec(ctx, finishPruneStatement, room, head); err != nil {
 		return fmt.Errorf("delete pruned document updates: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `delete from doc_checkpoints where artifact_id = $1`, room); err != nil {
+	if _, err := tx.Exec(ctx, DeleteCheckpointStatement, room); err != nil {
 		return fmt.Errorf("clear document prune checkpoint: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -736,15 +737,9 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	}
 	report.Head = head + 1
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		for _, deletion := range []string{
-			`delete from doc_updates where artifact_id = $1`,
-			`delete from doc_checkpoints where artifact_id = $1`,
-			`delete from doc_snapshots where artifact_id = $1`,
-			deleteGuardedRangesStatement,
-		} {
+		for _, deletion := range documentDataDeletes {
 			b.Queue("delete rebuilt document data", deletion, room)
 		}
-		b.Queue("delete rebuilt document's compaction entry", deleteCompactionOwedStatement, room)
 		b.Queue("seed rebuilt document", `
 			insert into doc_updates (artifact_id, version, update, content_changed)
 			values ($1, $2, $3, true)
@@ -784,20 +779,25 @@ func rebuildRemoves(ctx context.Context, tx pgx.Tx, room string, pending *pendin
 	return report, nil
 }
 
-const deleteGuardedRangesStatement = `delete from doc_guarded_ranges where artifact_id = $1`
+const (
+	DeleteUpdatesStatement        = `delete from doc_updates where artifact_id = $1`
+	DeleteCheckpointStatement     = `delete from doc_checkpoints where artifact_id = $1`
+	DeleteSnapshotsStatement      = `delete from doc_snapshots where artifact_id = $1`
+	DeleteCompactionOwedStatement = `delete from doc_compaction_owed where artifact_id = $1`
+)
 
-const deleteCompactionOwedStatement = `delete from doc_compaction_owed where artifact_id = $1`
+var documentDataDeletes = []string{
+	DeleteUpdatesStatement,
+	DeleteCheckpointStatement,
+	DeleteSnapshotsStatement,
+	`delete from doc_guarded_ranges where artifact_id = $1`,
+	DeleteCompactionOwedStatement,
+}
 
 func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 	return p.withRoomTx(ctx, room, true, p.pool(), func(ctx context.Context, tx pgx.Tx) error {
-		for _, query := range []string{
-			`delete from doc_snapshots where artifact_id = $1`,
-			`delete from doc_updates where artifact_id = $1`,
-			`delete from doc_checkpoints where artifact_id = $1`,
-			deleteGuardedRangesStatement,
-			deleteCompactionOwedStatement,
-		} {
-			if _, err := tx.Exec(ctx, query, room); err != nil {
+		for _, deletion := range documentDataDeletes {
+			if _, err := tx.Exec(ctx, deletion, room); err != nil {
 				return fmt.Errorf("delete document data: %w", err)
 			}
 		}
@@ -852,8 +852,6 @@ const takePruneCheckpointWhat = "take the document's prune checkpoint"
 
 const readPruneCheckpointStatement = `select ceiling from doc_checkpoints where artifact_id = $1`
 
-const clearPruneCheckpointStatement = `delete from doc_checkpoints where artifact_id = $1`
-
 const clearPruneCheckpointWhat = "clear recovered document checkpoint"
 
 const finishPruneStatement = `
@@ -888,7 +886,7 @@ func (p *PgVersioned) recoverPruneTx(ctx context.Context, tx pgx.Tx, room string
 	}
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue(finishPruneWhat, finishPruneStatement, room, checkpoint.ceiling)
-		b.Queue(clearPruneCheckpointWhat, clearPruneCheckpointStatement, room)
+		b.Queue(clearPruneCheckpointWhat, DeleteCheckpointStatement, room)
 		return nil
 	}); err != nil {
 		return 0, false, err
@@ -914,6 +912,7 @@ func (p *PgVersioned) withRoomTx(ctx context.Context, room string, wait bool, so
 		return err
 	}
 	defer release()
+	defer store.ReleaseAsNew(ctx, conn)
 	opening := &pgx.Batch{}
 	opening.Queue(`begin`)
 	var locks advisorystore.Batch
@@ -1062,7 +1061,7 @@ func (p *PgVersioned) holdRoom(ctx context.Context, room string, wait bool, acqu
 		return nil, ctx, nil, err
 	}
 	if !wait && !lock.TryLock() {
-		conn.Release()
+		store.ReleaseAsNew(ctx, conn)
 		p.releaseRoomLock(room, lock)
 		return nil, ctx, nil, errRoomLockBusy
 	}

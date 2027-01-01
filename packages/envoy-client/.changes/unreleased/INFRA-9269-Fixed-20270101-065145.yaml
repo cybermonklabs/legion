@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch's stop-posting advice now tells an agent to resume after a person's reply or its next check-in reminder on the issue.
+time: 2027-01-01T06:51:45Z
+custom:
+  Issue: INFRA-9269

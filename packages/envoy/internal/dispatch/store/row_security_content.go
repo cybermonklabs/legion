@@ -14,22 +14,27 @@ var searchRecordKeyColumns = []RowSecurityColumn{
 	{Name: "maker_project_key", Type: "text"},
 }
 
-var contentMigrationRegistry RowSecurityList
-
-var contentInstalledRegistry RowSecurityList
-
 var ownerlessEventTypes = []string{
-	"access_group.changed", "github_repository.invalidated", "message.accepted", "message.answered", "message.created",
-	"message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
-	"references.published", "step.recorded", "user_agent_state.updated",
+	"access_group.changed", "check_in.reminded", "github_repository.invalidated", "message.accepted", "message.answered",
+	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded",
+	"priority.updated", "references.published", "step.recorded", "user_agent_state.updated",
 }
+
+var recordEventTypes = []string{"step.recorded", "plan.recorded", "check_in.reminded"}
+
+func recordParent(types []string) RowSecurityParent {
+	return rowOf("issues", "t.type in ("+QuoteLiterals(types)+")"+recordIssueOn)
+}
+
+const recordIssueOn = " and p.key = t.payload ->> 'issue'"
 
 var judgedEventTypes = []string{
 	"access_group.changed", "architecture.sync_failed", "architecture.synced", "artifact.approved",
 	"artifact.changes_requested", "artifact.created", "artifact.human_edited", "artifact.removed", "artifact.renamed",
 	"artifact.restored", "artifact.version", "ask.anchor_refreshed", "ask.answered", "ask.asked_of", "ask.edited",
 	"ask.follower_added", "ask.follower_removed", "ask.handed_back", "ask.opened", "ask.resolved", "ask.rewrite_failed",
-	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "child.added", "child.removed",
+	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "check_in.changed", "check_in.reminded",
+	"child.added", "child.removed",
 	"child.status", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
 	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "controller.feed", "decision.kept",
 	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
@@ -90,7 +95,7 @@ var contentRelations = []string{
 	"user_issue_state",
 	"issue_sessions", "spec_sources", "near_copy_checks", "related_checks",
 	"session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
-	"word_records_cursor", "writing_check_events",
+	"writing_check_events",
 	"session_projects", "session_reached_projects", "route_roster_session_projects",
 }
 
@@ -111,22 +116,10 @@ func claimantOf() from {
 	}
 }
 
-const unnamedHolderStep = `if new.kind = 'issue' and (was_unfilled or copy_replacing or copy_pending) and new.target_project_keys is not null
-  and (exists (select from public.issues held where held.key = new.item_id and held.claimed_by ->> 'kind' = 'session')
-    or tg_op = 'UPDATE' and not copy_replacing and old.target_project_keys is null and old.copied_project_keys is not null)
-  and not exists (select from public.going_request_sources agent where agent.request_id = new.request_id and agent.kind = 'session') then
-  new.target_project_keys := null;
-end if;
-`
-
-const unnamedHolderWaits = `t.kind = 'issue' and t.target_project_keys is null and t.copied_project_keys is not null
-  and (t.project_key is not null or t.owner is not null)
-  and not exists (select from public.going_request_sources agent where agent.request_id = t.request_id and agent.kind = 'session')`
-
 // GoingRunShapeWithSources is the first shape of a stored run (goingrun.Shape) whose run row names the projects of
 // everything that the run has read, before the run stores what it made from it. Nothing says where the steps, frames and
-// plans of an earlier shape come from, so their keys stay unfinished. No server works on a run of a later shape than its
-// own, so none adds such rows to a run of this shape.
+// plans of an earlier shape come from, so they are closed. No server works on a run of a later shape than its own, so none
+// adds such rows to a run of this shape.
 const GoingRunShapeWithSources = 2
 
 var goingRunRecords = []string{"going_run_steps", "going_run_events", "going_plans"}
@@ -266,8 +259,7 @@ func init() {
 	RowSecurityClasses["request_keys"] = replay
 	heads := RowSecurityClasses["pull_request_heads"]
 	heads.JudgedTriggers = map[string]string{
-		"pull_request_heads_older_read": "it owes a read where the read mark is set anew or a fact (head, base, state, title, url) changes, " +
-			"skips an update of an older read order, and otherwise returns the row as it is",
+		"pull_request_heads_older_read":   "it skips an update of an older read order, and otherwise returns the row as it is",
 		"pull_request_heads_unread_write": "it takes the read mark away only where a fact changes, and otherwise returns the row as it is",
 	}
 	RowSecurityClasses["pull_request_heads"] = heads
@@ -295,143 +287,23 @@ func init() {
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
 		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
 	})...)
-	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
+	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, ownerlessEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeIssueNames(RowSecurityClasses))))
-	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
-	contentMigrationRegistry["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
-	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	documentRevisionSources(RowSecurityClasses)
-	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
-		table := RowSecurityClasses[name]
-		table.ParentGuard = true
-		RowSecurityClasses[name] = table
-	}
-	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
-	markOnePlan(RowSecurityClasses, true)
-	markPrimaryKeyRead(RowSecurityClasses)
-}
-
-func beforeJoinedStage(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
-	components, versions, suggestions := classes["components"], classes["artifact_versions"], classes["write_suggestions"]
-	components.FixedKeys, components.StoredAgain, suggestions.OneArtifactSearch = "", false, true
-	classes["components"], classes["artifact_versions"], classes["write_suggestions"] = components, versions, suggestions
-	for name, table := range classes {
-		for _, edges := range []from{table.Parents, table.Targets} {
-			for index := range edges {
-				if edges[index].Table == "issues" && edges[index].Required != "" {
-					edges[index].Late = false
-				}
-			}
-		}
-		classes[name] = table
-	}
-	return classes
-}
-
-func contentSQLTables() []string {
-	return slices.DeleteFunc(slices.Clone(contentRelations), func(name string) bool {
-		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
-	})
-}
-
-// RowSecurityRelations lists the canonical relations owned by a work surface.
-func RowSecurityRelations(surface string) []string {
-	var names []string
-	for name, table := range RowSecurityClasses {
-		if table.Surface == surface {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	return names
-}
-
-var rowSecurityInitialActivation = func() map[string]bool {
-	initial := make(map[string]bool, len(RowSecurityClasses))
-	for name, table := range RowSecurityClasses {
-		initial[name] = table.Unkeyed
-	}
-	return initial
-}()
-
-// RegisterRowSecuritySurface activates the relations annotated with surface after its migration is included.
-func RegisterRowSecuritySurface(classes RowSecurityList, surface string) {
-	for name, table := range classes {
-		if table.Surface == surface {
-			table.Unkeyed, table.Activated = table.TargetOnly, true
-			classes[name] = table
-		}
-	}
-}
-
-// RowSecuritySurfaceActive reports whether a migration registered the surface's stored-row contract.
-func RowSecuritySurfaceActive(surface string) bool {
-	for _, table := range RowSecurityClasses {
-		if table.Surface == surface && table.Activated {
-			return true
-		}
-	}
-	return false
-}
-
-func contentOnlyRegistry(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
-	for name, table := range classes {
-		surface := RowSecurityClasses[name].Surface
-		if surface != "" && surface != "content" {
-			table.Activated, table.TargetOnly = false, false
-			if initial, ok := rowSecurityInitialActivation[name]; ok {
-				table.Unkeyed = initial
-			} else {
-				table.Unkeyed = true
-			}
-			classes[name] = table
-		}
-	}
-	return classes
-}
-
-func contentSQLRegistry() RowSecurityList {
-	return contentOnlyRegistry(contentMigrationRegistry)
-}
-
-func contentFinalRegistry() RowSecurityList {
-	return contentOnlyRegistry(contentInstalledRegistry)
-}
-
-func activePropagationTables(classes RowSecurityList) []string {
-	var active []string
-	for _, name := range slices.Sorted(maps.Keys(classes)) {
-		table := classes[name]
-		if table.installed() && len(table.CustomKeyColumns) == 0 {
-			active = append(active, name)
-		}
-	}
-	return active
-}
-
-func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
-	classes := maps.Clone(source)
-	for name, table := range classes {
-		table.Parents = slices.Clone(table.Parents)
-		table.Targets = slices.Clone(table.Targets)
-		table.Changes = slices.Clone(table.Changes)
-		table.CustomKeyColumns = slices.Clone(table.CustomKeyColumns)
-		table.CopyChanges = slices.Clone(table.CopyChanges)
-		table.KeyOrder = slices.Clone(table.KeyOrder)
-		classes[name] = table
-	}
-	return classes
+	placeDirectPosts(RowSecurityClasses)
+	closeUnplacedRows(RowSecurityClasses)
+	judgeReplyPreviews(RowSecurityClasses)
+	addressed := RowSecurityClasses["messages"]
+	addressed.reachesUnseen = true
+	RowSecurityClasses["messages"] = addressed
 }
 
 func visibleToWriter(column string) string {
 	return "(" + viewerAbsent + " or " + column + " = any((select public.dispatch_viewer_projects())::text[]))"
 }
 
-func goingEvidenceSourcePresent(classes RowSecurityList, name string, read *stampSourceCache) string {
+func goingEvidenceSourcePresent(classes RowSecurityList, name string, read stampReader) string {
 	var sources []string
 	for _, parent := range classes[name].Targets {
 		claimant := name == "going_request_sources" && (parent.Table == "agent_sessions" || parent.Table == "projects")

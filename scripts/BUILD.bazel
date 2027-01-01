@@ -162,6 +162,7 @@ tool_harness_test(
         "//packages/envoy:deploy/compose/dispatch.compose.yml",
         "//packages/envoy/deploy/scripts:compose-refusal.sh",
         "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
         "//scripts/e2e/lib:callout_helpers",
         "//scripts/e2e/lib:credential_guard",
         "//scripts/e2e/lib:dispatch_credential_settings",
@@ -182,6 +183,7 @@ tool_harness_test(
         "//packages/envoy:deploy/compose/dispatch.compose.yml",
         "//packages/envoy/deploy/scripts:compose-refusal.sh",
         "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:bounded_docker_runner",
         "//scripts/e2e/lib:credential_guard",
         "//scripts/e2e/lib:dispatch_credential_settings",
     ],
@@ -225,6 +227,7 @@ harness_test(
         "e2e/dispatch-compose-credential-live.py",
         "e2e/dispatch_compose_credential_ownership_test.py",
         "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//scripts/e2e/lib:bounded_docker_runner",
         "//scripts/e2e/lib:dispatch_credential_settings",
     ],
 )
@@ -255,6 +258,7 @@ tool_harness_test(
     data = [
         "//packages/envoy:callout_binaries",
         "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//scripts/e2e/lib:bounded_docker_runner",
         "//scripts/e2e/lib:dispatch_credential_settings",
     ],
     env = {
@@ -589,34 +593,39 @@ tool_harness_test(
     src = "daemon-dispatch-skew.test.sh",
     data = [
         "e2e/daemon-dispatch-skew.sh",
+        "e2e/daemon-dispatch-skew-go-failures.sh",
+        "e2e/daemon-dispatch-skew-live-go.sh",
+        "//bazel/go:test2json",
         "//bazel/sh:test-lib.sh",
         "//bazel/tools:zig-cc.sh",
     ],
-    tools = ["git"],
-)
-
-harness_test(
-    name = "daemon_dispatch_skew_docker_test",
-    size = "small",
-    src = "daemon-dispatch-skew-docker.test.sh",
-    data = [
-        "e2e/daemon-dispatch-skew-docker.sh",
-        "//bazel/sh:test-lib.sh",
+    env = {"SKEW_TEST_TEST2JSON": "$(rlocationpath //bazel/go:test2json)"},
+    tools = [
+        "git",
+        "go_sdk",
+        "jq",
+        "tar",
     ],
 )
 
 exports_files(
     [
-        "e2e/daemon-dispatch-skew-docker.sh",
+        "e2e/daemon-dispatch-skew-build.sh",
         "e2e/daemon-dispatch-skew-event.jq",
         "e2e/daemon-dispatch-skew-go-failures.sh",
         "e2e/daemon-dispatch-skew-live-go.sh",
         "e2e/daemon-dispatch-skew-live.sh",
         "e2e/daemon-dispatch-skew-pack-module-files.sh",
         "e2e/daemon-dispatch-skew.sh",
+        "e2e/fetch-daemon-dispatch-skew-pack.sh",
         "e2e/import-daemon-dispatch-skew-pack.sh",
+        "e2e/make-daemon-dispatch-skew-pack.sh",
+        "e2e/make-daemon-dispatch-skew-repo.sh",
     ],
-    visibility = ["//scripts/skew-live:__pkg__"],
+    visibility = [
+        "//bazel:__pkg__",
+        "//scripts/skew-live:__pkg__",
+    ],
 )
 
 tool_harness_test(
@@ -624,13 +633,17 @@ tool_harness_test(
     size = "small",
     src = "daemon-dispatch-skew-packs.test.sh",
     data = [
+        "e2e/daemon-dispatch-skew-build.sh",
         "e2e/daemon-dispatch-skew-event.jq",
         "e2e/daemon-dispatch-skew-go-failures.sh",
         "e2e/daemon-dispatch-skew-live.sh",
         "e2e/daemon-dispatch-skew-live-go.sh",
         "e2e/daemon-dispatch-skew-pack-module-files.sh",
+        "e2e/fetch-daemon-dispatch-skew-pack.sh",
         "e2e/import-daemon-dispatch-skew-pack.sh",
         "e2e/make-daemon-dispatch-skew-pack.sh",
+        "e2e/make-daemon-dispatch-skew-repo.sh",
+        "//bazel:change-base-archive.sh",
         "//bazel/go:module-proxy.sh",
         "//bazel/tools:go-module-pinned.sh",
     ],
@@ -639,6 +652,7 @@ tool_harness_test(
         "git",
         "go_sdk",
         "jq",
+        "tar",
     ],
 )
 
@@ -1111,6 +1125,21 @@ exports_files(
 )
 
 agentsession_controls()  # keep
+
+filegroup(
+    name = "pack_scripts",
+    srcs = [
+        "bundled-dependencies.ts",
+        "codex-skill-transform.ts",
+        "daemon-contract.sh",
+        "fronted-pack-skills.sh",
+        "package.json",
+        "pi-plugin-prepack.sh",
+        "plugin-skills.ts",
+        "third-party-notices.ts",
+    ],
+    visibility = ["//:__pkg__"],
+)
 
 all_files()
 

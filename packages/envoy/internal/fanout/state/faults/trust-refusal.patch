@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/internal/fanout/state/state.go
+--- a/packages/envoy/internal/fanout/state/state.go
++++ b/packages/envoy/internal/fanout/state/state.go
+@@ -195,7 +195,9 @@
+ 	}
+ 	named, numbered, refused := refusal(err)
+ 	s.mu.Lock()
+-	s.pending[w.key] = true
++	if !refused {
++		s.pending[w.key] = true
++	}
+ 	if w.mark && !refused {
+ 		s.unanswered[w.condition] = w.revision
+ 	}

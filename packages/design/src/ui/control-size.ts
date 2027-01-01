@@ -24,13 +24,17 @@ export const CHOSEN_EDGE = "forced-colors:border-3 forced-colors:border-[Highlig
 
 export const CONTROL_GAP = "gap-2 md:any-pointer-coarse:gap-4";
 
+export const NAVIGATION_GAP = `${CONTROL_GAP} not-any-pointer-coarse:gap-1`;
+
 export const CONTROL_ROW = `flex flex-nowrap items-center ${CONTROL_GAP}`;
 
 export const CONTROL_CLEARANCE = "any-pointer-coarse:gap-y-6";
 
-export const CLEARANCE_FOR_28 = "xl:any-pointer-coarse:gap-y-4";
+export const MD_CLEARANCE_FOR_28 = "md:any-pointer-coarse:gap-y-4";
 
-export const CLEARANCE_FOR_32 = "xl:any-pointer-coarse:gap-y-3";
+export const XL_CLEARANCE_FOR_28 = "xl:any-pointer-coarse:gap-y-4";
+
+export const XL_CLEARANCE_FOR_32 = "xl:any-pointer-coarse:gap-y-3";
 
 export const CONTROL_WRAP = `flex flex-wrap items-center gap-2 md:any-pointer-coarse:gap-x-4 ${CONTROL_CLEARANCE}`;
 

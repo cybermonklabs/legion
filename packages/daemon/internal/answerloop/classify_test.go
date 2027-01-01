@@ -138,6 +138,8 @@ func TestEveryHandoffIsClassifiedBeforeAnyModelCall(t *testing.T) {
 			bare("ask.handed_back", self, new("LEGION-9"), map[string]any{"id": ownAsk}))},
 		{name: "an answer to another's ask", wake: wakesFollower, handoff: dispatchHandoff("ses_tester",
 			answeredEvent(37, person, othersAsk, "question", []string{"B"}, new("Why A?")))},
+		{name: "a check-in change", because: "check-in", handoff: dispatchHandoff("ses_tester", bare("check_in.changed", person, new("LEGION-9"),
+			map[string]any{"check_in_id": "ci-1", "thread_id": "r-own", "session_id": "ses_tester", "state": "active", "change": "created"}))},
 		{name: "an edit", wake: wakesAgent, handoff: dispatchHandoff("ses_tester", bare("comment.edited", person, new("LEGION-9"), comment("c-6", new(ownAsk), "edited")))},
 		{name: "a message edit", wake: wakesAgent, handoff: dispatchHandoff("ses_tester", bare("message.edited", person, new("LEGION-9"), map[string]any{"id": "m-4"}))},
 		{name: "a resolution", wake: wakesAgent, handoff: dispatchHandoff("ses_tester", bare("comment.resolved", person, new("LEGION-9"), comment("c-7", new(ownAsk), "")))},

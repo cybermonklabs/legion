@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
@@ -46,7 +47,7 @@ func (s *Server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, hit)
+	routing.WriteJSON(w, http.StatusCreated, hit)
 }
 
 func (s *Server) storeSearchOpenedHit(ctx context.Context, caller model.Actor, search string, input searchOpenedHitInput) (searchOpenedHit, error) {

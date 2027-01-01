@@ -4,13 +4,12 @@
 # must fail: TestAWayThatChangesBetweenItsReadingsIsReadAnew
 --- a/packages/envoy/internal/catchup/calls/replaced.go
 +++ b/packages/envoy/internal/catchup/calls/replaced.go
-@@ -98,9 +98,6 @@
- 		for _, each := range found {
+@@ -120,7 +120,7 @@
  			links[each.Session] = each
  		}
--	}
--	if err := c.stoodTogether(ctx, store, links); err != nil {
--		return nil, err
  	}
- 	for i := range out {
- 		if err := out[i].leads(own, links); err != nil {
+-	return c.settings.Keeper.StoodTogether(ctx, store, links)
++	return nil
+ }
+ 
+ func (c *Calls) asItStands(ctx context.Context, _ *stores.Store, _ string, read readsOne) (lists.Reading, error) {

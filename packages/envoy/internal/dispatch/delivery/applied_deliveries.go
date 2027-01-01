@@ -25,13 +25,16 @@ const (
 	effectDeployRecorded   = "deploy_recorded"
 	effectGitHubAuthority  = "github_authority"
 	effectMergeWindow      = "merge_window"
+	effectPushHandOff      = "push_hand_off"
+	effectPushLostClose    = "push_lost_close"
 )
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
 
 // PullRequestEventsHeardWithin is how recent a pull request delivery must be for
 // PullRequestEventsArrive to answer yes, so that an answer naming no pull request headed at its
-// commit may be held up to CommitPullHeldMost: the events that end such a hold are arriving.
+// commit may be held up to CommitPullHeldMost, and one naming merged pull requests alone up to
+// CommitPullMergedHeldMost: the events that end such a hold are arriving.
 const PullRequestEventsHeardWithin = 24 * time.Hour
 
 func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error) {

@@ -33,7 +33,7 @@ func TestLowerNumberHoldsOnlyItsSession(t *testing.T) {
 	}
 	w.Known("held", 2, time.Now().UnixNano())
 	c.MessageID, m.Seq = fmt.Sprintf("%064x", 2), 2
-	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Err == nil {
+	if got := send(t, w, c, m); got.Answer != (Answer{Outcome: Unknown, Seq: 1}) || got.Cause != LowerNumber || got.Err == nil {
 		t.Fatalf("lower number did not hold session: %+v", got)
 	}
 	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || !errors.Is(got.Err, errHeld) {
@@ -119,7 +119,7 @@ func TestLostGapAnswerFindsOwnCopyWithoutTransportHeaders(t *testing.T) {
 				return ack, err
 			}
 			w := New(transport, Config{MailboxID: "mailbox", QuietOpen: 1})
-			w.reads = withoutConditions{JetStreamContext: reads}
+			w.mail.reads = withoutConditions{JetStreamContext: reads}
 			defer closeWriter(t, w)
 			c, m := copyFor(reason, strings.Repeat("a", 64), 1)
 			c.Kind, c.ListSeq = native.SessionLiveGap, 0
@@ -173,7 +173,7 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 	}
 	w := New(transport, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
-	done := make(chan Result, 5)
+	done := make(chan Result, 4)
 	enqueue := func(seq uint64) {
 		c, m := copyFor("session", contextID, seq)
 		w.Send(c, m, func(r Result) { done <- r })
@@ -184,7 +184,6 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("first publish did not start")
 	}
-	enqueue(15)
 	gap, gapMessage := copyFor("session", contextID, 15)
 	gap.Kind = native.SessionLiveGap
 	var err error
@@ -196,15 +195,15 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 	enqueue(20)
 	enqueue(30)
 	close(release)
-	for i := range 5 {
+	for i := range 4 {
 		got := result(t, done)
 		if got.Answer.Outcome != Stored || got.Err != nil {
 			t.Fatalf("covered queue result: %+v", got)
 		}
-		if want, covered := map[int]uint64{0: 10, 1: 20, 3: 20}[i]; covered && (got.Answer.Seq != want/10 || got.Header.LogSeq != want || got.Header.MessageID != fmt.Sprintf("%064x", want)) {
-			t.Fatalf("covered result does not name the nearest standing copy, that of %d: %+v", want, got)
+		if want, covered := map[int]uint64{0: 10, 2: 20}[i]; covered && (got.Answer.Seq != want/10 || got.Header.LogSeq != want || got.Header.MessageID != fmt.Sprintf("%064x", want)) {
+			t.Fatalf("covered result does not name its own standing copy, that of %d: %+v", want, got)
 		}
-		if i == 2 && (got.Copy.Kind != native.SessionLiveGap || got.Answer.Seq != 3) {
+		if i == 1 && (got.Copy.Kind != native.SessionLiveGap || got.Answer.Seq != 3) {
 			t.Fatalf("source watermark suppressed gap: %+v", got)
 		}
 	}
@@ -357,7 +356,7 @@ func TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd(t *testing.T) {
 			defer closeWriter(t, w)
 			w.Known("session", stood[2], 0)
 			var lookups atomic.Int32
-			w.reads = checkedReads{reads, func() error {
+			w.mail.reads = checkedReads{reads, func() error {
 				if n := lookups.Add(1); n >= tc.missed && n < tc.missed+tc.times {
 					return tc.miss
 				}
@@ -413,10 +412,10 @@ func TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone(t *testing.T) {
 			stood := store(t, js, "session", gap, word)
 			w := New(js, Config{MailboxID: "mailbox"})
 			defer closeWriter(t, w)
-			w.leader.Requests = &firstAnswer{Requester: w.leader.Requests, answer: fmt.Sprintf(ended, tc.stream, tc.others)}
+			w.mail.leader.Requests = &firstAnswer{Requester: w.mail.leader.Requests, answer: fmt.Sprintf(ended, tc.stream, tc.others)}
 			w.Known("session", stood[2], 0)
 			var lookups atomic.Int32
-			w.reads = checkedReads{reads, func() error {
+			w.mail.reads = checkedReads{reads, func() error {
 				if lookups.Add(1) == 1 {
 					return nats.ErrMsgNotFound
 				}
@@ -505,13 +504,66 @@ func TestAReadThatGetsAnotherReadsAnswerIsAskedAgain(t *testing.T) {
 				w.Known("session", store(t, js, "session", gap)[1], 0)
 			}
 			crossed := &crossedReads{JetStreamContext: reads, other: other}
-			w.reads = crossed
+			w.mail.reads = crossed
 			c, m := gap()
 			got := send(t, w, c, m)
 			if standing := kinds(held(t, reads, "session")); got.Answer.Outcome != Stored || len(standing) != 1 || crossed.asked.Load() < 2 {
 				t.Fatalf("%s got the entry of another session: %+v after %d reads, and the mailbox holds %q; want the gap found once", tc.name, got, crossed.asked.Load(), standing)
 			}
 		})
+	}
+}
+
+func TestACopyGoesBehindAnEntryThatTheLeaderNeverGivesOut(t *testing.T) {
+	js, reads := clusterWriter(t)
+	stood := store(t, js, "session", messageUnder("log", 10, 1), messageUnder("log", 11, 1))
+	newest := stood[2]
+	for _, c := range []struct {
+		name     string
+		refusals int32
+		seq      uint64
+		stands   bool
+	}{{"nineteen_tries", 2 * 19, 11, true}, {"every_try", 1 << 20, 31, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := New(js, Config{MailboxID: "mailbox"})
+			defer closeWriter(t, w)
+			w.Known("session", stood[1], 0)
+			var asked atomic.Int32
+			w.mail.reads = checkedReads{reads, func() error {
+				if asked.Add(1) <= c.refusals {
+					return nats.ErrMsgNotFound
+				}
+				return nil
+			}}
+			message, m := messageUnder("log", c.seq, 1)()
+			got := send(t, w, message, m)
+			if got.Answer.Outcome != Stored || (got.Answer.Seq == newest) != c.stands || !c.stands && (got.Before != newest || got.Damaged != newest) || c.stands && got.Damaged != 0 {
+				t.Fatalf("with no read of entry %d in %s message %d ends as %+v, want it to stand once, in that entry: %t, or right behind it", newest, c.name, c.seq, got, c.stands)
+			}
+		})
+	}
+}
+
+func TestANewestEntryThatOneReadMissesIsReadAgain(t *testing.T) {
+	js, reads := clusterWriter(t)
+	stood := store(t, js, "session", messageUnder("log", 10, 1))
+	w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+		ack, err := js.PublishMsg(ctx, msg, opts...)
+		return ack, errors.Join(err, jetstream.ErrNoStreamResponse)
+	}}, Config{MailboxID: "mailbox"})
+	defer closeWriter(t, w)
+	w.Known("session", stood[1], 0)
+	var lookups atomic.Int32
+	w.mail.reads = checkedReads{reads, func() error {
+		if lookups.Add(1) == 1 {
+			return nats.ErrMsgNotFound
+		}
+		return nil
+	}}
+	c, m := messageUnder("log", 11, 1)()
+	got := send(t, w, c, m)
+	if standing := kinds(held(t, reads, "session")); got.Answer.Outcome != Stored || len(standing) != 2 {
+		t.Fatalf("the read of the newest entry after a lost answer found nothing at first: %+v, and the mailbox holds %q, want the copy found", got, standing)
 	}
 }
 
@@ -612,9 +664,9 @@ func TestStayChangeClearsTheRefusalFloor(t *testing.T) {
 	closeWriter(t, old)
 	w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
-	c, m = copyFor("session", contextID, 60)
+	c, m = copyFor("session", contextID, 100)
 	if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Answer.Seq != 1 {
-		t.Fatalf("present-stay refusal did not cover source 60: %+v", got)
+		t.Fatalf("present-stay refusal did not cover source 100: %+v", got)
 	}
 	c, m = copyFor("session", contextID, 51)
 	c.Change = 2
@@ -678,7 +730,7 @@ func TestInvalidHeaderDoesNotPublish(t *testing.T) {
 			case "mailbox-before":
 				w.Known(name, native.JSONSequenceMax+1, time.Now().UnixNano())
 			}
-			if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Err == nil {
+			if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Cause != InvalidCopy || got.Err == nil {
 				t.Fatalf("invalid header accepted: %+v", got)
 			}
 		})
@@ -754,7 +806,7 @@ func TestRefusalGapFloorCoversWaitingCopies(t *testing.T) {
 func TestGapFloorNeedsItsStayLogAndLostNumber(t *testing.T) {
 	js, reads := clusterWriter(t)
 	contextID := strings.Repeat("a", 64)
-	for _, name := range []string{"earlier-stay", "another-log", "unknown-last-lost", "missing-change", "bad-change"} {
+	for _, name := range []string{"earlier-stay", "another-log", "unknown-last-lost", "stored-before-the-message", "missing-change", "bad-change"} {
 		t.Run(name, func(t *testing.T) {
 			header := native.CopyHeader{MailboxID: "mailbox", LogID: "log", Change: 1, MessageID: strings.Repeat("a", 64), Kind: native.SessionLiveGap}
 			gap := native.FanoutGap{Reason: native.FanoutGapListChainBroken, LastLostLogSeq: 50, Since: 1}
@@ -791,9 +843,12 @@ func TestGapFloorNeedsItsStayLogAndLostNumber(t *testing.T) {
 			w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
 			defer closeWriter(t, w)
 			c, m := copyFor(name, contextID, 40)
+			if name == "stored-before-the-message" {
+				m.StoredAt = time.Now().Add(time.Hour).UnixNano()
+			}
 			got := send(t, w, c, m)
 			if name == "missing-change" || name == "bad-change" {
-				if got.Answer.Outcome != Unknown || got.Err == nil {
+				if got.Answer.Outcome != Unknown || got.Cause != RecoveryRequired || got.Err == nil {
 					t.Fatalf("bad gap header established a floor: %+v", got)
 				}
 				return

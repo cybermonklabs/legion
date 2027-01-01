@@ -40,12 +40,12 @@ func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T)
 
 	missing := []string{"the database has no validated checks of the stored keys"}
 	run("on a new database", 1, append([]string{"row security stays off"}, missing...), "on")
-	run("after the refusal", 0, append([]string{"row security is off", "Dispatch finds open:", "before row security is turned on:", "met its time limits for 24 hours", "before the first private project and the first limited person"}, missing...), "status")
+	run("after the refusal", 0, append([]string{"row security is off", "Dispatch finds open:", "before row security is turned on:", "one complete pass of the check that reads every table with rules as a request", "the times of one busy hour stood beside those of the same hour before", "every pod of Dispatch that ran when row security went on has ended", "before the first private project and the first limited person"}, missing...), "status")
 
 	exec(`update row_security_switch set turned_on_at = '2026-12-28T06:00:00Z'`)
 	run("half turned on", 0, []string{"row security is on since 2026-12-28T06:00:00Z", "run `envoy-dispatch row-security on` again"}, "status")
 	run("half turned on", 0, []string{"row security is on since 2026-12-28T06:00:00Z"}, "on")
-	run("once it is finished", 0, []string{"row security has been on for less than 24 hours", "each release that protects rows is in production", "no name in the database holds the project's key"}, "status")
+	run("once it is finished", 0, append([]string{"row security is on since 2026-12-28T06:00:00Z", "each release that protects rows is in production", "no name in the database holds the project's key"}, missing...), "status")
 
 	exec(`insert into people (email, member_kind) values ('dave@example.com', 'restricted')`)
 	run("beside a limited person", 1, []string{"row security stays as it is", "the person dave@example.com is limited"}, "off")

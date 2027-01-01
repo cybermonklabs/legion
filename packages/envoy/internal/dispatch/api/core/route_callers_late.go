@@ -14,11 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, limit, optional, path := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, CallerKindFactsOf(route.Caller.Kind).Path
-	personWrites := rule.Kind == CallerStepWriterForAPI
+	personWrites := rule.Kind == routing.CallerStepWriter
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
@@ -64,7 +66,7 @@ func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.Han
 		if !ok {
 			return
 		}
-		if rule.WritesAnotherSession(caller, r, func() (model.Actor, error) {
+		if WritesAnotherSession(rule, caller, r, func() (model.Actor, error) {
 			acting, _, err := s.ResolveBearerSession(r, caller, supplied)
 			return acting, err
 		}) {
@@ -77,7 +79,7 @@ func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.Han
 
 func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, CallerKindFactsOf(route.Caller.Kind).Path
-	issue := PatternNames(route.Pattern, "key")
+	issue := routing.PatternNames(route.Pattern, "key")
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
@@ -134,7 +136,13 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			return
 		}
 		addressed, err := RequestSessionID(r)
+		if rule.NativeSessionID {
+			addressed, err = requestNativeSessionID(r)
+		}
 		if err != nil {
+			if !rule.Refusal.IsZero() {
+				err = Errorf(apicode.InvalidInput, "%v", err)
+			}
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -161,11 +169,21 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 	}
 }
 
+func requestNativeSessionID(r *http.Request) (string, error) {
+	session := r.PathValue("session_id")
+	if !native.ValidNativeSessionID(session) {
+		return "", Errorf(apicode.InvalidSessionID,
+			"session_id %q is not a session id Envoy routes: 1 to %d bytes of letters, digits, -, /, _ and =",
+			session, native.NativeSessionIDMaxBytes)
+	}
+	return session, nil
+}
+
 func ActsForAnySession(caller model.Actor, human bool) bool {
 	return human || caller.Credential.Holds(model.ScopePerson)
 }
 
-func (rule CallerRule) WritesAnotherSession(caller model.Actor, path PathValues, named func() (model.Actor, error)) bool {
+func WritesAnotherSession(rule routing.Caller, caller model.Actor, path PathValues, named func() (model.Actor, error)) bool {
 	acting := caller
 	if !CredentialProvesSession(caller) {
 		var err error
@@ -228,10 +246,11 @@ func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.Han
 		}
 		admission := AdmittedIssueClose{Writer: writer}
 		if input.Reason != nil {
-			admission.Request = s.PrepareIssueClose(w, r, key, input, writer)
-			if admission.Request == nil {
+			request := s.PrepareIssueClose(w, r, key, input, writer)
+			if request == nil {
 				return
 			}
+			admission.Request, admission.Prepared = *request, true
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), AdmittedIssueCloseKey{}, admission)))
 	}
@@ -326,19 +345,6 @@ func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// OutsideTeam is where a request names the team of another project that it acts for. A route that
-// states one admits that project's proven daemon beside the daemon of the path's issue: a team of
-// another project takes a task by naming a team issue of its own project, then confirms, retires
-// and releases the attempt recorded with its project. The native handler still decides the team's
-// authority in its own transaction.
-type OutsideTeam int
-
-const (
-	OutsideTeamOfTake OutsideTeam = iota + 1
-	OutsideTeamOfRun
-	OutsideTeamWithAttempt
-)
-
 // executesOutsideTask reports whether a caller that is not the path issue's own daemon is the proven
 // daemon of the project that executes the task work the request names (OutsideTeam). Every other
 // caller, including a proven session that is no daemon, stays refused before anything is read.
@@ -349,14 +355,14 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 	}
 	defer AuthTimeOf(ctx).Span()()
 	switch route.OutsideTeam {
-	case OutsideTeamOfTake:
+	case routing.OutsideTeamOfTake:
 		decoded, read := DecodedV2(r)
 		if !read || !decoded.BodyRead {
 			return false, nil
 		}
 		take, ok := decoded.Body.(report.TaskTake)
 		return ok && take.TeamIssue != "" && take.TeamIssue != issue && LegionProjectOf(take.TeamIssue) == project, nil
-	case OutsideTeamOfRun:
+	case routing.OutsideTeamOfRun:
 		target, err := RunReportTargetOf(r)
 		if err != nil {
 			return false, nil
@@ -367,7 +373,7 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 		}
 		executing, _, err := TaskRunAuthority(ctx, pool, target.Issue, target.Run)
 		return err == nil && executing == project, err
-	case OutsideTeamWithAttempt:
+	case routing.OutsideTeamWithAttempt:
 		pool, err := s.ReadyPool()
 		if err != nil {
 			return false, err
@@ -380,7 +386,7 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 	return false, nil
 }
 
-func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, limit RouteBodyLimit, optional bool) (supplied *model.Actor, ok bool) {
+func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, limit routing.BodyLimit, optional bool) (supplied *model.Actor, ok bool) {
 	var body struct {
 		Actor *model.Actor `json:"actor"`
 	}

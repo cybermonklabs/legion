@@ -97,6 +97,7 @@ type followMail struct {
 	signedIn   bool
 	reads      bool
 	sign       uint64
+	isSigned   bool
 	first      listNumber
 	slept      bool
 	answerGaps []string
@@ -156,7 +157,14 @@ func (f *follows) state() listState {
 	return state
 }
 
+func (f *follows) hasDueChange(now time.Time) bool {
+	return slices.ContainsFunc(f.changes, func(c *followChange) bool { return !now.Before(c.at) && !f.isHeld(c) })
+}
+
 func (f *follows) goes(now time.Time) bool {
+	if f.awaitsIDs {
+		return false
+	}
 	switch f.state() {
 	case listEnds:
 		return !f.ended
@@ -164,7 +172,7 @@ func (f *follows) goes(now time.Time) bool {
 		return true
 	case listRests:
 		return f.call.number != 0 || f.restate.is || f.reconcile.is || f.names.isDue || f.foreignRights() || len(f.savedTopics()) > 0 && !now.Before(f.savedPause.until) ||
-			slices.ContainsFunc(f.changes, func(c *followChange) bool { return !now.Before(c.at) && !f.isHeld(c) })
+			f.hasDueChange(now)
 	}
 	return false
 }
@@ -223,7 +231,7 @@ func (f *follows) isChanged(number uint64, r *native.SessionListResult, now time
 }
 
 func (f *follows) takesIn(a *followAdoption) {
-	if a.result.ContextID == f.context {
+	if a.result.ContextID == f.context && !f.unsettled {
 		f.restate.is = false
 	}
 	if f.log != "" && f.log != a.result.List.LogID {
@@ -446,7 +454,7 @@ func (f *follows) mail() followMail {
 	m := followMail{
 		signedIn: f.online && !isHeld,
 		listDue:  f.signs.is && !state.isTheEnd(),
-		sign:     f.sign, first: f.first,
+		sign:     f.sign, first: f.first, isSigned: f.isSigned,
 		slept:         f.recovering != 0,
 		ownWaitsUntil: f.names.ownWaitsUntil(),
 		isEnding:      state.isTheEnd(), hasEnded: state == listEnds,

@@ -153,11 +153,13 @@ function changesIn(file: string): readonly string[] {
 type Send = (api: DispatchApiClient, bounds: WriteBounds) => Promise<unknown>;
 
 const DELETES: Readonly<Record<DeleteRoute, Send>> = {
-  "/api/v1/artifacts/{id}": (api, bounds) => api.deleteArtifact("artifact-1", bounds),
+  "/api/v1/artifacts/{id}": (api, bounds) =>
+    api.send({ method: "DELETE", path: "/api/v1/artifacts/artifact-1" }, bounds),
   "/api/v1/asks/{id}/followers/{session_id}": (api, bounds) =>
     api.send(askFollowerRequest("ask-1", "planner"), bounds),
   "/api/v1/issues/{key}/claim": (api, bounds) => api.releaseIssueClaim("CORE-1", bounds),
   "/api/v1/projects/{key}/legion/daemon": (api, bounds) => api.deleteLegionDaemon("CORE", bounds),
+  "/api/v2/artifacts/{id}": (api, bounds) => api.deleteArtifact("artifact-1", bounds),
   "/api/v2/artifacts/{id}/subscribers/{session_id}": (api, bounds) =>
     api.unsubscribeArtifactSession("artifact-1", "planner", bounds),
   "/api/v2/comments/{id}": (api, bounds) => api.send(deleteCommentRequest("comment-1"), bounds),
@@ -196,18 +198,9 @@ const CHANGES: Readonly<Record<string, Send>> = {
     api.send(projectAccessPersonRequest("CORE", "bob@example.com", true), bounds),
   "PUT /api/v2/projects/{}/architecture-sources/{}/{}": (api, bounds) =>
     api.putArchitectureSource("CORE", "acme/infra", { branch: "main" }, bounds),
-  "PUT /api/v2/settings/delivery": (api, bounds) =>
-    api.putDeliverySettings(
-      {
-        deploy_repo: "acme/widgets",
-        deploy_workflow_path: "deploy.yml",
-        population_authors: ["octocat"],
-        pr_checks_workflow_path: "checks.yml",
-        production_job_names: ["release"],
-      },
-      bounds
-    ),
 };
+
+const REPEATED_FROM_A_KEPT_WRITE_ONLY = ["DELETE /api/v1/artifacts/{}"];
 
 const PASSED_ON = [
   "? ? in api/client.ts",
@@ -229,7 +222,11 @@ test("the calls above are every DELETE, and every PUT to /api/v2, in the web app
   const unread = found.filter((change) => change.startsWith(`${UNREAD} ${UNREAD} `));
   expect(unread.sort()).toEqual(PASSED_ON);
   const read = new Set(found.filter((change) => !unread.includes(change)));
-  expect([...read].sort()).toEqual(Object.keys(CHANGES).sort());
+  expect([...read].sort()).toEqual(
+    Object.keys(CHANGES)
+      .filter((change) => !REPEATED_FROM_A_KEPT_WRITE_ONLY.includes(change))
+      .sort()
+  );
 });
 
 test("each PUT and DELETE to /api/v2 carries its press's key exactly where the server reads one", async () => {
@@ -256,7 +253,7 @@ test("each PUT and DELETE to /api/v2 carries its press's key exactly where the s
     expect(request.key, change).toBe(reads ? `press of ${change}` : null);
     if (!reads) withoutKey.push(change);
   }
-  expect(withoutKey).toEqual(["PUT /api/v2/settings/delivery"]);
+  expect(withoutKey).toEqual([]);
 });
 
 test.each([

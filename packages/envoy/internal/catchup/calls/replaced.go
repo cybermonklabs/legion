@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/forms"
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
@@ -25,15 +24,8 @@ const (
 	takenMax    = 1000
 )
 
-func memberOf(rights native.CanonicalScope) visible.Member {
-	if rights.Member == native.TokenMemberFull {
-		return visible.FullMember
-	}
-	return visible.LimitedMember
-}
-
 func readerOf(at lists.State, scope native.CanonicalScope, known lists.Names, here []string) visible.Reader {
-	reader := visible.ReaderOf(at.Session, scope, memberOf(scope))
+	reader := visible.ReaderOf(at.Session, scope)
 	reader.Addressed, reader.Replaced = slices.Clone(at.Record.Unfinished), slices.Clone(here)
 	for _, name := range known.Sessions {
 		reader.Addressed = append(reader.Addressed, name.Session)
@@ -56,6 +48,7 @@ func leadingHere(read []replaced) (names []string) {
 type replaced struct {
 	Session  string
 	At       lists.Reading
+	End      mailrules.ChainEnd
 	Here     bool
 	Passed   bool
 	turning  bool
@@ -75,11 +68,13 @@ func (c *Calls) settleReplaced(ctx context.Context, store *stores.Store, own lis
 	return c.follows(ctx, store, own, names, c.putRight)
 }
 
-type howToRead func(ctx context.Context, store *stores.Store, session string, read func() (lists.Reading, error)) (lists.Reading, error)
+type readsOne func(ctx context.Context) (lists.Reading, error)
+
+type howToRead func(ctx context.Context, store *stores.Store, session string, read readsOne) (lists.Reading, error)
 
 func (c *Calls) follows(ctx context.Context, store *stores.Store, own lists.State, names []string, by howToRead) ([]replaced, error) {
 	out, err := gather(ctx, names, func(ctx context.Context, name string) (replaced, error) {
-		at, err := by(ctx, store, name, func() (lists.Reading, error) {
+		at, err := by(ctx, store, name, func(ctx context.Context) (lists.Reading, error) {
 			return c.settings.Keeper.Finished(ctx, store, name, &own)
 		})
 		return replaced{Session: name, At: at}, err
@@ -87,26 +82,11 @@ func (c *Calls) follows(ctx context.Context, store *stores.Store, own lists.Stat
 	if err != nil {
 		return nil, err
 	}
-	links := map[string]link{own.Session: linkOf(own)}
+	links := map[string]lists.Link{own.Session: lists.LinkOf(own)}
 	for _, each := range out {
-		links[each.Session] = linkOf(each.At.State)
+		links[each.Session] = lists.LinkOf(each.At.State)
 	}
-	for next := beyond(links); len(next) != 0; next = beyond(links) {
-		found, err := gather(ctx, next, func(ctx context.Context, name string) (link, error) {
-			at, err := by(ctx, store, name, func() (lists.Reading, error) {
-				at, err := c.settings.Keeper.Copied(ctx, store, name, own)
-				return lists.Reading{State: at}, err
-			})
-			return linkOf(at.State), err
-		})
-		if err != nil {
-			return nil, err
-		}
-		for _, each := range found {
-			links[each.Session] = each
-		}
-	}
-	if err := c.stoodTogether(ctx, store, links); err != nil {
+	if err := c.readLinks(ctx, store, own, links, beyond(links), by); err != nil {
 		return nil, err
 	}
 	for i := range out {
@@ -117,13 +97,32 @@ func (c *Calls) follows(ctx context.Context, store *stores.Store, own lists.Stat
 	return out, nil
 }
 
-func (c *Calls) asItStands(_ context.Context, _ *stores.Store, _ string, read func() (lists.Reading, error)) (lists.Reading, error) {
-	return read()
+func (c *Calls) readLinks(ctx context.Context, store *stores.Store, own lists.State, links map[string]lists.Link, next []string, by howToRead) error {
+	for ; len(next) != 0; next = beyond(links) {
+		found, err := gather(ctx, next, func(ctx context.Context, name string) (lists.Link, error) {
+			at, err := by(ctx, store, name, func(ctx context.Context) (lists.Reading, error) {
+				at, err := c.settings.Keeper.Copied(ctx, store, name, own)
+				return lists.Reading{State: at}, err
+			})
+			return lists.LinkOf(at.State), err
+		})
+		if err != nil {
+			return err
+		}
+		for _, each := range found {
+			links[each.Session] = each
+		}
+	}
+	return c.settings.Keeper.StoodTogether(ctx, store, links)
 }
 
-func (c *Calls) putRight(ctx context.Context, store *stores.Store, session string, read func() (lists.Reading, error)) (lists.Reading, error) {
-	at, err := read()
-	right := err == nil && !ofAnotherLog(at.State) && !turns(at.State)
+func (c *Calls) asItStands(ctx context.Context, _ *stores.Store, _ string, read readsOne) (lists.Reading, error) {
+	return read(ctx)
+}
+
+func (c *Calls) putRight(ctx context.Context, store *stores.Store, session string, read readsOne) (lists.Reading, error) {
+	at, err := read(ctx)
+	right := err == nil && !ofAnotherLog(at.State) && !at.State.Turning()
 	if right || err != nil && !errors.Is(err, lists.ErrBackup) {
 		return at, err
 	}
@@ -131,7 +130,7 @@ func (c *Calls) putRight(ctx context.Context, store *stores.Store, session strin
 	if err != nil {
 		return at, err
 	}
-	if at, err = read(); err == nil && (ofAnotherLog(at.State) || turns(at.State)) {
+	if at, err = read(ctx); err == nil && (ofAnotherLog(at.State) || at.State.Turning()) {
 		err = fmt.Errorf("%w: a replaced session's list has changed again since it was settled", lists.ErrChanged)
 	}
 	at.Gap = settled.Gap
@@ -140,72 +139,20 @@ func (c *Calls) putRight(ctx context.Context, store *stores.Store, session strin
 
 func ofAnotherLog(at lists.State) bool { return at.Newest != nil && at.Newest.LogID != at.Log.Name }
 
-func turns(at lists.State) bool {
-	return at.Copy.Writing != nil && mailrules.LeadsElsewhere(nodeOf(at.Session, at.NewestList), nodeOf(at.Session, at.WritingList))
-}
-
-func nodeOf(session string, list listentry.List) mailrules.HandoverNode {
-	node := mailrules.HandoverNode{Session: session, Known: true, OnNewPath: list.Ended != "move"}
-	if list.Handover != nil {
-		node.To = list.Handover.To
-	}
-	return node
-}
-
-type link struct {
-	mailrules.HandoverNode
-	entry   mailrules.ListEntry
-	lost    bool
-	turning bool
-	copyAt  stores.Record
-}
-
-func linkOf(at lists.State) link {
-	out := link{
-		HandoverNode: nodeOf(at.Session, at.NewestList), turning: turns(at), copyAt: at.CopyAt,
-		lost: at.Copy.Writing != nil && at.Copy.Writing.Why == string(lists.Lost),
-	}
-	if at.Newest != nil {
-		out.Number, out.FirstNumber, out.entry = at.Newest.Number, at.Newest.FirstNumber, *at.Newest
-	}
-	return out
-}
-
-func beyond(links map[string]link) (names []string) {
+func beyond(links map[string]lists.Link) (names []string) {
 	for _, each := range links {
 		if each.To == "" {
 			continue
 		}
 		if _, read := links[each.To]; !read {
-			links[each.To] = link{}
+			links[each.To] = lists.Link{}
 			names = append(names, each.To)
 		}
 	}
 	return names
 }
 
-func (c *Calls) stoodTogether(ctx context.Context, store *stores.Store, links map[string]link) error {
-	again := map[string]bool{}
-	for name, each := range links {
-		if links[each.To].To != "" {
-			again[name], again[each.To] = true, true
-		}
-	}
-	_, err := gather(ctx, slices.Collect(maps.Keys(again)), func(ctx context.Context, name string) (struct{}, error) {
-		read := links[name].copyAt
-		now, _, err := store.ReadListCopy(ctx, name)
-		if err != nil {
-			return struct{}{}, c.settings.Keeper.Failed(name, "the copy of the list was not read again", err)
-		}
-		if now.StoreID != read.StoreID || now.Value.Seq != read.Value.Seq {
-			return struct{}{}, fmt.Errorf("%w: a handover on the way of a replaced session", lists.ErrChanged)
-		}
-		return struct{}{}, nil
-	})
-	return err
-}
-
-func (r *replaced) leads(own lists.State, links map[string]link) error {
+func (r *replaced) leads(own lists.State, links map[string]lists.Link) error {
 	r.reader = own.Session
 	var nodes []mailrules.HandoverNode
 	lost, logs := false, map[string]bool{}
@@ -214,22 +161,22 @@ func (r *replaced) leads(own lists.State, links map[string]link) error {
 		at := links[next]
 		passed[next] = true
 		nodes = append(nodes, at.HandoverNode)
-		lost, r.turning = lost || at.lost, r.turning || at.turning && next != own.Session
+		lost, r.turning = lost || at.Lost, r.turning || at.Turning && next != own.Session
 		if at.To != "" {
-			logs[at.entry.LogID] = true
-			r.handover = at.entry
+			logs[at.Entry.LogID] = true
+			r.handover = at.Entry
 		}
 	}
-	way := mailrules.FollowHandovers(r.Session, nodes)
-	if !way.Known || len(logs) > 1 {
+	r.End = mailrules.FollowHandovers(r.Session, nodes)
+	if !r.End.Known || len(logs) > 1 {
 		return errors.New("calls: the way of a replaced session is not known")
 	}
-	r.Here = way.End == own.Session
+	r.Here = r.End.End == own.Session
 	facts := r.arrival()
 	if place := r.At.Place; place.LogID == own.Log.Name && !lost && !ofAnotherLog(r.At.State) {
 		facts.FanoutPassed = place.LogSeq
 	}
-	facts.Required = way.Places
+	facts.Required = r.End.Places
 	r.Passed = r.Here && mailrules.MailboxFinished(facts)
 	return nil
 }
@@ -251,6 +198,7 @@ func (r replaced) finished(now int64) (finished, butForQuestions bool, err error
 		return false, false, err
 	}
 	facts := r.arrival()
+	facts.MoveOpen = numbers.MoveLost != 0
 	facts.Place, facts.Newest = numbers.PlaceFor(true).Seq, newestIn(r.At.State)
 	facts.StoreChanged = numbers.MailboxID != "" && numbers.MailboxID != r.At.Mailboxes.Name
 	facts.GapsOpen, facts.LateOpen, facts.ReplayOpen = len(numbers.Gaps) != 0, len(numbers.Late) != 0, numbers.GivenAgain != nil

@@ -136,7 +136,12 @@ test("a list without room scrolls into the box around it, and gives up the heigh
   expect(cut.places()).toEqual({ field: 1, list: 119, listFoot: 200 });
 });
 
-test("where the text box and half the list do not both fit, the line being typed goes first", () => {
+test("a list with two fifths of its height free under the whole text box takes that room, and the text box stays whole", () => {
+  const { places } = drawn({ above: 100, field: 80, line: 50, list: 200, port: 162 });
+  expect(places()).toEqual({ field: 1, list: 81, listFoot: 162 });
+});
+
+test("where the text box and two fifths of the list do not both fit, the line being typed goes first", () => {
   const low = drawn({ above: 100, field: 200, line: 170, list: 200, port: 200 });
   expect(low.places()).toEqual({ field: -169, list: 169, listFoot: 200 });
   restores.splice(0).forEach((restore) => {
