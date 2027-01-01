@@ -1,13 +1,14 @@
 kind: Added
 body: |-
-  An administrator (`DISPATCH_ADMINS`) revokes any person's personal agent token with
-  `DELETE /api/v2/agent-tokens/{id}`, at a browser or with a credential that holds `person` and
-  `approve` and lists no project. Every other caller that holds both gets
-  `404 AGENT_TOKEN_NOT_FOUND`, whatever the id, and one that lacks a scope is refused before the id
-  is looked up. Each token now carries
-  `revoked_by`, the person whose revoke set `revoked_at` (migration
-  `20261231073900_agent_token_revoked_by`), null for a token revoked before it, and the token
-  list in Settings shows both.
+  An administrator (`DISPATCH_ADMINS`) who is a full member revokes any person's personal agent
+  token with `DELETE /api/v2/tokens/{id}`, at a browser or with a credential that holds `person` and
+  `approve`, lists no project and is no approve-only token. Every other caller that holds both
+  revokes at most their own tokens there, and gets `404 AGENT_TOKEN_NOT_FOUND` for any other id, one
+  that is no token included. A caller that lacks a scope is refused before the id is looked up. The
+  Settings page revokes there, and `DELETE /api/v2/me/agent-tokens/{id}` still answers, for pages
+  opened before the update. Each token now carries `revoked_by`, the person whose revoke set
+  `revoked_at` (migration `20261231073900_agent_token_revoked_by`), null for a token revoked before
+  it, and the token list in Settings shows both.
 
   A personal token that lists projects now neither makes nor widens a writing token that lists none.
   `POST /api/v1/me/agent-tokens` and `POST /api/v2/me/agent-tokens` answer it

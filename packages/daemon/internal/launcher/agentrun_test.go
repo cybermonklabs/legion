@@ -131,12 +131,12 @@ func TestTheStateSaysWhenNobodyCanListTheReports(t *testing.T) {
 func TestTheStateCountsTheReportsThatWaitOnTheDisk(t *testing.T) {
 	t.Parallel()
 	out := &lockedBuffer{}
-	m := &manager{role: "tester", cfg: Config{StateHome: t.TempDir()}, requests: map[string]request{}, writer: shimwire.NewWriter(out)}
+	m := &manager{role: "tester", cfg: Config{StateHome: t.TempDir(), PaneDispatch: noPaneLogin}, requests: map[string]request{}, writer: shimwire.NewWriter(out)}
 	saved := filepath.Join(m.stateHome(), agentSavedDir)
 	if err := os.MkdirAll(saved, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for name, content := range map[string]string{"sent.json": "{}", "sent.answer.json": "{}", "waits.json": "{}"} {
+	for name, content := range map[string]string{"sent.json": leftReport, "sent.answer.json": "{}", "waits.json": leftReport} {
 		if err := os.WriteFile(filepath.Join(saved, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
