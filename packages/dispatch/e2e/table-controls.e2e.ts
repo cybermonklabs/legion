@@ -675,9 +675,9 @@ test("the three parameters this change adds ride in the address and survive a re
   await expect(control(peekBar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
   await expect(control(peekBar, CONTROL.chip), "a chip stands in the drawer's line").toHaveCount(0);
   await expect(
-    (await openFilterPanel(page, peek)).getByRole("button", { name: REMOVE_CHIP }),
+    (await openFilterPanel(page, peek)).getByRole("button", { name: "Filter by type" }),
     "the drawer's Filter panel does not list its narrowing"
-  ).toHaveCount(1);
+  ).toContainText("Question");
   await closeControlPanel(peek);
   expect(page.url(), "the drawer wrote its narrowing into the page's address").toBe(before);
 });
