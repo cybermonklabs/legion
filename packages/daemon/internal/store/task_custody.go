@@ -422,17 +422,18 @@ type SavedTaskLaunch struct {
 	RecoveryNotice    string
 	Settled           bool
 	ExecutionModel    *string
+	SandboxWorktree   string
 }
 
 const taskLaunchColumns = `l.issue, l.task_key, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text,
-	l.claim_token, l.session, l.process_generation, l.process_locator, l.ended_at, l.execution_ended_at, l.scope_end, l.recovery_notice, l.settled`
+	l.claim_token, l.session, l.process_generation, l.process_locator, l.ended_at, l.execution_ended_at, l.scope_end, l.recovery_notice, l.settled, l.sandbox_worktree`
 
 const taskLaunchRows = `select ` + taskLaunchColumns + ` from task_agent_launches l `
 
 func readTaskLaunch(row pgx.Row) (SavedTaskLaunch, error) {
 	var l SavedTaskLaunch
 	err := row.Scan(&l.Issue, &l.Task, &l.Attempt, &l.Launch, &l.TeamRun, &l.BindingID, &l.Claim,
-		&l.Session, &l.ProcessGeneration, &l.ProcessLocator, &l.EndedAt, &l.ExecutionEndedAt, &l.ScopeEnd, &l.RecoveryNotice, &l.Settled)
+		&l.Session, &l.ProcessGeneration, &l.ProcessLocator, &l.EndedAt, &l.ExecutionEndedAt, &l.ScopeEnd, &l.RecoveryNotice, &l.Settled, &l.SandboxWorktree)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SavedTaskLaunch{}, nil
 	}
@@ -445,6 +446,24 @@ func (s *Store) LatestTaskLaunch(ctx context.Context, issue, task, attempt strin
 			order by l.launch desc limit 1`, issue, task, attempt))
 	})
 	return launch, launch.BindingID != "", err
+}
+
+// FirstSandboxTaskWorktree returns the checkout from the attempt's first recorded Sandbox
+// process or retained legacy session. Nil means no such record, and an empty name means the shared issue copy.
+func (s *Store) FirstSandboxTaskWorktree(ctx context.Context, launch claim.TaskLaunch) (*string, error) {
+	return ReadOnly(ctx, s.pool, "read the task attempt's first Sandbox checkout", func(ctx context.Context, tx pgx.Tx) (*string, error) {
+		var name string
+		err := tx.QueryRow(ctx, `select l.sandbox_worktree from task_agent_launches l
+			where l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid
+			  and (l.process_locator is null and l.session <> '' or
+			       l.process_locator->>'runtime' = 'sandbox' and exists (select 1 from claim_launches c
+			           where c.claim = l.claim_token and c.generation = l.process_generation))
+			order by l.launch limit 1`, launch.Issue, launch.Task, launch.Attempt).Scan(&name)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return &name, err
+	})
 }
 
 // AttemptLaunch reads one launch of an attempt, and false where the daemon never recorded it.
@@ -602,7 +621,7 @@ func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, 
 
 func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0
+		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0, sandbox_worktree = ''
 			from claims c where c.token = l.claim_token and c.token = $7 and c.generation = $8 and $8 > 0
 			and c.issue = l.issue and c.locator is null and c.state = any($9)
 			and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4
@@ -798,10 +817,10 @@ func (s *Store) ReadTaskLaunch(ctx context.Context, launch claim.TaskLaunch, tea
 func readSavedTaskLaunch(ctx context.Context, tx pgx.Tx, launch claim.TaskLaunch, team string) (SavedTaskLaunch, error) {
 	saved := SavedTaskLaunch{TaskLaunch: launch, TaskLaunchProof: claim.TaskLaunchProof{TeamRun: team}}
 	err := tx.QueryRow(ctx, `select binding_id::text, claim_token, session, process_generation, process_locator, ended_at, execution_ended_at, scope_end, recovery_notice,
-		settled, execution_model from task_agent_launches where issue = $1 and attempt = $2::uuid and launch = $3 and team_run = $4::uuid and task_key = $5`,
+		settled, execution_model, sandbox_worktree from task_agent_launches where issue = $1 and attempt = $2::uuid and launch = $3 and team_run = $4::uuid and task_key = $5`,
 		launch.Issue, launch.Attempt, launch.Launch, team, launch.Task).
 		Scan(&saved.BindingID, &saved.Claim, &saved.Session, &saved.ProcessGeneration, &saved.ProcessLocator, &saved.EndedAt, &saved.ExecutionEndedAt, &saved.ScopeEnd, &saved.RecoveryNotice,
-			&saved.Settled, &saved.ExecutionModel)
+			&saved.Settled, &saved.ExecutionModel, &saved.SandboxWorktree)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SavedTaskLaunch{}, ErrTaskCustodyChanged
 	}
@@ -857,7 +876,10 @@ func lockTaskClaim(ctx context.Context, tx pgx.Tx, worker claim.Token) error {
 }
 
 func bindTaskProcess(ctx context.Context, tx pgx.Tx, saved SavedTaskLaunch, generation uint64, loc *runtime.Locator) error {
-	tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = $5, process_locator = coalesce(l.process_locator, $9::jsonb, c.locator)
+	tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = $5, process_locator = coalesce(l.process_locator, $9::jsonb, c.locator),
+		sandbox_worktree = coalesce(nullif($10::text, ''), nullif(l.sandbox_worktree, ''),
+			(select p.sandbox_worktree from task_agent_launches p where p.claim_token = l.claim_token
+			 and p.process_generation = $5 and p.sandbox_worktree <> '' limit 1), '')
 		from claims c, task_issue_custody team join issues i on i.key = team.issue
 		where c.token = l.claim_token and c.issue = team.issue and c.generation = $5 and $5 > 0
 		  and team.team_run = l.team_run
@@ -876,7 +898,7 @@ func bindTaskProcess(ctx context.Context, tx pgx.Tx, saved SavedTaskLaunch, gene
 		  and not exists (select 1 from task_agent_launches held where held.claim_token = l.claim_token
 		    and held.binding_id <> l.binding_id and held.ended_at is null and held.process_generation > 0
 		    and (held.issue <> c.issue or l.issue <> c.issue))`,
-		saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.Task, saved.TeamRun, saved.Claim, loc)
+		saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.Task, saved.TeamRun, saved.Claim, loc, saved.SandboxWorktree)
 	if err == nil && tag.RowsAffected() != 1 {
 		return ErrTaskCustodyChanged
 	}
