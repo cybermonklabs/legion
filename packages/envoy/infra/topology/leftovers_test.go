@@ -56,14 +56,16 @@ func startLeftoverHub(t *testing.T) (*commandHub, string) {
 	return &commandHub{url: url, adminConn: conn, admin: js, seedFile: seedFile}, earlierSeedFile
 }
 
-func (h *commandHub) addRevisions(t *testing.T, reader string) {
+func (h *commandHub) addRevisions(t *testing.T, readers ...string) {
 	t.Helper()
 	_, err := h.admin.AddStream(&nats.StreamConfig{Name: revisions, Subjects: []string{"envoy.ci.revisions.>"}, Retention: nats.InterestPolicy, Discard: nats.DiscardNew, Storage: nats.FileStorage, Replicas: 3})
 	require.NoError(t, err)
 	testnats.AwaitStreamCopies(t, h.admin, revisions, 3)
-	_, err = h.admin.AddConsumer(revisions, &nats.ConsumerConfig{Durable: reader, AckPolicy: nats.AckExplicitPolicy, Replicas: 3})
-	require.NoError(t, err)
-	testnats.AwaitConsumerCopies(t, h.admin, revisions, reader, 3)
+	for _, reader := range readers {
+		_, err = h.admin.AddConsumer(revisions, &nats.ConsumerConfig{Durable: reader, AckPolicy: nats.AckExplicitPolicy, Replicas: 3})
+		require.NoError(t, err)
+		testnats.AwaitConsumerCopies(t, h.admin, revisions, reader, 3)
+	}
 }
 
 func (h *commandHub) waitOnRevisions(t *testing.T) {
@@ -122,6 +124,11 @@ func TestTopologyDeletesTheLeftoverStreamOnlyIfItWasNeverUsed(t *testing.T) {
 	t.Run("it_has_another_reader", func(t *testing.T) {
 		h.addRevisions(t, "other")
 		leaves(t, stays+"it has a reader besides "+revisionsReader+" (consumer_count 1)")
+		drop(t)
+	})
+	t.Run("it_has_another_reader_beside_its_own", func(t *testing.T) {
+		h.addRevisions(t, revisionsReader, "other")
+		leaves(t, stays+"it has a reader besides "+revisionsReader+" (consumer_count 2)")
 		drop(t)
 	})
 	t.Run("the_auth_service_is_of_an_earlier_release", func(t *testing.T) {
