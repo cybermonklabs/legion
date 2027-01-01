@@ -7667,17 +7667,21 @@ impl<'a> Engine<'a> {
             let own = &notes[0][before.len()..];
             !alone.contains(note) && (own.contains(note) || notes[1..].iter().any(|list| list.contains(note)))
         };
-        // What the run said by digest that it got for the question of a note: nothing, the answer of the note alone, or another.
+        // What the run said by digest that it got for each question: one answer, or none that is the only one. A unit can ask of
+        // tens of thousands of files, so they are gone through once.
+        let mut told: Map<QuestionNo, Option<&Answer>> = Map::default();
+        let own = notes[0][before.len()..].iter().chain(notes[1..].iter().flat_map(|list| list.iter()));
+        for note in own.filter(|one| !alone.contains(*one)) {
+            let one = self.store.facts.notes.get(*note);
+            let only = told.entry(one.question).or_insert(Some(&one.answer));
+            if *only != Some(&one.answer) {
+                *only = None;
+            }
+        }
+        // Of the question of a note: nothing, the answer of the note alone, or another.
         let said = |note: &NoteNo| {
-            let facts = &self.store.facts;
-            let of = facts.notes.get(*note);
-            let own = notes[0][before.len()..].iter().chain(notes[1..].iter().flat_map(|list| list.iter()));
-            let mut said = own
-                .filter(|one| !alone.contains(*one))
-                .map(|one| facts.notes.get(*one))
-                .filter(|one| one.question == of.question)
-                .peekable();
-            said.peek().is_some().then(|| said.all(|one| one.answer == of.answer))
+            let one = self.store.facts.notes.get(*note);
+            told.get(&one.question).map(|only| *only == Some(&one.answer))
         };
         for note in alone.iter().chain(&before) {
             let (question, is_before) = (self.store.facts.notes.get(*note).question, before.contains(note));
