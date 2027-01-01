@@ -160,52 +160,77 @@ def tracked_directories():
     return frozenset(path.rsplit("/", i)[0] for path in tracked_paths() for i in range(1, path.count("/") + 1))
 
 
-def workspace_manifests():
-    """Each workspace package of the root package.json's workspaces, by its name: (directory, manifest)."""
-    manifests = {}
-    for directory in json.loads((ROOT / "package.json").read_text())["workspaces"]:
-        if any(character in directory for character in "*?[{!"):
-            raise AssertionError(f"the root package.json's workspaces hold the pattern {directory}, which this walk does not expand")
-        manifest = json.loads((ROOT / directory / "package.json").read_text())
-        manifests[manifest["name"]] = (directory, manifest)
-    return manifests
+@lru_cache(maxsize=None)
+def bun_lock():
+    """Bun's resolution of the committed manifests: the lock that real Bun, the one .bun-version pins (LEGION_BUN),
+    writes (`bun install --lockfile-only`) from copies of the root package.json, bun.lock, each workspace's
+    package.json and each patch the root applies, as Bun parses it. Bun writes the lock from the manifests, so a
+    dependency a manifest adds is in it whether or not the committed bun.lock holds it: `bun install
+    --frozen-lockfile` passes a bun.lock that lacks an added `workspace:*` dependency. A manifest Bun cannot
+    resolve fails it, and so does one Bun resolves only through the registry (a folder dependency), which a Bazel
+    test cannot reach."""
+    bun = runfile("LEGION_BUN", shutil.which("bun") or "bun")
+    root = json.loads((ROOT / "package.json").read_text())
+    patterns = [directory for directory in root["workspaces"] if any(character in directory for character in "*?[{!")]
+    if patterns:
+        raise AssertionError(f"the root package.json's workspaces hold the patterns {patterns}, which this test does not copy for Bun")
+    inputs = ["package.json", "bun.lock", *(f"{directory}/package.json" for directory in root["workspaces"]),
+              *root.get("patchedDependencies", {}).values()]
+    with tempfile.TemporaryDirectory() as name:
+        scratch = Path(name)
+        for path in inputs:
+            (scratch / "tree" / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / path, scratch / "tree" / path)
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(scratch), "TMPDIR": str(scratch), "DO_NOT_TRACK": "1",
+               "BUN_INSTALL_CACHE_DIR": str(scratch / "cache"), "XDG_CACHE_HOME": str(scratch / "cache")}
+        install = subprocess.run([bun, "install", "--lockfile-only", "--ignore-scripts"], cwd=scratch / "tree", env=env,
+                                 capture_output=True, text=True)
+        if install.returncode:
+            raise AssertionError(f"{bun} install --lockfile-only could not resolve the committed manifests: "
+                                 f"{install.stdout}{install.stderr}")
+        parsed = subprocess.run([bun, "-e", 'process.stdout.write(JSON.stringify(require("./bun.lock")))'],
+                                cwd=scratch / "tree", env=env, capture_output=True, text=True)
+        if parsed.returncode:
+            raise AssertionError(f"{bun} could not read the lock it wrote: {parsed.stderr}")
+        return json.loads(parsed.stdout)
+
+
+def lock_keys(key, dependency):
+    """The keys under which Bun's lock may hold `dependency` of the package at `key`, nearest first: below `key`,
+    below each package `key` is nested in, then at the top."""
+    segments = re.findall(r"@[^/]+/[^/]+|[^/]+", key)
+    return [*("/".join([*segments[:depth], dependency]) for depth in range(len(segments), 0, -1)), dependency]
 
 
 def plugin_packages(family):
-    """The family's own package and each workspace package it depends on, through the others too.
-
-    Bun links a workspace package for every specifier it accepts for one (workspace:, a range or an exact
-    version the package's version meets, file: and link: paths), so the walk follows each dependency of every
-    kind whose name is a workspace package's, whatever its specifier, and each file:, link: or portal: path
-    that is a workspace's directory. A local path outside the workspaces, an npm: alias and a bundled
-    dependency list that names a workspace package fail it: it does not read them."""
-    manifests = workspace_manifests()
-    directories = {directory: name for name, (directory, _) in manifests.items()}
-    found, waiting = {}, ["@sjawhar/" + family.replace("_", "-")]
+    """The family's own workspace and each local package it is built from, through the others too: each
+    dependency of every kind that Bun's lock (bun_lock) resolves to a workspace (`<name>@workspace:<directory>`)
+    or to a local path (`file:`, `link:`), under any name and from any specifier."""
+    lock = bun_lock()
+    workspaces = lock["workspaces"]
+    start = next(directory for directory, record in workspaces.items() if record.get("name") == "@sjawhar/" + family.replace("_", "-"))
+    found, waiting = set(), [(workspaces[start]["name"], start, workspaces[start])]
     while waiting:
-        name = waiting.pop()
-        if name in found:
+        key, directory, record = waiting.pop()
+        if directory in found:
             continue
-        found[name], manifest = manifests[name]
-        for kind in ("bundleDependencies", "bundledDependencies"):
-            bundled = manifest.get(kind) or []
-            unread = [dependency for dependency in (bundled if isinstance(bundled, list) else manifest.get("dependencies", {}))
-                      if dependency in manifests]
-            if unread:
-                raise AssertionError(f"{name} bundles workspace packages under {kind}, which this walk does not read: {unread}")
+        found.add(directory)
         for kind in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
-            for dependency, specifier in manifest.get(kind, {}).items():
-                local = re.match(r"(?:file|link|portal):(.*)", specifier)
-                if local:
-                    directory = os.path.normpath(os.path.join(found[name], local[1]))
-                    if directory not in directories:
-                        raise AssertionError(f"{name} {kind} {dependency} is the local path {specifier}, no workspace's directory")
-                    dependency = directories[directory]
-                elif specifier.startswith("npm:") and re.match(r"npm:(@?[^@]+)", specifier)[1] in manifests:
-                    raise AssertionError(f"{name} {kind} {dependency} is the npm: alias {specifier}, which this walk does not read")
-                if dependency in manifests and dependency not in UNSHIPPED:
-                    waiting.append(dependency)
-    return set(found.values())
+            for dependency in record.get(kind, {}):
+                entry_key = next((candidate for candidate in lock_keys(key, dependency) if candidate in lock["packages"]), None)
+                if entry_key is None:
+                    raise AssertionError(f"Bun's lock holds no package for {kind} {dependency} of {key}")
+                entry = lock["packages"][entry_key]
+                name, resolution = re.fullmatch(r"(@?[^@]+)@(.*)", entry[0]).groups()
+                local = re.fullmatch(r"(?:workspace|file|link):(.*)", resolution)
+                if not local or name in UNSHIPPED:
+                    continue
+                path = os.path.normpath(local[1])
+                if path in workspaces:
+                    waiting.append((workspaces[path]["name"], path, workspaces[path]))
+                else:
+                    waiting.append((entry_key, path, entry[1] if len(entry) > 1 and isinstance(entry[1], dict) else {}))
+    return found
 
 
 def with_called(workflow, seen=None):
