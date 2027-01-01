@@ -474,6 +474,46 @@ func TestARefusedReplySubscriptionIsTheAnswerWhereTheConnectionIsLostBeforeTheFl
 	}
 }
 
+// TestADefiniteCallEndedByItsContextGivesTheRefusalOfItsAsksReplySubject asks on a connection whose user may
+// not subscribe to its inbox, and holds the ask after the server's refusal of its reply subscription came in
+// and before it publishes, as a flush held by the connection's lock would. DefiniteOn must give that refusal
+// when its context ends. It catches a DefiniteOn that at the end of its context reads only what its call
+// returned, and gives no answer for a refusal that its connection already holds.
+func TestADefiniteCallEndedByItsContextGivesTheRefusalOfItsAsksReplySubject(t *testing.T) {
+	t.Parallel()
+	seed, user := testnats.User(t)
+	_, url := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: user, Permissions: `{ subscribe: { deny: ["_INBOX.>"] } }`})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	held := make(chan error, 1)
+	got := definiteWithin(t, connectBudget, DialWith(url, testnats.SeedOption(t, seed)), func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		refusals := replyRefusalsOf(nc)
+		return askAdmitted(ctx, nc, &nats.Msg{Subject: "definite.heldask"}, nil, func() (func(), error) {
+			if err := nc.FlushWithContext(ctx); err != nil {
+				held <- err
+				return nil, err
+			}
+			for refusals.ofAsked() == nil {
+				select {
+				case <-ctx.Done():
+					held <- context.Cause(ctx)
+					return nil, context.Cause(ctx)
+				case <-time.After(time.Millisecond):
+				}
+			}
+			held <- nil
+			<-release
+			return nil, errors.New("the held ask was let go")
+		})
+	})
+	if err := testwait.Receive(t, "the ask to hold after the refusal came in", held); err != nil {
+		t.Fatalf("the refusal of the reply subscription did not come in before the ask was held: %v", err)
+	}
+	if !errors.Is(got.err, nats.ErrPermissionViolation) || errors.Is(got.err, ErrNoDefiniteAnswer) || !strings.Contains(got.err.Error(), `Subscription to "_INBOX.`) {
+		t.Fatalf("the definite call held past its context answered %v, %v, want the refusal of its ask's reply subscription", got.reply, got.err)
+	}
+}
+
 // TestDefiniteCallsOfOneDialWithAClientDialerKeepEachOthersConnections runs a definite call within
 // another, both through one DialWith whose options hold a natsconn.ClientDialer, and asks on the outer
 // call's connection once the inner call ended. The outer call must get its answer. It catches a DialWith

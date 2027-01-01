@@ -675,14 +675,14 @@ type DefiniteDial func(ctx context.Context, settings nats.Option) (*nats.Conn, e
 func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	var none T
 	refused := make(chan error, 1)
-	refusals := &replyRefusals{refused: map[string]error{}, ended: make(chan struct{})}
+	refusals := &replyRefusals{refused: map[string]error{}, asked: map[string]struct{}{}, ended: make(chan struct{})}
 	nc, err := dialWithin(ctx, dial, definiteSettings(refused, refusals))
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
 	definiteReplies.Store(nc, refusals)
 	defer definiteReplies.Delete(nc)
-	value, err := definiteVerdict(ctx, nc, refused, call)
+	value, err := definiteVerdict(ctx, nc, refused, refusals, call)
 	closed := make(chan struct{})
 	go func() {
 		nc.Close()
@@ -718,7 +718,7 @@ func dialWithin(ctx context.Context, dial DefiniteDial, settings nats.Option) (*
 	}
 }
 
-func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan error, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
+func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan error, refusals *replyRefusals, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	var none T
 	type answer struct {
 		value T
@@ -736,8 +736,11 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 	flushed := make(chan flush, 1)
 	startFlush := sync.OnceFunc(func() {
 		go func() {
-			denial := refusalOn(ctx, nc)
-			flushed <- flush{denial: denial, connected: nc.IsConnected()}
+			if denial := refusalOn(ctx, nc); denial != nil {
+				flushed <- flush{denial: denial}
+				return
+			}
+			flushed <- flush{connected: nc.IsConnected()}
 		}()
 	})
 	var got *answer
@@ -775,6 +778,9 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 					return none, f.denial
 				}
 			default:
+			}
+			if refusal := refusals.ofAsked(); refusal != nil {
+				return none, refusal
 			}
 			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 		}
@@ -850,6 +856,7 @@ var definiteReplies sync.Map
 type replyRefusals struct {
 	mu      sync.Mutex
 	refused map[string]error
+	asked   map[string]struct{}
 	ended   chan struct{}
 }
 
@@ -870,6 +877,26 @@ func (r *replyRefusals) refuse(err error) {
 	if _, seen := r.refused[refusal.subject]; !seen {
 		r.refused[refusal.subject] = err
 	}
+}
+
+func (r *replyRefusals) ask(reply string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.asked[reply] = struct{}{}
+}
+
+func (r *replyRefusals) ofAsked() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for reply := range r.asked {
+		if refusal, ok := r.refused[reply]; ok {
+			return refusal
+		}
+	}
+	return nil
 }
 
 func (r *replyRefusals) orRefusal(ctx context.Context, nc *nats.Conn, reply string, err error) error {
@@ -924,6 +951,7 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 		reply = prefix(nc) + rand.Text()
 	}
 	refusals := replyRefusalsOf(nc)
+	refusals.ask(reply)
 	replies, err := nc.SubscribeSync(reply)
 	if err != nil {
 		return nil, err
