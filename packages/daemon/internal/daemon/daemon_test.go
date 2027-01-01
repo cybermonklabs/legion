@@ -31,7 +31,6 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenfd"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -40,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -674,7 +674,7 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 			return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case servedBootCall(t, w, r, project):
-				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 					now := time.Now()
 					listed.CompareAndSwap(nil, &now)
 					list(w, r)
@@ -684,9 +684,9 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 			})
 		}
 	}
-	noIssues := func(w http.ResponseWriter, _ *http.Request) {
+	noIssues := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, "[]")
+		_ = json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{}))
 	}
 	daemonOverrides := func(t *testing.T) overrides {
 		o := fakeRuntime(fake.NewRuntime(), &built{})
@@ -833,43 +833,6 @@ func TestRunLogsTheLeakCheckLineAtBoot(t *testing.T) {
 			}
 			if got := strings.Count(logged.String(), leakCheckConfigured+`",`+named); got != tc.configured {
 				t.Fatalf("the boot logged the configured line naming %s %d times, want %d; log:\n%s", named, got, tc.configured, logged.String())
-			}
-		})
-	}
-}
-
-func TestRunLogsItsConsumerNamingModeBeforeAnyNATSConnect(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		mode consumernames.Mode
-		want string
-	}{
-		{name: "the default", want: "fixed"},
-		{name: "fixed", mode: consumernames.ModeFixed, want: "fixed"},
-		{name: "fresh", mode: consumernames.ModeFresh, want: "fresh"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := testConfig(t)
-			cfg.ConsumerNames = tc.mode
-			o := fakeRuntime(fake.NewRuntime(), &built{})
-			o.listen = nil
-			var logged strings.Builder
-			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o)); err == nil {
-				t.Fatal("run returned no error although another listener held its port")
-			}
-			var lines []map[string]any
-			for line := range strings.Lines(logged.String()) {
-				var fields map[string]any
-				if json.Unmarshal([]byte(line), &fields) == nil && fields["msg"] == consumerNamesLine {
-					lines = append(lines, fields)
-				}
-			}
-			if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["consumer_names"] != tc.want {
-				t.Fatalf("the boot's naming lines = %v, want one INFO line with consumer_names %s; log:\n%s", lines, tc.want, logged.String())
-			}
-			if strings.Contains(logged.String(), "connect Envoy NATS") {
-				t.Fatalf("the boot reached its NATS connect before it failed on its port, so this row cannot show the line comes first; log:\n%s", logged.String())
 			}
 		})
 	}
@@ -1916,7 +1879,12 @@ func (s *shim) send(frame shimwire.Frame) {
 
 func (s *shim) next() shimwire.Frame {
 	s.t.Helper()
-	if err := s.conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	return s.nextBefore(time.Now().Add(5 * time.Second))
+}
+
+func (s *shim) nextBefore(deadline time.Time) shimwire.Frame {
+	s.t.Helper()
+	if err := s.conn.SetReadDeadline(deadline); err != nil {
 		s.t.Fatalf("set the read deadline: %v", err)
 	}
 	line, err := s.lines.ReadBytes('\n')
@@ -1970,9 +1938,9 @@ func liveTreeBoard(t *testing.T, project string) string {
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case servedBootCall(t, w, r, project):
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		default:
@@ -2188,7 +2156,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		board := newLiveDispatch(t, project)
 		board.storedPlansOnly = true
 		return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key+"/events" && r.URL.Query().Has("after") {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/events" && r.URL.Query().Has("after") {
 				w.Header().Set("Content-Type", "application/json")
 				board.logAfter(key, r, w)
 				return
@@ -2196,7 +2164,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 			if servedBootCall(t, w, r, project) {
 				return
 			}
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key+"/events" && r.URL.Query().Has("ids") {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/events" && r.URL.Query().Has("ids") {
 				readsMu.Lock()
 				reads = append(reads, r.URL.Query().Get("ids"))
 				readsMu.Unlock()
@@ -2220,13 +2188,13 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				board.answerWorkflow(key, r, w)
 				return
 			}
-			if r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+key {
+			if r.Method == http.MethodPatch && r.URL.Path == "/api/v2/issues/"+key {
 				w.Header().Set("Content-Type", "application/json")
 				board.takeStatusWrite(key, r, w)
 				return
 			}
-			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
-				if !strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") && !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
+				if !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
 					t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				}
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -2242,7 +2210,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				}
 			})
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		})
@@ -2396,7 +2364,7 @@ func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
 			if servedBootCall(t, w, r, project) {
 				return
 			}
-			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
 				t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				return
 			}
@@ -2405,7 +2373,7 @@ func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		})
@@ -2448,15 +2416,12 @@ func workflowDispatch(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-		if !ofIssue {
-			key, ofIssue = strings.CutPrefix(r.URL.Path, "/api/v1/issues/")
-		}
 		issue, id, step := strings.Cut(key, "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
@@ -2474,7 +2439,7 @@ func workflowDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "external_links": []any{}}); err != nil {
 				t.Errorf("write Dispatch issue %s: %v", key, err)
 			}
-		case r.Method == http.MethodPut && step && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
+		case r.Method == http.MethodPut && ofIssue && step &&
 			issue != "" && !strings.Contains(issue, "/") && id != "" && !strings.Contains(id, "/"):
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{"id": id}); err != nil {
@@ -2542,8 +2507,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	if serveFixtureRank(t, w, r, project, nil) {
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") &&
-		strings.HasSuffix(r.URL.Path, "/gated-steps") {
+	if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
@@ -2557,20 +2521,25 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
+		strings.HasSuffix(r.URL.Path, "/role-failures") {
+		w.WriteHeader(http.StatusCreated)
+		return true
+	}
 	if r.Method != http.MethodGet {
 		return false
 	}
 	var body any
 	switch {
-	case strings.HasPrefix(r.URL.Path, "/api/v1/github/app-installation/"):
+	case strings.HasPrefix(r.URL.Path, "/api/v2/repositories/") && strings.HasSuffix(r.URL.Path, "/app-installation"):
 		body = map[string]bool{"installed": true}
-	case strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/") &&
-		!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/"), "/"):
+	case strings.HasPrefix(r.URL.Path, "/api/v2/artifacts/") &&
+		!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/"), "/"):
 		body = map[string]any{"approval": map[string]any{"state": "draft", "latest_version": 1}}
-	case strings.HasPrefix(r.URL.Path, "/api/v1/issues/") && strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Has("after"):
-		body = []any{}
-	case r.URL.Path == "/api/v1/projects":
-		body = []map[string]string{{"key": project}}
+	case strings.HasPrefix(r.URL.Path, "/api/v2/issues/") && strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Has("after"):
+		body = dispatchtest.Page(r.URL.Query(), []any{})
+	case r.URL.Path == "/api/v2/projects":
+		body = dispatchtest.Page(r.URL.Query(), []map[string]string{{"key": project}})
 	case r.URL.Path == "/api/v2/projects/"+project+"/rank-order":
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -2666,10 +2635,9 @@ func TestTheConfigCheckUnderTheDispatchBrokerRefusesABrokerPaneVariable(t *testi
 func TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{EnvoyTokenFile: "/var/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/var/run/legion/NATS_NKEY_SEED",
-		PrivateNameRulesFile: "/etc/legion/private-names.toml", PrivateNameRulesNamedBy: "private_name_rules_file",
 		GitOrigin: workspace.GitOrigin{Base: "https://git.example.test", CAFile: "/etc/legion/git-ca.pem"}}
 	names := launchSecretNames(cfg, lookup(nil))
-	if want := []string{"ENVOY_TOKEN", workspace.GitOriginCASecret, leakguard.RulesSecret, "NATS_NKEY_SEED"}; !slices.Equal(names, want) {
+	if want := []string{"ENVOY_TOKEN", workspace.GitOriginCASecret, "NATS_NKEY_SEED"}; !slices.Equal(names, want) {
 		t.Fatalf("launchSecretNames = %v, want %v, every launch secret of a daemon configured with each, in name order", names, want)
 	}
 	for _, name := range names {

@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
+import { documentRow } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { tabComesBackTo } from "../../__tests__/held-press";
@@ -13,7 +14,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { Artifact, IssueDetails } from "../../api/types";
+import type { Artifact, ArtifactV2, IssueDetails } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -210,7 +211,7 @@ test("the correction sends the rename and shows the new title with no reload", a
   );
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) => {
     stored = { ...stored, name: input.name };
-    return Promise.resolve(stored);
+    return Promise.resolve(documentRow(stored));
   });
   const view = renderPage(documentPath);
 
@@ -268,7 +269,7 @@ test("correcting the title back to one a stopped correction carried goes under i
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
     Promise.resolve([stored])
   );
-  const answers = new Map<string, Artifact>();
+  const answers = new Map<string, ArtifactV2>();
   const held = heldAnswers();
   let answering = false;
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input, bounds) => {
@@ -276,13 +277,13 @@ test("correcting the title back to one a stopped correction carried goes under i
     let answer = answers.get(key);
     if (answer === undefined) {
       stored = { ...stored, name: input.name };
-      answer = stored;
+      answer = documentRow(stored);
       answers.set(key, answer);
     }
     return answering
       ? held.answer(() => answer)
       : Promise.reject(
-          new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed to fetch"))
+          new NetworkError("/api/v2/artifacts/artifact-1", new TypeError("Failed to fetch"))
         );
   });
   const view = renderPage(documentPath);
@@ -328,7 +329,7 @@ test("a stopped correction reads the document again, so the heading shows the ti
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) => {
     stored = { ...stored, name: input.name };
     return Promise.reject(
-      new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/artifacts/artifact-1", new TypeError("Failed to fetch"))
     );
   });
   const view = renderPage(documentPath);
@@ -570,7 +571,7 @@ test("a refused delete shows the server's own sentence in the dialog and the doc
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
     expect(screen.getByRole("dialog", { name: "Delete Lauch notes?" })).toBe(dialog);
-    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
+    expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -593,7 +594,7 @@ test("a delete refused as deleted shows the server's words in the dialog", async
     const dialog = await deleteThrough(user);
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
-    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
+    expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -653,7 +654,7 @@ test("Delete after a stopped delete that landed takes the not-found as done", as
     if (!answering) {
       stored = [];
       return Promise.reject(
-        new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed to fetch"))
+        new NetworkError("/api/v2/artifacts/artifact-1", new TypeError("Failed to fetch"))
       );
     }
     if (stored.length === 0) {
@@ -781,7 +782,7 @@ test("a correction that lands with the focus still in its form gives the focus b
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) =>
     held.answer(() => {
       stored = { ...stored, name: input.name };
-      return stored;
+      return documentRow(stored);
     })
   );
   const view = renderPage(documentPath);
@@ -817,7 +818,7 @@ test("the title form's Cancel keeps the focus and closes nothing while the corre
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) =>
     held.answer(() => {
       stored = { ...stored, name: input.name };
-      return stored;
+      return documentRow(stored);
     })
   );
   const view = renderPage(documentPath);
@@ -857,7 +858,7 @@ test("a correction that lands after a live update took away the control the read
     held.answer(() => {
       const renamed = document({ name: input.name });
       stored = stored.map((each) => (each.id === renamed.id ? renamed : each));
-      return renamed;
+      return documentRow(renamed);
     })
   );
   const view = renderPage(documentPath);
@@ -905,12 +906,12 @@ test("after a stopped correction, the next document's page shows none of it and 
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((id, input) => {
     if (!answering) {
       return Promise.reject(
-        new NetworkError(`/api/v1/artifacts/${id}`, new TypeError("Failed to fetch"))
+        new NetworkError(`/api/v2/artifacts/${id}`, new TypeError("Failed to fetch"))
       );
     }
     stored = stored.map((each) => (each.id === id ? { ...each, name: input.name } : each));
     const renamed = stored.find((each) => each.id === id) ?? releaseNotes;
-    return held.answer(() => renamed);
+    return held.answer(() => documentRow(renamed));
   });
   const view = renderPage(documentPath);
   view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -962,7 +963,7 @@ test("a delete the reader stopped says Delete makes it again, not that it failed
   const user = userOnFakeClock();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
-    new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/artifacts/artifact-1", new TypeError("Failed to fetch"))
   );
   const view = renderPage(documentPath);
   view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -979,7 +980,7 @@ test("a delete the reader stopped says Delete makes it again, not that it failed
         stopped: new SendStoppedError(),
       })
     );
-    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
+    expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -991,7 +992,7 @@ test("a delete the reader stopped says Delete makes it again, not that it failed
 test("a closed issue refuses the correction and the delete on the document's own page", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
-  const renameArtifact = spyOn(api, "renameArtifact").mockResolvedValue(document());
+  const renameArtifact = spyOn(api, "renameArtifact").mockResolvedValue(documentRow(document()));
   const deleteArtifact = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
   const view = renderPage(documentPath, true);
 

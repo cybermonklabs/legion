@@ -2,6 +2,7 @@ package stream
 
 import (
 	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -78,9 +79,11 @@ type Answered struct {
 }
 
 type FinalTotals struct {
-	Claim      claim.Token
-	Generation uint64
-	Totals     shimwire.Totals
+	Claim       claim.Token
+	Generation  uint64
+	Totals      shimwire.Totals
+	StableSince time.Time
+	ObservedAt  time.Time
 }
 
 type Closed struct {

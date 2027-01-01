@@ -36,9 +36,11 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -180,16 +182,11 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
 		"/api/v1/artifacts/{id}/asks":                 "/api/v1/artifacts/" + c.runbook + "/asks",
-		"/api/v1/artifacts/{id}/blocks":               "/api/v1/artifacts/" + c.spec + "/blocks",
 		"/api/v1/artifacts/{id}/comments":             "/api/v1/artifacts/" + c.runbook + "/comments",
 		"/api/v1/artifacts/{id}/subscribers":          "/api/v1/artifacts/" + c.runbook + "/subscribers",
 		"/api/v1/artifacts/{id}/text":                 "/api/v1/artifacts/" + c.spec + "/text",
 		"/api/v1/asks/{id}":                           "/api/v1/asks/" + c.ask,
-		"/api/v1/broadcasts":                          "/api/v1/broadcasts",
-		"/api/v1/broadcasts/{id}":                     "/api/v1/broadcasts/" + c.broadcast,
-		"/api/v1/credential-grants":                   "/api/v1/credential-grants?approver=me",
 		"/api/v1/credential-requests":                 "/api/v1/credential-requests?approver=me",
-		"/api/v1/credentials/capabilities":            "/api/v1/credentials/capabilities",
 		"/api/v1/inbox":                               "/api/v1/inbox",
 		"/api/v1/issues":                              "/api/v1/issues",
 		"/api/v1/issues/{key}":                        "/api/v1/issues/" + c.issue,
@@ -205,18 +202,13 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
 		"/api/v1/issues/{key}/subscribers":            "/api/v1/issues/" + c.issue + "/subscribers",
 		"/api/v1/issues/{key}/summary":                "/api/v1/issues/" + c.issue + "/summary",
-		"/api/v1/me/agent-tokens":                     "/api/v1/me/agent-tokens",
 		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
 		"/api/v1/me/agreements":                       "/api/v1/me/agreements?limit=200",
 		"/api/v1/me/answers":                          "/api/v1/me/answers",
 		"/api/v1/me/asks/by-session":                  "/api/v1/me/asks/by-session",
-		"/api/v1/me/asks/waiting-count":               "/api/v1/me/asks/waiting-count",
 		"/api/v1/me/documents/{id}/read":              "/api/v1/me/documents/" + c.spec + "/read",
 		"/api/v1/me/replies":                          "/api/v1/me/replies",
 		"/api/v1/me/state":                            "/api/v1/me/state",
-		"/api/v1/people/{login}/nodes":                "/api/v1/people/" + shotPerson + "/nodes?limit=50&offset=0",
-		"/api/v1/priorities":                          "/api/v1/priorities",
-		"/api/v1/priorities/{id}/history":             "/api/v1/priorities/" + c.priority + "/history",
 		"/api/v1/projects":                            "/api/v1/projects",
 		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
 		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
@@ -225,15 +217,22 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/reference-reads":                     shotReferenceReads(c),
 		"/api/v1/reference-targets":                   apitest.ReferenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
-		"/api/v1/settings/architecture-sources":       "/api/v1/settings/architecture-sources",
-		"/api/v1/settings/delivery":                   "/api/v1/settings/delivery",
-		"/api/v1/settings/project-default-assignees":  "/api/v1/settings/project-default-assignees",
-		"/api/v1/signins":                             "/api/v1/signins",
 		"/api/v1/whoami":                              "/api/v1/whoami",
+		"/api/v2/artifacts/{id}":                      "/api/v2/artifacts/" + c.spec + "?include=text&include=blocks",
+		"/api/v2/broadcasts":                          "/api/v2/broadcasts",
+		"/api/v2/broadcasts/{id}":                     "/api/v2/broadcasts/" + c.broadcast,
+		"/api/v2/credential-grants":                   "/api/v2/credential-grants?limit=200&offset=0",
 		"/api/v2/me":                                  "/api/v2/me",
+		"/api/v2/me/agent-tokens":                     "/api/v2/me/agent-tokens?limit=200&offset=0",
 		"/api/v2/me/inbox":                            "/api/v2/me/inbox",
 		"/api/v2/me/push":                             "/api/v2/me/push",
+		"/api/v2/me/signins":                          "/api/v2/me/signins",
+		"/api/v2/nodes":                               "/api/v2/nodes?person=" + shotPerson + "&limit=50&offset=0",
+		"/api/v2/priorities":                          "/api/v2/priorities?limit=200&offset=0",
+		"/api/v2/priorities/{id}/acts":                "/api/v2/priorities/" + c.priority + "/acts?limit=200&offset=0&sort=at",
+		"/api/v2/projects":                            "/api/v2/projects?include=default_assignee&limit=200&offset=0",
 		"/api/v2/projects/{key}/artifacts":            "/api/v2/projects/" + c.project + "/artifacts?issue=none&limit=200&offset=0",
+		"/api/v2/settings/credential-broker":          "/api/v2/settings/credential-broker",
 	}
 }
 
@@ -267,7 +266,7 @@ func requireEveryMemberAnswered(t *testing.T, target string, response *httptest.
 	if err != nil {
 		t.Fatalf("GET %s: parse the query: %v", target, err)
 	}
-	answer := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, response)
+	answer := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response)
 	if len(answer.Items) != len(query["read"]) {
 		t.Errorf("GET %s: answered %d members, want one per read it names, %d: %s", target, len(answer.Items), len(query["read"]), response.Body.String())
 	}
@@ -377,14 +376,9 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 }
 
 func shotLiveViews(issue string) map[string]core.LiveView {
-	from, to := apitest.PipelineFixtureTime(26, 0, 0), apitest.PipelineFixtureTime(33, 0, 0)
-	at := apitest.PipelineFixtureTime(32, 12, 0)
 	return map[string]core.LiveView{
-		core.DeliveryLiveTimelineForTest: {DeliveryLiveView: testserver.TimelineRange(from, to, "")},
-		core.DeliveryLiveMeasuresForTest: {DeliveryLiveView: testserver.MeasuresRange(from, to, "")},
-		core.DeliveryLivePipelineForTest: {DeliveryLiveView: testserver.LivePipelineView(&at)},
-		core.LegionIssueViewForTest:      {DeliveryLiveView: core.DeliveryLiveView{Kind: core.LegionIssueViewForTest, Issue: apitest.IssueMember(issue)}},
-		api.LiveEventsViewForTest:        testserver.EventsView(),
+		core.LegionIssueViewForTest:  {DeliveryLiveView: core.DeliveryLiveView{Kind: core.LegionIssueViewForTest, Issue: apitest.IssueMember(issue)}},
+		access.LiveEventsViewForTest: testserver.EventsView(),
 	}
 }
 
@@ -410,7 +404,7 @@ func liveAnswer(t *testing.T, client *testserver.SocketClient, sub string) {
 			if frame.Sub == sub {
 				return
 			}
-		case api.LiveEventsStart:
+		case access.LiveEventsStart:
 			if frame.Sub == sub {
 				return
 			}
@@ -428,13 +422,13 @@ func liveAnswer(t *testing.T, client *testserver.SocketClient, sub string) {
 // shape the visual seed writes, as the dashboard sends it - signed in, with Dispatch-Trees: 1, on a
 // server whose listener roster is read uncached as the suite's is - and reads every statement each
 // read runs and every statement the work it detaches runs. It subscribes each live view kind the
-// list names on GET /ws/live, one at a time over the pipeline fixture, and reads every statement
+// list names on GET /ws/live, one at a time, and reads every statement
 // the pool runs from the subscribe to the view's first answer. It opens the spec's room as a page
 // does and closes it, once the service owes no settlement, and reads every statement the pool runs
 // meanwhile.
 //
 // Its positive controls: every read answers 200 and the reads store a display tree between them;
-// every live view answers, and the delivery views read the deploy runs; the room's load is seen;
+// every live view answers, and one of them reads the Legion settings of its project; the room's load is seen;
 // and two planted writes are named - a write run inside one listed read, by that read and its
 // table, and a person's edit in the room, by the room and the table it appends to - so a tracer
 // that saw nothing, or a check that names nothing, cannot pass.
@@ -452,8 +446,6 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	})
 	broker := apitest.NewFakeBrokerRig(t)
 	cookies, cookie := shotSignIn(t, database, traced)
-	// The server's document service runs on serverClock, a fake only the waits for nothing owed
-	// below move, so each settlement the corpus's writes arm runs in such a wait.
 	serverClock := clocktest.New(time.Now())
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:                  traced,
@@ -463,8 +455,6 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		Identity:               cookies,
 		DocumentClock:          serverClock,
 	})
-	// noneOwed reads the documents owed a settlement, for the waits that move the document clocks
-	// until no document is owed one, as the visual seed waits before any row draws.
 	noneOwed := func() ([]string, bool) {
 		owed := settlementsOwed(t, database)
 		return owed, len(owed) == 0
@@ -552,19 +542,17 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		t.Errorf("a write planted in GET /api/v1/projects was not named by the read and its table among %d statements: %v", len(ran), ran)
 	}
 
-	apitest.SeedPipelineFixture(t, database, apitest.PipelineSettings())
-	apitest.UpsertPR(t, database, apitest.HubPR(1, apitest.PipelineFixtureTime(32, 10, 0)))
 	socketServer := httptest.NewServer(handler)
 	testcleanup.Add(t, socketServer.Close)
 	client := testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(socketServer.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{"Cookie": {cookie.String()}}).ServedBy(database).Read()
-	runsRead := false
+	settingsRead := false
 	for _, kind := range listed.Live {
 		view, held := views[kind]
 		if !held {
 			continue
 		}
 		statements.Watch()
-		client.Send(t, api.LiveSubscribe{Type: "subscribe", Sub: kind, View: view})
+		client.Send(t, access.LiveSubscribe{Type: "subscribe", Sub: kind, View: view})
 		liveAnswer(t, client, kind)
 		testwait.Returns(t, "the work the live view "+kind+" detached to end", api.ServerDetachedForTest(served).Wait)
 		ran := statements.stop()
@@ -573,13 +561,13 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 			t.Error(violation)
 		}
 		record(shotLiveChannel, seen)
-		runsRead = runsRead || slices.ContainsFunc(ran, func(statement string) bool {
-			return strings.Contains(statement, "delivery_runs")
+		settingsRead = settingsRead || slices.ContainsFunc(ran, func(statement string) bool {
+			return strings.Contains(statement, "legion_settings")
 		})
-		client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe", Sub: kind})
+		client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe", Sub: kind})
 	}
-	if !runsRead {
-		t.Error("no live view read delivery_runs: the tracer saw none of the delivery views' work")
+	if !settingsRead {
+		t.Error("no live view read legion_settings: the tracer saw none of the Legion view's work")
 	}
 
 	roomClock := clocktest.New(time.Now())
@@ -614,8 +602,6 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	page.CloseAndWait(t)
 	apitest.AwaitStoredUpdates(t, database, corpus.spec, stored+1)
 	testwait.Returns(t, "the work the room's keystroke and close detached to end", api.ServerDetachedForTest(served).Wait)
-	// settleLastPeer took the settlement timer the keystroke armed on roomClock and settled before
-	// the close returned; this wait checks that no document is still owed a settlement.
 	apitest.AwaitSettledOn(t, "the room's keystroke to leave no document owed a settlement (the documents owed one)", noneOwed, serverClock, roomClock)
 	edited := statements.stop()
 	if !slices.ContainsFunc(violationsOnly(shotWriteViolations(shotRoomChannel, "the spec's room", edited)), func(violation string) bool {

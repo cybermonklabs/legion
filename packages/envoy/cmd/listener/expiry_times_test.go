@@ -3,11 +3,17 @@
 package main
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // serverTimes holds the times that a server tells, by each address at which a rig dials it.
@@ -61,4 +67,133 @@ func (c *randomTime) reach(now time.Time) {
 		return
 	}
 	c.leaps = append(c.leaps, randomLeap{from: from, ahead: ahead})
+}
+
+type frontRead struct {
+	First, Last, Messages     uint64
+	FirstTime                 time.Duration
+	Deleted                   []uint64
+	DeletedCount              int
+	EarlyDrop                 bool
+	Gone                      []string
+	Exists                    []bool
+	Consumer, Later           consumerRead
+	Next, Delivery, Delivered uint64
+	Looked                    bus.SessionLook
+}
+
+type consumerRead struct {
+	Position                bus.SessionPosition
+	AckPending, Redelivered int
+	Pending                 uint64
+}
+
+func (r *listenerRun) readConsumer(pending uint64) consumerRead {
+	r.t.Helper()
+	info := testwait.Until(r.t, fmt.Sprintf("the consumer to wait for no answer, with %d messages to hand out", pending), func() (*jetstream.ConsumerInfo, bool) {
+		info := r.rig.sessionConsumer(r.t, expirySession)
+		return info, info.NumAckPending == 0 && info.AckFloor.Consumer == info.Delivered.Consumer && info.NumPending == pending
+	})
+	position, err := r.rig.consumers.Position(testwait.Context(r.t), "", expirySession)
+	if err != nil {
+		r.t.Fatalf("read the consumer's position: %v", err)
+	}
+	position.Created, position.At = time.Time{}, time.Time{}
+	return consumerRead{Position: position, AckPending: info.NumAckPending, Redelivered: info.NumRedelivered, Pending: info.NumPending}
+}
+
+func (r *listenerRun) handOut(pull *natsgo.Subscription, count int) []*natsgo.Msg {
+	r.t.Helper()
+	handed, err := pull.Fetch(count, natsgo.Context(testwait.Context(r.t)))
+	if err != nil || len(handed) != count {
+		r.t.Fatalf("UNKNOWN: the server handed out %d messages, want %d: %v", len(handed), count, err)
+	}
+	return handed
+}
+
+func readPastFront(t *testing.T, end func(r *listenerRun, mail runMail)) (read frontRead) {
+	t.Helper()
+	r := newListenerRun(t, runPlaces)
+	ctx, client := testwait.Context(t), r.rig.harness.client
+	config := testnats.AwaitSettledStream(t, client.JS(), bus.Stream).Config
+	config.AllowMsgTTL = true
+	testnats.UpdateStream(t, client.JS(), config)
+	mail := r.store(5)
+	stays, err := client.JS().PublishMsg(&natsgo.Msg{Subject: r.rig.inbox(), Header: natsgo.Header{natsgo.MsgTTLHdr: {"never"}},
+		Data: marshalListenerEnvelope(t, listenerTestEnvelope(r.rig.inbox(), "expiry-run"))}, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("store a message that does not expire: %v", err)
+	}
+	name := r.rig.sessionConsumer(t, expirySession).Name
+	pull, err := client.JS().PullSubscribe("", "", natsgo.Bind(bus.Stream, name))
+	if err != nil {
+		t.Fatalf("pull from %s: %v", name, err)
+	}
+	if _, err := client.Conn.RequestWithContext(ctx, r.handOut(pull, 2)[0].Reply, []byte("-NAK")); err != nil {
+		t.Fatalf("hand a message back: %v", err)
+	}
+	r.handOut(pull, 1)
+
+	end(r, mail)
+
+	stream, err := client.ExpiryStream(ctx)
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	stayed, err := client.StoredMessageAtInTurn(ctx, stays.Sequence)
+	if err != nil {
+		t.Fatalf("read the message that does not expire: %v", err)
+	}
+	read = frontRead{First: stream.First, Last: stream.Last, Messages: stream.Messages, FirstTime: stream.FirstTime.Sub(stayed.Time), DeletedCount: stream.Deleted, EarlyDrop: stream.EarlyDrop}
+	if _, read.Deleted, err = client.DeletedSequences(ctx); err != nil {
+		t.Fatalf("read the stream's deleted sequences: %v", err)
+	}
+	for sequence := mail.first; sequence <= mail.last; sequence++ {
+		_, err := client.StoredMessageAtInTurn(ctx, sequence)
+		read.Gone = append(read.Gone, fmt.Sprint(err))
+		exists, err := client.StoredMessageExists(ctx, sequence)
+		if err != nil {
+			t.Fatalf("ask whether the message at %d is stored: %v", sequence, err)
+		}
+		read.Exists = append(read.Exists, exists)
+	}
+	read.Consumer = r.readConsumer(stream.Messages)
+	relayed, err := r.rig.deps.consumers.consumers.Pull(ctx, expirySession, name, nil)
+	if err != nil {
+		t.Fatalf("pull as a relay does: %v", err)
+	}
+	defer relayed.Stop()
+	next, err := relayed.Next(ctx)
+	if err != nil {
+		t.Fatalf("take the next message: %v", err)
+	}
+	if err := next.Ack(); err != nil {
+		t.Fatalf("answer the next message: %v", err)
+	}
+	read.Next, read.Delivery, read.Delivered = next.StreamSeq, next.ConsumerSeq, next.Delivered
+	read.Later = r.readConsumer(stream.Messages - 1)
+	go func() { _, _ = relayed.Next(t.Context()) }()
+	read.Looked = testwait.Until(t, "the server to say how far it has looked", func() (bus.SessionLook, bool) {
+		look := relayed.Looked()
+		return look, look != bus.SessionLook{}
+	})
+	return read
+}
+
+func TestAMessageDeletedAtTheFrontReadsAsAnExpiredOne(t *testing.T) {
+	t.Parallel()
+	expired := readPastFront(t, func(r *listenerRun, mail runMail) {
+		js := r.rig.harness.client.JS()
+		config := testnats.AwaitSettledStream(t, js, bus.Stream).Config
+		config.MaxAge, config.Duplicates = time.Second, time.Second
+		testnats.UpdateStream(t, js, config)
+		testwait.Until(t, "the messages to expire", func() (uint64, bool) {
+			first := r.front()
+			return first, first > mail.last
+		})
+	})
+	deleted := readPastFront(t, (*listenerRun).expire)
+	if want, got := string(mustJSON(t, expired)), string(mustJSON(t, deleted)); got != want {
+		t.Fatalf("a listener reads this past messages that were deleted:\n%s\nand this past messages that expired:\n%s", got, want)
+	}
 }

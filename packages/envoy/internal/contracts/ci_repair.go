@@ -15,21 +15,13 @@ const GithubCheckRun = "check_run"
 
 const GithubCheckSuite = "check_suite"
 
-const githubCIToken = "ci"
-
-const GithubCIRepair = "repair"
-
-func GithubCIRepairSubject(owner, repo string) string {
-	return GithubSubject(owner, repo, githubCIToken) + "." + GithubCIRepair
-}
-
 var dispatchCIEvents = []string{GithubWorkflowJob, GithubWorkflowRun, GithubCheckRun, GithubCheckSuite, GithubStatusKind}
 
 // DispatchCIFilterSubjects are the filter subjects of Dispatch's durable dispatch-ci on the
 // notification stream (bus.DispatchCIDurableConfig): its CI deliveries, receipts, and repair answers.
 // Each call returns a fresh slice.
 func DispatchCIFilterSubjects() []string {
-	prefix := GithubTopicPrefix + "*.*." + githubCIToken + "."
+	prefix := GithubTopicPrefix + "*.*." + GithubCIKind + "."
 	filters := make([]string, 0, len(dispatchCIEvents)+2)
 	for _, event := range dispatchCIEvents {
 		filters = append(filters, prefix+event+".>")
@@ -44,6 +36,27 @@ func CILaneKind(kind string) bool {
 }
 
 const CIRepairSource = "dispatch-repair"
+
+const BuildTargetReportsKind = "build_target_reports"
+
+const (
+	BuildTargetReportChunkBytes = 32 << 10
+	MaxBuildTargetReportChunks  = (1 << 30) / BuildTargetReportChunkBytes
+)
+
+// BuildTargetReportChunk is a byte range of the JSON batch from one accepted staging run.
+type BuildTargetReportChunk struct {
+	Run    string `json:"run"`
+	Digest string `json:"digest"`
+	Index  int    `json:"index"`
+	Count  int    `json:"count"`
+	Data   []byte `json:"data"`
+}
+
+// MessageID identifies a segment even when it is published again after a restart.
+func (c BuildTargetReportChunk) MessageID(repo string) string {
+	return fmt.Sprintf("build-target-reports:%s:%s:%s:%d", repo, c.Run, c.Digest, c.Index)
+}
 
 const (
 	RepairOverdue     = "overdue"

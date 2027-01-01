@@ -5,18 +5,24 @@ import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } fro
 import { bgTransparent, lineBoxFlush } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
+import { ROW_ATTRIBUTE } from "./row-name";
 import {
   BULLET,
   depthStyle,
   HERE_MARK,
   MARGIN_COLOUR,
   marginWord,
-  ROW_ATTRIBUTE,
   ROW_SPACE,
   rowDomId,
   SELECTED_FILL,
 } from "./TreeRow";
-import { kindsTyped, type Line, type LineKind, saysNeedsFailsWhen } from "./tree-lines";
+import {
+  holdsNoWords,
+  kindsTyped,
+  type Line,
+  type LineKind,
+  saysNeedsFailsWhen,
+} from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 const WRITING = dispatchWritingBox("conversation-composer", "comment");
@@ -45,6 +51,7 @@ const LINE_FILL: Record<LineKind, string> = {
 
 export interface LineHands {
   type(key: string, text: string): void;
+  holdDatePicker(key: string, open: boolean): void;
   typeNegative(key: string, text: string): void;
   keyDown(key: string, event: KeyboardEvent<HTMLTextAreaElement>): void;
   leave(key: string): void;
@@ -140,7 +147,7 @@ function TreeLineView({
       </span>
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css), and the words of a row are drawn at that size there too
-        className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6 ${live || line.kind === "post" ? "border-l-2 border-page-person pl-2.5" : ""}`}
+        className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6`}
         data-tree-words=""
       >
         {live ? (
@@ -155,6 +162,7 @@ function TreeLineView({
             look={LINE_LOOK}
             onBlur={leaveSoon}
             onChange={(change) => hands.type(line.key, change.body)}
+            onDatePickerOpenChange={(open) => hands.holdDatePicker(line.key, open)}
             onFocus={stay}
             onKeyDown={(event) => {
               const down = event.key === "ArrowDown";
@@ -171,7 +179,9 @@ function TreeLineView({
           />
         ) : (
           <span className="min-w-0 whitespace-pre-wrap text-page-ink [overflow-wrap:anywhere]">
-            {line.text}
+            {line.kind === "check" && line.text.trim() === "" && !holdsNoWords(line)
+              ? `${TREE_WORDS.failsWhen} ${line.negative}`
+              : line.text}
           </span>
         )}
         {typed.length === 0 ? null : (
@@ -244,13 +254,15 @@ function TreeLineView({
       >
         {marginWord(line.kind)}
       </span>
-      <span
-        aria-hidden
-        className={`col-start-3 row-start-2 mt-1 flex justify-end py-1 text-xs font-semibold @min-[600px]/tree:hidden ${MARGIN_COLOUR[line.kind]}`}
-        data-tree-narrow-kind=""
-      >
-        {marginWord(line.kind) ?? "\u00a0"}
-      </span>
+      {marginWord(line.kind) === null ? null : (
+        <span
+          aria-hidden
+          className={`col-start-3 row-start-2 mt-1 flex justify-end py-1 text-xs font-semibold @min-[600px]/tree:hidden ${MARGIN_COLOUR[line.kind]}`}
+          data-tree-narrow-kind=""
+        >
+          {marginWord(line.kind)}
+        </span>
+      )}
     </div>
   );
 }

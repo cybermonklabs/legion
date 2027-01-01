@@ -1,270 +1,76 @@
 package api
 
 import (
+	"cmp"
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/contracts"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
 
-func (s *server) followCommentThread(w http.ResponseWriter, r *http.Request) {
-	s.changeThreadFollower(w, r, true)
-}
-
-func (s *server) unfollowCommentThread(w http.ResponseWriter, r *http.Request) {
-	s.changeThreadFollower(w, r, false)
-}
-
-func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, follow bool) {
-	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
-		return
-	}
-	sessionID, actor, ok := s.askRoutes().Follower(w, r, follow)
-	if !ok {
-		return
-	}
-
-	ctx := r.Context()
-	var comment model.Comment
-	var own core.Owner
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if comment, err = s.LoadComment(ctx, tx, r.PathValue("id")); err != nil {
+func (s *server) followCommentThreadV2(w http.ResponseWriter, r *http.Request) {
+	var following conversations.CommentThreadFollower
+	if s.changeThreadFollowerV2(w, r, true, func(ctx context.Context, tx pgx.Tx, root, sessionID, stamped string) error {
+		followers, err := (&conversations.Server{Server: s.Server}).ReadCommentThreadFollowers(ctx, tx, root)
+		if err != nil {
 			return err
 		}
-		own = core.OwnerOf(comment.IssueKey, comment.ArtifactID)
-		return s.Deps.Events.LockOwners(ctx, tx, own.Event("", actor, nil))
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	root, askID, err := threadRootOf(ctx, tx, comment.ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if askID != "" {
-		verb := "unfollow"
-		if follow {
-			verb = "follow"
+		index := slices.IndexFunc(followers, func(follower conversations.CommentThreadFollower) bool { return follower.SessionID == sessionID })
+		if index < 0 {
+			return fmt.Errorf("session %s follows the thread of comment %s, and the read of its followers finds no such session", sessionID, root)
 		}
-		core.WriteError(w, r, apicode.AskThread, fmt.Sprintf(
-			"comment %s is in the thread of ask %s, which is the ask's to follow: run `dispatch %s --ask %s` (%s /api/v1/asks/%s/followers/%s)",
-			comment.ID, askID, verb, askID, r.Method, askID, sessionID))
-		return
+		following = followers[index]
+		following.Title = cmp.Or(stamped, following.Title)
+		return nil
+	}) {
+		core.WriteJSON(w, http.StatusOK, following)
 	}
-	if root == "" {
-		writeThreadRootless(w, r, comment.ID)
-		return
+}
+
+// The kept answer holds the title that its first caller saw, and the gate in front of a repeat judges the comment alone.
+func (s *server) rereadFollowerTitle(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	var following conversations.CommentThreadFollower
+	if err := json.Unmarshal(stored, &following); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the kept answer of a thread's follow: %w", err))
+		return nil, false
 	}
-	changed, err := setThreadFollow(ctx, tx, root, sessionID, follow)
+	if following.Title == "" {
+		return stored, true
+	}
+	titles, err := s.SeenSessionTitles(r.Context(), s.Deps.Store.Pool, []string{following.SessionID})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		s.WriteHandlerError(w, r, fmt.Errorf("read the title of session %s for a repeated follow: %w", following.SessionID, err))
+		return nil, false
 	}
-	if !changed {
+	if titles[following.SessionID] != "" {
+		return stored, true
+	}
+	start, end, _ := core.TopLevelMember(stored, "title")
+	untitled := slices.Concat(stored[:start], []byte(`""`), stored[end:])
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	core.WriteJSON(w, http.StatusOK, json.RawMessage(s.RefreshWriteRecipients(r.Context(), untitled)))
+	return nil, false
+}
+
+func (s *server) unfollowCommentThreadV2(w http.ResponseWriter, r *http.Request) {
+	if s.changeThreadFollowerV2(w, r, false, nil) {
 		w.WriteHeader(http.StatusNoContent)
-		return
 	}
-	kind := model.ThreadFollowerRemoved
-	if follow {
-		kind = model.ThreadFollowerAdded
-	}
-	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event("", actor, nil), actor, model.ThreadFollowerEventPayload{
-		CommentID: root, SessionID: sessionID, By: actor,
-	}))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(ctx, event)
-	w.WriteHeader(http.StatusNoContent)
 }
 
-func threadRootOf(ctx context.Context, q core.Queryer, commentID string) (root, askID string, err error) {
-	var rootID, ask *string
-	if err := q.QueryRow(ctx, `
-		with recursive up as (
-			select id, reply_to, ask_id, 0 as depth from comments where id = $1
-			union
-			select c.id, c.reply_to, c.ask_id, u.depth + 1
-			from up u
-			join comments c on c.id = u.reply_to
-			where u.depth < $2
-		)
-		select (select id::text from up where reply_to is null order by depth limit 1),
-		       (select ask_id::text from up where ask_id is not null order by depth limit 1)
-	`, commentID, threadreach.MaxDepth).Scan(&rootID, &ask); err != nil {
-		return "", "", fmt.Errorf("find the thread of comment %s: %w", commentID, err)
+func (s *server) changeThreadFollowerV2(w http.ResponseWriter, r *http.Request, follow bool, read conversations.ThreadFollowRead) bool {
+	if !(&conversations.Server{Server: s.Server}).RequireCommentV2(w, r, r.PathValue("id")) {
+		return false
 	}
-	if ask != nil {
-		return "", *ask, nil
-	}
-	if rootID == nil {
-		return "", "", nil
-	}
-	return *rootID, "", nil
-}
-
-func writeThreadRootless(w http.ResponseWriter, r *http.Request, commentID string) {
-	core.WriteError(w, r, apicode.ThreadRootless, fmt.Sprintf(
-		"comment %s's thread has no root comment within %d replies above it", commentID, threadreach.MaxDepth))
-}
-
-func setThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool) (bool, error) {
-	state, err := core.ReadThreadFollowState(ctx, tx, root, sessionID)
-	if err != nil {
-		return false, err
-	}
-	if follow && state.Following() || !follow && state.LeaveStands() {
-		return false, nil
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into comment_thread_follows (comment_id, session_id, follows, since)
-		values ($1, $2, $3, clock_timestamp())
-		on conflict (comment_id, session_id) do update set follows = excluded.follows, since = excluded.since
-	`, root, sessionID, follow); err != nil {
-		return false, fmt.Errorf("record session %s's place in the thread of comment %s: %w", sessionID, root, err)
-	}
-	return true, nil
-}
-
-type commentThreadFollower struct {
-	SessionID string `json:"session_id"`
-	Title     string `json:"title" description:"The newest title the session stamped on anything it wrote; empty where it stamped none."`
-	How       string `json:"how" enum:"explicit,writer,document,spec" description:"Why the thread reaches the session: explicit, it followed the thread (PUT /api/v1/comments/{id}/followers/{session_id}); writer, it wrote a comment in the thread; document, the thread's document credits it and nothing else names it; spec, the spec of the comment's issue credits it and nothing else names it, listed only while that issue has no route and no session claimant."`
-}
-
-type commentThreadFollowers struct {
-	Followers []commentThreadFollower `json:"followers" nullable:"false"`
-}
-
-func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Request) {
-	ctx, pool, id := r.Context(), s.Deps.Store.Pool, r.PathValue("id")
-	missing := core.Errorf(apicode.CommentNotFound, "no comment has the id %s", id)
-	if _, err := uuid.Parse(id); err != nil {
-		s.WriteHandlerError(w, r, missing)
-		return
-	}
-	if !s.ReadsProjectOf(w, r, s.projectOfComment, missing) {
-		return
-	}
-	root, askID, err := threadRootOf(ctx, pool, id)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if askID != "" {
-		core.WriteError(w, r, apicode.AskThread, fmt.Sprintf(
-			"comment %s is in the thread of ask %s, whose followers the ask's own route lists: GET /api/v1/asks/%s/followers",
-			id, askID, askID))
-		return
-	}
-	if root == "" {
-		writeThreadRootless(w, r, id)
-		return
-	}
-	followers, err := readCommentThreadFollowers(ctx, pool, root)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
-}
-
-const commentIssueReachQuery = `
-	select i.key, i.route, ` + threadreach.IssueSessionClaimantSQL + `
-	from comments c
-	join issues i on i.key = c.issue_key
-	where c.id = $1
-`
-
-func readCommentThreadFollowers(ctx context.Context, q core.Queryer, root string) ([]commentThreadFollower, error) {
-	followers := []commentThreadFollower{}
-	left := map[string]bool{}
-	var issueKey, claimant string
-	var route *string
-	thread := []string{root}
-	batch := &pgx.Batch{}
-	batch.Queue(threadreach.RecipientsQuery, thread, threadreach.MaxDepth).Query(func(rows pgx.Rows) error {
-		var follower commentThreadFollower
-		_, err := pgx.ForEachRow(rows, []any{nil, &follower.SessionID, &follower.How}, func() error {
-			followers = append(followers, follower)
-			return nil
-		})
-		return err
-	})
-	batch.Queue(threadreach.LeavesQuery, thread, threadreach.MaxDepth).Query(func(rows pgx.Rows) error {
-		var sessionID string
-		_, err := pgx.ForEachRow(rows, []any{nil, &sessionID}, func() error {
-			left[sessionID] = true
-			return nil
-		})
-		return err
-	})
-	batch.Queue(commentIssueReachQuery, root).QueryRow(func(row pgx.Row) error {
-		if err := row.Scan(&issueKey, &route, &claimant); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		return nil
-	})
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, fmt.Errorf("read who follows the thread of comment %s: %w", root, err)
-	}
-	if issueKey != "" && threadreach.ReachesSpecCredits(route, claimant) {
-		var err error
-		if followers, err = specCredits(ctx, q, issueKey, followers); err != nil {
-			return nil, err
-		}
-	}
-	followers = slices.DeleteFunc(followers, func(follower commentThreadFollower) bool { return left[follower.SessionID] })
-	sessions := make([]string, len(followers))
-	for index, follower := range followers {
-		sessions[index] = follower.SessionID
-	}
-	titles, err := delivery.ResolveSessionTitles(ctx, q, sessions)
-	if err != nil {
-		return nil, fmt.Errorf("read the titles of the followers of the thread of comment %s: %w", root, err)
-	}
-	for index := range followers {
-		followers[index].Title = titles[followers[index].SessionID]
-	}
-	return followers, nil
-}
-
-func specCredits(ctx context.Context, q core.Queryer, issueKey string, followers []commentThreadFollower) ([]commentThreadFollower, error) {
-	listed := make(map[string]bool, len(followers))
-	for _, follower := range followers {
-		listed[follower.SessionID] = true
-	}
-	rows, err := q.Query(ctx, threadreach.PrimaryDocumentAuthorsQuery, []string{issueKey})
-	if err != nil {
-		return nil, fmt.Errorf("read the sessions the spec of %s credits: %w", issueKey, err)
-	}
-	var sessionID string
-	if _, err := pgx.ForEachRow(rows, []any{nil, &sessionID}, func() error {
-		if !listed[sessionID] {
-			listed[sessionID] = true
-			followers = append(followers, commentThreadFollower{SessionID: sessionID, How: threadreach.HowSpec})
-		}
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read the sessions the spec of %s credits: %w", issueKey, err)
-	}
-	return followers, nil
+	sessionID, actor, ok := apiasks.Of(s.Server).AskRoutes().FollowerV2(w, r, follow, core.V2Body[core.ActorInput](r).Actor)
+	return ok && conversations.Of(s.Server).ChangeThreadFollower(w, r, sessionID, actor, follow, read)
 }

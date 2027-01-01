@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -167,8 +168,12 @@ func TestARevokeAProcessDiedAfterSendingIsNamedWithNoStatus(t *testing.T) {
 			if err := json.Unmarshal(answer.body, &body); err != nil {
 				t.Fatalf("%s: decode %s: %v: %s", when, where, err, answer.body)
 			}
-			body.Steps = slices.DeleteFunc(append(body.Steps, body.Refused...), func(named namedStep) bool { return named.Key != step })
-			if want := []namedStep{{Key: step, State: state, Status: status}}; !reflect.DeepEqual(body.Steps, want) {
+			steps := body.Steps
+			if apirefusal.IsProblem(answer.header) {
+				steps = body.Refused
+			}
+			steps = slices.DeleteFunc(steps, func(named namedStep) bool { return named.Key != step })
+			if want := []namedStep{{Key: step, State: state, Status: status}}; !reflect.DeepEqual(steps, want) {
 				t.Errorf("%s: %s does not name the revoke once as %s with the status it has: %s", when, where, state, answer.body)
 			}
 		}
@@ -425,15 +430,9 @@ func requireKilledIssueStateCommit(t *testing.T, state killedIssueState, issue s
 	var point struct {
 		Finished bool            `json:"finished"`
 		Answer   json.RawMessage `json:"answer"`
-		Sweeps   []struct {
-			Issue string      `json:"issue"`
-			Actor model.Actor `json:"actor"`
-		} `json:"sweeps"`
 	}
-	if err := json.Unmarshal(state.recovery, &point); err != nil || !point.Finished || len(point.Answer) == 0 ||
-		len(point.Sweeps) != 1 || point.Sweeps[0].Issue != issue || point.Sweeps[0].Actor.Kind != "user" ||
-		point.Sweeps[0].Actor.ID != dispatchTestLogin {
-		t.Fatalf("completed state recovery = %s (%v), want the original answer and this caller's close-sweep metadata", state.recovery, err)
+	if err := json.Unmarshal(state.recovery, &point); err != nil || !point.Finished || len(point.Answer) == 0 {
+		t.Fatalf("completed state recovery = %s (%v), want the original answer", state.recovery, err)
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(state.recovery, &fields); err != nil {

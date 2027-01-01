@@ -15,6 +15,7 @@ import {
 import { INBOUND_CARD_MAX_BYTES, renderInbound } from "../delivery";
 import { createDeliveryLedger, type DeliveryLedger, type LedgerSnapshot } from "../delivery-ledger";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../host/follows";
+import { InvalidRecordError } from "../host/records";
 import { decodeRelayFrame, RelayHeader, type RelayMessage } from "../relay-frame";
 import type { DeliveryAnswer } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";
@@ -581,6 +582,20 @@ describe("replies", () => {
     ]);
   });
 
+  test("a frame that fits no record ends at once with one line, and the next one is delivered", async () => {
+    const { delivery, handed, logs, replies, failed, state, settled } = setup();
+    state.deliver = () => Promise.reject(new InvalidRecordError("Invalid owed host record"));
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.a" }));
+    await settled();
+    state.deliver = () => undefined;
+    delivery.receive(relay({ seq: 2, reply: "_INBOX.b" }));
+
+    expect(repliesTo(replies, "_INBOX.a")).toEqual(["received", "done"]);
+    expect(failed).toEqual([]);
+    expect(logs).toEqual(["consumer delivery: frame 1 fits no record, so it ends here"]);
+    expect(handed.at(-1)?.streamSeq).toBe(2);
+  });
+
   test("counts this host's own failures, not the deliveries the server has made", async () => {
     const { delivery, logs, replies, failed, state, settled } = setup();
     state.deliver = () => Promise.reject(new Error("render failed"));
@@ -861,7 +876,7 @@ describe("replies", () => {
       type: "comment.created",
       actor: { kind: "user", id: "alice" },
     });
-    expect(card.envoy.dispatch.actor).not.toHaveProperty("x");
+    expect(card.envoy.dispatch["actor"]).not.toHaveProperty("x");
   }, 30_000);
 
   test("closing the session answers nak for every unsettled frame and any later one", () => {

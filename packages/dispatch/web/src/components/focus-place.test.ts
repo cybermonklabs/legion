@@ -27,13 +27,17 @@ import {
   armHeldControl,
   armOnPress,
   causedByReader,
+  controlBehind,
+  focusableIn,
   focusOnHeldControlLanding,
   holdHandOff,
   landNearest,
   pressArmed,
   pressLive,
+  pressMadeIn,
   pressOfWrite,
   pressWriteOut,
+  registerDialogOpener,
   resolveHeldControlLoss,
   returnFromPlaceOf,
   scrollToNearest,
@@ -259,6 +263,13 @@ function withMain<T>(body: (main: HTMLElement) => T): T {
     main.remove();
   }
 }
+
+test("a disabled control takes no focus, also with a tabindex, and a held one does", () => {
+  const line = document.createElement("div");
+  line.innerHTML =
+    '<button disabled tabindex="0">Disabled</button><button aria-disabled="true" tabindex="0">Held</button><span tabindex="0">Stop</span><button tabindex="-1">Out</button>';
+  expect(focusableIn(line).map((control) => control.textContent)).toEqual(["Held", "Stop"]);
+});
 
 test("a component's hand-off passes over its controls out of sight to the nearest in sight, else to its fallback", () => {
   const landed: Record<string, string | null> = {};
@@ -496,6 +507,30 @@ test.each(["before", "after"] as const)(
     });
   }
 );
+
+test("a press on a control a portal drew into a place stays made in that place once React takes the place down", () => {
+  function Place() {
+    const [slot, setSlot] = useState<HTMLElement | null>(null);
+    return createElement(
+      "section",
+      { "aria-label": "Place" },
+      createElement("div", { ref: setSlot }),
+      slot === null ? null : createPortal(createElement("button", { type: "button" }, "Held"), slot)
+    );
+  }
+  const page = render(createElement(Place));
+  const place = page.getByRole("region", { name: "Place" });
+  const held = page.getByRole("button", { name: "Held" });
+  try {
+    held.focus();
+    armHandOff(held);
+    page.unmount();
+    expect(place.contains(held)).toBe(false);
+    expect(pressMadeIn(place)).toBe(true);
+  } finally {
+    disarm();
+  }
+});
 
 test("held-loss arbitration leaves a plain armed control's removal unowned", async () => {
   await inMain([], async (main) => {
@@ -2571,4 +2606,28 @@ test("a cover at the bottom edge scrolls the window, or a box it stands over, th
     "cut by a cover with no box": { bottom: 608, box: [], window: [] },
     "wholly above it": { bottom: 513, box: [], window: [] },
   });
+});
+
+test("a control in a dialog counts as being where the dialog was opened, through a second dialog too", () => {
+  document.body.innerHTML = `
+    <main><button id="opener"></button></main>
+    <div id="first"><button id="in-first"></button></div>
+    <div id="second"><button id="in-second"></button></div>
+    <div id="third"><button id="in-third"></button></div>`;
+  const at = (id: string): Element => {
+    const element = document.getElementById(id);
+    if (element === null) throw new Error(`no #${id}`);
+    return element;
+  };
+  const page = at("opener").parentElement;
+  if (page === null) throw new Error("the opener stands in no page");
+  registerDialogOpener(at("first"), () => at("opener"));
+  registerDialogOpener(at("second"), () => at("in-first"));
+  registerDialogOpener(at("third"), () => at("in-third"));
+
+  expect(controlBehind(page, at("opener"))).toBe(at("opener"));
+  expect(controlBehind(page, at("in-first"))).toBe(at("opener"));
+  expect(controlBehind(page, at("in-second"))).toBe(at("opener"));
+  expect(controlBehind(page, at("in-third"))).toBe(at("in-third"));
+  document.body.innerHTML = "";
 });

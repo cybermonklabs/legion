@@ -20,10 +20,12 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -64,7 +66,11 @@ func stepsNamed(t *testing.T, response *httptest.ResponseRecorder) map[string]st
 		Read    []invocations.Step `json:"steps"`
 		Refused []invocations.Step `json:"invocation_steps"`
 	}](t, response)
-	for _, step := range append(body.Read, body.Refused...) {
+	steps := body.Read
+	if apirefusal.IsProblem(response.Header()) {
+		steps = body.Refused
+	}
+	for _, step := range steps {
 		code := 0
 		if step.Status != nil {
 			code = *step.Status
@@ -129,7 +135,7 @@ func TestInvocationRefusalNamesStepsThatWroteOutsideTheDatabase(t *testing.T) {
 	} {
 		stream.err = stop.err
 		stream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(stop.frame))
-		if response := send(http.MethodPost, apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "turn"}, stop.name); response.Code != stop.status {
+		if response := send(http.MethodPost, apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, stop.name); response.Code != stop.status {
 			t.Fatalf("%s: %d %s, want %d", stop.name, response.Code, response.Body, stop.status)
 		}
 		if !errors.Is(stop.err, agentstream.ErrNoResponder) {
@@ -198,11 +204,11 @@ func TestAStepThatMayHaveWrittenOutsideTheDatabaseReadsAsRecovered(t *testing.T)
 	if response := revoke(dropped, "dropped"); response.Code < http.StatusInternalServerError {
 		t.Fatalf("a revoke whose answer was lost: %d %s, want a 5xx", response.Code, response.Body)
 	}
-	requireStep("the broker's answer was lost", "dropped", api.InvocationStateRecoveredForTest, 0)
+	requireStep("the broker's answer was lost", "dropped", requestkit.InvocationStateRecoveredForTest, 0)
 	if response := revoke(dropped, "dropped"); response.Code != http.StatusNoContent {
 		t.Fatalf("the repeat of the lost revoke: %d %s, want 204", response.Code, response.Body)
 	}
-	requireStep("the lost revoke was repeated", "dropped", api.InvocationStateAnsweredForTest, http.StatusNoContent)
+	requireStep("the lost revoke was repeated", "dropped", requestkit.InvocationStateAnsweredForTest, http.StatusNoContent)
 
 	if response := revoke(refused, "refused"); response.Code < http.StatusInternalServerError {
 		t.Fatalf("a second revoke whose answer was lost: %d %s, want a 5xx", response.Code, response.Body)
@@ -210,24 +216,24 @@ func TestAStepThatMayHaveWrittenOutsideTheDatabaseReadsAsRecovered(t *testing.T)
 	if response := revoke(refused, "refused"); response.Code != http.StatusNotFound {
 		t.Fatalf("the repeat that the broker refuses: %d %s, want 404", response.Code, response.Body)
 	}
-	requireStep("the repeat of a lost revoke was refused", "refused", api.InvocationStateAnsweredForTest, http.StatusNotFound)
+	requireStep("the repeat of a lost revoke was refused", "refused", requestkit.InvocationStateAnsweredForTest, http.StatusNotFound)
 
 	first := make(chan *httptest.ResponseRecorder, 1)
 	go func() { first <- revoke(held, "held") }()
 	testwait.Receive(t, "the broker's receipt of the held revoke", taken)
-	requireStep("the broker holds the answer", "held", api.InvocationStateInFlightForTest, 0)
+	requireStep("the broker holds the answer", "held", requestkit.InvocationStateInFlightForTest, 0)
 	if _, err := database.Pool.Exec(t.Context(), `update request_keys k set leased_at = now() - interval '1 hour'
 		from request_invocation_steps s
 		where s.login = k.login and s.physical_key = k.idempotency_key and s.step_key = 'held'`); err != nil {
 		t.Fatalf("lapse the lease of the held revoke: %v", err)
 	}
-	requireStep("the lease of the held revoke lapsed", "held", api.InvocationStateRecoveredForTest, 0)
+	requireStep("the lease of the held revoke lapsed", "held", requestkit.InvocationStateRecoveredForTest, 0)
 	if response := revoke(held, "held"); response.Code != http.StatusNoContent {
 		t.Fatalf("the repeat of the held revoke: %d %s, want 204", response.Code, response.Body)
 	}
 	free()
 	apitest.AwaitResponse(t, first)
-	requireStep("the held revoke was repeated", "held", api.InvocationStateAnsweredForTest, http.StatusNoContent)
+	requireStep("the held revoke was repeated", "held", requestkit.InvocationStateAnsweredForTest, http.StatusNoContent)
 }
 
 func TestAStopThatCommittedAndLostItsAnswerReadsAsCommitted(t *testing.T) {
@@ -240,7 +246,7 @@ func TestAStopThatCommittedAndLostItsAnswerReadsAsCommitted(t *testing.T) {
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
 	send := invocationSender(t, handler, "committed-stop")
 	stop := func() *httptest.ResponseRecorder {
-		return send(http.MethodPost, apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "turn"}, "stop")
+		return send(http.MethodPost, apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, "stop")
 	}
 	apitest.SeedExec(t, database, "lose the stop's answer", `
 		create function lose_answer() returns trigger language plpgsql as 'begin return null; end';
@@ -256,7 +262,7 @@ func TestAStopThatCommittedAndLostItsAnswerReadsAsCommitted(t *testing.T) {
 	later := send(http.MethodDelete, "/comments/"+uuid.NewString(), nil, "later")
 	read := send(http.MethodGet, "/me/invocations/committed-stop", nil, "")
 	for where, response := range map[string]*httptest.ResponseRecorder{"a later refusal": later, "the invocation's read": read} {
-		if found, want := stepsNamed(t, response)["stop"], api.InvocationStateCommittedForTest+" 0"; found != want {
+		if found, want := stepsNamed(t, response)["stop"], requestkit.InvocationStateCommittedForTest+" 0"; found != want {
 			t.Errorf("%s shows the stop as %q, want %q: %s", where, found, want, response.Body)
 		}
 	}
@@ -301,19 +307,19 @@ func TestAStepRefusedAfterItWroteOutsideTheDatabaseIsNamed(t *testing.T) {
 		status             int
 	}{
 		{"denial", http.MethodPut, "/credential-requests/" + record + "/state", map[string]any{"state": "denied", "code": "ABCD-EFGH"}, http.StatusForbidden},
-		{"stop", http.MethodPost, apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "turn"}, http.StatusNotFound},
+		{"stop", http.MethodPost, apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, http.StatusNotFound},
 	} {
 		if response := send(step.method, step.path, step.body, step.name); response.Code != step.status {
 			t.Fatalf("%s: %d %s, want %d", step.name, response.Code, response.Body, step.status)
 		}
 		refused := send(http.MethodDelete, "/comments/"+uuid.NewString(), nil, "after-"+step.name)
-		if found, want := stepsNamed(t, refused)[step.name], fmt.Sprintf("%s %d", api.InvocationStateAnsweredForTest, step.status); found != want {
+		if found, want := stepsNamed(t, refused)[step.name], fmt.Sprintf("%s %d", requestkit.InvocationStateAnsweredForTest, step.status); found != want {
 			t.Errorf("a later refusal shows %s as %q, want %q: %s", step.name, found, want, refused.Body)
 		}
 	}
 	const stop = "POST /api/v2/agents/{session_id}/interrupts"
-	if undeclared := apitest.TakeRoutePolicyViolations(stop); len(undeclared) != 1 {
-		t.Errorf("%s recorded %d refusals its row does not declare, want one: the 404 of the event the trigger loses, which no program loses: %s",
+	if undeclared := apitest.TakeRoutePolicyViolations(stop); len(undeclared) != 1 || undeclared[0].Code != apicode.NotFound || undeclared[0].Scope != apirefusal.ScopeHandler {
+		t.Errorf("%s recorded %d refusals its row does not declare, want one: the handler's NOT_FOUND of the event the trigger loses, which no program loses: %s",
 			stop, len(undeclared), apitest.FormatRoutePolicyViolations(undeclared))
 	}
 }
@@ -373,7 +379,7 @@ func TestARepeatedRefusalNamesTheEarlierStepsOnEachReplay(t *testing.T) {
 				t.Fatalf("the repeat: %d %s %s, replayed %t, want the kept %d problem",
 					repeat.Code, repeat.Header().Get("Content-Type"), repeat.Body, apitest.Replayed(repeat), first.Code)
 			}
-			got, want := stepsNamed(t, repeat), map[string]string{"note": fmt.Sprintf("%s %d", api.InvocationStateAnsweredForTest, http.StatusCreated)}
+			got, want := stepsNamed(t, repeat), map[string]string{"note": fmt.Sprintf("%s %d", requestkit.InvocationStateAnsweredForTest, http.StatusCreated)}
 			if !maps.Equal(got, want) || !maps.Equal(stepsNamed(t, first), want) {
 				t.Errorf("the repeat names the steps %v and the first answer %v, want %v: %s", got, stepsNamed(t, first), want, repeat.Body)
 			}

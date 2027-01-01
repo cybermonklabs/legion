@@ -33,7 +33,7 @@ func laterMigrations(t *testing.T, store *telemetrytest.Store) []pgmigrate.Migra
 	for index, migration := range later {
 		names[index] = migration.Name
 	}
-	t.Logf("%d later migrations: %s. The prepared store holds the files that the change's base has; where the change adds none, or the run names no base, it lacks the base's two newest (docs/testing/bazel-test-services.md)", len(later), strings.Join(names, ", "))
+	t.Logf("%d later migrations: %s. The prepared store holds the files that the change's base has; where the change adds none, or the run names no base, it lacks the base's two newest", len(later), strings.Join(names, ", "))
 	return later
 }
 
@@ -57,6 +57,26 @@ func requireUnknownHoleOfTL2(t *testing.T, store *telemetrytest.Store, when stri
 	}
 }
 
+// TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes runs the later migrations over stored rows.
+// It and TestEachLaterMigrationRunsAgainOverWhatItMade both start from state_change_base, so they
+// apply what a running store has yet to apply, and their time grows with the migrations of one
+// change, not with the schema.
+// This test refreshes the timeline once before the migrations and, to save time, not after them.
+// In ci the base is main's side of the tested merge, so an old branch adds none of main's files,
+// and in a merge group it is the main commit under the group, so the new files of the whole group
+// run together.
+// After its merge a migration runs over stored rows once more, in the run of the push to main,
+// whose base is the last main commit that passed; after that only while it is one of the two
+// newest and the change adds none.
+// The test stores its rows at the base's schema, so a change's migration does not meet rows that
+// an older release stored, for example from before a column existed.
+// An edit of an older file is neither tested over them nor sent a second time: a store that has
+// recorded the version skips the file (migrate in telemetry/migrate.go), so the edit reaches only
+// a store that has yet to apply it.
+// Such a store can hold rows, as production does between the file's merge and its deploy, so write
+// an edit of a file that is not deployed yet as a new migration if it changes what happens to rows.
+// A plain local run names no base, so it applies the two newest files; to test the files of a
+// change alone there, stage the base as the header of bazel/change_base.bzl shows.
 func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	later := laterMigrations(t, store)

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestANewVersionOfAConversationsFileGivesTheFileItsWritersKeys(t *testing.T) {
@@ -25,7 +27,7 @@ func TestANewVersionOfAConversationsFileGivesTheFileItsWritersKeys(t *testing.T)
 			changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
 				values ($1, 'conversation', 'notes', 'notes.txt', 'file', '{"kind":"user","id":"carol"}')`, file)
 			changeRow(t, database, version, file, 1, `[{"kind":"user","id":"carol"}]`)
-			changeRow(t, database, `insert into going_requests (id, author, project, words, ends_at)
+			facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at)
 				values ($1, '{"kind":"user","id":"carol"}', 'SEEN', 'What do the notes say?', now())`, request)
 			changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'document', $2)`, request, file)
 			if !passes {

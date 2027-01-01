@@ -8,15 +8,16 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { Agent, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { EMPTY_DRAFT_REFUSAL } from "../writes/draft-store";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
-import { EMPTY_DRAFT_REFUSAL } from "./draft-store";
 
 const planner: Agent = {
   capabilities: ["steer"],
@@ -33,6 +34,8 @@ const planner: Agent = {
 };
 
 const PLANNER_MENTION = "[@Planner](dispatch://agent/A)";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -413,7 +416,10 @@ test("an ask reply carries the copy control for its own reference", async () => 
     const copy = within(replies).getByRole("button", {
       name: "Copy reference dispatch://CORE-1/comment/comment-1",
     });
-    expect(copy.closest("[data-copy-ref]")).not.toBeNull();
+    expect(copy.closest("[data-copy-ref]")).toHaveAttribute(
+      "data-copy-ref",
+      "dispatch://CORE-1/comment/comment-1"
+    );
   } finally {
     view.unmount();
   }

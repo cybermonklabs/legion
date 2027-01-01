@@ -2,10 +2,16 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "draftstream",
-    srcs = ["draftstream.go"],
+    srcs = [
+        "asked.go",
+        "draftstream.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/draftstream",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/clock"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/httpanswer",
+    ],
 )
 
 go_test(

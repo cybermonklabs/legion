@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 // CapturesNow reads the stream's current subjects before a writer chooses an optional stored lane.
@@ -109,9 +109,9 @@ func (c *Client) storedEnvelopeAt(ctx context.Context, item contracts.Envelope, 
 	if stored.Subject != item.Topic {
 		return contracts.Envelope{}, fmt.Errorf("the stream holds a message on %s at sequence %d, not one on %s", stored.Subject, seq, item.Topic)
 	}
-	var held contracts.Envelope
-	if err := json.Unmarshal(stored.Data, &held); err != nil {
-		return contracts.Envelope{}, fmt.Errorf("decode sequence %d of %s: %w", seq, item.Topic, contracts.DecodeFault(err))
+	held, err := roleframe.DecodeEnvelope(stored.Data)
+	if err != nil {
+		return contracts.Envelope{}, fmt.Errorf("decode sequence %d of %s: %w", seq, item.Topic, err)
 	}
 	if held.DedupeKey != item.DedupeKey {
 		return contracts.Envelope{}, fmt.Errorf("sequence %d of %s holds dedupe key %q, not %q", seq, item.Topic, held.DedupeKey, item.DedupeKey)
@@ -133,7 +133,12 @@ func (c *Client) HoldsWithin(ctx context.Context, item contracts.Envelope, since
 		if stored.Time.After(until) {
 			return false, nil
 		}
-		if stored.MsgID == msgID {
+		if stored.Subject != item.Topic || stored.MsgID != msgID && !KeyedMessageID(stored.MsgID) {
+			continue
+		}
+		if held, err := roleframe.DecodeEnvelope(stored.Data); err == nil &&
+			held.EventID == item.EventID && held.Source == item.Source && held.SourceEventID == item.SourceEventID &&
+			held.Topic == item.Topic && held.DedupeKey == item.DedupeKey {
 			return true, nil
 		}
 	}
@@ -149,31 +154,26 @@ func (c *Client) MaxPayload(ctx context.Context) (int64, bool) {
 }
 
 func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
-	return c.PublishAckWithinKeptFor(ctx, item, Keep{})
+	return c.PublishAckOn(ctx, item, StoredMsgID(item), c.PublishTakesJetStream(ctx, item.Topic))
 }
 
-func (c *Client) PublishAckWithinKeptFor(ctx context.Context, item contracts.Envelope, keep Keep) (StoredAck, error) {
-	return c.publishAckOn(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep.header())
-}
-
-func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
-	return c.publishAckOn(ctx, item, jetStream, nil)
+// PublishAckOn publishes item under msgID on the selected transport.
+func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, msgID string, jetStream bool) (StoredAck, error) {
+	return c.publishAckOnAs(ctx, item.Topic, item, jetStream, nil, msgID)
 }
 
 // PublishAckAsKeptFor publishes item on subject under msgID, whatever subject item's topic names:
 // through the stream where the stream stores subject, with keep's headers, and on core NATS
 // elsewhere. A publisher that moves to another subject keeps msgID, so the stream stores one copy of
-// a message sent on both.
+// a message sent on both. It refuses a copy of Dispatch's, or one marked with a role, that
+// FirstCopyTooLarge would.
 func (c *Client) PublishAckAsKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
+	if needsOriginRoom(item) {
+		if err := c.FirstCopyTooLarge(item, msgID, keep); err != nil {
+			return StoredAck{}, err
+		}
+	}
 	return c.publishAckOnAs(ctx, subject, item, c.PublishTakesJetStream(ctx, subject), keep.header(), msgID)
-}
-
-func (c *Client) PublishAckByKeyOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
-	return c.publishAckOnAs(ctx, item.Topic, item, jetStream, nil, KeyedMsgID(item, item.Topic))
-}
-
-func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (StoredAck, error) {
-	return c.publishAckOnAs(ctx, item.Topic, item, jetStream, header, "")
 }
 
 func (c *Client) publishAckOnAs(ctx context.Context, subject string, item contracts.Envelope, jetStream bool, header nats.Header, msgID string) (StoredAck, error) {

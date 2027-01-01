@@ -170,15 +170,6 @@ func requireAPIAnswer(t *testing.T, conn *natsgo.Conn, subject string, body []by
 	return msg
 }
 
-func requireDeletesOne(t *testing.T, conn *natsgo.Conn, request string, side *natsgo.Conn, s jetstream.Stream, subject string) {
-	t.Helper()
-	stored := storeOn(t, side, subject, "deleted")
-	answer := requireAPIAnswer(t, conn, request, fmt.Appendf(nil, `{"seq":%d}`, stored))
-	require.True(t, succeeded(t, answer), "%s: %s", request, answer.Data)
-	_, err := s.GetMsg(rigContext(t), stored)
-	require.ErrorIs(t, err, jetstream.ErrMsgNotFound, "%s left the message", request)
-}
-
 func pullUntilDelivered(t *testing.T) []byte {
 	t.Helper()
 	return fmt.Appendf(nil, `{"batch":1,"expires":%d}`, testwait.UntilGiveUp(t)-time.Second)
@@ -191,6 +182,7 @@ func requireDeliveredBy(t *testing.T, stream, consumer string, msg *natsgo.Msg) 
 
 type pubAck struct {
 	Stream string `json:"stream"`
+	Seq    uint64 `json:"seq"`
 }
 
 func requireStored(t *testing.T, conn *natsgo.Conn, s jetstream.Stream, subject string) {
@@ -201,6 +193,10 @@ func requireStored(t *testing.T, conn *natsgo.Conn, s jetstream.Stream, subject 
 	require.NoError(t, json.Unmarshal(msg.Data, &ack), "%s's answer %q is no PubAck", subject, msg.Data)
 	require.Equal(t, s.CachedInfo().Config.Name, ack.Stream, "%s's PubAck", subject)
 	require.Equal(t, before+1, streamMsgs(t, s), "%s's PubAck left %s's message count", subject, ack.Stream)
+	stored, err := s.GetMsg(rigContext(t), ack.Seq)
+	require.NoError(t, err, "read %s's message %d", ack.Stream, ack.Seq)
+	require.Equal(t, subject, stored.Subject, "the subject of %s's message %d", ack.Stream, ack.Seq)
+	require.Equal(t, "stored", string(stored.Data), "%s's message %d", ack.Stream, ack.Seq)
 }
 
 func requireNotStored(t *testing.T, conn *natsgo.Conn, s jetstream.Stream, subject string) {

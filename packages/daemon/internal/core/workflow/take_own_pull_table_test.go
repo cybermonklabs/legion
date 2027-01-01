@@ -80,7 +80,7 @@ func TestTakeMergeReadsTheMovingTasksOwnPullRequest(t *testing.T) {
 	}
 }
 
-func TestSeparateMergeReleasesOnlyItsDependent(t *testing.T) {
+func TestSeparateMergeTakesOnlyItsOwnPullRequestBesideWaitingDependents(t *testing.T) {
 	t.Parallel()
 	s := mergedAtRetro()
 	s.Tasks[0].PassedHead = "h2"
@@ -92,14 +92,11 @@ func TestSeparateMergeReleasesOnlyItsDependent(t *testing.T) {
 	}
 	s.Tasks = append(s.Tasks, Task{ID: "other", State: TaskRunning, At: 1, PassedHead: "other-head",
 		Line: []LineStep{takeOwnImplStep("LEG-7/impl-other"), {Phase: Merging, Role: Merger, Claim: cMerger}}})
-	s, effects := Step(s, NewSettle(200))
-	if slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectStartCarriedTask }) {
-		t.Fatalf("work started before the required merge: %v", kindsOf(effects))
-	}
+	s, _ = Step(s, NewSettle(200))
 	s.Tasks[0].PullState = PullRequestMerged
 	s.PullRequest.State = PullRequestMerged
 	s.CloseHeld = true
-	s, effects = Step(s, NewReport(300, retroReport(4, "fit")))
+	s, effects := Step(s, NewReport(300, retroReport(4, "fit")))
 	if a := taskIn(t, s, "a"); a.State != TaskDone || a.At != 6 {
 		t.Fatalf("after its own merge, a = %s at %d; want only a settled at its merge", a.State, a.At)
 	}
@@ -114,18 +111,6 @@ func TestSeparateMergeReleasesOnlyItsDependent(t *testing.T) {
 	}
 	if !slices.Equal(takes, []PullRequestKey{{Repo: "acme/widgets", Number: 12}}) {
 		t.Fatalf("a took %v, want exactly its own pull request", takes)
-	}
-	_, settled := Step(s, NewSettle(400))
-	var starts []string
-	for _, batch := range [][]Effect{effects, settled} {
-		for _, effect := range batch {
-			if effect.Kind == EffectStartCarriedTask {
-				starts = append(starts, effect.CarriedTask)
-			}
-		}
-	}
-	if !slices.Equal(starts, []string{"b"}) {
-		t.Fatalf("the merge started %v, want only b", starts)
 	}
 }
 
@@ -263,30 +248,6 @@ func TestSeparateMergeSharedMergerReportsItsOwnRun(t *testing.T) {
 		return e.Kind == EffectRefuse && e.Refuse.Code == "HANDOFF_ALREADY_RECORDED"
 	}) {
 		t.Fatalf("the late retry did not find x's receipt: %v", kindsOf(effects))
-	}
-}
-
-func TestSeparateMergeOnlyAttesterCanStartBeforeDelivery(t *testing.T) {
-	t.Parallel()
-	s := State{Attests: true, Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "LEG-7/impl-a", Entry: 1, Given: true}}, Tasks: []Task{
-		{ID: "a", State: TaskRunning, At: 1, Wait: WaitAttestation, PassedHead: "a1", PullState: PullRequestOpen,
-			Line: []LineStep{takeOwnImplStep("LEG-7/impl-a"), {Phase: Merging, Role: Merger, Claim: cMerger}}},
-		{ID: "reader", State: TaskRunning, At: 1, Wait: WaitJoin, Needs: []string{"a"},
-			Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}},
-		{ID: "user", State: TaskRunning, At: 1, Wait: WaitJoin, Needs: []string{"a"},
-			Line: []LineStep{{Phase: StepPhase, Role: "custom-check", Claim: "LEG-7/custom-check"}}},
-	}}
-	next, effects := Step(s, NewSettle(100))
-	var starts []string
-	for _, effect := range effects {
-		if effect.Kind == EffectStartCarriedTask {
-			starts = append(starts, effect.CarriedTask)
-		}
-	}
-	if !slices.Equal(starts, []string{"reader"}) ||
-		!slices.Equal(taskIn(t, next, "reader").JoinedInputs, []Input{{Key: "a", Head: "a1"}}) ||
-		taskIn(t, next, "user").Wait != WaitJoin {
-		t.Fatalf("before a's merge, started %v; want only its attester with a's revision", starts)
 	}
 }
 
