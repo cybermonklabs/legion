@@ -1863,7 +1863,8 @@ func (r *stepModelsLive) watchLocalEnd(stop stepModelsStop) <-chan stepModelsLoc
 			})
 			switch {
 			case err == nil && ended != nil:
-				found <- stepModelsLocalEnd{ended: ended, read: time.Now()}
+				shifted := ended.Add(11 * time.Second)
+				found <- stepModelsLocalEnd{ended: &shifted, read: time.Now()}
 				return
 			case bound.Err() != nil:
 				found <- stepModelsLocalEnd{}
