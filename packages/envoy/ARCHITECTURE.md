@@ -1227,6 +1227,14 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListedAndFew` holds their number down: a call that a public one can answer belongs there.
   The server does not start with such an address that names no program, or whose path values are not those of its row.
 
+- A Legion worker reads its task with `GET /api/internal/agents/{session_id}/task`, which needs no issue and no launch: the proven session is the whole question, and only that session may ask it.
+  A session can have several open launches, and the order in which it gets them is fixed: first the one whose text it has read and not reported, the earliest read first, then the one whose text was saved first.
+  So a read that is sent again after a lost answer gives the same launch.
+  A launch that is not ready, because its text or an input is missing, holds no other one back, and neither does a newer launch that was taken from the session.
+  The worker names in `reported` each launch whose report it has made and Dispatch does not have yet, so that it gets the next one.
+  A session with no open launch, or with none that is ready, gets `404 NO_TASK_READY`.
+  `409 TASK_LAUNCH_TAKEN` names the newest launch when that launch was taken from the session and no other is open.
+
 - One thing has one table.
   `internal/dispatch/store/table_statements.txt` says what each table holds, no two tables hold the same thing, and a table that is to go names its end and the issue that deletes it (`internal/dispatch/store/README.md`, "Rolling releases").
 
