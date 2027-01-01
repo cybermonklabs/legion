@@ -253,15 +253,19 @@ export NATS_URLS=<the servers of the log>
 export NATIVE_NATS_URLS=<the servers of the mailboxes, where those are others>
 envoy-infra fanout sign \
   --token-file <an operator's token> \
-  --kubeconfig <file> --namespace <the hub's namespace> \
-  --statefulset <the StatefulSet of NATS_URLS> \
-  --native-statefulset <the StatefulSet of NATIVE_NATS_URLS>
+  --kubeconfig <file> \
+  --namespace <the namespace of the servers of NATS_URLS> \
+  --statefulset <their StatefulSet> \
+  --native-namespace <the namespace of the servers of NATIVE_NATS_URLS> \
+  --native-statefulset <their StatefulSet>
 ```
 
 Give the addresses that fan-out itself has.
-Leave `NATIVE_NATS_URLS` and `--native-statefulset` out where one set of servers holds everything.
+Leave `NATIVE_NATS_URLS`, `--native-namespace` and `--native-statefulset` out where one set of servers holds everything.
 The command needs the hub in Kubernetes, with three servers in each set, because it reads and writes the ConfigMap `envoy-lacking-servers` there.
 So it does not run for a hub on AWS.
+Each set has a namespace of its own, with such a ConfigMap of its own.
+An entry in one of them holds back no server and no note of the other set.
 The auth service has to be of this release or a later one, because it gives the operator the rights.
 Do not run the command while a writer hold stands.
 
@@ -288,36 +292,49 @@ The last lines say what became of each note, and the exit code is 0 only when no
 | --- | --- |
 | `removed` | Nothing. The slices go on within seconds |
 | `counts for nothing` | Nothing. The note is about a store that was replaced since, and stops no slice |
-| `stays: the noted messages are not at <server>` | That server lacks messages, and no longer leads. [Name it](#name-a-server-that-lacks-messages) at once, and give it a new disk |
+| `stays: the noted messages are not at <server>` | That server lacks messages, and no longer leads. [Repair it](#repair-a-server-that-lacks-messages) |
 | `stays: nothing is known of <server>` | Bring the server back, and run the command again |
-| `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first. The note stays as long as one names a server of its store, or the store itself |
+| `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first. It is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
 | `stays: its messages ended by age at some servers alone` | Run the command again after some minutes |
 | `stays: no server has the noted messages` | [No server holds the messages](#no-server-holds-the-messages) |
+| `stays: the entry compare.fanout-sign stays` | Another line says why the entry stays. Run the command again |
 | `stays: run the command again: it was written anew` | Fan-out has found an older loss. Run the command again |
 | `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Leave the note, and ask the owner of fan-out |
 | `every note stays` | The command could not check any note, and the line says why. Put that right, and run the command again |
+| `every note of these servers stays` | The same, for the notes of one set of servers |
 
-### Name a server that lacks messages
+### Repair a server that lacks messages
 
-Each entry of `envoy-lacking-servers` is a reason why no server of the hub may restart.
-The command does not name the server itself, so write the entry by hand:
-
-```sh
-kubectl -n <namespace> patch configmap envoy-lacking-servers --type merge -p \
-  '{"data":{"person.<server>":"{\"by\":\"person\",\"since\":\"<now, as 2030-01-31T09:00:00Z>\",\"server\":\"<server>\"}"}}'
-```
-
+Each entry of `envoy-lacking-servers` is a reason why no server of its set may restart.
+Where a server shows a wrong message and another shows the right one, the command writes the entry `person.fanout-sign.<server>`.
+The entry has the streams, the numbers of the messages and the servers that showed the right ones.
 From then on the command gives this server no lead, and keeps the note.
-Take the entry out once the server has a new disk and the same messages as the others.
-Then run the command again: it removes the note when all three show the right message.
+
+No program takes this entry out: a comparison of the servers counts messages, and can find a server with a wrong message equal to the others.
+So the way out is yours:
+
+1. Give the server a new disk, and wait until it has the same messages as the others.
+2. Take the entry out, in the namespace of this server:
+
+   ```sh
+   kubectl -n <namespace> patch configmap envoy-lacking-servers --type json -p \
+     '[{"op":"remove","path":"/data/person.fanout-sign.<server>"}]'
+   ```
+
+3. Run the command again. It removes the note when all three servers show the right message.
+
+The command names no server where none is known to be better than the others.
+That is so where no server shows the right message, and where each one that answers lacks a message that another has.
+Its own entry stays then.
 
 ### The command's own entry
 
-Before the first turn the command writes the entry `compare.fanout-sign`, and takes it out once a server that lacks nothing leads again.
-It stays after an interruption, and where no server lacks nothing.
+Before the first turn on a set of servers the command writes the entry `compare.fanout-sign` in the namespace of that set.
+It takes the entry out once a server that lacks nothing leads again.
+The entry stays after an interruption, and where the command found a server with a wrong message and names none.
 Run the command again: the next run goes on with it.
-Where no note counts any more, no run can tell which server is complete, so the command names the entry and exits 1.
-Compare the servers then, and take the entry out by hand.
+Where no note of the set counts any more, the next run takes the entry out once it is older than 30 minutes.
+A younger entry can be that of a run that still goes on, so the command leaves it and exits 1.
 
 ### No server holds the messages
 
