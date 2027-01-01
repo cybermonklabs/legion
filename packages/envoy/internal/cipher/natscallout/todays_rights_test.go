@@ -98,10 +98,10 @@ func TestTodaysServersGiveEachKindItsAccountAndRight(t *testing.T) {
 		name, recorded, _ := strings.Cut(strings.TrimSuffix(line, "\n"), ": ")
 		want[name] = recorded
 	}
-	require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(rights)), "the kinds that the service answers")
+	require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(rights)), "the kinds that the service answers; where the change is meant, -update-todays-rights writes the file again")
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		if got := rights[name]; got.recorded != want[name] {
-			t.Errorf("%s is answered\n%s\nand the file records\n%s\nThe right that is signed now begins:\n%s",
+			t.Errorf("%s is answered\n%s\nand the file records\n%s\nWhere the change is meant, -update-todays-rights writes the file again. The right that is signed now begins:\n%s",
 				name, got.recorded, want[name], got.whole[:min(len(got.whole), shownOfARight)])
 		}
 	}

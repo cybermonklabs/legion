@@ -1203,7 +1203,9 @@ type Config struct {
 	// is admitted;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
 	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
-	// deployment lists one for each account its Legion pods run under; proof-frontier reads only
+	// deployment lists one for each account its Legion pods run under. On a server with the tag
+	// envoy-layout-native it signs in as jsread-<account word>, once for each account with stores
+	// (natscred.ReaderUserPrefix), and elsewhere as service; proof-frontier reads only
 	// the Dispatch consumers for its listed projects (natsgrant.ProofFrontier). List at most one
 	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
 	// -, or empty;
