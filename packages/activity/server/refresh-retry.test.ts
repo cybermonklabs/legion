@@ -103,8 +103,17 @@ processRow(
   "the writer process retries a store read the door refused, at the same cut",
   async () => {
     const store = restartingStore();
+    // The service's writer on a surface with no refresh step: the refused read is the core's
+    // first, and the writer loads no Activity surface module, which took most of its start.
+    const entry = join(entries(), "entry.ts");
+    await Bun.write(
+      entry,
+      `import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
+await runService(() => ({ path: import.meta.path, surfaces: [{ routes: () => [] }] }));
+`
+    );
     const writer = Bun.spawn({
-      cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
+      cmd: [process.execPath, entry, "--refresh"],
       env: serviceEnvironment({
         ACTIVITY_DB_PATH: join(temp(), "model.sqlite"),
         ACTIVITY_TRANSCRIPT_STORE_URL: store.server.url.href,
