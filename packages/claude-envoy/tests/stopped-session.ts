@@ -781,6 +781,8 @@ export async function claudeProcess(
   machine: Machine,
   options: {
     readonly heartbeatMs?: number
+    readonly startsAs?: string
+    readonly handoff?: string
     readonly command?: () => Promise<string>
     readonly clockOffset?: () => number
     readonly keepsRecords?: boolean
@@ -815,7 +817,7 @@ export async function claudeProcess(
     JSON.stringify({ dispatch: { serverUrl: service.url.origin, token } }),
   )
   const configFile = sessionConfigFile("claude", { ENVOY_CONFIG_FILE: configPath })
-  const identity = new SessionIdentity(SESSION, "/tmp")
+  const identity = new SessionIdentity(options.startsAs ?? SESSION, "/tmp")
   const ran: string[] = []
   const prompts: string[] = []
   const writtenFor: (string | undefined)[] = []
@@ -843,7 +845,7 @@ export async function claudeProcess(
     options.plugin?.(around) ?? (host === "a terminal" ? terminal(around) : await bridge(around))
   let turn = claude.startTurn()
   const handoff = sessionHandoffFile(machine.stateDirectory, HANDOFF_PID)
-  await writeSessionHandoff(handoff, SESSION)
+  await writeSessionHandoff(handoff, options.handoff ?? SESSION)
   const nats = new FakeNats()
   const openings: Opening[] = []
   const store = storeCalls()
