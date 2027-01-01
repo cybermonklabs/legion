@@ -29,7 +29,10 @@ const directCommandThread = `exists (
 
 func issueOwnerJoin(post string, atCut bool) string {
 	key := post + ".issue_key"
-	join := "\n\tleft join issues i on i.key = " + key
+	join := `
+	left join lateral (
+		select i.* from issues i where i.key = ` + key + ` offset 0
+	) i on true`
 	if atCut {
 		// The issue's project does not change. If no state event supplies an issue at the cut,
 		// read only its project from the current row, not the issue's present title.
@@ -43,7 +46,10 @@ func issueOwnerJoin(post string, atCut bool) string {
 
 func postOwnerJoins(post, viewer string, atCut bool) string {
 	id := post + ".artifact_id"
-	join := issueOwnerJoin(post, atCut) + "\n\tleft join artifacts ar on ar.id = " + id
+	join := issueOwnerJoin(post, atCut) + `
+	left join lateral (
+		select ar.* from artifacts ar where ar.id = ` + id + ` offset 0
+	) ar on true`
 	if atCut {
 		join += `
 	left join lateral (
