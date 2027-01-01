@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -963,4 +964,70 @@ func TestFirstRequiredCheckStartOfOwnCIAfterCutover(t *testing.T) {
 	write(2, before, "ci", 15368, now)
 	write(2, cutover, "ci", 15368, now.Add(time.Minute))
 	expect(2, now)
+}
+
+func TestWindowSnapshotMaterializesSelectedSettlementsOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/widgets"
+	const count = 128
+	seedWindowRepository(t, ctx, pool)
+	cieventstest.ServeForTest(t, pool)
+	if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, url)
+		select $1, n, 'head-' || n, 'branch-' || n, 'main', 'open', 'https://github.com/' || $1 || '/pull/' || n
+		from generate_series(1, $2::int) as n`, repo, count); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, draft, cross_repository)
+		select repo, number, head_sha, false, false from pull_request_heads where repo = $1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
+		select h.repo, h.number, h.head_sha, jsonb_build_object('evidence', to_jsonb(e), 'passed', jsonb_build_object('build', 'success')), '{}'
+		from pull_request_heads h cross join lateral ci_window_evidence_stamp(h.repo, h.head_sha) e where h.repo = $1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := advanceWindowFixtureEvidence(ctx, pool, fmt.Sprintf("head-%d", count)); err != nil {
+		t.Fatal(err)
+	}
+
+	query := windowAttributor().windowClaimsQuery
+	pulls, err := readWindowPullRequests(ctx, pool, query, repo)
+	if err != nil || len(pulls) != count {
+		t.Fatalf("the window returned %d heads with error %v, want %d", len(pulls), err, count)
+	}
+	for i, pull := range pulls {
+		number, head := i+1, fmt.Sprintf("head-%d", i+1)
+		if pull.Head.Number != number || pull.Head.HeadSHA != head || pull.Facts == nil || !pull.Facts.EventCIEvidence {
+			t.Fatalf("head %d has unexpected projection %+v", number, pull)
+		}
+		facts := pull.Facts
+		if number == count {
+			if facts.ChecksHead != "" || len(facts.PassedChecks) != 0 || !slices.Contains(facts.Unread, mergewindow.UnreadChecks) {
+				t.Fatalf("the stale head returned %+v, want its checks unread", facts)
+			}
+		} else if facts.ChecksHead != head || !slices.Equal(facts.PassedChecks, []string{"build"}) || slices.Contains(facts.Unread, mergewindow.UnreadChecks) {
+			t.Fatalf("head %s returned %+v, want the current passed build", head, facts)
+		}
+	}
+
+	var raw []byte
+	if err := pool.QueryRow(ctx, "explain (analyze, buffers, timing off, verbose, format json) "+query,
+		repo, mergewindow.UnreadQueue, mergewindow.MergeableConflicting, mergewindow.MergeableYes, mergewindow.MergeableUnknown).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	plan := explaintest.OnePlan(t, raw)
+	var touched bool
+	for _, node := range explaintest.Nodes(t, plan) {
+		touched = touched || node.Relation == "pull_request_event_window_checks" && node.Rows > 0 && node.Loops > 0
+		if node.Loops > 1 && (node.SubplanName == "CTE candidate" ||
+			node.CTE == "candidate" && strings.Contains(node.Filter, "ci_window_evidence_current")) {
+			t.Fatalf("snapshot repeated its current-settlement subplan %.0f times on %d open heads (%s):\n%s",
+				node.Loops, count, node, explaintest.Outline(t, plan))
+		}
+	}
+	if !touched {
+		t.Fatalf("the snapshot plan read no event settlements:\n%s", explaintest.Outline(t, plan))
+	}
+	t.Logf("snapshot read %d open heads and materialized the selected settlements once", count)
 }
