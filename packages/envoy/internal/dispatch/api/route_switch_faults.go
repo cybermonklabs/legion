@@ -30,7 +30,7 @@ func (s *server) caseFaults(routes []core.ApiRoute) []string {
 
 func (s *server) caseFaultsOf(route core.ApiRoute) []string {
 	if !route.HasCases() {
-		if route.By.Pick != nil || len(route.DryRun) > 0 {
+		if route.By.Stated() || len(route.DryRun) > 0 {
 			return []string{"it states By or DryRun, and no Cases that either is for"}
 		}
 		return nil
@@ -39,6 +39,9 @@ func (s *server) caseFaultsOf(route core.ApiRoute) []string {
 	refuse := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
 	for _, column := range columnsOfEntries(route.RouteRow) {
 		refuse("it states Cases and %s, which only an entry reads, so there it would hold nobody", column)
+	}
+	for _, fault := range route.By.Faults() {
+		refuse("%s", fault)
 	}
 	if route.Shape.NoETag != "" && !slices.ContainsFunc(route.Entries, func(entry core.CaseEntry) bool { return entry.Route.Shape.NoETag != "" }) {
 		refuse("it states Shape.NoETag, and no entry of it does")

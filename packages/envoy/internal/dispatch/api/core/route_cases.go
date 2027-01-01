@@ -21,72 +21,105 @@ type Cases map[string]Case
 // its own method and pattern stay its name inside the server. Path names, for each wildcard of
 // that pattern, the field of the request that holds its value. A wildcard that the route's own
 // pattern has too needs no line. Takes are the fields of the route's By that a request of this case
-// sends for the choice alone: the field of CaseBy, and the one that CaseBySent names the case by,
-// need no line. Any other field of By that the entry doesn't read is refused and not left out.
+// sends for the choice alone: the field in Value, and the one of Sent that names the case, need no
+// line. Any other field of By that the entry doesn't read is refused and not left out.
 type Case struct {
 	Entry RouteRow          `json:"-" dispatch:"private"`
 	Path  map[string]string `json:"-" dispatch:"private"`
 	Takes []string          `json:"-" dispatch:"private"`
 }
 
-// CaseChoice says which case of its route a request is. Fields are the members of the body, the
-// parameters of the query and the wildcards of the path that it reads, Names the cases it can
-// answer, and Finds the path values that it looks up itself instead of reading them (CaseFields.Find).
+// CaseChoice says which case of its route a request is, in one of three ways. Value is the field
+// whose value names the case. Sent are the fields of which a request sends one, which names its case;
+// None is the case of a request that sends none of them, such as a list without its filter. Or a
+// Pick of the route's own reads Fields, which are members of the body, parameters of the query and
+// wildcards of the path, and answers one of Names; Finds are the path values that it looks up itself
+// instead of reading them (CaseFields.Find).
 type CaseChoice struct {
+	Value  string   `json:"-" dispatch:"private"`
+	Sent   []string `json:"-" dispatch:"private"`
+	None   string   `json:"-" dispatch:"private"`
 	Fields []string `json:"-" dispatch:"private"`
 	Names  []string `json:"-" dispatch:"private"`
 	Finds  []string `json:"-" dispatch:"private"`
 	Pick   PickCase `json:"-" dispatch:"private"`
-	Value  string   `json:"-" dispatch:"private"`
-	bySent bool
+	read   bool
+	faults []string
 }
 
 // LooksUp reports whether the choice is made by a PickCase of the route's own, which can read what
 // the server stores, and not from the words of the request alone.
-func (by CaseChoice) LooksUp() bool { return by.Pick != nil && by.Value == "" && !by.bySent }
+func (by CaseChoice) LooksUp() bool { return by.Pick != nil && !by.read }
+
+// Faults are the words against a choice whose row states more than one way to choose, or half of one.
+func (by CaseChoice) Faults() []string { return by.faults }
+
+func (by CaseChoice) contradictions() []string {
+	var faults []string
+	words := by.Value != "" || len(by.Sent) > 0
+	if by.Value != "" && len(by.Sent) > 0 {
+		faults = append(faults, "its By states both Value and Sent: a case is named by the value of one field, or by which field is sent")
+	}
+	if words && by.Pick != nil {
+		faults = append(faults, "its By states a Pick of its own beside Value or Sent, which that Pick would never read")
+	}
+	if by.Pick == nil && len(by.Fields)+len(by.Names)+len(by.Finds) > 0 {
+		faults = append(faults, "its By states Fields, Names or Finds, and no Pick of its own that reads them")
+	}
+	if by.None != "" && len(by.Sent) == 0 {
+		faults = append(faults, "its By states None without Sent: None is the case of a request that sends none of the fields in Sent")
+	}
+	return faults
+}
+
+// Stated reports whether the row states a choice at all.
+func (by CaseChoice) Stated() bool {
+	return by.Pick != nil || by.Value != "" || by.None != "" || len(by.Sent) > 0
+}
 
 // PickCase answers the name of the case that an admitted request is for. viewer reads what the
 // caller sees, once and only where it is called: a choice that looks a thing up asks with it, and
 // answers a thing that the caller does not see with the refusal of one that is not there.
 type PickCase func(r *http.Request, sent *CaseFields, viewer func() (model.Viewer, error)) (string, error)
 
-// CaseBy takes the case that the value of field names.
-func CaseBy(field string) CaseChoice {
-	return CaseChoice{Fields: []string{field}, Value: field, Pick: func(_ *http.Request, sent *CaseFields, _ func() (model.Viewer, error)) (string, error) {
-		return sent.Text(field), nil
-	}}
+func (by CaseChoice) mounted() CaseChoice {
+	if by.read {
+		return by
+	}
+	by.faults = by.contradictions()
+	switch {
+	case by.Pick != nil:
+	case by.Value != "":
+		by.read, by.Fields, by.Pick = true, []string{by.Value}, by.pickByValue
+	case len(by.Sent) > 0:
+		by.read, by.Fields, by.Names, by.Pick = true, by.Sent, slices.Clone(by.Sent), by.pickBySent
+		if by.None != "" {
+			by.Names = append(by.Names, by.None)
+		}
+	}
+	return by
 }
 
-// CaseBySent takes the case named as the one of fields that the request sends, and refuses a
-// request that sends none of them or several.
-func CaseBySent(fields ...string) CaseChoice { return caseBySent("", fields) }
+func (by CaseChoice) pickByValue(_ *http.Request, sent *CaseFields, _ func() (model.Viewer, error)) (string, error) {
+	return sent.Text(by.Value), nil
+}
 
-// CaseBySentOr is CaseBySent with a case for a request that sends none of fields, such as a list
-// without its filter.
-func CaseBySentOr(none string, fields ...string) CaseChoice { return caseBySent(none, fields) }
-
-func caseBySent(none string, fields []string) CaseChoice {
-	names := slices.Clone(fields)
-	if none != "" {
-		names = append(names, none)
+func (by CaseChoice) pickBySent(_ *http.Request, sent *CaseFields, _ func() (model.Viewer, error)) (string, error) {
+	var given []string
+	for _, field := range by.Sent {
+		if sent.Has(field) {
+			given = append(given, field)
+		}
 	}
-	return CaseChoice{Fields: fields, Names: names, bySent: true, Pick: func(_ *http.Request, sent *CaseFields, _ func() (model.Viewer, error)) (string, error) {
-		var given []string
-		for _, field := range fields {
-			if sent.Has(field) {
-				given = append(given, field)
-			}
-		}
-		switch {
-		case len(given) == 1:
-			return given[0], nil
-		case len(given) > 1:
-			return "", sent.Refuse(given[1], "a request names one of %s, and this one names %s", strings.Join(fields, ", "), strings.Join(given, " and "))
-		case none == "":
-			return "", RefuseNoCase(sent, fields)
-		}
-		return none, nil
-	}}
+	switch {
+	case len(given) == 1:
+		return given[0], nil
+	case len(given) > 1:
+		return "", sent.Refuse(given[1], "a request names one of %s, and this one names %s", strings.Join(by.Sent, ", "), strings.Join(given, " and "))
+	case by.None == "":
+		return "", RefuseNoCase(sent, by.Sent)
+	}
+	return by.None, nil
 }
 
 // RefuseNoCase refuses a request that sends none of fields, one of which its case is named by.
@@ -199,9 +232,10 @@ type CaseEntry struct {
 }
 
 // MountCases gives a mounted route the entries of its cases and then those of their dry runs, in
-// the order of their names, and the largest of their limits of a body where the row states none.
+// the order of their names, the largest of their limits of a body where the row states none, and the
+// Pick of a choice that its By states in words alone.
 func (route *ApiRoute) MountCases() {
-	route.Entries = nil
+	route.Entries, route.By = nil, route.By.mounted()
 	stated := !route.BodyLimit.Code.IsZero()
 	for _, cases := range []Cases{route.Cases, route.DryRun} {
 		for _, name := range slices.Sorted(maps.Keys(cases)) {

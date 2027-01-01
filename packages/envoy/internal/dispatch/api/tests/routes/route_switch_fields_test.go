@@ -81,7 +81,7 @@ func marksRow() core.RouteRowForTest {
 		Body: core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: map[string]reflect.Type{
 			"claim": reflect.TypeFor[markClaimPost](), "name": reflect.TypeFor[markNamePost](),
 		}},
-		By:    core.CaseBy("kind"),
+		By:    core.CaseChoice{Value: "kind"},
 		Cases: core.Cases{"claim": {Entry: claim, Path: numbered}, "name": {Entry: name, Path: numbered}},
 	}
 }

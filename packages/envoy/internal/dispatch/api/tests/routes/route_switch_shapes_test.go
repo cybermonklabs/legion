@@ -136,7 +136,7 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 	const edit = `{"ops":[{"op":"replace","block":"no-such-block","content":"Other words."}]}`
 	one := func(entry string) map[string]shapedCase { return map[string]shapedCase{"one": {entry: entry}} }
 	return []switchedShape{
-		{method: http.MethodGet, address: "/comments", by: core.CaseBySent("issue", "artifact"), cases: map[string]shapedCase{
+		{method: http.MethodGet, address: "/comments", by: core.CaseChoice{Sent: []string{"issue", "artifact"}}, cases: map[string]shapedCase{
 			"issue":    {"GET /issues/{key}/comments", map[string]string{"key": "issue"}},
 			"artifact": {"GET /artifacts/{id}/comments", map[string]string{"id": "artifact"}},
 		}, old: shapedRequest{target: comments}, final: shapedRequest{target: "/api/v2/comments?issue=" + rig.issue}, status: http.StatusOK},
@@ -146,14 +146,14 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 			old: shapedRequest{target: issue}, final: shapedRequest{target: issue}, status: http.StatusOK},
 		{method: http.MethodGet, address: "/issues/{key}/runs", cases: one("GET /issues/{key}/steps"),
 			old: shapedRequest{target: issue + "/steps"}, final: shapedRequest{target: issue + "/runs"}, status: http.StatusOK},
-		{method: http.MethodPost, address: "/artifacts", by: core.CaseBySent("issue", "project"), cases: map[string]shapedCase{
+		{method: http.MethodPost, address: "/artifacts", by: core.CaseChoice{Sent: []string{"issue", "project"}}, cases: map[string]shapedCase{
 			"issue":   {"POST /issues/{key}/artifacts", map[string]string{"key": "issue"}},
 			"project": {"POST /projects/{key}/artifacts", map[string]string{"key": "project"}},
 		}, old: shapedRequest{issue + "/artifacts", `{"name":"one.md","content":"# One\n"}`},
 			final: shapedRequest{"/api/v2/artifacts?issue=" + rig.issue, `{"name":"two.md","content":"# One\n"}`}, status: http.StatusCreated},
 		{method: http.MethodPost, address: "/artifacts/{id}/edits", cases: one("POST /artifacts/{id}/edits"),
 			old: shapedRequest{"/api/v2/artifacts/" + document + "/edits", edit}, final: shapedRequest{"/api/v2/artifacts/" + document + "/edits", edit}},
-		{method: http.MethodPatch, address: "/settings", by: core.CaseBy("name"), cases: map[string]shapedCase{"new-issue": {entry: "PUT /settings/new-issue"}},
+		{method: http.MethodPatch, address: "/settings", by: core.CaseChoice{Value: "name"}, cases: map[string]shapedCase{"new-issue": {entry: "PUT /settings/new-issue"}},
 			old:   shapedRequest{"/api/v2/settings/new-issue", `{"label":"new","session":"ses-1"}`},
 			final: shapedRequest{"/api/v2/settings", `{"name":"new-issue","label":"new","session":"ses-1"}`}, status: http.StatusOK},
 		{method: http.MethodPatch, address: "/me/marks", cases: one("PATCH /me/marks"),
@@ -166,12 +166,12 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 		{method: http.MethodPut, address: "/follows/{follower}/{node}", cases: map[string]shapedCase{
 			"ask": {"PUT /asks/{id}/followers/{session_id}", map[string]string{"id": "node", "session_id": "follower"}},
 		}, old: shapedRequest{"/api/v2/asks/" + ask + "/followers/ses-1", `{}`}, final: shapedRequest{"/api/v2/follows/ses-1/" + followed, `{}`}},
-		{method: http.MethodPut, address: "/projects/{key}/sources/{owner}/{repo}", by: core.CaseBy("kind"), cases: map[string]shapedCase{
+		{method: http.MethodPut, address: "/projects/{key}/sources/{owner}/{repo}", by: core.CaseChoice{Value: "kind"}, cases: map[string]shapedCase{
 			"architecture": {entry: "PUT /projects/{key}/architecture-sources/{owner}/{repo}"},
 			"spec":         {entry: "PUT /projects/{key}/spec-sources/{owner}/{repo}"},
 		}, old: shapedRequest{"/api/v2/projects/" + repeatsOpen + "/spec-sources/acme/one", `{"branch":"main"}`},
 			final: shapedRequest{"/api/v2/projects/" + repeatsOpen + "/sources/acme/one", `{"kind":"spec","branch":"main"}`}},
-		{method: http.MethodDelete, address: "/projects/{key}/sources/{owner}/{repo}", by: core.CaseBy("kind"), cases: map[string]shapedCase{
+		{method: http.MethodDelete, address: "/projects/{key}/sources/{owner}/{repo}", by: core.CaseChoice{Value: "kind"}, cases: map[string]shapedCase{
 			"architecture": {entry: "DELETE /projects/{key}/architecture-sources/{owner}/{repo}"},
 			"spec":         {entry: "DELETE /projects/{key}/spec-sources/{owner}/{repo}"},
 		}, old: shapedRequest{target: "/api/v2/projects/" + repeatsOpen + "/spec-sources/acme/one"},

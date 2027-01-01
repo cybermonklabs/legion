@@ -64,7 +64,7 @@ func artifactsOfSwitch(t *testing.T, rig *switchRig, removed *sync.Map) {
 	refusals := []apicode.Refusal{core.DocumentMissingRefusal}
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
 		Method: http.MethodGet, Pattern: "/made-up-artifacts", Versions: core.OnlyV2ForAPI, Shape: list.Shape, List: list.List,
-		Query: testserver.WithParameters(list.Query, "issue"), By: core.CaseBySentOr("none", "issue"),
+		Query: testserver.WithParameters(list.Query, "issue"), By: core.CaseChoice{Sent: []string{"issue"}, None: "none"},
 		Cases: core.Cases{"issue": {Entry: list, Path: map[string]string{"key": "issue"}}, "none": {Entry: none}},
 	}, core.RouteRowForTest{
 		Method: http.MethodGet, Pattern: "/made-up-artifacts/{id}", Versions: core.OnlyV2ForAPI, Shape: one.Shape, List: one.List, Query: one.Query,

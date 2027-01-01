@@ -43,7 +43,7 @@ func TestAServiceAccountReachesTheCaseWhoseListNamesItAlone(t *testing.T) {
 	access.Handler, repositories.Handler = echoed, echoed
 	ofIssue := map[string]string{"key": "issue"}
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, access, repositories, core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/made-up-accounts", Versions: core.OnlyV2ForAPI, Query: accountsQuery{}, Shape: access.Shape, By: core.CaseBy("kind"),
+		Method: http.MethodGet, Pattern: "/made-up-accounts", Versions: core.OnlyV2ForAPI, Query: accountsQuery{}, Shape: access.Shape, By: core.CaseChoice{Value: "kind"},
 		Cases: core.Cases{"access": {Entry: access, Path: ofIssue}, "repositories": {Entry: repositories, Path: ofIssue}},
 	})
 	for subject, own := range map[string]string{apitest.ServiceTokenSubject: "access", apitest.ProjectRepositoryReader: "repositories"} {

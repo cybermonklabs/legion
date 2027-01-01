@@ -230,7 +230,7 @@ func TestAListBehindASwitchGoesOnAtTheAddressThatWasSent(t *testing.T) {
 	entry := testserver.ServedRow(t, rig.Served, http.MethodGet, "/issues")
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
 		Method: http.MethodGet, Pattern: "/made-up-work", Versions: core.OnlyV2ForAPI, Shape: entry.Shape, List: entry.List,
-		Query: testserver.WithKinds(entry.Query, "issue"), By: core.CaseBy("kind"),
+		Query: testserver.WithKinds(entry.Query, "issue"), By: core.CaseChoice{Value: "kind"},
 		Cases: core.Cases{"issue": {Entry: entry}},
 	})
 	read := func(target string) *httptest.ResponseRecorder {

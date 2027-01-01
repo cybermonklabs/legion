@@ -28,7 +28,7 @@ type faultTarget struct {
 func faultUploads() core.RouteRowForTest {
 	row := core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/made-up-files", Versions: core.OnlyV2ForAPI,
-		Query: faultTarget{}, Shape: testserver.MadeUpRow().Shape, By: core.CaseBySent("issue", "project"),
+		Query: faultTarget{}, Shape: testserver.MadeUpRow().Shape, By: core.CaseChoice{Sent: []string{"issue", "project"}},
 		Body:  core.RequestBodyForAPI{Kind: core.BodyUploadForAPI, Type: faultUpload{}},
 		Cases: core.Cases{},
 	}
@@ -75,8 +75,18 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 			words: []string{"it states By or DryRun, and no Cases"}},
 		{name: "two cases and no choice", row: faultPosts, change: func(row *core.RouteRowForTest) { row.By = core.CaseChoice{} },
 			words: []string{"it states no By, and 2 cases to choose from: note, vote"}},
-		{name: "a choice by a field that lists no values", row: faultPosts, change: func(row *core.RouteRowForTest) { row.By = core.CaseBy("issue") },
+		{name: "a choice by a field that lists no values", row: faultPosts, change: func(row *core.RouteRowForTest) { row.By = core.CaseChoice{Value: "issue"} },
 			words: []string{"its By reads the case from issue, whose field states no enum"}},
+		{name: "a choice by a value and by what is sent", row: faultPosts, change: func(row *core.RouteRowForTest) { row.By = core.CaseChoice{Value: "kind", Sent: []string{"issue"}} },
+			words: []string{"its By states both Value and Sent"}},
+		{name: "a pick that never reads the value beside it", row: faultPosts, change: func(row *core.RouteRowForTest) {
+			row.By = picks([]string{"kind"}, "note", "vote")
+			row.By.Value = "kind"
+		}, words: []string{"its By states a Pick of its own beside Value or Sent"}},
+		{name: "fields that no pick reads", row: faultPosts, change: func(row *core.RouteRowForTest) { row.By = core.CaseChoice{Value: "kind", Fields: []string{"colour"}} },
+			words: []string{"its By states Fields, Names or Finds, and no Pick"}},
+		{name: "a case for a request that sends nothing, and no field to send", row: faultPosts, change: func(row *core.RouteRowForTest) { row.By = core.CaseChoice{Value: "kind", None: "note"} },
+			words: []string{"its By states None without Sent"}},
 		{name: "a case that no value names", row: faultPosts, change: func(row *core.RouteRowForTest) {
 			row.Cases["poll"] = core.Case{Entry: faultEntry(http.MethodPost, "/issues/{key}/made-up-polls", faultNote{}), Path: map[string]string{"key": "issue"}}
 		}, words: []string{"no request is for its case poll"}},
@@ -87,7 +97,7 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 		}, words: []string{"no request is for its case poll"}},
 		{name: "a try alone for a field that it never gets", row: faultList, change: func(row *core.RouteRowForTest) {
 			*row = faultPosts()
-			row.By = core.CaseBySent("issue", "project")
+			row.By = core.CaseChoice{Sent: []string{"issue", "project"}}
 			row.Body = core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: struct {
 				Issue   *string `json:"issue"`
 				Project *string `json:"project"`
