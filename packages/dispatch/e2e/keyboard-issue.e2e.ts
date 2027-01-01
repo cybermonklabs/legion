@@ -16,7 +16,7 @@ import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
 import { expectView, openView, viewPanel, viewTab } from "./issue-views";
 import { onBody, openIssue } from "./keyboard-issue";
-import { expect, type Request, test } from "./test";
+import { expect, type Page, type Request, test } from "./test";
 import { commentBox } from "./undo-reading";
 import { asUser } from "./users";
 
@@ -280,11 +280,8 @@ test("a tab left by Enter is at the same scroll place when Enter opens it again,
   }
 });
 
-// SLOW(>=2s): a long spec, an unsent comment, a load of the spec's first version at a block, a
-// press, a chord and Back.
-test("a press or the chord on the open Spec tab changes nothing: its address with the version and the block, the place read, the page Back goes to and the unsent comment stay", async ({
-  browser,
-}) => {
+/** An issue whose spec is 60 lines long with the requirement r1 after them. */
+async function longSpecIssue(): Promise<string> {
   await createProject({ key: "CORE", name: "Core" });
   const lines = Array.from({ length: 60 }, (_, at) => `Line ${at + 1} of the spec.`);
   const { key } = await createIssue({
@@ -292,53 +289,105 @@ test("a press or the chord on the open Spec tab changes nothing: its address wit
     spec: `${lines.join("\n\n")}\n\n:::requirement{#r1}\nThe log keeps each write.\n:::\n`,
     title: "Press the open tab",
   });
+  return key;
+}
+
+/** Writes an unsent comment in Conversation, then loads the spec's first version at r1. */
+async function specVersionAtBlock(page: Page, key: string): Promise<string> {
+  await page.goto(`/issues/${key}/conversation`);
+  await commentBox(page).fill("An unsent thought.");
+  const address = `/issues/${key}/artifacts/spec?v=1#b-r1`;
+  await page.goto(address);
+  await expectView(page, "Spec");
+  await expect(viewPanel(page, "Spec").getByTestId("version-view")).toContainText(
+    "Line 60 of the spec."
+  );
+  return address;
+}
+
+/** The address, the steps of the history and the place read, once two frames read the same. */
+async function settledPlace(page: Page): Promise<{ address: string; steps: number; y: number }> {
+  const read = () =>
+    page.evaluate(() => ({
+      address: location.pathname + location.search + location.hash,
+      steps: history.length,
+      y: Math.round(window.scrollY),
+    }));
+  let now = await read();
+  await expect(async () => {
+    now = await read();
+    await nextFrames(page);
+    expect(await read()).toEqual(now);
+  }).toPass();
+  return now;
+}
+
+async function backToTheDraft(page: Page, key: string): Promise<void> {
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
+  await expectView(page, "Conversation");
+  await expect(commentBox(page)).toHaveValue("An unsent thought.");
+}
+
+// SLOW(>=2s): a long spec, an unsent comment, a load of the spec's first version at a block, a
+// press, a chord and Back.
+test("a press or the chord on the open Spec tab changes nothing: its address with the version and the block, the place read, the page Back goes to and the unsent comment stay", async ({
+  browser,
+}) => {
+  const key = await longSpecIssue();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(`/issues/${key}/conversation`);
-    await commentBox(page).fill("An unsent thought.");
-    const address = `/issues/${key}/artifacts/spec?v=1#b-r1`;
-    await page.goto(address);
-    await expectView(page, "Spec");
-    await expect(viewPanel(page, "Spec").getByTestId("version-view")).toContainText(
-      "Line 60 of the spec."
-    );
-    const read = () =>
-      page.evaluate(() => ({
-        address: location.pathname + location.search + location.hash,
-        steps: history.length,
-        y: Math.round(window.scrollY),
-      }));
-    const settled = async () => {
-      let now = await read();
-      await expect(async () => {
-        now = await read();
-        await nextFrames(page);
-        expect(await read()).toEqual(now);
-      }).toPass();
-      return now;
-    };
+    const address = await specVersionAtBlock(page, key);
     await page.evaluate(() => window.scrollTo(0, 400));
-    const before = await settled();
+    const before = await settledPlace(page);
     expect(before.address).toBe(address);
     expect(before.y, "the page is scrolled").toBeGreaterThan(0);
 
     await viewTab(page, "Spec").dispatchEvent("click");
-    expect(await settled(), "after a press on the open Spec tab").toEqual(before);
+    expect(await settledPlace(page), "after a press on the open Spec tab").toEqual(before);
     await focusThePage(page);
     await page.keyboard.press("t");
     await page.keyboard.press("s");
-    expect(await settled(), "after t s on the open Spec tab").toEqual(before);
-
-    await page.goBack();
-    await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
-    await expectView(page, "Conversation");
-    await expect(commentBox(page)).toHaveValue("An unsent thought.");
+    expect(await settledPlace(page), "after t s on the open Spec tab").toEqual(before);
+    await backToTheDraft(page, key);
   } finally {
     await context.close();
   }
 });
+
+for (const { hasTouch, width } of [
+  { hasTouch: true, width: 390 },
+  { hasTouch: false, width: 1280 },
+] as const) {
+  const press = hasTouch ? "tap" : "mouse click";
+  // SLOW(>=2s): a long spec, an unsent comment, a load of the spec's first version at a block, a
+  // real press and Back.
+  test(`at ${width} px a ${press} on the open Spec tab, with its pointer down and up, changes nothing: the address keeps the version and the block, the history its steps, and Back goes to Conversation with the unsent comment`, async ({
+    browser,
+  }) => {
+    const key = await longSpecIssue();
+    const context = await asUser(browser, "alice", { hasTouch, viewport: { height: 800, width } });
+    try {
+      const page = await context.newPage();
+      const address = await specVersionAtBlock(page, key);
+      const tab = viewTab(page, "Spec");
+      await tab.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+      await expect(tab).toBeInViewport();
+      const before = await settledPlace(page);
+      expect(before.address).toBe(address);
+
+      if (hasTouch) await tab.tap();
+      else await tab.click();
+      expect(await settledPlace(page), `after a ${press} on the open Spec tab`).toEqual(before);
+      await expectView(page, "Spec");
+      await backToTheDraft(page, key);
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 for (const { hasTouch, width } of [
   { hasTouch: true, width: 390 },

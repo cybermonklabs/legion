@@ -425,8 +425,9 @@ for (const { height, line, touch, width } of FIELD_STATES) {
   });
 }
 
-// SLOW(>=2s): one page load; the window is set so that the answer's count change pulls a tab up, and every frame is measured.
-test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab up into the tab bar's first row, and nothing under the tab bar moves", async ({
+// SLOW(>=2s): one page load; the window is set so that the count's width decides whether a tab
+// stands in the tab bar's first row, and every frame is measured.
+test("tree-answer-tabs: an answer that takes the Threads count away leaves its room, so no tab moves between the tab bar's rows and nothing under the tab bar moves", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 600, width: 800 });
@@ -490,7 +491,10 @@ test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab 
   await expect(bar.getByRole("tab", { exact: true, name: "Threads" })).toBeVisible();
   await expect(field).toHaveCount(0);
   await page.waitForTimeout(300);
-  expect((await tabWrap(bar)).rows[0], `the answer pulled ${pulled} up`).toContain(pulled);
+  expect(
+    (await tabWrap(bar)).rows,
+    `the count's room stayed, so ${pulled} stays in the second row`
+  ).toEqual(set.rows.map((row) => row.map((name) => (name === "Threads 1" ? "Threads" : name))));
   expect(
     stillFaults(await takeFrames(page), before),
     "the row below stood still in every frame from the press until the answer row stood"

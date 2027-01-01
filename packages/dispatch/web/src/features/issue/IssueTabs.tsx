@@ -35,6 +35,7 @@ export function IssueTabs({
         onOpenTabPress={onOpenTabPress}
         onSelect={onSelect}
         oneLine
+        subject={issueKey}
         tabs={issueTabs(artifactCount, threads, waiting)}
       />
     </div>

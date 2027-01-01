@@ -73,3 +73,28 @@ test("each tab of the row opens its own address and is then the one selected tab
     view.unmount();
   }
 });
+
+test("a count that goes keeps its room for the issue it was shown for, and keeps none on another issue", () => {
+  const row = (issueKey: string, artifactCount: number) => (
+    <QueryClientProvider client={new QueryClient()}>
+      <IssueTabs
+        activeTab="conversation"
+        artifactCount={artifactCount}
+        issueKey={issueKey}
+        onBeforeTabChange={() => {}}
+        onSelect={() => {}}
+      />
+    </QueryClientProvider>
+  );
+  const view = render(row("CORE-1", 2));
+
+  try {
+    const kept = () => screen.getByRole("tab", { name: "Artifacts" }).querySelector("[data-kept]");
+    view.rerender(row("CORE-1", 0));
+    expect(kept()).toHaveAttribute("data-kept", "2");
+    view.rerender(row("CORE-2", 0));
+    expect(kept()).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
