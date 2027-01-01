@@ -654,8 +654,8 @@ func TestMergeBotStartParksUnansweredProfiles(t *testing.T) {
 		defer stop()
 		broker := brokerOf(t, boot)
 		writer := awaitCappedWriter(t, ctx, boot, app, broker, brokerBotRepo)
-		if stand.grants != 10 || len(stand.probes) != 0 {
-			t.Fatalf("startup sent %d grant requests and %d GitHub requests, want 10 and 0", stand.grants, len(stand.probes))
+		if stand.grantCount() != 10 || len(stand.probeCalls()) != 0 {
+			t.Fatalf("startup sent %d grant requests and %d GitHub requests, want 10 and 0", stand.grantCount(), len(stand.probeCalls()))
 		}
 		appGitHub := &ownAppGitHub{}
 		readTransport := answeredHere(func(w http.ResponseWriter, r *http.Request) {
@@ -698,8 +698,8 @@ func TestMergeBotStartParksUnansweredProfiles(t *testing.T) {
 		if status == nil || errors.As(status, &gated) {
 			t.Errorf("StackMerge returned %v, want the read to ask the broker for its grant past the write gate", status)
 		}
-		if stand.grants != 11 || len(stand.probes) != 0 {
-			t.Fatalf("parked writes sent %d grant requests and %d GitHub requests including startup, want 11, one for the merge read, and 0", stand.grants, len(stand.probes))
+		if stand.grantCount() != 11 || len(stand.probeCalls()) != 0 {
+			t.Fatalf("parked writes sent %d grant requests and %d GitHub requests including startup, want 11, one for the merge read, and 0", stand.grantCount(), len(stand.probeCalls()))
 		}
 	})
 }
@@ -715,14 +715,14 @@ func TestMergeBotNextWriteRecoversAllUnconfirmedProfiles(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
 		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo)
-		if stand.grants != 10 || len(stand.probes) != 0 {
-			t.Fatalf("start sent %d grants and %d probe GETs, want ten unanswered grants", stand.grants, len(stand.probes))
+		if stand.grantCount() != 10 || len(stand.probeCalls()) != 0 {
+			t.Fatalf("start sent %d grants and %d probe GETs, want ten unanswered grants", stand.grantCount(), len(stand.probeCalls()))
 		}
 		bot := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer)
 		time.Sleep(2 * time.Minute)
 		access, err := bot.Tokens.StagingAccess(ctx, brokerBotRepo, true)
-		if err != nil || access.Token != brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS || len(stand.probes) != 5 {
-			t.Fatalf("next staging write = %+v, %v after %d probe GETs, want the recovered grant after confirming all five profiles", access, err, len(stand.probes))
+		if err != nil || access.Token != brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS || len(stand.probeCalls()) != 5 {
+			t.Fatalf("next staging write = %+v, %v after %d probe GETs, want the recovered grant after confirming all five profiles", access, err, len(stand.probeCalls()))
 		}
 	})
 }
@@ -736,13 +736,13 @@ func TestMergeBotHourlyProbesEndAfterTwentyFourHours(t *testing.T) {
 		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo)
 		time.Sleep(time.Until(began.Add(24*time.Hour + 6*time.Minute)))
 		synctest.Wait()
-		if stand.grants != 34 {
-			t.Fatalf("after the hourly window broker took %d requests, want 10 startup and 24 hourly requests", stand.grants)
+		if stand.grantCount() != 34 {
+			t.Fatalf("after the hourly window broker took %d requests, want 10 startup and 24 hourly requests", stand.grantCount())
 		}
 		time.Sleep(2 * time.Hour)
 		synctest.Wait()
-		if stand.grants != 34 {
-			t.Fatalf("idle broker took %d requests after the hourly window, want 34", stand.grants)
+		if stand.grantCount() != 34 {
+			t.Fatalf("idle broker took %d requests after the hourly window, want 34", stand.grantCount())
 		}
 		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer).Tokens
 		for range 12 {
@@ -750,18 +750,18 @@ func TestMergeBotHourlyProbesEndAfterTwentyFourHours(t *testing.T) {
 			time.Sleep(5 * time.Second)
 		}
 		synctest.Wait()
-		if stand.grants != 35 {
-			t.Fatalf("broker took %d requests after renewed demand, want a single new request", stand.grants)
+		if stand.grantCount() != 35 {
+			t.Fatalf("broker took %d requests after renewed demand, want a single new request", stand.grantCount())
 		}
 		time.Sleep(time.Hour - time.Minute - time.Second)
 		synctest.Wait()
-		if stand.grants != 35 {
-			t.Fatalf("broker took %d requests within the hour after the demand, want 35: one try an hour", stand.grants)
+		if stand.grantCount() != 35 {
+			t.Fatalf("broker took %d requests within the hour after the demand, want 35: one try an hour", stand.grantCount())
 		}
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		if stand.grants != 36 {
-			t.Fatalf("broker took %d requests an hour after the demand, want 36: the demand the hour held is tried at its end", stand.grants)
+		if stand.grantCount() != 36 {
+			t.Fatalf("broker took %d requests an hour after the demand, want 36: the demand the hour held is tried at its end", stand.grantCount())
 		}
 	})
 }
@@ -780,7 +780,7 @@ func TestMergeBotDeferredHourlyProbesGetTheirTurn(t *testing.T) {
 		time.Sleep(2*time.Hour + 3*time.Minute)
 		synctest.Wait()
 		for _, repo := range repos {
-			if !slices.ContainsFunc(stand.probes[10:], func(call brokerCall) bool { return call.what == "GET /repos/"+repo }) {
+			if !slices.ContainsFunc(stand.probeCalls()[10:], func(call brokerCall) bool { return call.what == "GET /repos/"+repo }) {
 				t.Errorf("deferred hourly try did not reach %s", repo)
 			}
 		}
@@ -813,9 +813,9 @@ func TestMergeBotDemandSharesTheRecoverySpacing(t *testing.T) {
 			}
 			time.Sleep(time.Until(parked.Add(step.at)))
 			synctest.Wait()
-			if stand.grants != step.grants {
+			if stand.grantCount() != step.grants {
 				t.Fatalf("%s after the cap the broker took %d requests, want %d: writes during the spacing queue one shared try at its end",
-					step.at, stand.grants, step.grants)
+					step.at, stand.grantCount(), step.grants)
 			}
 		}
 	})
@@ -829,7 +829,7 @@ func TestMergeBotAnswerWakesOtherParkedRepositories(t *testing.T) {
 		boot.MergeBotModes[other] = mergebot.ModeStage
 		boot.MergeBotModes[third] = mergebot.ModeStage
 		stand.readStatus = func(_, _ string) int {
-			if len(stand.probes) <= 10 {
+			if len(stand.probeCalls()) <= 10 {
 				return http.StatusBadGateway
 			}
 			return http.StatusOK
@@ -845,7 +845,7 @@ func TestMergeBotAnswerWakesOtherParkedRepositories(t *testing.T) {
 		time.Sleep(20 * time.Minute)
 		synctest.Wait()
 		for _, repo := range []string{other, third} {
-			if !slices.ContainsFunc(stand.probes, func(call brokerCall) bool { return call.what == "GET /repos/"+repo }) {
+			if !slices.ContainsFunc(stand.probeCalls(), func(call brokerCall) bool { return call.what == "GET /repos/"+repo }) {
 				t.Errorf("service recovery did not probe %s before its first hourly try", repo)
 			}
 		}
@@ -880,10 +880,23 @@ func TestMergeBotRecoveryRefusalLeavesTheRepositoryParked(t *testing.T) {
 }
 
 type brokerProbeStand struct {
+	mu          sync.Mutex
 	grants      int
 	probes      []brokerCall
 	grantStatus func(int) int
 	readStatus  func(string, string) int
+}
+
+func (s *brokerProbeStand) grantCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.grants
+}
+
+func (s *brokerProbeStand) probeCalls() []brokerCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.probes)
 }
 
 func (s *brokerProbeStand) serveBroker(w http.ResponseWriter, r *http.Request) {
@@ -901,8 +914,11 @@ func (s *brokerProbeStand) serveBroker(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && (path == "/v1/enrollments" || path == "/v1/enrollments/fixture/renew"):
 		fmt.Fprintf(w, `{"enrollment_id":"fixture","lease_expires_at":%q}`, time.Now().Add(15*time.Minute).Format(time.RFC3339Nano))
 	case r.Method == http.MethodPost && path == "/v1/requests":
+		s.mu.Lock()
 		s.grants++
-		switch s.grantStatus(s.grants) {
+		call, status := s.grants, s.grantStatus
+		s.mu.Unlock()
+		switch status(call) {
 		case http.StatusOK:
 			fmt.Fprint(w, `{"request_id":"fixture","state":"granted","grant_id":"fixture"}`)
 		case http.StatusForbidden:
@@ -964,7 +980,9 @@ func withBrokerProbeStand(t *testing.T, run func(*testing.T, *brokerProbeStand, 
 				profile, _ := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
 				repo, ok := strings.CutPrefix(req.URL.Path, "/repos/")
 				recorder := httptest.NewRecorder()
+				stand.mu.Lock()
 				stand.probes = append(stand.probes, brokerCall{what: req.Method + " " + req.URL.Path, profile: profile})
+				stand.mu.Unlock()
 				if req.Method != http.MethodGet || !ok || !req.URL.IsAbs() || !slices.Contains(brokertokens.Profiles, profile) {
 					t.Errorf("unexpected request through the proxy: %s %s, profile %q", req.Method, req.URL.Path, profile)
 					recorder.WriteHeader(http.StatusBadRequest)
@@ -1054,8 +1072,8 @@ func TestMergeBotBrokerProbeRequests(t *testing.T) {
 							if r.err != nil {
 								t.Fatalf("the writer ended before the outage window: %v", r.err)
 							}
-							if row.grantDown && stand.grants != 10 || !row.grantDown && len(stand.probes) != 10 {
-								t.Errorf("startup sent %d grants and %d GitHub requests, want exactly ten unanswered probes", stand.grants, len(stand.probes))
+							if row.grantDown && stand.grantCount() != 10 || !row.grantDown && len(stand.probeCalls()) != 10 {
+								t.Errorf("startup sent %d grants and %d GitHub requests, want exactly ten unanswered probes", stand.grantCount(), len(stand.probeCalls()))
 							}
 							bot = newMergeBot(boot, nil, nil, core.Deps{}, nil, r.writer)
 							opened = nil
@@ -1077,12 +1095,12 @@ func TestMergeBotBrokerProbeRequests(t *testing.T) {
 					}
 				}
 				synctest.Wait()
-				t.Logf("broker grants=%d GitHub total=%d write attempts=%d", stand.grants, len(stand.probes), writes)
+				t.Logf("broker grants=%d GitHub total=%d write attempts=%d", stand.grantCount(), len(stand.probeCalls()), writes)
 				if writes == 0 {
 					t.Error("the writer stayed in startup throughout the outage")
 				}
-				if stand.grants > row.mainGrants || len(stand.probes) > row.mainGitHub {
-					t.Errorf("requests exceeded main: grants %d > %d or GitHub %d > %d", stand.grants, row.mainGrants, len(stand.probes), row.mainGitHub)
+				if stand.grantCount() > row.mainGrants || len(stand.probeCalls()) > row.mainGitHub {
+					t.Errorf("requests exceeded main: grants %d > %d or GitHub %d > %d", stand.grantCount(), row.mainGrants, len(stand.probeCalls()), row.mainGitHub)
 				}
 			})
 		})

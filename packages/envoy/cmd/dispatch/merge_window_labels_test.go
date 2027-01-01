@@ -300,8 +300,8 @@ func TestMergeBotAndLabelsShareTheStartProbeBudget(t *testing.T) {
 		probes.startRecovery(ctx)
 		_, add := labels.AddHeld(ctx, brokerBotRepo, 7)
 		_, remove := labels.RemoveHeld(ctx, "acme/label-only", 7)
-		if !errors.Is(add, mergewindow.ErrHeldLabelNotWritten) || !errors.Is(remove, mergewindow.ErrHeldLabelNotWritten) || stand.grants != 10 {
-			t.Fatalf("parked labels = %v, %v after %d grant requests, want both not written and 10 requests", add, remove, stand.grants)
+		if !errors.Is(add, mergewindow.ErrHeldLabelNotWritten) || !errors.Is(remove, mergewindow.ErrHeldLabelNotWritten) || stand.grantCount() != 10 {
+			t.Fatalf("parked labels = %v, %v after %d grant requests, want both not written and 10 requests", add, remove, stand.grantCount())
 		}
 	})
 }
