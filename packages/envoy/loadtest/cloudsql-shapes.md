@@ -725,7 +725,8 @@ The leading Job goes first, then what makes objects, then the rest with the clai
 Before the first delete the log holds every name and each claim's disk.
 A name is found by the pattern `<campaign>-`, alone or after `migrate-`, `dispatch-copy-`, `dispatch-copy-prepared-`, `word-` or `data-`, an instance's by the deployment's prefix and then `<campaign>-` or, a prepared copy, `prepared-<campaign>-`, and compared once more without a pattern before each delete; where one does not fit, the pod ends with an error and deletes none of them.
 `--keep-copy d<dump>-c<copy>`, the campaign's own `-keep-copy`, leaves that prepared copy's instance and the Secret with its login, whichever rule began the deletion.
-It leaves them only where the copy is finished, which its instance's small machine shows; a copy whose preparation broke off goes with the rest.
+It leaves them only where the copy is ready: the campaign writes that on the copy's Job, as the annotation `dispatch-loadtest/ready-copy`, once it has read the copy's `prepare.json`. Any other copy goes with the rest.
+Where the ready copy still has the large machine of its build, the Job tries again to bring it to the small one. While that fails, each pod ends with an error and a last line `LARGE MACHINE STAYS` with the copy, its machine and its price an hour, and after 20 such pods the Job is `Failed`.
 Who clones the copy deletes both with `cluster.sh instance delete`, and the sweeper deletes both at the copy's delete time, which the log names.
 Each pod has 55 minutes, and the next one goes on with the start that stands on the Job.
 The last line of the log is `DONE <campaign>` with the start, the end and the seconds.
