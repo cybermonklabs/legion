@@ -67,9 +67,13 @@ the_pane_environment() {
   holds_no "$pid" LEGION_POSTGRES_DSN "$whose"
   holds_no "$pid" PGPASSWORD "$whose"
   holds_no "$pid" ERRANDS_TOKEN "$whose"
+  read_value "$pid" ENVOY_NATIVE_NATS_URL "$whose"
+  [ "$value" = "nats://192.0.2.9:4222,nats://192.0.2.10:4222" ] || fail "the $whose holds ENVOY_NATIVE_NATS_URL $value, not the list of native_nats_urls"
+  observed "the $whose holds ENVOY_NATIVE_NATS_URL $value, the list of native_nats_urls"
 }
 
 pane_rig_setup pane-environment-tmux pane-environment-tmux "${PANE_ENVIRONMENT_TMUX_EVIDENCE_DIR:-}"
+pane_rig_settings=("native_nats_urls:" "  - nats://192.0.2.9:4222" "  - nats://192.0.2.10:4222")
 pane_rig_prerequisites
 pane_rig_build
 pane_rig_services
@@ -83,7 +87,7 @@ observed "the daemon holds TMUX $value, the outer tmux server it was started in"
 read_value "$daemon_pid" PATH "daemon"
 [ "$value" = "$daemon_path" ] || fail "the daemon holds PATH $value, and this run started it with $daemon_path"
 observed "the daemon's own PATH is $value, which leads with $state_dir/bin"
-for pane_environment_daemon_name in LEGION_POSTGRES_DSN PGPASSWORD ERRANDS_TOKEN ERRANDS_HOME XDG_CONFIG_HOME; do
+for pane_environment_daemon_name in LEGION_POSTGRES_DSN PGPASSWORD ERRANDS_TOKEN ERRANDS_HOME XDG_CONFIG_HOME ENVOY_NATIVE_NATS_URL; do
   env_has "$daemon_pid" "$pane_environment_daemon_name" ||
     fail "the daemon holds no $pane_environment_daemon_name, so this proof would read a pane for nothing"
 done
