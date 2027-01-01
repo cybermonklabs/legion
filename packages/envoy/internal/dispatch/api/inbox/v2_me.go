@@ -46,6 +46,7 @@ func markTargetRefusals() []apicode.Refusal {
 
 func markWriteRefusals() []apicode.Refusal {
 	return append(markTargetRefusals(),
+		apicode.Refusal{Condition: apicode.MarkMemberForeign, Code: apicode.InvalidQuery},
 		apicode.Refusal{Condition: apicode.MarkStateInvalid, Code: apicode.InvalidState},
 		apicode.Refusal{Condition: apicode.SnoozeInvalid, Code: apicode.SnoozeInput},
 		apicode.Refusal{Condition: apicode.MarkStateMoved, Code: apicode.PreconditionFailed},
@@ -69,6 +70,17 @@ var MarkItemArms = func() map[string]reflect.Type {
 	arms := maps.Clone(MarkArms)
 	arms["answer"] = reflect.TypeFor[answerMarkV2Input]()
 	return arms
+}()
+
+var markMemberKinds = func() map[string][]string {
+	kinds := map[string][]string{}
+	for _, kind := range markKinds {
+		for _, field := range reflect.VisibleFields(MarkItemArms[kind]) {
+			member := field.Tag.Get("json")
+			kinds[member] = append(kinds[member], kind)
+		}
+	}
+	return kinds
 }()
 
 const markText = "A mark is the caller's own state on one object, a field that is null left " +
@@ -110,7 +122,8 @@ const markWriteText = "issue: each field replaces the stored " +
 	"dismissed false puts it back. A dismissed true without the version, the newest reply or the unread replies that its " +
 	"kind takes is refused PRECONDITION_REQUIRED, and the text names the field that is missing. " +
 	"ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
-	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
+	"un-snoozes. A field that only the marks of other kinds take is 400 INVALID_QUERY, which names it and those kinds, and a " +
+	"field that no kind takes is ignored. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
 	"an issue mark's actor naming a session other than the one the credential proved, or one a " +
 	"secrets-broker token proved last for another person, 403 " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
@@ -414,7 +427,29 @@ func markItemWrite(item MarkItemV2) (markWrite, error) {
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
 		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %s", item.Kind, item.ID, core.JSONFaultText(err))
 	}
+	if err := refuseMembersOfOtherKinds(item.Kind, item.ID, item.members); err != nil {
+		return markWrite{}, err
+	}
 	return markWrite{kind: item.Kind, id: markTargetID(item.Kind, item.ID), arm: value.Elem().Interface()}, nil
+}
+
+func refuseMembersOfOtherKinds(kind, id string, body json.RawMessage) error {
+	var sent map[string]json.RawMessage
+	if err := json.Unmarshal(body, &sent); err != nil {
+		return core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %s", kind, id, core.JSONFaultText(err))
+	}
+	for _, member := range slices.Sorted(maps.Keys(markMemberKinds)) {
+		kinds := markMemberKinds[member]
+		if slices.Contains(kinds, kind) {
+			continue
+		}
+		for name := range sent {
+			if strings.EqualFold(name, member) {
+				return core.Errorf(apicode.InvalidQuery, "the %s mark on %s: %s is a member of %s marks alone", kind, id, member, strings.Join(kinds, " and "))
+			}
+		}
+	}
+	return nil
 }
 
 type markStep func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error)
@@ -453,6 +488,7 @@ func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.R
 	var err error
 	if kind := r.PathValue("kind"); kind != "" {
 		writes = []markWrite{{kind: kind, id: r.PathValue("id"), arm: core.V2BodyArm(r)}}
+		err = refuseMembersOfOtherKinds(kind, r.PathValue("id"), core.V2BodyBytes(r))
 	} else if writes, err = core.V2Body[marksPatchV2Input](r).itemWrites(core.V2Query[marksPatchV2Query](r).Type); err == nil {
 		r, err = s.markHiddenMarkTargets(r, writes)
 	}

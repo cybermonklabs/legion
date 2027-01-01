@@ -350,7 +350,8 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 		body map[string]any
 		code string
 	}{
-		"an ask row":            {items(item("ask", ask, nil)), "SNOOZE_INPUT"},
+		"an ask row":            {items(item("ask", ask, nil)), "INVALID_QUERY"},
+		"an ask with no member": {items(map[string]any{"kind": "ask", "id": ask}), "SNOOZE_INPUT"},
 		"a row with no kind":    {items(map[string]any{"id": seed.First, "dismissed": true, "version": 3}), "INVALID_KIND"},
 		"a row of another kind": {items(item("comment", seed.First, map[string]any{"version": 3})), "INVALID_KIND"},
 		"not a uuid":            {items(item("thread", "not-a-uuid", map[string]any{"version": 3})), "THREAD_NOT_FOUND"},
@@ -370,7 +371,7 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 		"a reply entry with no version":     {items(item("thread", seed.First, nil)), "PRECONDITION_REQUIRED"},
 		"a reply version below zero":        {items(item("thread", seed.First, map[string]any{"version": -1})), "INVALID_STATE"},
 		"a reply entry that is an agent entry": {items(item("thread", seed.First,
-			map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}})), "PRECONDITION_REQUIRED"},
+			map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}})), "INVALID_QUERY"},
 		"an agent newest_reply of the wrong type": {items(item("message", seed.Agent,
 			map[string]any{"newest_reply": 3, "unread_replies": []string{}})), "INVALID_JSON"},
 		"an agent unread_replies of the wrong type": {items(item("message", seed.Agent,
@@ -380,14 +381,18 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 		"an agent entry with no unread_replies": {items(item("message", seed.Agent,
 			map[string]any{"newest_reply": drawnReply})), "PRECONDITION_REQUIRED"},
 		"an agent entry that is a reply entry": {items(item("message", seed.Agent,
-			map[string]any{"version": 3})), "PRECONDITION_REQUIRED"},
+			map[string]any{"version": 3})), "INVALID_QUERY"},
 		"a newest_reply that is not a reply id": {items(item("message", seed.Agent,
 			map[string]any{"newest_reply": "not-a-uuid", "unread_replies": []string{}})), "INVALID_STATE"},
 		"an unread_replies holding what is not a reply id": {items(item("message", seed.Agent,
 			map[string]any{"newest_reply": drawnReply, "unread_replies": []string{"not-a-uuid"}})), "INVALID_STATE"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			status := http.StatusBadRequest
+			status, text := http.StatusBadRequest, map[string]string{
+				"an ask row":                           "dismissed is a member of thread and message marks alone",
+				"a reply entry that is an agent entry": "newest_reply is a member of message marks alone",
+				"an agent entry that is a reply entry": "version is a member of thread marks alone",
+			}[name]
 			switch refusal.code {
 			case apicode.ThreadNotFound.Name():
 				status = apicode.ThreadNotFound.Status()
@@ -395,8 +400,8 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 				status = apicode.PreconditionRequired.Status()
 			}
 			response := apitest.PatchMarksV2(t, handler, "alice", refusal.body)
-			if response.Code != status || !strings.Contains(response.Body.String(), `"code":"`+refusal.code+`"`) {
-				t.Fatalf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), status, refusal.code)
+			if body := response.Body.String(); response.Code != status || !strings.Contains(body, `"code":"`+refusal.code+`"`) || !strings.Contains(body, text) {
+				t.Fatalf("status=%d body=%s, want %d %s %s", response.Code, body, status, refusal.code, text)
 			}
 		})
 	}
