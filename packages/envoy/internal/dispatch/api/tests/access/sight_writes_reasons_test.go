@@ -190,10 +190,12 @@ var sightRefusedSteps = map[string]string{
 	"POST /api/v1/issues/{key}/comments a comment on a hidden document":                              "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v1/issues/{key}/comments a remark on a hidden question":                               "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v1/issues/{key}/comments a reply to a hidden comment":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
+	"POST /api/v1/issues/{key}/lenses a lens on a hidden issue's spec":                               "refused to every caller, since a lens stands under the issue of its node; it has to be refused as one on an address that nobody holds is",
 	"POST /api/v1/issues/{key}/messages a reply to a hidden message":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v2/issues/{key}/comments a comment on a hidden document":                              "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v2/issues/{key}/comments a remark on a hidden question":                               "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v2/issues/{key}/comments a reply to a hidden comment":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
+	"POST /api/v2/issues/{key}/lenses a lens on a hidden issue's spec":                               "refused to every caller, since a lens stands under the issue of its node; it has to be refused as one on an address that nobody holds is",
 	"POST /api/v2/issues/{key}/messages a reply to a hidden message":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 }
 
