@@ -13,13 +13,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // newProject is a project that Dispatch does not hold until a test makes it.
@@ -544,6 +547,51 @@ func TestALossWhileAListIsBuilt(t *testing.T) {
 			}
 			if err := list.asks(c, t, kept, insider)(); err != nil {
 				t.Errorf("the next list = %v; want the row that the person keeps", err)
+			}
+		})
+	}
+}
+
+// TestAReleaseThatWaitedIsCheckedAgain: the airlock's read of a grant's values waits eleven seconds for
+// the lock of the grant's row. It answers no value to a person who has lost the secret's project since,
+// and writes no grant.used row; for another person's loss it goes through.
+func TestAReleaseThatWaitedIsCheckedAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, loses string
+		want        error
+		used        int
+	}{
+		{"the person loses the project", fixtureOperator, ErrGrantNotLive, 0},
+		{"another person loses the project", insider, nil, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := newLossCopy(t, true, privateTeam(fixtureOperator), privProject)
+			fake := clocktest.New(time.Now())
+			c.Clock = fake
+			_, grant := grantOf(t, c.Machine, c.session, c.key, "read it", "PRIV_KEY")
+			holder, err := c.Store.Pool.Begin(testwait.Context(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.Background()) }()
+			if _, err := holder.Exec(testwait.Context(t), `select 1 from grants where id = $1 for no key update`, grant); err != nil {
+				t.Fatal(err)
+			}
+			answered := onItsOwn(func() (map[string]AirlockSecret, error) {
+				values, _, err := c.AirlockValues(t.Context(), grant)
+				return values, err
+			})
+			storetest.AwaitLockWaiters(t, c.Store.Pool, holder, 1)
+			c.loses(t, wire.AccessLoss{Person: row.loses, Project: privProject})
+			fake.Advance(11 * time.Second)
+			if err := holder.Rollback(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			got := testwait.Receive(t, "the airlock's read to answer", answered)
+			if used := len(grantUsedDetails(t, c.Machine, grant)); !errors.Is(got.err, row.want) || len(got.value) != row.used || used != row.used {
+				t.Fatalf("the read = %d values, %v, with %d grant.used rows; want %v, and %d of each", len(got.value), got.err, used, row.want, row.used)
 			}
 		})
 	}
