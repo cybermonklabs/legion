@@ -32,7 +32,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 		return renderedTree{}, authorCapture{}, err
 	}
 	if err := s.warmLiveDocument(ctx, room); err != nil {
-		return renderedTree{}, authorCapture{}, err
+		return renderedTree{}, authorCapture{}, editLoadError(err)
 	}
 	s.serviceSeams.runAfterReadWarm(room)
 	history, deletes, err := historyHeadUnderDocumentLock(ctx, tx, room)

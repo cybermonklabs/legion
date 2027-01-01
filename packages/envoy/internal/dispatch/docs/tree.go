@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -47,6 +48,42 @@ func (e *OutsideSchemaError) Is(target error) bool {
 }
 
 func (e *OutsideSchemaError) Unwrap() error { return e.Cause }
+
+// NamingBlock is Error with the id of the block at fault before the cause. It is Error itself where
+// the fault belongs to no block, or to one that the document stores with no id.
+func (e *OutsideSchemaError) NamingBlock() string {
+	fault, held := errors.AsType[*pmdoc.BlockFault](e.Cause)
+	if !held || fault.Block == "" {
+		return e.Error()
+	}
+	return ErrDocSchema.Error() + ": block " + fault.Block + ": " + e.Cause.Error() + ". " + outsideSchemaRepair
+}
+
+type storedVersionFault struct{ cause error }
+
+func (e *storedVersionFault) Error() string { return e.cause.Error() }
+
+func (e *storedVersionFault) Unwrap() error { return e.cause }
+
+// StoredVersionFault marks err, which the read of a stored version met, for StoredFault. The words
+// and the chain stay those of err.
+func StoredVersionFault(err error) error { return &storedVersionFault{cause: err} }
+
+// StoredFault is why a stored document that err comes from is outside the schema, and nil where err
+// is anything else, such as a fault of what the request sent.
+func StoredFault(err error) *OutsideSchemaError {
+	if outside, held := errors.AsType[*OutsideSchemaError](err); held {
+		return outside
+	}
+	var version error
+	if fault, held := errors.AsType[*refs.UnreadableVersionError](err); held {
+		version = fault
+	} else if fault, held := errors.AsType[*storedVersionFault](err); held {
+		version = fault
+	}
+	outside, _ := errors.AsType[*OutsideSchemaError](documentSchemaError(version))
+	return outside
+}
 
 type NewerContentError struct {
 	Cause    error

@@ -184,7 +184,7 @@ func validateNode(n *Node, depth int) error {
 	}
 	for _, child := range n.Children {
 		if err := validateNode(child, depth+1); err != nil {
-			return err
+			return faultOfBlock(child, err)
 		}
 	}
 
