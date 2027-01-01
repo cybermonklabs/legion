@@ -99,9 +99,6 @@ func (rig TaskWorkflowRig) Snapshot(t *testing.T) apitest.TaskWorkflowSnapshot {
 	return apitest.DecodeBody[apitest.TaskWorkflowSnapshot](t, apitest.WantStatus(t, "read the intended issue's workflow", rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK))
 }
 
-// HeldWorkflow reads the issue's task workflow, holds the answer to the route's schema and decodes it
-// into the type that the route declares. The attempts come from the snapshot inside that type: if the
-// type declares attempts of its own, the decoder fills those and leaves the workflow's empty.
 // KeepStatementPlans makes each connection to the rig's database plan a statement once and keep
 // that plan. By default PostgreSQL can plan a statement again at each call, and the read of a task
 // workflow takes longer to plan than to run.
@@ -115,6 +112,9 @@ func (rig TaskWorkflowRig) KeepStatementPlans(t *testing.T) {
 	rig.Database.Pool.Reset()
 }
 
+// HeldWorkflow reads the issue's task workflow, holds the answer to the route's schema and decodes it
+// into the type that the route declares. The attempts come from the snapshot inside that type: if the
+// type declares attempts of its own, the decoder fills those and leaves the workflow's empty.
 func (rig TaskWorkflowRig) HeldWorkflow(t *testing.T, contract *TourContract) workflowstore.TaskWorkflow {
 	t.Helper()
 	response := apitest.WantStatus(t, "read the issue's task workflow",
