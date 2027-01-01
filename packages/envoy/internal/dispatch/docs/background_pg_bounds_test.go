@@ -122,10 +122,14 @@ func TestAwaitSettlementWaitsInBoundedTransactionsUntilItsContextEnds(t *testing
 		t.Fatalf("PostgreSQL statement recorder lost visibility: %v", blind)
 	}
 	for _, tx := range roomLockTransactions(sent.Statements()[first:]) {
-		if len(tx) < 2 || tx[1].SQL != `select set_config('lock_timeout', $1, true)` {
-			t.Fatalf("a settlement wait transaction did not bound its lock wait first: %+v", tx)
+		if len(tx) < 3 || tx[1].SQL != store.LimitTransactionToDeadlineQuery || tx[2].SQL != `select set_config('lock_timeout', $1, true)` {
+			t.Fatalf("a settlement wait transaction did not set its server limits and then bound its lock wait: %+v", tx)
 		}
-		text, _ := tx[1].Text(0)
+		limit, _ := tx[1].Text(0)
+		if span, err := time.ParseDuration(limit); err != nil || span <= 0 || span > store.ServerTransactionBound {
+			t.Fatalf("a settlement wait transaction's limit = %q, want at most %s", limit, store.ServerTransactionBound)
+		}
+		text, _ := tx[2].Text(0)
 		ms, err := strconv.Atoi(strings.TrimSuffix(text, "ms"))
 		if !strings.HasSuffix(text, "ms") || err != nil || ms <= 0 || time.Duration(ms)*time.Millisecond > lockWaitSliceMax {
 			t.Fatalf("a settlement wait transaction's lock_timeout = %q, want between 1ms and %s", text, lockWaitSliceMax)
@@ -290,6 +294,11 @@ observe:
 		activity = now
 		if !now.holderHeld {
 			t.Fatalf("backend %d released the contested lock before the observation finished", holderPID)
+		}
+		if !observed && now.state == "absent" {
+			t.Logf("backend %d of the one-connection pool is gone before the read waited; find the read's backend by its statement", pid)
+			pid = 0
+			continue
 		}
 		if !observed && now.waiting && now.state == "active" && now.inTx && now.locks && now.query == query {
 			observed = true

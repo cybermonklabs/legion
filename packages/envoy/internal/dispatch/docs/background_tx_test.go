@@ -794,6 +794,13 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 	)
 	open := make(map[*pgx.Conn]phase)
 	lifted := make(map[*pgx.Conn]bool)
+	// storetest records one wire statement for each statement of a simple query, each with the
+	// query's whole text, so a lift of two statements shows twice.
+	type owed struct {
+		sql  string
+		left int
+	}
+	parts := make(map[*pgx.Conn]owed)
 	for i, statement := range statements {
 		sql := backgroundSQL(statement.SQL)
 		if sql == storetest.PoolPing ||
@@ -806,32 +813,31 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 			continue
 		}
 		pool := conn.Config().RuntimeParams["application_name"]
+		if rest := parts[conn]; rest.left > 0 {
+			parts[conn] = owed{rest.sql, rest.left - 1}
+			if sql == rest.sql {
+				continue
+			}
+			t.Errorf("a simple query on pool %q (backend %d) recorded fewer statements than its text holds: %q", pool, conn.PgConn().PID(), rest.sql)
+			delete(parts, conn)
+		}
 		switch {
 		case sql == backgroundLiftIn:
 			if statement.Failed || open[conn] != bounded || lifted[conn] {
 				t.Errorf("a lifted prepare on pool %q (backend %d) outside a bounded transaction", pool, conn.PgConn().PID())
 			}
 			lifted[conn] = true
+			parts[conn] = owed{sql, strings.Count(sql, ";")}
 			continue
 		case sql == backgroundLiftOut:
 			if statement.Failed || !lifted[conn] {
 				t.Errorf("the end of a lifted prepare on pool %q (backend %d) without its start", pool, conn.PgConn().PID())
 			}
 			delete(lifted, conn)
+			parts[conn] = owed{sql, strings.Count(sql, ";")}
 			continue
 		case lifted[conn]:
 			t.Errorf("a statement on pool %q (backend %d) ran under a lifted statement timeout: %q", pool, conn.PgConn().PID(), sql)
-		}
-		if open[conn] == needsLimits && statement.SQL == `select set_config('lock_timeout', $1, true)` {
-			wait, _ := statement.Text(0)
-			span, err := time.ParseDuration(wait)
-			if statement.Failed || err != nil || span <= 0 || span > lockWaitSliceMax {
-				t.Errorf("a room lock wait on pool %q (backend %d) set lock_timeout %q, want at most %s", pool, conn.PgConn().PID(), wait, lockWaitSliceMax)
-				open[conn] = unbounded
-			} else {
-				open[conn] = bounded
-			}
-			continue
 		}
 		if open[conn] == needsLimits {
 			limit, _ := statement.Text(0)

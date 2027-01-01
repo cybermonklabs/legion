@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+const backgroundRollbackBound = 500 * time.Millisecond
 
 func (s *Service) inBackgroundTx(ctx context.Context, what string, run func(context.Context, pgx.Tx) error) error {
 	return runBackgroundTx(ctx, what, s.store.Pool.Begin, run)
@@ -26,7 +29,7 @@ func runBackgroundTx(ctx context.Context, what string, begin func(context.Contex
 	if err != nil {
 		return fmt.Errorf("begin %s: %w", what, err)
 	}
-	defer tx.Rollback(ctx)
+	defer rollbackBackgroundTx(ctx, tx)
 	if err := store.LimitTransactionToDeadline(ctx, tx); err != nil {
 		return fmt.Errorf("set the transaction limit for %s: %w", what, err)
 	}
@@ -37,4 +40,10 @@ func runBackgroundTx(ctx context.Context, what string, begin func(context.Contex
 		return fmt.Errorf("commit %s: %w", what, err)
 	}
 	return nil
+}
+
+func rollbackBackgroundTx(ctx context.Context, tx pgx.Tx) {
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), backgroundRollbackBound)
+	defer cancel()
+	_ = tx.Rollback(rollback)
 }

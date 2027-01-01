@@ -98,11 +98,16 @@ func (r *roomLockWaits) tryUnderLock(
 	}
 	defer r.lockWaits.Release(1)
 	begun := time.Now()
+	bounded, cancel := context.WithDeadline(ctx, begun.Add(store.ServerTransactionBound))
+	defer cancel()
 	tx, err := r.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback(ctx)
+	defer rollbackBackgroundTx(ctx, tx)
+	if err := store.LimitTransactionToDeadline(bounded, tx); err != nil {
+		return false, fmt.Errorf("set the transaction limit for %s: %w", work, err)
+	}
 	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", wait.Milliseconds())); err != nil {
 		return false, fmt.Errorf("bound a wait for a document's lock: %w", err)
 	}
