@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  When Dispatch answers a retry of the daemon's keyed write of an approved handover with
+  `KEY_COMMITTED` (the write landed, and Dispatch lost its answer), the outbox reads the issue's
+  events after the write's reading and keeps the sequence of the daemon's own status event on the
+  write's record, so an approval read before the write queues no second handover. While Dispatch
+  shows no event past that reading, the outbox keeps the row and tries again.
+time: 2026-12-31T01:54:13Z
+custom:
+    Issue: INFRA-10405
