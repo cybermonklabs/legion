@@ -66,6 +66,8 @@ func (r *runner) activate(ctx context.Context) error {
 	return r.fillCounts(ctx)
 }
 
+const activatingQuery = `select coalesce(marking and holder = $1, false) from search_upkeep_state where id`
+
 func (r *runner) awaitWriters(ctx context.Context) error {
 	writers, err := store.OpenWriters(ctx, r.Leases, r.activity)
 	if err != nil {
@@ -78,8 +80,7 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 	defer tick.Stop()
 	for {
 		var marking bool
-		if err := r.Leases.QueryRow(ctx, `select coalesce(marking and holder = $1, false) from search_upkeep_state where id`,
-			r.holder).Scan(&marking); err != nil {
+		if err := r.Leases.QueryRow(ctx, activatingQuery, r.holder).Scan(&marking); err != nil {
 			return err
 		}
 		if !marking {
@@ -103,7 +104,7 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 }
 
 func (r *runner) requireActivation(ctx context.Context, tx pgx.Tx, lock bool) error {
-	query := `select coalesce(marking and holder = $1, false) from search_upkeep_state where id`
+	query := activatingQuery
 	if lock {
 		query += ` for share`
 	}
@@ -455,6 +456,14 @@ const inputsLockTimeout = 80 * time.Second
 // WholeInputTimeout bounds what reads search upkeep's whole input tables: each statement of the
 // activation's counts fill (fillCounts), and embedqueue's upkeep recount. A fill that it cuts starts
 // the activation over, and no process embeds queued items until an activation has ended.
+//
+// fillCounts is the counts fill of an activation of search upkeep. It locks its tables with
+// LockInputs before its first read, because that read takes the one snapshot of the whole fill.
+// Before them it takes search_upkeep_switched (HoldUpkeepSwitch), because its commit records the
+// switch there, and a removal of the older upkeep locks that table first and the inputs after it.
+// Keep that order. With the read first, the fill would miss what another session commits
+// between the snapshot and the lock, and a table that the session truncates, or rewrites with
+// alter table, would read as empty.
 const WholeInputTimeout = 30 * time.Minute
 
 // EndWithClient has the server end a statement within a second of its client's connection closing.

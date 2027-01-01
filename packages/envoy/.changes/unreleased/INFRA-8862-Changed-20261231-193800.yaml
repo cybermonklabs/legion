@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `envoy-infra topology list --json` no longer prints `owner` for a store; each entry of `stores` keeps its other keys. In the Go package `topology`, `Store` and `Consumer` no longer have the field `Owner`. `Source` says where each row's settings come from.
+time: 2026-12-31T19:38:00Z
+custom:
+  Issue: INFRA-8862

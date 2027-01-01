@@ -465,8 +465,8 @@ func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySele
 	}
 	undisposed := put(relay(holder, 2, []any{}, nil))
 	apitest.RequireRefused(t, undisposed, http.StatusBadRequest, apicode.PlanInput.Name())
-	if _, reason := testserver.RefusalOf(t, undisposed); !strings.Contains(reason, "tasks is empty") {
-		t.Fatalf("removal without a disposition refused with %q, want the empty plan to be named", reason)
+	if _, reason := testserver.RefusalOf(t, undisposed); !strings.Contains(reason, "a positional plan cannot replace the selected task workflow of "+rig.Issue.Key) {
+		t.Fatalf("removal without a disposition refused with %q, want the selected task workflow to be named", reason)
 	}
 	requireUnchanged()
 	input := relay(holder, 2, []any{}, cancellation)

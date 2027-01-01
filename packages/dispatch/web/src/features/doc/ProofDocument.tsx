@@ -25,6 +25,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { versionsNewestFirst } from "../../api/artifact-version";
 import {
   api,
   isArtifactDeleted,
@@ -71,7 +72,6 @@ import {
   pageMutedText,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
   ArtifactUploadRow,
@@ -254,6 +254,8 @@ export interface ProofDocumentProps {
     readonly markId: string | null;
   };
   artifact: Artifact;
+  closeComparison?: (() => void) | undefined;
+  factsInHeader?: boolean;
   firstTextTiming?: string;
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
@@ -348,6 +350,8 @@ function setSearchHighlights(root: HTMLElement, query: string): boolean {
 export function ProofDocument({
   anchoredThread,
   artifact,
+  closeComparison,
+  factsInHeader,
   firstTextTiming,
   onFirstText,
   highlight,
@@ -398,6 +402,8 @@ export function ProofDocument({
   onEditorConstructedRef.current = onEditorConstructed;
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
+  const closeComparisonRef = useRef(closeComparison);
+  closeComparisonRef.current = closeComparison;
   const onBusyRef = useRef(onBusy);
   onBusyRef.current = onBusy;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
@@ -1011,11 +1017,22 @@ export function ProofDocument({
             if (bound) handle.focusComment({ ...anchor, placement: editorPlacement(anchor) });
           },
           focusBlock: (blockId) => {
+            closeComparisonRef.current?.();
             requestAnimationFrame(() => {
               if (bound) focusInEditor((reveal) => handle.focusBlock(blockId, { reveal }));
             });
           },
-          focusMark: (markId) => focusInEditor((reveal) => handle.focusMark(markId, { reveal })),
+          focusMark: (markId) => {
+            const focus = () => focusInEditor((reveal) => handle.focusMark(markId, { reveal }));
+            if (closeComparisonRef.current === undefined) {
+              focus();
+              return;
+            }
+            closeComparisonRef.current();
+            requestAnimationFrame(() => {
+              if (bound) focus();
+            });
+          },
           removeMark: (markId) => handle.removeMark(markId),
           remarkMark: (markId, kind, quote, placement) =>
             handle.remarkMark(markId, selectionBarKindFor(kind), quote, placement ?? null),
@@ -1763,6 +1780,7 @@ export function ProofDocument({
             asks={blockAsks}
             createdAt={versions.find((item) => item.number === version)?.created_at}
             definePlace={definePlace}
+            factsInHeader={factsInHeader}
             highlight={highlight}
             issueKey={artifact.issue_key}
             keyScope={page ? "document" : "inbox"}

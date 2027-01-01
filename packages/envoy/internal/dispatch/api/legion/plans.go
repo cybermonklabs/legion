@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -44,6 +45,12 @@ func (s *Server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
 	read := model.ProjectPlans{Project: key, Issues: finished.Issues}
 	if filter.Limit > 0 {
 		read.Total, read.FinishedTotal = &finished.Total, &finished.FinishedTotal
+	}
+	if texttrees.Wanted(r) {
+		core.WriteTreesJSON(w, r, ProjectPlansRead{
+			Project: read.Project, Issues: finishedIssueReads(read.Issues), Total: read.Total, FinishedTotal: read.FinishedTotal,
+		})
+		return
 	}
 	core.WriteJSON(w, http.StatusOK, read)
 }

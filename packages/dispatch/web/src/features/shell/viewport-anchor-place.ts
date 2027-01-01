@@ -31,6 +31,7 @@ export interface Place {
 
 export interface Snapshot extends AnchorRow, Place {
   listBefore: ListBefore | null;
+  scrolls: number;
   selfLeaving: boolean;
   standIn: Place | null;
   windowTop: number | null;
