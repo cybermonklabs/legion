@@ -123,7 +123,7 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 		launch := cmp.Or(shownLaunch(attempt), &AttemptLaunch{Retired: letGo[attempt.ID]})
 		run := NativeRun{StepRecord: *projection.step(attempt, launch, projection.generation(attempt))}
 		if cut != nil {
-			if continued[attempt.ID] {
+			if continued[attempt.ID] && false {
 				continue
 			}
 			if run.EndedAt != nil && run.EndedAt.After(*cut) {
