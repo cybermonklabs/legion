@@ -19,21 +19,12 @@ import (
 )
 
 var callerDaemonMounts = []string{
-	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
 	"PUT /api/v1/issues/{key}/steps/{id}/rating",
-	"POST /api/v2/issues/{key}/role-failures",
-	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-	"PUT /api/v2/issues/{key}/role-holder-session-set",
-	"PUT /api/v2/issues/{key}/role-holder-set",
-	"PUT /api/v2/issues/{key}/steps/{id}/experiment",
-	"PUT /api/v2/issues/{key}/steps/{id}/rating",
 }
 
 var callerIssuePlanMounts = []string{
 	"PUT /api/v1/issues/{key}/plans/{id}",
-	"PUT /api/v2/issues/{key}/plans/{id}",
 }
 
 type callerMount struct {
