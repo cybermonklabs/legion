@@ -386,6 +386,7 @@ export function RefPickerList({
       active={one.id === picker.activeId}
       aria-describedby={sessionLineId(one)}
       aria-disabled={one.held || undefined}
+      className={`flex w-full items-center gap-2 rounded-lg px-3 py-1 text-left text-sm hover:bg-surface-muted ${one.id === picker.activeId ? "bg-callout-info" : ""}`}
       id={one.id}
       key={one.id}
       onClick={() => take(one.id)}
