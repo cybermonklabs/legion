@@ -50,7 +50,10 @@ func (s *standInSessions) Read(_ context.Context, request listenerwire.SendsReso
 	return listenerwire.SendsResolveAnswer{}, s.err
 }
 
-func (s *standInSessions) Resolve(_ context.Context, request listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error) {
+func (s *standInSessions) Resolve(_ context.Context, request listenerwire.SendsResolveRequest, limitPassed func() bool) (listenerwire.SendsResolveAnswer, error) {
+	if limitPassed() {
+		return listenerwire.SendsResolveAnswer{}, &envoybus.ErrUnavailable{Err: envoybus.ErrLimitPassed}
+	}
 	s.resolved = append(s.resolved, request)
 	return s.resolve(request)
 }

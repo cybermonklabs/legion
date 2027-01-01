@@ -52,7 +52,7 @@ func callDispatchVector(t *testing.T, ctx context.Context, client *envoybus.Disp
 		form, err := listenerwire.DecodeSendsResolveForm(row.Body)
 		require.NoError(t, err)
 		if form.Act != nil {
-			return client.Resolve(ctx, *form.Act)
+			return client.Resolve(ctx, *form.Act, nil)
 		}
 		if form.Read != nil {
 			return client.Read(ctx, *form.Read)

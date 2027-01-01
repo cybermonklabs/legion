@@ -5498,7 +5498,8 @@ An event of the controller feed goes to a running session alone (`connected_only
 At `DISPATCH_SESSION_DELIVERY=envoy`, `dispatchenvoy.Direct` stands where the listener's `Client` stands at `listener`, and no other code of Dispatch asks for the setting but the outbox's question about a private copy.
 `Direct` sends a message to a session in two steps: it asks the endpoint `sends_resolve`, which wakes the session or hands the message to its Legion daemon, and then stores the message itself.
 So a message that the endpoint handed off is not stored, and one whose ask may have acted is tried again under the same key.
-It stores the envelope that the listener's route would build, under the same publication id, so a message that is tried at each value is stored once (`envoybus.SessionSendMsgID`).
+It stores the envelope that the listener's route would build, under the same publication id, so a message that is tried at each value has one copy for its session (`envoybus.SessionSendMsgID`).
+A hand-off to a Legion daemon takes that id only at the route, so a message can be handed off once at each value, and the daemon takes it once, by the envelope's dedupe key.
 A message that the endpoint refuses as a request goes once more with its payload left out, and the refusal of that copy ends it: the endpoint gives a message that is too large no code of its own.
 A send for a role stays the listener's route's, since that route alone keeps it, or hands it on where the holder has changed.
 

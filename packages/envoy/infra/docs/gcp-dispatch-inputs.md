@@ -273,6 +273,9 @@ The update is done once `/readyz` of each new Dispatch pod names nothing in `mis
 a running session has arrived once. Without `migrateStep` the pods' readiness probe reads `/healthz`, whose
 status does not change for a missing right, so read `/readyz` yourself, and alert on the ERROR
 `dispatch: NATS access is missing`. Turn them off in the other order.
+At `envoy`, Dispatch stores what it sends to one session on `notifications.dispatch.agent.<project>.<session>`,
+also while `DISPATCH_SESSION_COPY_FORM` is unset, so go back to no image of a listener that does not read that
+subject.
 Each change of `sessionDelivery` replaces the app's pods once, and each of `dispatchEndpoints` the
 listener's.
 
