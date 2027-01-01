@@ -1,0 +1,40 @@
+load("//bazel/bun:defs.bzl", "bun_build")  # keep
+load("//bazel/go:defs.bzl", "go_test")
+
+# keep
+bun_build(
+    name = "programs",
+    srcs = ["//packages/envoy-client:session_mail_runs"],
+    command = [
+        "bun",
+        "packages/envoy-client/test/native/session-mail-runs/build.ts",
+        "bundle",
+    ],
+    directory = ".",
+    out_dir = "bundle",
+)
+
+go_test(
+    name = "typescript_test",
+    size = "small",  # keep
+    srcs = [
+        "client_test.go",
+        "lines_test.go",
+        "program_test.go",
+        "runs_test.go",
+        "words_test.go",
+    ],
+    data = [
+        ":programs",  # keep
+        "//packages/contracts:fixtures/envoy-native/session-mail-runs.json",  # keep
+    ],
+    env = {"SESSION_MAIL_RUNS_PROGRAMS": "$(rlocationpath :programs)"},  # keep
+    tags = ["cpu:4"],  # keep
+    tools = ["bun"],  # keep
+    deps = [
+        "//packages/envoy/hosttool",
+        "//packages/envoy/internal/sessionmailruns",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/testcheckout",
+    ],
+)

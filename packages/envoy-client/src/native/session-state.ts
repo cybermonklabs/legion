@@ -18,6 +18,7 @@ import type {
 import type { CallBound } from "./call-bound";
 import type { Follows, ListCall, ListMoment } from "./follows";
 import type { HostWord, SessionNotice } from "./host";
+import type { ListRow } from "./list-row";
 import { type Mailbox, type ReadCall, type ReadReason, type ReceiptCall, TRY_MS } from "./mailbox";
 import type { Row } from "./row";
 import { type Elsewheres, elsewhereUntil, type Naming } from "./session-elsewhere";
@@ -79,6 +80,7 @@ export type SessionEvent =
         | "no-rights"
         | "beat"
         | "presence-ended"
+        | "roles-ended"
         | "signed-in-again";
     }
   | {
@@ -108,7 +110,10 @@ export type SessionEvent =
       readonly fence: HeartbeatFence;
       readonly mail?: HeartbeatMail;
     }
-  | { readonly kind: "close" | "end"; readonly withinMs: number };
+  | {
+      readonly kind: "close" | "end";
+      readonly withinMs: number;
+    };
 
 export type SessionAct =
   | { readonly kind: "call"; readonly call: number; readonly request: SessionRequest }
@@ -132,6 +137,7 @@ export type Queued =
       readonly store: string;
       readonly mail: SessionMailCopy;
       readonly item: Exclude<SessionItem, { kind: "gap" }>;
+      readonly isOnlyLive?: true;
     }
   | { readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
@@ -210,11 +216,7 @@ export interface Session {
    * once the recovery is stored, and holds back every list but one that the mail waits for.
    */
   readonly lost: { readonly tries: number; readonly pace?: Pace };
-  /**
-   * @internal The answered lists in a row that named removals in `saved`, and the newest notice of the last of them. Their
-   * pause holds back a list that goes for newer notices alone.
-   */
-  readonly confirming: { readonly tries: number; readonly newest: number; readonly pace?: Pace };
+  readonly listRow: ListRow;
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;
@@ -222,6 +224,8 @@ export interface Session {
     readonly sent: boolean;
     readonly answered: boolean;
     readonly presence: boolean;
+    /** @internal Every end waits first for the event `roles-ended`. */
+    readonly awaitsRoles: boolean;
     readonly listId?: string;
   };
   readonly ready: boolean;
