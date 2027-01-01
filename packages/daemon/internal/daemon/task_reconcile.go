@@ -1467,6 +1467,10 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
+	root := claim.IsTreeRoot(local.Key, local.Tree)
+	if !snapshot.Open && !root {
+		return nil
+	}
 	from := local.LastDispatchSeq
 	if start == fromScanEnd || start == fromScanEndIfUnchanged && reflect.DeepEqual(scan.seen, local) {
 		from = max(from, scan.through)
@@ -1478,7 +1482,6 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	scan.parentChanged = scan.parentChanged || parentChanged
 	scan.through, scan.seen = through, local
 	held, took := local.StoppedBy != "", scan.took
-	root := claim.IsTreeRoot(local.Key, local.Tree)
 	defer func() { scan.took = took }()
 	settle := func() error {
 		current, err := q.readTaskIssue(ctx, "read the issue after taking an event it missed", snapshot.Issue)
@@ -1510,7 +1513,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		}
 		life := *event.Lifecycle
 		switch {
-		case life.Change.Resumed || life.Change.OwnTodo || life.Change.SessionResume && snapshot.Parent != nil:
+		case life.Change.Resumed || life.Change.OwnTodo || root && life.Change.SessionResume && snapshot.Parent != nil:
 			if !took && !held {
 				continue
 			}
@@ -1636,9 +1639,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	if !snapshot.Open && !(stop && change.RemovedLabel) || !stop && !resume && !asked && !sessionTodo {
 		return false, nil
 	}
-	if !snapshot.Open && snapshot.Parent == nil {
-		current, err := q.readTaskIssue(ctx, "read whether the record stands at the verified close that the removed label left", hint.Issue)
-		if err != nil || current != nil && current.VerifiedClosedRoot() {
+	if !snapshot.Open {
+		current, err := q.readTaskIssue(ctx, "read whether a removed label stops the closed issue", hint.Issue)
+		if err != nil || current == nil || !claim.IsTreeRoot(current.Key, current.Tree) || snapshot.Parent == nil && current.VerifiedClosedRoot() {
 			return false, err
 		}
 	}
@@ -2044,7 +2047,7 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 		return true, q.applyReadAfterMissedStops(ctx, snapshot, fact)
 	}
 	local, err := q.recordedForStop(ctx, snapshot.Issue)
-	if err != nil || local == nil || !local.Behind(fact.Seq) {
+	if err != nil || local == nil || !local.Behind(fact.Seq) || !snapshot.Open && !claim.IsTreeRoot(local.Key, local.Tree) {
 		return false, err
 	}
 	change := intake.TaskIssueLifecycle{Parked: dispatch.Parked(snapshot.Status) || snapshot.Status == "triage",
