@@ -181,6 +181,12 @@ go_test(
 )
 
 test_parts(
-    capped_parts = ["route_tour_test"],
-    long_parts = ["route_tour_test"],
+    capped_parts = [
+        "route_answers_test",
+        "route_tour_test",
+    ],
+    long_parts = [
+        "route_answers_test",
+        "route_tour_test",
+    ],
 )

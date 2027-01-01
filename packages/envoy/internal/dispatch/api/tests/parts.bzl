@@ -149,6 +149,19 @@ _NO_DATABASE = {
     "tags": ["resources:memory:4000"],
 }
 
+_ROUTE_TOUR = {
+    "check": _SKIPS_CHECK,
+    "tags": [
+        "cpu:6",
+        "resources:memory:9600",
+    ],
+    "tools": [
+        "git",
+        "postgresql",
+        "source_tree",
+    ],
+}
+
 # Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
 # other package the part ends at 60 s.
 _PARTS = {
@@ -537,19 +550,8 @@ _PARTS = {
     ),
     # Its test reads a skill: an edit under skills/ runs this part and no other.
     "route_index_test": _part(["route_index"], **dict(_NO_DATABASE, data = ["//skills:tree"])),
-    "route_tour_test": _part(
-        ["route_tour"],
-        check = _SKIPS_CHECK,
-        tags = [
-            "cpu:6",
-            "resources:memory:9600",
-        ],
-        tools = [
-            "git",
-            "postgresql",
-            "source_tree",
-        ],
-    ),
+    "route_answers_test": _part(["route_answers"], **_ROUTE_TOUR),
+    "route_tour_test": _part(["route_tour"], **_ROUTE_TOUR),
     "search_rerank_test": _part(
         ["search_rerank"],
         limit = _SHORT,
