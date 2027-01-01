@@ -938,14 +938,17 @@ class KeptGraphTest(RequiredFixture):
         self.write('defs/choose.bzl', 'load("@listing//:chosen.bzl", "CHOSEN")\n')
         self.repositories = {'listing': ('provider', 'FILE:@@//listed/names 1\nDIRENTS:@@//listed 1\n')}
 
-    def read(self, chosen, *, lost=(), status=0):
+    def read(self, chosen, *, lost=(), status=0, readers=()):
         """Commit a tree in which //provider:chosen reads this file, and give its graph to a selection: the tests that
-        the graph selects for each changed file, and the queries that Bazel answered."""
-        sources = {f'//{package}:BUILD.bazel': ('', []) for package in ('packages/dispatch', 'provider', 'defs')}
+        the graph selects for each changed file, and the queries that Bazel answered. Each of readers is a go_test that
+        reads //provider:chosen."""
+        packages = ('packages/dispatch', 'provider', 'defs', *(label[2:].partition(':')[0] for label in readers))
+        sources = {f'//{package}:BUILD.bazel': ('', []) for package in packages}
         self.write('graph.json', json.dumps({
             'targets': {**sources, '//defs:choose.bzl': ('', []), f'//provider:{chosen}': ('', []),
                         '//provider:chosen': ('filegroup', [f'//provider:{chosen}']),
-                        self.reader: ('sh_test', ['//provider:chosen']), self.other: ('sh_test', [])},
+                        self.reader: ('sh_test', ['//provider:chosen']), self.other: ('sh_test', []),
+                        **{label: ('go_test', ['//provider:chosen']) for label in readers}},
             'repositories': self.repositories, 'lost': lost, 'status': status}))
         commit = self.commit()
         workspace = self.work / commit
@@ -974,6 +977,15 @@ class KeptGraphTest(RequiredFixture):
         self.repositories['mode'] = ('provider', 'FILE:@@//config/mode.txt 1\n')
         selected, queries = self.read('before.txt')
         self.assertEqual((['packages'], {self.reader, self.other}), (queries, selected('config/mode.txt')))
+
+    def test_a_change_that_the_text_check_of_the_reads_reads_selects_it(self):
+        """TestEachTextOfAReadHasATreeOrAReason, in the no_database part of api/tests/issues, reads what each route of
+        Dispatch answers. A change in a package that an answer comes from touches no file of that part's package, so
+        only the graph selects the part."""
+        texts = '//packages/envoy/internal/dispatch/api/tests/issues:no_database_test'
+        self.write('packages/envoy/internal/dispatch/api/tests/issues/BUILD.bazel')
+        selected, _ = self.read('before.txt', readers=[texts])
+        self.assertEqual({self.reader, texts}, selected('provider/before.txt'))
 
     def test_an_answer_that_lacks_a_target_leads_to_the_whole_graph(self):
         for lost in ('//provider:BUILD.bazel', '//provider:chosen'):
