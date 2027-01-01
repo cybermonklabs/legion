@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -1448,5 +1449,37 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 				t.Errorf("%s: %s answers %+v, %v; want %+v", who, head.name, got, err, want)
 			}
 		}
+	}
+}
+
+func sourceRuledTables() []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(store.RowSecurityClasses)), func(name string) bool {
+		return !store.RowSecurityClasses[name].SourceRule
+	})
+}
+
+func emptyStoredKeys(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	const claims = "item_claim_issue_keys = null, item_claims_unread = null, item_own_claimed = null, item_words_unread = null"
+	var statements strings.Builder
+	for _, name := range sourceRuledTables() {
+		var columns []string
+		for _, column := range store.RowSecurityColumns(store.RowSecurityClasses, name) {
+			if name != "events" || column.Name == "source_rule_required" || column.Name == "words_unread" {
+				columns = append(columns, column.Name+" = null")
+			}
+		}
+		write := "update " + name + " set " + strings.Join(columns, ", ")
+		switch name {
+		case "pull_request_heads", "delivery_pull_requests":
+			write += ", " + claims
+		case "pull_request_items", "pull_request_item_heads":
+			write = "delete from " + name
+		}
+		fmt.Fprintf(&statements, "alter table %[1]s disable trigger user; %s; alter table %[1]s enable trigger user;\n", name, write)
+	}
+	statements.WriteString("delete from key_fills;\n")
+	if _, err := pool.Exec(ctx, statements.String()); err != nil {
+		t.Fatalf("empty the stored keys: %v", err)
 	}
 }

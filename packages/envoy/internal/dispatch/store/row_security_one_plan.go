@@ -174,7 +174,16 @@ var firstOnePlanFunctions = []string{
 //
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
-var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{"check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()"})
+var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{"check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()"},
+	stampFunctions(joinedOnePlanTables))
+
+func stampFunctions(tables []string) []string {
+	var functions []string
+	for _, table := range tables {
+		functions = append(functions, table+"_row_security_stamp()")
+	}
+	return functions
+}
 
 func stampTables(functions []string) []string {
 	var tables []string

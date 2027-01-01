@@ -26,6 +26,9 @@ const (
 	// RowSecurityServer is a relation the server keeps for its own work, whose rows name or quote rows
 	// of any project. The read-only login reads none of it.
 	RowSecurityServer RowSecurityClass = "server"
+	// RowSecurityBeside is a relation whose row says something only about a row of another relation, which Beside names. It
+	// holds no keys: a request reads the row exactly where it reads that other row, whose policy decides.
+	RowSecurityBeside RowSecurityClass = "beside"
 	// RowSecurityNone is a relation none of whose rows names or quotes a project's row.
 	RowSecurityNone RowSecurityClass = "none"
 	// RowSecurityOpen is a relation that nobody has judged yet. It gets no policy.
@@ -157,6 +160,9 @@ type RowSecurityParent struct {
 // EveryProjectReader lets a full member who sees every project read a row with EveryProjectTarget where the member's viewer
 // does not hold that mark. The servers of the release that made the content stages send none.
 //
+// Beside is the row that a row of a RowSecurityBeside relation is about, and KeylessReason says why the relation stores
+// no keys, as others about that row do.
+//
 // Holds says what a row of the server's own work names or quotes.
 //
 // Requests says that a request reads or writes a relation of the server's own work, by name,
@@ -286,6 +292,8 @@ type RowSecurityTable struct {
 	SourceRuleFor                   string
 	Repository                      string
 	EveryProjectReader              bool
+	Beside                          RowSecurityParent
+	KeylessReason                   string
 	Holds                           string
 	Requests                        bool
 	ClosedLater                     string
@@ -647,6 +655,31 @@ func itemLinked(kind, id string) from {
 }
 
 func withSecondProjects(edges from) from { return slices.Concat(edges, secondProjectsOf(edges)) }
+
+// personLinkKinds are the relations that name a person without asking for that person as the link's owner. Each says who
+// wrote, answered, decided, kept or removed the item that it starts at, or whose agent that is, and whoever reads the item
+// or the agent reads this there. A relation that is not in the list asks for the person.
+var personLinkKinds = []string{"alias_of", "answered_by", "authored_by", "decided_by", "kept_by", "removed_by"}
+
+// personLinkSQL is true of a link of the relation kind to an end of toKind where personLinkKinds lets it name the person there.
+func personLinkSQL(kind, toKind string) string {
+	return fmt.Sprintf("%s = 'person' and %s in (%s)", toKind, kind, QuoteLiterals(personLinkKinds))
+}
+
+func personLinked() from {
+	return nodesWhen("not ("+personLinkSQL("t.kind", "t.to_kind")+")", itemLinked("to_kind", "to_id"))
+}
+
+func relationLinked() from { return nodesWhen("t.to_kind <> 'value'", personLinked()) }
+
+func nodesWhen(condition string, edges from) from {
+	for index := range edges {
+		if edges[index].Table == "graph_nodes" {
+			edges[index].On = condition + " and " + edges[index].On
+		}
+	}
+	return edges
+}
 
 func itemNamedAfter(kind, id string, late lateItems) from {
 	node := rowOf("graph_nodes", fmt.Sprintf("p.kind = case t.%[1]s when 'lens_block' then 'block' else t.%[1]s end and p.id = t.%[2]s", kind, id))

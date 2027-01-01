@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -54,7 +56,7 @@ func TestDeliverySessionPlacementPreservesContentAndGraphPropagation(t *testing.
 	}
 	check("SURFACE", "", nil)
 	tx := relationshipProbeTransaction(t, database)
-	if err := CopyKeys(t.Context(), tx, "agent_sessions", map[string]string{"id": session}); err != nil {
+	if err := RowSecurityClasses.copyKeys(t.Context(), tx, "agent_sessions", map[string]string{"id": session}); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {

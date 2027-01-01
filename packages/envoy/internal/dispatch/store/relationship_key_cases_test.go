@@ -108,7 +108,7 @@ func relationshipMoveSources(t *testing.T, database *Store) {
 	graphRelationshipExec(t, tx, `insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ('00000000-0000-4000-8000-000000000901', 2, 'Replacement key words',
 			'[{"kind":"user","id":"surface@example.com","project":"MOVED"}]')`)
-	if err := CopyKeys(t.Context(), tx, "artifacts", map[string]string{"id": "00000000-0000-4000-8000-000000000901"}); err != nil {
+	if err := RowSecurityClasses.copyKeys(t.Context(), tx, "artifacts", map[string]string{"id": "00000000-0000-4000-8000-000000000901"}); err != nil {
 		t.Fatal(err)
 	}
 	graphRelationshipExec(t, tx, `
@@ -235,14 +235,15 @@ func relationshipVerifyImmovableKeys(t *testing.T, database *Store, phase string
 
 func relationshipSurfaceRelations(t *testing.T) []string {
 	t.Helper()
-	names := RowSecurityRelations("relationships")
+	var names []string
+	for name, table := range RowSecurityClasses {
+		if table.Surface == "relationships" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
 	if len(names) == 0 {
 		t.Fatal("the canonical inventory assigns no relation to relationships")
-	}
-	for _, name := range names {
-		if _, found := RowSecurityClasses[name]; !found {
-			t.Fatalf("allocated relation %s has no row-security class", name)
-		}
 	}
 	return names
 }

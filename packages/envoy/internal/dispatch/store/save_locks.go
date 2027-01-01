@@ -26,3 +26,7 @@ const ValueLocks = 1024
 func ValueLockKey(parent, value string) string {
 	return fmt.Sprintf("((hashtext('%s') & %d) | (hashtext(nullif(%s, '')) & %d))", parent, -ValueLocks, value, ValueLocks-1)
 }
+
+// AgentRootLockNamespace is the first key of the advisory lock on the root of an Agent thread. A dismissal takes it alone, and
+// the trigger user_agent_thread_dismissed_clear takes it shared for a session's reply.
+const AgentRootLockNamespace int32 = 0x44534D53
