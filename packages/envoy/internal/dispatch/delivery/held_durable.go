@@ -130,6 +130,9 @@ type heldDurable struct {
 	clock       intakeClock
 	holdClock   clock.Clock
 
+	startAtFirstRetained bool
+	reportedGrantDenial  bool
+
 	mu           sync.Mutex
 	delivering   *intakeDelivery
 	finalizers   sync.WaitGroup
@@ -161,7 +164,7 @@ const takeOverStepRetried = "dispatch delivery: take-over step failed; trying it
 var takeOverBackoff = retry.Backoff{Base: takeOverFirstRetry, Cap: takeOverLastRetry}
 
 func (d *heldDurable) run(ctx context.Context) {
-	stopping, arm, release := stopContext(ctx, d.clock, d.tuning.stopBudget)
+	stopping, arm, release := clock.Outlast(d.clock, ctx, d.tuning.stopBudget)
 	defer release()
 	defer func() {
 		arm()
@@ -236,6 +239,9 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 		}
 	}
 	info, err := d.lookupDurable(ctx)
+	if d.reportPullGrantDenial(err) {
+		return 0
+	}
 	if err == nil && d.boundElsewhere(info) {
 		return 0
 	}

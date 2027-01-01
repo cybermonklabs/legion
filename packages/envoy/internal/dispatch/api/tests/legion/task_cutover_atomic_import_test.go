@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -585,6 +586,7 @@ func TestTaskCutoverKeepsTheEarlierStepRecordsReadable(t *testing.T) {
 }
 
 func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	issue := rig.Issue.Key
 	const oldText, newText = "Build the parser.", "Build the parser and explain the grammar."
@@ -755,7 +757,7 @@ func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 	team := testserver.ActivateTaskTeam(t, rig)
 	readCustody := func() *workflowstore.TaskSlot {
 		t.Helper()
-		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the current plan holder",
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the current plan holder",
 			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
 	}
 	custody := readCustody()
@@ -913,11 +915,13 @@ func TestTaskCutoverContinuesOriginalTesterOnce(t *testing.T) {
 }
 
 func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
+	t.Parallel()
 	for mode, tester := range map[string]testserver.EarlierTester{
 		"live": testserver.TesterRunning, "earlier pass": testserver.TesterPassed,
 		"native winner": testserver.TesterRunning, "empty plan": testserver.TesterWithEmptyPlan,
 	} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			issue := rig.Issue.Key
 			actor := rig.Worker(t, "session-0123456789abcdef")

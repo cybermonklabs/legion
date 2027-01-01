@@ -30,11 +30,6 @@ const agentTokenUse = `set last_used_at = now()
 		  and expires_at > now()
 		  and (last_used_at is null or last_used_at < now() - interval '1 minute')`
 
-type CreateAgentTokenResponse struct {
-	model.AgentToken
-	Token string `json:"token"`
-}
-
 // personalTokenActor resolves a personal token, and answers the zero actor for a token neither
 // agent_tokens nor agent_read_tokens holds. A row of agent_read_tokens is a read-only credential
 // (model.Credential.ReadOnly), which the read-only gate holds to the read class: its scopes are the
@@ -72,7 +67,7 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	// answer the request gets (nameTokenExpiry). The scopes and the list are the cache entry's,
 	// which no reader of a credential writes to.
 	owner := token.Owner
-	return model.Actor{Kind: "session", Owner: &owner, Credential: personalTokenCredential(token)}, nil
+	return model.Actor{Kind: "session", Owner: &owner, Credential: PersonalTokenCredential(token)}, nil
 }
 
 func tokenEnded(revoked, expired bool, expiresAt time.Time) error {
@@ -86,7 +81,7 @@ func tokenEnded(revoked, expired bool, expiresAt time.Time) error {
 	return nil
 }
 
-func personalTokenStands(ctx context.Context, q Queryer, plaintext string) error {
+func PersonalTokenStands(ctx context.Context, q Queryer, plaintext string) error {
 	hash := sha256.Sum256([]byte(plaintext))
 	var revoked, expired bool
 	var expiresAt time.Time
@@ -108,7 +103,7 @@ func personalTokenStands(ctx context.Context, q Queryer, plaintext string) error
 	return tokenEnded(revoked, expired, expiresAt)
 }
 
-func personalTokenCredential(token identity.KeptToken) *model.Credential {
+func PersonalTokenCredential(token identity.KeptToken) *model.Credential {
 	return &model.Credential{
 		Scopes: token.Scopes, TokenID: token.ID, TokenName: token.Name, TokenExpiresAt: token.ExpiresAt, ReadOnly: token.ReadOnly,
 		Projects: token.Projects,

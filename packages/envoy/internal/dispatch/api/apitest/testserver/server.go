@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -159,16 +160,18 @@ type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.D
 type TestServerOptions struct {
 	// Register is nil for a server of package api's table alone. This package imports no module
 	// list, so a test of the composed routes gives the mount of the composition.
-	Register               RegisterServer
-	TestHooks              bool
-	TestHookProcessID      func() string
-	ServedOrigins          []string
-	FormerOrigins          []string
-	PushPublicKey          string
-	PushEndpointOrigins    []string
-	Store                  *store.Store
-	Telemetry              *telemetry.Reader
-	Settle                 time.Duration
+	Register            RegisterServer
+	TestHooks           bool
+	TestHookProcessID   func() string
+	ServedOrigins       []string
+	FormerOrigins       []string
+	PushPublicKey       string
+	PushEndpointOrigins []string
+	Store               *store.Store
+	Telemetry           *telemetry.Reader
+	Settle              time.Duration
+	// recipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
+	RecipientsAtCommit     bool
 	DocumentClock          clock.Clock
 	Identity               identity.Identity
 	IdentityCache          *identity.Cache
@@ -321,6 +324,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		database = traced
 	}
 	broker := events.NewBroker()
+	if options.RecipientsAtCommit {
+		broker.RecordRecipients()
+	}
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
 	brokerTokens := identityTestBrokerTokens(options.IdentityTestOptions, database)
 	origins := text.ServerOrigins(apitest.TestServerURL, options.ServedOrigins, options.FormerOrigins)
@@ -469,6 +475,7 @@ func WaitBackgroundOf(t testing.TB, served *api.ServerForTest) {
 	t.Helper()
 	apitest.ReleaseHeld(t)
 	apitest.FinishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
+		api.ServerBackgroundForTest(served).Stop()
 		api.ServerWaitBackgroundForTest(served)
 		return nil
 	})
@@ -486,7 +493,24 @@ func DirectServer(deps core.Deps) *api.ServerForTest {
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
 	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun
+	api.ServerGithubSnippetsForTest(served).Exit = context.Background()
 	return served
+}
+
+func JoinOf(served *api.ServerForTest) func() {
+	if served.DeliveryHub == nil {
+		served.DeliveryHub = &core.DeliveryHubForTest{}
+	}
+	if relay := api.ServerEventRelayForTest(served); *relay == nil {
+		*relay = &events.EventStreamRelay{}
+	}
+	if served.DeliveryChanges == nil {
+		served.DeliveryChanges = &delivery.ChangeMover{}
+	}
+	return func() {
+		api.ServerBackgroundForTest(served).Stop()
+		api.ServerWaitBackgroundForTest(served)
+	}
 }
 
 func AwaitBackgroundWrites(t testing.TB, srv *api.ServerForTest) {
