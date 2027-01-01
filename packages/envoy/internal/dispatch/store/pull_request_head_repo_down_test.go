@@ -7,10 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The down files of 20270101094306_pull_request_head_repo, 20270101094307_ci_repair_needs_fork_heads
-// and 20270101094308_check_states_owe_fork_heads each put back the schema that stood before their
-// up file, and each up file applies again after its down file: the walk of every down file
-// (checkDownFiles) over these three alone, so a change to them is checked without the whole walk.
+// The down files of 20270101094306_pull_request_head_repo, 20270101094307_ci_repair_needs_fork_heads,
+// 20270101094308_check_states_owe_fork_heads and 20270101094309_pull_request_head_in_repo_head_repository
+// each put back the schema that stood before their up file, and each up file applies again after its
+// down file: the walk of every down file (checkDownFiles) over these four alone, so a change to them is
+// checked without the whole walk.
 func TestThePullRequestHeadRepositoryDownFilesRestoreTheSchema(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
@@ -25,11 +26,12 @@ func TestThePullRequestHeadRepositoryDownFilesRestoreTheSchema(t *testing.T) {
 		}
 		return i
 	}
-	first, last := index(20270101094306), index(20270101094308)
+	first, last := index(20270101094306), index(20270101094309)
 	want := []string{
 		"20270101094306_pull_request_head_repo.down.sql",
 		"20270101094307_ci_repair_needs_fork_heads.down.sql",
 		"20270101094308_check_states_owe_fork_heads.down.sql",
+		"20270101094309_pull_request_head_in_repo_head_repository.down.sql",
 	}
 	if got := downNames(migrations[first : last+1]); !slices.Equal(got, want) {
 		t.Fatalf("the migrations %d to %d hold the down files %v, want %v", migrations[first].Version, migrations[last].Version, got, want)

@@ -15,7 +15,9 @@
 -- Same signature; the claim and the window still decide first, and a row of a repository's own head
 -- still answers true, so the release before, which calls it, reads a superset of the answers it
 -- gave for every head that is its own repository's. Rolling back past this migration is an image
--- rollback alone (internal/dispatch/store/README.md, "Rolling releases").
+-- rollback alone (internal/dispatch/store/README.md, "Rolling releases"). Its down file puts back
+-- 20261222072730's body, and runs before the down file of 20270101094306, whose function and column
+-- this body reads.
 create or replace function pull_request_head_in_repo(p_repo text, p_number integer)
 returns boolean language sql stable as $$
     select coalesce(
