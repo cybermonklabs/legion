@@ -422,12 +422,7 @@ func (r Reader) hideHolders(payload map[string]json.RawMessage, member string, o
 		delete(payload, member)
 		return true, nil
 	}
-	for _, holder := range holders {
-		if hidden(holder) {
-			holder["session"] = json.RawMessage(blankSession)
-		}
-	}
-	payload[member], _ = json.Marshal(holders)
+	payload[member], _ = json.Marshal(slices.DeleteFunc(holders, hidden))
 	return true, nil
 }
 

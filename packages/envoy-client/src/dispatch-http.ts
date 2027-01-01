@@ -57,9 +57,7 @@ import type {
   Issue,
   IssueCheckResults,
   IssueCoverage,
-  IssueDetails,
   IssuePriority,
-  IssueRead,
   IssueReferencesAnswer,
   IssueRouteStatus,
   IssueSummary,
@@ -149,6 +147,7 @@ import {
   type DeployInput,
   type FinishedIssue,
   type IssueListItemV2,
+  type IssueListPageV2,
   type IssueReadV2,
   type IssueTreeRead,
   type MeInbox,
@@ -165,6 +164,7 @@ import {
   type PageOfReferenceRowV2,
   type PrioritiesV2,
   type ProjectV2,
+  type paths,
   type RecordCheckInReminderInput,
   type RecordedCheckInReminder,
   type ReferenceSummaryV2,
@@ -848,6 +848,20 @@ export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: s
   readonly since?: number;
 };
 
+type IssueReadQuery = NonNullable<paths["/api/v2/issues/{key}"]["get"]["parameters"]["query"]>;
+
+type IssueInclude = NonNullable<IssueReadQuery["include"]>[number];
+
+export type IssuePart =
+  | "artifacts"
+  | Extract<IssueInclude, "children" | "conversation_nodes" | "open_asks" | "progress" | "reach">;
+
+export type IssueWith<Part extends IssuePart = never> = Omit<
+  IssueReadV2,
+  IssueInclude | "artifacts" | "plan_needed_by" | "start_hold_reason" | "start_wait"
+> &
+  Required<Pick<IssueReadV2, Part>>;
+
 export type PlacedLink = GraphEdge & { readonly at?: GraphNode };
 
 interface LinkHolder {
@@ -876,6 +890,11 @@ export interface IssueMentionsQuery {
 
 export interface IssueReadOptions {
   readonly events?: number | "all" | undefined;
+}
+
+export interface IssueRead<Part extends IssuePart = never> {
+  readonly issue: IssueWith<Part>;
+  readonly events: DispatchEvent[];
 }
 
 export const LIST_KEPT_CHANGING =
@@ -2081,10 +2100,15 @@ export class DispatchClient {
     return this.#json("deliveryRank", ["api", "v1", "projects", project, "delivery-rank"], input);
   }
 
-  async getIssue(issue: string, read: AsOfRead = {}): Promise<IssueDetails> {
+  async getIssue<Part extends IssuePart>(
+    issue: string,
+    parts: readonly Part[],
+    read: AsOfRead = {}
+  ): Promise<IssueWith<Part>> {
+    const include = parts.filter((part) => part !== "artifacts");
     return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read)],
-      { referenced_by_count: "none", ...newestVersionsOf(read) },
+      ["api", "v2", "issues", await this.#resolveIssue(issue, read)],
+      { ...(include.length < parts.length ? {} : { exclude: "artifacts" }), include },
       read
     );
   }
@@ -2110,7 +2134,7 @@ export class DispatchClient {
       ["api", "v2", "issues", await this.#resolveIssue(issue)],
       WRITE_ROWS.changeIssueStatus,
       input,
-      { commitsStepsFirst: input.include_children === true || input.unlink_children === true }
+      { commitsStepsFirst: true }
     );
   }
 
@@ -2171,13 +2195,14 @@ export class DispatchClient {
     );
   }
 
-  async read(
+  async read<Part extends IssuePart>(
     issueReference: string,
+    parts: readonly Part[],
     options: IssueReadOptions = {},
     read: AsOfRead = {}
-  ): Promise<IssueRead> {
+  ): Promise<IssueRead<Part>> {
     const issueKey = await this.#resolveIssue(issueReference, read);
-    const issue = await this.getIssue(issueKey, read);
+    const issue = await this.getIssue(issueKey, parts, read);
     const requested = options.events;
     const count =
       requested === undefined
@@ -3784,11 +3809,7 @@ export class DispatchClient {
     const key = `${read.asOf ?? ""}\n${issueReference}`;
     let resolved = this.#resolvedIssues.get(key);
     if (!resolved) {
-      resolved = this.#read<{ key: string }>(
-        ["api", "v1", "issues", "resolve"],
-        { ref: issueReference },
-        read
-      ).then((resolution) => resolution.key);
+      resolved = this.#issueLinkedTo(issueReference, read);
       this.#resolvedIssues.set(key, resolved);
     }
     try {
@@ -3797,6 +3818,30 @@ export class DispatchClient {
       this.#resolvedIssues.delete(key);
       throw error;
     }
+  }
+
+  async #issueLinkedTo(reference: string, read: AsOfRead): Promise<string> {
+    const page: IssueListPageV2 = await this.#read(
+      ["api", "v2", "issues"],
+      { ref: reference },
+      { asOf: read.asOf, answeredAt: (cut) => read.answeredAt?.(cut) }
+    );
+    const [key, ...others] = (page.items ?? []).map((issue) => issue.key).sort();
+    if (key === undefined) {
+      throw new DispatchServiceError(
+        "ISSUE_NOT_FOUND",
+        404,
+        `no Dispatch issue is linked to ${reference}`
+      );
+    }
+    if (others.length > 0) {
+      throw new DispatchServiceError(
+        "AMBIGUOUS_ISSUE_REF",
+        400,
+        `external issue reference "${reference}" is linked to multiple Dispatch issues: ${[key, ...others].join(", ")}`
+      );
+    }
+    return key;
   }
 
   #wholeList<Row>(
