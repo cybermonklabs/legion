@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -227,6 +228,9 @@ func recordRunAtShape(t *testing.T, pool *store.Pool, words string, shape int) s
 		if _, err := tx.Exec(ctx, statement.sql, statement.arguments...); err != nil {
 			t.Fatalf("record a run at shape %d: %v", shape, err)
 		}
+	}
+	if err := facts.Follow(ctx, tx); err != nil {
+		t.Fatalf("give the run at shape %d its graph node: %v", shape, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
