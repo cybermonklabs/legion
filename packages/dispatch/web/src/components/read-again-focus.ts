@@ -1,18 +1,54 @@
 import { type FocusEvent, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
-import { MOVING_KEYS } from "../features/conversation/held-composer";
-import { placeInView, placingRoom } from "../features/doc/readers-place";
+import {
+  moveTheBox,
+  putTheBoxAt,
+  whatScrolls,
+  whereTheReaderIs,
+} from "../features/doc/readers-place";
 import { ENTRY_CONTROLS } from "../features/shell/roving";
-import { focusLost } from "./focus-place";
+import { focusLost, ownStopOf } from "./focus-place";
+import { abortOnReaderAct } from "./reader-acts";
 
-function focusInView(element: HTMLElement): void {
-  element.focus({ preventScroll: true });
-  const { bottom, top } = element.getBoundingClientRect();
-  const room = placingRoom(element);
-  if (top < room.top || bottom > room.bottom) placeInView(element, { block: "center" });
+interface PagePlace {
+  readonly box: HTMLElement | null;
+  readonly scrolled: number;
+  readonly top: number;
+}
+
+function pagePlaceAt(drawn: HTMLElement): PagePlace {
+  const box = whatScrolls(drawn);
+  return { box, scrolled: whereTheReaderIs(box), top: drawn.getBoundingClientRect().top };
+}
+
+function theWindowMoves(row: HTMLElement): boolean {
+  for (let box = row.parentElement; box !== null; box = box.parentElement) {
+    const { position } = window.getComputedStyle(box);
+    if (position === "fixed" || position === "sticky") return false;
+  }
+  return true;
+}
+
+function holdWhereItStood(row: HTMLElement, target: HTMLElement, page: PagePlace): void {
+  const box = page.box ?? whatScrolls(row);
+  if (box === null && !theWindowMoves(row)) return;
+  const put = () => moveTheBox(box, row.getBoundingClientRect().top - page.top);
+  put();
+  if (typeof ResizeObserver === "undefined") return;
+  const acted = abortOnReaderAct();
+  const sizes = new ResizeObserver(() => {
+    if (document.activeElement === target) put();
+    else acted.abort();
+  });
+  for (let part = row.parentElement; part !== null && part !== box; part = part.parentElement) {
+    sizes.observe(part);
+  }
+  acted.signal.addEventListener("abort", () => sizes.disconnect());
 }
 
 interface FocusPlace {
   readonly control: number;
+  readonly drawn: HTMLElement;
+  page: PagePlace;
   readonly row: string | undefined;
 }
 
@@ -35,20 +71,8 @@ export interface ReadAgainPlaces {
 }
 
 function untilTheReaderActs(holder: HTMLElement): AbortController {
-  const acted = new AbortController();
-  const { signal } = acted;
-  const act = () => acted.abort();
-  holder.addEventListener("blur", act, { signal });
-  for (const type of ["pointerdown", "touchmove", "wheel"]) {
-    document.addEventListener(type, act, { capture: true, passive: true, signal });
-  }
-  document.addEventListener(
-    "keydown",
-    (event) => {
-      if (MOVING_KEYS[event.key] === true || event.key === " ") act();
-    },
-    { capture: true, signal }
-  );
+  const acted = abortOnReaderAct();
+  holder.addEventListener("blur", () => acted.abort(), { signal: acted.signal });
   return acted;
 }
 
@@ -57,11 +81,19 @@ export function useReadAgainFocus({
   holder,
   rows = holder,
   attribute,
-  land = focusInView,
+  land,
 }: ReadAgainPlaces): ReadAgainFocus {
   const focused = useRef<FocusPlace | undefined>(undefined);
   const held = useRef<HeldPlace | undefined>(undefined);
   useEffect(() => () => held.current?.acted.abort(), []);
+  useEffect(() => {
+    const note = () => {
+      const place = focused.current;
+      if (place?.drawn.isConnected) place.page = pagePlaceAt(place.drawn);
+    };
+    document.addEventListener("scroll", note, { capture: true, passive: true });
+    return () => document.removeEventListener("scroll", note, { capture: true });
+  }, []);
   useLayoutEffect(() => {
     if (readingAgain) {
       const place = focused.current;
@@ -78,14 +110,24 @@ export function useReadAgainFocus({
     held.current = undefined;
     if (kept === undefined || kept.acted.signal.aborted) return;
     kept.acted.abort();
-    const { control, row: id } = kept.place;
-    if (id === undefined || attribute === undefined) return;
     if (document.activeElement !== holder.current) return;
-    const row = rows.current?.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`);
-    if (row == null) return;
+    const { control, page, row: id } = kept.place;
+    const row =
+      id === undefined || attribute === undefined
+        ? null
+        : rows.current?.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`);
+    if (row == null) {
+      if (land === undefined) putTheBoxAt(page.box, page.scrolled);
+      return;
+    }
     const controls = row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS);
-    if (controls.length === 0 && !row.hasAttribute("tabindex")) row.setAttribute("tabindex", "-1");
-    land(controls.item(control) ?? controls.item(0) ?? row);
+    const target = controls.item(control) ?? controls.item(0) ?? ownStopOf(row);
+    if (land !== undefined) {
+      land(target);
+      return;
+    }
+    target.focus({ preventScroll: true });
+    holdWhereItStood(row, target, page);
   });
   return {
     onBlur: ({ currentTarget, relatedTarget, target }) => {
@@ -98,12 +140,17 @@ export function useReadAgainFocus({
       }
     },
     onFocus: ({ target }) => {
-      const row = attribute === undefined ? null : target.closest(`[${attribute}]`);
+      const row = attribute === undefined ? null : target.closest<HTMLElement>(`[${attribute}]`);
       const id = attribute === undefined ? null : row?.getAttribute(attribute);
       focused.current =
         row == null || id == null
-          ? { control: -1, row: undefined }
-          : { control: [...row.querySelectorAll(ENTRY_CONTROLS)].indexOf(target), row: id };
+          ? { control: -1, drawn: target, page: pagePlaceAt(target), row: undefined }
+          : {
+              control: [...row.querySelectorAll(ENTRY_CONTROLS)].indexOf(target),
+              drawn: row,
+              page: pagePlaceAt(row),
+              row: id,
+            };
     },
   };
 }
