@@ -102,8 +102,7 @@ export async function askService(
   const { program, saved } = caller;
   if (event.kind === "heartbeat") {
     const { mail } = await program.beat();
-    if (mail?.state !== "known")
-      return { gives: false, absent: false, waits: true, isFull: mail?.gaps_full === true };
+    if (mail?.state !== "known") return { gives: false, absent: false, waits: true };
     const isOwn =
       saved?.log_id === mail.log_id &&
       saved.list_seq === mail.list_seq &&

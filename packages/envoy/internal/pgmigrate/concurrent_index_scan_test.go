@@ -197,7 +197,7 @@ func TestANameIsFoldedAndTruncatedAsPostgreSQLDoes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := headReader{sql: tc.text}
-			if failure := lexSQL(tc.text, true, func(token sqlToken) { r.tokens = append(r.tokens, token) }, nil); failure != -1 {
+			if failure := lexSQL(tc.text, true, func(token sqlToken) { r.tokens = append(r.tokens, token) }); failure != -1 {
 				t.Fatalf("lexSQL(%q) failed at byte %d", tc.text, failure)
 			}
 			if name, err := r.name("a name"); err != nil || name != tc.want || r.at != len(r.tokens) {

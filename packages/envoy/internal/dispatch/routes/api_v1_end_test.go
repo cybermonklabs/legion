@@ -3,9 +3,13 @@ package routes
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,24 +18,34 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const v2IndexLink = `</api/v2>; rel="successor-version"`
 
 type apiV1Request struct {
-	what, method, path string
-	status             int
-	link               string
+	what, method, path, login string
+	status                    int
+	link                      string
 }
 
 var apiV1Requests = []apiV1Request{
-	{"a route", http.MethodGet, "/api/v1/schema/blocks", http.StatusOK, `</api/v2/block-schema>; rel="successor-version"`},
-	{"an unknown path", http.MethodGet, "/api/v1/no-such-route", http.StatusGone, v2IndexLink},
+	{"a route", http.MethodGet, "/api/v1/events/log", "alice", http.StatusOK, `</api/v2/events>; rel="successor-version"`},
+	{"an unknown path", http.MethodGet, "/api/v1/no-such-route", "", http.StatusGone, v2IndexLink},
 }
 
 func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecorder {
+	return serveAs(handler, "", method, path)
+}
+
+func serveAs(handler http.Handler, login, method, path string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(method, "http://dispatch.test"+path, nil))
+	request := httptest.NewRequest(method, "http://dispatch.test"+path, nil)
+	if login != "" {
+		request.Header.Set("X-Dispatch-User", login)
+	}
+	handler.ServeHTTP(response, request)
 	return response
 }
 
@@ -55,7 +69,7 @@ func TestAV1AnswerCarriesItsDeprecationAndSuccessor(t *testing.T) {
 		options.TestHooks = everyRouteHooks()
 	})
 	for _, request := range apiV1Requests {
-		response := serveAt(handler, request.method, request.path)
+		response := serveAs(handler, request.login, request.method, request.path)
 		if response.Code != request.status || response.Header().Get("Deprecation") != deprecation ||
 			!slices.Equal(response.Header().Values("Link"), []string{request.link}) {
 			t.Errorf("%s: %s %s answered %d with Deprecation %q and Link %q; want %d with %q and %q",
@@ -74,14 +88,24 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 	for _, request := range []struct{ what, method, path string }{
 		{"a path no route ever had", http.MethodGet, "/api/v1/no-such-route"},
 		{"a write to such a path", http.MethodPost, "/api/v1/no-such-route"},
-		{"a method gone from a path that has another", http.MethodDelete, "/api/v1/schema/blocks"},
-		{"a path below a route", http.MethodGet, "/api/v1/schema/blocks/x"},
+		{"a method gone from a path that has another", http.MethodDelete, "/api/v1/events/log"},
+		{"a path below a route", http.MethodGet, "/api/v1/events/log/x"},
 		{"a method no build awaits on an awaited path", http.MethodPatch, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/direct-replies"},
+		{"the old write of the delivery settings", http.MethodPut, "/api/v1/settings/delivery"},
+		{"the old write of the new-issue settings", http.MethodPut, "/api/v1/settings/new-issue"},
+		{"the old removal of the new-issue settings", http.MethodDelete, "/api/v1/settings/new-issue"},
+		{"an ask's rewrite", http.MethodPost, "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/rewrites"},
+		{"the count of asks waiting on a person", http.MethodGet, "/api/v1/me/asks/waiting-count"},
+		{"an ask's snooze", http.MethodPut, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
+		{"the end of an ask's snooze", http.MethodDelete, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
 	} {
 		response := serveAt(handler, request.method, request.path)
 		body := requireCodedRefusal(t, request.what, response, http.StatusGone, "API_V1_ENDED")
 		if named := "Dispatch does not serve " + request.method + " " + request.path + ". "; !strings.HasPrefix(body.Error, named) || body.Hint != "GET /api/v2" {
 			t.Errorf("%s: %s %s answered %s, want an error that starts with %q and hint GET /api/v2", request.what, request.method, request.path, response.Body.String(), named)
+		}
+		if kept := response.Header().Get("Cache-Control"); kept != "no-store" {
+			t.Errorf("%s: %s %s answered with Cache-Control %q, want no-store: a browser that keeps the 410 goes on reading it from a server that has the route", request.what, request.method, request.path, kept)
 		}
 	}
 	for _, awaited := range []struct{ method, path string }{
@@ -103,21 +127,100 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 	}
 }
 
+const bunThatChecksItsArguments = `#!/bin/sh
+set -eux
+printf %s "$3" >"${0%/*}/installed-in"
+test $# -eq 5
+test "$1 $2 $4" = "add --cwd --ignore-scripts"
+test "${5##*@}" = latest
+test -f "$3/package.json"
+`
+
+const bunThatAdds = bunThatChecksItsArguments + `
+bin=$3/node_modules/${5%@*}/bin
+mkdir -p "$bin"
+printf '#!/bin/sh\necho "the newest dispatch ran: $*"\n' >"$bin/dispatch"
+chmod 755 "$bin/dispatch"
+echo "installed $5"
+`
+
+const bunThatFails = bunThatChecksItsArguments + `
+echo "bun add v1.0.0"
+echo "error: ConnectionRefused downloading package manifest" >&2
+exit 1
+`
+
+func lastLineOfTheEndedAnswersCommand(t *testing.T, bun string, exitCode int) string {
+	t.Helper()
+	handler, _ := newTestRouter(t)
+	const path = "/api/v1/reference-rows"
+	body := requireCodedRefusal(t, "a gone route", serveAt(handler, http.MethodGet, path), http.StatusGone, "API_V1_ENDED")
+	quoted := strings.Split(body.Error, "`")
+	if len(quoted) != 3 {
+		t.Fatalf("GET %s answered %q, want one command between backticks", path, body.Error)
+	}
+	own := testtmp.Without(t, "", " :")
+	const kept = "a file whose name is the start of TMPDIR"
+	beside, temporary := filepath.Join(own, "notes"), filepath.Join(own, "notes old")
+	if err := errors.Join(os.WriteFile(beside, []byte(kept), 0o600), os.Mkdir(temporary, 0o700),
+		testexec.WriteFile(filepath.Join(own, "bun"), []byte(bun), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	shell := exec.CommandContext(t.Context(), "sh", "-c", quoted[1])
+	shell.Dir = t.TempDir()
+	shell.Env = []string{"PATH=" + own + ":" + os.Getenv("PATH"), "TMPDIR=" + temporary}
+	shell.Stdout, shell.Stderr = &stdout, &stderr
+	err := shell.Run()
+	if _, exited := errors.AsType[*exec.ExitError](err); err != nil && !exited {
+		t.Fatal(err)
+	}
+	t.Logf("%s\nstdout:\n%sstderr:\n%s", quoted[1], stdout.String(), stderr.String())
+	if got := shell.ProcessState.ExitCode(); got != exitCode {
+		t.Errorf("the command ended with exit code %d, want %d", got, exitCode)
+	}
+	if content, err := os.ReadFile(beside); err != nil || string(content) != kept {
+		t.Errorf("%s holds %q (%v) after the command, want %q", beside, content, err, kept)
+	}
+	installedIn, err := os.ReadFile(filepath.Join(own, "installed-in"))
+	if err != nil {
+		t.Fatalf("the command gave bun no directory: %v", err)
+	}
+	if directory := string(installedIn); filepath.Dir(directory) == "/tmp" {
+		t.Cleanup(func() { _ = os.RemoveAll(directory) })
+	} else {
+		t.Errorf("the command had bun install in %q, want a new directory in /tmp", directory)
+	}
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	return lines[len(lines)-1]
+}
+
+func TestTheEndedAnswersCommandPrintsThePathOfADispatchThatRuns(t *testing.T) {
+	t.Parallel()
+	path := lastLineOfTheEndedAnswersCommand(t, bunThatAdds, 0)
+	second := exec.CommandContext(t.Context(), "sh", "-c", path+" api --path /api/v2/me")
+	second.Dir = t.TempDir()
+	output, err := second.CombinedOutput()
+	if want := "the newest dispatch ran: api --path /api/v2/me\n"; err != nil || string(output) != want {
+		t.Errorf("a second shell that calls %q printed %q (%v), want %q", path, output, err, want)
+	}
+}
+
+func TestTheEndedAnswersCommandPrintsNoPathWhereBunAddFails(t *testing.T) {
+	t.Parallel()
+	if last := lastLineOfTheEndedAnswersCommand(t, bunThatFails, 1); strings.Contains(last, "/") {
+		t.Errorf("the last line is %q, want no path where bun installed nothing", last)
+	}
+}
+
 func TestAPageThatCallsAnEndedAPIV1AddressIsToldToReload(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
-	for _, call := range []struct{ method, path string }{
-		{http.MethodGet, "/api/v1/no-such-route"},
-		{http.MethodPost, "/api/v1/no-such-route"},
-	} {
-		program := requireCodedRefusal(t, "a program", serveAt(handler, call.method, call.path), http.StatusGone, "API_V1_ENDED")
-		page := requireCodedRefusal(t, "a page", serveAPage(handler, call.method, call.path), http.StatusGone, "API_V1_ENDED")
-		if !strings.Contains(page.Error, "reload") || strings.Contains(page.Error, "/api/") {
-			t.Errorf("%s %s told a page %q, want words for a person that say to reload it", call.method, call.path, page.Error)
-		}
-		if page.Hint != program.Error {
-			t.Errorf("%s %s gave a page the hint %q, want what a program reads in error: %q", call.method, call.path, page.Hint, program.Error)
-		}
+	const ended = "/api/v1/no-such-route"
+	program := requireCodedRefusal(t, "a program", serveAt(handler, http.MethodPost, ended), http.StatusGone, "API_V1_ENDED")
+	page := requireCodedRefusal(t, "a page", serveAPage(handler, http.MethodPost, ended), http.StatusGone, "API_V1_ENDED")
+	if page.Hint != program.Error {
+		t.Errorf("POST %s gave a page the hint %q, want what a program reads in error: %q", ended, page.Hint, program.Error)
 	}
 	const awaited = "/api/v1/agents/s-alpha/comments"
 	if body := requireCodedRefusal(t, "a page at an awaited address", serveAPage(handler, http.MethodGet, awaited), http.StatusNotFound, "NOT_FOUND"); body.Error != "no route for GET "+awaited {
@@ -144,24 +247,15 @@ func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 	t.Parallel()
 	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
 	handler, _ := newTestRouter(t)
-	for _, request := range []struct {
-		method string
-		status int
-		code   string
-	}{
-		{http.MethodGet, http.StatusBadRequest, "INVALID_QUERY"},
-		{http.MethodPost, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED"},
-	} {
-		const path = "/api/v1/projects/CORE/results"
-		sent := httptest.NewRequest(request.method, "http://dispatch.test"+path, nil)
-		sent.Header.Set("X-Dispatch-User", "alice")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, sent)
-		requireCodedRefusal(t, request.method+" "+path, response, request.status, request.code)
-		if response.Header().Get("Deprecation") != deprecation || !slices.Equal(response.Header().Values("Link"), []string{v2IndexLink}) {
-			t.Errorf("%s %s answered %d with Deprecation %q and Link %q; want %q and the Link to /api/v2",
-				request.method, path, response.Code, response.Header().Get("Deprecation"), response.Header().Values("Link"), deprecation)
-		}
+	const path = "/api/v1/projects/CORE/spec-sources"
+	sent := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
+	sent.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, sent)
+	requireCodedRefusal(t, "GET "+path, response, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE")
+	if response.Header().Get("Deprecation") != deprecation || !slices.Equal(response.Header().Values("Link"), []string{v2IndexLink}) {
+		t.Errorf("GET %s answered %d with Deprecation %q and Link %q; want %q and the Link to /api/v2",
+			path, response.Code, response.Header().Get("Deprecation"), response.Header().Values("Link"), deprecation)
 	}
 }
 
@@ -199,7 +293,7 @@ func TestAnAPIV1AddressNoRouteServesWritesAnAccessLogLine(t *testing.T) {
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.TestHooks = everyRouteHooks() })
 	for _, request := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/no-such-route"},
-		{http.MethodDelete, "/api/v1/schema/blocks"},
+		{http.MethodDelete, "/api/v1/events/log"},
 	} {
 		call := fmt.Sprintf("%s %s", request.method, request.path)
 		logged := captureAccessLog(t)

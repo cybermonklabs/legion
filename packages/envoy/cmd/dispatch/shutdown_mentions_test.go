@@ -17,7 +17,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const deliverySweepInterval = api.MaintenanceSweepInterval
+const deliverySweepInterval = usecases.MaintenanceSweepInterval
 
 const sweepMargin = deliverySweepInterval + 15*time.Second
 
@@ -437,6 +440,49 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 	}
 }
 
+const (
+	rollingOldApplication       = "dispatch-rolling-old"
+	rollingSuccessorApplication = "dispatch-rolling-successor"
+)
+
+var rollingQuietLeases = []string{docs.BlockIndexLease, docs.RefsFormsLease, docs.EditNoticesLease}
+
+func holdLeases(t *testing.T, database *store.Store, names ...string) (release func()) {
+	t.Helper()
+	done := make(chan struct{})
+	held := make([]chan struct{}, 0, len(names))
+	release = sync.OnceFunc(func() { close(done) })
+	t.Cleanup(func() {
+		release()
+		for _, finished := range held {
+			testwait.ReceiveInCleanup(t, "the test's lease pass to end", finished)
+		}
+	})
+	for _, name := range names {
+		leases := storetest.Leases(t, database.Pool)
+		var finished chan struct{}
+		testwait.Until(t, fmt.Sprintf("the test's pass to take the lease %s (the last try)", name), func() (string, bool) {
+			entered, ended := make(chan struct{}), make(chan struct{})
+			finished = ended
+			go func() {
+				defer close(ended)
+				duty.Exclusive(context.Background(), nil, leases, name, time.Time{}, 0, func(context.Context) {
+					close(entered)
+					<-done
+				})
+			}()
+			select {
+			case <-entered:
+				return "taken", true
+			case <-ended:
+				return "skipped: a process's pass holds it", false
+			}
+		})
+		held = append(held, finished)
+	}
+	return release
+}
+
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // as at the base: it runs its old process and its successor in two reserved Dispatch slots.
@@ -445,13 +491,17 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	listener := newHandoverListener(t)
 	database := storetest.Open(t)
 	options := dispatchOptions{SigningKey: "rolling-update-mentions-key", Env: map[string]string{"ENVOY_URL": listener.url}}
-	old := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
+	oldOptions, successorOptions := options, options
+	oldOptions.Env = namedApplication(options.Env, rollingOldApplication)
+	successorOptions.Env = namedApplication(options.Env, rollingSuccessorApplication)
+	old := startDispatchProcessWith(t, database.Pool.Config().ConnString(), oldOptions)
 	old.waitHealthy(t)
-	successor := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
+	successor := startDispatchProcessWith(t, database.Pool.Config().ConnString(), successorOptions)
 	successor.waitHealthy(t)
 	key, artifactID := old.createIssue(t)
 	waitForSettlementOwed(t, database, artifactID, false)
 
+	releaseLeases := holdLeases(t, database, rollingQuietLeases...)
 	inFlight := old.mention(t, key, "In flight at SIGTERM.", "session:s1")
 	listener.awaitSends(t, old, 1)
 	queued := old.mention(t, key, "Queued behind it.", "session:s1")
@@ -470,7 +520,8 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 			t.Logf("the old process's output:\n%s", old.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, holder, 1)
+	storetest.WaitForSessionBehind(t, database, holder, rollingOldApplication, store.OwnerLockStatement)
+	releaseLeases()
 
 	old.Terminate(t)
 	old.awaitLoggedLine(t, logLine("dispatch: shutting down"))

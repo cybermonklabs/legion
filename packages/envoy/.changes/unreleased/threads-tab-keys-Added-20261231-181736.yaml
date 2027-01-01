@@ -1,0 +1,5 @@
+kind: Added
+body: The Threads tab of an issue takes the Inbox's keys. `j` and `k` walk the threads, `Enter` or `o` opens one, `l` moves into the open thread, `Escape` comes back to its row, and `r`, `h`, `y` and `f` reply, snooze a question, copy the thread's reference and search. In the list, the digits pick an option of a question instead of setting the issue's priority.
+time: 2026-12-31T18:17:36Z
+custom:
+  Issue: INFRA-9221

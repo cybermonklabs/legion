@@ -1259,10 +1259,13 @@ func (flow *goFlow) elementStore(info *types.Info, base ast.Expr, pos token.Pos,
 	flow.store(info, base, flowAssignment{how: assignUnknown, why: elementSet, pos: pos, soft: soft})
 }
 
+// addressTaken is why the check cannot resolve a variable or field whose address is taken.
+const addressTaken = "a variable or field whose address is taken"
+
 func (flow *goFlow) addressOf(info *types.Info, x ast.Expr, pos token.Pos) {
 	switch e := ast.Unparen(x).(type) {
 	case *ast.Ident, *ast.SelectorExpr:
-		flow.store(info, e, flowAssignment{how: assignUnknown, why: "a variable or field whose address is taken", pos: pos, addressed: true})
+		flow.store(info, e, flowAssignment{how: assignUnknown, why: addressTaken, pos: pos, addressed: true})
 	case *ast.IndexExpr:
 		flow.elementStore(info, e.X, pos, false)
 		flow.writes = append(flow.writes, listWrite{info: info, base: e.X, pos: pos})

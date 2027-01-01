@@ -452,8 +452,6 @@ const markClasses = `mark_classes as (` + numericMarkClasses + `
 
 var coverageStatementTimeout = 10 * time.Second
 
-const coverageRollbackTimeout = 2 * time.Second
-
 var ErrCoverageTimedOut = errors.New("the coverage statement ran past its statement_timeout")
 
 func CoverageStatementTimeout() string {
@@ -490,13 +488,12 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 	if err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
 	}
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
+	defer store.RollbackDetached(ctx, tx)
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
+	}
+	if err := upkeep.HoldUpkeepSwitch(ctx, tx); err != nil {
+		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil {

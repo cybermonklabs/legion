@@ -17,9 +17,11 @@ approve_allow_list() {
   fi
   printf '%s' '[{"method": "POST", "pathPrefix": "/api/v2/artifacts/"},
     {"method": "POST", "pathPrefix": "/api/v1/credential-requests/"},
-    {"method": "POST", "pathPrefix": "/api/v1/credential-grants/"},
-    {"method": "POST", "pathPrefix": "/api/v1/machine-logins/"},
-    {"method": "POST", "pathPrefix": "/api/v1/signins/"},
+    {"method": "PUT", "pathPrefix": "/api/v2/credential-requests/"},
+    {"method": "POST", "pathPrefix": "/api/v2/machine-login-lookups"},
+    {"method": "DELETE", "pathPrefix": "/api/v2/credential-grants/"},
+    {"method": "DELETE", "pathPrefix": "/api/v2/machine-logins/"},
+    {"method": "DELETE", "pathPrefix": "/api/v2/me/signins/"},
     {"method": "DELETE", "pathPrefix": "/api/v2/me/agent-tokens/"},
     {"method": "POST", "pathPrefix": "/api/v1/asks/"},
     {"method": "PUT", "pathPrefix": "/api/v2/asks/"}]'

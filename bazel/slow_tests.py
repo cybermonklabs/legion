@@ -4,15 +4,27 @@
 `slow_tests.py cases [--bep FILE] [--exceptions FILE] DIR...` reads every test.xml under each DIR
 (a bazel-testlogs tree, or ci's collected test-reports and failed-tests) and refuses each Go or Bun
 case that took more than 60 s and that the exceptions file does not name, and each listed case that
-took more than the seconds its row gives. With --bep, Bazel's build event file identifies cached
-results and targets with a summary but no test result. Each case counts once per target, at its
-slowest report. Exit status:
-  0  every case it timed took 60 s or less, or no more than its row gives;
+took more than the seconds its row gives. A command case, the one case of the report a
+command-result writer writes (suite `command`, case `command`), that the exceptions file does
+not name may take up to the deadline its legion.command-deadline property records, where that is
+over 60 s: the seconds at which deadline.sh sends the command TERM. The deadline only raises the
+60 s limit: a command still running at its deadline is stopped and fails, so a lower limit would
+refuse only an attempt that already failed, or a timer's skew. Above 60 s, the deadline is the
+limit: the recorded time also holds the writer's own work, so a passing run that records within
+that overhead of its deadline, or a killed attempt before a passing retry, is refused at the
+deadline. That case is already at its limit: it raises its deadline or gets faster. A row decides
+as for any case. With --bep, Bazel's build event file identifies cached results and targets with a
+summary but no test result. Each case counts once per target, at the report furthest over its own
+limit (where all its reports have one limit, the slowest), and on a tie, at the one with the lower
+limit. Exit status:
+  0  every case it timed took no more than its limit: its row's seconds; else 60 s, or a command
+     case's recorded deadline where that is higher;
   1  it refused a case (the case is named);
   2  it refused nothing, but could not read everything it had to: a test.xml that does not parse,
-     holds no case or gives a time that is no finite number of seconds; an attempt that ran and left
-     no test.xml; a target that timed out with Bazel's own report alone; a build event file without
-     Bazel's last event; or no test.xml at all.
+     holds no case or gives a time that is no finite number of seconds; a command case that no row
+     names and whose deadline is no whole number of seconds above 0, or is given twice; an attempt
+     that ran and left no test.xml; a target that timed out with Bazel's own report alone; a build
+     event file without Bazel's last event; or no test.xml at all.
 
 A Go top-level test's time is its <testsuite time> (RUN to PASS, its parallel subtests included)
 when it never paused; when test.log shows `=== PAUSE <test>`, the suite time also counts the wait,
@@ -20,12 +32,15 @@ so its time is the longest <testcase time> in its suite. A top-level test that c
 is so timed by its longest subtest, not by the wall time its parallel subtests take together.
 
 check(), which bazel/test-inventory.sh runs, compares the tree with the change base and refuses: a
-raise of a test target's size, timeout or shard_count (a deadline: tag counts for nothing); a raise
-of a --test_timeout value as written in .bazelrc or a workflow; a new or changed rc import or
---bazelrc; a new test target above 60 s; a row added to the exceptions file; and a raise of a row's
-seconds. A new row must name the row or target it replaces, which the same change removes or cuts.
-Each source has one destination, with no more seconds than the source. The row of a newly moved
-target covers its _shard_<n> parts, one for each further slow target that the change removes or cuts.
+raise of a test target's size, timeout, shard_count or limit by a deadline: tag; a raise of a
+--test_timeout value as written in .bazelrc or a workflow; a new or changed rc import or --bazelrc;
+a new test target above 60 s; a row added to the exceptions file; and a raise of a row's seconds.
+A new row must name the row or target it replaces, which the same change removes or cuts.
+Each source has one destination, with no more seconds than the source. A new target of one shard may
+instead take one shard of a target above 60 s that the change keeps, whose shard_count drops by at
+least the number of new targets that take one; the new target has its size and timeout, and no higher
+limit by a deadline: tag. The row of a newly moved target covers its _shard_<n> parts, one for each
+further slow target that the change removes or cuts.
 An added part of a family with a whole-target row at the change base needs its own moved allowance.
 Case limits always name the whole family.
 The static check also accepts the exact native Envoy refill declaration under its shared
@@ -62,6 +77,14 @@ REPORT = re.compile(r"test\.xml|attempt_\d+\.xml")
 MISSING_LOG = "test.log is missing, so it is read as paused: the longest case of its suite"
 SHARD_PART = r"_shard_\d+$"
 CACHED = " (a cached result: this job did not run it; the time is its earlier run's)"
+COMMAND = "command"  # the suite and case name of a command-result writer's report
+COMMAND_DEADLINE = "legion.command-deadline"  # its case's property: deadline.sh's deadline, in whole seconds
+MOST_SECONDS = 86400  # a day, longer than any CI job runs: a row or deadline above it is malformed (and stays a float)
+
+
+def shown(text, most=40):
+    """repr(text), cut to its first `most` characters, so a huge value prints short."""
+    return repr(text) if text is None or len(text) <= most else f"{text[:most]!r}... ({len(text)} characters)"
 
 
 def read_rows(text, source):
@@ -76,8 +99,9 @@ def read_rows(text, source):
             raise ValueError(f"{source}:{number}: expected label, case, seconds and note, separated by tabs")
         if fields[1] == TARGET and fields[2] != TARGET:
             raise ValueError(f"{source}:{number}: a row that moves a target's limit gives - for its seconds")
-        if fields[1] != TARGET and not re.fullmatch(r"[1-9]\d*", fields[2]):
-            raise ValueError(f"{source}:{number}: {fields[2]!r} is no whole number of seconds")
+        if fields[1] != TARGET and not (re.fullmatch(r"[1-9][0-9]{0,4}", fields[2]) and int(fields[2]) <= MOST_SECONDS):
+            raise ValueError(f"{source}:{number}: {shown(fields[2])} is no whole number of seconds above 0 and up to "
+                             f"{MOST_SECONDS}")
         if fields[1] != TARGET and re.search(SHARD_PART, fields[0]):
             raise ValueError(f"{source}:{number}: {fields[0]} names one part of a split target; a row names "
                              "the target itself, and covers each of its _shard_<n> parts")
@@ -179,24 +203,49 @@ def bun_times(element, path=()):
                 yield name, None, str(error)  # the other cases are still timed
 
 
+def command_deadline(case):
+    """The seconds of a command case's legion.command-deadline property, None where it has none;
+    ValueError where it gives the property twice, or a value that is no whole number of seconds above 0
+    and up to MOST_SECONDS."""
+    values = [found.get("value") for found in case.findall("properties/property") if found.get("name") == COMMAND_DEADLINE]
+    if len(values) > 1:
+        raise ValueError(f"<testcase name={COMMAND!r}> has {len(values)} {COMMAND_DEADLINE} properties, not one")
+    if values and not (re.fullmatch(r"[1-9][0-9]{0,4}", values[0] or "") and int(values[0]) <= MOST_SECONDS):
+        raise ValueError(f"<testcase name={COMMAND!r}> has {COMMAND_DEADLINE} {shown(values[0])}, no whole number of "
+                         f"seconds above 0 and up to {MOST_SECONDS}")
+    return int(values[0]) if values else None
+
+
 def case_times(xml, threshold=LIMIT):
-    """('go' | 'bun' | 'bazel' | 'other', [(case, seconds, how)]) of one test.xml; ValueError where
-    unreadable. Bazel's own report holds no case of the runner, so it is not timed. Another runner's
-    (Playwright's) cases are timed like Bun's: <suite> > ... > <case>, by each testcase's time."""
+    """('go' | 'bun' | 'command' | 'bazel' | 'other', [(case, seconds, how)], deadline) of one test.xml;
+    ValueError where unreadable. Bazel's own report holds no case of the runner, so it is not timed.
+    Another runner's (Playwright's) cases are timed like Bun's: <suite> > ... > <case>, by each
+    testcase's time. A command report's one case is so named and timed too; deadline is the seconds
+    its legion.command-deadline property records, None where it has no such property and for every
+    other report, and the ValueError where it gives the property twice or a value that is no whole
+    number of seconds above 0 and up to MOST_SECONDS (unreadable only where no row decides the case)."""
     try:
         root = ElementTree.parse(xml).getroot()
     except (ElementTree.ParseError, OSError, LookupError, UnicodeError) as error:
         raise ValueError(f"{xml} does not parse: {error!r}") from error
     if root.get("name") == "bun test":
-        return "bun", list(bun_times(root))
+        return "bun", list(bun_times(root)), None
     cases, suites = list(root.iter("testcase")), list(root.iter("testsuite"))
     if (len(cases) == len(suites) == 1 and cases[0].get("duration") is not None
             and cases[0].get("name") == suites[0].get("name")):
-        return "bazel", []  # Bazel's own report for a runner that writes none: one case named as its suite.
+        return "bazel", [], None  # Bazel's own report for a runner that writes none: one case named as its suite.
+    if (root.tag == "testsuites" and root.get("name") == COMMAND and len(cases) == len(suites) == 1
+            and root.findall("testsuite") == suites and suites[0].findall("testcase") == cases
+            and suites[0].get("name") == cases[0].get("name") == COMMAND):
+        try:  # a command-result writer's report: its one case, timed as another runner's, and its deadline
+            deadline = command_deadline(cases[0])
+        except ValueError as error:
+            deadline = error
+        return "command", list(bun_times(root)), deadline
     if root.tag != "testsuites" or root.attrib:
-        return "other", list(bun_times([root] if root.tag == "testsuite" else root))  # Playwright's, say
+        return "other", list(bun_times([root] if root.tag == "testsuite" else root)), None  # Playwright's, say
     log = xml.with_suffix(".log") if xml.name != "test.xml" else xml.with_name("test.log")
-    return "go", list(go_times(root, log, threshold))
+    return "go", list(go_times(root, log, threshold)), None
 
 
 def failed_cases(xml, kind):
@@ -387,7 +436,7 @@ def judge(dirs, rows, bep=None):
         owner = {report: owner_of(report) for report in found}
         loose = [report for report, index in owner.items() if index is None]
         owner = {report: index for report, index in owner.items() if index is not None}
-        slowest, problems, conflicts = {}, [], []  # problems: (index of the result, or None, reason)
+        counted, problems, conflicts = {}, [], []  # problems: (index of the result, or None, reason)
         statuses = defaultdict(set)  # the statuses Bazel gave each attempt key: a missing one disagrees with none
         for result in results:
             statuses[result["key"]].update({result["status"]} - NO_STATUS)
@@ -416,7 +465,7 @@ def judge(dirs, rows, bep=None):
                                       +entry["cached"] == entry["keys"])
             for xml in copies:
                 try:
-                    kind, times = case_times(xml, lowest[row_label])
+                    kind, times, deadline = case_times(xml, lowest[row_label])
                 except ValueError as error:
                     problems.append((index, str(error)))
                     continue
@@ -432,8 +481,17 @@ def judge(dirs, rows, bep=None):
                     if took is None:
                         problems.append((index, how))
                         continue
-                    if case not in slowest or took > slowest[case][0]:
-                        slowest[case] = (took, how, cached)
+                    row = limits.get((row_label, case))
+                    case_deadline = deadline
+                    if isinstance(deadline, ValueError):  # a row decides without it; else the case is unreadable
+                        if row is None:
+                            problems.append((index, str(deadline)))
+                            continue
+                        case_deadline = None
+                    own = row if row is not None else max(LIMIT, case_deadline or 0)  # this report's own limit
+                    rank = (took - own, -own, took)  # furthest over its own limit; with one limit, the slowest
+                    if case not in counted or rank > counted[case][0]:
+                        counted[case] = (rank, took, how, cached, case_deadline)
         for (key, config), found_names in sorted(failed.items()):
             status = next(result["status"] for result in results if (result["key"], result["config"]) == (key, config))
             where = f" in configuration {config[:12]}" if sum(result["key"] == key for result in results) > 1 else ""
@@ -483,15 +541,21 @@ def judge(dirs, rows, bep=None):
                 else:
                     refused.append(f"{label} took {took:.1f} s in one attempt ({reasons}): over the {limit} s its "
                                    f"row `{label} {WHOLE}` gives: cut it to {limit} s or less")
-        for case, (took, how, cached) in sorted(slowest.items()):
+        for case, (_, took, how, cached, deadline) in sorted(counted.items()):
             timed += 1
             unknown += how == MISSING_LOG
             over += took > LIMIT
             limit = limits.get((row_label, case))
+            recorded = limit is None and deadline is not None and deadline > LIMIT  # it only raises 60 s; a row decides
+            if recorded:
+                limit = deadline
             allowed = LIMIT if limit is None else limit
             note = (f" ({how})" if how else "") + (CACHED if cached else "")
             if took <= allowed:
-                if took > LIMIT:
+                if took > LIMIT and recorded:
+                    print(f"slow tests: {label} {case} took {took:.1f} s, within the {limit} s deadline its command "
+                          f"report records{note}")
+                elif took > LIMIT:
                     print(f"slow tests: {label} {case} took {took:.1f} s and is listed in {EXCEPTIONS} "
                           f"for {limit} s{note}")
                 elif how:
@@ -499,6 +563,9 @@ def judge(dirs, rows, bep=None):
             elif limit is None:
                 refused.append(f"{label} {case} took {took:.1f} s, over {LIMIT} s, and {EXCEPTIONS} "
                                f"does not name it: cut it to {LIMIT} s or less{note}")
+            elif recorded:
+                refused.append(f"{label} {case} took {took:.1f} s, over the {limit} s deadline its command report "
+                               f"records: cut it to {limit} s or less{note}")
             else:
                 refused.append(f"{label} {case} took {took:.1f} s, over the {limit} s its row in {EXCEPTIONS} "
                                f"gives: cut it to {limit} s or less{note}")
@@ -516,7 +583,8 @@ def judge(dirs, rows, bep=None):
         print(f"slow tests: {len(without_results)} target(s) without a test result, not judged: "
               f"{', '.join(without_results[:10])}")
     print(f"slow tests: timed {timed} cases in {sum(kinds.values())} test.xml of {len(reports)} targets "
-          f"(Go {kinds['go']}, Bun {kinds['bun']}, other runners' {kinds['other']}; not timed: Bazel's own {kinds['bazel']}); "
+          f"(Go {kinds['go']}, Bun {kinds['bun']}, command {kinds['command']}, other runners' {kinds['other']}; "
+          f"not timed: Bazel's own {kinds['bazel']}); "
           f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
           f"{unknown} unknown (a parallel test whose suite took over {LIMIT} s and whose test.log is missing); "
           f"{target_timed} target(s) judged by an attempt's time; {failed_named} failed target(s) named, not judged; "
@@ -547,8 +615,9 @@ def budgets(graph, caps, problems):
 
 
 def deadline_limits(graph, labels, problems):
-    """{label: its CI limit, or its lowest deadline: tag where that is lower} of the tests. Only an
-    existing target's tag is compared, so a change cannot raise it; a move counts the timeout alone."""
+    """{label: its CI limit, or its lowest deadline: tag where that is lower} of the tests. check()
+    compares an existing target's limit with its limit at the change base, and the limit of a new
+    target that takes a shard with its source's; any other move counts the timeout alone."""
     found = {}
     for label in labels:
         size, timeout, limit = labels[label]
@@ -687,6 +756,7 @@ def targetless_rows(graph, rows):
 
 def check(graph, base_graph, head=None, base=None):
     """The problems of the tree against the change base. base_graph None: no base to compare."""
+    from ratchet_moves import take_shard
     from size_ratchet import NATIVE_REFILL, check_native_refill, native_refill_row_problem
 
     head = head or Tree()
@@ -737,7 +807,7 @@ def check(graph, base_graph, head=None, base=None):
         if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
             problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
-    moved_from = {}
+    moved_from, taken = {}, {}
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
     for (label, case), (seconds, _) in sorted(rows.items()):
         if (label, case) in prohibited:
@@ -758,24 +828,37 @@ def check(graph, base_graph, head=None, base=None):
                 problems.append(f"{EXCEPTIONS}: {label} must be added as a shard of the existing {whole}")
                 continue
         source = sources.get((label, case))
+        shard = case == TARGET and source is not None and source[0] in now and above(now[source[0]])
         if source is None or (path_of(source[0]), source[1]) in moved:
             problems.append(f"{EXCEPTIONS}: {label} {case} is a row added after the change base; no change "
                             f"may add one (cut the {'target' if case == TARGET else 'case'} to {LIMIT} s), "
                             "except a move, whose note reads `moved from <label> <case>` once per removed row")
             continue
-        moved.add((path_of(source[0]), source[1]))
+        if not shard:
+            moved.add((path_of(source[0]), source[1]))
         if (case == WHOLE) != (source[1] == WHOLE):
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}: a row for a target's "
                             f"time ({WHOLE}) moves only from another such row")
         elif case == TARGET:
             old = before.get(source[0])
-            if old is None or not above(old) or (source[0] in now and above(now[source[0]])):
+            if old is None or not above(old):
                 problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which is no test above {LIMIT} s "
                                 "at the change base that this change removes or cuts")
             elif label in now and (SIZES.index(now[label][0]) > SIZES.index(old[0]) or now[label][2] > old[2]):
                 problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][2]} s) is above "
                                 f"{source[0]} ({old[0]}, {old[2]} s), the target it moves from")
-            elif label in shards and label not in before and (
+            elif shard and label in now and now[label][:2] != old[:2]:
+                problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][1]}) takes a shard of "
+                                f"{source[0]} ({old[0]}, {old[1]}): a test that takes a shard keeps the size and "
+                                "timeout of its source")
+            elif shard and label in deadlines and deadlines[label] > old_deadlines.get(source[0], old[2]):
+                problems.append(f"{EXCEPTIONS}: {label}: its limit of {deadlines[label]} s is above the "
+                                f"{old_deadlines.get(source[0], old[2])} s of {source[0]}, the target it takes a "
+                                "shard of")
+            elif shard and (problem := take_shard(taken, source[0], label, shards, old_shards)):
+                problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which this change keeps above "
+                                f"{LIMIT} s rather than removes or cuts, and {problem}")
+            elif not shard and label in shards and label not in before and (
                 source[0] not in now or shards.get(source[0]) == 1
             ):
                 moved_from[label] = source[0]
@@ -791,8 +874,9 @@ def check(graph, base_graph, head=None, base=None):
             problems.append(f"{label}: shard_count rose from {old} to {count}; each shard "
                             "gets the whole limit, so use no more shards than the change base")
     added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
+    takers = {label for labels in taken.values() for label in labels}
     freed = sum(above(budget) and not (label in now and above(now[label]))
-                for label, budget in before.items() if label != NATIVE_REFILL) - len(added)
+                for label, budget in before.items() if label != NATIVE_REFILL) - len(added - takers)
     for label in sorted(now.keys() - before.keys()):
         if not above(now[label]) or label in added:
             continue

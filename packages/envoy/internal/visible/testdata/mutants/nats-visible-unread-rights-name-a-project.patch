@@ -1,0 +1,14 @@
+# nats-visible-unread-rights-name-a-project: the projects of rights that could not be read count as the reader's.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-channel-of-an-own-project-rights-unread
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -386,7 +386,7 @@
+ }
+ 
+ func (r Reader) names(project string) bool {
+-	return project != "" && r.RightsKnown && slices.Contains(r.Projects, project)
++	return project != "" && slices.Contains(r.Projects, project)
+ }
+ 
+ func (r Reader) seesBeyondRights() sight {

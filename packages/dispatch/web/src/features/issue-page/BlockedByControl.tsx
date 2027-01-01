@@ -162,7 +162,7 @@ export function IssueLine({
   return (
     <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
       <Link
-        className={`dispatch-inline-link mr-1.5 font-semibold ${ROW_LINK} ${pageInkText}`}
+        className={`dispatch-inline-link mr-2 font-semibold ${ROW_LINK} ${pageInkText}`}
         to={buildIssuePath({ key: issueKey, kind: "issue" })}
         {...authorText}
       >

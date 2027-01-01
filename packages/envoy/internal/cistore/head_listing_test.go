@@ -29,7 +29,7 @@ func settlerReader(t *testing.T, conn *natsgo.Conn) *Reader {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := OpenReader(conn, js, WithSettlerLookup(), WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	reader, err := OpenReader(t.Context(), conn, js, WithSettlerLookup(), WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the settler's reader: %v", err)
 	}

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // SweepRecoveredMessage is logged, at INFO, by Tick for one of its sweeps on the first run of that
@@ -37,22 +38,24 @@ const (
 	sweepExpiredBrowserSessions
 	sweepEndedGrantPlaceholders
 	sweepExpiredGoogleTokens
+	sweepOrdinaryGradeObservations
 	sweepOwedWakes
 )
 
 // sweeps names each sweep: name is the sweep field of both of its lines, and failed the message
 // of its failure line.
 var sweeps = [...]struct{ name, failed string }{
-	sweepLapsedEnrollments:      {"lapsed-enrollments", "broker sweeper: end lapsed enrollments"},
-	sweepDormantEnrollments:     {"dormant-enrollments", "broker sweeper: end dormant enrollments"},
-	sweepPendingRequests:        {"pending-requests", "broker sweeper: expire or deny pending requests"},
-	sweepPendingMachineLogins:   {"pending-machine-logins", "broker sweeper: expire pending machine logins"},
-	sweepSpentOAuthState:        {"spent-oauth-state", "broker sweeper: delete spent OAuth state"},
-	sweepRetireIssuerKeys:       {"retire-issuer-keys", "broker sweeper: retire unused issuer keys"},
-	sweepExpiredBrowserSessions: {"expired-browser-sessions", "broker sweeper: delete expired browser sessions"},
-	sweepEndedGrantPlaceholders: {"ended-grant-placeholders", "broker sweeper: delete the placeholders of grants that have ended"},
-	sweepExpiredGoogleTokens:    {"expired-google-tokens", "broker sweeper: delete expired Google service account token records"},
-	sweepOwedWakes:              {"owed-wakes", "broker sweeper: send the wakes that sessions are owed"},
+	sweepLapsedEnrollments:         {"lapsed-enrollments", "broker sweeper: end lapsed enrollments"},
+	sweepDormantEnrollments:        {"dormant-enrollments", "broker sweeper: end dormant enrollments"},
+	sweepPendingRequests:           {"pending-requests", "broker sweeper: expire or deny pending requests"},
+	sweepPendingMachineLogins:      {"pending-machine-logins", "broker sweeper: expire pending machine logins"},
+	sweepSpentOAuthState:           {"spent-oauth-state", "broker sweeper: delete spent OAuth state"},
+	sweepRetireIssuerKeys:          {"retire-issuer-keys", "broker sweeper: retire unused issuer keys"},
+	sweepExpiredBrowserSessions:    {"expired-browser-sessions", "broker sweeper: delete expired browser sessions"},
+	sweepEndedGrantPlaceholders:    {"ended-grant-placeholders", "broker sweeper: delete the placeholders of grants that have ended"},
+	sweepExpiredGoogleTokens:       {"expired-google-tokens", "broker sweeper: delete expired Google service account token records"},
+	sweepOrdinaryGradeObservations: {"ordinary-grade-observations", "broker sweeper: delete the ordinary grade observations that no reader can use"},
+	sweepOwedWakes:                 {"owed-wakes", "broker sweeper: send the wakes that sessions are owed"},
 }
 
 // Sweeper is the one thing that ends what no human decides: every tick it ends the enrollments
@@ -63,7 +66,9 @@ var sweeps = [...]struct{ name, failed string }{
 // policy head alone (Machine.denyUndecidable), expires overdue pending machine logins,
 // deletes spent OAuth state (oauthstore.Store.Sweep), retires unused issuer keys
 // (oauthstore.Store.RetireIssuerKeys), deletes expired browser sessions, airlock placeholders
-// of ended grants, and expired Google service account token records, and sends each session the
+// of ended grants, and expired Google service account token records, deletes the expired ordinary
+// grade observations that no reader can use (store.Store.SweepOrdinaryGradeObservations, at most
+// store.OrdinaryGradeObservationSweepBatch at a tick), and sends each session the
 // wake it is owed for a request that expired or was denied so (Machine.Wakes), all
 // read fresh from Postgres, never from memory, so a restart resumes exactly where the rows are. A
 // lease that ran out while no broker was serving is not lapsed (enroll.Service.EndLapsed), so the
@@ -100,7 +105,8 @@ func (s *Sweeper) Run(ctx context.Context) {
 // Tick runs one sweep: lapsed enrollments, then the dormant enrollments whose carry window
 // passed, then agent_secret requests, then machine logins, then
 // spent OAuth state, then unused issuer keys, then expired browser sessions, then the airlock
-// placeholders of ended grants, then expired Google service account token records, then the wakes
+// placeholders of ended grants, then expired Google service account token records, then the
+// ordinary grade observations that no reader can use, then the wakes
 // that sessions are owed, last since a hub or a listener that does not answer holds that sweep for
 // its whole bound. Each
 // sweep's own failure does not stop the others — they share nothing but the ticker — and is
@@ -146,6 +152,8 @@ func (s *Sweeper) Tick(ctx context.Context) {
 			where expires_at <= statement_timestamp()
 			for update skip locked)`)
 	s.settle(ctx, sweepExpiredGoogleTokens, err)
+	_, err = s.Machine.Store.SweepOrdinaryGradeObservations(ctx, store.OrdinaryGradeObservationSweepBatch)
+	s.settle(ctx, sweepOrdinaryGradeObservations, err)
 	if s.Machine.Wakes != nil {
 		s.settle(ctx, sweepOwedWakes, s.Machine.Wakes.SendOwed(ctx, time.Now()))
 	}

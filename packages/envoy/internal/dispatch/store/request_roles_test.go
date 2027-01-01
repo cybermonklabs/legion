@@ -2,13 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -173,7 +172,7 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 	if err := system.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by c.relname), '{}') from pg_catalog.pg_class c where c.relnamespace = 'public'::regnamespace and not exists (select from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') and case when c.relkind in ('r', 'p', 'v') then not (has_table_privilege($1, c.oid, 'SELECT') and has_table_privilege($1, c.oid, 'INSERT') and has_table_privilege($1, c.oid, 'UPDATE') and has_table_privilege($1, c.oid, 'DELETE')) when c.relkind = 'S' then not has_sequence_privilege($1, c.oid, 'USAGE') else false end`, RequestRole).Scan(&without); err != nil {
 		t.Fatal(err)
 	}
-	if closed := []string{"key_fill_control", "question_document_removals", "session_history_complete", "session_tuple_marks"}; !slices.Equal(without, closed) {
+	if closed := []string{"graph_copies_run", "key_fill_control", "question_document_removals", "session_history_complete", "session_tuple_marks"}; !slices.Equal(without, closed) {
 		t.Fatalf("request role lacks table or sequence privileges: %v, want %v alone, which only functions of the owner use", without, closed)
 	}
 	var creates bool
@@ -200,7 +199,7 @@ func TestTheRequestRolesApplyAsALoginThatMakesNoRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execFixture(t, ctx, system, "bootstrap roles", string(text))
+	execScript(t, ctx, system, "bootstrap roles", string(text))
 	conn, err := pgx.ConnectConfig(ctx, system.Pool.Config().ConnConfig.Copy())
 	if err != nil {
 		t.Fatal(err)
@@ -214,8 +213,7 @@ func TestTheRequestRolesApplyAsALoginThatMakesNoRole(t *testing.T) {
 	login := "rls_no_createrole_" + randomDatabaseSuffix(t)
 	for _, statement := range []string{`create role ` + login + ` nologin nocreaterole`, `grant dispatch_app to ` + login + ` with set true, inherit false`, `grant ` + login + ` to current_user with set true, inherit true`, `alter database ` + pgx.Identifier{conn.Config().Database}.Sanitize() + ` owner to ` + login, `set local role ` + login} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
-			var refused *pgconn.PgError
-			if errors.As(err, &refused) && refused.Code == "42501" {
+			if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				testdb.SkipOutsideCI(t, "cannot create test login: %v", err)
 			}
 			t.Fatal(err)
