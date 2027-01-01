@@ -362,6 +362,8 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   handoffs_unreadable: "Could not load the handoffs.",
   legion_unreadable: "Could not load the Legion status.",
   steps_loading: "Loading Legion's runs…",
+  pin_event_loading: "Loading this event…",
+  pin_event_withheld: "You can no longer see this event.",
   references_loading: "Loading references…",
   references_unreadable: "Could not load the references.",
   change_not_sent: "Could not send the change.",

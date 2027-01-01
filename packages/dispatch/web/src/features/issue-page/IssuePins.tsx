@@ -1,3 +1,4 @@
+import { WITHHELD_EVENT_TYPE } from "@legion/contracts/dispatch-api-constants";
 import { type InfiniteData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -30,7 +31,7 @@ import { useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
 import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
@@ -63,7 +64,14 @@ export function IssuePins({
     queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, eventPins),
     queryKey: ["events", issueKey, "margin-pinned", eventPins],
   });
-  const events = shownEvents([...logEvents, ...(fetchedEventPins.data ?? [])]);
+  const readEvents = [...logEvents, ...(fetchedEventPins.data ?? [])];
+  const events = shownEvents(readEvents);
+  const withheld = new Set(
+    readEvents
+      .filter((one) => (one.type as string) === WITHHELD_EVENT_TYPE)
+      .map((one) => String(one.id))
+  );
+  const eventsReading = log.isFetching || fetchedEventPins.isFetching;
   const pinRecord = (kind: ConversationPinKind, id: string): PinnedRecord | undefined => {
     if (kind === "ask") {
       const ask = asks.data?.find((one) => one.id === id);
@@ -173,9 +181,23 @@ export function IssuePins({
             {drawnEventPins.map((eventId) => {
               const id = eventItemId({ id: Number(eventId) });
               const event = events.find((one) => String(one.id) === eventId);
+              const unread = withheld.has(eventId)
+                ? ANSWER_LINES.pin_event_withheld
+                : eventsReading
+                  ? ANSWER_LINES.pin_event_loading
+                  : undefined;
               return (
                 <li className="flex min-w-0 items-center gap-2 text-sm" data-pin={id} key={id}>
-                  {event === undefined ? null : (
+                  {event === undefined ? (
+                    unread === undefined ? null : (
+                      <span
+                        className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${pageQuietText}`}
+                        {...pageChrome}
+                      >
+                        {unread}
+                      </span>
+                    )
+                  ) : (
                     <span className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${pageMutedText}`}>
                       <span data-node-words="" {...authorText}>
                         <SentenceParts
@@ -189,7 +211,7 @@ export function IssuePins({
                     </span>
                   )}
                   <Link
-                    className={`${event === undefined ? "min-w-0 flex-1" : "shrink-0"} ${link}`}
+                    className={`${event === undefined && unread === undefined ? "min-w-0 flex-1" : "shrink-0"} ${link}`}
                     to={buildIssuePath({ key: issueKey, kind: "activity" })}
                     {...pageChrome}
                   >
