@@ -630,7 +630,7 @@ func TestAutoReviewCarriesOutThePassedRowsAndWaitsForTheRest(t *testing.T) {
 	w.SaveMode(t, w.Alice, goingrun.ModeAutoReview)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
-		Yes:   []string{"op:priority", "op:create", "row_0_directed", "row_0_now", "row_0_decided"},
+		Yes:   []string{"op:priority", "op:create", "row_0_directed", "row_0_now", "row_0_decided", "row_0_named"},
 		Picks: map[string]string{"priority:" + issue: "1", "parent:$0": issue, "project:$0": apitest.CommandWitnessProject, "row_0": "yes"},
 	}, `{"issues":[{"title":"Test the navigation beacon"}]}`)
 	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "set " + issue + " to P1 and file a beacon test under it", Line: "do"})

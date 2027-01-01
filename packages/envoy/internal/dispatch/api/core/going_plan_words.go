@@ -439,22 +439,6 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			keys = append(keys, key)
 		}
 	}
-	for _, row := range plan.Rows {
-		name(row.Issue)
-		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
-			var fields goingtools.Arguments
-			if json.Unmarshal(written, &fields) != nil {
-				continue
-			}
-			for _, field := range []string{"parent", "before", "after", "blocked_by"} {
-				name(goingtools.ArgumentText(fields[field]))
-				several, _ := goingtools.ArgumentList[json.RawMessage](fields[field])
-				for _, one := range several {
-					name(goingtools.ArgumentText(one))
-				}
-			}
-		}
-	}
 	reasons, told, unchanged, retries := make(map[int]string), make(map[int]bool), make(map[int]bool), make(map[int]bool)
 	for _, landing := range landings {
 		if landing.Plan != plan.Number {
@@ -476,8 +460,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			name(key)
 		}
 	}
-	plan.Titles, err = b.VisibleTitles(ctx, keys)
-	if err != nil {
+	if err := b.NameRows(ctx, plan, keys...); err != nil {
 		return err
 	}
 	said := []GoingSaid{{Words: plan.Summary}}
@@ -609,4 +592,77 @@ func (b *PlanBackend) VisibleTitles(ctx context.Context, keys []string) (map[str
 		titles[key] = title
 	}
 	return titles, rows.Err()
+}
+
+// NameRows reads, as the person, the titles of the issues that the plan's rows and keys name
+// (plan.Titles) and the names of the people that its rows name (NamePeople): the words that a key
+// and a login of a row are shown with.
+func (b *PlanBackend) NameRows(ctx context.Context, plan *goingplan.Plan, keys ...string) error {
+	for _, row := range plan.Rows {
+		named, _ := goingRowNamed(row)
+		keys = append(keys, named...)
+	}
+	var err error
+	if plan.Titles, err = b.VisibleTitles(ctx, keys); err != nil {
+		return err
+	}
+	return b.NamePeople(ctx, plan)
+}
+
+// NamePeople reads the name that each person the plan's rows name goes by into plan.People.
+func (b *PlanBackend) NamePeople(ctx context.Context, plan *goingplan.Plan) error {
+	var logins []string
+	for _, row := range plan.Rows {
+		_, people := goingRowNamed(row)
+		logins = append(logins, people...)
+	}
+	plan.People = nil
+	if len(logins) == 0 {
+		return nil
+	}
+	rows, err := b.Q.Query(ctx, `select email, name from people where email = any($1::text[]) and coalesce(name, '') <> ''`, logins)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	plan.People = make(map[string]string, len(logins))
+	for rows.Next() {
+		var login, name string
+		if err := rows.Scan(&login, &name); err != nil {
+			return err
+		}
+		plan.People[login] = name
+	}
+	return rows.Err()
+}
+
+func goingRowNamed(row goingplan.Row) (keys, logins []string) {
+	key := func(value json.RawMessage) {
+		if named := goingtools.ArgumentText(value); text.IsIssueKey(named) {
+			keys = append(keys, named)
+		}
+	}
+	if text.IsIssueKey(row.Issue) {
+		keys = append(keys, row.Issue)
+	}
+	for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
+		var fields goingtools.Arguments
+		if json.Unmarshal(written, &fields) != nil {
+			continue
+		}
+		for _, field := range []string{"parent", "before", "after", "blocked_by"} {
+			key(fields[field])
+			several, _ := goingtools.ArgumentList[json.RawMessage](fields[field])
+			for _, one := range several {
+				key(one)
+			}
+		}
+		if login := goingtools.ArgumentText(fields["assignee"]); login != "" {
+			logins = append(logins, login)
+		}
+	}
+	if row.Claim != nil && row.Claim.Kind == "user" {
+		logins = append(logins, row.Claim.ID)
+	}
+	return keys, logins
 }
