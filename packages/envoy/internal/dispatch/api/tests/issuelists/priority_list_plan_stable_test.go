@@ -14,7 +14,9 @@ const planStableWarmBudget = time.Minute
 // If this test fails because it is brittle, delete it.
 func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
 	corpus := seedListCorpus(t)
+	t.Logf("PROBE generic plan corpus at %.2f s", time.Since(began).Seconds())
 	t.Log(corpus.String())
 	for _, request := range []struct {
 		name, target string

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -176,9 +177,14 @@ func driveReadRowsPart(t *testing.T) {
 		t.Fatalf("readRowParts does not list %s, so nothing says which rows it drives", t.Name())
 	}
 	rows, drives := drivenRows(t, core.ReadWritesNothingForTest)
+	began := time.Now()
+	probe := func(step string) { t.Logf("PROBE drive part %s at %.2f s", step, time.Since(began).Seconds()) }
 	world := newDriveWorld(t)
+	probe("world")
 	world.Calibrate(t)
+	probe("calibrated")
 	world.Precheck(t)
+	probe("prechecked")
 	tally := apitest.DriveTally{Writes: map[string]int{}}
 	for at := part; at < len(rows); at += len(parts) {
 		name := rows[at]
@@ -186,7 +192,9 @@ func driveReadRowsPart(t *testing.T) {
 			world.DriveRead(t, name, drives[name], &tally)
 		})
 	}
+	probe("rows")
 	world.Tracer.Settle(t, "after the world's last row")
+	probe("settled")
 	writes := make([]string, 0, len(tally.Writes))
 	for _, write := range slices.Sorted(maps.Keys(tally.Writes)) {
 		writes = append(writes, fmt.Sprintf("%s ×%d", write, tally.Writes[write]))

@@ -262,6 +262,9 @@ func listFieldsIn(alone bool, fields map[string]any) map[string]any {
 // counts events alone, since the list filters the rows of its whole project's issues.
 func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
+	probe := func(step string) { t.Logf("PROBE at-a-cut builds %s at %.2f s", step, time.Since(began).Seconds()) }
+	defer probe("end")
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Tracer: recorder})
 	settle := func() {
@@ -287,6 +290,7 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	threeBelow := apitest.CreateAtCutIssue(t, handler, abroad, "Below the other", map[string]any{"parent": twoBelow})
 	apitest.CreateAtCutIssue(t, handler, project, "Two below the parent outside", map[string]any{"parent": oneBelow})
 	cut := apitest.CutAfterSettling(t, database, settle)
+	probe("cut")
 	template := readCutBulkTemplate(t, database)
 	next := 1001
 	lists := "/api/v1/issues?project=" + project
@@ -302,11 +306,13 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 		next += 2000
 		vacuumCutTables(t, database)
 	})
+	probe("phase 1")
 
 	for _, key := range []string{top, changed, outside} {
 		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": "Changed after the cut"}, "alice")
 	}
 	settle()
+	probe("settled after changes")
 	apitest.RequireNoMoreWork(t, []string{
 		lists + "&priority=1", lists + "&priority=3&limit=50", "/api/v1/issues?priority=3&limit=50",
 	}, 0, func(target string) apitest.RowsRead {
@@ -319,6 +325,7 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 		vacuumCutTables(t, database)
 	})
 
+	probe("phase 2")
 	children := 0
 	apitest.RequireNoMoreWork(t, []string{lists + "&priority=3&limit=50"}, 0, func(target string) apitest.RowsRead {
 		return recorder.ReadAtTheCut(t, handler, database, target, cut, "events")
@@ -332,11 +339,13 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 		vacuumCutTables(t, database)
 	})
 
+	probe("phase 3")
 	cutBulk{project: project, first: next + children, count: 2000, title: `'An issue that changes after the cut ' || n`, states: []cutBulkState{
 		{at: cut.Literal() + ` - interval '3 hours'`, parent: `null`, blocked: `'{}'::text[]`},
 		{at: cut.Literal() + ` + interval '1 second'`, parent: `null`, blocked: `'{}'::text[]`},
 	}}.Write(t, database, template)
 	vacuumCutTables(t, database)
+	probe("changed bulk")
 	every := recorder.ReadAtTheCut(t, handler, database, lists+"&limit=50", cut, "events")
 	if every.Rows < 2000 {
 		t.Fatalf("a list of a project where 2,000 issues changed since the cut read %.0f rows of events, want each of them built", every.Rows)
@@ -354,6 +363,9 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 // For so many issues the planner can take a read of a whole table to be the cheaper join.
 func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
+	probe := func(step string) { t.Logf("PROBE at-a-cut asks %s at %.2f s", step, time.Since(began).Seconds()) }
+	defer probe("end")
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Tracer: recorder})
 	const project, other = "AOLQ", "AOLR"
@@ -372,6 +384,7 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 	standing := []cutBulkState{{at: cut.Literal() + ` - interval '3 hours'`, parent: `null`, blocked: `'{}'::text[]`}}
 	seed := func(project, title string, first, count int) {
 		cutBulk{project: project, first: first, count: count, title: title, states: standing}.Write(t, database, template)
+		probe(fmt.Sprintf("bulk of %d", count))
 		apitest.SeedExec(t, database, "a document of each", `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
 			select key, project_key, 'spec', 'spec.md', 'doc', true, created_by, created_at from issues where project_key = $1 and number >= $2`, project, first)
 		apitest.SeedExec(t, database, "an ask of each", `with asked as (
@@ -383,19 +396,26 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 			select issue_key, 2, 'ask.opened', author, jsonb_build_object('id', id, 'issue_key', issue_key, 'author', author, 'question', question,
 				'options', '[]'::jsonb, 'created_at', created_at, 'state', 'open'), false, created_at, created_at
 			from asked`, project, first, cut.Time().Add(-2*time.Hour))
+		probe(fmt.Sprintf("documents and asks of %d", count))
 	}
+	probe("cut")
 	seed(project, `'A listed issue ' || n`, 1001, 300)
+	probe("listed seed")
 	next := 1001
 	lists := "/api/v1/issues?project=" + project
 	apitest.RequireNoMoreWork(t, []string{lists + "&limit=250", lists}, 0, func(target string) apitest.RowsRead {
-		return recorder.ReadAtTheCut(t, handler, database, target, cut, "asks", "artifacts")
+		read := recorder.ReadAtTheCut(t, handler, database, target, cut, "asks", "artifacts")
+		probe("read " + target)
+		return read
 	}, func() {
 		seed(other, `'An unlisted issue ' || n`, next, 4000)
 		next += 4000
 		vacuumCutTables(t, database)
+		probe("vacuumed cut tables")
 		if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) asks, artifacts`); err != nil {
 			t.Fatal(err)
 		}
+		probe("vacuumed asks and artifacts")
 	})
 }
 
