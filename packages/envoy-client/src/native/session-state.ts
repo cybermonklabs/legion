@@ -53,12 +53,17 @@ export type SessionItem =
     }
   | { readonly kind: "gap"; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
+interface SignInRefused {
+  readonly kind: "sign-in-refused";
+  readonly differs?: "projects" | "access" | "identity";
+}
+
 export type SessionMailNotice =
   | SessionNotice
   | WatchNotice
   | { readonly kind: "last-handled"; readonly messageId: string }
   | { readonly kind: "call-unfit"; readonly call: "list" | "mail" | "receipt" | "refuse" }
-  | { readonly kind: "sign-in-refused"; readonly differs?: "projects" | "access" | "identity" }
+  | SignInRefused
   | { readonly kind: "project-gone"; readonly project: string };
 
 export type SessionRequest =
@@ -69,7 +74,7 @@ export type SessionRequest =
         | Omit<SessionListEnd, "request_id">;
     }
   | { readonly verb: "mail"; readonly request: Omit<SessionMailRequest, "request_id"> }
-  | { readonly verb: "receipt"; readonly request: Omit<SessionReceiptRequest, "request_id"> }
+  | { readonly verb: "receipt"; readonly request: ReceiptRequest }
   | { readonly verb: "refuse"; readonly request: Omit<SessionRefuseRequest, "request_id"> };
 
 export type SessionAnswer = SessionCallAnswer<
@@ -98,6 +103,7 @@ export type SessionEvent =
         | "roles-ended"
         | "signed-in-again";
     }
+  | SignInRefused
   | {
       readonly kind: "live";
       readonly own: boolean;
@@ -155,6 +161,8 @@ export type Queued =
     }
   | { readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
+export type ReceiptRequest = Omit<SessionReceiptRequest, "request_id">;
+
 export type Attempt = {
   readonly call: number;
   readonly pages: number;
@@ -165,11 +173,23 @@ export type Attempt = {
   | { readonly kind: "mail"; readonly read: ReadCall }
   | {
       readonly kind: "receipt";
-      readonly request: Omit<SessionReceiptRequest, "request_id"> & ReceiptOfAll;
+      readonly request: ReceiptRequest & ReceiptOfAll;
     }
   | { readonly kind: "refuse"; readonly messageId: string; readonly store: string }
   | { readonly kind: "end"; readonly listId: string }
 );
+
+/** @internal What this connection knows of a record that has no room for a further gap. */
+export interface FullRecord {
+  /** @internal The newest call when a refusal said so. One read goes for the gaps after it. */
+  readonly readAfter?: number;
+  /** @internal The gaps that flagged pages have brought, with the mailbox and the log of the newest. */
+  readonly page?: {
+    readonly mailbox_id: string;
+    readonly log_id: string;
+    readonly gaps: ReadonlySet<string>;
+  };
+}
 
 export type Lane = "list" | "mail" | "receipt" | "end";
 
@@ -217,6 +237,9 @@ export interface Session extends Mailboxes {
    * last. */
   readonly furthest: ReadonlyMap<string, ReadonlyMap<string, bigint>>;
   readonly gapDemand?: number;
+  readonly full: FullRecord;
+  /** @internal A sign-in of this connection is stored. */
+  readonly hasSignedIn?: true;
   readonly unknownSince?: number;
   readonly offSince?: number;
   readonly whole?: { readonly until?: number };
