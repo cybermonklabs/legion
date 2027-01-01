@@ -199,8 +199,9 @@ each listener through `ENVOY_LISTEN_FD`, Dispatch through `DISPATCH_LISTEN_FD`, 
 The keepers use Unix sockets in a short, private directory under `/tmp`, separate from the evidence path.
 The script removes that directory after the keepers stop.
 A restart serves the same port, and nothing else can take it while the server is down.
-A kept port with no server still listens: the kernel queues a connection and nothing answers it.
-A client of a server a window has stopped therefore waits rather than being refused, and the script polls every kept port with a timeout (`curl --max-time`, and for a proxy a read of natsd's `INFO` line within 2 s).
+Until a kept port's first server starts, the kernel queues a connection to it and that server answers it.
+Once a window has stopped the server, its keeper resets each connection until the server starts again, so a client of the stopped server is refused at once rather than left waiting.
+The script polls every kept port with a timeout (`curl --max-time`, and for a proxy a read of natsd's `INFO` line within 2 s), which also ends a poll made before the server first starts.
 Only a listener of a `--build-from` revision that takes no `ENVOY_LISTEN_FD` (`c3d09eec` and `926040d9` take none) binds a number:
 it can bind only the `PORT` it is given, so it gets a port picked free below the kernel's ephemeral range, and its restart binds the same number again.
 

@@ -72,7 +72,7 @@ Each item below names a function, then what it does.
   Its unix socket is in a short directory of its own under `/tmp` (`mktemp -d /tmp/rig-keep.XXXXXX`), which `rig_keeper_socket[NAME]` names, not in `$work`: a unix socket's path holds at most 107 bytes, and a long `TMPDIR` puts `$work` past it.
   The caller's cleanup stops it (`NAME_pid`), and the keeper removes its socket's directory as it stops (`--remove-socket-dir`).
   A configuration can name the port before its service starts, and a restart cannot lose it.
-  Between two servers the port listens unanswered, so every poll of it carries a timeout
+  Before its first server starts, a connection to the port waits for that server; between two servers the keeper resets each connection, so a poll of a stopped server fails at once
 
 - `start_kept NAME KEEPER FD_ENV [--setting K=V]… [--env K=V]… -- CMD…`
 

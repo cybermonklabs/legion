@@ -42,7 +42,7 @@ Each item below names a function, then what it does.
 
   sets `agent_token`, `signin_key`, `base_url` and `head_url`: one agent token good against either build, and one sign-in key, since a process with a key of its own is refused registration by the one already live.
   It holds each build's port the caller left empty with `two_builds_hold`, which starts a [`lib/held-port.py`](./held-port.md) keeper (`keep_port`, [`lib/rig.sh`](./rig.md#librigsh)) that holds one listening socket on a port the kernel chose for the whole run and assigns PORT_VAR its number.
-  No client socket of the run can take that port, and a restart of the build serves the same one; between two servers the port still listens and nothing answers, so every poll of it carries a timeout, as `await_start`'s `curl --max-time 2` does.
+  No client socket of the run can take that port, and a restart of the build serves the same one; between two servers the keeper resets each connection to the port, so a poll of a stopped build fails at once, and a poll made before the first server starts waits for it, which `await_start`'s `curl --max-time 2` bounds.
   `two_builds_fake_envoy` does the same for the fake Envoy without a keeper: with `envoy_port` empty the fake binds port 0, and its own line (`fake envoy listener on 127.0.0.1:<port>`) sets `envoy_port` ([`lib/report-port.sh`](./report-port.md)).
   A port the caller set is used as given: `two_builds_prerequisites` refuses it when something answers on it or when it lies inside the machine's ephemeral port range ([`lib/port-range.sh`](./port-range.md)), where a client socket of the run itself can hold it (a gVisor pod's range is 16000–65535)
 

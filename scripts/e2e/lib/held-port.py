@@ -47,15 +47,19 @@ keep
   each connection and resets it at once (SO_LINGER 0), until the next server asks for the
   socket: a caller that checks whether the server is down sees a reset, not a hang. A server
   counts as gone only when the process that asked for the socket has exited and no process
-  holds the mark exec passed it, so a server that forks its worker and exits, or that the keeper
-  cannot see by process id, keeps the port. A server that closes the mark and also leaves the
-  socket to a process outliving the one that asked is taken for gone while it serves.
+  holds the mark exec passed it, so a server that forks its worker and exits, or whose process
+  the keeper cannot watch, keeps the port. A server that closes the mark and also leaves the
+  socket to a process outliving the one that asked is taken for gone while it serves. Where the
+  kernel offers the keeper no pidfd, a server counts by its mark alone, so one started by an
+  older exec --from, which drops the mark, is taken for gone at once. A server the keeper can
+  watch neither way (it had no descriptor to spare) keeps the port until the keeper stops.
 
 This replaces picking a free port and passing its number: a port that was free a moment ago can
 be taken before the server binds it, and a held one cannot.
 """
 
 import argparse
+import errno
 import fcntl
 import os
 import select
@@ -63,6 +67,7 @@ import signal
 import socket
 import struct
 import sys
+import time
 
 FD = 3
 USAGE = __doc__.split("\n\n", 2)[1]
@@ -178,8 +183,12 @@ def run_exec(args, command):
     if mark is not None:
         # Above FD, so that putting the socket on FD cannot close it; inheritable, so that CMD
         # and the children it does not close it in hold it.
-        moved = fcntl.fcntl(mark, fcntl.F_DUPFD, FD + 1)
-        os.close(mark)
+        try:
+            moved = fcntl.fcntl(mark, fcntl.F_DUPFD, FD + 1)
+        except OSError as error:
+            raise Refusal(f"keep the keeper's mark on a descriptor above {FD}: {error}") from error
+        finally:
+            os.close(mark)
         os.set_inheritable(moved, True)
     port = port_of(held)
     fd = held.detach()
@@ -234,11 +243,14 @@ def run_keep(args):
 class Server:
     """A server the keeper handed the socket: the process that asked for it (a pidfd, or None
     where the keeper cannot see that process) and the read end of the pipe whose write end,
-    the mark, went with the socket (None once every copy of the mark is closed)."""
+    the mark, went with the socket (None once every copy of the mark is closed). A server the
+    keeper could watch neither way (it had no descriptor to spare) counts as live for the
+    keeper's whole life: taking it for gone would reset connections it may still serve."""
 
     def __init__(self, pidfd, mark):
         self.pidfd = pidfd
         self.mark = mark
+        self.unwatched = pidfd is None and mark is None
 
     def watched(self):
         return [fd for fd in (self.pidfd, self.mark) if fd is not None]
@@ -258,11 +270,33 @@ class Server:
             if gone:
                 os.close(self.mark)
                 self.mark = None
-        return self.pidfd is not None or self.mark is not None
+        return self.unwatched or self.pidfd is not None or self.mark is not None
+
+
+# SO_PEERPIDFD (Linux 6.5): a pidfd of the process at the other end of a unix socket. Python 3.13
+# has no name for it; 77 is its number in <asm-generic/socket.h>, which these machines use.
+PEER_PIDFD = getattr(socket, "SO_PEERPIDFD", None)
+if PEER_PIDFD is None and sys.platform == "linux" and os.uname().machine in ("x86_64", "aarch64", "riscv64"):
+    PEER_PIDFD = 77
+# What SO_PEERPIDFD fails with when the process has exited and been reaped (EINVAL, ESRCH), when
+# the socket records no process (ENODATA), or when the keeper has no descriptor to spare: the
+# fallback would fail too, or open whatever process took the id.
+NO_PEER = (errno.EINVAL, errno.ESRCH, errno.ENODATA, errno.EMFILE, errno.ENFILE)
+PAUSE = 0.1
 
 
 def asker_pidfd(connection):
-    """Return a pidfd of the process that connected, or None where the keeper cannot see it."""
+    """Return a pidfd of the process that connected, or None where the keeper cannot see it.
+
+    SO_PEERPIDFD opens that very process. Where the kernel lacks it, the fallback reads the
+    process's id (SO_PEERCRED) and opens that id (pidfd_open): if the process exited in between
+    and another took its id, that opens the other process."""
+    if PEER_PIDFD is not None:
+        try:
+            return connection.getsockopt(socket.SOL_SOCKET, PEER_PIDFD)
+        except OSError as error:
+            if error.errno in NO_PEER:
+                return None
     option = getattr(socket, "SO_PEERCRED", None)
     if option is None or not hasattr(os, "pidfd_open"):
         return None
@@ -276,7 +310,12 @@ def asker_pidfd(connection):
 def hand_out(connection, held):
     """Send the held socket, then the mark; return the Server, or None if the socket did not go."""
     pidfd = asker_pidfd(connection)
-    mark, given = os.pipe()
+    try:
+        mark, given = os.pipe()
+    except OSError as error:
+        # No descriptor to spare: the server goes without a mark.
+        print(f"held-port: make the mark of a server: {error}", file=sys.stderr)
+        mark = given = None
     try:
         socket.send_fds(connection, [b"\0"], [held.fileno()])
     except OSError as error:
@@ -285,30 +324,62 @@ def hand_out(connection, held):
             if fd is not None:
                 os.close(fd)
         return None
-    try:
-        # An exec of an older held-port reads one descriptor and closes the connection, which
-        # closes the mark in flight: that server then counts by its process alone.
-        socket.send_fds(connection, [b"\0"], [given])
-    except OSError:
-        pass
-    finally:
-        os.close(given)
+    if given is not None:
+        try:
+            # An exec of an older held-port reads one descriptor and closes the connection, which
+            # closes the mark in flight: that server then counts by its process alone.
+            socket.send_fds(connection, [b"\0"], [given])
+        except OSError:
+            pass
+        finally:
+            os.close(given)
     return Server(pidfd, mark)
 
 
 def refuse(held):
-    """Accept one connection on the held socket and reset it."""
+    """Accept one connection on the held socket, if one still waits, and reset it (SO_LINGER 0).
+
+    The accept does not wait: a server the keeper takes for gone while it serves (see keep) can
+    take the connection first, and a keeper waiting in accept would hand the socket to no next
+    server until another connection came. O_NONBLOCK is a flag of the open socket, which every
+    server shares, so the keeper sets it for this one accept alone, and only while it takes every
+    server for gone."""
+    flags = fcntl.fcntl(held, fcntl.F_GETFL)
+    fcntl.fcntl(held, fcntl.F_SETFL, flags | os.O_NONBLOCK)
     try:
-        connection, _ = held.accept()
-    except OSError:
+        try:
+            connection, _ = held.accept()
+        finally:
+            fcntl.fcntl(held, fcntl.F_SETFL, flags)
+    except BlockingIOError:
+        return
+    except OSError as error:
+        # No descriptor to spare, say: the connection waits, and the keeper pauses, not to spin.
+        print(f"held-port: take a connection to reset it: {error}", file=sys.stderr)
+        time.sleep(PAUSE)
         return
     with connection:
         connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
 
 
+def drain(fd):
+    try:
+        while os.read(fd, 4096):
+            pass
+    except BlockingIOError:
+        pass
+
+
 def keep(args):
     held = listen(args.host)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    # Python runs a signal's handler between two of its own steps, so a SIGTERM that lands after
+    # the loop's last step and before poll() starts would wait inside poll() for the next event.
+    # The signal also writes a byte to this pipe, which every poll() watches, so poll() returns.
+    woken, wake = os.pipe()
+    os.set_blocking(woken, False)
+    os.set_blocking(wake, False)
+    signal.set_wakeup_fd(wake, warn_on_full_buffer=False)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
@@ -327,6 +398,7 @@ def keep(args):
             # a connection a live server would have answered.
             refusing = handed and not servers
             poll = select.poll()
+            poll.register(woken, select.POLLIN)
             poll.register(server, select.POLLIN)
             for each in servers:
                 for fd in each.watched():
@@ -334,8 +406,16 @@ def keep(args):
             if refusing:
                 poll.register(held, select.POLLIN)
             ready = dict(poll.poll())
+            if ready.get(woken, 0):
+                drain(woken)
             if ready.get(server.fileno(), 0):
-                connection, _ = server.accept()
+                try:
+                    connection, _ = server.accept()
+                except OSError as error:
+                    # No descriptor to spare, say: the asker waits, and the keeper pauses, not to spin.
+                    print(f"held-port: take a connection on {args.socket}: {error}", file=sys.stderr)
+                    time.sleep(PAUSE)
+                    continue
                 with connection:
                     given = hand_out(connection, held)
                 if given is not None:
