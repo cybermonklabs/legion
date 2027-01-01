@@ -138,13 +138,14 @@ func redactDispatchStatusCommentPayload(payload map[string]json.RawMessage, sees
 
 // ReplyBlockProjectsField lists the source projects on new events. A present empty list
 // identifies a source that needs no extra project. An older event has no list, and neither has
-// the event of a direct post, whose payload names a session in direct_session_id.
+// the frame in which a direct post is delivered, whose payload names a session in
+// direct_session_id.
 //
-// A direct post keeps its quote. It can quote only a post of its own conversation, and the
-// quoted post was judged before the payload comes here: the listener reads its projects in the
-// event's ProtectedProjectsField, and a page of the server's reads its row. The listeners of
-// earlier releases empty a comment's block that has no list, so the frame of a direct post
-// names its block as a message's.
+// A payload that names such a session and has no list keeps its quote. A direct post can quote
+// only a post of its own conversation, and the quoted post was judged before the payload comes
+// here: the listener reads its projects in the event's ProtectedProjectsField. The listeners of
+// earlier releases empty a comment's block that has no list, so the frame names the block as a
+// message's.
 const ReplyBlockProjectsField = "reply_block_projects"
 
 func redactDispatchReplyBlock(payload map[string]json.RawMessage, sees func(string) bool, seesUnknownSource func() bool) (bool, error) {
