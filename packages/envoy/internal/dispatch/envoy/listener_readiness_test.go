@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/listenerservertest"
 )
 
-// The listener reads its issuer in the background from its start (oidc.LazyVerifier.Run) and the
-// key set at the first token, so a call at a new pod's readiness can meet an identity_unchecked 503,
-// which the client tries again (Client.do) inside its own window of 5 s.
 func TestAFreshListenerAcceptsDispatchsIdentityTokenAtReadinessInsideItsWindow(t *testing.T) {
 	t.Parallel()
 	server := listenerservertest.Start(t)

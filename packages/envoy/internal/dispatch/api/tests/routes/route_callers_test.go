@@ -39,7 +39,7 @@ import (
 
 // TestEveryRouteDeclaresWhoMayCallIt holds every mount of the API to a caller rule the router can
 // enforce: every row of the route table, with the test hooks off and on, at each version it mounts
-// at, and each socket of socketMounts, on a server whose document service serves the document
+// at, a route with cases by the entries of its cases, and each socket of socketMounts, on a server whose document service serves the document
 // socket. It fails for a row or a socket that states no rule or one register cannot mount
 // (CallerRuleRefusals), for a mount register makes that no declaration names, and for a row or a
 // socket nothing mounts. It logs each row and each socket with its rule, and how many routes state
@@ -49,13 +49,16 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 	for _, hooks := range []bool{false, true} {
 		t.Run(fmt.Sprintf("test hooks %t", hooks), func(t *testing.T) {
 			routes := apptest.Table(hooks)
-			if refused := usecases.CallerRuleRefusalsForTest(routes, core.SocketMountsForTest); len(refused) > 0 {
+			rows := core.RoutesAndEntries(routes)
+			if refused := usecases.CallerRuleRefusalsForTest(rows, core.SocketMountsForTest); len(refused) > 0 {
 				t.Fatalf("%d declarations state no caller rule the router can enforce:\n\t%s", len(refused), strings.Join(refused, "\n\t"))
 			}
 			declared := map[string]bool{}
 			kinds := map[string]int{}
 			for _, route := range routes {
 				declared[route.Method+" "+route.Pattern] = true
+			}
+			for _, route := range rows {
 				kinds[requestkit.CallerKindNameForTest(route.Caller.Kind)]++
 				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
 			}
@@ -129,6 +132,8 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"a Legion daemon's rule with no record", "PUT /api/v1/issues/{key}/plans/{id}", func(route *core.RouteDeclForTest) { route.Caller.Record = "" }},
 		{"a results token's rule naming another kind's code", "POST /api/v1/projects/{key}/results", func(route *core.RouteDeclForTest) { route.Caller.Refusal = apicode.FollowerForbidden }},
 		{"a follower's rule naming a code", "PUT /api/v1/asks/{id}/followers/{session_id}", func(route *core.RouteDeclForTest) { route.Caller.Refusal = apicode.FollowerForbidden }},
+		{"a follower's rule reading the session id as Envoy routes it", "PUT /api/v1/asks/{id}/followers/{session_id}", func(route *core.RouteDeclForTest) { route.Caller.NativeSessionID = true }},
+		{"a bearer rule reading the session id as Envoy routes it", "POST /api/v1/comments/{id}/reply", func(route *core.RouteDeclForTest) { route.Caller.NativeSessionID = true }},
 		{"a signed-in rule naming a code", "GET /api/v1/whoami", func(route *core.RouteDeclForTest) { route.Caller.Refusal = apicode.BrowserSignInRequired }},
 		{"a write into the path's session that holds no session", "POST /api/v1/agents/{session_id}/artifacts", func(route *core.RouteDeclForTest) {
 			route.Caller = core.CallerRuleForTest{Kind: core.CallerSignedInForTest}
@@ -151,7 +156,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"an own-session rule on a route that writes into no session", "GET /api/v1/limits", func(route *core.RouteDeclForTest) {
 			route.Caller = core.CallerRuleForTest{Kind: core.CallerOwnSessionForTest}
 		}},
-		{"an unkeyed write that admits no credential", "DELETE /api/v1/issues/{key}/subscribers/{session_id}", func(route *core.RouteDeclForTest) {
+		{"an unkeyed write that admits no credential", "DELETE /api/v1/issues/{key}/claim", func(route *core.RouteDeclForTest) {
 			route.Caller = core.CallerRuleForTest{Kind: core.CallerNoneForTest}
 		}},
 		{"a read that admits no credential and resolves an id written short", "GET /api/v1/asks/{id}", func(route *core.RouteDeclForTest) {
@@ -486,7 +491,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a session's broker token", caller: session("s-1"), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
 			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
 		}},
-		{"PUT /api/v1/issues/{key}/role-holders", []callerCase{
+		{"PUT /api/v2/issues/{key}/role-holder-set", []callerCase{
 			{why: "the shared token naming another session", caller: shared, path: map[string]string{"key": "ACME-1"}, body: strangerBody, refusal: apicode.RoleHolderForbidden},
 			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "ACME-1"}, body: daemonBody, admitted: true},
 		}},
@@ -599,7 +604,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a service account the stores do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.PrivacyStoreRequired},
 			{why: "a listed store", caller: serviceAccount(listedReader), admitted: true},
 		}},
-		{"PUT /api/v1" + access.ProjectPrivacyAckPatternForTest, privacyAckCases},
 		{"PUT /api/v2" + access.ProjectPrivacyAckPatternForTest, privacyAckCases},
 		{"GET /api/v2/access/person", []callerCase{
 			{why: "a person at a browser", caller: person, refusal: apicode.AccessAccountRequired},
@@ -613,7 +617,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}", reportCases(true)},
 		{reportWriteRow, reportCases(false)},
-		{apitest.TaskTextReadRow, reportCases(false)},
 		{apitest.LatestReportReadRow, reportCases(false)},
 		{apitest.ReceiptReportReadRow, reportCases(false)},
 		{"POST /api/v2/session-moves", []callerCase{

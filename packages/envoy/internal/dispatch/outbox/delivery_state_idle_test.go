@@ -49,7 +49,8 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
-	outbox := New(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener})
+	log := make(chan struct{}, 1)
+	outbox := New(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener, Events: log})
 	timers := clocktest.New(time.Time{})
 	outbox.holdClock, outbox.clock = holdClock, timers
 	type armedWait struct {
@@ -107,6 +108,7 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 		"queries": counts, "before": before, "after": after,
 		"expiry_period_ns": keptExpiryReadEvery.Nanoseconds(), "intent_pass": "not wired by this fixture; production adoption remains periodic"})
 	fresh, original := stateOnlyIdleAppend(t, other, 0)
+	log <- struct{}{}
 	waitFor(t, "the event another process committed claimed", func() bool { return outbox.claims.Load() != idleFrom })
 	waitFor(t, "the other process's event published", func() bool { return stateOnlyPublishedAt(t, database, fresh.ID) != nil })
 	atRest("the outbox resting after the other process's event")
@@ -118,6 +120,7 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 	armedBefore := len(armedWaits())
 	waitsSince := func() []armedWait { return armedWaits()[armedBefore:] }
 	backedOff, backedOriginal := stateOnlyIdleAppend(t, other, stagedAhead)
+	log <- struct{}{}
 	waitFor(t, "the retry timer armed for the inserted back-off", func() bool { return len(waitsSince()) > 0 })
 	atRest("the holder resting with its retry armed")
 	since := waitsSince()

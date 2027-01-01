@@ -17,7 +17,9 @@ import {
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useSending } from "../../hooks/useSending";
+import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { textPrimaryOnSurface, textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {
   borderDefault,
@@ -30,7 +32,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
-import { AskAvatar } from "../ask-body/ask-agent";
 import {
   HeldFoot,
   ReplySent,
@@ -43,9 +44,7 @@ import {
   type MentionFieldHandle,
   sharedDraftKey,
 } from "../conversation/MentionField";
-import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
-import { resetTextareaHistory } from "../conversation/textarea-history";
-import { AgentName } from "../refs/AgentName";
+import { AgentName, Avatar } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -64,6 +63,7 @@ import {
 import { RepliesHead } from "../threads/RepliesHead";
 import { useSteadyThreadLayout } from "../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
+import { emptyDraftRefusal } from "../writes/draft-store";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
 import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -71,7 +71,6 @@ import { AskAnswerArea, AskAnswerNotes } from "./AskAnswerArea";
 import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
-import { emptyDraftRefusal } from "./draft-store";
 import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
 import { heldPressWords } from "./held-press-words";
 import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
@@ -141,7 +140,7 @@ const AskReply = memo(function AskReply({
           className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : pageQuietText}`}
           data-quote-skip=""
         >
-          <AskAvatar actor={comment.author} />
+          <Avatar actor={comment.author} size="small" />
           <span className="min-w-0 whitespace-nowrap [&_a]:whitespace-normal" data-reply-byline="">
             <AgentName actor={comment.author} inline />
             <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />

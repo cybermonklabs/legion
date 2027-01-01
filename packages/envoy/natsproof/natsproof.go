@@ -40,7 +40,9 @@ const (
 )
 
 // ErrDiffers marks the refusal of a hub of which a server runs other accounts than the file declares,
-// or another file. Every other error of Compare and Prove says that the comparison could not be made.
+// or another file. natscensus.ErrStoredReader marks that of a hub on which a store takes what a reader
+// delivers. One error can be both. Every other error of Compare and Prove says that the comparison could
+// not be made.
 var ErrDiffers = errors.New("natsproof: a server does not run the accounts of the hub's file")
 
 // Hub is what a comparison reads of a hub. Servers are the names of its servers. File is the auth.conf
@@ -56,6 +58,16 @@ type Hub struct {
 	Proofs  Proofs
 
 	pause time.Duration
+}
+
+// Look is how a comparison looks for a reader that delivers to a subject that a store of its own account
+// takes: the store stores each delivery anew, and the reader delivers it again, without end. Stores are the
+// stores of the hub with the subjects that each takes after the deploy, as natscensus.FindStoredReaders
+// takes them. Read is each server's answer about its JetStream, as natscensus.ReadMonitoredStores gives it. In
+// each reading it runs after Hub.Read, and only where that gave no error, so it can rest on what Hub.Read found.
+type Look struct {
+	Stores []natscensus.Store
+	Read   func(ctx context.Context) ([]natscensus.JSZ, error)
 }
 
 // Proofs reads and writes ProofsConfigMap. Update replaces the object's data and gives back the object
@@ -114,14 +126,24 @@ var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // reload and no answer shows, such as a limit of $SYS. A server that has started on the file kept
 // nothing. Compare needs a directory for temporary files.
 //
-// An error names each server, account and kind of difference, and no subject, since a crossing's can
-// hold a reply address, a project or a machine.
-func Compare(ctx context.Context, hub Hub) (digest string, err error) {
+// After each reading Compare looks for readers with look, and refuses a hub on which a store takes what a
+// reader delivers, now or after the deploy. A look counts only where every server answered it from the same
+// start as it answered about its accounts, since a direct reader is known to one server alone. A reader
+// needs no second look to be refused. Where a look does not count, Compare reads again, but for a hub that
+// it refuses anyway for a difference that two readings have shown. A server that has gone and that JetStream
+// still counts is no obstacle: a complete reading shows that it does not run.
+//
+// An error names each server, account and kind of difference, and each store with the number of its
+// readers. It names no subject and no reader, since these can hold a reply address, a project or a machine.
+func Compare(ctx context.Context, hub Hub, look Look) (digest string, err error) {
 	if _, ok := ctx.Deadline(); !ok {
 		return "", errors.New("natsproof: the comparison needs a context with a deadline, until which it waits for each server to run the hub's file")
 	}
 	if len(hub.Servers) == 0 {
 		return "", errors.New("natsproof: could not compare: the hub has no server")
+	}
+	if look.Read == nil || len(look.Stores) == 0 {
+		return "", errors.New("natsproof: could not compare: the look at the readers names no store, or cannot read the servers' stores")
 	}
 	file, err := hub.File(ctx)
 	if err != nil {
@@ -136,6 +158,11 @@ func Compare(ctx context.Context, hub Hub) (digest string, err error) {
 	for {
 		read, failure := hub.Read(ctx)
 		next := declared.judge(hub.Servers, read, failure)
+		if failure == nil {
+			var answers []natscensus.JSZ
+			answers, failure = look.Read(ctx)
+			next.look(hub.Servers, read, look.Stores, answers, failure)
+		}
 		cutOff := ctx.Err() != nil && errors.Is(failure, ctx.Err())
 		if cutOff && len(readings) > 0 {
 			next.cause = cmp.Or(readings[len(readings)-1].cause, next.cause)
@@ -162,12 +189,12 @@ func Compare(ctx context.Context, hub Hub) (digest string, err error) {
 // removes the key first, before it reads anything of the hub, so the key stands only where the last
 // comparison passed: a file can come back after another one that a server never took, and an old proof
 // of it with it. A run that began before another one cannot write once the other has begun.
-func Prove(ctx context.Context, hub Hub) (digest string, err error) {
+func Prove(ctx context.Context, hub Hub, look Look) (digest string, err error) {
 	run, err := Remove(ctx, hub.Proofs)
 	if err != nil {
 		return "", err
 	}
-	if digest, err = Compare(ctx, hub); err != nil {
+	if digest, err = Compare(ctx, hub, look); err != nil {
 		return "", err
 	}
 	if err := Write(ctx, hub.Proofs, run, digest); err != nil {
