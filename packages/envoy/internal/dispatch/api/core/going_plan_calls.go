@@ -71,8 +71,12 @@ func (s *Server) goingGrantAtCommit(run string) store.BeforeCommit {
 }
 
 func (s *Server) goingApprovalAtCommit(run string, plan int, login string) store.BeforeCommit {
+	grantStands := s.goingGrantAtCommit(run)
 	return func(ctx context.Context, tx pgx.Tx) error {
-		return s.goingApprovalStands(ctx, tx, run, plan, login, false, membershipNotEnded)
+		if err := s.goingApprovalStands(ctx, tx, run, plan, login, false, membershipNotEnded); err != nil {
+			return err
+		}
+		return grantStands(ctx, tx)
 	}
 }
 
