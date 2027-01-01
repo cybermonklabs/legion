@@ -691,20 +691,29 @@ func (r windowRepush) wait(work string) {
 }
 
 // runsAgain judges a push that the bot tested again as runs_again: its cause took the failure of a
-// listed check for no result of the group (mergebot CauseRunsAgain), which the bot reads only once
-// no listed check still waits and one failed.
+// red run for no result of the group (mergebot CauseRunsAgain). The run is red where a listed check
+// failed, as the bot waits for no other once one failed, or where the run ended at a job's time
+// limit (the push's timed_out) while no listed check still waited and not every one passed
+// (mergebot checksJudgement.State and judgeStagingChecksRun's stored timeout).
 func (r windowRepush) runsAgain() {
 	again := fmt.Sprintf("the bot tested the commit of push %d of staging %s again at %s as runs_again", r.p.N, r.s.ID, stamp(r.gaveUp))
+	noPass := r.listed.of(listedNoPass)
 	waiting, unread := r.listed.of(listedAbsent, listedRunning), r.listed.of(listedUnread)
 	switch {
 	case r.listed.unread() != "":
 		r.out.unread("%s, and the listed checks then are unread: %s", again, r.listed.unread())
+	case len(r.listed.of(listedFailed)) > 0:
+		// A listed check failed: the run is red.
 	case len(waiting) > 0:
 		r.out.fail("%s, but a listed check still waited then: %s", again, strings.Join(waiting, "; "))
 	case len(unread) > 0:
 		r.out.unread("%s, and the listed checks then are unread: %s", again, strings.Join(unread, "; "))
-	case len(r.listed.of(listedFailed)) == 0:
-		r.out.fail("%s, but no listed check had failed then", again)
+	case len(r.p.TimedOut) > 0 && len(noPass) > 0:
+		// The run ended at a job's time limit, and the bot takes that for the failure.
+	case len(noPass) > 0:
+		r.out.fail("%s, but no listed check had failed then: %s", again, strings.Join(noPass, "; "))
+	default:
+		r.out.fail("%s, but every listed check had passed then", again)
 	}
 }
 

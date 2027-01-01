@@ -113,8 +113,10 @@ times, and the window judges each lost work by what the bot could see then (#205
   end is UNKNOWN. Where the journal holds no `completed_at`, a give-up before the start grace
   ended fails; for a run the bot bound, one 6 hours or more after the send passes (the bot's run
   limit), and one between is UNKNOWN.
-- `runs_again` (the reason of the next push): no listed check still waited then, and one had
-  failed.
+- `runs_again` (the reason of the next push): the run was red then. A listed check had failed,
+  whatever other listed check still ran, as the bot waits for none once one failed; or the run
+  ended at a job's time limit (the push's `timed_out`) while no listed check still waited and not
+  every one passed.
 
 A push with no cancel, a cancel with no time, a work that names no job of the run and no listed
 check that still waited, and GitHub's runs of the push not read in full are UNKNOWN.
