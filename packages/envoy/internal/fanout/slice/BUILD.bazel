@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:build_tags natslive
 # gazelle:exclude behind_live_test.go
 # gazelle:exclude damaged_copy_live_test.go
+# gazelle:exclude damaged_rig_live_test.go
 # gazelle:exclude end_live_test.go
 # gazelle:exclude ended_live_test.go
 # gazelle:exclude followers_live_test.go
@@ -23,6 +24,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:exclude missing_copy_live_test.go
 # gazelle:exclude move_live_test.go
 # gazelle:exclude new_session_live_test.go
+# gazelle:exclude past_damage_live_test.go
 # gazelle:exclude place_rules_live_test.go
 # gazelle:exclude proof_test.go
 # gazelle:exclude reader_reset_live_test.go
@@ -454,8 +456,46 @@ go_test(
     timeout = "short",
     srcs = [
         "damaged_copy_live_test.go",
+        "damaged_rig_live_test.go",
         "lists_rig_live_test.go",
         "loss_rig_live_test.go",
+        "rig_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "past_damage_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "damaged_rig_live_test.go",
+        "lists_rig_live_test.go",
+        "loss_rig_live_test.go",
+        "past_damage_live_test.go",
         "rig_live_test.go",
         "rights_rig_live_test.go",
     ],
