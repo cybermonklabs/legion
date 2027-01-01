@@ -59,7 +59,6 @@ type taskIssueQueue struct {
 	prepare           func(context.Context, string) error
 	lifecycleHandlers []intake.Handler
 	beforeSnapshot    func(context.Context, string)
-	dropConsumedHint  func(intake.IssueHint) bool
 	ready             <-chan struct{}
 	life              context.Context
 	retained          func(context.Context, string) ([]string, error)
@@ -946,15 +945,6 @@ func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]str
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
-	if q.dropConsumedHint != nil {
-		spec.HandoffIssue = func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
-			if q.dropConsumedHint(hint) {
-				complete(nil)
-				return true
-			}
-			return q.offer(ctx, hint, complete)
-		}
-	}
 	spec.ReplayIssue = q.offerIssue
 	spec.DispatchGap = func() {
 		q.requestRoster()
@@ -3099,6 +3089,13 @@ func (q *taskIssueQueue) deferAdmissionRead(issue string) {
 	q.retryAdmissions[issue] = true
 	q.mu.Unlock()
 	wake(q.work.issueReconcileWake)
+}
+
+func (q *taskIssueQueue) deferReads(hint intake.IssueHint, err error) {
+	q.deferRead(hint)
+	if err != nil {
+		q.deferAdmissionRead(hint.Issue)
+	}
 }
 
 func (q *taskIssueQueue) readRoster(ctx context.Context) error {

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 import type { MapEntry, RowKind } from "./assemble";
 import { rowDomId } from "./TreeRow";
@@ -23,7 +23,7 @@ function stepsOf(entry: MapEntry): number {
   return Math.min(entry.depth, 4);
 }
 
-export function TreeMap({
+function TreeMapView({
   entries,
   current,
   onPick,
@@ -88,3 +88,5 @@ export function TreeMap({
     </nav>
   );
 }
+
+export const TreeMap = memo(TreeMapView);

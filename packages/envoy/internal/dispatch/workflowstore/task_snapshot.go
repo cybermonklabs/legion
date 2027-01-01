@@ -770,7 +770,8 @@ func (w *TaskWorkflow) MatchTask(key string) (*TaskSlot, *PlanTask) {
 func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) error {
 	issue := w.Issue
 	w.PlanCustody = &TaskSlot{ID: PlanningTaskKey, Key: PlanningTaskKey, Role: "planner", ReadinessRevision: 1}
-	if w.Plan.TaskForm() {
+	taskForm := w.Plan.TaskForm()
+	if taskForm {
 		for i := range w.Plan.Tasks {
 			w.bySlug[w.Plan.Tasks[i].ID] = i
 		}
@@ -825,6 +826,13 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		       ), exists (
 		          select 1 from workflow_task_failure_rounds released
 		          where released.issue_key = a.issue_key and a.id = any(released.released)
+		       ), exists (
+		          select 1 from workflow_task_imports i
+		          cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
+		          where i.issue_key = a.issue_key and imported.attempt->>'id' = a.id::text
+		       ) or exists (
+		          select 1 from workflow_task_import_continuations c
+		          where c.issue_key = a.issue_key and c.run_id = a.id
 		       )
 		from workflow_task_attempts a left join workflow_task_failure_rounds round
 		  on round.issue_key = a.issue_key and round.id = a.failure_round
@@ -832,27 +840,25 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		var a TaskAttempt
 		var stored storedTaskDefinition
 		var round string
-		var custodyReleased bool
+		var custodyReleased, imported bool
 		if err := row.Scan(&a.ID, &a.Task, &a.TaskKey, &a.TeamRun, &a.TeamProject, &a.PlanID, &a.PlanVersion, &stored, &a.Previous,
-			&a.StartedAt, &a.FixCheck, &round, &a.Findings, &custodyReleased); err != nil {
+			&a.StartedAt, &a.FixCheck, &round, &a.Findings, &custodyReleased, &imported); err != nil {
 			return err
 		}
 		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
 		w.byAttempt[a.ID] = taskAttemptState{round: round, launchRoleTypes: stored.LaunchRoleTypes,
-			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold}
+			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold,
+			imported: imported && taskForm}
 		w.addAttempt(a)
 		return nil
 	}); err != nil {
 		return err
 	}
-	if w.Plan.TaskForm() {
+	if taskForm {
 		if err := w.readPreparedTaskPlacements(ctx, q); err != nil {
 			return err
 		}
 		if err := w.readImportedLegacyReviewIDs(ctx, q); err != nil {
-			return err
-		}
-		if err := w.readImportedAttempts(ctx, q); err != nil {
 			return err
 		}
 	}
@@ -959,31 +965,6 @@ func (w *TaskWorkflow) readImportedLegacyReviewIDs(ctx context.Context, q store.
 	})
 }
 
-func (w *TaskWorkflow) readImportedAttempts(ctx context.Context, q store.Queryer) error {
-	return readTaskRows(ctx, q, w.Issue, `
-		select a.id::text
-		from workflow_task_attempts a
-		where a.issue_key = $1 and (exists (
-			select 1 from workflow_task_imports i
-			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
-			where i.issue_key = a.issue_key and imported.attempt->>'id' = a.id::text
-		) or exists (
-			select 1 from workflow_task_import_continuations c
-			where c.issue_key = a.issue_key and c.run_id = a.id
-		))`, func(row pgx.Rows) error {
-		var id string
-		if err := row.Scan(&id); err != nil {
-			return err
-		}
-		if w.Attempt(id) != nil {
-			state := w.byAttempt[id]
-			state.imported = true
-			w.byAttempt[id] = state
-		}
-		return nil
-	})
-}
-
 func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error {
 	issue := w.Issue
 	if err := readTaskRows(ctx, q, issue, `
@@ -1023,7 +1004,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		       coalesce(h.id::text, ''),
 		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
 		       coalesce(r.tested_commit, ''), r.checks_not_passed, r.protected_test_evidence,
-		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0), r.pull_identity_checked
+		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0), r.pull_identity_checked, r.received_at
 		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
 		left join handoffs h on h.id = r.handoff_id
 		where r.issue_key = $1 and r.state in ('accepted', 'applied') order by r.seq`, func(row pgx.Rows) error {
@@ -1037,7 +1018,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		var identityChecked bool
 		if err := row.Scan(&r.ID, &r.Run, &launch, &r.Session, &r.Summary, &r.Verdict, &r.Commit, &r.Body, &r.ReturnTo,
 			&r.FailedTasks, &r.PullRequest, &r.Rating, &r.RatingReason, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason, &r.Notice,
-			&serial, &decision, &tested, &notPassed, &protectedTest, &repositoryID, &pullID, &identityChecked); err != nil {
+			&serial, &decision, &tested, &notPassed, &protectedTest, &repositoryID, &pullID, &identityChecked, &r.ReceivedAt); err != nil {
 			return err
 		}
 		r.Launch = uint64(launch)
