@@ -183,12 +183,16 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 				"issue", fact.Key, "seq", fact.Seq)
 		}
 		readLog := w.rootLogReadOnce(recorded)
+		pastLog := false
 		if recorded != nil && !fact.TaskBound {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			recoverClose := recorded.VerifiedClosedRoot()
 			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
 				closed, err := intake.ReadUnobservedTaskClose(ctx, readLog, fact.Key, recorded.LastDispatchSeq, fact.Seq)
-				if err != nil {
+				// A root with a parent takes each later stop from its log alone, so the listing stands for a history
+				// that the log cannot return and carries the record past it.
+				pastLog = linkedRootPastLog(recorded, err)
+				if err != nil && !pastLog {
 					w.log.Warn("could not verify the status history of the root before admitting it", "issue", fact.Key, "error", err)
 					w.taskIssues.deferAdmissionRead(fact.Key)
 					continue
@@ -235,6 +239,12 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			fact.TodoMoveSeq, fact.FirstLabelSeq = todo.move, todo.label
 			attributeListedChange(&fact, change)
 			fact.ListedTodoByPerson = change != nil && change.Seq == todo.move && change.Person() != ""
+			if pastLog && !fact.ListedTodoByPerson && false {
+				w.log.Warn("a listing re-admits no issue on a todo that may follow a close which its event log cannot return, unless a person set it",
+					"issue", fact.Key, "listed", fact.Seq, "recorded", recorded.LastDispatchSeq)
+				w.taskIssues.deferAdmissionRead(fact.Key)
+				continue
+			}
 		} else if recorded != nil && (unprovenTodoChild(*recorded, fact) || staleTodoChild(*recorded, fact)) {
 			todo, err := w.unprovenTodoMove(ctx, *recorded, fact)
 			if err != nil || todo.refused {

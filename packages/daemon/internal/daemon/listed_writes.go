@@ -512,9 +512,16 @@ func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read even
 	if recorded.StoppedBy != "" || !linked && !atTodo {
 		return nil, nil
 	}
-	missed, _, err := intake.ReadTaskMissedStops(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq, intake.IssueHint{})
-	if err != nil {
-		return nil, fmt.Errorf("read the event log of the root %s after %d for a stop the listing would pass: %w", recorded.Key, rootLogUnread(recorded), err)
+	missed, _, unread := intake.ReadTaskMissedStops(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq, intake.IssueHint{})
+	if unread != nil {
+		unread = fmt.Errorf("read the event log of the root %s after %d for a stop the listing would pass: %w", recorded.Key, rootLogUnread(recorded), unread)
+		if !atTodo || !linkedRootPastLog(&recorded, unread) {
+			return nil, unread
+		}
+		var err error
+		if missed, _, err = missedBehindGap(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq, intake.IssueHint{}); err != nil {
+			return nil, err
+		}
 	}
 	var events []intake.IssueHint
 	for _, event := range missed {
@@ -532,7 +539,11 @@ func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read even
 			events = append(events, life.Hint)
 		}
 	}
-	return w.untakenEvents(ctx, events)
+	passed, err := w.untakenEvents(ctx, events)
+	if err == nil && len(passed) == 0 {
+		return nil, unread
+	}
+	return passed, err
 }
 
 func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {
