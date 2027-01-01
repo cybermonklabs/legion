@@ -721,7 +721,7 @@ def holds(path, packages, modules, closure):
     if name == GIT_ATTRIBUTES:
         above = posixpath.dirname(path)
         places = closure.directories | closure.reads | {posixpath.dirname(file) for file in closure.files}
-        if (any(not above or place == above or place.startswith(above + "/") for place in places)
+        if (any(not above or place == above for place in places)
                 or any(pattern_holds(above, *pattern, partial=True) for pattern in closure.patterns)):
             return True
     if directory not in closure.directories or name.endswith("_test.go"):
