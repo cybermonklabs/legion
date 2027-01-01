@@ -880,6 +880,7 @@ type reopenedAncestorCase struct {
 	group, row, root, order, depth string
 	labelled                       bool
 	middle                         string
+	overtaken                      bool
 }
 
 func (c reopenedAncestorCase) name() string {
@@ -933,6 +934,7 @@ type reopenedAncestorIssue struct {
 	Exists, HandedOver, Slotted     bool
 	Tree, Parent, Status, StoppedBy string
 	DispatchStatus                  string
+	OwnState                        record.IssueState
 	Phase                           phase.Phase
 	Generation                      uint64
 	LastSeq, ReopenSeq, StopSeq     int64
@@ -944,15 +946,18 @@ type reopenedAncestorOutcome struct {
 
 var errReopenMatrixRead = errors.New("Dispatch could not read the reopened ancestor")
 
+type reopenMatrixChildRead struct{}
+
 type reopenMatrixBoard struct {
 	heldReopenListing
-	root            string
-	fault           string
-	recovered       atomic.Bool
-	failedReads     atomic.Int32
-	late            *dispatch.Issue
-	captureLateEdit bool
-	editCommitted   atomic.Bool
+	root             string
+	fault            string
+	recovered        atomic.Bool
+	failedReads      atomic.Int32
+	late             *dispatch.Issue
+	captureLateEdit  bool
+	editCommitted    atomic.Bool
+	ancestorObserved atomic.Bool
 }
 
 func (b *reopenMatrixBoard) fails(key, read string) bool {
@@ -986,7 +991,11 @@ func (b *reopenMatrixBoard) EventsPage(ctx context.Context, key string, after in
 	if b.fails(key, "history") {
 		return dispatch.EventPage{}, errReopenMatrixRead
 	}
-	return b.heldReopenListing.EventsPage(ctx, key, after)
+	page, err := b.heldReopenListing.EventsPage(ctx, key, after)
+	if err == nil && key == b.root && ctx.Value(reopenMatrixChildRead{}) != nil && len(page.Events) != 0 {
+		b.ancestorObserved.Store(true)
+	}
+	return page, err
 }
 
 func (b *reopenMatrixBoard) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
@@ -1053,6 +1062,16 @@ func TestAReopenedAncestorDecidesItsChildInEveryOrder(t *testing.T) {
 				t.Errorf("TWIN: child decision = %+v, root-first = %+v", outcome, twin)
 			default:
 				t.Log("COMPARISON PASS")
+			}
+			if tc.root == "R5" && tc.order == "CF-L" {
+				delayed := tc
+				delayed.overtaken = true
+				t.Run("root-commits-during-child-read", func(t *testing.T) {
+					got := runReopenedAncestorCase(t, delayed, "")
+					if twinDecided && got != twin {
+						t.Errorf("TWIN: overtaken listing = %+v, root-first = %+v", got, twin)
+					}
+				})
 			}
 		})
 	}
@@ -1235,12 +1254,13 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		edit["changed"], edit["legion_label_change"] = []string{"labels"}, "removed"
 		board.logs[childKey] = append([]json.RawMessage{reopenEvent(1003, childKey, 3, "issue.updated", person, edit)}, board.logs[childKey]...)
 	}
-	if tc.row != "none" {
-		closePayload := reopenIssuePayload(childKey, record.DoneStatus, previousParent, previousLabel, 2)
-		closePayload["closed_at"] = time.Now().UTC().Format(time.RFC3339Nano)
-		closed := reopenEvent(1002, childKey, 2, "issue.closed", person, closePayload)
-		board.logs[childKey] = append([]json.RawMessage{closed}, board.logs[childKey]...)
+	closePayload := reopenIssuePayload(childKey, record.DoneStatus, previousParent, previousLabel, 2)
+	closePayload["closed_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+	earlier := []json.RawMessage{
+		reopenEvent(1001, childKey, 1, "issue.created", person, reopenIssuePayload(childKey, "backlog", previousParent, previousLabel, 1)),
+		reopenEvent(1002, childKey, 2, "issue.closed", person, closePayload),
 	}
+	board.logs[childKey] = append(earlier, board.logs[childKey]...)
 	addRuleMove := func(key, under, below, to string, actor map[string]any, firstID int64) {
 		board.logs[key] = []json.RawMessage{
 			reopenEvent(firstID, key, 3, "child.status", actor, map[string]any{"child_key": below, "from": record.DoneStatus, "to": to}),
@@ -1267,6 +1287,13 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	} else {
 		show(middleKey, "in_progress", rootKey, true, 5)
 		addRuleMove(middleKey, rootKey, childKey, "todo", mover, 1023)
+		closedMiddle := reopenIssuePayload(middleKey, record.DoneStatus, rootKey, true, 2)
+		closedMiddle["closed_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+		earlier := []json.RawMessage{
+			reopenEvent(1021, middleKey, 1, "issue.created", person, reopenIssuePayload(middleKey, "backlog", rootKey, true, 1)),
+			reopenEvent(1022, middleKey, 2, "issue.closed", person, closedMiddle),
+		}
+		board.logs[middleKey] = append(earlier, board.logs[middleKey]...)
 		addRuleMove(rootKey, rootParent, middleKey, "in_progress", parentStatusRuleActor, 1013)
 	}
 	var lateRow *dispatch.Issue
@@ -1346,7 +1373,21 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	if err := json.Unmarshal(todo, &todoStamp); err != nil {
 		t.Fatalf("SETUP: decode child's todo timestamp: %v", err)
 	}
-	snapshots := func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	proofRead, releaseChild := make(chan struct{}), make(chan struct{})
+	snapshots := func(readCtx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		if tc.overtaken && key == childKey && readCtx.Value(reopenMatrixChildRead{}) != nil && wire.ancestorObserved.Load() {
+			select {
+			case proofRead <- struct{}{}:
+			case <-releaseChild:
+			case <-readCtx.Done():
+				return dispatch.WorkflowSnapshot{}, readCtx.Err()
+			}
+			select {
+			case <-releaseChild:
+			case <-readCtx.Done():
+				return dispatch.WorkflowSnapshot{}, readCtx.Err()
+			}
+		}
 		if wire.fails(key, "binding") {
 			return dispatch.WorkflowSnapshot{}, errReopenMatrixRead
 		}
@@ -1410,7 +1451,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	}
 	var ancestorDone chan issueReconcileOwed
 	var held []string
-	if tc.order == "CF-L" {
+	if tc.order == "CF-L" && !tc.overtaken {
 		held = []string{rootKey}
 		if middleKey != "" {
 			held = append(held, middleKey)
@@ -1474,7 +1515,37 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			}
 			return checkTodoApplied()
 		case "RF-L", "CF-L":
-			return list(childKey)
+			if !tc.overtaken {
+				return list(childKey)
+			}
+			readCtx := context.WithValue(ctx, reopenMatrixChildRead{}, childKey)
+			done := make(chan issueReconcileOwed, 1)
+			go func() {
+				done <- w.reconcileIssues(readCtx, issueReconcileOnGiveUp, []string{childKey})
+			}()
+			select {
+			case <-proofRead:
+			case left := <-done:
+				return fmt.Errorf("child listing ended before taking the ancestor proof: %+v", left)
+			case <-ctx.Done():
+				return fmt.Errorf("child listing did not reach the hold after its ancestor read: %w", ctx.Err())
+			}
+			if err := list(rootKey); err != nil {
+				return err
+			}
+			if err := pass("matrix-root-overtook-listing"); err != nil {
+				return err
+			}
+			close(releaseChild)
+			select {
+			case left := <-done:
+				if left.all || len(left.issues) != 0 {
+					return fmt.Errorf("overtaken child listing left work: %+v", left)
+				}
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		case "ONE":
 			if cold {
 				return w.reconcileTaskAdmissionAtBoot(ctx)
@@ -1496,7 +1567,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			}
 			return reopenedAncestorIssue{Exists: true, HandedOver: row.HandedOver, Slotted: slices.Contains(holders, key),
 				Tree: row.Tree, Parent: intake.ParentKey(row.Parent), Status: row.Status, DispatchStatus: row.DispatchStatus,
-				StoppedBy: row.StoppedBy, Phase: row.Phase, Generation: row.Generation, LastSeq: row.LastDispatchSeq,
+				StoppedBy: row.StoppedBy, Phase: row.Phase, OwnState: row.OwnState, Generation: row.Generation, LastSeq: row.LastDispatchSeq,
 				ReopenSeq: row.ReadmittedSeq, StopSeq: row.StopSeq}
 		}
 		outcome := reopenedAncestorOutcome{Root: readRow(rootKey), Middle: readRow(middleKey), Child: readRow(childKey)}
@@ -1710,7 +1781,7 @@ deciding:
 	}
 	if middleKey != "" {
 		m := outcome.Middle
-		if !m.Exists || m.Tree != rootKey || m.Parent != rootKey || m.Status != "in_progress" || m.Phase == phase.Done || m.Slotted {
+		if !m.Exists || m.Tree != rootKey || m.Parent != rootKey || m.Status != "in_progress" || m.OwnState != record.IssueAdmitted || m.Slotted {
 			t.Errorf("END: middle ancestor did not enter its bound parent's tree at the rule's status, got %+v\n%s", m, logs.String())
 		}
 	}
@@ -1741,7 +1812,8 @@ deciding:
 		if tc.root == "R3a" {
 			c = checkpoint.Child
 		}
-		if !c.Exists || c.Tree != rootKey || c.Parent != parentKey || c.LastSeq < seq || c.Slotted || c.Status != "todo" {
+		if !c.Exists || c.Tree != rootKey || c.Parent != parentKey || c.LastSeq < seq || c.Slotted ||
+			c.Status != "todo" || c.OwnState != record.IssueAdmitted {
 			t.Errorf("END: want the child in its current parent's gated tree without a slot, got %+v\n%s", c, logs.String())
 		}
 	}
