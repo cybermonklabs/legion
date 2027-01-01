@@ -20,7 +20,8 @@ import (
 )
 
 const daemon = "packages/daemon"
-const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql"
+const migrationsDir = daemon + "/internal/store/migrations"
+const migrationFiles = ":(glob)" + migrationsDir + "/*.up.sql"
 
 func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
@@ -99,6 +100,14 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	if err != nil {
 		return err
 	}
+	files, err := previousMigrations(previous)
+	if err != nil {
+		return fmt.Errorf("read the store migrations of previous release %s: %w", previous, err)
+	}
+	existing, err := previousNames(files)
+	if err != nil {
+		return err
+	}
 	var loaded []migration
 	var targets []columnChange
 	var indexes []indexCheck
@@ -111,7 +120,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		if err != nil {
 			return err
 		}
-		part, err := classifyMigrationAfter(string(sql), lasting, checked)
+		part, err := classifyMigrationAfter(string(sql), lasting, checked, existing)
 		if lasting == "" && part.lasting != "" {
 			lasting = part.lasting + " in " + filename
 		}
@@ -236,5 +245,39 @@ func daemonSources(ref string) (map[string]string, error) {
 			return nil, err
 		}
 		sources[file.Name] = string(content)
+	}
+}
+
+// previousMigrations are the store migrations of ref, by path.
+func previousMigrations(ref string) (map[string]string, error) {
+	listing, err := git("ls-tree", "-r", "-z", "--name-only", ref, "--", migrationsDir)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]string{}
+	if !bytes.Contains(listing, []byte(".up.sql")) {
+		return files, nil
+	}
+	archive, err := git("archive", "--format=tar", ref, migrationsDir)
+	if err != nil {
+		return nil, err
+	}
+	reader := tar.NewReader(bytes.NewReader(archive))
+	for {
+		file, err := reader.Next()
+		if err == io.EOF {
+			return files, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if file.Typeflag != tar.TypeReg || path.Dir(file.Name) != migrationsDir || !strings.HasSuffix(file.Name, ".up.sql") {
+			continue
+		}
+		content, err := io.ReadAll(reader)
+		if err != nil {
+			return nil, err
+		}
+		files[file.Name] = string(content)
 	}
 }
