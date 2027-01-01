@@ -15,7 +15,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/partcommandtest"
 )
 
+// fakeBazel stands in for Bazel in the plan's command. It logs each call to FAKE_LOG where that is
+// set, and like Bazel it refuses a --platforms label that provides no PlatformInfo, such as one of
+// rules_go's go/platform config settings.
 const fakeBazel = `#!/usr/bin/env bash
+[[ -z ${FAKE_LOG:-} ]] || printf '%s\n' "$*" >>"$FAKE_LOG"
+for arg; do
+	case $arg in
+	--platforms=@rules_go//go/platform:*)
+		echo "ERROR: Target ${arg#--platforms=} was referenced as a platform, but does not provide PlatformInfo" >&2
+		exit 2
+		;;
+	esac
+done
 case $1 in
 query)
 	expr=${*: -1}
@@ -313,6 +325,68 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 			t.Parallel()
 			planCommandOnCheckout(t, tc)
 		})
+	}
+}
+
+// The plan Job asks Bazel which targets a native part runs on Bazel's default platform, the one
+// main's full suite tests on, and which of the rest run on DefaultBuildArmPlatform. Like Bazel,
+// the fake refuses a --platforms label that provides no PlatformInfo: Bazel refused rules_go's
+// go/platform config settings, the old defaults, on the repository.
+func TestBuildPlanQueriesPlatformsThatBazelAccepts(t *testing.T) {
+	t.Parallel()
+	for _, tool := range []string{"bash", "git", "jq", "awk", "python3", "sha256sum", "stat"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("no %s on PATH", tool)
+		}
+	}
+	dir := t.TempDir()
+	bin, checkout, uploads, temp := filepath.Join(dir, "bin"), filepath.Join(dir, "src"), filepath.Join(dir, "uploads"), filepath.Join(dir, "tmp")
+	for _, d := range []string{bin, checkout, uploads, temp} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, text := range map[string]string{"bazel": fakeBazel, "curl": partcommandtest.Curl} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	partcommandtest.Write(t, checkout, "BUILD.bazel", "# root package\n")
+	partcommandtest.Write(t, checkout, "bazel/stage-change-base.py", "import pathlib, sys\np = pathlib.Path(sys.argv[-1])\np.mkdir(parents=True)\n(p / 'go.mod').write_text('base\\n')\n")
+	partcommandtest.Run(t, checkout, "git", "init", "-q")
+	partcommandtest.Run(t, checkout, "git", "add", ".")
+	partcommandtest.Run(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "original tree")
+	commit := partcommandtest.Run(t, checkout, "git", "rev-parse", "HEAD")
+	log := filepath.Join(dir, "bazel.log")
+	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/"}.WithDefaults()
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(buildJobRequest{
+		Name: "mbb-1-plan", Role: BuildRolePlan, Arch: BuildArchNative, Parts: 2, Commit: commit, Base: strings.Repeat("b", 40),
+	}))
+	cmd.Dir = checkout
+	cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
+		"FAKE_PLAN_CASE=arm", "FAKE_LOG="+log)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the plan command: %v\n%s", err, out)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var platforms []string
+	for _, call := range strings.Split(string(calls), "\n") {
+		if !strings.HasPrefix(call, "cquery ") {
+			continue
+		}
+		platform := ""
+		for _, arg := range strings.Fields(call) {
+			if value, ok := strings.CutPrefix(arg, "--platforms="); ok {
+				platform = value
+			}
+		}
+		platforms = append(platforms, platform)
+	}
+	if want := []string{"", DefaultBuildArmPlatform}; !slices.Equal(platforms, want) {
+		t.Fatalf("the plan's cquery platforms = %q, want Bazel's default and then %q", platforms, DefaultBuildArmPlatform)
 	}
 }
 
