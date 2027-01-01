@@ -610,9 +610,12 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // with IF NOT EXISTS does nothing, and where a schema comes before public it takes the name that the
 // previous daemon drops with no schema when it finds an invalid leftover of the index. So does the name
 // of an index that one string of the source creates and then drops, since the daemon can stop between
-// the two. The controls pass: a table of a new name, one of a name that the source only drops, and one
-// of a name that only a test file of the source creates. A previous daemon with no Go source, or with
-// only a test file, fails the check, which then cannot read these names.
+// the two. The controls pass: a table of a new name, one of a name that the source only drops, one of
+// a name that only a test file of the source creates, and one of a name that only a Go file under
+// testdata creates, which the go tool ignores. So does a file that the go tool ignores and that is not
+// Go: one under testdata, or under a directory whose name starts with _ or with a dot. A previous
+// daemon with no Go source, or with only a test file, fails the check, which then cannot read these
+// names.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -628,6 +631,7 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		"const leftover = `drop index concurrently if exists claims_leftover`\n\n" +
 		"const rebuild = `create index claims_rebuilt on claims (token); drop index claims_rebuilt`\n"
 	const testOnly = "package store\n\nconst probe = `create table claims_probe (id integer)`\n"
+	const notGo = "this is not Go\n"
 	const architect = "create table claims_architect (id integer);"
 	const stopped = "create table if not exists claims_release_stopped (id integer);"
 	const rebuilt = "create table claims_rebuilt (id integer);"
@@ -649,6 +653,14 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		{"a previous daemon with no Go source", "create table probe_rows (id integer);", false, nil, "found no non-test Go source in the previous daemon", nil},
 		{"a previous daemon with only a test file", "create table probe_rows (id integer);", false, nil, "found no non-test Go source in the previous daemon",
 			map[string]string{daemon + "/internal/store/claim_indexes_test.go": testOnly}},
+		{"control: a table of a name that only a Go file under testdata creates", "create table claims_testdata (id integer);", true, nil, "",
+			map[string]string{daemon + "/internal/store/testdata/fixture.go": "package fixture\n\nconst fixture = `create table claims_testdata (id integer)`\n"}},
+		{"control: a file under testdata that is not Go", "create table probe_rows (id integer);", true, nil, "",
+			map[string]string{daemon + "/internal/store/testdata/notgo.go": notGo}},
+		{"control: a file under a directory whose name starts with _ that is not Go", "create table probe_rows (id integer);", true, nil, "",
+			map[string]string{daemon + "/internal/store/_scratch/notgo.go": notGo}},
+		{"control: a file under a directory whose name starts with a dot that is not Go", "create table probe_rows (id integer);", true, nil, "",
+			map[string]string{daemon + "/internal/store/.scratch/notgo.go": notGo}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := map[string]string{previous: "create table claims (token text primary key);\n"}
