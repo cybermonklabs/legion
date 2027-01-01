@@ -1022,7 +1022,9 @@ function markOf(
       if (model.ended) return "not-done";
       return row.row === running ? "running" : "waiting";
     case "waiting":
-      return model.phase === "rejected" || model.plan?.state === "rejected"
+      return model.replaced === true ||
+        model.phase === "rejected" ||
+        model.plan?.state === "rejected"
         ? "rejected"
         : "waiting";
     default:
@@ -1652,7 +1654,7 @@ export function PlanList({
   }
   return (
     <section
-      aria-label="Plan"
+      aria-label={replaced ? undefined : "Plan"}
       className={`rounded-md border ${borderDefault}`}
       data-plan-now={now ? `${plan.plan}:${plan.version}` : undefined}
       onKeyDown={onKeyDown}
