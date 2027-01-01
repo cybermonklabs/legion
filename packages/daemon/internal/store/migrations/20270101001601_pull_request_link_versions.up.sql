@@ -3,6 +3,7 @@
 -- The trigger also records changes made by a previous release during a rollback.
 --
 -- Run the way back with the daemon stopped. It drops only these versions.
+--
 -- begin;
 -- drop trigger if exists pull_request_link_version on pull_request_links;
 -- drop function if exists legion_advance_pull_request_link_version();
