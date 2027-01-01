@@ -266,6 +266,18 @@ func TestAStepOnServerListsWhatTheReleasePassesFilledForAPerson(t *testing.T) {
 			t.Errorf("%s after migrate answers %d %s, want the one item stored before the triggers, %s", address, answer.status, answer.body, want)
 		}
 	}
+
+	migrateSQL(t, db, `
+		delete from person_nodes;
+		delete from person_node_hours;
+		update release_pass_receipts set build = 'the-release-before' where pass = 'person-nodes-fill';`)
+	releaseResult(t, env, 0, "", "migrate")
+	if receipts := migrateRead[int](t, db, `select count(*) from release_pass_receipts where pass = 'person-nodes-fill'`); receipts != 2 {
+		t.Errorf("migrate left %d receipts of person-nodes-fill, want the earlier release's and its own", receipts)
+	}
+	if written := migrateRead[int](t, db, `select count(*) from person_nodes`); written != 0 {
+		t.Errorf("migrate wrote %d rows of person_nodes after an earlier release had filled the table, want none: the triggers alone write it from then on", written)
+	}
 }
 
 const (

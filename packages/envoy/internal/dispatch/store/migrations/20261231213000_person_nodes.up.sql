@@ -17,17 +17,17 @@
 -- comment that no row of comments holds. A row holds no text.
 --
 -- The rows and the counts are no source of anything: each value is computed from graph_tuples,
--- comments, issues and artifacts, and the release pass person-nodes-fill can make it again. The
--- nearest table, person_answers, is a kept list of one person too, and each of its rows needs a
--- question, where most comments of this list stand on none. graph_tuples cannot page the list,
--- because the time and the project of an entry stand in other tables. The hours have a table of
--- their own, because counting the rows themselves for each page would read the whole list again.
+-- comments, issues and artifacts. The nearest table, person_answers, is a kept list of one person
+-- too, and each of its rows needs a question, where most comments of this list stand on none.
+-- graph_tuples cannot page the list, because the time and the project of an entry stand in other
+-- tables. The hours have a table of their own, because counting the rows themselves for each page
+-- would read the whole list again.
 --
--- The counts and the rows are written by person_nodes_bring and person_nodes_recount alone. Each
--- takes the person's lock first and then reads the graph again, so whatever order the writes of one
--- person commit in, the last to commit leaves what the graph says. A node can have reached a hundred
--- sessions, so the caller names the session that brought it to the person, where one did: that
--- session is asked first, and the others only where it does not stand.
+-- person_nodes_bring alone writes the counts and the rows. It takes the person's lock first and then
+-- reads the graph again, so whatever order the writes of one person commit in, the last to commit
+-- leaves what the graph says. A node can have reached a hundred sessions, so the caller names the
+-- session that brought it to the person, where one did: that session is asked first, and the others
+-- only where it does not stand.
 --
 -- A write notes what it changed in person_node_notes, and person_nodes_settle works the notes off
 -- at the commit. The triggers that write a note (20261231213001 to 20261231213003) are themselves
@@ -172,32 +172,6 @@ begin
 end;
 $$;
 
-create function public.person_nodes_recount(p_login text) returns bigint
-  language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-  changed bigint;
-begin
-  perform public.person_nodes_lock('person-nodes-person', array[p_login]);
-  with counted as materialized (
-    select project_key, date_bin('1 hour', at, timestamptz '2000-01-01 00:00:00+00') as hour, count(*) as entries
-    from public.person_nodes where login = p_login and project_key is not null
-    group by 1, 2
-  ), hours_gone as (
-    delete from public.person_node_hours kept
-    where kept.login = p_login
-      and not exists (select from counted where counted.project_key = kept.project_key and counted.hour = kept.hour)
-    returning 1
-  ), hours_put as (
-    insert into public.person_node_hours as kept (login, project_key, hour, entries)
-    select p_login, project_key, hour, entries from counted
-    on conflict (login, project_key, hour) do update set entries = excluded.entries where kept.entries <> excluded.entries
-    returning 1
-  )
-  select (select count(*) from hours_gone) + (select count(*) from hours_put) into changed;
-  return changed;
-end;
-$$;
-
 create function public.person_nodes_settle() returns trigger
   language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
@@ -271,7 +245,6 @@ $$;
 
 revoke execute on function public.person_nodes_lock(text, text[]) from public;
 revoke execute on function public.person_nodes_bring(text[], text[], text[], text[]) from public;
-revoke execute on function public.person_nodes_recount(text) from public;
 revoke execute on function public.person_nodes_settle() from public;
 
 create constraint trigger person_nodes_settle

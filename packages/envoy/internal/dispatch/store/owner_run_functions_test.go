@@ -74,7 +74,6 @@ var ownerRunFunctions = []string{
 	"person_nodes_note_comment",
 	"person_nodes_note_document",
 	"person_nodes_note_tie",
-	"person_nodes_recount",
 	"person_nodes_settle",
 	"priority_members_recompute",
 	"refs_grammar_owe_ask_scope",

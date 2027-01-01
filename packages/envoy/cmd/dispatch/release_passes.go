@@ -92,12 +92,18 @@ var releasePasses = [...]releasePass{
 	personNodesReleasePass: {
 		Name: readiness.PassPersonNodesFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := store.FillPersonNodes(ctx, env.Database.Pool)
+			ended, err := readiness.PassEnded(ctx, env.Database.Pool, readiness.PassPersonNodesFill)
 			if err != nil {
 				return err
 			}
-			if filled > 0 {
-				slog.Info("dispatch: filled or repaired person_nodes for the ties stored before this release", "rows", filled)
+			if !ended {
+				filled, err := store.FillPersonNodes(ctx, env.Database.Pool)
+				if err != nil {
+					return err
+				}
+				if filled > 0 {
+					slog.Info("dispatch: filled person_nodes for the ties stored before this release", "rows", filled)
+				}
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonNodesFill, env.Build)
 		},

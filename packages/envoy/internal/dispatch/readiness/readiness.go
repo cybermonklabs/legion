@@ -52,6 +52,15 @@ func RecordPassReceipt(ctx context.Context, pool *store.Pool, pass, build string
 	return nil
 }
 
+// PassEnded reports whether pass has ended for any release build, this one or an earlier one.
+func PassEnded(ctx context.Context, pool *store.Pool, pass string) (bool, error) {
+	var ended bool
+	if err := pool.QueryRow(ctx, `select exists (select from public.release_pass_receipts where pass = $1)`, pass).Scan(&ended); err != nil {
+		return false, fmt.Errorf("read whether pass %s has ended: %w", pass, err)
+	}
+	return ended, nil
+}
+
 // CheckAssets reports whether the dashboard build and all the requested links are stored.
 // An empty build has no index.html and needs nothing stored.
 func CheckAssets(ctx context.Context, q store.Queryer, dashboardBuild string, assets []string) (bool, error) {

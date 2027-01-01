@@ -1801,8 +1801,9 @@ The four share one module, which pins their dependency versions, and one image; 
   A row of a kind that no list shows says so in `listed`, and the pages leave it out.
   Whether a person's page exists for a reader is a question of its own, because a person can hold only such nodes: it asks the projects of the hours, and then each row outside the counts.
 
-- Only `person_nodes_bring` makes the rows and only it and `person_nodes_recount` write the counts: the triggers on `graph_tuples`, `comments` and `artifacts` call them in the writing transaction, and the release pass `person-nodes-fill` for what was stored before the triggers.
-  They read the graph again instead of trusting what the write says, so the order in which the writes of one person commit does not matter.
+- Only `person_nodes_bring` writes the rows and the counts: the triggers on `graph_tuples`, `comments` and `artifacts` call it in the writing transaction, and the release pass `person-nodes-fill` for what was stored before the triggers.
+  Once that pass has ended, no later release runs it again: nothing compares the rows with the graph, so a wrong row is a fault of a trigger, and a pass of a new name repairs it once.
+  The function reads the graph again instead of trusting what the write says, so the order in which the writes of one person commit does not matter.
   The writes of one person take turns, on a lock that a transaction takes in the second round of its commit, after every trigger that waited when the commit began.
   So a save holds a person for the last milliseconds of its commit, and none of its triggers asks for a lock after that; a commit-time trigger that starts another one with a lock of its own would let two saves wait for each other (`TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes`).
   The tie of a session to its person comes from `graph_tuples`, and never from `session_owners`: a token that may only record results writes no row there, and its session's deliveries are in the list all the same.

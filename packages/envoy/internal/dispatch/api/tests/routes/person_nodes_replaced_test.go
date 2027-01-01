@@ -624,9 +624,13 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 	}
 
 	kept := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, bobs+"limit=200", nil, "alice").Body.String()
-	apitest.SeedExec(t, rig.Database, "a kept entry lost", `delete from person_nodes where (kind, id, login) in (
-		select kind, id, login from person_nodes where login = 'bob' and project_key is not null and wrote order by at desc limit 1)`)
-	apitest.SeedExec(t, rig.Database, "its counts", `select person_nodes_recount('bob')`)
+	apitest.SeedExec(t, rig.Database, "a kept entry lost, with its count", `
+		with lost as (
+			delete from person_nodes where (kind, id, login) in (
+				select kind, id, login from person_nodes where login = 'bob' and project_key is not null and wrote order by at desc limit 1)
+			returning login, project_key, date_trunc('hour', at, 'UTC') as hour)
+		update person_node_hours kept set entries = entries - 1 from lost
+		where (kept.login, kept.project_key, kept.hour) = (lost.login, lost.project_key, lost.hour)`)
 	if lost := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, bobs+"limit=200", nil, "alice").Body.String(); lost == kept {
 		t.Error("bob's list is the same without one of the entries person_nodes held, so it does not come from there and the comparison proves nothing")
 	}

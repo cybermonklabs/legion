@@ -8,8 +8,8 @@ body: |-
   `person_node_hours`. The answers are the same. As soon as one project is private, something is
   hidden from every person, and each page of the list reads the whole list as before.
   The release pass `person-nodes-fill` writes the rows of the nodes stored before this release, and
-  `/readyz` names `pass person-nodes-fill` until it has ended. Each later release runs it again, and
-  it repairs a row or a count that differs from the log of ties.
+  `/readyz` names `pass person-nodes-fill` until it has ended. It runs once: a later release
+  does not run it again.
 time: 2026-12-31T21:30:00Z
 custom:
   Issue: INFRA-7292

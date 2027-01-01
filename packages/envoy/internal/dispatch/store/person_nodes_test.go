@@ -204,7 +204,7 @@ func TestThePersonNodesFunctionsRunAsTheirOwnerForTheirTriggersAlone(t *testing.
 	const owners = " definer=true search_path=pg_catalog, public, pg_temp public=false"
 	if want := []string{
 		"person_nodes_bring" + owners, "person_nodes_lists definer=false  public=true", "person_nodes_lock" + owners, "person_nodes_note_comment" + owners,
-		"person_nodes_note_document" + owners, "person_nodes_note_tie" + owners, "person_nodes_recount" + owners, "person_nodes_settle" + owners,
+		"person_nodes_note_document" + owners, "person_nodes_note_tie" + owners, "person_nodes_settle" + owners,
 	}; !slices.Equal(functions, want) {
 		t.Errorf("the functions of person_nodes are\n%s\nwant\n%s", strings.Join(functions, "\n"), strings.Join(want, "\n"))
 	}
@@ -271,6 +271,44 @@ func TestTwoSavesThatMeetLeavePersonNodesAsTheGraph(t *testing.T) {
 	second, pid = beginTies(t, s, "deliveries to bob, then alice", more(3, "ses_two"), more(4, "ses_one"))
 	commitBehind(t, s, "two persons in opposite order", first, second, pid)
 	requirePersonNodesKept(t, s, "two persons in opposite order", 6)
+}
+
+func TestARepairBesideACommentsFirstTieIsBroughtRightByHand(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	for _, repair := range []struct{ what, sql string }{
+		{"a comment moved to another project's issue", `update comments set issue_key = 'PELSE-1' where id = '` + nodeOnIssue + `'`},
+		{"a comment's row deleted", `delete from comments where id = '` + nodeOnIssue + `'`},
+		{"a comment's document moved to another project", `update artifacts set project_key = 'PELSE' where id = '` + nodesDocument + `'`},
+	} {
+		t.Run(repair.what, func(t *testing.T) {
+			t.Parallel()
+			s := openTestStore(t)
+			seedPersonNodeOwners(t, s)
+			beside, _ := beginTitlesWrite(t, s, repair.what)
+			if _, err := beside.Exec(ctx, repair.sql+`; set constraints all immediate`); err != nil {
+				t.Fatalf("make the repair: %v", err)
+			}
+			execFixture(t, ctx, s, "the first tie of each comment", `
+				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+				select 'comment', id, 'authored_by', 'person', 'alice', now(), '{}', 0, true from unnest(array['`+nodeOnIssue+`', '`+nodeOnDocument+`']) id`)
+			if err := beside.Commit(ctx); err != nil {
+				t.Fatalf("commit the repair: %v", err)
+			}
+			var inProject, counted int
+			const ofPNODE = `select (select count(*) from person_nodes where project_key = 'PNODE'), (select coalesce(sum(entries), 0) from person_node_hours where project_key = 'PNODE')`
+			if err := s.Pool.QueryRow(ctx, ofPNODE).Scan(&inProject, &counted); err != nil {
+				t.Fatalf("read the rows and the counts of the old project: %v", err)
+			}
+			if inProject != 2 || counted != 2 {
+				t.Fatalf("the repair left %d rows and %d counted entries in the old project, want the 2 that the tie wrote, so this proves nothing of the call by hand", inProject, counted)
+			}
+			execFixture(t, ctx, s, "the call by hand", `
+				select person_nodes_bring(array_agg(login), array_agg(kind), array_agg(id), array_agg(null::text))
+				from person_nodes where kind = 'comment' and id = any('{`+nodeOnIssue+`,`+nodeOnDocument+`}')`)
+			requirePersonNodesKept(t, s, "after the call by hand", 2)
+		})
+	}
 }
 
 // A comment can reach a hundred sessions, one save each, and each save of a session states the tie to
@@ -564,6 +602,7 @@ func TestThePersonNodesFillWritesWhatWasStoredBeforeTheTriggers(t *testing.T) {
 			('comment', md5('stored-5')::uuid::text, 'authored_by', 'person', 'erin', true), ('comment', md5('stored-6')::uuid::text, 'authored_by', 'person', 'erin', true),
 			('risk', 'r-erins', 'authored_by', 'person', 'erin', true), ('block', 'lens/l-erins#f1', 'authored_by', 'person', 'erin', true)`},
 		{"one that she wrote no more", `('comment', md5('stored-6')::uuid::text, 'authored_by', 'person', 'erin', false)`},
+		{"a delivery to alice's session of a comment that she writes later", `('comment', '` + nodeOnIssue + `', 'delivered_to', 'session', 'ses_2', true)`},
 		{"nodes of kinds that no list shows, and a delivery to a session of nobody", `('issue', 'PNODE-1', 'authored_by', 'person', 'erin', true), ('block', 'PNODE-1/spec#b1', 'authored_by', 'person', 'erin', true),
 			('ask', 'ask-1', 'delivered_to', 'session', 'ses_c', true), ('comment', md5('stored-7')::uuid::text, 'delivered_to', 'session', 'ses_nobodys', true)`},
 	} {
@@ -572,7 +611,19 @@ func TestThePersonNodesFillWritesWhatWasStoredBeforeTheTriggers(t *testing.T) {
 	}
 
 	migrateAbove(t, s, migrationBefore(t, personNodesTableVersion), personNodesDocumentsVersion)
-	execFixture(t, ctx, s, "a tie after the triggers", insertTie, "comment", nodeOnIssue, "authored_by", "alice", true)
+	execFixture(t, ctx, s, "after the triggers, that alice wrote what had reached her", insertTie, "comment", nodeOnIssue, "authored_by", "alice", true)
+	execFixture(t, ctx, s, "erin's first session", insertTie, "session", "ses_e", "alias_of", "erin", true)
+	execFixture(t, ctx, s, "after the triggers, a delivery to erin of what she had written", `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('comment', md5('stored-3')::uuid::text, 'delivered_to', 'session', 'ses_e', now(), '{}', 0, true)`)
+	var both int
+	const wroteAndReceived = `select count(*) from person_nodes where wrote and received and (id, login) in (('` + nodeOnIssue + `', 'alice'), (md5('stored-3')::uuid::text, 'erin'))`
+	if err := s.Pool.QueryRow(ctx, wroteAndReceived).Scan(&both); err != nil {
+		t.Fatalf("read the rows that a save wrote before the fill: %v", err)
+	}
+	if both != 2 {
+		t.Errorf("%d of the 2 rows that a save wrote before the fill say both that the person wrote the comment and that it reached them, want both: the fill does not look at them again", both)
+	}
 	execFixture(t, ctx, s, "a fill that stopped after one batch", `
 		select person_nodes_bring(array_agg('alice'::text), array_agg('comment'::text), array_agg(id::text), array_agg(null::text))
 		from (select id from comments where body like 'Stored %' order by created_at limit $1) c`, PersonNodesFillBatch)
@@ -592,7 +643,7 @@ func TestThePersonNodesFillWritesWhatWasStoredBeforeTheTriggers(t *testing.T) {
 	if err := testwait.Receive(t, "the fill", filled); err != nil {
 		t.Fatalf("FillPersonNodes: %v", err)
 	}
-	if want := int64(stored - PersonNodesFillBatch + 1 + ofOthers); wrote != want {
+	if want := int64(stored - PersonNodesFillBatch + 1 + ofOthers - 1); wrote != want {
 		t.Errorf("the fill wrote %d rows, want the %d that no batch and no trigger had written", wrote, want)
 	}
 	requirePersonNodesKept(t, s, "after the fill", stored+3+ofOthers)
@@ -606,23 +657,5 @@ func TestThePersonNodesFillWritesWhatWasStoredBeforeTheTriggers(t *testing.T) {
 	}
 	if again, err := FillPersonNodes(ctx, s.Pool); err != nil || again != 0 {
 		t.Errorf("a second fill wrote %d rows (error %v), want none", again, err)
-	}
-
-	for _, broken := range []struct {
-		what, sql string
-		repaired  int64
-	}{
-		{"a row lost, as its counts still say it", `delete from person_nodes where id = '` + nodeOnIssue + `'`, 2},
-		{"a row that no tie holds", `insert into person_nodes (kind, id, login, wrote, received) values ('risk', 'r-none', 'nobody', true, false)`, 1},
-		{"a row that says the wrong tie, time and project", `update person_nodes set wrote = true, at = at + interval '1 day', project_key = 'PELSE' where id = '` + nodeOnDocument + `'`, 3},
-		{"a count too high", `update person_node_hours set entries = entries + 1 where hour = '2026-12-01T10:00:00Z'`, 1},
-		{"an hour with no count", `delete from person_node_hours where hour = '2026-12-01T10:00:00Z'`, 1},
-		{"an hour that counts nobody's entries", `insert into person_node_hours values ('nobody', 'PNODE', '2026-12-01T10:00:00Z', 4)`, 1},
-	} {
-		execFixture(t, ctx, s, broken.what, broken.sql)
-		if repaired, err := FillPersonNodes(ctx, s.Pool); err != nil || repaired != broken.repaired {
-			t.Errorf("%s: the fill repaired %d rows (error %v), want %d", broken.what, repaired, err, broken.repaired)
-		}
-		requirePersonNodesKept(t, s, "after the repair of "+broken.what, stored+3+ofOthers)
 	}
 }
