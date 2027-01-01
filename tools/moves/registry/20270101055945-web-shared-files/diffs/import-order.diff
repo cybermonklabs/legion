@@ -1,0 +1,1611 @@
+diff --git a/packages/dispatch/e2e/delivery-live-probe.ts b/packages/dispatch/e2e/delivery-live-probe.ts
+index 6a7fc459d94704c6422222e63c3141c03e48a6ab..28bfa2bdd199ec0deb2943a2636db9aababd9ad9 100644
+--- a/packages/dispatch/e2e/delivery-live-probe.ts
++++ b/packages/dispatch/e2e/delivery-live-probe.ts
+@@ -1,7 +1,7 @@
+ import { writeFileSync } from "node:fs";
+ import { parseArgs } from "node:util";
+ import { type LegionBoardResponse, LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
+-
++import { applyDelta, applyRevs } from "../web/src/api/applyDelta";
+ import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
+ import {
+   LIVE_SOCKET_SILENT_MS,
+@@ -19,7 +19,6 @@ import type {
+   LiveServerFrame,
+   LiveSubscribe,
+ } from "../web/src/api/types";
+-import { applyDelta, applyRevs } from "../web/src/api/applyDelta";
+ import { readUntilSilent } from "./silence-read";
+ 
+ type DeliveryServerFrame = Extract<
+diff --git a/packages/dispatch/e2e/refetch-budget.e2e.ts b/packages/dispatch/e2e/refetch-budget.e2e.ts
+index 832a42eca7afbb30cb4f40ce2531945e9e35da59..5000e3693caff99925fced88297938ba60a7114a 100644
+--- a/packages/dispatch/e2e/refetch-budget.e2e.ts
++++ b/packages/dispatch/e2e/refetch-budget.e2e.ts
+@@ -1,8 +1,7 @@
+ /** @stack real writes after load, counted reads and the server's event feed */
+ import { writeFile } from "node:fs/promises";
+-
+-import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+ import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/api/credential-pending";
++import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+ import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
+ import { plannerSession, setLiveSessions } from "./agents";
+ import {
+diff --git a/packages/dispatch/web/src/__tests__/event-feed-socket.test.tsx b/packages/dispatch/web/src/__tests__/event-feed-socket.test.tsx
+index f8e2faff37312374e502593df2b7415389a6d3cd..1942f42994437d2fdb6700e386c249752edec577 100644
+--- a/packages/dispatch/web/src/__tests__/event-feed-socket.test.tsx
++++ b/packages/dispatch/web/src/__tests__/event-feed-socket.test.tsx
+@@ -17,6 +17,7 @@ import {
+ import type { ReactNode } from "react";
+ 
+ import { api } from "../api/client";
++import { credentialPendingQuery } from "../api/credential-pending";
+ import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
+ import { legionIssueQuery } from "../api/legion-issue";
+ import { liveSocketFor } from "../api/live-socket";
+@@ -30,7 +31,6 @@ import type {
+   LegionIssueResponse,
+   LiveServerFrame,
+ } from "../api/types";
+-import { credentialPendingQuery } from "../api/credential-pending";
+ import planningBody from "../features/dashboard/fixtures/legion-issue/planning.json";
+ import { issueAsk } from "../features/inbox/inbox-fixture";
+ import { DeploymentResilience } from "../features/shell/DeploymentResilience";
+diff --git a/packages/dispatch/web/src/__tests__/event-feed.test.ts b/packages/dispatch/web/src/__tests__/event-feed.test.ts
+index 7ad67bc78a3e7be51ca08afa7375bd5b67a226e9..10cdd56de4e05a415a13a80ff4f9203ba03c4685 100644
+--- a/packages/dispatch/web/src/__tests__/event-feed.test.ts
++++ b/packages/dispatch/web/src/__tests__/event-feed.test.ts
+@@ -8,7 +8,7 @@ import {
+ } from "@tanstack/react-query";
+ import { act, renderHook, waitFor } from "@testing-library/react";
+ import { createElement, type ReactNode } from "react";
+-
++import { hasPendingAskThreadInvalidation } from "../api/ask-thread-freshness";
+ import { api } from "../api/client";
+ import { subscribeReload } from "../api/event-compatibility";
+ import {
+@@ -43,7 +43,6 @@ import {
+ } from "../api/queries";
+ import { ownQuery, refreshQueries } from "../api/query-refresh";
+ import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
+-import { hasPendingAskThreadInvalidation } from "../api/ask-thread-freshness";
+ import { issueAsk } from "../features/inbox/inbox-fixture";
+ import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
+ import { knownSessionQuery } from "../features/refs/known-sessions";
+diff --git a/packages/dispatch/web/src/__tests__/responsive-shell.test.tsx b/packages/dispatch/web/src/__tests__/responsive-shell.test.tsx
+index 779b5049df6b3047ba287c44d439aeb3adb63bd1..9df251c821296724bb1fd8917826b3adb67ad459 100644
+--- a/packages/dispatch/web/src/__tests__/responsive-shell.test.tsx
++++ b/packages/dispatch/web/src/__tests__/responsive-shell.test.tsx
+@@ -28,8 +28,8 @@ import { conversationPage, IDS, treeNode } from "../features/conversation-tree/t
+ import { stubReads } from "../features/issue-page/slots/stage-fixtures";
+ import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+ import { treeRowPath } from "../features/refs/page-routes";
+-import { userPreferenceStorageKey } from "../hooks/userPreference";
+ import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
++import { userPreferenceStorageKey } from "../hooks/userPreference";
+ 
+ beforeAll(async () => {
+   await warmMarkdownRenderer();
+diff --git a/packages/dispatch/web/src/api/applyDelta.test.ts b/packages/dispatch/web/src/api/applyDelta.test.ts
+index 79b62c165363ca16989a5b2b1a81fc1c45717e98..f24505dfeb1a4b6fa9b4990bcec7b3cf702e10bc 100644
+--- a/packages/dispatch/web/src/api/applyDelta.test.ts
++++ b/packages/dispatch/web/src/api/applyDelta.test.ts
+@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
+ import after from "../../../../contracts/fixtures/live/after.json";
+ import delta from "../../../../contracts/fixtures/live/delta.json";
+ import snapshot from "../../../../contracts/fixtures/live/snapshot.json";
++import { applyDelta, applyRevs } from "./applyDelta";
+ import type {
+   DeliveryLiveDelta,
+   DeliveryLiveRevs,
+@@ -11,7 +12,6 @@ import type {
+   DeliverySessionGroup,
+   DeliveryTimelineWithMeasures,
+ } from "./types";
+-import { applyDelta, applyRevs } from "./applyDelta";
+ 
+ function pr(number: number, mergedAt: string, title = `feat: change ${number}`): DeliveryPR {
+   return {
+diff --git a/packages/dispatch/web/src/api/applyDelta.ts b/packages/dispatch/web/src/api/applyDelta.ts
+index 9e4df8c2ec0047e999260ef4ba138999c63be89c..f2d4357b4efca1e5fb8887018baa223909ab0591 100644
+--- a/packages/dispatch/web/src/api/applyDelta.ts
++++ b/packages/dispatch/web/src/api/applyDelta.ts
+@@ -1,3 +1,4 @@
++import { compareTimestamps } from "../lib/timestamps";
+ import type {
+   DeliveryLiveBody,
+   DeliveryLiveDelta,
+@@ -7,7 +8,6 @@ import type {
+   DeliveryRun,
+   DeliverySessionGroup,
+ } from "./types";
+-import { compareTimestamps } from "../lib/timestamps";
+ 
+ type Item = { readonly id: string | number };
+ 
+diff --git a/packages/dispatch/web/src/api/credential-pending.test.tsx b/packages/dispatch/web/src/api/credential-pending.test.tsx
+index 38be3e2f75b2a8c78d9965ce27a4b73b92e85307..aa346a304a6f2d16ea0d525e9d31ebdc2680a03d 100644
+--- a/packages/dispatch/web/src/api/credential-pending.test.tsx
++++ b/packages/dispatch/web/src/api/credential-pending.test.tsx
+@@ -2,11 +2,14 @@ import { expect, spyOn, test } from "bun:test";
+ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+ import { act, renderHook, waitFor } from "@testing-library/react";
+ import type { ReactNode } from "react";
+-
++import {
++  appClient,
++  refocus,
++  restoreWindowFocus,
++} from "../features/issue-page/window-focus-fixture";
+ import { api } from "./client";
+-import type { CredentialPendingResponse } from "./types";
+-import { appClient, refocus, restoreWindowFocus } from "../features/issue-page/window-focus-fixture";
+ import { useCredentialRequests } from "./credential-pending";
++import type { CredentialPendingResponse } from "./types";
+ 
+ function renderPending(
+   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+diff --git a/packages/dispatch/web/src/api/event-feed.ts b/packages/dispatch/web/src/api/event-feed.ts
+index 2e65267ef136e1c902253f3e662858f1990dd722..9479bdb27777ae3984b80815172c73faeb5438fb 100644
+--- a/packages/dispatch/web/src/api/event-feed.ts
++++ b/packages/dispatch/web/src/api/event-feed.ts
+@@ -1,15 +1,13 @@
+ import { isEventType } from "@legion/contracts/dispatch-api-constants";
+ import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
+ import { useEffect } from "react";
+-
+-import { reaskHeldCredentialList } from "./credential-pending";
++import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
+ import {
+   markPendingAskThreadInvalidation,
+   markPendingAskThreadsOnIssue,
+ } from "./ask-thread-freshness";
+-import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
+-
+ import { markCorrectedPost } from "./corrected-post";
++import { reaskHeldCredentialList } from "./credential-pending";
+ import { requireEventReload } from "./event-compatibility";
+ import {
+   accessSensitiveReads,
+diff --git a/packages/dispatch/web/src/api/inbox-one-read.test.ts b/packages/dispatch/web/src/api/inbox-one-read.test.ts
+index 64556e4725119b3d76d874bbac1dd3fb4d4be520..fa77f2aeece173e47d4c20c8f4fc7679bb693f93 100644
+--- a/packages/dispatch/web/src/api/inbox-one-read.test.ts
++++ b/packages/dispatch/web/src/api/inbox-one-read.test.ts
+@@ -8,7 +8,8 @@ import {
+ } from "@tanstack/react-query";
+ import { renderHook, waitFor } from "@testing-library/react";
+ import { createElement, type ReactNode } from "react";
+-
++import { issueAsk } from "../features/inbox/inbox-fixture";
++import { replyRow } from "../features/threads/replies-fixture";
+ import { ApiError, api } from "./client";
+ import { useEventFeed } from "./event-feed";
+ import { eventRefreshTargets } from "./event-refresh";
+@@ -16,8 +17,6 @@ import { liveSocketFor } from "./live-socket";
+ import { inboxQuery, inboxThreadsQuery, myInboxCountQuery } from "./queries";
+ import { refreshQueries, trackQueryFetches } from "./query-refresh";
+ import type { DispatchEvent, InboxRow } from "./types";
+-import { replyRow } from "../features/threads/replies-fixture";
+-import { issueAsk } from "../features/inbox/inbox-fixture";
+ 
+ const restores: { mockRestore(): void }[] = [];
+ afterEach(() => {
+diff --git a/packages/dispatch/web/src/api/inbox-one-read.ts b/packages/dispatch/web/src/api/inbox-one-read.ts
+index e4e8cedc3c2223dac04723a0a60cf36618421224..babe91987a6d6e963f9ab0b3fe3abcd435a255e3 100644
+--- a/packages/dispatch/web/src/api/inbox-one-read.ts
++++ b/packages/dispatch/web/src/api/inbox-one-read.ts
+@@ -1,8 +1,9 @@
+ import type { MeInbox, MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
+-
+ import type { MyInboxRead } from "./client";
+ import type { InboxRow, MyRepliesResponse, MyReplyRow } from "./types";
+-import { EVERYONE_FILTER_VALUE, UNASSIGNED_FILTER_VALUE } from "../features/inbox/sections";
++
++export const UNASSIGNED_FILTER_VALUE = "unassigned";
++export const EVERYONE_FILTER_VALUE = "everyone";
+ 
+ export const INBOX_WAITING_ON_ME = "me";
+ 
+diff --git a/packages/dispatch/web/src/api/live-socket.ts b/packages/dispatch/web/src/api/live-socket.ts
+index 9002ec41ca68cbbe1d8d04be134e31db7ec909b3..dc0355b8b4e9865cbee3865a1028d2efe3a090db 100644
+--- a/packages/dispatch/web/src/api/live-socket.ts
++++ b/packages/dispatch/web/src/api/live-socket.ts
+@@ -7,10 +7,9 @@ import {
+ import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
+ import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
+ import { useSyncExternalStore } from "react";
+-
+-import { applyDelta, applyRevs } from "./applyDelta";
+ import { noteLiveFrame } from "../lib/read-observation";
+ import type { SocketRoundTrip } from "../lib/timing-contract";
++import { applyDelta, applyRevs } from "./applyDelta";
+ import { runningBuild } from "./build";
+ import { ApiError } from "./client";
+ import { requireBuildReload } from "./event-compatibility";
+diff --git a/packages/dispatch/web/src/api/queries.ts b/packages/dispatch/web/src/api/queries.ts
+index 4de4997567f4408f9259790f7dceed16d704d5af..afd56308262f21367c56d7af3f9f68bb09f6c700 100644
+--- a/packages/dispatch/web/src/api/queries.ts
++++ b/packages/dispatch/web/src/api/queries.ts
+@@ -11,18 +11,9 @@ import {
+   replaceEqualDeep,
+   skipToken,
+ } from "@tanstack/react-query";
+-
+-import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
+-import {
+-  INBOX_WAITING_ON_ME,
+-  inboxAsksOf,
+-  inboxThreadsOf,
+-  readsOnePerson,
+-  withoutAsks,
+-} from "./inbox-one-read";
+ import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
+ import { compareTimestamps, isTimestamp } from "../lib/timestamps";
+-
++import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
+ import {
+   ApiError,
+   api,
+@@ -33,6 +24,13 @@ import {
+   REFERENCE_TARGETS_MAX,
+   REFERENCE_TARGETS_MAX_QUERY_CHARS,
+ } from "./client";
++import {
++  INBOX_WAITING_ON_ME,
++  inboxAsksOf,
++  inboxThreadsOf,
++  readsOnePerson,
++  withoutAsks,
++} from "./inbox-one-read";
+ import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
+ import { liveSocketFor } from "./live-socket";
+ import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
+diff --git a/packages/dispatch/web/src/app.test.tsx b/packages/dispatch/web/src/app.test.tsx
+index 08df7132b6fc9588491027721b3322d756dfb42a..7448a6c7e0aab22cbcaac853bf37ae4657e09c12 100644
+--- a/packages/dispatch/web/src/app.test.tsx
++++ b/packages/dispatch/web/src/app.test.tsx
+@@ -18,7 +18,6 @@ import { ApiError, api, NetworkError } from "./api/client";
+ import { liveSocketFor } from "./api/live-socket";
+ import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
+ import { AuthGate } from "./app";
+-import { CREDENTIALS_PATH, INBOX_PATH } from "./lib/app-route-paths";
+ import {
+   actionWriteBegins,
+   endPressOnLeaving,
+@@ -27,6 +26,7 @@ import {
+   pressWriteOut,
+ } from "./components/focus-place";
+ import { heldPress } from "./components/held-press";
++import { CREDENTIALS_PATH, INBOX_PATH } from "./lib/app-route-paths";
+ import "./features/document/DocumentPage";
+ import "./features/issue-page/IssuePage";
+ import "./features/issue-page/IssueOutlinePage";
+@@ -38,9 +38,9 @@ import { stubReads } from "./features/issue-page/slots/stage-fixtures";
+ import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
+ import { buildIssuePath } from "./features/refs/page-routes";
+ import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
+-import { userPreferenceStorageKey } from "./hooks/userPreference";
+ import { SendStoppedError } from "./features/writes/keyed-write";
+ import { plainWrite, writesOf } from "./features/writes/write-store";
++import { userPreferenceStorageKey } from "./hooks/userPreference";
+ import * as browserTimings from "./lib/browser-timings";
+ import * as rum from "./lib/rum";
+ 
+diff --git a/packages/dispatch/web/src/app.tsx b/packages/dispatch/web/src/app.tsx
+index a56c3be0d8140fc8eead75f5d3186506df1d393d..3fc704b48e58d37ecd44a2bbafbb79410730433e 100644
+--- a/packages/dispatch/web/src/app.tsx
++++ b/packages/dispatch/web/src/app.tsx
+@@ -34,7 +34,6 @@ import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-accoun
+ import { useLiveSocketPill } from "./api/live-socket";
+ import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
+ import { askSignInAgain, removeReaderReads } from "./api/query-client";
+-import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
+ import { armHandOff, endPressOnLeaving } from "./components/focus-place";
+ import { armBarFor } from "./components/narrow-bar";
+ import { loadPanelParts } from "./components/panel-parts-store";
+@@ -133,11 +132,12 @@ import {
+   useDialog,
+   useMediaQuery,
+ } from "./features/shell/useDialog";
+-import { useKeyboardFit } from "./hooks/useKeyboardFit";
+-import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
+ import { AccountMenu } from "./features/sidebar/AccountMenu";
+ import { Sidebar } from "./features/sidebar/Sidebar";
+ import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
++import { useKeyboardFit } from "./hooks/useKeyboardFit";
++import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
++import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
+ import "./features/writes/kinds";
+ import { KeptWrites } from "./features/writes/KeptWrites";
+ import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
+diff --git a/packages/dispatch/web/src/components/HeadingEditor.tsx b/packages/dispatch/web/src/components/HeadingEditor.tsx
+index 51c49568f09fb33393da7828e8a8cba46189648e..53d3cf53ee347380c300085df20360dcca48d5aa 100644
+--- a/packages/dispatch/web/src/components/HeadingEditor.tsx
++++ b/packages/dispatch/web/src/components/HeadingEditor.tsx
+@@ -1,8 +1,7 @@
+ import { InlineTextarea, type InlineTextareaProps } from "@legion/design/ui";
+ import { type ReactNode, useLayoutEffect, useRef } from "react";
+-
+-import { takeNormalized } from "../lib/textarea-edit";
+ import { useTextareaHistory } from "../hooks/textarea-history";
++import { takeNormalized } from "../lib/textarea-edit";
+ import { focusWithinBorder, textPrimaryOnSurface } from "../theme/classes";
+ import { borderTransparent, textareaBorderTransparent } from "../theme/shell-classes";
+ 
+diff --git a/packages/dispatch/web/src/components/list/IssueCard.tsx b/packages/dispatch/web/src/components/list/IssueCard.tsx
+index 445f5eb5930eaee4f2f709e639bee1da37d2cd7b..8caa68318cf907ab9d2806a18b5c4006a770aef4 100644
+--- a/packages/dispatch/web/src/components/list/IssueCard.tsx
++++ b/packages/dispatch/web/src/components/list/IssueCard.tsx
+@@ -6,7 +6,6 @@ import type { IssueSummary } from "../../api/types";
+ import { issuePriority } from "../../features/issue/issue-priority";
+ import { ProgressChips } from "../../features/issue/ProgressChips";
+ import { UnreachableRouteMarker } from "../../features/issue/RouteReach";
+-import { UnreadDot } from "./UnreadDot";
+ import { buildIssuePath } from "../../features/refs/page-routes";
+ import { referenceTriggerProps } from "../../features/refs/reference-trigger";
+ import { cardHoverBorder, textPrimaryOnSurface } from "../../theme/classes";
+@@ -15,6 +14,7 @@ import { AttentionBadge } from "../Badge";
+ import { ClaimChip } from "./holder";
+ import { LabelsGroup } from "./labels";
+ import { PriorityControl } from "./priority";
++import { UnreadDot } from "./UnreadDot";
+ 
+ export function IssueCard({
+   firstScreen,
+diff --git a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
+index 84027a88c638edcf7ec7d9123ee77ce52961689a..0dac4e60773c0ad5968bd510d16586ed1cdba174 100644
+--- a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
++++ b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
+@@ -33,6 +33,7 @@ import { AgentListRefilling } from "../../components/QueryError";
+ import { TruncatedText } from "../../components/TruncatedText";
+ import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
+ import { useFootInset } from "../../hooks/useFootInset";
++import { useUserPreference } from "../../hooks/userPreference";
+ import {
+   connectionDotConnecting,
+   connectionDotFailed,
+@@ -57,7 +58,6 @@ import { useAgentStates } from "../refs/agent-registry";
+ import { sessionMachineAndHost } from "../refs/session-machine";
+ import { ErrorBoundary } from "../shell/ErrorBoundary";
+ import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
+-import { useUserPreference } from "../../hooks/userPreference";
+ import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+ import { useKeyedWrite } from "../writes/useKeyedWrite";
+ import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
+diff --git a/packages/dispatch/web/src/features/agent-view/AgentThread.tsx b/packages/dispatch/web/src/features/agent-view/AgentThread.tsx
+index aafea1740b517bdadcf8b005e32a882e5be4945b..a7a95cb0f12d234e78ac51ec9b07c69cbe0293c4 100644
+--- a/packages/dispatch/web/src/features/agent-view/AgentThread.tsx
++++ b/packages/dispatch/web/src/features/agent-view/AgentThread.tsx
+@@ -41,9 +41,17 @@ import { DisclosureToggle } from "../../components/DisclosureToggle";
+ import { RefusableButton } from "../../components/RefusableButton";
+ import { ROW_MARKER } from "../../components/row-marker";
+ import { TruncatedText } from "../../components/TruncatedText";
++import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
+ import { useFootInset } from "../../hooks/useFootInset";
+ import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
+ import { rumTracking } from "../../lib/rum";
++import {
++  refusesTyping,
++  replaceInTextarea,
++  replaceInTextareaOrNote,
++  spliceText,
++  type TextareaEdit,
++} from "../../lib/textarea-edit";
+ import { TIMING_ACTION } from "../../lib/timing-contract";
+ import { usePressCapture } from "../../lib/usePressCapture";
+ import {
+@@ -68,14 +76,6 @@ import {
+ import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
+ import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
+ import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
+-import {
+-  refusesTyping,
+-  replaceInTextarea,
+-  replaceInTextareaOrNote,
+-  spliceText,
+-  type TextareaEdit,
+-} from "../../lib/textarea-edit";
+-import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
+ import { textareaListNewline } from "../conversation/textarea-list-keys";
+ import { textareaListKey } from "../conversation/textarea-list-tab";
+ import type { SessionSends } from "../conversation/useSessionSends";
+diff --git a/packages/dispatch/web/src/features/agent-view/ReferenceTriggers.tsx b/packages/dispatch/web/src/features/agent-view/ReferenceTriggers.tsx
+index 690cc551211e913f873566c16d4edd94d41000c4..8706726fd4e7cf30009eff272d170b00ac2a62c5 100644
+--- a/packages/dispatch/web/src/features/agent-view/ReferenceTriggers.tsx
++++ b/packages/dispatch/web/src/features/agent-view/ReferenceTriggers.tsx
+@@ -20,14 +20,14 @@ import {
+ 
+ import { roomOver } from "../../components/focus-place";
+ import { inputMethodKey } from "../../hooks/inputMethodKey";
+-import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
+-import { card } from "../../theme/shell-classes";
+ import {
+   refusesTyping,
+   replaceInTextarea,
+   replaceInTextareaOrNote,
+   type TextareaEditor,
+ } from "../../lib/textarea-edit";
++import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
++import { card } from "../../theme/shell-classes";
+ import { dateInsertion } from "../refs/date-mention";
+ import { RefKindIcon } from "../refs/kind-icons";
+ import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
+diff --git a/packages/dispatch/web/src/features/agent-view/use-keyboard-overlay.ts b/packages/dispatch/web/src/features/agent-view/use-keyboard-overlay.ts
+index 914c4ae34a773e52cc5f7fbe06805e01956fa722..d13a3861bce8bba09ef5bb073668dd0aa210ba2a 100644
+--- a/packages/dispatch/web/src/features/agent-view/use-keyboard-overlay.ts
++++ b/packages/dispatch/web/src/features/agent-view/use-keyboard-overlay.ts
+@@ -1,7 +1,7 @@
+ import type { RefObject } from "react";
++import { type KeyboardWrites, useKeyboardFrame } from "../../hooks/useKeyboardFit";
+ import { putTheBoxAt } from "../doc/readers-place";
+ import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
+-import { type KeyboardWrites, useKeyboardFrame } from "../../hooks/useKeyboardFit";
+ import { atLiveEnd, restoreKeyboardLiveEnd } from "./use-live-follow";
+ 
+ const KEYBOARD_MIN_HEIGHT = 150;
+diff --git a/packages/dispatch/web/src/features/agents/broadcast-composition.ts b/packages/dispatch/web/src/features/agents/broadcast-composition.ts
+index 0680994ddedf6af4410437160b9ae7f9cfc96021..ae586ce817ce0f230059f156d8eb7d86618e49ec 100644
+--- a/packages/dispatch/web/src/features/agents/broadcast-composition.ts
++++ b/packages/dispatch/web/src/features/agents/broadcast-composition.ts
+@@ -1,10 +1,10 @@
+ import { type RefObject, useRef, useState } from "react";
+ 
+ import type { Agent, MessageDeliveryMode } from "../../api/types";
++import { resetTextareaHistory } from "../../hooks/textarea-history";
+ import { newSendKey } from "../../lib/send-key";
+ import { broadcastDelivery } from "../conversation/delivery";
+ import type { MentionFieldHandle } from "../conversation/MentionField";
+-import { resetTextareaHistory } from "../../hooks/textarea-history";
+ import { retriesUnderItsKey } from "../writes/keyed-write";
+ import type { RestoredBroadcast } from "./broadcast-plan";
+ import type { BroadcastSend } from "./broadcast-queue";
+diff --git a/packages/dispatch/web/src/features/ask-body/AskApprovalLink.tsx b/packages/dispatch/web/src/features/ask-body/AskApprovalLink.tsx
+index 24bf79867d890f4fa21d9bd46af75d1da45f5b5f..6c91b28424a92e774fe2fe11ac8ec65529ec7fd2 100644
+--- a/packages/dispatch/web/src/features/ask-body/AskApprovalLink.tsx
++++ b/packages/dispatch/web/src/features/ask-body/AskApprovalLink.tsx
+@@ -4,10 +4,10 @@ import { Link } from "react-router-dom";
+ 
+ import { artifactQueryOptions } from "../../api/queries";
+ import type { Ask, AskApprovalDocument } from "../../api/types";
++import { useNearScreen } from "../../hooks/useQueriesOnScreen";
+ import { pageMutedText } from "../../theme/shell-classes";
+ import { approvalDocuments } from "../doc/approval-documents";
+ import { documentItemPath } from "../refs/routes";
+-import { useNearScreen } from "../../hooks/useQueriesOnScreen";
+ import { ASK_APPROVAL_WORDS } from "./ask-body-words";
+ import { authored, type TextMarks } from "./ask-text";
+ 
+diff --git a/packages/dispatch/web/src/features/conversation-tree/tree-here.ts b/packages/dispatch/web/src/features/conversation-tree/tree-here.ts
+index 88c1b340cb40fe06e248dacb1b261dba5e351514..35f8b8757751477d8a0738486d6a1aae8a3a9301 100644
+--- a/packages/dispatch/web/src/features/conversation-tree/tree-here.ts
++++ b/packages/dispatch/web/src/features/conversation-tree/tree-here.ts
+@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
+ import { primarySpec, roleDocument } from "../../api/issue-cache";
+ import { issueQuery, whoAmIQuery } from "../../api/queries";
+ import type { Artifact, AuthenticatedUser, IssueDetails } from "../../api/types";
++import { useUserPreference } from "../../hooks/userPreference";
+ import { useIssuePageChoice } from "../issue-page/choice";
+ import {
+   conversationAskedOf,
+@@ -13,7 +14,6 @@ import {
+   threadsTabOn,
+   unknownToShell,
+ } from "../refs/page-routes";
+-import { useUserPreference } from "../../hooks/userPreference";
+ import { type ConversationPages, conversationTreeQuery } from "./useConversationTree";
+ 
+ export function holdsNodes(read: ConversationPages): boolean {
+diff --git a/packages/dispatch/web/src/features/conversation/ConversationTab.test.tsx b/packages/dispatch/web/src/features/conversation/ConversationTab.test.tsx
+index 47b5760356a6083a14207aaea87a2898d9064801..86bfa20f382af293372376a1a78c90a4320513fd 100644
+--- a/packages/dispatch/web/src/features/conversation/ConversationTab.test.tsx
++++ b/packages/dispatch/web/src/features/conversation/ConversationTab.test.tsx
+@@ -86,6 +86,7 @@ import type {
+   UserIssueState,
+   UserState,
+ } from "../../api/types";
++import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
+ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+ import { CONTROL_LABELS } from "../issue-page/page-words";
+@@ -95,7 +96,6 @@ import { LOST_ACCEPT_WORDS } from "../margin/useCommentActionQueue";
+ import { warmMarkdownRenderer } from "../refs/markdown-engine";
+ import * as postBody from "../refs/PostBody";
+ import { KeymapProvider } from "../shell/KeymapProvider";
+-import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { seedUnread } from "../threads/replies-fixture";
+ import { writesOf } from "../writes/write-store";
+ import { ConversationTab } from "./ConversationTab";
+diff --git a/packages/dispatch/web/src/features/conversation/MentionComposer.tsx b/packages/dispatch/web/src/features/conversation/MentionComposer.tsx
+index 8ae4347058820d9090108a606b67c9c5a3f201b4..41b38c43593b9d3725e2852495b0b2e104548578 100644
+--- a/packages/dispatch/web/src/features/conversation/MentionComposer.tsx
++++ b/packages/dispatch/web/src/features/conversation/MentionComposer.tsx
+@@ -38,6 +38,7 @@ import { QueryError } from "../../components/QueryError";
+ import { RefusableButton } from "../../components/RefusableButton";
+ import { inputMethodKey } from "../../hooks/inputMethodKey";
+ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
++import { resetTextareaHistory } from "../../hooks/textarea-history";
+ import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+ import { useFootInset } from "../../hooks/useFootInset";
+ import type { HeldPress } from "../../hooks/useHeldThroughPress";
+@@ -206,7 +207,6 @@ import {
+   unedited,
+   waitsBesideComment,
+ } from "./send-request";
+-import { resetTextareaHistory } from "../../hooks/textarea-history";
+ import { useUnsentDrafts } from "./unsent-drafts";
+ import { useComposerEscape } from "./useComposerEscape";
+ import { useComposerFocus } from "./useComposerFocus";
+diff --git a/packages/dispatch/web/src/features/conversation/MentionField.tsx b/packages/dispatch/web/src/features/conversation/MentionField.tsx
+index a16bb7307c796a0e0f29007a163433c2bc5cc68c..b622c996ed80f950f6b14de1bf5cec78a901c838 100644
+--- a/packages/dispatch/web/src/features/conversation/MentionField.tsx
++++ b/packages/dispatch/web/src/features/conversation/MentionField.tsx
+@@ -24,7 +24,9 @@ import { heldField } from "../../components/held-press";
+ import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
+ import { useTooltips } from "../../components/tooltips";
+ import { inputMethodKey } from "../../hooks/inputMethodKey";
++import { useTextareaHistory } from "../../hooks/textarea-history";
+ import { type PopSide, popPlace } from "../../lib/pop-place";
++import { refusesTyping, replaceInTextareaOrNote } from "../../lib/textarea-edit";
+ import { pageHairBorder, textPrimaryOnSurface } from "../../theme/classes";
+ import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
+ import { dateInsertion } from "../refs/date-mention";
+@@ -42,8 +44,6 @@ import {
+ } from "../refs/ref-picker";
+ import { useRefPicker } from "../refs/useRefPicker";
+ import type { TextEditRange } from "./block-spans";
+-import { refusesTyping, replaceInTextareaOrNote } from "../../lib/textarea-edit";
+-import { useTextareaHistory } from "../../hooks/textarea-history";
+ import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
+ import { textareaListKey } from "./textarea-list-tab";
+ 
+diff --git a/packages/dispatch/web/src/features/conversation/textarea-history-fixture.tsx b/packages/dispatch/web/src/features/conversation/textarea-history-fixture.tsx
+index 912c556cb7c2f8d234fdb200264fb18640c7b3e2..a88ce0a02b252d9bfc444f3cea9686fc2f342339 100644
+--- a/packages/dispatch/web/src/features/conversation/textarea-history-fixture.tsx
++++ b/packages/dispatch/web/src/features/conversation/textarea-history-fixture.tsx
+@@ -3,9 +3,8 @@ import { Button, GrowingTextarea } from "@legion/design/ui";
+ import { fireEvent, screen } from "@testing-library/react";
+ import type { UserEvent } from "@testing-library/user-event";
+ import { type ReactNode, type RefObject, useRef, useState } from "react";
+-
+-import { appendToDraft, appendUploadText, markHostEdit } from "../../lib/textarea-edit";
+ import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
++import { appendToDraft, appendUploadText, markHostEdit } from "../../lib/textarea-edit";
+ import { textareaListNewline } from "./textarea-list-keys";
+ import { textareaListKey } from "./textarea-list-tab";
+ 
+diff --git a/packages/dispatch/web/src/features/conversation/textarea-list-keys.ts b/packages/dispatch/web/src/features/conversation/textarea-list-keys.ts
+index eda4e1189274ff5fcbe1611bb9221595dc945fd7..effea7c8fb284e82d29ea271795358bc1a6e71f4 100644
+--- a/packages/dispatch/web/src/features/conversation/textarea-list-keys.ts
++++ b/packages/dispatch/web/src/features/conversation/textarea-list-keys.ts
+@@ -1,8 +1,8 @@
+ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+ 
+ import { inputMethodKey } from "../../hooks/inputMethodKey";
+-import { listLineNewline } from "./list-line-keys";
+ import { replaceNatively } from "../../lib/textarea-edit";
++import { listLineNewline } from "./list-line-keys";
+ 
+ export type NewlineKey = "Enter" | "Shift+Enter";
+ 
+diff --git a/packages/dispatch/web/src/features/conversation/textarea-list-tab.ts b/packages/dispatch/web/src/features/conversation/textarea-list-tab.ts
+index 1882d4840a83945fa17614c4be327af2740273aa..fc13f6866574a19a02fff5a989cd1a88230ff762 100644
+--- a/packages/dispatch/web/src/features/conversation/textarea-list-tab.ts
++++ b/packages/dispatch/web/src/features/conversation/textarea-list-tab.ts
+@@ -4,8 +4,8 @@ import { fromMarkdown, type Transform } from "mdast-util-from-markdown";
+ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+ 
+ import { inputMethodKey } from "../../hooks/inputMethodKey";
+-import { moveTheBox } from "../doc/readers-place";
+ import { refusesTyping, replaceNatively, revealCaret, selectionOf } from "../../lib/textarea-edit";
++import { moveTheBox } from "../doc/readers-place";
+ 
+ boundBlockNesting();
+ 
+diff --git a/packages/dispatch/web/src/features/conversation/useDraftFields.ts b/packages/dispatch/web/src/features/conversation/useDraftFields.ts
+index cbf91622d11a8ee2bf2460f0c5d483134ceb1935..2f5443145fffe2e2a36b945235c081c747d2eafb 100644
+--- a/packages/dispatch/web/src/features/conversation/useDraftFields.ts
++++ b/packages/dispatch/web/src/features/conversation/useDraftFields.ts
+@@ -1,5 +1,5 @@
+ import { type Dispatch, type RefObject, type SetStateAction, useCallback, useState } from "react";
+-
++import { appendInFocusedTextarea, appendToDraft, markHostEdit } from "../../lib/textarea-edit";
+ import { type FollowedBlocks, followEdit } from "./block-spans";
+ import {
+   type AskOptionDraft,
+@@ -13,7 +13,6 @@ import {
+ import type { ComposerOwner } from "./composer-model";
+ import type { MentionFieldChange, MentionFieldHandle } from "./MentionField";
+ import type { SentRequest } from "./send-request";
+-import { appendInFocusedTextarea, appendToDraft, markHostEdit } from "../../lib/textarea-edit";
+ import type { DraftHost } from "./useComposerMoves";
+ 
+ interface DraftFieldsInput {
+diff --git a/packages/dispatch/web/src/features/credentials/CredentialRequestsSection.test.tsx b/packages/dispatch/web/src/features/credentials/CredentialRequestsSection.test.tsx
+index 88b25b9edbe5e5dc0d93704eb51f407fc6a2ddf4..1ba01cbdeebbdcd3491ae7da247c96e76d8dd990 100644
+--- a/packages/dispatch/web/src/features/credentials/CredentialRequestsSection.test.tsx
++++ b/packages/dispatch/web/src/features/credentials/CredentialRequestsSection.test.tsx
+@@ -12,6 +12,7 @@ import { statesOf } from "../../__tests__/registry-states";
+ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+ import { userOnFakeClock } from "../../__tests__/user";
+ import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
++import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
+ import { DispatchQueryClient } from "../../api/query-client";
+ import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
+ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+@@ -20,7 +21,6 @@ import { stoppedWriteNote } from "../writes/keyed-write";
+ import { writesOf } from "../writes/write-store";
+ import { runningAgent } from "./agent-fixture";
+ import { CredentialRequestsSection } from "./CredentialRequestsSection";
+-import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
+ 
+ beforeAll(async () => {
+   await warmMarkdownRenderer();
+diff --git a/packages/dispatch/web/src/features/credentials/CredentialRequestsSection.tsx b/packages/dispatch/web/src/features/credentials/CredentialRequestsSection.tsx
+index c17bd59f9d32ee9a47ec74b5a7ae5bfd110e5395..fdd489588767606bd9c43c4d648a92f66fce1932 100644
+--- a/packages/dispatch/web/src/features/credentials/CredentialRequestsSection.tsx
++++ b/packages/dispatch/web/src/features/credentials/CredentialRequestsSection.tsx
+@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
+ import { Link } from "react-router-dom";
+ 
+ import { api, apiErrorMessage, credentialDismissalRequest } from "../../api/client";
++import { type CredentialRequests, credentialPendingQuery } from "../../api/credential-pending";
+ import { invalidateWaitingForPaused } from "../../api/query-client";
+ import { useListReadBound } from "../../api/read-bound";
+ import type { CredentialPendingRow } from "../../api/types";
+@@ -28,7 +29,6 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
+ import { CredentialSessionLines } from "./CredentialSessionLines";
+ import { brokerPage } from "./logic/brokerPage";
+ import { useMachineCodePage } from "./logic/capabilities";
+-import { type CredentialRequests, credentialPendingQuery } from "../../api/credential-pending";
+ 
+ const rowLineClass = "flex flex-wrap items-center gap-2 text-sm";
+ const rowLinkClass = `${rowLineClass} rounded-lg outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+diff --git a/packages/dispatch/web/src/features/delivery/DeliverySettingsForm.tsx b/packages/dispatch/web/src/features/delivery/DeliverySettingsForm.tsx
+index 963a474da4354a2e52e7ed77efd6de5892dc39c5..d6157aa16175905905437d670f2ff9df1196e10b 100644
+--- a/packages/dispatch/web/src/features/delivery/DeliverySettingsForm.tsx
++++ b/packages/dispatch/web/src/features/delivery/DeliverySettingsForm.tsx
+@@ -8,11 +8,11 @@ import { deliverySettingsQuery } from "../../api/queries";
+ import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
+ import { armHeldClick, heldField } from "../../components/held-press";
+ import { QueryError } from "../../components/QueryError";
++import { useTextareaHistory } from "../../hooks/textarea-history";
+ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+ import { compareTimestamps } from "../../lib/timestamps";
+ import { textMutedOnCanvas } from "../../theme/classes";
+ import { borderDefault } from "../../theme/shell-classes";
+-import { useTextareaHistory } from "../../hooks/textarea-history";
+ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+ import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
+ 
+diff --git a/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx b/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx
+index de3e604a4455b63244efd1fdbba9828161cd4e5a..fcf90ac2bf7a6d486d80c4229778a95eccbb2f1d 100644
+--- a/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx
++++ b/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx
+@@ -9,6 +9,7 @@ import { approvalPillClassName } from "../../components/Pill";
+ import { QueryError } from "../../components/QueryError";
+ import { RefusableButton } from "../../components/RefusableButton";
+ import { StripMeasure } from "../../components/strip-measure";
++import { resetTextareaHistory } from "../../hooks/textarea-history";
+ import { successText, textMutedOnCanvas } from "../../theme/classes";
+ import {
+   dangerText,
+@@ -18,7 +19,6 @@ import {
+ } from "../../theme/shell-classes";
+ import { ASK_APPROVAL_WORDS } from "../ask-body/ask-body-words";
+ import { sharedDraftKey } from "../conversation/MentionField";
+-import { resetTextareaHistory } from "../../hooks/textarea-history";
+ import { approvalLabel } from "../doc/ApprovalChip";
+ import { approvalDocuments } from "../doc/approval-documents";
+ import {
+diff --git a/packages/dispatch/web/src/features/inbox/AskCard.test.tsx b/packages/dispatch/web/src/features/inbox/AskCard.test.tsx
+index bd68d6e9432c7b5538f8642f4b9d5239073b992b..83bb77ea9c0a466024bed4e1d95e20bf982c714e 100644
+--- a/packages/dispatch/web/src/features/inbox/AskCard.test.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskCard.test.tsx
+@@ -43,10 +43,10 @@ import type {
+   CreateCommentInput,
+   InboxRow,
+ } from "../../api/types";
++import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
+ import { warmMarkdownRenderer } from "../refs/markdown-engine";
+ import { KeymapProvider } from "../shell/KeymapProvider";
+-import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { OrderPicker } from "../threads/order-picker-fixture";
+ import { quotableSelection } from "../threads/quote-reply";
+ import { replyRow, seedUnread } from "../threads/replies-fixture";
+diff --git a/packages/dispatch/web/src/features/inbox/AskCard.tsx b/packages/dispatch/web/src/features/inbox/AskCard.tsx
+index 2097adf1cd0732e592f11d7e61fcc60cd9293c46..8b2c825aed6518878dcb7f2a2603d326e63fdb73 100644
+--- a/packages/dispatch/web/src/features/inbox/AskCard.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskCard.tsx
+@@ -17,6 +17,7 @@ import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/u
+ import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
+ import { QueryError } from "../../components/QueryError";
+ import { useTooltips } from "../../components/tooltips";
++import { useQueriesOnScreen } from "../../hooks/useQueriesOnScreen";
+ import { useSending } from "../../hooks/useSending";
+ import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../theme/classes";
+ import { card } from "../../theme/shell-classes";
+@@ -30,7 +31,6 @@ import { usePaneHoldsFoot } from "../ask-body/held-foot";
+ import { QuestionScroll } from "../ask-body/question-scroll";
+ import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
+ import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
+-import { useQueriesOnScreen } from "../../hooks/useQueriesOnScreen";
+ import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
+ import { composerFirst } from "../threads/thread-layout";
+ import { useThreadOrder } from "../threads/thread-order";
+diff --git a/packages/dispatch/web/src/features/inbox/AskThread.tsx b/packages/dispatch/web/src/features/inbox/AskThread.tsx
+index 8f5fe35105bad6c7ef0955b6572235caa5fcf4ae..ce7702ab5adc8264a8566a290ee62f3cb6b6bb3b 100644
+--- a/packages/dispatch/web/src/features/inbox/AskThread.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskThread.tsx
+@@ -12,7 +12,9 @@ import { Timestamp } from "../../components/list/age";
+ import { QueryError } from "../../components/QueryError";
+ import { RefusableButton } from "../../components/RefusableButton";
+ import { useTooltips } from "../../components/tooltips";
++import { resetTextareaHistory } from "../../hooks/textarea-history";
+ import { useSending } from "../../hooks/useSending";
++import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
+ import { textPrimaryOnSurface, textPrimaryOnSurfaceMuted } from "../../theme/classes";
+ import {
+   borderDefault,
+@@ -38,8 +40,6 @@ import {
+   type MentionFieldHandle,
+   sharedDraftKey,
+ } from "../conversation/MentionField";
+-import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
+-import { resetTextareaHistory } from "../../hooks/textarea-history";
+ import { AgentName } from "../refs/AgentName";
+ import { CopyRefButton } from "../refs/CopyRefButton";
+ import { PostBody } from "../refs/PostBody";
+diff --git a/packages/dispatch/web/src/features/inbox/BlockedOnYou.tsx b/packages/dispatch/web/src/features/inbox/BlockedOnYou.tsx
+index 2fa48ef932238d0328a30e28e853a829aa462257..d3c7a9c04894d288c4a70ccddd579839dde713cd 100644
+--- a/packages/dispatch/web/src/features/inbox/BlockedOnYou.tsx
++++ b/packages/dispatch/web/src/features/inbox/BlockedOnYou.tsx
+@@ -1,10 +1,9 @@
+ import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
+-
++import type { CredentialRequests } from "../../api/credential-pending";
++import { readsOnePerson } from "../../api/inbox-one-read";
+ import type { CredentialPendingRow, InboxRow } from "../../api/types";
+ import { compactAgeWords } from "../../components/list/relative-time";
+ import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
+-import type { CredentialRequests } from "../../api/credential-pending";
+-import { readsOnePerson } from "../../api/inbox-one-read";
+ import { isMine } from "./sections";
+ import { isSnoozed } from "./snooze";
+ 
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.test.tsx b/packages/dispatch/web/src/features/inbox/Inbox.test.tsx
+index a5f5514394c50dd622cae241615679d4e4003b61..e7e08c36bdfca2f31459548a3c3722eaf0b442c2 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.test.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.test.tsx
+@@ -88,6 +88,7 @@ import {
+   NetworkError,
+   RequestTimeoutError,
+ } from "../../api/client";
++import { credentialPendingQuery } from "../../api/credential-pending";
+ import { eventRefreshTargets } from "../../api/event-refresh";
+ import {
+   dismissedThreadsQuery,
+@@ -113,7 +114,6 @@ import type {
+   Project,
+ } from "../../api/types";
+ import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
+-import { credentialPendingQuery } from "../../api/credential-pending";
+ import type { DocumentRuntimeValue } from "../doc/runtime";
+ import { IssueHeader } from "../issue/IssueHeader";
+ import { stateForIssue } from "../issue/pins";
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index 14069ac376631a3bc90be5e66392007eb3adeb4c..6802d0e3ff034f21096a712ceaac60f1e9d4ba68 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -14,6 +14,12 @@ import {
+   useState,
+ } from "react";
+ import { flushSync } from "react-dom";
++import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
++import {
++  EVERYONE_FILTER_VALUE,
++  listHoldsAsksOf,
++  UNASSIGNED_FILTER_VALUE,
++} from "../../api/inbox-one-read";
+ import { askThreadQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
+ import type { InboxRow, MyReplyRow } from "../../api/types";
+ import { BarAction, type BarActionProps } from "../../components/BarAction";
+@@ -74,6 +80,7 @@ import {
+ } from "../../components/SelectionBar";
+ import { useNestedPanels } from "../../components/useNestedPanels";
+ import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
++import { useNearScreen } from "../../hooks/useQueriesOnScreen";
+ import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
+ import {
+   capSearchQuery,
+@@ -92,7 +99,6 @@ import {
+ import { searchWords } from "../agents/agent-search";
+ import type { AskAnswered } from "../ask-body/ask-writes";
+ import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
+-import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
+ import { issueFieldWrite } from "../issue/issue-field-writes";
+ import { pickPressesOf } from "../issue/useIssueFieldWrite";
+ import { useAgentText } from "../refs/AgentName";
+@@ -124,7 +130,6 @@ import {
+ } from "../shell/keymap";
+ import { focusIsLoose } from "../shell/roving";
+ import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+-import { useNearScreen } from "../../hooks/useQueriesOnScreen";
+ import { ViewportAnchor } from "../shell/ViewportAnchor";
+ import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
+ import { KeptNoteNotice } from "../writes/KeptWriteNotice";
+@@ -199,7 +204,6 @@ import {
+ import { ThreadMarkCheckbox } from "./MarkCheckbox";
+ import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
+ import { useMotionHold } from "./motion-hold";
+-import { listHoldsAsksOf } from "../../api/inbox-one-read";
+ import { ASK_OPTION_KEYS } from "./option-digits";
+ import {
+   AskAnswerWritesContext,
+@@ -224,14 +228,12 @@ import { RowsLeftContext } from "./rows-left";
+ import { ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
+ import { useNotedPresses } from "./second-press";
+ import {
+-  EVERYONE_FILTER_VALUE,
+   type InboxSection,
+   inAssigneeFilter,
+   isOwnList,
+   isUnassigned,
+   sectionOf,
+   sectionTitles,
+-  UNASSIGNED_FILTER_VALUE,
+ } from "./sections";
+ import { isSnoozed } from "./snooze";
+ import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
+diff --git a/packages/dispatch/web/src/features/inbox/grouping.ts b/packages/dispatch/web/src/features/inbox/grouping.ts
+index a7c5d737dce768a55faa9f065776e57c55d522b9..bd1382dfcc37a94ecc56dd52f85cfa66ea524ffb 100644
+--- a/packages/dispatch/web/src/features/inbox/grouping.ts
++++ b/packages/dispatch/web/src/features/inbox/grouping.ts
+@@ -1,3 +1,4 @@
++import { UNASSIGNED_FILTER_VALUE } from "../../api/inbox-one-read";
+ import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
+ import { compareTimestamps } from "../../lib/timestamps";
+ import type { InboxFilterField } from "../refs/page-routes";
+@@ -21,7 +22,7 @@ import {
+   rowType,
+   rowUrgency,
+ } from "./list-row";
+-import { INBOX_SECTIONS, type InboxSection, sectionOf, UNASSIGNED_FILTER_VALUE } from "./sections";
++import { INBOX_SECTIONS, type InboxSection, sectionOf } from "./sections";
+ import { isSnoozed } from "./snooze";
+ 
+ export interface InboxGroup {
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-page-fixture.tsx b/packages/dispatch/web/src/features/inbox/inbox-page-fixture.tsx
+index 42509675729c946b05b42c8386918b71561b5756..88c1d40696ee4daf04a71e8751117c1bb7bf558a 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-page-fixture.tsx
++++ b/packages/dispatch/web/src/features/inbox/inbox-page-fixture.tsx
+@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
+ 
+ import type { Commits } from "../../__tests__/commits";
+ import { api } from "../../api/client";
++import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "../../api/inbox-one-read";
+ import { inboxKey, inboxQuery } from "../../api/queries";
+ import { DispatchQueryClient } from "../../api/query-client";
+ import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
+@@ -25,7 +26,6 @@ import {
+ import { Inbox } from "./Inbox";
+ import { issueAsk, mockCommentThreadReads } from "./inbox-fixture";
+ import { type InboxRoute, parseInboxSearch } from "./inbox-route";
+-import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "../../api/inbox-one-read";
+ 
+ export function seedAsksReadBefore(client: QueryClient, asks: readonly InboxRow[]): void {
+   client.setQueryDefaults(inboxKey, { staleTime: Number.POSITIVE_INFINITY });
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-page.tsx b/packages/dispatch/web/src/features/inbox/inbox-page.tsx
+index ba064c9ccb21838b2045fb4312b83e052630d086..2cb9594c66aaac46db3368bf68d21d198592492c 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-page.tsx
++++ b/packages/dispatch/web/src/features/inbox/inbox-page.tsx
+@@ -1,9 +1,8 @@
+ import type { ReactNode } from "react";
+-
+-import { useInboxFillsViewport } from "./fills-viewport";
+-import { Inbox } from "./Inbox";
+ import { KeptEditsLine } from "../kept-edits/KeptEdits";
+ import { useDocumentTitle } from "../shell/useDocumentTitle";
++import { useInboxFillsViewport } from "./fills-viewport";
++import { Inbox } from "./Inbox";
+ 
+ export function InboxPage(): ReactNode {
+   useDocumentTitle("Inbox · Dispatch");
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-route.ts b/packages/dispatch/web/src/features/inbox/inbox-route.ts
+index 38104f430dbf94a2bdc1fe426a064b4d75ba8c3b..63770a71b387fcb964b1014c65f2a22889a514c2 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-route.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-route.ts
+@@ -1,5 +1,5 @@
+ import { useCallback, useEffect, useMemo } from "react";
+-
++import { EVERYONE_FILTER_VALUE } from "../../api/inbox-one-read";
+ import { INBOX_PATH } from "../../lib/app-route-paths";
+ import {
+   addressPath,
+@@ -25,7 +25,6 @@ import {
+   type InboxSort,
+   inboxFilterType,
+ } from "../refs/routes";
+-import { EVERYONE_FILTER_VALUE } from "./sections";
+ 
+ export interface InboxRoute {
+   agent?: string;
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-surface.tsx b/packages/dispatch/web/src/features/inbox/inbox-surface.tsx
+index 0136510ee3e1aba723f16003288adb0e4d5ead7b..05c72a3a973bfaa5507541bc74d9d5e38a2169db 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-surface.tsx
++++ b/packages/dispatch/web/src/features/inbox/inbox-surface.tsx
+@@ -1,2 +1,2 @@
+-export { InboxPage } from "./inbox-page";
+ export { InboxDrawer } from "./InboxDrawer";
++export { InboxPage } from "./inbox-page";
+diff --git a/packages/dispatch/web/src/features/inbox/mark-all.ts b/packages/dispatch/web/src/features/inbox/mark-all.ts
+index b3a53c92647bbb513036a48556779aa254d034d6..4cd31f1fe67056ca74b7c23f0aa68abc65b57b1d 100644
+--- a/packages/dispatch/web/src/features/inbox/mark-all.ts
++++ b/packages/dispatch/web/src/features/inbox/mark-all.ts
+@@ -2,6 +2,7 @@ import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
+ import { useQueryClient } from "@tanstack/react-query";
+ 
+ import { markInboxReadByTypeRequest, markInboxReadRequest } from "../../api/client";
++import { withUnreadTaken } from "../../api/inbox-one-read";
+ import {
+   inboxThreadsQuery,
+   myInboxCountQuery,
+@@ -16,7 +17,6 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+ import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
+ import type { InboxFilters } from "./grouping";
+ import { type InboxListRow, rowId } from "./list-row";
+-import { withUnreadTaken } from "../../api/inbox-one-read";
+ import { type InboxWriteScope, inboxWriteScope, inWriteScope, sameWriteScope } from "./write-scope";
+ 
+ export const MARK_ALL_REFUSED_TEXT = "Nothing was marked read.";
+diff --git a/packages/dispatch/web/src/features/inbox/preferences.ts b/packages/dispatch/web/src/features/inbox/preferences.ts
+index 7fdc5741e6a9f26d975be78fd81be21f7ddf2b55..23b5aeb3896941024a595fdbc0511192d38e788b 100644
+--- a/packages/dispatch/web/src/features/inbox/preferences.ts
++++ b/packages/dispatch/web/src/features/inbox/preferences.ts
+@@ -1,7 +1,6 @@
+ import { useState } from "react";
+-
+-import type { InboxGroupBy } from "../refs/routes";
+ import { useUserPreference } from "../../hooks/userPreference";
++import type { InboxGroupBy } from "../refs/routes";
+ import { DEFAULT_FOLDED_GROUPS } from "./grouping";
+ 
+ type FoldedByGrouping = Partial<Record<InboxGroupBy, readonly string[]>>;
+diff --git a/packages/dispatch/web/src/features/inbox/remembered-view.ts b/packages/dispatch/web/src/features/inbox/remembered-view.ts
+index b3ad6cf896c871ce71f7d198574f7e0fbbe766ce..40873cb4d4fecb02d54fc25af83699aa6e23962d 100644
+--- a/packages/dispatch/web/src/features/inbox/remembered-view.ts
++++ b/packages/dispatch/web/src/features/inbox/remembered-view.ts
+@@ -1,7 +1,6 @@
+ import { useCallback } from "react";
+-
+-import { INBOX_FILTER_FIELDS } from "../refs/page-routes";
+ import { useUserPreference } from "../../hooks/userPreference";
++import { INBOX_FILTER_FIELDS } from "../refs/page-routes";
+ import { buildInboxPath, type InboxRoute, parseInboxSearch } from "./inbox-route";
+ 
+ export type InboxNarrowing = Pick<InboxRoute, "assignees" | "filters" | "group" | "sort">;
+diff --git a/packages/dispatch/web/src/features/inbox/sections.test.ts b/packages/dispatch/web/src/features/inbox/sections.test.ts
+index 04dad999b8ae3932a4663488c5da6917b951e728..9c2d45a3bc1df451c2f92e7409a976a55eab5699 100644
+--- a/packages/dispatch/web/src/features/inbox/sections.test.ts
++++ b/packages/dispatch/web/src/features/inbox/sections.test.ts
+@@ -1,11 +1,11 @@
+ import { expect, test } from "bun:test";
+-
++import { UNASSIGNED_FILTER_VALUE } from "../../api/inbox-one-read";
+ import { replyRow } from "../threads/replies-fixture";
+ import { answerEntry, answeredAsk } from "./done-fixture";
+ import { filterCounts } from "./grouping";
+ import { issueAsk } from "./inbox-fixture";
+ import type { InboxListRow } from "./list-row";
+-import { inAssigneeFilter, isMine, sectionOf, UNASSIGNED_FILTER_VALUE } from "./sections";
++import { inAssigneeFilter, isMine, sectionOf } from "./sections";
+ 
+ const VIEWER = "alice";
+ 
+diff --git a/packages/dispatch/web/src/features/inbox/sections.ts b/packages/dispatch/web/src/features/inbox/sections.ts
+index f2309456ac6efbdf459ea6561fe4b2a4d0402287..959e5f9a60aae834bac49fb6306975728d7ef4e2 100644
+--- a/packages/dispatch/web/src/features/inbox/sections.ts
++++ b/packages/dispatch/web/src/features/inbox/sections.ts
+@@ -1,3 +1,4 @@
++import { UNASSIGNED_FILTER_VALUE } from "../../api/inbox-one-read";
+ import type { AskTurn } from "../../api/types";
+ import { askTurn } from "./ask-turn";
+ import { answeredWaitingOn, askWaitingOnPerson, type InboxListRow } from "./list-row";
+@@ -22,9 +23,6 @@ export function isUnassigned(row: InboxListRow): boolean {
+   return row.kind === "ask" && askWaitingOnPerson(row.ask) === null;
+ }
+ 
+-export const UNASSIGNED_FILTER_VALUE = "unassigned";
+-export const EVERYONE_FILTER_VALUE = "everyone";
+-
+ export function selectionKeepsThreads(selection: readonly string[], viewer: string): boolean {
+   return selection.length === 0 || selection.includes(viewer);
+ }
+diff --git a/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts b/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts
+index f5a23cc6689dbb96c98c5790f47d248672a4a624..99a665bdfc1c734a23ccd76ef9720d8a1afb2056 100644
+--- a/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts
++++ b/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts
+@@ -31,7 +31,9 @@ import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/f
+ import { useHeldThroughAnswer } from "../../components/held-press";
+ import { useFocusGrant } from "../../components/reader-acts";
+ import { useTooltips } from "../../components/tooltips";
++import { resetTextareaHistory } from "../../hooks/textarea-history";
+ import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
++import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
+ import { compareTimestamps } from "../../lib/timestamps";
+ import { TIMING_MARK } from "../../lib/timing-contract";
+ import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
+@@ -43,8 +45,6 @@ import {
+   type SharedDraft,
+   sharedDraftKey,
+ } from "../conversation/MentionField";
+-import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
+-import { resetTextareaHistory } from "../../hooks/textarea-history";
+ import {
+   type FormRefusalPress,
+   keptOfVersions,
+diff --git a/packages/dispatch/web/src/features/inbox/useAskThreadRead.ts b/packages/dispatch/web/src/features/inbox/useAskThreadRead.ts
+index 3021e34b90f7552db2cf2747ba88205e6bd656f4..40f576acf55d3a741b0b919bb4479c0b7e94f31e 100644
+--- a/packages/dispatch/web/src/features/inbox/useAskThreadRead.ts
++++ b/packages/dispatch/web/src/features/inbox/useAskThreadRead.ts
+@@ -1,16 +1,15 @@
+ import { useQuery, useQueryClient } from "@tanstack/react-query";
+ import { useEffect, useLayoutEffect } from "react";
+-
++import {
++  clearPendingAskThreadInvalidation,
++  hasPendingAskThreadInvalidation,
++} from "../../api/ask-thread-freshness";
+ import { replaceQueryData } from "../../api/query-client";
+ import type { Ask, AskRead } from "../../api/types";
+ import { getAskThread as readAskThread } from "../ask-body/ask-writes";
+ import { useReadsTogether } from "../refs/reference-reads-together";
+ import { askQuery, readTogetherOptions } from "../refs/reference-target";
+ import type { AskThreadQuery } from "./AskThread";
+-import {
+-  clearPendingAskThreadInvalidation,
+-  hasPendingAskThreadInvalidation,
+-} from "../../api/ask-thread-freshness";
+ 
+ interface UseAskThreadReadOptions {
+   readonly ask: Pick<Ask, "id" | "issue_key">;
+diff --git a/packages/dispatch/web/src/features/inbox/useInboxAsks.ts b/packages/dispatch/web/src/features/inbox/useInboxAsks.ts
+index e3cddf45776fcf7e95dc5bfe2b494b1b13d24105..b678b096a4e3f34ae38b35598b8e3c93c28827c2 100644
+--- a/packages/dispatch/web/src/features/inbox/useInboxAsks.ts
++++ b/packages/dispatch/web/src/features/inbox/useInboxAsks.ts
+@@ -1,8 +1,7 @@
+ import { keepPreviousData, partialMatchKey, useQuery, useQueryClient } from "@tanstack/react-query";
+ import { useCallback, useRef, useSyncExternalStore } from "react";
+-
+-import { inboxKey, inboxQuery, myInboxCountQuery } from "../../api/queries";
+ import { inboxWaitingOn } from "../../api/inbox-one-read";
++import { inboxKey, inboxQuery, myInboxCountQuery } from "../../api/queries";
+ 
+ export function useInboxReads(): number {
+   const queryClient = useQueryClient();
+diff --git a/packages/dispatch/web/src/features/inbox/useInboxCount.ts b/packages/dispatch/web/src/features/inbox/useInboxCount.ts
+index 3a832aa54d6098e57b344df79e8976eb1a2da590..d050a69f015f0b5afa08103615ac7324766ad895 100644
+--- a/packages/dispatch/web/src/features/inbox/useInboxCount.ts
++++ b/packages/dispatch/web/src/features/inbox/useInboxCount.ts
+@@ -9,7 +9,12 @@ import {
+ } from "@tanstack/react-query";
+ import { useCallback, useContext, useSyncExternalStore } from "react";
+ import { UNSAFE_LocationContext } from "react-router-dom";
+-
++import {
++  type CredentialRequests,
++  credentialPendingQuery,
++  credentialRequestsOf,
++} from "../../api/credential-pending";
++import { INBOX_WAITING_ON_ANYONE } from "../../api/inbox-one-read";
+ import {
+   inboxKey,
+   inboxQuery,
+@@ -20,13 +25,7 @@ import {
+ } from "../../api/queries";
+ import type { CredentialPendingRow } from "../../api/types";
+ import { isHuman, useIsHuman } from "../../hooks/useIsHuman";
+-import {
+-  type CredentialRequests,
+-  credentialPendingQuery,
+-  credentialRequestsOf,
+-} from "../../api/credential-pending";
+ import { routeIsInbox } from "../refs/page-routes";
+-import { INBOX_WAITING_ON_ANYONE } from "../../api/inbox-one-read";
+ 
+ const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
+ 
+diff --git a/packages/dispatch/web/src/features/inbox/useInboxDismiss.ts b/packages/dispatch/web/src/features/inbox/useInboxDismiss.ts
+index e86ca70ec3da9c1bf4ebf2a23c25429c071702d1..beee8a6726a62c98d645f55661bd99c6124c7c03 100644
+--- a/packages/dispatch/web/src/features/inbox/useInboxDismiss.ts
++++ b/packages/dispatch/web/src/features/inbox/useInboxDismiss.ts
+@@ -7,6 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
+ import { useState } from "react";
+ 
+ import { inboxDismissByTypeRequest, inboxDismissRequest } from "../../api/client";
++import { withUnreadTaken } from "../../api/inbox-one-read";
+ import {
+   dismissedThreadsQuery,
+   inboxThreadsQuery,
+@@ -29,7 +30,6 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+ import { type KeptEnding, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
+ import type { InboxFilters } from "./grouping";
+ import { type InboxListRow, rowId } from "./list-row";
+-import { withUnreadTaken } from "../../api/inbox-one-read";
+ import { type InboxWriteScope, inboxWriteScope, inWriteScope } from "./write-scope";
+ 
+ export interface InboxDismissRow {
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueMargin.test.tsx b/packages/dispatch/web/src/features/issue-page/IssueMargin.test.tsx
+index 35c9fee1238b288afb43cdd35b105ffe059678ab..2c5f526e02e0e0aa93ed9563e39376962b812294 100644
+--- a/packages/dispatch/web/src/features/issue-page/IssueMargin.test.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueMargin.test.tsx
+@@ -45,6 +45,7 @@ import type {
+   ReferenceTargets,
+   UserState,
+ } from "../../api/types";
++import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { pageFailedText } from "../../theme/classes";
+ import { linkText, pageInkText } from "../../theme/shell-classes";
+ import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
+@@ -68,7 +69,6 @@ import type { ReferencedByPage } from "../refs/referenced-by-pages";
+ import { buildDispatchReference } from "../refs/routes";
+ import { KeymapProvider } from "../shell/KeymapProvider";
+ import { appKeymap, useKeymapScope } from "../shell/keymap";
+-import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+ import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
+ import { blockedByControlName, referencedByControlName } from "./details-names";
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx b/packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx
+index b2a56650f2dab958574ebe64d9e405f18934eafd..1e96c9ad8e16ff6c18e311a7d15d3b946428a6dd 100644
+--- a/packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx
+@@ -3,10 +3,10 @@ import { hearPresses, InlineTextarea } from "@legion/design/ui";
+ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+ 
+ import { inputMethodKey } from "../../hooks/inputMethodKey";
++import { useTextareaHistory } from "../../hooks/textarea-history";
++import { takeNormalized } from "../../lib/textarea-edit";
+ import { borderStrongHover, focusWithinBorder } from "../../theme/classes";
+ import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
+-import { takeNormalized } from "../../lib/textarea-edit";
+-import { useTextareaHistory } from "../../hooks/textarea-history";
+ import type { IssueDrafts } from "../issue/useIssueDrafts";
+ import { authorText } from "./page-structure";
+ import { CONTROL_LABELS } from "./page-words";
+diff --git a/packages/dispatch/web/src/features/issue-page/choice.test.tsx b/packages/dispatch/web/src/features/issue-page/choice.test.tsx
+index 3902b20a9cc333a333470283a4e09353599c91ec..1ee2ae60db7495a6134942fd1e4191682ac77cec 100644
+--- a/packages/dispatch/web/src/features/issue-page/choice.test.tsx
++++ b/packages/dispatch/web/src/features/issue-page/choice.test.tsx
+@@ -6,8 +6,8 @@ import type { ReactElement, ReactNode } from "react";
+ import { MemoryRouter } from "react-router-dom";
+ 
+ import { whoAmIQuery } from "../../api/queries";
+-import { treeRowPath } from "../refs/page-routes";
+ import { userPreferenceStorageKey } from "../../hooks/userPreference";
++import { treeRowPath } from "../refs/page-routes";
+ import { drawnIssuePage, useIssuePageChoice } from "./choice";
+ 
+ const ALICE_KEY = userPreferenceStorageKey("alice", "issue.page");
+diff --git a/packages/dispatch/web/src/features/issue-page/choice.ts b/packages/dispatch/web/src/features/issue-page/choice.ts
+index 914b89315449f407efb74d3ddcd1c8ae32fefd27..f75e4b9f1d68e5c741c7bb31f93390bbb21ef231 100644
+--- a/packages/dispatch/web/src/features/issue-page/choice.ts
++++ b/packages/dispatch/web/src/features/issue-page/choice.ts
+@@ -3,8 +3,8 @@ import { useCallback } from "react";
+ import { useLocation } from "react-router-dom";
+ 
+ import { whoAmIQuery } from "../../api/queries";
+-import { conversationIsTree } from "../refs/page-routes";
+ import { useUserPreference } from "../../hooks/userPreference";
++import { conversationIsTree } from "../refs/page-routes";
+ import { newPageIssue } from "./new-page-parameter";
+ import type { IssuePageChoice } from "./stored-choice";
+ 
+diff --git a/packages/dispatch/web/src/features/issue-page/details-more.test.tsx b/packages/dispatch/web/src/features/issue-page/details-more.test.tsx
+index d7ecab6942ba09eea9e3094a3bccca86fe12b405..25295198ce8c39a1b9fa431e2b665ca8bddcd560 100644
+--- a/packages/dispatch/web/src/features/issue-page/details-more.test.tsx
++++ b/packages/dispatch/web/src/features/issue-page/details-more.test.tsx
+@@ -57,6 +57,7 @@ import type {
+   UserState,
+ } from "../../api/types";
+ import { abortOnReaderAct } from "../../components/reader-acts";
++import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
+ import {
+   answeredWithErrorGuidance,
+@@ -78,7 +79,6 @@ import { KeymapProvider } from "../shell/KeymapProvider";
+ import { useKeymapScope } from "../shell/keymap";
+ import { focusPageMain } from "../shell/roving";
+ import { dialogOpen } from "../shell/useDialog";
+-import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { stepRecord } from "../steps/step-record-fixture";
+ import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+ import { writesOf } from "../writes/write-store";
+diff --git a/packages/dispatch/web/src/features/issue-page/threads/MessageBox.tsx b/packages/dispatch/web/src/features/issue-page/threads/MessageBox.tsx
+index c4ac6e7fdc5126afee12462bd57fdcdb92ea2e17..2329ecc95f59db9ffa123dba1a08a46004b7a0b5 100644
+--- a/packages/dispatch/web/src/features/issue-page/threads/MessageBox.tsx
++++ b/packages/dispatch/web/src/features/issue-page/threads/MessageBox.tsx
+@@ -14,13 +14,13 @@ import {
+ } from "../../../components/held-press";
+ import { inputMethodKey } from "../../../hooks/inputMethodKey";
+ import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
++import { resetTextareaHistory, useTextareaHistory } from "../../../hooks/textarea-history";
+ import { useSending } from "../../../hooks/useSending";
+ import { pageComposer, pageFailedText, pageLineField, pageSend } from "../../../theme/classes";
+ import { pageMutedText } from "../../../theme/shell-classes";
+ import { composerNameOf } from "../../conversation/composer-names";
+ import { deliveryModesOf } from "../../conversation/delivery";
+ import { deliveryPlan } from "../../conversation/send-request";
+-import { resetTextareaHistory, useTextareaHistory } from "../../../hooks/textarea-history";
+ import { textareaListNewline } from "../../conversation/textarea-list-keys";
+ import { textareaListKey } from "../../conversation/textarea-list-tab";
+ import { useUnsentDrafts } from "../../conversation/unsent-drafts";
+diff --git a/packages/dispatch/web/src/features/issue/CreateIssueDialog.tsx b/packages/dispatch/web/src/features/issue/CreateIssueDialog.tsx
+index 0895c2a830fde9bfe9549d660e210f342e1a86e6..828a7aa3469f18b8e5b97de50091166594fa5bc1 100644
+--- a/packages/dispatch/web/src/features/issue/CreateIssueDialog.tsx
++++ b/packages/dispatch/web/src/features/issue/CreateIssueDialog.tsx
+@@ -20,6 +20,7 @@ import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/
+ import { MultiSelect } from "../../components/MultiSelect";
+ import { QueryError } from "../../components/QueryError";
+ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
++import { resetTextareaHistory } from "../../hooks/textarea-history";
+ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+ import { textPrimaryOnSurface } from "../../theme/classes";
+ import {
+@@ -31,7 +32,6 @@ import {
+   textSecondaryOnSurface,
+ } from "../../theme/shell-classes";
+ import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+-import { resetTextareaHistory } from "../../hooks/textarea-history";
+ import { useProjectHere } from "../conversation-tree/tree-here";
+ import { buildIssuePath } from "../refs/page-routes";
+ import { type EarlyWords, useTakeCaret } from "../shell/early-words";
+diff --git a/packages/dispatch/web/src/features/issue/DueDateControl.test.tsx b/packages/dispatch/web/src/features/issue/DueDateControl.test.tsx
+index 8703b28fb94a0468b78d80160bff8125a54acb11..274fce353173535009cadd5f1c5202ece8d06001 100644
+--- a/packages/dispatch/web/src/features/issue/DueDateControl.test.tsx
++++ b/packages/dispatch/web/src/features/issue/DueDateControl.test.tsx
+@@ -12,11 +12,11 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+ import { userOnFakeClock } from "../../__tests__/user";
+ import { ApiError, NetworkError } from "../../api/client";
+ import type { Issue, IssueDetails } from "../../api/types";
++import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
+ import { NoTooltips } from "../issue-page/NoTooltips";
+ import { CONTROL_LABELS } from "../issue-page/page-words";
+ import { issue as marginIssue } from "../margin/margin-fixture";
+-import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+ import { writesOf } from "../writes/write-store";
+ import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./DueDateControl";
+diff --git a/packages/dispatch/web/src/features/issue/HeaderDetails.tsx b/packages/dispatch/web/src/features/issue/HeaderDetails.tsx
+index 5cac57d350f11e6151e3ae91d40e98f13e10fa6a..438dfdac7863c1e0becd7aff1eb394c875aca4b2 100644
+--- a/packages/dispatch/web/src/features/issue/HeaderDetails.tsx
++++ b/packages/dispatch/web/src/features/issue/HeaderDetails.tsx
+@@ -9,9 +9,8 @@ import {
+   useRef,
+   useState,
+ } from "react";
+-
+-import { borderDefault, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+ import { useUserPreference } from "../../hooks/userPreference";
++import { borderDefault, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+ 
+ interface RefusedRow {
+   readonly label: string;
+diff --git a/packages/dispatch/web/src/features/margin/ThreadCard.test.tsx b/packages/dispatch/web/src/features/margin/ThreadCard.test.tsx
+index 9e4e7dcfa0a06d76e5fbf1f4934a27a88a1b08b6..8629705f6df600649fe41ea64a2363e6834ee360 100644
+--- a/packages/dispatch/web/src/features/margin/ThreadCard.test.tsx
++++ b/packages/dispatch/web/src/features/margin/ThreadCard.test.tsx
+@@ -31,11 +31,11 @@ import {
+ import { ApiError, api, commentBodyRequest } from "../../api/client";
+ import type { Comment, DisplayTree } from "../../api/types";
+ import { TurnFirstScreen } from "../../components/turn-first-screen";
++import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { heldSends } from "../conversation/held-sends";
+ import { saveCommentEdit } from "../conversation/send-request";
+ import { unsentDraftsOf } from "../conversation/unsent-drafts";
+ import { warmMarkdownRenderer } from "../refs/markdown-engine";
+-import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { seedUnread } from "../threads/replies-fixture";
+ import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
+ import { marginReplySendKey } from "./margin-context";
+diff --git a/packages/dispatch/web/src/features/margin/useMarginLayout.test.tsx b/packages/dispatch/web/src/features/margin/useMarginLayout.test.tsx
+index 8d693666fe436b392110e95630d4f4b005f8c163..46608b52e941e6010d43da97a7220d0b205b0f43 100644
+--- a/packages/dispatch/web/src/features/margin/useMarginLayout.test.tsx
++++ b/packages/dispatch/web/src/features/margin/useMarginLayout.test.tsx
+@@ -5,9 +5,9 @@ import type { ReactNode } from "react";
+ import { MemoryRouter } from "react-router-dom";
+ 
+ import { whoAmIQuery } from "../../api/queries";
++import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { useIssuePageChoice } from "../issue-page/choice";
+ import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
+-import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { DESKTOP_WIDTH, stubViewport } from "./margin-fixture";
+ import { useMarginLayout } from "./useMarginLayout";
+ 
+diff --git a/packages/dispatch/web/src/features/project/IssueBoard.test.tsx b/packages/dispatch/web/src/features/project/IssueBoard.test.tsx
+index bbe91500c909bbdfdf3655b3a1c6bcd12be3fafe..34b97f364c92c71816e0a63587c4cb6e67710698 100644
+--- a/packages/dispatch/web/src/features/project/IssueBoard.test.tsx
++++ b/packages/dispatch/web/src/features/project/IssueBoard.test.tsx
+@@ -56,6 +56,7 @@ import type {
+   UserState,
+ } from "../../api/types";
+ import { pressLive, pressOfWrite } from "../../components/focus-place";
++import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { runningAgent } from "../credentials/agent-fixture";
+ import { issuePriority } from "../issue/issue-priority";
+ import {
+@@ -69,7 +70,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
+ import { KeymapProvider } from "../shell/KeymapProvider";
+ import { appKeymap } from "../shell/keymap";
+ import { useDialog } from "../shell/useDialog";
+-import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { stoppedWriteNote } from "../writes/keyed-write";
+ import { issueStatuses } from "./board-model";
+ import { staleBoardMessage, useBoardMoves } from "./board-moves";
+diff --git a/packages/dispatch/web/src/features/project/IssueBoard.tsx b/packages/dispatch/web/src/features/project/IssueBoard.tsx
+index 53e1d0a6f475d1689d882bb64933da1a2efadb2f..2f00b843c83741ce0fe01d6855e11e054b4ed464 100644
+--- a/packages/dispatch/web/src/features/project/IssueBoard.tsx
++++ b/packages/dispatch/web/src/features/project/IssueBoard.tsx
+@@ -39,10 +39,12 @@ import { IssueCard } from "../../components/list/IssueCard";
+ import { OpenedLabelsContext } from "../../components/list/labels";
+ import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
+ import { StatusPill } from "../../components/list/status";
++import { issueIsUnread } from "../../components/list/UnreadDot";
+ import { MultiSelect } from "../../components/MultiSelect";
+ import { Pill } from "../../components/Pill";
+ import { type RowHeights, RowWindow, useWindowRow } from "../../components/RowWindow";
+ import { useNestedPanels } from "../../components/useNestedPanels";
++import { useUserPreference } from "../../hooks/userPreference";
+ import { copyText } from "../../lib/clipboard";
+ import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+ import { usePageAddress } from "../../lib/page-address";
+@@ -62,7 +64,6 @@ import { closeRefPreview } from "../refs/RefPreview";
+ import { buildDispatchReference } from "../refs/routes";
+ import { useKeymap, useKeymapScope } from "../shell/keymap";
+ import { closestMatching, focusOnDocument } from "../shell/roving";
+-import { useUserPreference } from "../../hooks/userPreference";
+ import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
+ import { useBoardCellRead } from "./board-cell-read";
+ import { useBoardClaimRoster } from "./board-claim-roster";
+@@ -93,7 +94,6 @@ import { useBoardMoves } from "./board-moves";
+ import { CollapsedColumn } from "./CollapsedColumn";
+ import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
+ import { useIssueFilters } from "./issue-filters";
+-import { issueIsUnread } from "../../components/list/UnreadDot";
+ import { usePriorityPick } from "./usePriorityPick";
+ 
+ const boardCollisionDetection: CollisionDetection = (args) => {
+diff --git a/packages/dispatch/web/src/features/project/IssuesTable.tsx b/packages/dispatch/web/src/features/project/IssuesTable.tsx
+index 75c249ac751f3764e79404a8d009e1f8aa4c3682..ea5c6b023300b9713283d30f5be49126128a13da 100644
+--- a/packages/dispatch/web/src/features/project/IssuesTable.tsx
++++ b/packages/dispatch/web/src/features/project/IssuesTable.tsx
+@@ -32,6 +32,7 @@ import { IssueRow } from "../../components/list/IssueRow";
+ import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
+ import { OpenedLabelsContext } from "../../components/list/labels";
+ import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
++import { issueIsUnread } from "../../components/list/UnreadDot";
+ import type { PagerOptions } from "../../components/Pager";
+ import { useLastMarkedPlace } from "../../components/SelectionBar";
+ import { TABLE_FRAME_MARK } from "../../components/table-keys";
+@@ -104,7 +105,6 @@ import {
+ } from "./issues-table-page";
+ import { GroupRow } from "./issues-table-rows";
+ import { useTableView } from "./issues-table-view";
+-import { issueIsUnread } from "../../components/list/UnreadDot";
+ import { usePriorityPick } from "./usePriorityPick";
+ 
+ const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
+diff --git a/packages/dispatch/web/src/features/project/ProjectPage.tsx b/packages/dispatch/web/src/features/project/ProjectPage.tsx
+index f5423ad04e5b1cc4037fe0acc3e4c1c3561c9b5b..85d8987ce2921e8bb7bd4bf604e5b18e60847afd 100644
+--- a/packages/dispatch/web/src/features/project/ProjectPage.tsx
++++ b/packages/dispatch/web/src/features/project/ProjectPage.tsx
+@@ -24,6 +24,7 @@ import { QueryError } from "../../components/QueryError";
+ import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
+ import { type TabDefinition, Tabs } from "../../components/Tabs";
+ import { useIsHuman } from "../../hooks/useIsHuman";
++import { useUserPreference } from "../../hooks/userPreference";
+ import { pressNow } from "../../lib/first-load";
+ import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
+ import {
+@@ -52,7 +53,6 @@ import { importWhenOnline } from "../shell/DeploymentResilience";
+ import { useKeymap, useKeymapScope } from "../shell/keymap";
+ import { NotFoundPage } from "../shell/NotFoundPage";
+ import { useDocumentTitle } from "../shell/useDocumentTitle";
+-import { useUserPreference } from "../../hooks/userPreference";
+ import { DocumentList } from "./DocumentList";
+ import { IssueBoard } from "./IssueBoard";
+ import { LateAccessPanel } from "./LateAccessPanel";
+diff --git a/packages/dispatch/web/src/features/project/issues-table-columns.tsx b/packages/dispatch/web/src/features/project/issues-table-columns.tsx
+index 5138751e9062fa980b87f1da468f7a7245de7519..ae95650d1fcc4232bac6c4d97bfdb2a6fec6138e 100644
+--- a/packages/dispatch/web/src/features/project/issues-table-columns.tsx
++++ b/packages/dispatch/web/src/features/project/issues-table-columns.tsx
+@@ -9,6 +9,7 @@ import { ClaimChip } from "../../components/list/holder";
+ import { LabelsGroup } from "../../components/list/labels";
+ import { PriorityControl } from "../../components/list/priority";
+ import { StatusPill } from "../../components/list/status";
++import { issueIsUnread, UnreadDot } from "../../components/list/UnreadDot";
+ import { TruncatedText } from "../../components/TruncatedText";
+ import type { LayoutColumns } from "../../components/table-layout";
+ import { issueNumber, issueProject } from "../../lib/issue-key";
+@@ -40,7 +41,6 @@ import {
+   type Item,
+   matchesFilters,
+ } from "./issues-table-model";
+-import { issueIsUnread, UnreadDot } from "../../components/list/UnreadDot";
+ 
+ declare module "@tanstack/react-table" {
+   interface ColumnMeta<TData extends RowData, TValue> {
+diff --git a/packages/dispatch/web/src/features/search/NewIssueOffer.test.tsx b/packages/dispatch/web/src/features/search/NewIssueOffer.test.tsx
+index 1315ac4bfd7a74cf82a13e02e12b561141db4faa..f535e245529dcc868a54f3926e67ff9d55227ac0 100644
+--- a/packages/dispatch/web/src/features/search/NewIssueOffer.test.tsx
++++ b/packages/dispatch/web/src/features/search/NewIssueOffer.test.tsx
+@@ -12,11 +12,11 @@ import { userOnFakeClock } from "../../__tests__/user";
+ import { ApiError, api, NetworkError } from "../../api/client";
+ import { whoAmIQuery } from "../../api/queries";
+ import type { ArtifactUploadResponse, Issue, Message } from "../../api/types";
++import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+ import { warmMarkdownRenderer } from "../refs/markdown-engine";
+ import { KeymapProvider } from "../shell/KeymapProvider";
+ import { ShellSearch } from "../shell/ShellDialogs";
+-import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { stoppedWriteNote } from "../writes/keyed-write";
+ import { searchAnswer } from "./search-fixture";
+ 
+diff --git a/packages/dispatch/web/src/features/search/SendToAgentOffer.test.tsx b/packages/dispatch/web/src/features/search/SendToAgentOffer.test.tsx
+index 817240b450596081b4498aa7e7f7eedf09eadf1f..0188c65e25ef60bb596243ac04960f59780fce36 100644
+--- a/packages/dispatch/web/src/features/search/SendToAgentOffer.test.tsx
++++ b/packages/dispatch/web/src/features/search/SendToAgentOffer.test.tsx
+@@ -15,13 +15,13 @@ import { eventRefreshTargets } from "../../api/event-refresh";
+ import { issueQuery, whoAmIQuery } from "../../api/queries";
+ import { refreshQueries } from "../../api/query-refresh";
+ import type { IssueClaim, IssueDetails, Message, SearchResult } from "../../api/types";
++import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
+ import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+ import { warmMarkdownRenderer } from "../refs/markdown-engine";
+ import { KeymapProvider } from "../shell/KeymapProvider";
+ import { ShellSearch } from "../shell/ShellDialogs";
+-import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { stoppedWriteNote } from "../writes/keyed-write";
+ import { SEND_TO_AGENT_OPTION_ID } from "./SendToAgentOffer";
+ import { searchAnswer } from "./search-fixture";
+diff --git a/packages/dispatch/web/src/features/search/recents.test.tsx b/packages/dispatch/web/src/features/search/recents.test.tsx
+index 7c6c7ea07af85489b336505eff324195487913d1..a7fece1ec956d0e77a27ef896ec7b7753fadaa81 100644
+--- a/packages/dispatch/web/src/features/search/recents.test.tsx
++++ b/packages/dispatch/web/src/features/search/recents.test.tsx
+@@ -7,10 +7,10 @@ import { MemoryRouter } from "react-router-dom";
+ import { api } from "../../api/client";
+ import { issueQuery } from "../../api/queries";
+ import type { Artifact, IssueDetails } from "../../api/types";
++import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { projectArtifactQuery } from "../document/useProjectArtifact";
+ import { artifact, issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+-import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { readRecents, useRecordRecents } from "./recents";
+ 
+ const shell = { draws: 0 };
+diff --git a/packages/dispatch/web/src/features/search/recents.ts b/packages/dispatch/web/src/features/search/recents.ts
+index 7ec09f2d4be9be8b4a2dd3261cf8e3173d19f6ab..01ae1150034dd1a6639634867140123d17c3f23c 100644
+--- a/packages/dispatch/web/src/features/search/recents.ts
++++ b/packages/dispatch/web/src/features/search/recents.ts
+@@ -3,6 +3,7 @@ import { useEffect } from "react";
+ 
+ import { issueQuery, whoAmIQuery } from "../../api/queries";
+ import type { Artifact, IssueDetails } from "../../api/types";
++import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ import { usePageAddress } from "../../lib/page-address";
+ import { useThreadsHere } from "../conversation-tree/tree-here";
+ import { projectArtifactQuery } from "../document/useProjectArtifact";
+@@ -13,7 +14,6 @@ import {
+   documentRouteOf,
+   parseIssuePath,
+ } from "../refs/page-routes";
+-import { userPreferenceStorageKey } from "../../hooks/userPreference";
+ 
+ export const RECENT_LIMIT = 8;
+ 
+diff --git a/packages/dispatch/web/src/features/settings/SettingsPage.tsx b/packages/dispatch/web/src/features/settings/SettingsPage.tsx
+index 6f5850c0efac18c756829e2f75d18037948c2530..cb6551b16a231abe8fa3812628e9f5d837735597 100644
+--- a/packages/dispatch/web/src/features/settings/SettingsPage.tsx
++++ b/packages/dispatch/web/src/features/settings/SettingsPage.tsx
+@@ -1,12 +1,11 @@
+ import { useQuery } from "@tanstack/react-query";
+ import { lazy, type ReactNode, Suspense, useEffect, useRef } from "react";
+ import { useLocation } from "react-router-dom";
+-
++import { credentialPendingQuery } from "../../api/credential-pending";
+ import { meQuery } from "../../api/queries";
+ import { PageTitle } from "../../components/PageHeader";
+ import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
+ import { GrantsSection } from "../credentials/GrantsSection";
+-import { credentialPendingQuery } from "../../api/credential-pending";
+ import { SignInsSection } from "../credentials/SignInsSection";
+ import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
+ import { placeInView, whereTheReaderIs } from "../doc/readers-place";
+diff --git a/packages/dispatch/web/src/features/sidebar/Sidebar.tsx b/packages/dispatch/web/src/features/sidebar/Sidebar.tsx
+index 7590a83bc29a9e4c6c56c0cd9dc178ce6d24e7be..8fab6c1a4cbe5a43110f8e39fc9fa5bc60d71224 100644
+--- a/packages/dispatch/web/src/features/sidebar/Sidebar.tsx
++++ b/packages/dispatch/web/src/features/sidebar/Sidebar.tsx
+@@ -12,8 +12,8 @@ import {
+   userAgentStateQuery,
+ } from "../../api/queries";
+ import type { Project } from "../../api/types";
+-import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
+ import { heldPress } from "../../components/held-press";
++import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
+ import { useLiveViews } from "../agent-view/live-views";
+ import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
+ import { unreadRepliesLabel } from "../agents/unread";
+diff --git a/packages/dispatch/web/src/hooks/textarea-history.test.tsx b/packages/dispatch/web/src/hooks/textarea-history.test.tsx
+index 5b246a0860d48b63b8ff3f2970f0bf34ced0bdbd..65e1ddf899fed4f89b1a164cd8b49ee5072d7e23 100644
+--- a/packages/dispatch/web/src/hooks/textarea-history.test.tsx
++++ b/packages/dispatch/web/src/hooks/textarea-history.test.tsx
+@@ -4,12 +4,6 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
+ import userEvent from "@testing-library/user-event";
+ 
+ import { writeTriggerPick } from "../features/agent-view/ReferenceTriggers";
+-import {
+-  appendToDraft,
+-  HOST_WRITES_ATTRIBUTE,
+-  replaceInTextarea,
+-  takeNormalized,
+-} from "../lib/textarea-edit";
+ import {
+   announce,
+   box,
+@@ -29,6 +23,12 @@ import {
+   typeLate,
+   withInsertText,
+ } from "../features/conversation/textarea-history-fixture";
++import {
++  appendToDraft,
++  HOST_WRITES_ATTRIBUTE,
++  replaceInTextarea,
++  takeNormalized,
++} from "../lib/textarea-edit";
+ 
+ const START = Math.ceil(performance.timeOrigin) + 1000;
+ 
+diff --git a/packages/dispatch/web/src/hooks/textarea-history.ts b/packages/dispatch/web/src/hooks/textarea-history.ts
+index 36afb1c5e7951e99d9f1fd58617f75c79b12b046..fd54011c773c697b13ef438504d2d10eee39a827 100644
+--- a/packages/dispatch/web/src/hooks/textarea-history.ts
++++ b/packages/dispatch/web/src/hooks/textarea-history.ts
+@@ -6,8 +6,6 @@ import {
+   undoKeyOf,
+ } from "@legion/proof-editor/textarea-history";
+ import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
+-
+-import { inputMethodKey } from "./inputMethodKey";
+ import {
+   forgetHostEdits,
+   nativeEditOf,
+@@ -17,6 +15,7 @@ import {
+   selectionOf,
+   takeHostEdits,
+ } from "../lib/textarea-edit";
++import { inputMethodKey } from "./inputMethodKey";
+ 
+ const CARET_KEYS: Record<string, true> = {
+   ArrowDown: true,
+diff --git a/packages/dispatch/web/src/route-table.test.ts b/packages/dispatch/web/src/route-table.test.ts
+index 090b470394e71f4bb795b792205d375cdf2fd93c..1460d9d678393128d6f9d4975336678e05c915ee 100644
+--- a/packages/dispatch/web/src/route-table.test.ts
++++ b/packages/dispatch/web/src/route-table.test.ts
+@@ -10,10 +10,9 @@ import {
+   useNavigate,
+   useNavigationType,
+ } from "react-router-dom";
+-
+-import { INBOX_PATH } from "./lib/app-route-paths";
+ import { buildInboxPath } from "./features/inbox/inbox-route";
+ import { InboxPage } from "./features/inbox/inbox-surface";
++import { INBOX_PATH } from "./lib/app-route-paths";
+ import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
+ import { preloadRoute, routeAt } from "./route-loaders";
+ import { RouteRedirect } from "./route-redirect";

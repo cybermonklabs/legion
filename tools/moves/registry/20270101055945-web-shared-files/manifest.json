@@ -1,0 +1,58 @@
+{
+  "id": "20270101055945-web-shared-files",
+  "kind": "file_rename",
+  "sources": [
+    "packages/dispatch/web/src/features/conversation/textarea-edit.ts",
+    "packages/dispatch/web/src/features/conversation/textarea-history.ts",
+    "packages/dispatch/web/src/features/conversation/textarea-history.test.tsx",
+    "packages/dispatch/web/src/features/project/UnreadDot.tsx",
+    "packages/dispatch/web/src/app-route-paths.ts",
+    "packages/dispatch/web/src/inbox-page.tsx",
+    "packages/dispatch/web/src/features/shell/userPreference.ts",
+    "packages/dispatch/web/src/features/shell/userPreference.test.tsx",
+    "packages/dispatch/web/src/features/shell/useKeyboardFit.ts",
+    "packages/dispatch/web/src/features/shell/useKeyboardFit.test.tsx",
+    "packages/dispatch/web/src/features/inbox/ask-thread-freshness.ts",
+    "packages/dispatch/web/src/features/inbox/one-read.ts",
+    "packages/dispatch/web/src/features/inbox/one-read.test.ts",
+    "packages/dispatch/web/src/features/credentials/pending.ts",
+    "packages/dispatch/web/src/features/credentials/pending.test.tsx",
+    "packages/dispatch/web/src/features/delivery/lib/applyDelta.ts",
+    "packages/dispatch/web/src/features/delivery/lib/applyDelta.test.ts",
+    "packages/dispatch/web/src/features/shell/useQueriesOnScreen.ts",
+    "packages/dispatch/web/src/features/shell/useQueriesOnScreen.test.ts"
+  ],
+  "destinations": [
+    "packages/dispatch/web/src/lib/textarea-edit.ts",
+    "packages/dispatch/web/src/hooks/textarea-history.ts",
+    "packages/dispatch/web/src/hooks/textarea-history.test.tsx",
+    "packages/dispatch/web/src/components/list/UnreadDot.tsx",
+    "packages/dispatch/web/src/lib/app-route-paths.ts",
+    "packages/dispatch/web/src/features/inbox/inbox-page.tsx",
+    "packages/dispatch/web/src/hooks/userPreference.ts",
+    "packages/dispatch/web/src/hooks/userPreference.test.tsx",
+    "packages/dispatch/web/src/hooks/useKeyboardFit.ts",
+    "packages/dispatch/web/src/hooks/useKeyboardFit.test.tsx",
+    "packages/dispatch/web/src/api/ask-thread-freshness.ts",
+    "packages/dispatch/web/src/api/inbox-one-read.ts",
+    "packages/dispatch/web/src/api/inbox-one-read.test.ts",
+    "packages/dispatch/web/src/api/credential-pending.ts",
+    "packages/dispatch/web/src/api/credential-pending.test.tsx",
+    "packages/dispatch/web/src/api/applyDelta.ts",
+    "packages/dispatch/web/src/api/applyDelta.test.ts",
+    "packages/dispatch/web/src/hooks/useQueriesOnScreen.ts",
+    "packages/dispatch/web/src/hooks/useQueriesOnScreen.test.ts"
+  ],
+  "non_go_targets": [
+    "packages/dispatch/e2e/textarea-undo.e2e.ts",
+    "packages/dispatch/web/src/route-data.ts"
+  ],
+  "symbols": {
+    "features/conversation/textarea-history.ts": "hooks/textarea-history.ts",
+    "inbox-page.tsx": "features/inbox/inbox-page.tsx"
+  },
+  "reads": ["packages/dispatch/**"],
+  "writes": ["packages/dispatch/**"],
+  "patches": ["diffs/import-order.diff"],
+  "patches_base": "fb7544ef2bd6a0e372bad917fc496baa2d66cd99"
+}
