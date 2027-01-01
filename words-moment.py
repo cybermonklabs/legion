@@ -13,7 +13,7 @@ pairs = [l.split('\t') for l in psql("with w as (select o.n, u.lexeme as word, p
 project = psql("select project_key from public.artifacts where kind = 'doc' group by 1 order by count(*) desc limit 1").strip(); last = '2027-01-02T00:00:00Z'
 ask = lambda text, project='': dict(query=text, target='/x?q=x' + ('&project=' + project if project else ''), as_of=last, n='moment')
 asked = [('one word', ask(common[0])), ('one word, less common', ask(common[39])), ('two words', ask(common[10] + ' ' + common[20])), ('one of two words', ask(common[30] + ' or ' + common[35])), ('a word and one left out', ask(common[5] + ' -' + common[15]))] + [(f'a phrase {i + 1}', ask('"' + ' '.join(x) + '"', project if i == 3 else '')) for i, x in enumerate(pairs)]
-FORMS_ = ['V', 'F', 'H', 'G', 'Z']; seen = {f: [0, 0, 0] for f in FORMS_}; moments = with_behind = hit = most = found = 0; numbers_seen = set(); ending = threading.Event(); errors = []
+FORMS_ = ['V', 'F', 'H', 'G', 'P', 'Z']; seen = {f: [0, 0, 0] for f in FORMS_}; moments = with_behind = hit = most = found = 0; numbers_seen = set(); ending = threading.Event(); errors = []
 def writer(k):
     pick = random.Random(k); p = subprocess.Popen(['psql', dsn, '-XqAt'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True); i = k * 1000003
     drain = threading.Thread(target=lambda: [errors.append(re.sub(r'[^A-Za-z ]+', ' ', l)[:90]) for l in p.stderr if 'ERROR' in l]); drain.start()
@@ -23,6 +23,8 @@ def moment(r):
     both = lambda x: prepared(x, r, "select coalesce(jsonb_object_agg(m.id::text, jsonb_build_array(m.r::text, m.created_at::text)), '{}')").replace('z_d(', 'z_d_' + x + '(') + f"execute z_d_{x}({args(r)[1]});\n"
     got = psql(BEGIN + ''.join(both(x) for x in ['A'] + FORMS_) + "select coalesce(jsonb_object_agg(artifact_id::text, jsonb_build_array(number, words_version, words_no)) filter (where words_version is distinct from number), '{}'), sum(number) from z_places.documents;\nrollback;\n").strip('\n').split('\n')
     last_ = got[-1].split('\t'); return [json.loads(x) for x in got[:-1]], json.loads(last_[0]), int(last_[1])
+lost = lambda: int(psql("select count(*) from (select distinct no from z_places.document_words) w where not exists (select from z_places.documents d where d.words_no = w.no)"))
+lost_before = lost(); stamp = psql('select clock_timestamp()').strip()
 before = int(psql('select count(*) from z_places.writes')); T = [threading.Thread(target=writer, args=(k,)) for k in range(1, N + 1)]; [t.start() for t in T]; began = time.time(); per = {k: 0 for k, _ in asked}
 while time.time() - began < SECONDS:
     for kind, r in asked:
@@ -34,6 +36,10 @@ ending.set(); [t.join() for t in T]
 print(f'MOMENTS {moments}, each another one {len(numbers_seen)} | versions replaced meanwhile', int(psql('select count(*) from z_places.writes')) - before, f'by {N} writers over {len(few)} documents | moments with documents behind {with_behind}, at most {most} at once | moments in which the search finds one of them {hit} | the errors of the writers:', {e: errors.count(e) for e in set(errors)})
 print('EACH KIND, most documents found:', per)
 for f in FORMS_: print(f'FORM {f}{" (control: does not ask the version)" if f == "Z" else ""}: as today in {seen[f][0]} of {moments} moments | documents that differ {seen[f][1]}, of them behind {seen[f][2]}')
-print('AFTER IT, at rest:', psql("with r as (select no, count(distinct word) as words, sum(case when places = '' then 0 else array_length(string_to_array(places, ','), 1) end) as places from z_places.document_words group by no), s as (select d.artifact_id, d.words_no, d.words_version = d.number as fresh, length(d.search) as words, (select coalesce(sum(coalesce(array_length(u.positions, 1), 0)), 0) from unnest(d.search) u) as places from z_places.documents d) select 'documents', count(*), 'not behind', count(*) filter (where fresh), 'of these with other rows than their words', count(*) filter (where fresh and (coalesce(r.words, 0) <> s.words or coalesce(r.places, 0) <> s.places)), 'numbers whose rows no document holds', (select count(*) from r where not exists (select from s where s.words_no = r.no)) from s left join r on r.no = s.words_no").strip().replace('\t', ' '))
-wrong = sum(seen[f][0] != moments for f in FORMS_ if f != 'Z'); weak = seen['Z'][0] == moments or hit < 20
-print('PROVES NOTHING: the control was not seen, or too few moments met a document behind' if weak else 'A FORM IS WRONG' if wrong else 'EVERY FORM IS AS TODAY IN EVERY MOMENT'); sys.exit(2 if weak else 1 if wrong else 0)
+print('AFTER IT, at rest, the replaced documents:', psql("""with f as (select d.artifact_id, d.words_no, d.words_version = d.number as fresh, length(d.search) as words, (select coalesce(sum(coalesce(array_length(u.positions, 1), 0)), 0) from unnest(d.search) u) as places from z_places.documents d join z_places.few using (artifact_id)),
+  r as (select no, count(distinct word) as words, sum(case when places = '' then 0 else array_length(string_to_array(places, ','), 1) end) as places from z_places.document_words where no in (select words_no from f) group by no)
+  select count(*), 'behind', count(*) filter (where not fresh), 'of the others with other rows than their words', count(*) filter (where fresh and (coalesce(r.words, 0) <> f.words or coalesce(r.places, 0) <> f.places)) from f left join r on r.no = f.words_no""").strip().replace('\t', ' '), '| numbers whose rows no document holds', lost(), 'and before the writers', lost_before, '| a writer found the lease taken', psql(f"select count(*) from z_places.leased where at >= '{stamp}'").strip(), 'times')
+LOST = lost() > lost_before
+psql('drop table z_places.others, z_places.few'); psql('vacuum z_places.document_words'); psql('vacuum (analyze) z_places.documents'); print('the words and the documents are vacuumed, so what follows begins clean')
+wrong = sum(seen[f][0] != moments for f in FORMS_ if f != 'Z') + LOST; weak = seen['Z'][0] == moments or hit < 20
+print('PROVES NOTHING: the control was not seen, or too few moments met a document behind' if weak else 'A FORM IS WRONG, or a writer left rows that no document holds' if wrong else 'EVERY FORM IS AS TODAY IN EVERY MOMENT'); sys.exit(2 if weak else 1 if wrong else 0)

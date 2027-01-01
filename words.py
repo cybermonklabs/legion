@@ -107,6 +107,8 @@ if FINAL:
     made_ = ''
     for name, gives, rows__, body in (('words_by_document_1000', 'search tsvector', 1000, BYDOC), ('words_by_document_30000', 'search tsvector', 30000, BYDOC), ('words_by_word', 'word text, places text, stored tsvector', 100000, BYWORD)):
         made_ += f"drop function if exists z_places.{name}(text[]);\ncreate function z_places.{name}(asked text[]) returns table (artifact_id uuid, created_at timestamptz, {gives}) language sql stable security definer parallel safe rows {rows__} set search_path = pg_catalog, public, pg_temp as $f$ {body.replace('@ASK@', 'asked')} $f$;\n"
+    # P is F's body in plpgsql: return query may use helper processes, and a set-returning function in the language sql may not. Its settings are those of the program's search_texts_copied
+    made_ += f"drop function if exists z_places.words_by_document_helped(text[]);\ncreate function z_places.words_by_document_helped(asked text[]) returns table (artifact_id uuid, created_at timestamptz, search tsvector) language plpgsql stable security definer rows 1000 set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_custom_plan set max_parallel_workers_per_gather = {opt.get('helpers', '2')} set parallel_setup_cost = 10 set parallel_tuple_cost = 0 set min_parallel_index_scan_size = 0 as $f$ #variable_conflict use_column\nbegin return query {BYDOC.replace('@ASK@', 'asked')}; end $f$;\n"
     psql(('drop index if exists z_places.documents_words_no; drop index if exists z_places.documents_behind;\n' if FINAL == 'b' else 'create unique index if not exists documents_words_no on z_places.documents (words_no); create index if not exists documents_behind on z_places.documents (artifact_id) where words_version is distinct from number;\n') + 'vacuum (analyze) z_places.documents;\n' + made_)
     def final(source):
         t = one
@@ -114,7 +116,7 @@ if FINAL:
             if t.count(a) != 1: stop('the last form was not made: ' + a[:20])
             t = t.replace(a, b)
         return t + two
-    FORM['V'] = final(BYDOC.replace('@ASK@', ASK)); FORM['F'] = final(f'select * from z_places.words_by_document_1000({ASK})'); FORM['H'] = final(f'select * from z_places.words_by_document_30000({ASK})')
+    FORM['V'] = final(BYDOC.replace('@ASK@', ASK)); FORM['F'] = final(f'select * from z_places.words_by_document_1000({ASK})'); FORM['H'] = final(f'select * from z_places.words_by_document_30000({ASK})'); FORM['P'] = final(f'select * from z_places.words_by_document_helped({ASK})')
     FORM['G'] = final(f"select w.artifact_id, w.created_at, case when bool_or(w.word is null) then (array_agg(w.stored))[1] else {JOINED_} end as search from z_places.words_by_word({ASK}) w group by w.artifact_id, w.created_at")
     FORM['Z'] = FORM['V'].replace(FRESH, 'true').replace(BEHIND, 'false')  # a control: it does not ask whether the rows are of the present version
 BROKEN = FORM['C'].replace('then v.search @@ q.tsq else false end)', 'then true else false end)', 1)
@@ -127,9 +129,9 @@ who = {'kind': 'user', 'id': 'alice', 'owner': None, 'service': None, 'author': 
 def args(r): ask = dict(U.parse_qsl(U.urlsplit(r['target']).query)); return ask.get('project', ''), ', '.join(q(v) for v in (r['query'], ask.get('project', ''), 100, r['query'], '{}', '', '', None, who, r.get('viewer', viewer)))
 COUNTED = 'select count(*), sum(r)'
 def prepared(f, r, select):
-    if f in 'WKYVFHGZ' and r.get('T'): f = 'C'
+    if f in 'WKYVFHGZP' and r.get('T'): f = 'C'
     sees = '' if not FINAL or opt.get('rule') == 'three' else 'set local dispatch.viewer_open = false;\nset local dispatch.viewer_sees = ' + q(','.join(json.loads(r.get('viewer', viewer))['sees'])) + ';\n'
-    if f[0] in 'WKYVFHGZ' and select == COUNTED: return sees + f"prepare z_d{TYPES} as {opener.replace('@CUT@', r['as_of'])}\nselect max(b.n), max(b.s), count(a.name) from (select m.*, count(*) over () as n, sum(m.r) over () as s from ({FORM[f].replace('@CUT@', r['as_of'])}) m order by m.r desc, m.created_at desc, m.id limit 100) b join artifacts a on a.id = b.id;\n"
+    if f[0] in 'WKYVFHGZP' and select == COUNTED: return sees + f"prepare z_d{TYPES} as {opener.replace('@CUT@', r['as_of'])}\nselect max(b.n), max(b.s), count(a.name) from (select m.*, count(*) over () as n, sum(m.r) over () as s from ({FORM[f].replace('@CUT@', r['as_of'])}) m order by m.r desc, m.created_at desc, m.id limit 100) b join artifacts a on a.id = b.id;\n"
     return sees + f"prepare z_d{TYPES} as {opener.replace('@CUT@', r['as_of'])}\n{select} from ({(BROKEN if f == 'X' else FORM[f]).replace('@CUT@', r['as_of'])}) m;\n"
 def nodes(n):
     yield n

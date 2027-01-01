@@ -24,8 +24,11 @@ create or replace function z_places.put_rows(v_no int, v_words tsvector) returns
 create or replace function z_places.take_rows(v_no int, v_words tsvector) returns int language plpgsql as $$ declare n int; begin
   delete from z_places.document_words w using unnest(v_words) u where w.word = u.lexeme collate "C" and w.no = v_no; get diagnostics n = row_count; return n; end $$;
 create or replace function z_places.edit(v_words tsvector, i bigint) returns tsvector language sql stable as $$ select to_tsvector('english', 'line ' || i || ' put in near the top') || v_words $$;
+create table if not exists z_places.leased (at timestamptz, artifact_id uuid);
 create or replace procedure z_places.write_version(doc uuid, i bigint, v_due timestamptz default null, v_process int default 0) language plpgsql as $$
 declare old z_places.documents; fresh tsvector; v_new int; n int; gone int; t timestamptz[]; l pg_lsn[]; begin
+  -- the document's lease, tried and not waited for; it is held over the save and the step, since the old rows are found by the words of the version before
+  if not pg_try_advisory_lock(7377, hashtext(doc::text)) then insert into z_places.leased values (now(), doc); commit; return; end if;
   select * into old from z_places.documents where artifact_id = doc; fresh := z_places.edit(old.search, i); commit;
   t[1] := clock_timestamp(); l[1] := pg_current_wal_insert_lsn();
   update z_places.documents set search = fresh, number = number + 1 where artifact_id = doc; commit;
@@ -37,7 +40,7 @@ declare old z_places.documents; fresh tsvector; v_new int; n int; gone int; t ti
   update z_places.documents set words_no = v_new, words_version = old.number + 1 where artifact_id = doc;
   t[5] := clock_timestamp(); l[5] := pg_current_wal_insert_lsn(); commit; t[6] := clock_timestamp();
   insert into z_places.writes (at, due, artifact_id, process, words, wrote, gone, save_ms, insert_ms, delete_ms, last_ms, commit_ms, save_log, insert_log, delete_log, last_log) values (t[2], v_due, doc, v_process, length(fresh), n, gone,
-    extract(epoch from t[2] - t[1]) * 1000, extract(epoch from t[3] - t[2]) * 1000, extract(epoch from t[4] - t[3]) * 1000, extract(epoch from t[5] - t[4]) * 1000, extract(epoch from t[6] - t[5]) * 1000, l[2] - l[1], l[3] - l[2], l[4] - l[3], l[5] - l[4]); commit; end $$;
+    extract(epoch from t[2] - t[1]) * 1000, extract(epoch from t[3] - t[2]) * 1000, extract(epoch from t[4] - t[3]) * 1000, extract(epoch from t[5] - t[4]) * 1000, extract(epoch from t[6] - t[5]) * 1000, l[2] - l[1], l[3] - l[2], l[4] - l[3], l[5] - l[4]); commit; perform pg_advisory_unlock(7377, hashtext(doc::text)); end $$;
 create or replace procedure z_places.write_many(what text) language plpgsql as $$ declare one record; i bigint := 0; begin for one in execute what loop i := i + 1; call z_places.write_version(one.artifact_id, i); end loop; end $$;
 """
 if __name__ != '__main__': raise SystemExit

@@ -1,5 +1,5 @@
 """words-load.py, run by words.py with then=words-load.py: searches five at once without a pause, while versions are replaced and autovacuum does its own work.
-options: load=<form of the searches, or auto: the fastest of F, H and G here> rate=<versions an hour, 15000> words=<different words on average, 2855> vacuums=<2> first=<minutes until the first vacuum must have ended, 20> most=<minutes, 75> least=<minutes, 15>
+options: load=<form of the searches, or auto: the fastest of F, H, G and P here> rate=<versions an hour, 15000> words=<different words on average, 2855> vacuums=<2> first=<minutes until the first vacuum must have ended, 20> most=<minutes, 75> least=<minutes, 15>
 The searches are words.py's groups with the most documents: words alone in every project and a phrase in one project. The memory is not emptied between them.
 Each version is saved as today's program saves it and then written by words-step.py's write_version: one transaction with the new rows, the removal of the old ones and the last step.
 Autovacuum has 0.01 for replaced and for new rows of z_places.document_words; nothing starts it by hand.
@@ -26,7 +26,7 @@ print('LOAD SETTINGS', psql("select string_agg(name || ' ' || setting, ', ' orde
 asked = [(k, i, r) for k in ('words alone, every project', 'a phrase, one project') for i, r in enumerate(GROUPS[k])]
 if len(asked) != 10: stop('the load needs five searches of each sort')
 if LOAD == 'auto':
-    quick = {f: S.median(min(numbers(f, r)[0] for _ in range(3)) for _, _, r in asked) for f in 'FHG'}; LOAD = min(quick, key=quick.get); print('THE FORM OF THE SEARCHES is', LOAD, '| alone, in memory, middle of the ten, ms:', ', '.join(f'{f} {v:.0f}' for f, v in quick.items()))
+    quick = {f: S.median(min(numbers(f, r)[0] for _ in range(3)) for _, _, r in asked) for f in 'FHGP'}; LOAD = min(quick, key=quick.get); print('THE FORM OF THE SEARCHES is', LOAD, '| alone, in memory, middle of the ten, ms:', ', '.join(f'{f} {v:.0f}' for f, v in quick.items()))
 psql('checkpoint;'); T0 = time.time(); stamp = psql("select clock_timestamp()").strip(); halt = threading.Event(); ending = threading.Event(); searches, fetches, marks, vac, failed = [], [], [], [], []
 def timed(f, r, more=''):
     began = time.time(); got = psql(BEGIN + prepared(f, r, COUNTED) + f"explain (analyze, buffers, timing off, format json) execute z_d({args(r)[1]});\nrollback;\n", may=True)
