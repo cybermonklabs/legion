@@ -67,6 +67,7 @@ func (w *sightWalk) refusals(route core.ApiRouteForTest) {
 
 func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	w.t.Helper()
+	w.f.NextNobody()
 	name := sightRouteName(route)
 	_, bearer := w.f.WalkReadAs[name]
 	_, exempt := sightBlindExempt[name]

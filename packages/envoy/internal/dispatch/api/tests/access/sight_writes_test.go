@@ -263,6 +263,7 @@ func (w *sightWalk) walkStatuses() {
 
 func (w *sightWalk) walkWrites(part int, hub apitest.ProjectFixture) {
 	w.t.Helper()
+	w.f.NextNobody()
 	w.f.Typed = append(w.f.Typed, "dispatch://"+w.cited(), "dispatch://"+w.f.PlantedIDs["issue"][0])
 	switch part {
 	case 0:
