@@ -57,6 +57,7 @@ var ErrSessionEnded = errors.New("the agent's session has ended")
 // starts a turn: it goes into the one that runs, or else into the next one.
 type Message struct {
 	ID     string
+	Key    string
 	Writer string
 	Blocks []acp.ContentBlock
 	Quiet  bool
@@ -339,6 +340,9 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	meta := map[string]any{legionacp.KeyDeliveryID: e.ID}
 	if e.Writer != "" {
 		meta[legionacp.KeyActingFor] = e.Writer
+	}
+	if e.Key != "" {
+		meta[legionacp.KeyMessageKey] = e.Key
 	}
 	blocks := e.Blocks
 	if !conn.Agent().AgentCapabilities.PromptCapabilities.Image {

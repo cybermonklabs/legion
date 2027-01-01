@@ -820,6 +820,19 @@ func TestAnAgentThatTakesNoPicturesGetsTheTextAlone(t *testing.T) {
 	require.Equal(t, []acp.ContentBlock{acp.TextBlock("look")}, h.blocks["m1"])
 }
 
+func TestTheLauncherGetsTheKeyThatTheSenderGaveTheMessage(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	r := join(t, h)
+	r.Put(Message{ID: "m1", Key: "task-7", Blocks: []acp.ContentBlock{acp.TextBlock("hello")}}, func(string) {})
+	h.waitFor("m1")
+	r.Put(Message{ID: "m2", Blocks: []acp.ContentBlock{acp.TextBlock("hello")}}, func(string) {})
+	h.waitFor("m1", "m2")
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	require.Equal(t, map[string][]string{"m1": {legionacp.MethodSteering + " task-7", acp.AgentMethodSessionPrompt + " task-7"}}, h.keys)
+}
+
 func TestTheJoinNamesNoWriterAndEachMessageDoes(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)

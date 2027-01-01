@@ -33,6 +33,9 @@ const (
 	KeyDeliveryID = Namespace + "/deliveryId"
 	KeyWake       = Namespace + "/wake"
 	KeySource     = Namespace + "/source"
+	// KeyMessageKey is the dedupe_key that the message's sender gave it. Envoy's program sends it beside
+	// KeyDeliveryID, which is Envoy's own name for the message. A message that no sender wrote has none.
+	KeyMessageKey = Namespace + "/key"
 	// KeyAgent, KeyAgentDefinition, KeyWorkspace and KeyTools are read from session/new, whose
 	// KeyDeliveryID makes a repeated session/new answer the first session. KeyAgent names an
 	// agent definition and KeyAgentDefinition carries one (an AgentDefinition); a session/new
