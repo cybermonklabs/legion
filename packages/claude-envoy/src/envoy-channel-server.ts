@@ -1121,6 +1121,7 @@ interface ChannelSessionOf<Event> {
   topics(): readonly string[]
   follow(topics: readonly string[]): Promise<SubscribeAnswer>
   unfollow(topics: readonly string[] | undefined): Promise<UnsubscribeAnswer>
+  readonly claimsNoRole?: string
   rememberRole(role: string, isWanted?: () => boolean, holderEpoch?: number): Promise<void>
   whileClaiming<Answer>(
     role: string,
@@ -5623,6 +5624,9 @@ export async function executeEnvoyTool(
     }
     case EnvoyToolOperation.setRole: {
       const role = listenerRoleName(parseArguments(spec, input).role)
+      if (runtime.session.claimsNoRole !== undefined) {
+        throw new Error(`role ${role} is not claimed here: ${runtime.session.claimsNoRole}`)
+      }
       refuseClaimWhileStopping(runtime.session, role)
       refuseLegionRoleMove(runtime.session, role)
       const sessionID = identity.id
@@ -6034,7 +6038,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   try {
     const { inbound } = envoy
     if ("off" in inbound) {
-      if (pane !== undefined) {
+      if (pane !== undefined && inbound.chosen !== true) {
         stopPane(
           `a Legion pane's task reaches it over NATS, and inbound messages are off: ${inbound.off}`,
           paneServer,
@@ -6045,6 +6049,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         identity,
         stateDirectory,
         why: inbound.off,
+        chosen: inbound.chosen,
         stopping: () => stopping,
       })
     } else {
@@ -6210,6 +6215,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         onFirstTurn: (started) => {
           reportFirstTurn = started
         },
+        programClaims: "off" in envoy.inbound && envoy.inbound.chosen === true,
         replayTaskReports: (sessionID, signal) => {
           if (sessionID === identity.id) {
             void replayPendingTaskReports({

@@ -740,6 +740,55 @@ test("a claim under this session's own id that is never granted stops the pane o
 })
 
 // If this test fails because it is brittle, delete it.
+test.each([true, false])("a role that Envoy's program claims: %p", async (programClaims) => {
+  const registered = await daemonFixture("register.json")
+  const { fetch, posted } = daemonAnswering((path) =>
+    path.endsWith("/claims/register")
+      ? Response.json(registered)
+      : new Response(null, { status: 204 }),
+  )
+  const roles: string[] = []
+  let stopped = 0
+  const claim = startLegionClaim({
+    pane: {
+      daemonUrl: "http://daemon.test",
+      bootToken: "boot-1",
+      configDir: await tempDir(),
+      launcherSaves: false,
+    },
+    env: { [LAUNCHER_SOCKET_VARIABLE]: "/run/launcher.sock" },
+    sessionID: SESSION,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: PLUGIN_CONTRACT,
+      fetch,
+    }),
+    clientInstanceID: INSTANCE,
+    client: {
+      setRole: async ({ role }) => {
+        roles.push(role)
+        return { claimed: false, holder: "x" }
+      },
+    },
+    programClaims,
+    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    signal: new AbortController().signal,
+    log: () => undefined,
+    stop: () => {
+      stopped += 1
+    },
+    onFirstTurn: firstTurnNow,
+  })
+  await claim.claimed
+
+  expect(posted.map(({ path }) => path)).toEqual([
+    "/legion/v1/claims/register",
+    "/legion/v1/claims/ready",
+  ])
+  expect(roles).toEqual(programClaims ? [] : [String(registered["claimToken"])])
+  expect(stopped).toBe(programClaims ? 0 : 1)
+})
+
+// If this test fails because it is brittle, delete it.
 test("a registration the daemon failed (5xx) stops the pane without replaying", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })

@@ -145,6 +145,7 @@ export function startLegionClaim(deps: {
   readonly stop: () => void
   readonly onFirstTurn: (claim: () => void) => void
   readonly replayTaskReports?: (sessionID: string, signal: AbortSignal) => void
+  readonly programClaims?: boolean
   readonly roleWaitMs?: number
   readonly roleRetryMs?: number
   readonly env?: NodeJS.ProcessEnv
@@ -183,6 +184,7 @@ export function startLegionClaim(deps: {
         capability = registered
       },
       claimRole: async (role, replaces, retryState) => {
+        if (deps.programClaims === true) return
         await claimLegionRole({
           ...deps,
           role,

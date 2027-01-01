@@ -15,6 +15,7 @@ export function inboundOffChannelSession(options: {
   readonly identity: SessionIdentity
   readonly stateDirectory: string
   readonly why: string
+  readonly chosen?: boolean | undefined
   readonly stopping: () => boolean
 }): ChannelSession {
   const { identity, stateDirectory, why } = options
@@ -24,6 +25,7 @@ export function inboundOffChannelSession(options: {
   const refusal = (tool: FollowTool): string | undefined =>
     followRefusal(tool, { stopping: stopping(), off: why })
   return {
+    ...(options.chosen === true ? { claimsNoRole: why } : {}),
     delivery: { enqueue: async () => false, inbox: () => [] },
     ensureRegistered: async () => undefined,
     topics: () => [],

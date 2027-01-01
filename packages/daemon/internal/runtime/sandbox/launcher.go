@@ -412,7 +412,12 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 var agentAdapterArgv = []string{"/usr/local/bin/node",
 	"/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"}
 
-const skillInstaller = "/opt/legion/bin/activate-role"
+const (
+	skillInstaller = "/opt/legion/bin/activate-role"
+	envoyProgram   = "/opt/legion/bin/envoy-agent"
+)
+
+func (r *Runtime) runsEnvoyProgram() bool { return r.envoyURL != "" && len(r.natsURLs) > 0 }
 
 func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	slot := l.slot()
@@ -431,8 +436,15 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	}
 	for _, name := range slices.Sorted(maps.Keys(l.claude.servers)) {
 		server := l.claude.servers[name]
+		env := maps.Clone(server.Env)
+		if r.runsEnvoyProgram() {
+			env["ENVOY_INBOUND"] = "off"
+		}
 		order.ToolServers = append(order.ToolServers,
-			shimwire.LauncherToolServer{Name: name, Command: server.Command, Args: server.Args, Env: server.Env})
+			shimwire.LauncherToolServer{Name: name, Command: server.Command, Args: server.Args, Env: env})
+	}
+	if r.runsEnvoyProgram() {
+		order.Beside = [][]string{{envoyProgram, "-role", string(l.spec.Claim)}}
 	}
 	return &order
 }
@@ -509,6 +521,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		command.Agent = agentOrder(l, r)
 		if l.spec.Role != claim.RoleController {
 			command.Env = append(command.Env, shimwire.WarmCodegraphEnv+"=1")
+		}
+		if r.runsEnvoyProgram() {
+			command.Env = append(command.Env, "ENVOY_AGENT_SOCKET="+stateHome+"/agent/beside/envoy.sock")
 		}
 		return command
 	}
