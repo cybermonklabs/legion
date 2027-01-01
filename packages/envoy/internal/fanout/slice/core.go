@@ -3,7 +3,6 @@ package slice
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -454,7 +453,8 @@ type behindHandover struct {
 
 // readAhead reads the entries behind the last handover before the next message is routed. One below the slice's
 // start can say that the chain leads nowhere, and then the mail stays with the session that handed over. Each read
-// has its own limit and all together have none, since a session can have replaced a thousand others.
+// has its own limit and all together have none, since a session can have replaced a thousand others. Where a name
+// cannot be read, the session at the chain's end is told, since it can lose that name's mail.
 func (c *core) readAhead() {
 	if c.ahead.asked {
 		return
@@ -476,9 +476,25 @@ func (c *core) readAhead() {
 			}
 			c.route.Load(entries)
 			c.ahead = nil
+			if end := endAmong(entries, session); unread != nil && c.owns(end) {
+				c.tellNotReadable([]string{end})
+			}
 			c.apply()
 		}
 	})
+}
+
+// endAmong is the end of session's chain by entries that route has yet to take.
+func endAmong(entries []route.ListEntry, session string) string {
+	end, _ := route.EndOf(session, func(name string) (*route.ListEntry, error) {
+		for i := range entries {
+			if entries[i].Session == name {
+				return &entries[i], nil
+			}
+		}
+		return nil, nil
+	})
+	return end
 }
 
 func (c *core) message(m route.Message) error {
@@ -492,13 +508,17 @@ func (c *core) message(m route.Message) error {
 		}
 	}
 	clear(c.asked.of)
+	before, led := c.route.End(listed, m.StoredAt)
 	verdict, err := c.route.Apply(m)
 	if err != nil {
 		return err
 	}
 	c.applied = m.Seq
-	if end, ok := c.route.End(listed, m.StoredAt); named && c.d.History != nil && end != listed && (!ok || c.owns(end)) {
-		c.ahead = &behindHandover{session: end, at: m.Seq}
+	if named && c.d.History != nil {
+		end, ok := c.route.End(listed, m.StoredAt)
+		if renewed := led && end == before; end != listed && (!ok || c.owns(end) && !renewed) {
+			c.ahead = &behindHandover{session: end, at: m.Seq}
+		}
 	}
 	if verdict.Forged != "" {
 		c.refusedAsForged(m, verdict.Forged)
