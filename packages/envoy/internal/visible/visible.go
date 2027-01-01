@@ -167,6 +167,10 @@ type Copy struct {
 	// the projects that name a Slack channel, a team or a meeting, public ones too, and the project of an
 	// event whose text was too large to keep, so that a word stands in its place.
 	Projects []string
+	// Login is what the message asks of the reader's login, as CopyOf reads it from the text. A caller
+	// whose text came without the list of protecting projects sets it, and adds the list's other
+	// projects to Projects.
+	Login native.LoginEntry
 	// TooLarge is true where the text was too large to keep, so that a word stands in its place. Of a
 	// private name only the family is compared then, so the caller compares the event with it before.
 	TooLarge bool
@@ -183,7 +187,8 @@ type Copy struct {
 // The origin is the first subject of the message, as bus.KeepOf reads it from the headers. On a subject
 // where a sender could name another one, it is the frame's own.
 func CopyOf(frame copyrules.StoredFrame, origin string) Copy {
-	return Copy{frame: frame, origin: origin, text: frame.Text()}
+	text := frame.Text()
+	return Copy{frame: frame, origin: origin, text: text, Login: text.Login}
 }
 
 // Text returns the one reading of the copy's text.
@@ -224,6 +229,11 @@ func (c Copy) refusal() error {
 // A copy whose name is private belongs to the project of that name (Copy.PrivateName). Its other projects
 // and what its text speaks of are judged as in a copy with a public name.
 //
+// What a message asks of its reader's login (Copy.Login) is judged by the projects that the rights name, and
+// by nothing else. A full member needs the name as a limited one does, and so does a reader who may see every
+// project, also while no project is private. A message that no login may have is withheld at once, also while
+// the rights are not known.
+//
 // The text that a verdict holds is ready for the session. Nothing in it is for the servers alone, so a
 // caller that hands it out has no step left.
 func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
@@ -240,7 +250,8 @@ func JudgeWake(reader Reader, private PrivateList, copied Copy) (Answer, error) 
 
 // JudgeHandOff says whether a Legion daemon may get copied now, a message to session, in that session's
 // place. The daemon gets the text as it is stored, so the answer is never Cut: a copy that holds anything
-// of a private project is Withheld.
+// of a private project is Withheld. The daemon's login names no project, so a copy that asks for the name
+// of one is Withheld too.
 //
 // The daemon sees every public project. What a cut hides from every session but one, such as the other
 // session that a comment names, keeps nothing from it. Neither does what an event holds for the servers
@@ -290,7 +301,7 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 	}
 	named, err := copied.projectsOf(text)
 	ofNone := err == nil && len(named)+len(copied.Projects) == 0
-	worst := max(origin, reader.seesProjectsOf(copied, private))
+	worst := max(origin, reader.seesProjectsOf(copied, private), reader.seesLogin(copied.Login))
 	if name != nil {
 		worst = max(worst, reader.seesPrivate(name.Project, private))
 	}
@@ -326,6 +337,7 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 // refusal of copyrules.ReadStoredFrame counts there as any other error, so a full member's record is Whole
 // for it where no project is private. Judge withholds such a message always, so a caller keeps no record of one.
 // The record of a message with frameprojects.ErrProtectedProjectsUnread is Withheld from everybody, as the message is.
+// Login is that of the copy (Copy.Login). A record without it is one of a message that asks nothing of a login.
 // MentionedProjects are the other projects that the text speaks of. MentionErr is an error found while
 // reading mentions with every project visible, not one found only when hiding a mention.
 //
@@ -344,6 +356,7 @@ type RecordedFacts struct {
 	Private           *PrivateName
 	Projects          []string
 	ProjectErr        error
+	Login             native.LoginEntry
 	MentionedProjects []string
 	MentionErr        error
 	Unplaced          bool
@@ -356,7 +369,7 @@ type RecordedFacts struct {
 // JudgeRecorded judges the facts that a caller kept, without the copy's text or subject-only rules.
 //
 // The record does not say whether a mention that has to be hidden can be cut out, so it counts as one that can.
-// A record that names projects is judged by them alone, also where the event is GitHub's.
+// A record that names projects is judged by them and by Login alone, also where the event is GitHub's.
 // An event of no project, as a person's direct message is that no project protects, is judged by its mentions
 // and by what it asks.
 // A record of no project that asks nothing is Whole even for a limited member where Judge withholds a
@@ -369,6 +382,7 @@ func JudgeRecorded(reader Reader, private PrivateList, facts RecordedFacts) (Ans
 		}
 		worst = reader.seesPrivate(name.Project, private)
 	}
+	worst = max(worst, reader.seesLogin(facts.Login))
 	verdict := judge(reader, private, worst, facts.Projects, facts.ProjectErr, &eventFacts{undelivered: facts.Undelivered, cut: func(by frameprojects.Reader) ([]byte, bool, error) {
 		mentionHidden, resultHidden := false, false
 		for _, project := range facts.MentionedProjects {
@@ -534,6 +548,16 @@ func (r Reader) seesBeyondRights() sight {
 		return seen
 	}
 	if r.RightsKnown {
+		return hidden
+	}
+	return unread
+}
+
+func (r Reader) seesLogin(asked native.LoginEntry) sight {
+	switch {
+	case asked.FulfilledBy(r.names):
+		return seen
+	case r.RightsKnown || !asked.Fulfillable():
 		return hidden
 	}
 	return unread

@@ -56,7 +56,15 @@ export function readProjectKeys(
   name: string,
   max = Number.POSITIVE_INFINITY
 ): string[] {
-  const projects = r.array(name);
+  return checkProjectKeys(r, name, r.array(name), max);
+}
+
+export function checkProjectKeys(
+  r: RecordReader,
+  name: string,
+  projects: readonly unknown[],
+  max: number
+): string[] {
   if (projects.length > max) r.fail(`${name} holds more than ${max} keys`);
   const keys = projects.map((project) =>
     typeof project === "string" && PROJECT_KEY_PATTERN.test(project)

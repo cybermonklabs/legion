@@ -83,8 +83,9 @@ func TestNoReaderIsShownWhichProjectsProtectAnEvent(t *testing.T) {
 			return stored(t, lane, source, form.with(`"issue_key":"ACME-1",`+member))
 		}
 		for list, unread := range map[string]error{
-			`["HIDE","PRIV"]`: nil, `[]`: nil,
+			`["HIDE","PRIV"]`: nil, `[]`: nil, `["login:CORE"]`: nil, `["login:"]`: nil, `["HIDE","login:CORE,OPEN"]`: nil,
 			`null`: ErrProtectedProjectsUnread, `"PRIV"`: ErrProtectedProjectsUnread, `["PRIV","priv"]`: ErrProtectedProjectsUnread, `{"projects":["PRIV"]}`: ErrProtectedProjectsUnread,
+			`["login:core"]`: ErrProtectedProjectsUnread, `["login:CORE","login:OPEN"]`: ErrProtectedProjectsUnread,
 		} {
 			member := `"protected_projects":` + list + `,`
 			want := of("dispatch", "")

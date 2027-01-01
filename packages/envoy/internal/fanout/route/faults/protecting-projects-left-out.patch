@@ -5,7 +5,7 @@
  		OriginSubject:     msg.Subject,
  		OriginProject:     project,
 -		ProtectedProjects: protected,
-+		ProtectedProjects: protected[:0],
++		ProtectedProjects: native.ProtectedProjects{Projects: protected.Projects[:0]},
  	}
  	return nil
  }

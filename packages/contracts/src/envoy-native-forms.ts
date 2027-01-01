@@ -27,7 +27,7 @@ import {
   RANDOM_ID_HEX_LENGTH,
   readNativeJson,
 } from "./envoy-native-text";
-import { readProjectKeys } from "./envoy-native-token";
+import { checkProjectKeys } from "./envoy-native-token";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 export type FieldKind =
@@ -48,7 +48,7 @@ export type FieldKind =
   | "subject"
   | "project"
   | "project_key"
-  | "projects"
+  | "protected_projects"
   | "envelope";
 
 export interface FormField<Name extends string = string> {
@@ -87,7 +87,7 @@ type Scalar<K> = K extends "uint" | "time"
         ? readonly bigint[]
         : K extends "mentions"
           ? Readonly<Record<string, string>>
-          : K extends "projects"
+          : K extends "protected_projects"
             ? readonly string[]
             : string;
 type Table<T> = Forms<Extract<keyof T, string>>;
@@ -200,12 +200,26 @@ function takesZero(forms: Forms, field: FormField): boolean {
     case "mentions":
     case "prior_id":
     case "project":
-    case "projects":
+    case "protected_projects":
     case "envelope":
       return true;
     default:
       return false;
   }
+}
+
+/** @internal The beginning of the entry of a list of protecting projects that asks for projects of
+ *  the receiver's login. */
+export const LOGIN_PROJECTS_PREFIX = "login:";
+
+function readProtectedProjects(reader: RecordReader, name: string, max: number): readonly string[] {
+  const entries = reader.array(name);
+  const login = entries.at(-1);
+  if (typeof login !== "string" || !login.startsWith(LOGIN_PROJECTS_PREFIX))
+    return checkProjectKeys(reader, name, entries, max);
+  const named = login.slice(LOGIN_PROJECTS_PREFIX.length);
+  const keys = named === "" ? [] : checkProjectKeys(reader, name, named.split(","), max);
+  return [...checkProjectKeys(reader, name, entries.slice(0, -1), max - keys.length), login];
 }
 
 const STANDINGS = new WeakMap<Forms, Map<string, readonly Standing[]>>();
@@ -425,8 +439,8 @@ function readValue(
       return reader.matching(name, isOriginProject, "a project key or empty");
     case "project_key":
       return reader.matching(name, (t) => PROJECT_KEY_PATTERN.test(t), "a project key");
-    case "projects":
-      return readProjectKeys(reader, name, maxOf(field));
+    case "protected_projects":
+      return readProtectedProjects(reader, name, maxOf(field));
     case "envelope": {
       const text = reader.string(name);
       if (!isWellFormedText(text)) reader.fail(`${name} has no UTF-8 encoding`);
@@ -532,7 +546,7 @@ function writeValue(forms: Forms, field: FormField, value: unknown): string {
     case "mentions":
       if (!isObject(value)) throw new TypeError(`${field.name} is not an object`);
       return mentionsText(value as Record<string, string>);
-    case "projects":
+    case "protected_projects":
       if (!Array.isArray(value)) throw new TypeError(`${field.name} is not a list`);
       return JSON.stringify(value);
     case "word":
@@ -630,8 +644,12 @@ function valueMaxBytes(forms: Forms, field: FormField): number {
       return "true".length;
     case "uints":
       return textListMaxBytes(maxOf(field), rangeOf(field).most.toString().length);
-    case "projects":
-      return textListMaxBytes(maxOf(field), PROJECT_KEY_MAX_BYTES);
+    case "protected_projects":
+      return (
+        textListMaxBytes(maxOf(field), PROJECT_KEY_MAX_BYTES) +
+        ",".length +
+        quoted(LOGIN_PROJECTS_PREFIX.length)
+      );
     case "subject":
       return quoted(2 * SUBJECT_MAX_BYTES);
     default: {

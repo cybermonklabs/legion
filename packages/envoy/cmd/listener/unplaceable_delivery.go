@@ -178,7 +178,7 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 
 func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
 	scope, verdict := message.scope(sessionID), framePasses()
-	if cfg.private != nil || visible.HasPrivateName(scope.subject, scope.origin) {
+	if cfg.private != nil || visible.HasPrivateName(scope.subject, scope.origin) || scope.copied.Login != "" {
 		verdict = cfg.private.handOffVerdict(scope)
 	}
 	if verdict.action == frameGiveBack && !cfg.lastTry(message) && sendBackHeld(cfg, message, item, sessionID, cfg.agentWait()) {

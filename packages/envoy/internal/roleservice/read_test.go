@@ -121,6 +121,50 @@ func TestEachHolderReadsACopyOnlyIfItSeesTheProjectsThatProtectIt(t *testing.T) 
 	}
 }
 
+func TestEachHolderReadsACopyOnlyIfItsLoginNamesAProjectThatTheCopyAsksFor(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
+	s.holds(a)
+	s.world.Private("HIDE", rolelease.No)
+	for _, row := range []struct{ id, list string }{
+		{"one", `["login:CORE"]`},
+		{"two", `["login:CORE,OTHER"]`},
+		{"nobody", `["login:"]`},
+		{"broken", `["login:CORE,"]`},
+		{"beside", `["HIDE","login:CORE"]`},
+	} {
+		s.send(dispatch, row.id, protectedEventIn(t, row.id, row.list))
+	}
+	everything := agent(sessionA)
+	everything.SeesAll = true
+	names := func(by rolelease.Caller, projects ...string) rolelease.Caller {
+		by.Projects = projects
+		return by
+	}
+	for _, holder := range []struct {
+		by    rolelease.Caller
+		reads []string
+	}{
+		{names(a, "ACME", "CORE"), []string{"one", "two"}},
+		{names(a, "ACME", "OTHER"), []string{"two"}},
+		{names(a, "ACME"), nil},
+		{names(a, "ACME", "HIDE"), nil},
+		{names(a, "ACME", "CORE", "HIDE"), []string{"one", "two", "beside"}},
+		{names(everything, "ACME"), nil},
+	} {
+		s.read(holder.by)
+		var got []string
+		for _, c := range s.copies {
+			got = append(got, strings.TrimPrefix(eventOf(t, c.Body), "event-of-"))
+			if strings.Contains(c.Body, contracts.ProtectedProjectsField) {
+				t.Errorf("a holder whose login names %q reads %s, want it without the list of protecting projects", holder.by.Projects, c.Body)
+			}
+		}
+		if !slices.Equal(got, holder.reads) {
+			t.Errorf("a holder whose login names %q, and that sees every project: %t, reads %q, want %q", holder.by.Projects, holder.by.SeesAll, got, holder.reads)
+		}
+	}
+}
+
 func TestAnEventIsCutForItsReader(t *testing.T) {
 	const blockers = `{"blocked_by":["SECRET-7","ACME-1"]}`
 	for _, row := range []struct {

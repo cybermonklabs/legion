@@ -1,4 +1,5 @@
 import * as copy from "../src/envoy-native-copy";
+import { LOGIN_PROJECTS_PREFIX } from "../src/envoy-native-forms";
 import {
   goImports,
   goPlainText,
@@ -49,6 +50,10 @@ export function renderEnvoyNativeCopyGo(): string {
     "// The bounds of a stored copy's text, its mention keys, the number of its protecting projects and its\n// body, of a project_removed word's body, and of a copy's and a gap entry's header block and a gap\n// entry's body, each derived in src/envoy-native-copy.ts.",
     Object.values(BOUNDS)
   )}
+${goConstBlock(
+  "// CopyLoginProjectsPrefix begins the entry of protected_projects that asks for projects of the\n// receiver's login.",
+  [["CopyLoginProjectsPrefix", LOGIN_PROJECTS_PREFIX]]
+)}
 ${goConstBlock(
   "// The headers of a stored copy beside those of a live copy (HeaderMailboxID and the names after it).\n// Generated from COPY_HEADER_FIELDS.",
   headers.filter((field) => !(field.name in live)).map((field) => [constant(field), field.header])

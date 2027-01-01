@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -202,6 +203,73 @@ func TestFanoutCopyBodyVectors(t *testing.T) {
 		if got, err := fanoutBodyCodec(v.Kind)([]byte(v.Text)); err == nil {
 			t.Errorf("%s: accepted %s as %s", v.Kind, v.Text, got)
 		}
+	}
+}
+
+func TestWhatALoginEntryAsks(t *testing.T) {
+	login := []string{"ACME", "CORE"}
+	for _, v := range []struct {
+		name                   string
+		entry                  native.LoginEntry
+		want                   native.LoginEntry
+		fulfilled, fulfillable bool
+	}{
+		{"no entry", "", "", true, true},
+		{"one key", native.NewLoginEntry([]string{"ACME"}, 0), "login:ACME", true, true},
+		{"two keys, one of the login", native.NewLoginEntry([]string{"PRIV", "CORE", "PRIV"}, 0), "login:CORE,PRIV", true, true},
+		{"a key of another login", native.NewLoginEntry([]string{"PRIV"}, 0), "login:PRIV", false, true},
+		{"no key", native.NewLoginEntry(nil, 0), "login:", false, false},
+		{"as many keys as a list holds", native.NewLoginEntry([]string{"ACME"}, native.CopyProtectedProjectsMax-1), "login:ACME", true, true},
+		{"one key more than a list holds", native.NewLoginEntry([]string{"ACME"}, native.CopyProtectedProjectsMax), "login:", false, false},
+		{"a text that is no entry", "ACME", "ACME", false, false},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			names := func(project string) bool { return slices.Contains(login, project) }
+			if v.entry != v.want || v.entry.FulfilledBy(names) != v.fulfilled || v.entry.Fulfillable() != v.fulfillable {
+				t.Errorf("entry %q: fulfilled %v, fulfillable %v; want %q, %v, %v", v.entry, v.entry.FulfilledBy(names), v.entry.Fulfillable(), v.want, v.fulfilled, v.fulfillable)
+			}
+		})
+	}
+}
+
+func TestAListOfProtectingProjectsIsReadInAnyOrder(t *testing.T) {
+	full := make([]string, native.CopyProtectedProjectsMax+1)
+	for i := range full {
+		full[i] = fmt.Sprintf("P%04d", i)
+	}
+	for _, v := range []struct {
+		name    string
+		entries []string
+		want    native.ProtectedProjects
+	}{
+		{"plain keys", []string{"PRIV", "HIDE"}, native.ProtectedProjects{Projects: []string{"PRIV", "HIDE"}}},
+		{"more plain keys than a body holds", full, native.ProtectedProjects{Projects: full}},
+		{"the login entry first", []string{"login:ACME,CORE", "PRIV"}, native.ProtectedProjects{Projects: []string{"PRIV"}, Login: "login:ACME,CORE"}},
+		{"nobody", []string{"login:"}, native.ProtectedProjects{Projects: []string{}, Login: "login:"}},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			if got, err := native.ParseProtectedProjects(slices.Clone(v.entries)); err != nil || !reflect.DeepEqual(got, v.want) {
+				t.Errorf("read %+v (%v), want %+v", got, err, v.want)
+			}
+		})
+	}
+	for name, entries := range map[string][]string{
+		"an empty entry":        {""},
+		"another word":          {"role:ACME"},
+		"two login entries":     {"login:ACME", "login:CORE"},
+		"one login entry twice": {"login:ACME", "login:ACME"},
+		"unsorted keys":         {"login:CORE,ACME"},
+		"a repeated key":        {"login:ACME,ACME"},
+		"a key of none":         {"login:ACME,"},
+		"white space":           {"login: ACME"},
+		"too many keys":         append(slices.Clone(full[1:]), "login:ACME"),
+		"too many login keys":   {"login:" + strings.Join(full, ",")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := native.ParseProtectedProjects(entries); err == nil {
+				t.Errorf("read %+v, want a refusal", got)
+			}
+		})
 	}
 }
 
@@ -678,7 +746,7 @@ func TestFanoutMaximumValues(t *testing.T) {
 	for i := range protecting {
 		protecting[i] = fmt.Sprintf("A%09d", i)
 	}
-	body := native.CopyBody{FirstAt: native.JSONSequenceMax, PublicationDigest: digest, Publisher: native.CopyPublisherLegionDaemon, MentionDedupeKeys: map[string]string{"s": strings.Repeat("m", native.CopyMentionKeysMaxBytes-8)}, OriginSubject: strings.Repeat("\"", native.SubjectMaxBytes), OriginProject: "A123456789", ProtectedProjects: protecting, Body: strings.Repeat("b", native.CopyTextMaxBytes-2)}
+	body := native.CopyBody{FirstAt: native.JSONSequenceMax, PublicationDigest: digest, Publisher: native.CopyPublisherLegionDaemon, MentionDedupeKeys: map[string]string{"s": strings.Repeat("m", native.CopyMentionKeysMaxBytes-8)}, OriginSubject: strings.Repeat("\"", native.SubjectMaxBytes), OriginProject: "A123456789", ProtectedProjects: native.ProtectedProjects{Projects: protecting, Login: native.CopyLoginProjectsPrefix}, Body: strings.Repeat("b", native.CopyTextMaxBytes-2)}
 	logSign := native.FanoutSign{Store: store, Bucket: store, Seq: seq, PublicationDigest: digest, StoredAt: ns}
 	entrySign := native.FanoutSign{Store: store, Bucket: store, Seq: seq, WriteID: id, StoredAt: ns}
 	shorter := len(`"publication_digest":"`+digest+`"`) - len(`"write_id":"`+id+`"`)

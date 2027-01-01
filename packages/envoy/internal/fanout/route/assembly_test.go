@@ -276,19 +276,21 @@ func TestACopyNamesTheProjectsThatProtectItsMessageOrIsNotMade(t *testing.T) {
 				return w.apply(w.message(subject, envelope(subject, "source", "dispatch", "payload", `{"type":"comment.created","protected_projects":`+protected+
 					`,"project":"ACME","issue_key":"ACME-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"1","body":"`+strings.Repeat("x", pad)+`"}}`)))
 			}
-			v := send(`["HIDE","PRIV"]`)
+			v := send(`["HIDE","PRIV","login:ACME,CORE"]`)
 			if len(v.Copies) != 1 || v.Copies[0].Kind != kind {
 				t.Fatalf("copies %+v, want one %s", v.Copies, kind)
 			}
 			body := bodyOf(t, v.Copies[0])
-			if !slices.Equal(body.ProtectedProjects, []string{"HIDE", "PRIV"}) {
-				t.Errorf("the %s copy names the protecting projects %q, want HIDE and PRIV", kind, body.ProtectedProjects)
+			if !slices.Equal(body.ProtectedProjects, []string{"HIDE", "PRIV", "login:ACME,CORE"}) {
+				t.Errorf("the %s copy names the protecting projects %q, want HIDE, PRIV and login:ACME,CORE", kind, body.ProtectedProjects)
 			}
-			if strings.Contains(body.Body, "HIDE") || strings.Contains(body.Body, "PRIV") {
+			if strings.Contains(body.Body, "HIDE") || strings.Contains(body.Body, "PRIV") || strings.Contains(body.Body, "login:") {
 				t.Errorf("the text of the %s copy names a protecting project: %.900s", kind, body.Body)
 			}
-			if v := send(`"HIDE"`); len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{"ses_a", DropUnreadable}}) {
-				t.Errorf("a %s whose list of protecting projects cannot be read got %d copies and the drops %v, want none and one as %s", kind, len(v.Copies), v.Dropped, DropUnreadable)
+			for _, broken := range []string{`"HIDE"`, `["login:ACME,"]`} {
+				if v := send(broken); len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{"ses_a", DropUnreadable}}) {
+					t.Errorf("a %s with the unreadable list of protecting projects %s got %d copies and the drops %v, want none and one as %s", kind, broken, len(v.Copies), v.Dropped, DropUnreadable)
+				}
 			}
 		})
 	}

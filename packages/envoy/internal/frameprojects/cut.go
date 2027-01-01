@@ -243,8 +243,7 @@ func WithoutListenerFields(data []byte) (shown []byte, err error) {
 	if event == nil {
 		return data, nil
 	}
-	protected, err := protectedProjects(event)
-	if err != nil {
+	if _, err = protectedProjects(event); err != nil {
 		return nil, err
 	}
 	if _, err = roleframe.JSONObject(event["payload"]); err != nil {
@@ -254,7 +253,7 @@ func WithoutListenerFields(data []byte) (shown []byte, err error) {
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
-	if protected == nil && bytes.Equal(payload, event["payload"]) {
+	if _, listed := event[contracts.ProtectedProjectsField]; !listed && bytes.Equal(payload, event["payload"]) {
 		return data, nil
 	}
 	delete(event, contracts.ProtectedProjectsField)

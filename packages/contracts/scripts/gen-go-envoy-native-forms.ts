@@ -96,8 +96,8 @@ function goType(forms: Forms, field: FormField): string {
       return "json.RawMessage";
     case "mentions":
       return "map[string]string";
-    case "projects":
-      return "[]string";
+    case "protected_projects":
+      return "ProtectedProjects";
     default:
       return "string";
   }
@@ -213,8 +213,8 @@ function readExpression(field: FormField): string {
       return `r.matching(${k}, validOriginProject, "a project key or empty")`;
     case "project_key":
       return `r.matching(${k}, projectKeyPattern.MatchString, "a project key")`;
-    case "projects":
-      return `readProjects(r, ${k}, ${bound(field)})`;
+    case "protected_projects":
+      return `readProtectedProjects(r, ${k}, ${bound(field)})`;
     case "envelope":
       return `r.envelope(${k}, ${bound(field)})`;
     default:
@@ -320,8 +320,8 @@ function writeStatement(forms: Forms, name: string, field: FormField): string {
       case "mentions":
         write = `o.raw(${k}, writeMentions(${value}))`;
         break;
-      case "projects":
-        write = `o.texts(${k}, ${value})`;
+      case "protected_projects":
+        write = `o.texts(${k}, ${value}.entries())`;
         break;
       case "text":
       case "subject":

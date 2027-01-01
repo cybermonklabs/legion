@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestARecordCoversAMessageOnlyBehindAnUnsettledOneOfItsSet(t *testing.T) {
@@ -63,13 +64,16 @@ func TestMessagesThatAskDifferentlyOfTheirReaderAreDifferentSets(t *testing.T) {
 		} {
 			facts = append(facts, ExpiryAccessFacts{Projects: []string{"INFRA"}, Asks: asks})
 		}
+		for _, login := range []native.LoginEntry{"login:", "login:INFRA", "login:INFRA,PRIV"} {
+			facts = append(facts, ExpiryAccessFacts{Projects: []string{"INFRA"}, Login: login})
+		}
 		return facts
 	}
 	for i, owed := range sets() {
 		record := &KnownExpiry{Owed: []ExpiryCandidate{{StreamID: "stream-a", Sequence: 3, AccessFacts: owed}}}
 		for j, next := range sets() {
 			if got := record.Covers(ExpiryCandidate{StreamID: "stream-a", Sequence: 7, AccessFacts: next}); got != (i == j) {
-				t.Errorf("a message that asks %+v covers one that asks %+v: %t, want %t", owed.Asks, next.Asks, got, i == j)
+				t.Errorf("a message with the facts %+v (asks %+v) covers one with %+v (asks %+v): %t, want %t", owed, owed.Asks, next, next.Asks, got, i == j)
 			}
 		}
 	}

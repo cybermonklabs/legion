@@ -19,7 +19,10 @@ The side that defines a shape holds its source; the other side is generated from
   Canonical issue numbers are positive without leading zeros; project extraction for transport and generated-comment concealment also accepts zero and leading-zero decimal suffixes.
 
 - Fan-out's copy header, copy and removal bodies, gap entry, keys and stored values are generated into `packages/envoy/listenerwire/native` too, as `copy_generated.go` and `fanout_generated.go`: each type, reader and writer comes from the field tables of `src/envoy-native-copy.ts` and `src/envoy-native-fanout.ts`, which `src/envoy-native-forms.ts` reads in TypeScript.
-  A copy's body lists in `protected_projects` the private projects, and those being prepared, that protect the message's item, because its text is without them; the list is always written, so a body without it is refused and never read as one that no project protects.
+  A copy's body lists in `protected_projects` the private projects, and those being prepared, that protect the message's item, because its text is without them.
+  The list can also hold one entry `login:` with project keys behind it, of which the receiver's login must name at least one.
+  It holds at most 1,024 keys over all its entries, and a writer with more than that writes `login:` alone, which no login fulfils, so the copy goes to nobody rather than to everybody.
+  The list is always written, so a body without it is refused and never read as one that nothing protects.
   `src/envoy-native-forms.ts` also holds the one rule that both languages follow for where a field stands and which numbers it holds (`standingsOf`, `numberRange`): TypeScript reads it by the presence of the fields it names, the generator by their zero values, and it refuses a table that the two readings would split.
   A `uint` or an `ms` holds 1 to 2^53 − 1 and a `time` 1 to the int64 bound, unless a field's `zero` attribute cites the part of the contract that lets it hold 0.
   `numberRange` gives TypeScript both ends and the generator the least; `forms.go` holds Go's upper ends by hand, and the generator that of an `ms`.
