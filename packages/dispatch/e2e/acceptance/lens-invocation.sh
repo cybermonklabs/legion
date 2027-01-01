@@ -82,7 +82,7 @@ pointer() {
 
 seeded_catalogue
 
-words() { jq -r --arg k "$1" '.lens_kinds[] | select(.id == $k) | .words' "$work/catalogue.json"; }
+words() { jq -r --arg k "$1" '.items[] | select(.id == $k) | .words' "$work/catalogue.json"; }
 
 
 sign_in setup "$login"
@@ -295,8 +295,8 @@ pass R1 "the BOTEC's tuples are as they were"
 cp "$work/catalogue.json" "$work/body"
 expect R2 "the catalogue that holds the ten kinds holds no lens_kind $unheld_kind" \
   '{"seeded":10,"unheld":0}' --argjson ten "$seeded_kinds" --arg w "$unheld_kind" \
-  '{seeded: ([.lens_kinds[].id] as $ids | [$ten[] | select(. as $id | $ids | index($id))] | length),
-    unheld: ([.lens_kinds[] | select(.id == $w)] | length)}'
+  '{seeded: ([.items[].id] as $ids | [$ten[] | select(. as $id | $ids | index($id))] | length),
+    unheld: ([.items[] | select(.id == $w)] | length)}'
 
 lenses_on R2 "read the lenses on the spec before the write" "$spec"
 jq -c '[.lenses[].address]' "$work/body" >"$work/spec-before.json"
@@ -383,8 +383,8 @@ expect A "the lens on the comment is $login's" \
 status="$(curl -sS -o "$work/body" -w '%{http_code}' "$base/api/v2/lens-kinds")" ||
   fail V2 "GET /api/v2/lens-kinds" "curl failed"
 want_status 200 V2 "GET /api/v2/lens-kinds"
-expect V2 "GET /api/v2/lens-kinds matches /api/v1/schema/blocks lens_kinds" \
-  "$(jq -cS '.lens_kinds' "$work/catalogue.json")" '.items'
+expect V2 "GET /api/v2/lens-kinds answers a caller with no credential the catalogue the bearer read" \
+  "$(jq -cS '.items' "$work/catalogue.json")" '.items'
 
 send POST /api/v2/issues "$(jq -cn --arg p "$project" --arg parent "$key" --arg s "$session" \
   '{project: $p, title: "Lens v2 child", parent: $parent, force: true, actor: {kind: "session", id: $s}}')"

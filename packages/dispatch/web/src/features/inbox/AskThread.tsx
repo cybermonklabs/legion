@@ -24,7 +24,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { useDraftUpload } from "../artifacts/ArtifactUpload";
+import { useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { AskAvatar } from "../ask-body/ask-agent";
 import {
   HeldFoot,
@@ -60,12 +60,15 @@ import { RepliesHead } from "../threads/RepliesHead";
 import { useSteadyThreadLayout } from "../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
+import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea, AskAnswerNotes } from "./AskAnswerArea";
 import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
+import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
+import { heldPressWords } from "./held-press-words";
 import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
 import {
   AskReplyWritesContext,
@@ -82,7 +85,7 @@ import {
   useReplyDraft,
   useReplyDraftSelected,
 } from "./reply-drafts";
-import { useAskSubmitGuard } from "./second-press";
+import { useAskSubmitGuard, useHeldPress } from "./second-press";
 import { useSendFormRef } from "./send-form-landing";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
@@ -218,13 +221,13 @@ export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
 const UNSENT_REPLY_WHY =
   "This question opened again before you sent your reply, so it was not sent. Your text is here to copy.";
 
-const REPLY_WORDS = {
+export const REPLY_WORDS = {
   failed: "Could not post your reply.",
   made: "posted",
   what: "your reply",
 } as const;
 
-function replySubject(askId: string): string {
+export function replySubject(askId: string): string {
   return `reply:${askId}`;
 }
 
@@ -304,17 +307,22 @@ export function AskReplyComposer({
   const settled = takesReply(ask);
   const [draft, setDraft] = useReplyDraft(ask.id, settled);
   const fieldHandle = useRef<MentionFieldHandle | null>(null);
-  const upload = useDraftUpload(
-    (text: string, { askId, settled: pastedSettled }: ReplyUploadDraft) => {
-      const field = askId === ask.id ? (fieldHandle.current?.textarea() ?? null) : null;
-      appendUploadText(field, draft.text, text, () =>
-        setReplyDraft(askId, (current) => ({
-          text: appendToDraft(current.text, text),
-          writtenSettled: pastedSettled,
-        }))
-      );
-    }
-  );
+  const upload = useDraftUploadWithCounter<ReplyUploadDraft>({
+    add: (count, { askId }) => startDraftUploads(`reply:${askId}`, count),
+    pending: useDraftUploads(`reply:${ask.id}`),
+    settle: (text, { askId, settled: pastedSettled }) => {
+      if (text !== undefined) {
+        const field = askId === ask.id ? (fieldHandle.current?.textarea() ?? null) : null;
+        appendUploadText(field, draft.text, text, () =>
+          setReplyDraft(askId, (current) => ({
+            text: appendToDraft(current.text, text),
+            writtenSettled: pastedSettled,
+          }))
+        );
+      }
+      settleDraftUpload(`reply:${askId}`);
+    },
+  });
   const uploading = upload.pending > 0;
   const question = useQuestionLabel(ask);
   const mutationKey = ["ask-reply", ask.id];
@@ -338,11 +346,11 @@ export function AskReplyComposer({
     drawnFor: replySubject(ask.id),
     label: (press) => `Reply on “${press.questionWords}”`,
     made: REPLY_WORDS.made,
-    onKeptSuccess: (comment, _write, retriedHere) => {
+    onKeptSuccess: (comment, _write, { pressedHere }) => {
       if (comment !== null && clearReplyDraft(ask.id, comment.body)) {
         resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "reply" }), "");
       }
-      if (retriedHere !== undefined && replyDraft(ask.id) === "") onSent?.();
+      if (pressedHere && replyDraft(ask.id) === "") onSent?.();
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
     },
     refreshesUnanswered: (press) => press.inboxSend,
@@ -389,6 +397,11 @@ export function AskReplyComposer({
   const held = useHeldThroughAnswer(sending);
   const replyHeld = () => held || sendingNow();
   const { press } = useAskSubmitGuard(ask.id);
+  const heldPress = heldPressWords(useHeldPress(ask.id), {
+    changes: false,
+    documents: [],
+    kind: ask.kind === "approval" ? "request" : "question",
+  });
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   const refusal = emptyDraftRefusal(draft.text);
   const replySent = useReplySent(
@@ -409,6 +422,8 @@ export function AskReplyComposer({
     );
   };
 
+  const retryKept = submit.kept?.retry;
+
   return (
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
@@ -422,6 +437,7 @@ export function AskReplyComposer({
       {question.reads}
       <AskAnswerArea
         draft={draft.text}
+        heldPress={heldPress}
         keySends="reply"
         onDraftChange={setDraft}
         readOnly={held}
@@ -497,18 +513,19 @@ export function AskReplyComposer({
             alert={submit.kept.alert}
             message={keptNote(submit.kept, REPLY_WORDS.what, REPLY_WORDS.made)}
             onDiscard={submit.kept.discard}
-            onRetry={() => {
-              const kept = submit.kept;
-              if (kept !== undefined) press("reply", kept.retry);
-            }}
+            onRetry={retryKept && (() => press("reply", retryKept))}
           />
         )
       ) : (
         <QueryError
           message={replyRefusal(submit)}
-          onRetry={() => {
-            if (!replyHeld()) press("reply", submit.retry);
-          }}
+          onRetry={
+            retryCanHelp(submit.error)
+              ? () => {
+                  if (!replyHeld()) press("reply", submit.retry);
+                }
+              : undefined
+          }
           retrying={sending}
         />
       )}
@@ -516,7 +533,8 @@ export function AskReplyComposer({
   );
 }
 
-export const AFTER_RULED_THREAD = `[:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:border-t [:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:pt-4 ${borderDefault}`;
+export const AFTER_RULED_THREAD =
+  "before:hidden before:border-t before:border-line before:pb-4 [:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:before:block";
 
 export interface AskThreadProps {
   ask: Ask;

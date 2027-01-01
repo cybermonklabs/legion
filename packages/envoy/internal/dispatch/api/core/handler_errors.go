@@ -224,6 +224,7 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	var credentialRefusal *WriteCredentialRefusal
 	if errors.As(err, &credentialRefusal) {
+		docs.EndWrite(r.Context())
 		ForgetEndedCaller(r.Context(), w.Header(), credentialRefusal.Err)
 		s.WriteAuthenticationError(w, r, credentialRefusal.Err)
 		return
@@ -321,7 +322,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	if docs.IsTransactionSchemaChanged(err) {
-		writeSchemaOvertook(w, r, docs.ErrSchemaChangedDuringWrite)
+		WriteError(w, r, apicode.DocServiceUnavailable, docs.ErrServiceUnavailable.Error())
 		return
 	}
 	var ambiguousID *refs.ErrPrefixAmbiguous
@@ -329,18 +330,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}
-	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) && !errors.Is(err, docs.ErrServiceUnavailable) {
-		err = fmt.Errorf("%w: %w", docs.ErrSchemaChangedDuringRead, err)
-	}
 	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		for _, changed := range []error{docs.ErrSchemaChangedDuringRead, docs.ErrSchemaChangedDuringWrite} {
-			if errors.Is(err, changed) {
-				writeSchemaOvertook(w, r, changed)
-				return
-			}
-		}
 		WriteError(w, r, documentCode, UnreadableDocumentWords(err))
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
@@ -609,13 +601,6 @@ func refusalWords[T error](err, sentinel error) (string, bool) {
 	return sentinel.Error(), true
 }
 
-func writeSchemaOvertook(w http.ResponseWriter, r *http.Request, changed error) {
-	if r != nil {
-		r = r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil))
-	}
-	WriteError(w, r, apicode.DocServiceUnavailable, changed.Error())
-}
-
 type ErrorAnswer struct {
 	Outer        http.ResponseWriter `json:"-" dispatch:"private"`
 	HeaderForAPI http.Header         `json:"-" dispatch:"private"`
@@ -675,8 +660,7 @@ func UnreadableDocumentWords(err error) string {
 		return outside.Error()
 	}
 	for _, own := range []error{
-		docs.ErrSchemaChangedDuringRead, docs.ErrSchemaChangedDuringWrite, docs.ErrServiceUnavailable,
-		docs.ErrDocumentUnloadable, docs.ErrDocNewerContent, docs.ErrDocSchema, pmdoc.ErrSchemaChangedTwice,
+		docs.ErrServiceUnavailable, docs.ErrDocumentUnloadable, docs.ErrDocNewerContent, docs.ErrDocSchema,
 	} {
 		if errors.Is(err, own) {
 			return own.Error()
