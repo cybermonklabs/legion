@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
+import { KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -1471,6 +1472,35 @@ test("the Enter that picks the kind of a new row stays in its words, and the Ent
 
     await user.keyboard("{Enter}");
     expect(document.activeElement, "the Enter after the words goes on to Fails when").toBe(fails);
+  });
+});
+
+test("an Enter an input method sends while a person composes in Fails when leaves the row open, and a plain Enter leaves it", async () => {
+  const store: Store = { held: undefined, nodes: nodesWithBareCheck(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const rule = row(`requirement/${IDS.r3}`);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("Enter opened no row");
+      return found;
+    });
+    await user.keyboard("#check ");
+    await waitFor(() => expect(line.getAttribute("data-tree-kind")).toBe("check"));
+    const fails = line.querySelector<HTMLTextAreaElement>("[data-tree-negative]");
+    if (fails === null) throw new Error("the check line offers no Fails when field");
+    await user.keyboard("{Enter}The map holds every row.{Enter}");
+    expect(document.activeElement).toBe(fails);
+    await user.keyboard("A row is left out");
+
+    pressInputMethodKey(fails, "Enter", KEY_CODE_229);
+    expect(document.activeElement, "the composing Enter kept the caret in Fails when").toBe(fails);
+    expect(fails.isConnected, "the composing Enter left the row open").toBe(true);
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(document.activeElement).not.toBe(fails));
   });
 });
 

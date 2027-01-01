@@ -9,11 +9,13 @@ function Fruit({
   creates = false,
   options = FRUIT,
   startOn,
+  startQuery,
   taken,
 }: {
   creates?: boolean;
   options?: readonly string[];
   startOn?: string;
+  startQuery?: string;
   taken?: ListboxKeys;
 }) {
   const [picked, setPicked] = useState<readonly string[]>([]);
@@ -27,6 +29,7 @@ function Fruit({
     onPick: (row) => setPicked((was) => [...was, row]),
     options,
     startOn,
+    startQuery,
   });
   return (
     <>
@@ -90,6 +93,15 @@ test("words keep the rows that hold them, and mark the first", () => {
   type("");
   expect(says("Rows")).toBe("Apple,Banana,Cherry");
   expect(says("Marked")).toBe("Apple");
+});
+
+test("a list that opens with words shows them, keeps the rows that hold them and marks the first", () => {
+  render(<Fruit startQuery="an" />);
+  expect((words() as HTMLInputElement).value).toBe("an");
+  expect(says("Rows")).toBe("Banana");
+  expect(says("Marked")).toBe("Banana");
+  type("");
+  expect(says("Rows")).toBe("Apple,Banana,Cherry");
 });
 
 test("the mark stays on its row when the options come in another order or spelling", () => {

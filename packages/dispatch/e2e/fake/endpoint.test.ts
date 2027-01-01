@@ -14,7 +14,7 @@ import { person, world } from "./world";
 
 function ask(method: string, target: string, body: Buffer | null = null): Ask {
   const url = new URL(target, "http://fake.test");
-  return { body, method, path: url.pathname, query: url.searchParams };
+  return { body, headers: new Headers(), method, path: url.pathname, query: url.searchParams };
 }
 
 test("respond answers a modelled request from the world", () => {
