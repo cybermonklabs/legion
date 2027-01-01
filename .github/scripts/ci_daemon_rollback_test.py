@@ -1668,7 +1668,9 @@ class ReplayClosureTest(unittest.TestCase):
                  'for i := 0; replayPackages[i] != ""; i++ { }; seen := map[string]bool{}; seen[replayPackages[0]] = true; '
                  'f := func(string, func()) {}; f(replayPackages[0], func() { x = "" }); '
                  '_ = []string{replayPackages[0]} // replayPackages = nil\n\tfmt.Println("replayPackages = nil")\n'
-                 '\tz := replayPackages[0]\n\t_ = z\n')
+                 '\tz := replayPackages[0]\n\t_ = z\n'
+                 # Reviewer19718's read of R3-L2, round 3: the element in an if's header, then an else.
+                 '\tif replayPackages[0] != "" { } else if x := len("x"); x > 0 { }\n')
         with self.subTest(case="control: each form of a read"):
             self.assertSelectsNothing(self.tree_edit({CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + f"\nfunc init() {{ {reads} }}\n"}), later)
         broken = {
@@ -1694,7 +1696,10 @@ class ReplayClosureTest(unittest.TestCase):
                                        ("a select case's assignment", 'var ok bool; ch := make(chan string); select { case replayPackages[0], ok = <-ch: }'),
                                        ("a labeled assignment", 'var x int; L: replayPackages[0], x = "x", 1; goto L'),
                                        ("an assignment over two lines", 'var x int; replayPackages[0],\n\t\tx = "x", 1'),
-                                       ("an assignment with an operator", 'replayPackages[0] += "x"'))},
+                                       ("an assignment with an operator", 'replayPackages[0] += "x"'),
+                                       # Reviewer19718's R3-L2 of round 3.
+                                       ("a parenthesized element beside another assignment",
+                                        'm := map[string]string{}; (replayPackages[0]), m["key"] = "x", "y"'))},
             # Reviewer19718's R3-L1 of round 3: another declaration of replayPackages, or a len that is not
             # the builtin, where the checker reads the list.
             **{f"replayPackages read through {form}": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + f"\n{text}\n"}

@@ -508,13 +508,15 @@ def element_read(tokens, at):
             break
     if depth:
         return False
-    # The rest of the statement, at the element's level or outside its parentheses. A ] or } that closes
-    # a bracket or brace around the element ends it: the element is an index, or in a composite literal or
-    # a block, and what the statement assigns is not it.
+    # The rest of the statement, at the element's level or outside its parentheses: the ( skipped above
+    # are open (Reviewer19718's R3-L2). A ] or } that closes a bracket or brace around the element ends it:
+    # the element is an index, or in a composite literal or a block, and what the statement assigns is not
+    # it. So does an else: the element was in the header of an if.
+    depth = at - 1 - before
     for word in tokens[end + 1:]:
         if depth <= 0 and word in GO_ASSIGNMENT:
             return False
-        if depth <= 0 and word == ";":
+        if depth <= 0 and word in (";", "else"):
             return True
         depth += (word in ("(", "[", "{")) - (word in (")", "]", "}"))
         if depth < 0 and word in ("]", "}"):
