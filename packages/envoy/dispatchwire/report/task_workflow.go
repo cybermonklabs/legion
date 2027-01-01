@@ -100,11 +100,18 @@ type WorkflowIssueFacts struct {
 
 // TaskLifecycle shows the stop boundary and whether that stop still holds the issue.
 type TaskLifecycle struct {
-	Last     *TaskLifecycleEvent `json:"last"`
-	Holding  *TaskLifecycleEvent `json:"holding"`
-	Resumed  *TaskLifecycleEvent `json:"resumed"`
-	HoldSeq  int64               `json:"hold_sequence,omitempty"`
-	CloseSeq int64               `json:"close_sequence,omitempty"`
+	Last             *TaskLifecycleEvent    `json:"last"`
+	Holding          *TaskLifecycleEvent    `json:"holding"`
+	Resumed          *TaskLifecycleEvent    `json:"resumed"`
+	HoldSeq          int64                  `json:"hold_sequence,omitempty"`
+	CloseSeq         int64                  `json:"close_sequence,omitempty"`
+	UnattributedTodo *TaskLifecycleEventRef `json:"unattributed_todo,omitempty"`
+}
+
+// TaskLifecycleEventRef names the stored event without assigning it an effect on the hold.
+type TaskLifecycleEventRef struct {
+	ID  int64 `json:"event_id"`
+	Seq int64 `json:"sequence"`
 }
 
 // TaskLifecycleEvent identifies the committed stop or Todo in the issue's own sequence.

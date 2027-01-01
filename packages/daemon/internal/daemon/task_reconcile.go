@@ -339,7 +339,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		if hint.Revision > 0 && hint.Revision <= snapshot.Revision && (hint.Event > 0 || snapshot.Lifecycle == nil) {
 			before = hint.Revision - 1
 		}
-		scan := missedStopScan{parentNotice: hint}
+		scan := missedStopScan{parentNotice: hint, readEvent: readEvent}
 		defer func() {
 			if result != nil {
 				q.oweWaitingNotices(hint, scan.waiting)
@@ -1842,6 +1842,7 @@ type missedStopScan struct {
 	parentNotice  intake.IssueHint
 	parentChanged bool
 	waiting       []intake.TaskStopNotice
+	readEvent     taskIssueEventRead
 }
 
 func (q *taskIssueQueue) retryWaitingNotices(ctx context.Context, scan *missedStopScan) error {

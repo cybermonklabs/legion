@@ -38,6 +38,9 @@
           "type": "null"
         }
       ]
+    },
+    "unattributed_todo": {
+      "$ref": "#/components/schemas/TaskLifecycleEventRef"
     }
   },
   "required": [

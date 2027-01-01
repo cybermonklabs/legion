@@ -1,9 +1,14 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -82,6 +87,160 @@ func TestATodoOfABegunRootThatItsOwnStopHoldsMovesTheStopAndTheGenerationTogethe
 			rig.receive(t, todo)
 			rig.receive(t, later)
 			agree("after the late notifications stands")
+		})
+	}
+}
+
+type approvalTodoSnapshot struct {
+	backlogStopTasks
+	lifecycle report.TaskLifecycle
+}
+
+func (r approvalTodoSnapshot) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	snapshot, err := r.backlogStopTasks.WorkflowSnapshot(ctx, key)
+	if key == backlogStopRoot {
+		snapshot.Lifecycle = &r.lifecycle
+	}
+	return snapshot, err
+}
+
+type approvalTodoEvents struct {
+	*backlogStopDispatch
+	todoID               int64
+	reads                atomic.Int32
+	allowOwnWriteCatchUp bool
+}
+
+func (r *approvalTodoEvents) IssueEvent(ctx context.Context, issue string, id int64) (json.RawMessage, bool, error) {
+	if issue == backlogStopRoot && id == r.todoID {
+		r.reads.Add(1)
+	}
+	return r.backlogStopDispatch.IssueEvent(ctx, issue, id)
+}
+
+func (*approvalTodoEvents) EventsPage(context.Context, string, int64) (dispatch.EventPage, error) {
+	return dispatch.EventPage{}, errors.New("event pages are unavailable")
+}
+
+func (r *approvalTodoEvents) EventsAfter(ctx context.Context, issue string, after int64) ([]json.RawMessage, error) {
+	if r.allowOwnWriteCatchUp {
+		return r.backlogStopDispatch.EventsAfter(ctx, issue, after)
+	}
+	return nil, errors.New("ranged event reads are unavailable")
+}
+
+func TestAWorkflowSnapshotRecoversTheDaemonsMissedApprovalTodo(t *testing.T) {
+	t.Parallel()
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(backlogStopRoot)}
+	for _, tc := range []struct {
+		name                        string
+		oldDispatch, asked, restart bool
+		laterStatus                 string
+	}{
+		{name: "old Dispatch reads the person's approval", oldDispatch: true, asked: true},
+		{name: "missed approval Todo", asked: true},
+		{name: "missed approval Todo after a restart", asked: true, restart: true},
+		{name: "later stop survives the missed approval Todo", asked: true, laterStatus: "backlog"},
+		{name: "later status displaces the missed approval Todo", asked: true, laterStatus: "in_progress"},
+		{name: "ordinary daemon Todo leaves the stop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newBacklogStopRig(t, false)
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Log(rig.logs.String())
+				}
+			})
+			stop := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
+			rig.receive(t, stop)
+			if _, err := rig.w.pool.Exec(ctx, `update issues set handout_seq = 1 where key = $1`, backlogStopRoot); err != nil {
+				t.Fatal(err)
+			}
+			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
+			if stopped.StoppedBy != backlogStopRoot || stopped.StopSeq != stop.Seq || !stopped.TaskRootNeedsHistory(stop.Seq+1) {
+				t.Fatalf("root does not hold its original stop: %+v", stopped)
+			}
+			todo := rig.client.move(t, backlogStopRoot, "status", daemon, backlogStopTo("todo"))
+			if tc.asked {
+				if _, err := rig.w.pool.Exec(ctx, `insert into own_write_askers (issue, reading_seq, status, requester, person, operation, landed_seq)
+					values ($1, $2, 'todo', 'person', $3, 'legion:outbox:1', $4)`, backlogStopRoot, todo.Seq-1, backlogStopPerson.ID, todo.Seq); err != nil {
+					t.Fatal(err)
+				}
+			}
+			heldAt := stop.Seq
+			if tc.laterStatus != "" {
+				move := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo(tc.laterStatus))
+				if tc.laterStatus == "backlog" {
+					heldAt = move.Seq
+				}
+			}
+			park := func(seq int64) *report.TaskLifecycleEvent {
+				return &report.TaskLifecycleEvent{ID: 1000 + seq, Seq: seq, Status: "backlog", Labeled: true,
+					Cause: "backlog", By: backlogStopRoot, BySeq: seq,
+					Actor: report.TaskLifecycleActor{Kind: backlogStopPerson.Kind, ID: backlogStopPerson.ID}}
+			}
+			events := &approvalTodoEvents{backlogStopDispatch: rig.client, todoID: 1000 + todo.Seq,
+				allowOwnWriteCatchUp: tc.laterStatus != ""}
+			queue := rig.w.taskIssues
+			if !tc.oldDispatch {
+				rig.w.dispatch = events
+				lifecycle := report.TaskLifecycle{Last: park(heldAt), Holding: park(stop.Seq), HoldSeq: heldAt}
+				if tc.laterStatus != "backlog" {
+					lifecycle.UnattributedTodo = &report.TaskLifecycleEventRef{ID: events.todoID, Seq: todo.Seq}
+				}
+				queue.client = approvalTodoSnapshot{backlogStopTasks: backlogStopTasks{client: rig.client}, lifecycle: lifecycle}
+			}
+			if tc.restart {
+				started, err := newTaskIssueQueue(rig.w, queue.client, queue.apply)
+				if err != nil {
+					t.Fatal(err)
+				}
+				started.life, started.retained, started.lifecycleHandlers = queue.life, queue.retained, queue.lifecycleHandlers
+				rig.w.taskIssues = started
+			}
+			later := rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) {
+				summary.Title = "retitled after the missed Todo"
+			})
+			deliver := func(event intake.DispatchIssue, lifecycle bool) {
+				t.Helper()
+				hint := intake.IssueHint{Issue: event.Key, Event: 1000 + event.Seq, Revision: event.Seq, Kind: "issue.updated", Lifecycle: lifecycle}
+				if err := rig.w.taskIssues.reconcile(ctx, hint); err != nil {
+					t.Fatalf("reconcile notification at revision %d: %v", event.Seq, err)
+				}
+			}
+			deliver(later, false)
+			resumes := tc.asked && tc.laterStatus == ""
+			check := func() {
+				t.Helper()
+				got := readIssue(t, rig.w.pool, backlogStopRoot)
+				if resumes {
+					if got.StoppedBy != "" || got.Generation != stopped.Generation+1 || got.ReadmittedSeq != todo.Seq {
+						t.Fatalf("approval Todo at %d left the root at generation %d, stopped by %q, admitted at %d", todo.Seq, got.Generation, got.StoppedBy, got.ReadmittedSeq)
+					}
+				} else if got.StoppedBy != backlogStopRoot || got.Generation != stopped.Generation || got.ReadmittedSeq != stopped.ReadmittedSeq {
+					t.Fatalf("the root at generation %d is stopped by %q at sequence %d and readmitted at %d; want the original generation and the hold",
+						got.Generation, got.StoppedBy, got.StopSeq, got.ReadmittedSeq)
+				}
+			}
+			check()
+			if !tc.oldDispatch {
+				wantReads := int32(1)
+				if tc.laterStatus != "" {
+					wantReads = 0
+				}
+				if got := events.reads.Load(); got != wantReads {
+					t.Fatalf("read the missed Todo %d times, want %d", got, wantReads)
+				}
+			}
+			if resumes {
+				deliver(todo, true)
+				check()
+			}
+			rig.w.dispatch = rig.client
+			rig.settle(t)
+			check()
 		})
 	}
 }

@@ -16,7 +16,13 @@ import (
 )
 
 func snapshotLifecycleNamesEvent(lifecycle *report.TaskLifecycle, id int64) bool {
-	return lifecycle != nil && id > 0 && slices.ContainsFunc(
+	if lifecycle == nil || id <= 0 {
+		return false
+	}
+	if lifecycle.UnattributedTodo != nil && lifecycle.UnattributedTodo.ID == id {
+		return true
+	}
+	return slices.ContainsFunc(
 		[]*report.TaskLifecycleEvent{lifecycle.Last, lifecycle.Holding, lifecycle.Resumed},
 		func(event *report.TaskLifecycleEvent) bool { return event != nil && event.ID == id },
 	)
@@ -76,7 +82,39 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 		}
 		scan.stopped = scan.stopped || stopped
 	}
-	return nil
+	todo := lifecycle.UnattributedTodo
+	if todo == nil || lifecycle.Holding == nil || !snapshot.Open || !snapshot.Labeled || snapshot.Status != "todo" || snapshot.Parent != nil ||
+		todo.ID == applied || todo.Seq <= max(local.LastDispatchSeq, lifecycle.Last.Seq) ||
+		todo.Seq > through || lifecycle.CloseSeq > local.LastDispatchSeq {
+		return nil
+	}
+	if scan.readEvent == nil {
+		scan.readEvent = q.reconcileEventReader().read
+	}
+	return q.recoverUnattributedTodo(ctx, snapshot, *local, *todo, scan.readEvent)
+}
+
+func (q *taskIssueQueue) recoverUnattributedTodo(ctx context.Context, snapshot dispatch.WorkflowSnapshot,
+	local record.Issue, todo report.TaskLifecycleEventRef, readEvent taskIssueEventRead,
+) error {
+	id := intake.DispatchEventID(todo.ID)
+	taken, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
+	if err != nil || taken[id] {
+		return err
+	}
+	hint := intake.IssueHint{Issue: snapshot.Issue, Event: todo.ID, Revision: todo.Seq, Kind: "issue.updated", Lifecycle: true}
+	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
+	if err != nil || !change.OwnTodo || fact.Parent != "" {
+		return err
+	}
+	fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: local.LastDispatchSeq, Through: todo.Seq}
+	by := snapshot.Lifecycle.Holding.By
+	if by == "" {
+		by = record.HiddenAncestor
+	}
+	options := taskLifecycleApply{fromSnapshot: true, hold: provenHold{by: by, seq: snapshot.Lifecycle.HoldSeq}}
+	_, err = q.applyTaskLifecycleFact(ctx, missedEventSnapshot(snapshot, fact), hint, change, fact, false, options)
+	return err
 }
 
 func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapshot dispatch.WorkflowSnapshot, current dispatch.Issue,

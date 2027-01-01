@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -106,6 +107,7 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 		event.By, event.BySeq, event.Cause = payload.Notice.By, payload.Notice.BySeq, payload.Notice.Cause
 	case kind == "issue.closed":
 		state.CloseSeq = event.Seq
+		state.UnattributedTodo = nil
 		if stops {
 			event.Cause = "cancelled"
 		}
@@ -121,6 +123,7 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 			event.By, event.BySeq = issue, event.Seq
 		}
 		state.Last = event
+		state.UnattributedTodo = nil
 		if event.WriterRole == "managing_parent" && !event.ExplicitStop && event.Cause == "backlog" {
 			return state
 		}
@@ -147,6 +150,13 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 	}
 	proof, _ := strconv.ParseInt(string(payload.TodoAfterStop), 10, 64)
 	child := payload.Parent != ""
+	if !child && moved && !controller && event.Actor.Kind == "session" {
+		project, ok := contracts.IssueProject(issue)
+		if ok && event.Actor.ID == contracts.LegionDaemonSessionPrefix+project {
+			state.UnattributedTodo = &report.TaskLifecycleEventRef{ID: event.ID, Seq: event.Seq}
+			return state
+		}
+	}
 	if person && proof > 0 && proof == state.HoldSeq {
 		event.StopProof = proof
 	} else if !moved || !person && !(child && (controller || sessionOwnsLifecycleStop(state.Holding, issue) && event.Actor == state.Holding.Actor)) {
@@ -154,6 +164,7 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 	}
 	event.By, event.BySeq, event.ClearsSeq = state.Holding.By, state.Holding.BySeq, state.HoldSeq
 	state.Holding, state.Resumed, state.HoldSeq = nil, event, 0
+	state.UnattributedTodo = nil
 	return state
 }
 
