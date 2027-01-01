@@ -36,7 +36,7 @@ func TestRepositoryBranchRefreshWaitsForTheHeadFinalization(t *testing.T) {
 	if _, err := upsertPullRequestHeadInTx(ctx, tx, broker, head); err != nil {
 		t.Fatal(err)
 	}
-	pid := int(tx.Conn().PgConn().PID())
+	pid := int(store.BackendPID(tx))
 	observed := time.Now()
 	done := make(chan error, 1)
 	go func() {

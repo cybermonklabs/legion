@@ -175,7 +175,7 @@ def live_proofs():
             script = "parent-waits.sh",
             size = "small",
             deadline = 60,
-            data = ["//scripts/e2e/lib:parent-waits-junit.py"],
+            data = ["//scripts/e2e/lib:driver-junit.py"],
             env = {"PARENT_WAITS_DECLARED_PARTS": " ".join(PARENT_WAITS_PARTS)},
             part = part,
             tools = ["gh", "git", "tmux"],
@@ -193,6 +193,7 @@ def live_proofs():
         tools = ["gh", "git", "jq", "omp", "tmux"],
         data = [
             ":composed_previous",
+            "//scripts/e2e/lib:driver-junit.py",
             "//scripts/e2e/lib:target_go",
         ] + upgrade.data,
         env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")} | upgrade.env,
