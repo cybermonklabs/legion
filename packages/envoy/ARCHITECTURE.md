@@ -462,7 +462,13 @@ The four share one module, which pins their dependency versions, and one image; 
   That decides for the whole text because what the parser knows at the start of a top-level block comes from that block alone, and every block outside the read keeps its text to the byte.
   Footnotes, and a first rule that a reader would take for front matter, reach past their blocks, so an edit of a document with one reads the whole text, as does one after an install of another block schema and one whose changed blocks read back otherwise, which gives a refusal the words it always had.
   A document that holds a block which reads back otherwise has nothing to remember, so each of its edits reads the whole text and logs that block.
-  An operation that writes blocks, an `insert` or a `replace` whose text is blocks, and the move of a list item are also judged on their own, against the document before them, and that check still reads the whole text.
+  An operation that writes blocks, an `insert` or a `replace` whose text is blocks, is also judged on its own, against the document before it, and that check still reads the whole text.
+  One that refers to a footnote which a later operation of its batch defines is judged at the end of the batch instead, against the document that the batch started from.
+  The move of a list item reads the whole text too, to settle the spacing of the lists that it changes.
+
+- No code writes into a Dispatch document tree that another holder can read: what an operation of an edit batch makes can share each block that the operation left with the tree before it (`internal/dispatch/pmdoc/path_copy.go`).
+  `pmdoc.ValidDocument.Edited`, `pmdoc.BlockTexts` and `pmdoc.MarkSplits` know a block they have read by its node, so a write into that node would also make their answers stale.
+  A function that writes in place, such as `pmdoc.EnsureBlockIDs`, is given a tree of the caller's own: a fresh parse, or a `Clone`.
 
 - `internal/dispatch/asks` alone writes an ask, but for the restore of the decisions step (`internal/dispatch/docs/decision_restore.go`), and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
@@ -1786,10 +1792,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener's wait for the merge state has such a longer period: its pause reaches one minute, and each try to open the bucket takes time of its own.
   `internal/storeaudit` holds this invariant: it runs each listener and each half of Dispatch against a hub, and `docs/testing/the-store-audit.md` at the repository root says how to run it for a release.
   Correct new code needs no name added to that package, so a name that a change must add there, in the list of stores that may hold up a start, means that a release needs its store before it starts, which this invariant forbids.
-
-- No code writes into a Dispatch document tree that another holder can read: what an operation of an edit batch makes shares every block that the operation left with the tree before it (`internal/dispatch/pmdoc/path_copy.go`).
-  `pmdoc.ValidDocument.Edited`, `pmdoc.BlockTexts` and `pmdoc.MarkSplits` know a block they have read by its node, so a write into that node would also make their answers stale.
-  A function that writes in place, such as `pmdoc.EnsureBlockIDs`, is given a tree of the caller's own: a fresh parse, or a `Clone`.
 
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.

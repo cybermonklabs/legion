@@ -2159,13 +2159,13 @@ func (w *batchWrite) run(start *batchTree, before string) (editBatch, []model.Ed
 			return editBatch{}, nil, err
 		}
 	}
-	if w.prevalidated.serves(start.node, before) {
-		unguarded, err := w.prevalidated.coverage.unguarded(start)
-		return w.prevalidated.batch, unguarded, err
-	}
 	var snapshots []tableAnchorSnapshot
-	if w.prevalidated != nil {
-		snapshots = w.prevalidated.snapshots
+	if first := w.prevalidated; first != nil {
+		if first.serves(start.node, before) {
+			unguarded, err := first.coverage.unguarded(start)
+			return first.batch, unguarded, err
+		}
+		snapshots = first.snapshots
 	}
 	return applyGuardedBatch(start, w.ops, *w.precondition, checkTableSnapshots(snapshots), before, w.working)
 }
