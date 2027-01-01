@@ -68,6 +68,16 @@ func (f *freshWork) keep(owed map[string]bool, all bool) {
 	maps.DeleteFunc(f.issues, func(key string, _ bool) bool { return !owed[key] })
 }
 
+func (f *freshWork) spread(keys []string) {
+	if !f.all {
+		return
+	}
+	for _, key := range keys {
+		f.add(key)
+	}
+	f.all = false
+}
+
 func (w *workflowRuntime) takeIssueReconcileFresh(key string) bool {
 	w.issueReconcileMu.Lock()
 	defer w.issueReconcileMu.Unlock()
@@ -80,7 +90,17 @@ func (w *workflowRuntime) keepIssueReconcileFresh() {
 	w.issueReconcileFresh.keep(w.issueReconcileOwed.issues, w.issueReconcileOwed.all)
 }
 
-func (w *workflowRuntime) freshFollowRepositories(listed []dispatch.IssueSummary, follows func(key string) bool) map[string]bool {
+func (w *workflowRuntime) spreadIssueReconcileFresh(listed []dispatch.IssueSummary) {
+	keys := make([]string, 0, len(listed))
+	for _, summary := range listed {
+		keys = append(keys, summary.Key)
+	}
+	w.issueReconcileMu.Lock()
+	defer w.issueReconcileMu.Unlock()
+	w.issueReconcileFresh.spread(keys)
+}
+
+func (w *workflowRuntime) freshFollowRepositories(listed []dispatch.IssueSummary, follows func(key string) bool, every bool) map[string]bool {
 	w.followMu.Lock()
 	defer w.followMu.Unlock()
 	needed := map[string]bool{}
@@ -94,6 +114,9 @@ func (w *workflowRuntime) freshFollowRepositories(listed []dispatch.IssueSummary
 		if w.followFresh.issues[summary.Key] {
 			needed[strings.ToLower(summary.ResolvedRepo)] = true
 		}
+	}
+	if every {
+		w.followFresh.all = false
 	}
 	return needed
 }

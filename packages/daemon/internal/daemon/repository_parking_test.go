@@ -549,32 +549,39 @@ func TestAnUnreadRepositoryWhoseReadsFailOrGoUnansweredParksOnTheRecovery(t *tes
 func TestTheIssueReconcileParksAnUnreadRepositoryWhoseReadsFailOrGoUnanswered(t *testing.T) {
 	t.Parallel()
 	for _, unanswered := range []bool{false, true} {
-		t.Run(map[bool]string{false: "502", true: "unanswered"}[unanswered], func(t *testing.T) {
-			t.Parallel()
-			const gadgets = "implement orbit/gadgets"
-			installs := failingOrUnanswered(unanswered, gadgets)
-			calls := productionAppCalls()
-			calls.attempt = 300 * time.Millisecond
-			h := &requestHarness{installs: installs.installations, refresher: newRefresherFake()}
-			url := githubtest.Server(t, githubtest.Spec{Handle: h.serveName})
-			h.w, h.client, _, _ = repositoryRigWith(t, installs.installations, h.refresher.install, withReads(func(reads *repositoryReadBounds) {
-				reads.attempt = 300 * time.Millisecond
-			}), func(w *workflowRuntime) {
-				w.defaultBranches = newDefaultBranches(roleTokens{}, nil, url, defaultBranchTTL, h.refresher.Now)
-				w.taskIssues, w.issueReconcileWake = &taskIssueQueue{work: w}, make(chan struct{}, 1)
-				w.installs, w.appCalls = installs, &calls
+		for _, relist := range []bool{false, true} {
+			name := map[bool]string{false: "502", true: "unanswered"}[unanswered] + map[bool]string{false: " on an issue's wake", true: " on a relist"}[relist]
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				const gadgets = "implement orbit/gadgets"
+				installs := failingOrUnanswered(unanswered, gadgets)
+				calls := productionAppCalls()
+				calls.attempt = 300 * time.Millisecond
+				h := &requestHarness{installs: installs.installations, refresher: newRefresherFake()}
+				url := githubtest.Server(t, githubtest.Spec{Handle: h.serveName})
+				h.w, h.client, _, _ = repositoryRigWith(t, installs.installations, h.refresher.install, withReads(func(reads *repositoryReadBounds) {
+					reads.attempt = 300 * time.Millisecond
+				}), func(w *workflowRuntime) {
+					w.defaultBranches = newDefaultBranches(roleTokens{}, nil, url, defaultBranchTTL, h.refresher.Now)
+					w.taskIssues, w.issueReconcileWake = &taskIssueQueue{work: w}, make(chan struct{}, 1)
+					w.installs, w.appCalls = installs, &calls
+				})
+				rigHandlers(h.w)
+				h.client.mu.Lock()
+				h.client.failing = map[string]error{"LEGION-3690": &dispatch.TransientError{Err: errors.New("Dispatch answered 502")}}
+				h.client.mu.Unlock()
+				h.client.show(issue("LEGION-3691", "orbit/gadgets", "todo", true, "LEGION-3690", 1))
+				if relist {
+					h.w.wakeIssueRelist()
+				} else {
+					h.w.wakeIssueReconcile("LEGION-3691")
+				}
+				h.runReconciling(t, 2*time.Hour)
+				if got, want := installs.called(gadgets), h.w.reads().rereads+2; got != want {
+					t.Fatalf("%d reads of orbit/gadgets in 2 h of the issue reconcile's retries, want %d: the wake's, the ladder's re-reads and one parked try an hour after it parked", got, want)
+				}
 			})
-			rigHandlers(h.w)
-			h.client.mu.Lock()
-			h.client.failing = map[string]error{"LEGION-3690": &dispatch.TransientError{Err: errors.New("Dispatch answered 502")}}
-			h.client.mu.Unlock()
-			h.client.show(issue("LEGION-3691", "orbit/gadgets", "todo", true, "LEGION-3690", 1))
-			h.w.wakeIssueReconcile("LEGION-3691")
-			h.runReconciling(t, 2*time.Hour)
-			if got, want := installs.called(gadgets), h.w.reads().rereads+2; got != want {
-				t.Fatalf("%d reads of orbit/gadgets in 2 h of the issue reconcile's retries, want %d: the wake's, the ladder's re-reads and one parked try an hour after it parked", got, want)
-			}
-		})
+		}
 	}
 }
 

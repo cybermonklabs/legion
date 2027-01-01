@@ -2022,7 +2022,7 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 		size = len(only)
 	}
 	follow := make([]intake.DispatchIssue, 0, size)
-	needed := w.freshFollowRepositories(listed, func(key string) bool { return records[key] != nil && (only == nil || only[key]) })
+	needed := w.freshFollowRepositories(listed, func(key string) bool { return records[key] != nil && (only == nil || only[key]) }, only == nil)
 	cut := false
 	for _, summary := range listed {
 		recorded := records[summary.Key]

@@ -219,6 +219,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			return failed()
 		}
 		issues = listed
+		w.spreadIssueReconcileFresh(listed)
 	}
 	reads := map[string]intake.DispatchIssue{}
 	listedAt := make(map[string]int)
