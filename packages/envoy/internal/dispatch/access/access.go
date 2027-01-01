@@ -123,7 +123,8 @@ func ResolveArgumentSQL(parameter string) string {
 		'person', credential.person, 'session', credential.session, 'own_sign_in', not credential.agent,
 		'open', not resolved.restricted, 'all', false, 'sees', resolved.sees, 'private', resolved.private,
 		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end,
-		'issued', credential.issued)
+		'issued', credential.issued,
+		'login', case when credential.agent then coalesce(to_jsonb(credential.listed), '[]'::jsonb) end)
 		from jsonb_to_record(` + parameter + `::jsonb)
 			as credential(person text, session text, broker boolean, agent boolean, listed text[], lost boolean, own text, issued text[])
 		cross join lateral (` + visibleProjectsMarker + visibleProjectsForCredential + `)
@@ -158,7 +159,7 @@ func CredentialArgument(actor model.Actor) ([]byte, error) {
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "own_sign_in", "open", "all",
-// "sees", "private", "lists", "issued"}. "all" is the server's own viewer (model.ServerViewer), which passes
+// "sees", "private", "lists", "issued", "login"}. "all" is the server's own viewer (model.ServerViewer), which passes
 // every clause.
 //
 // Each clause answers true or false, never NULL. A viewer that names no person or session, or a
@@ -180,7 +181,8 @@ func ViewerFlag(viewerParam, flag string) string {
 func ViewerPerson(viewerParam string) string { return viewerParam + "::jsonb->>'person'" }
 
 // visibilityArgument is the visibility argument's shape: an empty person or session is null, so
-// a comparison with it is null and passes no row, and sees and lists are never null.
+// a comparison with it is null and passes no row, sees and lists are never null, and login is null for
+// a viewer that is no agent.
 type visibilityArgument struct {
 	Person  *string  `json:"person"`
 	Session *string  `json:"session"`
@@ -191,16 +193,19 @@ type visibilityArgument struct {
 	Private bool     `json:"private"`
 	Lists   []string `json:"lists"`
 	Issued  []string `json:"issued"`
+	Login   []string `json:"login"`
 }
 
 // VisibilityArgument is viewer as the visibility argument a statement binds as jsonb for every
 // clause of this file: its person and session (null where it names none), whether it is a person at
 // their own sign-in, whether it is open and whether it is the server's own (all), the projects it
-// sees, whether any project is private, the projects its credential's list names (Viewer.Lists), and
-// those that its token was issued for (Viewer.Issued, null where it lost none).
+// sees, whether any project is private, the projects its credential's list names (Viewer.Lists), those
+// that its token was issued for (Viewer.Issued, null where it lost none), and those that an agent's
+// credential lists, whatever Viewer.Lists answers of them (Viewer.LoginProjects, null for a viewer
+// that is no agent, and empty for an agent whose credential lists none).
 func VisibilityArgument(viewer model.Viewer) []byte {
 	argument := visibilityArgument{SignIn: viewer.AtOwnSignIn, Open: viewer.Open, All: viewer.All,
-		Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists, Issued: viewer.Issued}
+		Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists, Issued: viewer.Issued, Login: viewer.LoginProjects}
 	if viewer.Person != "" {
 		argument.Person = &viewer.Person
 	}
@@ -226,7 +231,7 @@ func ArgumentViewer(encoded []byte) (model.Viewer, error) {
 	}
 	viewer := model.Viewer{
 		AtOwnSignIn: argument.SignIn, Open: argument.Open, Restricted: !argument.Open, All: argument.All,
-		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists, Issued: argument.Issued,
+		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists, Issued: argument.Issued, LoginProjects: argument.Login,
 	}
 	if argument.Person != nil {
 		viewer.Person = *argument.Person
@@ -658,6 +663,9 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	}
 	if held {
 		viewer.Lists = credential.Listed
+	}
+	if credential.Agent {
+		viewer.LoginProjects = append([]string{}, credential.Listed...)
 	}
 	viewer.Open = !viewer.Restricted
 	return viewer, nil

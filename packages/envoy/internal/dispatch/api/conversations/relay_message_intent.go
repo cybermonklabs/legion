@@ -66,20 +66,26 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	var heldUntil *time.Time
 	var protected access.ProtectedProjects
 	attempt, err := conversationkit.ScanMessageDelivery(tx.QueryRow(ctx, `
-		with `+access.HiddenProjectsCTE+`
+		with `+access.HiddenProjectsCTE+`, `+access.LimitedPeopleCTE+`
 		select `+conversationkit.MessageDeliveryColumns+`,
 		       d.urgency, `+model.ConnectedOnlySQL+`,
 		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true),
 		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`,
-		       `+access.AnyPrivateProjectSQL+`, protected.keys, protected.undecided
+		       `+access.AnyPrivateProjectSQL+`, protected.keys, protected.undecided, protected.login, protected.own
 		from message_deliveries d
 		cross join lateral (
-			select `+access.ProtectedProjectsSQL("m.project_key", "m.owner", "m.target_project_keys", "m.copied_project_keys")+`
-			from messages m where m.id = d.message_id
-		) protected (keys, undecided)
+			select `+access.ProtectedProjectsSQL("m.project_key", "m.owner", "m.target_project_keys", "m.copied_project_keys")+`,
+			       `+access.LoginsSQL(access.WriterLoginsSQL("coalesce(wrote.actor, m.author)", "wrote.caused_by"), "'{}'::text[]",
+		"(select i.project_key from issues i where i.key = m.issue_key)")+`
+			from messages m
+			`+postWriterJoin("m.id", "('message.created', 'message.answered', 'message.edited')")+`
+			`+access.ShownJoin(access.AnsweredSQL("m.in_reply_to::text", "null"))+`
+			where m.id = d.message_id
+		) protected (keys, undecided, login, own)
 		where d.message_id = $1 and d.attempt = $2
 		for update of d
-	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil, &anyPrivate, &protected.Keys, &protected.Undecided)
+	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil, &anyPrivate,
+		&protected.Keys, &protected.Undecided, &protected.Login, &protected.Own)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{missing: true}, nil
 	}
@@ -123,12 +129,14 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	return state, nil
 }
 
-func (m *MessageRelay) resolve(ctx context.Context) ResolvedMention {
-	route := conversationkit.MessageTarget(m.Message.Target)
+func (m *MessageRelay) resolve(ctx context.Context, protected access.ProtectedProjects) (ResolvedMention, error) {
+	target := conversationkit.MessageTarget(m.Message.Target)
+	route := target
 	if m.read.SessionID != "" {
 		route = "session:" + m.read.SessionID
 	}
-	return (&Server{Server: m.S}).resolveMentionTarget(ctx, route, m.read.Delivery)
+	s := &Server{Server: m.S}
+	return s.judgedHolder(ctx, target, s.resolveMentionTarget(ctx, route, m.read.Delivery), protected)
 }
 
 func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *RelaySettle, error) {
@@ -137,10 +145,17 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	if m.throughRoleService && !state.mayHaveArrived(m.Intent) {
 		m.read.SessionID = ""
 	}
-	m.target = m.resolve(ctx)
+	resolved, err := m.resolve(ctx, state.protected)
+	if err != nil {
+		return resolvedDelivery{}, nil, err
+	}
+	m.target = resolved
 	kept := m.target
-	if m.throughRoleService {
+	switch {
+	case m.throughRoleService:
 		kept = kept.naming(m.read.SessionID)
+	case m.target.namesNobody:
+		kept = kept.naming("")
 	}
 	stands, err := (&Server{Server: m.S}).newerMessageAttemptInAnotherModeStands(ctx, m.Intent, m.read.Delivery)
 	if err != nil {
@@ -166,7 +181,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	pending.anyPrivate, pending.protected = state.anyPrivate, state.protected
 	m.Message, m.pending = pending.message, pending
 	target := pending.resolved
-	if m.throughRoleService {
+	if m.throughRoleService || m.target.namesNobody {
 		target = m.target
 	}
 	var directSend *listenerwire.DirectSend
@@ -236,7 +251,7 @@ func (m *MessageRelay) nameHolder(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (m *MessageRelay) answer(ctx context.Context, outcome SendOutcome, state relayAttemptState) (relayAnswer, error) {
-	if m.throughRoleService && m.pending.resolved.attemptSessionID == "" && m.target.ResolveError == "" {
+	if m.throughRoleService && !m.target.namesNobody && m.pending.resolved.attemptSessionID == "" && m.target.ResolveError == "" {
 		m.pending.resolved.attemptSessionID, m.pending.resolved.title = m.target.attemptSessionID, m.target.title
 	}
 	if refused := outcome.refused; refused != nil {

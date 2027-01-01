@@ -3493,13 +3493,54 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The relay cuts a mention, a direct message and each copy of a broadcast by the same rule (`agentFrame`, `internal/dispatch/api/conversations/session_audience_frame.go`): it asks before each send, after the claim of the attempt is committed, and the read of the attempt says whether any project is private.
 
 - While a project is private or being prepared to be private (`store.HiddenProjectSQL`), each copy of an item that Dispatch sends to one agent or one role names the hidden projects that protect the item, in the event's member `protected_projects` (`contracts.ProtectedProjectsField`, `access.ProtectedProjectsSQL`).
-  The list is sorted and holds the event's own project too where that one is hidden; an item that no hidden project protects has no such member.
+  The list is sorted and holds the event's own project too where that one is hidden.
   The projects are those that the database stored for the item: of the `events` row for a copy of an event and for a mention, of the `messages` row for a message, without what its attempts add for the author of an error, and of the `definitions` row for the question that a Define asks the agent that wrote the ask.
   A mention in a comment that has no stored `comment.created` event goes by the comment's own project alone.
   A row for readers of every project (`store.EveryProjectTarget`), such as a reply that quotes Dispatch's own note about an undelivered event, names each hidden project.
   A row whose projects are not all decided goes out with those that are known.
   The list is of the moment of the send, so a retry and a role copy that is kept again read it anew: the outbox reads it with its events, the relay with the claim of the attempt (`agentFrame`), and a Define with the claim of its question (`ClaimSideQuestion`).
-  A copy on the topic of an issue, a document or a project has no such member.
+  A copy on the topic of an issue, a document or a project names no hidden project, because the topic's own project decides who reads it.
+
+- A copy of something that a limited member wrote also has the login entry, at the end of the list, and also while no project is private (`access.LoginProjectsSQL`, `ProtectedProjects.LoginEntry`).
+  Its project is the one in which the thing stands, public or not.
+  For a thing of no project, such as a direct message, the entry names each project that its writer sees, and where several limited members stand behind it, each project that all of them see.
+  Dispatch writes `login:` alone where no project is left to name, and where the keys would be too many.
+  A copy for a session, one for a role and one on the topic of an issue, a document or a project all have the entry.
+  The writer of a user's event is that user, and the writer of a session's event is the owner of the session, so an event of a session without an owner has no entry (`access.WriterLoginsSQL`).
+  An edit counts for the person who edited.
+  `events.caused_by` stores the logins of the people who stand behind an event beside its author (`model.Actor.After`), and one limited member among them or the author gives its copies the entry.
+  An event that Dispatch writes itself after a person's write, such as a note on an undelivered post, keeps `system` as its author and stores that person there.
+  An event that saves the edits of several people, such as one of a document's version or of a question reworded in it, shows one editor and stores the others there, and so does the notice of an edit.
+  A version that an accepted suggestion makes stores the author of the suggestion there too, and an approval that is carried to a new version stays the approver's and stores the authors of that version.
+  A controller's feed has the database as its author, so it goes by who wrote the event that its `write.event_id` names, and by the people stored there.
+  An event behind which nobody else stands, such as one of a timer or of CI, stores none.
+  An event about a question carries the words of several people: who asked, who changed the question's words last, who answered or closed the question, and whose answer was replaced.
+  A comment in its thread and a mention there carry the question beside the comment.
+  An event that shows a post which another person wrote carries the words of that person too, and of who changed the post last: the comment or the suggestion that somebody resolved or opened again, and the comment or the message that a reply quotes.
+  `access.WordsSQL` finds both for a question, a comment and a message, and reads the change only where the post has one.
+  One limited member among all those people gives the copies the entry (`access.ShownJoin` and `access.LoginsSQL`).
+  The session that asked the question, or that wrote the post, is the exception, because it has its own words already: its copy goes by who wrote the event and by the words of the others, such as a person who changed its question (`ProtectedProjects.For`).
+  Words count as the session's own only where Dispatch has tied the session to the person under whom they stand (`access.SessionOfPersonSQL`), because a token can name a session that is not its owner's.
+  Words in the session's name under another person, and those of a session that is tied to nobody, count as that person's words, also in the copy of the session.
+  Where a full member's answer replaces a limited member's, the copy of the session that asked has no entry and leaves the replaced answer out (`model.WithoutPreviousAnswer`).
+
+- What a limited member writes is stored whether or not an agent gets it, and the answer of the write counts no agent that cannot get it.
+  Dispatch judges by the projects that any login of the agent ever named (`agent_sessions.target_project_keys`, `access.CopiesOutOfSight`).
+  Where none of the entry's projects is among them, no copy goes to the agent: a mention of it and a message to it fail with a reason, and the recipients of the write leave it out.
+  Where one is, the copy goes out, and the listener judges it by the login that the agent has then.
+  A copy of an event for a role is judged when it is handed over to the role's holder, so the answer says that the copy is kept and gives no session.
+  A mention of a role and a message to it ask the same of the holder that Dispatch finds as of a session that is named directly (`judgedHolder`, `internal/dispatch/api/conversations/comment_delivery.go`).
+  The role's copy says the same whoever holds the role, so the holder's own words are no exception there.
+  Where a login of the holder named one of the projects, the attempt names the holder and its state as for a full member.
+  Where none did, the attempt names nobody: it reads as kept for the role, or it fails as for a role that no session holds.
+  Where the role service delivers, it has judged the login of the holder itself, so the attempt names the session that the service reached.
+  `GET /api/v2/settings/new-issue` leaves the session out for a limited member whose messages do not reach it (`access.SessionLoginClause`).
+
+- The list of answers that an agent reads (`internal/dispatch/sessionanswers`) holds an item that a limited member wrote only where the agent's credential lists one of the projects that the entry of a copy would name (`access.LoginClause`).
+  An item also shows the question that it answers, so the same holds for an answer to a question that a limited member asked or changed last.
+  The answers to the agent's own questions go by who answered, and by who changed the question last where another person did.
+  The cursor of the list goes by the same rule: an event that Dispatch has not sent yet holds it back only for an agent that gets the item of the event.
+  The statement tests this for every agent, also while no project is private, and for no browser.
 
 - While a project is private, Rewrite and Define give their model no word that the reader asked about in it, unless the text is of that project itself, because other people read what Rewrite writes, and Define builds the same record (`store.ReaderWords`).
   A word whose project is not known stays out while any project is private.

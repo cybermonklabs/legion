@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,6 +38,8 @@ var commentAttemptLeftToLaterRelease = `
 	select ` + model.LaterReleaseCommentAttemptSQL("d") + `
 	from comment_deliveries d
 	where d.comment_id = $1 and d.target = $2 and d.attempt = $3`
+
+const commentCreatedEventID = `(select created.id from events created where created.type = 'comment.created' and created.payload->>'id' = c.id::text limit 1)`
 
 func (c *CommentRelay) load(ctx context.Context) (bool, error) {
 	comment, err := conversationkit.Of(c.S).LoadComment(ctx, c.S.Deps.Store.Pool, c.Intent.PostID)
@@ -84,15 +87,18 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	var deliveredLater, mentionGone, documentGone, commentDeleted, anyPrivate bool
 	var protected access.ProtectedProjects
 	if err := tx.QueryRow(ctx, `
-		with `+access.HiddenProjectsCTE+`
+		with `+access.HiddenProjectsCTE+`, `+access.LimitedPeopleCTE+`
 		select `+model.MentionAttemptDeliveredLaterSQL("d")+`,
 		       `+commentAttemptMentionGone+`,
 		       `+commentAttemptDocumentGone+`,
 		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true),
 		       `+access.AnyPrivateProjectSQL+`,
-		       `+access.ProtectedProjectsSQL("item.project", "item.owner", "item.targets", "item.copied")+`
+		       `+access.ProtectedProjectsSQL("item.project", "item.owner", "item.targets", "item.copied")+`,
+		       `+access.LoginsSQL(access.WriterLoginsSQL("coalesce(wrote.actor, c.author)", "wrote.caused_by"), "'{}'::text[]", "c.project_key")+`
 		from comment_deliveries d
 		join comments c on c.id = d.comment_id
+		`+postWriterJoin("c.id", "('comment.created', 'comment.answered', 'comment.edited')")+`
+		`+access.ShownJoin(askrows.AskersOfSQL("c.ask_id::text", commentCreatedEventID), "array[c.author]", askrows.QuotedSQL("c.replies_to_block", commentCreatedEventID))+`
 		cross join lateral (
 			select e.seq, e.subject_project, e.owner, e.target_project_keys, e.copied_project_keys
 			from events e
@@ -104,7 +110,8 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		) item (seq, project, owner, targets, copied)
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 	`, intent.PostID, intent.Target, intent.Attempt).Scan(
-		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &anyPrivate, &protected.Keys, &protected.Undecided,
+		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &anyPrivate,
+		&protected.Keys, &protected.Undecided, &protected.Login, &protected.Own,
 	); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -167,9 +174,19 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	target, resolveError := (&Server{Server: c.S}).commentMentionResolution(ctx,
 		ResolvedMention{Target: c.Intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
+	target, err = (&Server{Server: c.S}).judgedHolder(ctx, c.Intent.Target, target, state.protected)
+	if err != nil {
+		return resolvedDelivery{}, nil, err
+	}
 	kept := target
-	if c.throughRoleService {
+	switch {
+	case c.throughRoleService:
 		kept, resolveError = target.naming(core.Deref(c.read.SessionID)), nil
+	case target.namesNobody:
+		kept, resolveError = target.naming(""), nil
+		if target.ResolveError != "" {
+			resolveError = &target.ResolveError
+		}
 	}
 	recorded, renewed, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, c.Intent, comment, kept, state.claim, resolveError)
 	if err != nil {

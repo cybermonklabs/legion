@@ -61,6 +61,9 @@ type destination struct {
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
+	// wakes is the project of the issue that this copy wakes, where that is another one than the event's own issue
+	// (taskDependentDestination).
+	wakes string
 }
 
 const ownerTopicKey = "owner"

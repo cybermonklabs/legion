@@ -28,6 +28,8 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"HiddenPrivateProjectClause over a private key":           HiddenPrivateProjectClause("'PRIV'", "$1"),
 		"HiddenSessionClause over a missing session":              HiddenSessionClause("null::text", "$1"),
 		"HiddenSessionClause over another session":                HiddenSessionClause("'session-of-nobody'", "$1"),
+		"SessionLoginClause over a missing session":               SessionLoginClause("null::text", "$1"),
+		"SessionLoginClause over another session":                 SessionLoginClause("'session-of-nobody'", "$1"),
 		"UnfoundSessionClause over a missing session":             UnfoundSessionClause("null::text", "$1"),
 		"UnfoundSessionClause over another session":               UnfoundSessionClause("'session-of-nobody'", "$1"),
 		"PartyClause over no parties":                             PartyClause("null::text[]", "$1"),
