@@ -586,6 +586,7 @@ describe("what the agent reads on native", () => {
 
   test.each([
     [{ kind: "no-rights" }, "does not say what this session may see."],
+    [{ kind: "path-unknown", reason: "try_again" }, "on which path this session is (try_again)."],
     [{ kind: "presence-refused", code: "too_old" }, "Envoy refused this session (too_old)."],
     [{ kind: "sign-in-refused", differs: "projects" }, "just now, with another list of projects."],
     [{ kind: "sign-in-refused", differs: "access" }, "just now, with other rights in them."],
