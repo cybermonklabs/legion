@@ -316,3 +316,90 @@ func queuedWithinTheHour() Claim {
 	c.Failure, c.FailureCause, c.FailedAt = "", "", time.Time{}
 	return c
 }
+
+// A process start of an exact task claim ends the start that the machine asked the task roster for (askTaskStart),
+// on each path that starts a process: the roster's pass starts it (StartTaskProcess), the daemon adopts the process
+// of the claim's launch (AdoptTaskProcess), or the machine launches the claim, which took a task of its own meanwhile
+// (launchTries). The start was made, so the ask goes at once, not at the roster's answer (INFRA-10393). A process that
+// dies before that answer queues the worker for the roster again, and an ask kept until then would stand again: it
+// would keep the start row that asked open (TaskStartWait), and at the answer the machine would start the worker a
+// second time. A start the roster's pass handed back is also dropped at the end of the section (endHandedBackStart),
+// so the test asks with a plain ask. The test fails while a start path keeps the ask.
+func TestAProcessStartEndsTheStartTheRosterWasAskedFor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		start func(h *harness)
+		dies  bool
+	}{
+		{name: "the roster's pass starts the process", dies: true, start: func(h *harness) {
+			if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+				h.t.Fatalf("the roster's start of the claim's task process: %v", err)
+			}
+		}},
+		{name: "the daemon adopts the process of the claim's launch", dies: true, start: func(h *harness) {
+			h.m.mu.Lock()
+			h.m.claim.State = StateLaunching
+			generation := h.m.claim.Generation
+			h.m.mu.Unlock()
+			loc := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77",
+				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+			if err := h.m.AdoptTaskProcess(h.ctx, generation, loc); err != nil {
+				h.t.Fatalf("the adoption of the claim's process: %v", err)
+			}
+		}},
+		{name: "the machine launches the claim, which took a task of its own", start: func(h *harness) {
+			h.must(RequestDeliver{Claim: h.token, Task: "Check the release notes of LEGION-209.", ID: "operator-1"})
+			if launchesOf(h) == 0 {
+				h.m.mu.Lock()
+				err := h.m.launchGated(h.ctx, false, false, false, nil, "a relaunch of the machine's own", false)
+				h.m.unlock()
+				if err != nil {
+					h.t.Fatalf("the machine's launch of the claim that holds its own task: %v", err)
+				}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, asks := askingHarness(t)
+			h.m.mu.Lock()
+			err := h.m.launchGated(h.ctx, false, false, true, nil, "a start row's retry", false)
+			asked := h.m.taskStartAsked
+			h.m.mu.Unlock()
+			if err != nil || asks.Load() != 1 || asked == nil || asked.handedBack || launchesOf(h) != 0 {
+				t.Fatalf("the premise: the requested start returned %v, asked the roster %d times, keeps %+v and made %d launches; want one plain ask kept and no launch",
+					err, asks.Load(), asked, launchesOf(h))
+			}
+
+			tc.start(h)
+			h.m.mu.Lock()
+			kept := h.m.taskStartAsked
+			h.m.mu.Unlock()
+			started, launched := h.claim(), launchesOf(h)
+			if started.Locator == nil {
+				t.Fatalf("the premise: after the start the claim is %s with no process (%d launches); want a process", started.State, launched)
+			}
+			if kept != nil {
+				t.Fatalf("after a process of the claim started (%s), the machine keeps the ask %+v of the start it asked the roster for; want the ask gone: the start was made",
+					started.State, kept)
+			}
+			if !tc.dies {
+				return
+			}
+
+			h.dies()
+			if c := h.claim(); c.State != StateQueued {
+				t.Fatalf("the premise: after its process died the claim is %s; want it queued for the roster", c.State)
+			}
+			if err := h.m.TaskStartWait(); err != nil {
+				t.Fatalf("after the started process died, the claim still waits for the start it asked for (%v); want no wait: the start was made", err)
+			}
+			still, err := h.m.AnswerTaskStart(h.ctx, false)
+			if still || err != nil || launchesOf(h) != launched {
+				t.Fatalf("the roster's answer after the death = (%t, %v) and made %d launches; want (false, nil) and no launch: the start the roster was asked for was made",
+					still, err, launchesOf(h)-launched)
+			}
+		})
+	}
+}
