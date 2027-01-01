@@ -1090,7 +1090,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The row reads one outcome, the highest of those that happened, in this order: a recovered panic's 500, a write-deadline cut, the boundary's abort of a panic after commitment, a client close, a plain abort (`http.ErrAbortHandler` or a failed write).
   `docs/site/src/content/docs/dispatch/server/access-log.md` gives each bound and describes the deadline and panic fields.
 
-- The packages `api`, `api/core` and `api/github` start no bare goroutine: each runs on a count the server owns (`duty.Work`), or on a count that a function owns and joins before it returns (a local `duty.Work` or a `duty.Group`) where shutdown waits for that function.
+- The packages `api`, `api/core`, `api/search/searchkit` and `api/github` start no bare goroutine: each runs on a count the server owns (`duty.Work`), or on a count that a function owns and joins before it returns (a local `duty.Work` or a `duty.Group`) where shutdown waits for that function.
   The server keeps one list of the kinds it counts, which shutdown's one stop, its one join and its silence WARN all read.
   Shutdown stops admission on every kind at once when HTTP has drained or its drain bound has passed, whichever comes first, since a request may start work until then, and one still in flight at that bound is the one being cut.
   A request whose answer promises work it starts after its first commit (a run, a record, an outcome log) reserves that work's place on its count before the commit (`duty.Work.Reserve`): once admission has stopped the reservation is refused and the request fails before it commits anything, and a start on a held reservation is never refused.
