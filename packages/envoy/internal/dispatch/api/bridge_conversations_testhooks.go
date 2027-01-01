@@ -50,7 +50,7 @@ var ServerRecordCommentIntentResolutionForTest = func(apiMoveServer *server, arg
 }
 
 var ServerReplayAgentStreamForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 agentstream.Source, arg2 string) apiaccess.AgentStreamReplay {
-	return (&apiaccess.Server{Server: apiMoveServer.Server}).ReplayAgentStream(arg0, arg1, arg2)
+	return (&apiaccess.Server{Server: apiMoveServer.Server}).ReplayAgentStream(arg0, nil, arg1, arg2)
 }
 
 var ServerSendResolvedDeliveryForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 conversations.PreparedDelivery) conversations.SendOutcome {
