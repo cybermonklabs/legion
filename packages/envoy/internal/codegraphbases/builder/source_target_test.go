@@ -404,9 +404,10 @@ func TestDirectRouteBuildsTheBranchTipItRecords(t *testing.T) {
 
 // Ruling 213 item 2: each later attempt of a run builds the commit that the first attempt
 // recorded, also after the branch moved, whether the later request carries no commit or the
-// recorded one. A later request that names another commit is refused before any build: its run
-// result names both commits and the index stays empty. The first attempt fails in its engine
-// build, after its fetch and record, and its run result still names the target.
+// recorded one. It fetches that commit by ID and never the branch. A later request that names
+// another commit is refused before any build: its run result names both commits and the index
+// stays empty. The first attempt fails in its engine build, after its fetch and record, and its
+// run result still names the target.
 //
 // Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process
 // environment, and the fixture replaces http.DefaultTransport to answer the GitHub lookup.
@@ -441,6 +442,7 @@ func TestDirectRouteLaterAttemptsBuildTheFirstAttemptsCommit(t *testing.T) {
 				req.Commit = moved
 			}
 			t.Setenv("POD_UID", targetSecondPod)
+			fetched := len(f.fetches(t))
 			err = Execute(t.Context(), jobspec.Full, req, io.Discard)
 			receipt := f.receipt(t, job, targetSecondPod)
 			if later == "another commit" {
@@ -471,6 +473,9 @@ func TestDirectRouteLaterAttemptsBuildTheFirstAttemptsCommit(t *testing.T) {
 			}
 			if receipt.Outcome != "" || receipt.target() != recorded {
 				t.Errorf("second attempt's run result = %+v with target %s, want success naming %s", receipt, receipt.target(), recorded)
+			}
+			if got := f.fetches(t)[fetched:]; len(got) != 1 || !strings.HasSuffix(got[0], " origin "+recorded) {
+				t.Errorf("second attempt fetched %q, want one fetch of the recorded %s by ID and none of the branch", got, recorded)
 			}
 		})
 	}
