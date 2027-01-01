@@ -432,3 +432,115 @@ func TestCampaignWithNoGoogleIdentityTakesTheFlagsThatAreReadAgain(t *testing.T)
 		})
 	}
 }
+
+// firstCutoffInTheRun is a review cutoff that comes while a first run of the outcome long-later-steps goes on.
+var firstCutoffInTheRun = []string{"-first-cutoff", stampUTC(testCampaignSnapshot.Add(100 * time.Minute))}
+
+// testFirstAlone hands over a campaign of three places whose n4-48 goes alone. word gives what the
+// ConfigMap holds from ten minutes into that run on, and more are further arguments of the start.
+func testFirstAlone(t *testing.T, outcome string, word func(*campaignState, *campaignFirstWord) *campaignFirstWord, more ...string) *testCampaign {
+	t.Helper()
+	tc := newTestCampaign(t, map[string][]string{"n4-48/first": {outcome}})
+	tc.cluster.polls = 4
+	table := testShapeTable()
+	table["fleet"].(map[string]any)["places"] = 3
+	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
+	tc.startsHandedOver(append(slices.Concat(tc.start, more), "-first-alone", "n4-48", "-first-auto", "-one-recall-check", "-recall-host", "alone-32", "-no-controls"))
+	tc.cluster.firstWord = func(st *campaignState) (*campaignFirstWord, error) {
+		if st.FirstGate.Kind == firstGateReleased {
+			t.Error("the campaign looks for a word after the release")
+		}
+		first := jobOfState(st, "n4-48", shapeKindFirst)
+		if tc.clock.now().Before(first.CreatedAt.Add(10 * time.Minute)) {
+			return nil, nil
+		}
+		w := &campaignFirstWord{Run: first.Name, Verdict: firstVerdictPass, ReportSHA256: sha256Hex([]byte("report")), GroupSHA256: sha256Hex([]byte("group")),
+			Reference: "example-word", At: first.CreatedAt.Add(10 * time.Minute)}
+		for _, j := range st.Jobs {
+			if j.Role == campaignRoleShape && j.State == jobQueued && j.Shape != first.Shape && !slices.Contains(w.Shapes, j.Shape) {
+				w.Shapes = append(w.Shapes, j.Shape)
+			}
+		}
+		return word(st, w), nil
+	}
+	return tc
+}
+
+func TestCampaignReleasesTheOtherRunsByAWordWhileTheFirstGoesOn(t *testing.T) {
+	t.Parallel()
+	for outcome, state := range map[string]string{"long-later-steps": jobSucceeded, "last-ends-after-measured": jobFailed} {
+		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
+			var before campaignJob
+			tc := testFirstAlone(t, outcome, func(st *campaignState, w *campaignFirstWord) *campaignFirstWord {
+				before = *jobOfState(st, "n4-48", shapeKindFirst)
+				return w
+			})
+			status := tc.lead()
+			st := tc.stateNow()
+			g, first := st.FirstGate, jobOfState(st, "n4-48", shapeKindFirst)
+			if status != campaignExitGoogle || g.ReleasedAt == nil || !g.ReleasedAt.Before(*g.Cutoff) || !strings.Contains(g.Reason, "example-word") || len(wave1Shapes(tc, st)) < 3 {
+				t.Fatalf("the process ended with exit %d, the gate %+v and the runs %v, want the release by the word; it printed:\n%s", status, g, wave1Shapes(tc, st), &tc.out)
+			}
+			if first.State != jobRunning || first.Judged || first.Measured || !slices.Equal(first.Args, before.Args) || !first.CreatedAt.Equal(before.CreatedAt) {
+				t.Errorf("after the word the first run is %+v, want it as it was, %+v", first, before)
+			}
+			for round := 0; !first.Judged && round < 12; round++ {
+				testExit(t, tc.run("-state", tc.state, "-resume", "-hand-over"))
+				if st = tc.stateNow(); st.Outcome == nil {
+					tc.lead()
+					st = tc.stateNow()
+				}
+				first = jobOfState(st, "n4-48", shapeKindFirst)
+			}
+			if !first.Judged || first.State != state || len(wave1Shapes(tc, st)) < 4 {
+				t.Errorf("the first run ended %s, judged %t, beside the runs %v, want it %s with a verdict of its own and the others made", first.State, first.Judged, wave1Shapes(tc, st), state)
+			}
+			if first.Yielded != "" || tc.cluster.yields[first.Name] != "" {
+				t.Errorf("the first run's step %q was cut for a run that waits for its place", tc.cluster.yields[first.Name])
+			}
+			if tc.cluster.peak != 3 {
+				t.Errorf("%d runs went at once, want the three places, the first run's among them until its end", tc.cluster.peak)
+			}
+		})
+	}
+}
+
+func TestCampaignKeepsTheReleaseOfTheCutoffWhereNoWordCameInTime(t *testing.T) {
+	t.Parallel()
+	tc := testFirstAlone(t, "long-later-steps", func(*campaignState, *campaignFirstWord) *campaignFirstWord { return nil }, firstCutoffInTheRun...)
+	tc.lead()
+	if g := tc.stateNow().FirstGate; g.Kind != firstGateReleased || g.Word != nil || !strings.Contains(g.Reason, "the review cutoff") {
+		t.Errorf("the gate is %+v, want the cutoff's release; it printed:\n%s", g, &tc.out)
+	}
+}
+
+func TestCampaignRefusesAWordOnAnotherRun(t *testing.T) {
+	t.Parallel()
+	tc := testFirstAlone(t, "long-later-steps", func(_ *campaignState, w *campaignFirstWord) *campaignFirstWord {
+		w.Run = "example-other-run"
+		return w
+	})
+	status := tc.lead()
+	st := tc.stateNow()
+	if made := wave1Shapes(tc, st); status != campaignExitGoogle || st.FirstGate.Word != nil || len(made) != 1 || strings.Count(tc.out.String(), "is not taken") != 1 {
+		t.Errorf("the process ended with exit %d, the gate %+v and the runs %v, want the first run alone and the refusal once; it printed:\n%s", status, st.FirstGate, made, &tc.out)
+	}
+}
+
+func TestCampaignSaysASlowStartOnce(t *testing.T) {
+	t.Parallel()
+	created, dir := time.Date(2026, 12, 29, 9, 38, 0, 0, time.UTC), t.TempDir()
+	j := &campaignJob{Name: "example-run", Shape: "n4-48", CreatedAt: created, Args: []string{"--delete-after", "2026-12-29T20:38:00Z"}}
+	var out strings.Builder
+	c := &campaign{dir: dir, st: &campaignState{Config: campaignConfig{Clone: campaignDuration(30 * time.Minute)}, Jobs: []*campaignJob{j}},
+		records: testRecordsOf(t, dir, "example"), now: func() time.Time { return created.Add(76 * time.Minute) }, out: &out}
+	for _, started := range []time.Time{created.Add(75 * time.Minute), {}, {}} {
+		if err := c.saySlowStart(j, started); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if said := out.String(); strings.Count(said, "SLOW START") != 1 || !strings.Contains(said, "used 1h16m0s") || !strings.Contains(said, "2026-12-29T20:38:00Z") {
+		t.Errorf("it said %q, want the slow start of 1h16m once, with the time of the delete", said)
+	}
+}

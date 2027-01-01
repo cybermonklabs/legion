@@ -992,6 +992,7 @@ type campaignJob struct {
 	PausedAt         *time.Time                `json:"paused_at,omitempty"`
 	Swap             *campaignSwap             `json:"swap,omitempty"`
 	Warmup           *campaignWarmup           `json:"warmup,omitempty"`
+	SlowStart        bool                      `json:"slow_start,omitempty"`
 	NoInstance       bool                      `json:"no_instance,omitempty"`
 	RecallClaimBytes int64                     `json:"recall_claim_bytes,omitempty"`
 	LogRun           string                    `json:"log_run,omitempty"`
@@ -1160,6 +1161,7 @@ type campaignCluster interface {
 	Warmup(ctx context.Context, name string) (campaignWarmupLook, error)
 	EndWarmup(ctx context.Context, name string) error
 	GivenFlags(ctx context.Context, configMap string) (*productionFlags, error)
+	FirstWord(ctx context.Context, configMap string) (*campaignFirstWord, error)
 }
 
 type campaignTools interface {
@@ -1203,6 +1205,8 @@ type campaign struct {
 	hoursRefused  map[string]string
 	googleLater   bool
 	handsOver     bool
+	wordAwaited   string
+	wordRefused   string
 }
 
 // reachCluster gives the campaign the client of its state's cluster. It is called again once a resume's flags
@@ -2742,7 +2746,7 @@ func (c *campaign) yield(ctx context.Context, jobs []*campaignJob) error {
 		if owed <= 0 {
 			return nil
 		}
-		if j.Role != campaignRoleShape || j.State != jobRunning || !(j.swapping() || (j.Yielded == "" && slices.Contains(j.Args, "--prewarm"))) {
+		if j.Role != campaignRoleShape || j.State != jobRunning || c.keepsItsSteps(j) || !(j.swapping() || (j.Yielded == "" && slices.Contains(j.Args, "--prewarm"))) {
 			continue
 		}
 		if err := c.ask(&j.YieldAsked); err != nil {
@@ -9923,21 +9927,38 @@ func (k kubeCampaignCluster) kubectl(ctx context.Context, args ...string) (strin
 	}
 }
 
-// GivenFlags reads the ConfigMap that holds the file of loadgen production-flags, or nothing where there is none.
-func (k kubeCampaignCluster) GivenFlags(ctx context.Context, configMap string) (*productionFlags, error) {
+// configMapFile reads the JSON file that a ConfigMap holds, and says whether the ConfigMap is there.
+func (k kubeCampaignCluster) configMapFile(ctx context.Context, configMap, file string, v any) (bool, error) {
 	out, err := k.kubectl(ctx, "get", "configmap", configMap, "--ignore-not-found", "-o", "json")
 	if err != nil || out == "" {
-		return nil, err
+		return false, err
 	}
 	var held struct {
 		Data map[string]string `json:"data"`
 	}
 	if err := json.Unmarshal([]byte(out), &held); err != nil {
-		return nil, fmt.Errorf("the ConfigMap %s: %w", configMap, err)
+		return false, fmt.Errorf("the ConfigMap %s: %w", configMap, err)
 	}
+	if err := json.Unmarshal([]byte(held.Data[file]), v); err != nil {
+		return false, fmt.Errorf("the ConfigMap %s's %s: %w", configMap, file, err)
+	}
+	return true, nil
+}
+
+// FirstWord reads the ConfigMap that holds the word on the first run, or nothing where there is none.
+func (k kubeCampaignCluster) FirstWord(ctx context.Context, configMap string) (*campaignFirstWord, error) {
+	var word campaignFirstWord
+	if held, err := k.configMapFile(ctx, configMap, campaignFirstWordFile, &word); err != nil || !held {
+		return nil, err
+	}
+	return &word, nil
+}
+
+// GivenFlags reads the ConfigMap that holds the file of loadgen production-flags, or nothing where there is none.
+func (k kubeCampaignCluster) GivenFlags(ctx context.Context, configMap string) (*productionFlags, error) {
 	var given productionFlags
-	if err := json.Unmarshal([]byte(held.Data[productionFlagsFile]), &given); err != nil {
-		return nil, fmt.Errorf("the ConfigMap %s's %s: %w", configMap, productionFlagsFile, err)
+	if held, err := k.configMapFile(ctx, configMap, productionFlagsFile, &given); err != nil || !held {
+		return nil, err
 	}
 	if given.ReadAt.IsZero() || len(given.Flags) == 0 {
 		return nil, fmt.Errorf("the ConfigMap %s's %s holds no read_at or no flag", configMap, productionFlagsFile)
