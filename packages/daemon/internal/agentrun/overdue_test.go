@@ -27,8 +27,6 @@ func limited(t *testing.T, play func(*agentruntest.Turn) agentruntest.Outcome) *
 	return r
 }
 
-// does plays begin in the turn of "Do it.", which then lasts until somebody cancels it, and ends each other
-// turn at once.
 func does(begin func(turn *agentruntest.Turn)) func(*agentruntest.Turn) agentruntest.Outcome {
 	return func(turn *agentruntest.Turn) agentruntest.Outcome {
 		turn.Show()
@@ -311,9 +309,18 @@ const (
 	question = "A question."
 )
 
-// wantReads checks what the conversation shows, in its order: what the model gets with each request. A text that
-// begins with words stands for the message about the cancelled call, which must begin with them, and no other text has
-// them.
+func showsItsPromptFirst(turn *agentruntest.Turn) agentruntest.Outcome {
+	turn.Show()
+	for over := time.After(10 * time.Second); ; {
+		select {
+		case message := <-turn.Steers():
+			turn.ShowSteered(message)
+		case <-over:
+			return agentruntest.Outcome{}
+		}
+	}
+}
+
 func wantReads(t *testing.T, got []string, want ...string) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -332,7 +339,12 @@ func wantReads(t *testing.T, got []string, want ...string) {
 
 // Each way in which the turn after a cancelled one can end. The agent reads the message about the call once, before all
 // that comes later. When the program never took its prompt, the next prompt of the launcher has it, or it goes into the
-// turn that something else starts.
+// turn that something else starts, behind the prompt of that turn.
+//
+// A case gives the turns after the cancelled one, as far as they do not just complete, and how many of them are cancelled
+// too. The program can refuse the first prompts that have the message, or be silent and not say which prompt it took, as
+// Codex is. The case wants these prompts after the cancelled turn, and that the conversation shows the same, or what reads
+// has.
 func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 	t.Parallel()
 	type play = func(*agentruntest.Turn) agentruntest.Outcome
@@ -351,14 +363,12 @@ func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 	dies := func(r *rig) { r.dies(); pass(time.Minute) }
 	stops := func(r *rig) { wantStop(r.t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped) }
 	for name, tc := range map[string]struct {
-		plays     []play // the turns after the cancelled one; each turn after these completes
-		tries     int
-		refuses   int  // how many prompts with the message the program refuses before it takes them
-		silent    bool // the program does not say which prompt it took, as with Codex
-		then      func(r *rig)
-		prompts   []string // after the cancelled turn
-		reads     []string // what the conversation shows after the cancelled turn, where that differs
-		cancelled int      // how many of the turns after it are cancelled too
+		plays          []play
+		tries, refuses int
+		silent         bool
+		then           func(r *rig)
+		prompts, reads []string
+		cancelled      int
 	}{
 		"it completed": {prompts: []string{words + workOn, "And on."}},
 		"the launcher died in it, twice": {
@@ -441,11 +451,9 @@ func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 					case after < len(tc.plays):
 						return tc.plays[after](turn)
 					}
-					turn.Show()
-					time.Sleep(10 * time.Second)
-					return agentruntest.Outcome{}
+					return showsItsPromptFirst(turn)
 				})
-				r.agent.Steering = true
+				r.agent.Steering, r.agent.Unshown = true, true
 				r.agent.Refuse = func(prompt string) *acp.RequestError {
 					if strings.Contains(prompt, wasCancelled) && int(refused.Add(1)) <= tc.refuses {
 						return agentruntest.Overloaded().Error
@@ -484,8 +492,6 @@ func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 	}
 }
 
-// diesAtTheCancel runs the turn of "Do it." until its call is overdue. The program ignores the cancel, so it is ended,
-// and no new turn began yet.
 func diesAtTheCancel(t *testing.T) *rig {
 	t.Helper()
 	r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
@@ -496,10 +502,9 @@ func diesAtTheCancel(t *testing.T) *rig {
 			turn.Hold()
 			time.Sleep(time.Minute)
 		}
-		time.Sleep(10 * time.Second)
-		return agentruntest.Outcome{}
+		return showsItsPromptFirst(turn)
 	})
-	r.agent.Steering = true
+	r.agent.Steering, r.agent.Unshown = true, true
 	r.launch()
 	r.turn("m1", "Do it.").next()
 	pass(time.Hour + time.Second)
@@ -582,6 +587,43 @@ func TestOneNewTurnNamesTwoCancelledCalls(t *testing.T) {
 	})
 }
 
+// The program can begin a turn of its own before its conversation is open. A call in it has the limit of its kind, and a
+// call of an earlier turn, which the saved conversation shows without an answer, has none.
+func TestACallFromBeforeTheConversationWasOpenHasItsLimit(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				turn.Call("an old command")
+			}
+			return agentruntest.Outcome{}
+		})
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(time.Second)
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		r.daemon.set(func(d *daemon) { d.got = nil })
+		call := ""
+		r.wrap = func(program agentrun.Program) agentrun.Program {
+			return worksAtOnce{program, func() {
+				r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+					call = turn.Use("Agent", "a child", nil)
+					return turn.Hold()
+				})
+			}}
+		}
+		r.launch()
+		pass(4*time.Hour - time.Second)
+		r.wantNoCancel("a second before the limit of a wait")
+		pass(2 * time.Second)
+		r.wantCancelFor(call, "Agent")
+		wantPrompts(t, r, "Do it.", "the tool call `a child` (Agent)")
+	})
+}
+
 func TestACancelledCallIsSaidInItsOwnConversation(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -615,7 +657,8 @@ func TestACancelledCallIsSaidInItsOwnConversation(t *testing.T) {
 	})
 }
 
-// What waits for a turn comes after the message about the cancelled call, and a client sees that the launcher wrote that one.
+// What waits for a turn comes after the message about the cancelled call. A client sees that the launcher wrote that one,
+// and its ID once the launcher started again.
 func TestTheNewTurnAfterACancelComesFirstAndIsTheLaunchers(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -628,6 +671,7 @@ func TestTheNewTurnAfterACancelComesFirstAndIsTheLaunchers(t *testing.T) {
 		r.jobEnds("job:call_1", result)
 		pass(time.Hour + time.Minute)
 		wantPrompts(t, r, "Do it.", wasCancelled, result)
+		r.dies()
 		wantWriter(t, r, "cancelled-call/"+turn, legionacp.ActorLegion)
 	})
 }
@@ -748,19 +792,22 @@ func TestACommandThatRunsBesideTheTurnHoldsNothingUp(t *testing.T) {
 	})
 }
 
-// Codex ends the subagents of a cancelled turn, and the program can tell of it only when the new turn runs already.
+// Codex ends the subagents of a cancelled turn, and the program can tell of it only when the new turn runs already, or
+// when the turn completed all the same. The subagent Two is one that the model itself ends, and the agent hears nothing
+// of it.
 func TestAJobThatTheCancelEndedIsSaidBeforeTheNextPrompt(t *testing.T) {
 	t.Parallel()
 	const one = agentrun.StoppedNote + "subagent One"
 	for name, tc := range map[string]struct {
 		inTheTurn, inTheNext, after bool
-		fails                       bool
+		fails, answers              bool
 		want                        []string
 	}{
 		"told before the turn ended":              {inTheTurn: true, want: []string{one, "And on."}},
 		"told in the new turn":                    {inTheNext: true, want: []string{wasCancelled, one}},
 		"told after the new turn":                 {after: true, want: []string{wasCancelled, one}},
 		"told after the new turn failed for good": {after: true, fails: true, want: []string{wasCancelled, one}},
+		"told after the turn completed":           {after: true, answers: true, want: []string{one}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -771,11 +818,15 @@ func TestAJobThatTheCancelEndedIsSaidBeforeTheNextPrompt(t *testing.T) {
 					turn.Show()
 					switch {
 					case turn.Text() == "Do it.":
-						turn.Use("Bash", "make", nil)
+						call := turn.Use("Bash", "make", nil)
 						r.jobsRun("One")
 						outcome := turn.Hold()
 						if tc.inTheTurn {
 							r.stopEnds("One")
+						}
+						if tc.answers {
+							turn.Answer(call)
+							return agentruntest.Outcome{}
 						}
 						return outcome
 					case strings.Contains(turn.Text(), wasCancelled):
@@ -783,7 +834,7 @@ func TestAJobThatTheCancelEndedIsSaidBeforeTheNextPrompt(t *testing.T) {
 							r.stopEnds("One")
 						}
 						if r.jobsRun("Two"); !tc.fails {
-							r.stopEnds("Two") // The model itself ends this one.
+							r.stopEnds("Two")
 						}
 						time.Sleep(10 * time.Second)
 						if tc.fails {
