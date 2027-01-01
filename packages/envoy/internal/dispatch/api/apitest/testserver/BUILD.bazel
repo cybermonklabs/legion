@@ -456,6 +456,7 @@ go_library(
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/apptest:__pkg__",
+        "//packages/envoy/internal/dispatch/apptest/callerfixture:__pkg__",
     ],
     deps = [
         "//packages/envoy/agentloop",

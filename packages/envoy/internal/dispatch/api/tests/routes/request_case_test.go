@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -233,13 +234,13 @@ func TestAWalkSendsTheNameOfTheCaseThatAValueChooses(t *testing.T) {
 			if asked.Target != row.target || !reflect.DeepEqual(asked.Body, row.want) {
 				t.Errorf("the walk asks %s with the body %v, want %s with %v", asked.Target, asked.Body, row.target, row.want)
 			}
-			send := callerSend{method: row.method, target: address + "/part", body: row.body, at: &mountedCase{table[0], table[0].Entries[at]}}
-			if sent := send.atItsCase(t); sent.target != row.target || !reflect.DeepEqual(sent.body, row.want) {
-				t.Errorf("the walk of the callers asks %s with the body %v, want %s with %v", sent.target, sent.body, row.target, row.want)
+			send := callerfixture.CallerSend{Method: row.method, Target: address + "/part", Body: row.body, At: &callerfixture.MountedCase{Route: table[0], Entry: table[0].Entries[at]}}
+			if sent := send.AtItsCase(t); sent.Target != row.target || !reflect.DeepEqual(sent.Body, row.want) {
+				t.Errorf("the walk of the callers asks %s with the body %v, want %s with %v", sent.Target, sent.Body, row.target, row.want)
 			}
-			send.raw = []byte("{")
-			if sent := send.atItsCase(t); sent.target != row.target || string(sent.raw) != "{" {
-				t.Errorf("the walk of the callers asks %s with the body %s, want %s with the body that is no JSON", sent.target, sent.raw, row.target)
+			send.Raw = []byte("{")
+			if sent := send.AtItsCase(t); sent.Target != row.target || string(sent.Raw) != "{" {
+				t.Errorf("the walk of the callers asks %s with the body %s, want %s with the body that is no JSON", sent.Target, sent.Raw, row.target)
 			}
 			walk, target, body := &walkOfACase{TB: t}, address+"/part", row.body
 			if row.query != nil {

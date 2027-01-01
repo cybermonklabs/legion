@@ -235,7 +235,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		var daemonWrites []string
 		for _, mount := range writesOfADaemon(apptest.ReadOnlyTable()) {
 			daemonWrites = append(daemonWrites, mount.Name())
-			refusal := core.CallerRuleRefusalCodeForTest(mount.route.Caller).Name()
+			refusal := core.CallerRuleRefusalCodeForTest(mount.Route.Caller).Name()
 			for _, write := range writesOnNoIssue(t, tour, steps, mount) {
 				answer := write.tour.Send(t, write.route, write.request, "")
 				sent[mount.Name()] = true
