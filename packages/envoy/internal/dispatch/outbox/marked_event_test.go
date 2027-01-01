@@ -955,8 +955,8 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 }
 
 func routeRow(role string) storetest.RecipientRow {
-	const placeAfterTheOwnersTwoTopics = 3
-	return storetest.RecipientRow{Kind: "role", Addressee: role, Reason: "route", Place: placeAfterTheOwnersTwoTopics}
+	const placeAfterTheOwnersTopic = 2
+	return storetest.RecipientRow{Kind: "role", Addressee: role, Reason: "route", Place: placeAfterTheOwnersTopic}
 }
 
 func requireRows(t *testing.T, database *store.Store, event int64, what string, want ...storetest.RecipientRow) {
