@@ -188,7 +188,7 @@ The registry times no take that goes through `store`.
 - `search-coverage-counts`: the counts loop's fold and each group's recount take it inside a transaction of their own (`embedqueue`), each holding the lock through that whole transaction; the issue-state refresh before a recount takes no `search-coverage-counts` lock.
 
 In a turn's opening the queue tries each key that the opening takes, owners and advisory keys, in the mode in which the opening takes it, so each row that an opening takes lists a try in that mode (`Row.Tries`), a try that takes its key shared apart from one that takes it exclusive.
-`TestEveryKeyATurnOpeningTakesHasItsRowsTry` (`internal/textcheck`) reads every call of `store`'s functions that take advisory keys through the queue, in an opening or not, with the key and the mode of each, and for owners the modes in which `store` takes them, and fails for a row without a try in such a mode.
+`TestEveryKeyATurnOpeningTakesHasItsRowsTry` (`internal/textcheck`) reads `store`'s exported functions that call `lockAdvisories`, with each mode each of them passes there, and the modes of `store`'s owner lock levels (`ownerLockLevel`); then it reads each direct call of such a function in `internal/dispatch` and `cmd/dispatch`, in an opening or not, with the key it names, and fails for a row without a try in each mode in which it is taken.
 
 ## Timing a take in a batch
 

@@ -183,6 +183,19 @@ func TestTheHoldTable(t *testing.T) {
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&PullRequestLinkRead, 2, 2)
 		}},
+		{"a shared try after a shared take of its key is skipped", func(r timerTest) {
+			tx := r.tx()
+			r.take(tx, LockRepositoryHeadWrites([]string{"example/shared"}))
+			r.counts(&RepositoryDefaultBranch, 1, 0)
+			granted, err := sharedTry(&RepositoryDefaultBranch, "example/shared", "example/shared").Try(r.ctx, tx)
+			must(r.t, err)
+			if !granted {
+				r.t.Fatal("a shared try of a key its transaction holds shared did not grant")
+			}
+			r.counts(&RepositoryDefaultBranch, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&RepositoryDefaultBranch, 1, 1)
+		}},
 		{"commit ends the hold", func(r timerTest) {
 			tx := r.tx()
 			r.take(tx, LockIssueRank("ACME"))

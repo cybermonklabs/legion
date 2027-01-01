@@ -15,13 +15,15 @@ import (
 
 // TestEveryKeyATurnOpeningTakesHasItsRowsTry holds the registry to what store's turn queue tries:
 // in a write's opening (Pool.BeginInTurn) the queue tries each key that the opening takes, in the
-// mode in which the opening takes it. It reads, in every file of package store, each exported
-// function that takes advisory keys through lockAdvisories, with its mode, and each mode in which
-// store takes owners (ownerLockLevel). Then it reads every call of such a function in Dispatch's
-// code, in an opening or not, with the key it names, and holds each owner row of the registry
-// (owner-lock/) to each owner mode. It fails for a mode it cannot read, for a key that no row's key
-// form names, and for a row that lists no try in that mode (advisorystore.Row.Tries), so a row
-// without its try fails here and not in a request.
+// mode in which the opening takes it. It reads, in every non-test file of package store, each
+// exported function that calls lockAdvisories, with each mode it passes there, and each mode in
+// which store takes owners (ownerLockLevel). A level that names no mode fails, except ownerLockTry,
+// which only TryLockOwners sends, outside the queue. Then it reads each direct call of such a
+// function in internal/dispatch and cmd/dispatch, in an opening or not, with the key it names, and
+// holds each owner row of the registry (owner-lock/) to each owner mode. It fails for a mode it
+// cannot read, for a key that no row's key form names, and for a row that lists no try in a mode
+// in which it is taken (advisorystore.Row.Tries), so a row without its try fails here and not in a
+// request.
 func TestEveryKeyATurnOpeningTakesHasItsRowsTry(t *testing.T) {
 	t.Parallel()
 	const storeDir = "../dispatch/store"
@@ -58,7 +60,7 @@ func TestEveryKeyATurnOpeningTakesHasItsRowsTry(t *testing.T) {
 				return true
 			}
 			name, ok := calledFromStore(call.Fun, stores, inStore)
-			mode, taker := takers[name]
+			modes, taker := takers[name]
 			if !ok || !taker {
 				return true
 			}
@@ -78,7 +80,9 @@ func TestEveryKeyATurnOpeningTakesHasItsRowsTry(t *testing.T) {
 				t.Errorf("%s: store.%s takes %s, which %s", at, name, key, problem)
 				return true
 			}
-			sites[take{row, mode}] = append(sites[take{row, mode}], at)
+			for _, mode := range modes {
+				sites[take{row, mode}] = append(sites[take{row, mode}], at)
+			}
 			return true
 		})
 	}
@@ -101,9 +105,10 @@ func modeWord(mode advisorystore.Mode) string {
 
 var turnModes = map[string]advisorystore.Mode{"turnExclusive": advisorystore.Exclusive, "turnShared": advisorystore.Shared}
 
-func (code *packages) turnTakes(t *testing.T, storeDir string) (takers map[string]advisorystore.Mode, ownerModes []advisorystore.Mode) {
+func (code *packages) turnTakes(t *testing.T, storeDir string) (takers map[string][]advisorystore.Mode, ownerModes []advisorystore.Mode) {
 	t.Helper()
-	takers = map[string]advisorystore.Mode{}
+	const queuelessLevel = "ownerLockTry"
+	takers = map[string][]advisorystore.Mode{}
 	modeOf := func(expr ast.Expr, what string) (advisorystore.Mode, bool) {
 		if name, ok := expr.(*ast.Ident); ok {
 			if mode, ok := turnModes[name.Name]; ok {
@@ -125,15 +130,31 @@ func (code *packages) turnTakes(t *testing.T, storeDir string) (takers map[strin
 			ast.Inspect(function.Body, func(node ast.Node) bool {
 				if call, ok := node.(*ast.CallExpr); ok && len(call.Args) > 3 {
 					if callee, ok := call.Fun.(*ast.Ident); ok && callee.Name == "lockAdvisories" {
-						if mode, ok := modeOf(call.Args[3], "store."+function.Name.Name); ok {
-							takers[function.Name.Name] = mode
+						if mode, ok := modeOf(call.Args[3], "store."+function.Name.Name); ok && !slices.Contains(takers[function.Name.Name], mode) {
+							takers[function.Name.Name] = append(takers[function.Name.Name], mode)
 						}
 					}
 				}
 				return true
 			})
 		}
+		queueless := map[*ast.CompositeLit]bool{}
 		ast.Inspect(file.ast, func(node ast.Node) bool {
+			if spec, ok := node.(*ast.ValueSpec); ok {
+				for i, name := range spec.Names {
+					if name.Name != queuelessLevel || i >= len(spec.Values) {
+						continue
+					}
+					value := spec.Values[i]
+					if address, ok := value.(*ast.UnaryExpr); ok {
+						value = address.X
+					}
+					if level, ok := value.(*ast.CompositeLit); ok {
+						queueless[level] = true
+					}
+				}
+				return true
+			}
 			level, ok := node.(*ast.CompositeLit)
 			if !ok {
 				return true
@@ -141,10 +162,14 @@ func (code *packages) turnTakes(t *testing.T, storeDir string) (takers map[strin
 			if name, named := level.Type.(*ast.Ident); !named || name.Name != "ownerLockLevel" {
 				return true
 			}
-			if value := fieldValue(level, "mode"); value != nil {
+			value := fieldValue(level, "mode")
+			switch {
+			case value != nil:
 				if mode, ok := modeOf(value, "an owner lock level"); ok && !slices.Contains(ownerModes, mode) {
 					ownerModes = append(ownerModes, mode)
 				}
+			case !queueless[level]:
+				t.Errorf("%s: an owner lock level names no mode by key, so this test cannot tell in which mode store takes its owners", code.fileSet.Position(level.Pos()))
 			}
 			return true
 		})
