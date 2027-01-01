@@ -371,11 +371,7 @@ func (close TaskChildClose) Result() DispatchResultChanged { return close.result
 func ReadTaskChildReopen(ctx context.Context, read taskIssueEventReader, pages func(context.Context, string, int64) (dispatch.EventPage, error),
 	snapshot dispatch.WorkflowSnapshot, local record.Issue,
 ) (*TaskChildReopen, error) {
-	parent := snapshot.Parent
-	if !snapshot.Open || snapshot.Status != "todo" || parent == nil || parent.TaskKey == "" ||
-		parent.Issue == local.Key || !claim.KeyOfProject(snapshot.Project, parent.Issue) || snapshot.People == nil ||
-		local.Key != snapshot.Issue || local.Project != snapshot.Project || local.Parent == nil || *local.Parent != parent.Issue ||
-		local.Tree == "" || claim.IsTreeRoot(local.Key, local.Tree) {
+	if snapshot.Status != "todo" || snapshot.People == nil || !boundTaskChild(snapshot, local) {
 		return nil, nil
 	}
 	status := snapshot.People.Status
@@ -403,11 +399,33 @@ func ReadTaskChildReopen(ctx context.Context, read taskIssueEventReader, pages f
 		return nil, nil
 	}
 	change, fact, err := decodeTaskIssueLifecycle(event)
-	if err != nil || !change.Reopened || change.ParentChanged || fact.Parent != parent.Issue {
+	if err != nil {
 		return nil, err
 	}
-	recovered := &TaskChildReopen{Hint: IssueHint{Issue: fact.Key, Event: event.ID, Revision: event.Seq, Kind: event.Type, Lifecycle: true},
-		Issue: fact, Change: change, project: local.Project, tree: local.Tree, generation: local.Generation, through: snapshot.Revision}
+	todo := TaskStopEvent{Hint: IssueHint{Issue: fact.Key, Event: event.ID, Revision: event.Seq, Kind: event.Type, Lifecycle: true},
+		Issue: fact, Change: change}
+	return ReadMissedTaskChildReopen(ctx, pages, snapshot, local, todo)
+}
+
+func boundTaskChild(snapshot dispatch.WorkflowSnapshot, local record.Issue) bool {
+	parent := snapshot.Parent
+	return snapshot.Open && parent != nil && parent.TaskKey != "" &&
+		parent.Issue != local.Key && claim.KeyOfProject(snapshot.Project, parent.Issue) &&
+		local.Key == snapshot.Issue && local.Project == snapshot.Project && local.Parent != nil && *local.Parent == parent.Issue &&
+		local.Tree != "" && !claim.IsTreeRoot(local.Key, local.Tree)
+}
+
+// ReadMissedTaskChildReopen recovers the closed period of a stored Todo while its parent still owns
+// the child. The current status can have moved on since Todo.
+func ReadMissedTaskChildReopen(ctx context.Context, pages func(context.Context, string, int64) (dispatch.EventPage, error),
+	snapshot dispatch.WorkflowSnapshot, local record.Issue, todo TaskStopEvent,
+) (*TaskChildReopen, error) {
+	if !todo.Change.Reopened || todo.Change.ParentChanged || !boundTaskChild(snapshot, local) ||
+		todo.Issue.Parent != snapshot.Parent.Issue || todo.Hint.Revision <= local.LastDispatchSeq || todo.Hint.Revision > snapshot.Revision {
+		return nil, nil
+	}
+	recovered := &TaskChildReopen{Hint: todo.Hint, Issue: todo.Issue, Change: todo.Change,
+		project: local.Project, tree: local.Tree, generation: local.Generation, through: snapshot.Revision}
 	after := local.LastDispatchSeq
 	if local.Status == record.DoneStatus {
 		after = max(0, after-1)
@@ -456,8 +474,10 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 				if err != nil {
 					return err
 				}
+				statusMoved := statusChanged(event.Type, payload.Changed)
+				beforeReopen := event.Seq < reopen.Hint.Revision
 				if slices.Contains(payload.Changed, "parent") || slices.Contains(payload.Changed, "closed_at") ||
-					statusChanged(event.Type, payload.Changed) && payload.Status != record.DoneStatus {
+					statusMoved && (beforeReopen && payload.Status != record.DoneStatus || !beforeReopen && payload.Status == "todo") {
 					boundary, closedAt = true, nil
 					reopen.Failures, reopen.Retractions = nil, nil
 				}
