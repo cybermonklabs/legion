@@ -737,8 +737,9 @@ func routes() []apiRoute {
 		// calls a restricted member is listed their own machines' and pods' logins alone, and so is
 		// anyone while Dispatch cannot say what kind of member the person is, but for a person it
 		// last answered a full member, read as one from the kind the broker keeps while Dispatch
-		// does not answer. The person is the one the caller names.
-		{http.MethodGet, "/v1/launcher-credentials", accountAuth(relaysDecisions, (*server).listLauncherCredentials)},
+		// does not answer. The person is the one the caller names. The operator may call it too, for
+		// when Dispatch is away, and gets the person's own machines' and pods' logins alone.
+		{http.MethodGet, "/v1/launcher-credentials", accountOrOperatorAuth(relaysDecisions, (*server).listLauncherCredentials)},
 		// End a machine login, expired or not: a service's (its token login, or one a person approved
 		// before token logins) as anyone signed in, a person's machine's as the person who approved
 		// it, and a person's pod login as the person BROKER_POD_OPERATORS maps the pod's account to
@@ -755,8 +756,11 @@ func routes() []apiRoute {
 		// member the person is, who still ends their own, but for a person it last answered a full
 		// member, read as one from the kind the broker keeps while Dispatch does not answer. The
 		// revoking person is the login the request names, which the broker still takes on the
-		// caller's word: a revoke only takes power away.
-		{http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", accountAuth(relaysDecisions, (*server).revokeLauncherCredential)},
+		// caller's word: a revoke only takes power away. The operator may call it too, for when
+		// Dispatch is away, and names the person in the same field: it ends that person's own
+		// machines' and pods' logins alone, a service's and another person's being 404 NOT_FOUND to
+		// it, and the audit record then names the operator, not the person, as the one who revoked.
+		{http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", accountOrOperatorAuth(relaysDecisions, (*server).revokeLauncherCredential)},
 		// List the live grants the named person's Live grants page shows: each grant whose
 		// recorded approver is the person, the model judge's approvals in the person's stead
 		// included; each grant whose approver is a group whose last good read lists the person,

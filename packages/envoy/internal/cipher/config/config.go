@@ -1263,7 +1263,8 @@ type Config struct {
 	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
 	// account can write any session's record, so only an administrator may be able to start it;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
-	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
+	// and whose token alone writes the hold through /v1/nats-hold, and whose account may not be that of
+	// dispatch in BROKER_API_ACCOUNTS; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
 	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
@@ -3552,6 +3553,11 @@ func Load(getenv func(string) string) (Config, error) {
 			if service.Account.Kind == google.Kind && service.Account.Address == cfg.ActorPilot.Account {
 				return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_SERVICES")
 			}
+		}
+	}
+	for _, service := range cfg.NATS.Services {
+		if service.Kind == NATSOperator && cfg.APIAccounts[service.Account].Name == "dispatch" {
+			return Config{}, fmt.Errorf("BROKER_NATS_SERVICES names the operator %q by the account of dispatch in BROKER_API_ACCOUNTS: give each an account of its own, or the audit may record what a person ends in Dispatch as the operator's", service.Text)
 		}
 	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
