@@ -358,9 +358,14 @@ describe("a page over several mailboxes", () => {
     store(4);
     await pass(0);
     expect(program.live().length).toBe(1);
-    const first = await program.page();
-    expect([through(first), first.retry_after_ms, first.copies]).toEqual([{ [A]: 0 }, 5_000, []]);
-    await pass(MINUTE);
+    for (const [wait, ms] of [
+      [1_000, 3_000],
+      [5_000, MINUTE - 3_000],
+    ] as const) {
+      const first = await program.page();
+      expect([through(first), first.retry_after_ms, first.copies]).toEqual([{ [A]: 0 }, wait, []]);
+      await pass(ms);
+    }
     expect(through(await program.page())).toEqual({ [A]: 0, [C]: 1 });
     service.holdFanout(false, A);
     expect(from(await program.page({ after: { [C]: 1 } }))).toEqual([

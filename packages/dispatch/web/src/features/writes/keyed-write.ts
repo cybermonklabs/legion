@@ -475,8 +475,10 @@ function requestWords({ ifMatch, method, path }: WriteRequest): string {
   return ifMatch === undefined ? `${method} ${path}` : `${method} ${path} If-Match ${ifMatch}`;
 }
 
+export type Attempt<T> = (bounds: WriteBounds) => Promise<T>;
+
 export async function writeUnderKey<T>(
-  attempt: (bounds: WriteBounds) => Promise<T>,
+  attempt: Attempt<T>,
   key: string,
   options: KeyedWriteOptions
 ): Promise<T | null> {

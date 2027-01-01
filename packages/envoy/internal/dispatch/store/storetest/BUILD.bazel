@@ -75,6 +75,7 @@ go_library(
         "storetest.go",
         "template_clock.go",
         "text_tree_partitions.go",
+        "thread_follows.go",
         "thread_parts.go",
         "through_migration.go",
         "traced.go",

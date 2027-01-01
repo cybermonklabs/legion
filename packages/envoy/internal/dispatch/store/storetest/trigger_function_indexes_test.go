@@ -3,7 +3,6 @@ package storetest
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -60,6 +59,10 @@ var triggerWholeReads = []triggerWholeRead{
 		reason: "a project's new default repository marks the deliveries of the old and the new one that have no head row",
 		bound:  "read once when a person changes that setting of a project; in a pod 50,000 deliveries took 0.3 s",
 	},
+	{table: "merge_bot_groups", function: "merge_bot_first_readiness_history", reason: displacedGroup, bound: displacedOnly + groupsStored},
+	{table: "merge_bot_groups", function: "merge_bot_repair_first_readiness", reason: displacedGroup, bound: displacedOnly + groupsStored},
+	{table: "merge_bot_stagings", function: "merge_bot_first_readiness_history", reason: displacedGroup, bound: displacedOnly + stagingsStored},
+	{table: "merge_bot_stagings", function: "merge_bot_repair_first_readiness", reason: displacedGroup, bound: displacedOnly + stagingsStored},
 	{table: "event_delivery_publications", function: "event_delivery_truncated", reason: truncated, bound: truncatedRows},
 	{table: "event_delivery_queue", function: "event_delivery_truncated", reason: truncated, bound: truncatedRows},
 	{table: "event_delivery_state", function: "event_delivery_truncated", reason: truncated, bound: truncatedRows},
@@ -77,6 +80,12 @@ var triggerWholeReads = []triggerWholeRead{
 }
 
 const (
+	displacedGroup = "a batch of a newer judgement displaces others of the merge bot, and the first readiness that they showed is found again, " +
+		"by a function that can also read every repository at once"
+	displacedOnly  = "read only where a stored first readiness came from a displaced batch; "
+	groupsStored   = "a batch older than 30 days is deleted once a later one covers it"
+	stagingsStored = "one row per test commit of the merge bot"
+
 	changedProject = "read once when a person changes that setting of a project; in a pod 20,000 links took 0.7 s"
 
 	truncated      = "it follows a truncate, which no server runs"
@@ -151,17 +160,6 @@ func triggerFunctionPlans(t *testing.T) functionplantest.Report {
 
 func TestEveryTriggerFunctionFindsItsRowsByIndex(t *testing.T) {
 	t.Parallel()
-	const parts = 4
-	for part := range parts {
-		t.Run(fmt.Sprintf("part %d of %d", part+1, parts), func(t *testing.T) {
-			t.Parallel()
-			checkTriggerFunctions(t, part, parts)
-		})
-	}
-}
-
-func checkTriggerFunctions(t *testing.T, part, parts int) {
-	t.Helper()
 	report := triggerFunctionPlans(t)
 	t.Logf("planned %d statements in %d functions", report.Statements(), len(report.Functions))
 	excused := map[int]bool{}

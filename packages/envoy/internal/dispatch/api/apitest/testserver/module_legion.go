@@ -2,7 +2,11 @@
 
 package testserver
 
-import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+import (
+	"regexp"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+)
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
 	"GET /api/v2/projects/{key}/legion/fence": {Target: "/api/v2/projects/$project/legion/fence",
@@ -26,15 +30,15 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Statement: apitest.StatementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),
 	},
 	"GET /api/v2/issues/{key}/workflow": {
-		Target:        "/api/v2/issues/$workflowIssue/workflow",
-		Statement:     apitest.TaskSlotReadStatement,
-		AlsoStatement: apitest.StatementOf(`\bfrom\s+workflow_task_pull_requests\s+b\s+left\s+join\s+requested\s+r\b.*\bwhere\s+b\.issue_key\s*=\s*\$1\b.*\bleft\s+join\s+merge_window_repositories\s+r\b`),
+		Target:         "/api/v2/issues/$workflowIssue/workflow",
+		Statement:      apitest.TaskSlotReadStatement,
+		AlsoStatements: []*regexp.Regexp{apitest.StatementOf(`\bfrom\s+workflow_task_pull_requests\s+b\s+left\s+join\s+requested\s+r\b.*\bwhere\s+b\.issue_key\s*=\s*\$1\b.*\bleft\s+join\s+merge_window_repositories\s+r\b`)},
 	},
 	apitest.TaskLaunchReadRow: {
-		Target:        "/api/v2/issues/$liveLaunchIssue/runs/$liveLaunchRun/launches/1?task=" + apitest.ReadProbeTask,
-		Statement:     apitest.TaskSlotReadStatement,
-		AlsoStatement: apitest.StatementOf(`\bfrom\s+workflow_run_launches\s+where\s+issue_key\s*=\s*\$1\b`),
-		ProvenSession: true,
+		Target:         "/api/v2/issues/$liveLaunchIssue/runs/$liveLaunchRun/launches/1?task=" + apitest.ReadProbeTask,
+		Statement:      apitest.TaskSlotReadStatement,
+		AlsoStatements: []*regexp.Regexp{apitest.StatementOf(`\bfrom\s+workflow_run_launches\s+where\s+issue_key\s*=\s*\$1\b`)},
+		ProvenSession:  true,
 	},
 	apitest.RunReportReadRow: {
 		Target:           "/api/v2/issues/$workflowIssue/runs/$workflowRun/report",
