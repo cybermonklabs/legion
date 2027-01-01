@@ -183,7 +183,8 @@ LEGION_TEST_PG_DSN='' DOCKER_RM_FAILS=1 WANT_DOCKER=$docker_calls expect 'a pass
 # prints exactly one annotation, which is the ::error:: no-verdict line with the reason, and runs the checker as
 # WANT_CALLS says (by default, not at all). The count takes ::error, ::warning and ::notice followed by :: or a space
 # (with or without parameters), after any spaces or tabs at the start of the line, and ##[error, ##[warning and
-# ##[notice followed by ] or a space, anywhere in the line; each in any letter case, as the Actions runner reads them.
+# ##[notice followed by ] or a space, anywhere in the line; each in any letter case. The Actions runner also trims
+# other leading white space and needs a later :: or ]; the check prints neither form.
 expect_no_verdict() {
   local name=$1 want_status=$2 reason=$3 lines errors calls
   shift 3
