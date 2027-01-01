@@ -397,6 +397,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The agent then sees the removal as a message after the answer to its follow, and a later follow stays.
   Where the event names no readable time after 1970, the time at which its frame was stored counts.
   The two spellings of a topic share the later of their two times, and each task subagent's follow has its own.
+  Where Envoy ends one spelling and the session still follows the other, that time stays.
   The agent's own follow counts from its ask, also where the topic had a later time before, since the clock can have been set back.
   Where a start or a role follows the topic once more, the later of the two times counts, and one that lies ahead of the clock counts as now.
   A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
