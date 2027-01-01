@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import {
   type InfiniteData,
   InfiniteQueryObserver,
@@ -23,7 +24,6 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 beforeEach(() => {
   jest.useFakeTimers();
