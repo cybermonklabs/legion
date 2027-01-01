@@ -46,6 +46,16 @@ export function readThrough({ place }: FanoutStore, { id, returns }: LogStore): 
     .reduce((low, { through }) => (through < low ? through : low), place.log_seq);
 }
 
+/** @internal The number up to which fan-out has copied for this session. */
+export function passedFor(
+  { place, behind }: FanoutStore,
+  { id }: LogStore,
+  session: string
+): bigint {
+  const at = behind.get(session) ?? place;
+  return at.log_id === id ? at.log_seq : 0n;
+}
+
 /** @internal Fan-out wrote a row for the entry at `log_seq` under this bucket. A start that cannot be compared counts as passed. */
 export function hadRow({ began }: FanoutStore, { id }: LogStore, log_seq: bigint): boolean {
   return began === undefined || began.log_id !== id || log_seq >= began.log_seq;

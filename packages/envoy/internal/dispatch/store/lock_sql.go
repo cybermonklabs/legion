@@ -37,11 +37,6 @@ const PullRequestHeadsLock = `select pg_advisory_xact_lock(key)
 	from (select distinct ` + PullRequestHeadLockKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 
-// PullRequestHeadRowsLock locks repository and pull request pairs in key order.
-const PullRequestHeadRowsLock = `select pg_advisory_xact_lock(key)
-	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
-		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
-
 // PullRequestWritersMark retains the names whose link-read keys this transaction holds. An item settles in the
 // transaction only where its own name is among them.
 const PullRequestWritersMark = `

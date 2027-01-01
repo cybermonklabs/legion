@@ -29,6 +29,9 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
+// ErrMadeAtRunTime says that a statement has no plan because the function makes its text when it runs.
+var ErrMadeAtRunTime = errors.New("its text is made at run time")
+
 // Fault is one reason why a statement inside a function does not pass. Refused says why it has no plan.
 // Where Refused is nil, the plan reads Table whole, and Scan says how.
 type Fault struct {
@@ -333,7 +336,7 @@ func (p *planner) walk(node any) {
 			case kind == "PLpgSQL_expr" && held:
 				p.expression(node, "")
 			case kind == "PLpgSQL_stmt_dynexecute" || kind == "PLpgSQL_stmt_dynfors":
-				p.fault(fmt.Sprint(below["query"]), errors.New("its text is made at run time"))
+				p.fault(fmt.Sprint(below["query"]), ErrMadeAtRunTime)
 			case kind != "datums":
 				p.walk(node[kind])
 			}
