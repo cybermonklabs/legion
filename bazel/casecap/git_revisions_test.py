@@ -15,8 +15,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main, mock
 
-from casecap import bun_timeouts
-from casecap.bun_timeouts import GitProcessError, GitRevisions, git_files, recorder_digest
+from bazel_patterns import RuleGraph
+from casecap import capture_bun_registrations
+from casecap.bun_timeouts import check, git_files, recorder_digest, source_candidates, worktree_files
+from casecap.capture_bun_registrations import GitProcessError, GitRevisions
+from casecap.git_fixture_test_helper import Repository
 
 
 @contextlib.contextmanager
@@ -32,6 +35,14 @@ def started_readers():
 
     with mock.patch.object(subprocess, "Popen", record):
         yield started
+
+
+def init_repository():
+    """Make the working directory a repository that git reads, with an unborn branch at HEAD as `git init` leaves
+    it, and no git process (git_fixture_test_helper). `git init` writes its config through a lock file and a
+    rename four times, and HEAD once, and one such rename took ten seconds on a loaded disk."""
+    Repository(".")
+    Path(".git/HEAD").write_text("ref: refs/heads/main\n")
 
 
 def store(kind, body):
@@ -200,7 +211,7 @@ class GitRevisionsTest(TestCase):
         whose names and whose answers each fill more than a pipe can be read only while its names are still being
         sent. The names and the answers here are each more than four times the size of the larger pipe."""
         with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
-            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            init_repository()
             body = b"x" * 100
             data = b"blob %d\0%s" % (len(body), body)
             oid = hashlib.sha1(data).hexdigest()
@@ -232,7 +243,7 @@ class GitRevisionsTest(TestCase):
         object is refused by name while the reader stays in step. A name that holds a NUL byte cannot be sent: it
         is refused before the batch is sent. blobs() refuses a path that names a directory."""
         with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
-            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            init_repository()
             commit = write_commit(write_files({
                 b"new\nline.txt": (b"100644", b"newline\n"), b"cr\r": (b"100644", b"with cr\n"),
                 b"cr": (b"100644", b"without cr\n"), b"dir/x.ts": (b"100644", b"x\n")}))
@@ -252,9 +263,9 @@ class GitRevisionsTest(TestCase):
 
     def test_the_reader_ends_its_process_and_closes_its_pipes(self):
         """Each way of reading waits for the git process it starts and closes both of its pipes: the context
-        manager, git_files, and recorder_digest without a reader of its own."""
+        manager, and git_files, recorder_digest and the Bun check without a reader of their own."""
         with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
-            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            init_repository()
             commit = write_commit(write_files({
                 b"a.txt": (b"100644", b"one\n"), b"bazel/bun/registration-mode.sh": (b"100644", b"#!/bin/sh\n"),
                 b"bazel/bun/registrations.ts": (b"100644", b"export {};\n")}))
@@ -263,7 +274,10 @@ class GitRevisionsTest(TestCase):
                     self.assertEqual(git.files(commit, {"a.txt"}), {"a.txt": "one\n"})
                 self.assertEqual(git_files(commit, {"a.txt"}), {"a.txt": "one\n"})
                 recorder_digest(commit)
-            self.assertEqual(len(started), 3)
+                problems = []
+                check(RuleGraph([]), commit, None, problems)
+                self.assertEqual(problems, [])
+            self.assertEqual(len(started), 4)
             for process in started:
                 self.assertEqual(process.returncode, 0)
                 self.assertTrue(process.stdin.closed)
@@ -288,7 +302,7 @@ class GitRevisionsParityTest(TestCase):
 
     def test_the_reader_answers_as_git_does(self):
         with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
-            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            init_repository()
             deep = b"/".join(b"d%d" % level for level in range(150)) + b"/leaf.txt"
             # Larger than four pipes of 64 KiB.
             big = hashlib.shake_256(b"big").digest(1 << 18)
@@ -480,7 +494,7 @@ class GitRevisionsParityTest(TestCase):
                         end + 1:end + 1 + size].hex()
                     position = end + 1 + size
 
-            with mock.patch.object(bun_timeouts, "tree_entries", raw_entries), GitRevisions() as git:
+            with mock.patch.object(capture_bun_registrations, "tree_entries", raw_entries), GitRevisions() as git:
                 planted = compare(git, trees_only=True)
             missed = {name for name in ("listing(a tree with a mode that is not octal)",
                                         "listing(a tree with a mode with an underscore)",
@@ -494,7 +508,7 @@ class GitRevisionsParityTest(TestCase):
         """git ends when it reads a corrupt loose object. The reader raises GitProcessError, which fails the check's
         run, and the next read starts a new git process and gets its own answer."""
         with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
-            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            init_repository()
             good = store(b"blob", b"one\n")
             tree = write_tree([(b"100644", b"corrupt", store(b"blob", b"a blob this test corrupts\n"))])
             blob = store(b"blob", b"another blob this test corrupts\n")
@@ -509,6 +523,113 @@ class GitRevisionsParityTest(TestCase):
                         self.assertIsNone(git.process)
                         self.assertEqual(git.objects([good]), [("blob", good, b"one\n")])
 
+
+class DriverReadParityTest(TestCase):
+    """The capture driver's reads through GitRevisions against git's own commands, on two commits: listed_mode
+    against the entry that `git ls-tree <commit> -- <name>` lists for a name, which is the entry of that path in
+    `git ls-tree -r -t`; read_blob against the bytes of each name that git lists as a regular file, and a refusal
+    for every other name; packages_at against the paths of `git ls-tree -r`; and git_id against `git rev-parse`.
+    GitRevisionsParityTest compares the changed paths."""
+
+    def test_the_driver_reads_answer_as_git_does(self):
+        base_files = {
+            "pkg/BUILD.bazel": b"", "pkg/sub/BUILD": b"", "pkg/file.ts": b"one\n",
+            "tool.sh": (b"100755", b"#!/bin/sh\n"),
+            "link": (b"120000", b"tool.sh"), "dir/inner.txt": b"inner\n", "list.txt": b"listed\n",
+            "list.txt.bak": b"older\n", "BUILD.bazel.txt": b"", "top/BUILD.bazel/x": b"not a package\n",
+        }
+        head_files = {
+            **{name: data for name, data in base_files.items() if not name.startswith(("dir/", "list.txt"))},
+            "pkg/file.ts": b"two\n", "tool.sh": b"#!/bin/sh\n", "new/BUILD": b"",
+            "list.txt/entry": b"now a directory\n", "dir": b"now a file\n",
+        }
+        names = ["pkg/file.ts", "tool.sh", "link", "dir", "dir/inner.txt", "missing", "list.txt", "list", "pkg/sub",
+                 "pkg/sub/BUILD", "list.txt.bak", "pkg"]
+        with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
+            repository = Repository(".")
+            base = repository.commit(base_files)
+            head = repository.commit(head_files, base)
+            repository.detach_head(head)
+            ids = subprocess.check_output(["git", "rev-parse", *(f"{commit}^{{{kind}}}" for commit in (base, head)
+                                                                 for kind in ("commit", "tree"))], text=True).split()
+            with GitRevisions() as git:
+                self.assertEqual([capture_bun_registrations.git_id(git, commit, kind) for commit in (base, head)
+                                  for kind in ("commit", "tree")], ids)
+                for commit, files in ((base, base_files), (head, head_files)):
+                    listed = {}
+                    for record in filter(None, subprocess.check_output(["git", "ls-tree", "-r", "-t", "-z",
+                                                                        commit]).split(b"\0")):
+                        meta, path = record.split(b"\t", 1)
+                        listed[path.decode()] = meta.split(b" ")
+                    for name in names:
+                        with self.subTest(commit=commit, name=name):
+                            mode = capture_bun_registrations.listed_mode(git, commit, name)
+                            self.assertEqual(mode, listed[name][0] if name in listed else None)
+                            if mode in (b"100644", b"100755"):
+                                data = files[name]
+                                self.assertEqual(capture_bun_registrations.read_blob(git, commit, name),
+                                                 data[1] if isinstance(data, tuple) else data)
+                            else:
+                                with self.assertRaisesRegex(capture_bun_registrations.CaptureError,
+                                                            "is missing at" if mode is None else "not a regular file"):
+                                    capture_bun_registrations.read_blob(git, commit, name)
+                    self.assertEqual(capture_bun_registrations.packages_at(git, commit), {
+                        path.rpartition("/")[0] for path, (_, kind, _) in listed.items()
+                        if kind != b"tree" and path.rpartition("/")[2] in ("BUILD", "BUILD.bazel")})
+
+
+class WorkingTreeParityTest(TestCase):
+    """The source check's reads of the working tree against git's own commands, on one working tree that holds
+    each kind of change: worktree_files against `git diff --name-only --no-renames <base> --` and against `git
+    ls-files` less `git ls-files --deleted`, and source_candidates against `git grep -l -F -e bun:test` over the
+    source suffixes."""
+
+    SUFFIXES = ("*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs")
+
+    def test_the_working_tree_reads_answer_as_git_does(self):
+        test, plain = b'import { test } from "bun:test";\n', b"export const value = 1;\n"
+        with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
+            base_files = {f"src/{name}": data for name, data in {
+                "a.test.ts": test, "plain.ts": plain, "notes.md": test, "moved.ts": test, "gone.ts": test,
+                "unstaged-gone.ts": test, "typed.ts": test, "dir.ts/inner.ts": test, "binary.ts": b"\0" + test,
+                "w\u00fcrde.mjs": test, "new\nline.cts": test, "plain.jsx": plain,
+            }.items()}
+            for name, data in base_files.items():
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_bytes(data)
+            Path("src/link.ts").symlink_to("a.test.ts")
+            repository = Repository(".")
+            base = repository.commit({**base_files, "src/link.ts": (b"120000", b"a.test.ts")})
+            repository.detach_head(base)
+            # The change: an edit, a new file, a rename, a file deleted from the index and the working tree, one
+            # deleted from the working tree only, a file that became a link, and a new file git does not track.
+            Path("src/plain.ts").write_bytes(plain + test)
+            Path("src/added.tsx").write_bytes(test)
+            Path("src/moved.ts").rename("src/renamed.ts")
+            Path("src/gone.ts").unlink()
+            Path("src/typed.ts").unlink()
+            Path("src/typed.ts").symlink_to("plain.jsx")
+            repository.stage(".", ("src",))
+            Path("src/unstaged-gone.ts").unlink()
+            Path("src/untracked.ts").write_bytes(test)
+
+            def names(*args):
+                return {os.fsdecode(path) for path in subprocess.check_output(["git", *args]).split(b"\0") if path}
+
+            with GitRevisions() as git:
+                changed, head_files = worktree_files(base, git.tracked(base))
+            self.assertEqual(changed, names("diff", "--name-only", "--no-renames", "-z", base, "--"))
+            self.assertEqual(head_files, names("ls-files", "-z") - names("ls-files", "-z", "--deleted"))
+            grep = subprocess.run(["git", "grep", "-l", "-z", "-F", "-e", "bun:test", "--", *self.SUFFIXES],
+                                  capture_output=True, check=True)
+            self.assertEqual(source_candidates(head_files),
+                             {os.fsdecode(path) for path in grep.stdout.split(b"\0") if path})
+            # Each kind of change is one that the two sides agree on.
+            self.assertLessEqual({f"src/{name}" for name in ("plain.ts", "added.tsx", "moved.ts", "renamed.ts",
+                                                            "gone.ts", "unstaged-gone.ts", "typed.ts")}, changed)
+            self.assertEqual(source_candidates(head_files), {f"src/{name}" for name in (
+                "a.test.ts", "plain.ts", "added.tsx", "renamed.ts", "dir.ts/inner.ts", "binary.ts", "w\u00fcrde.mjs",
+                "new\nline.cts")})
 
 if __name__ == "__main__":
     main()

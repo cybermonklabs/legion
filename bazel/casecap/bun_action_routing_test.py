@@ -21,7 +21,7 @@ from casecap.bun_action_timeouts import (
     UNKNOWN_FAILS_PACKAGES, enforced_package, graph_commands, launch_inputs, route_findings, unknown_fails_packages,
 )
 from casecap.bun_action_timeouts import main as action_main
-from casecap.bun_timeouts import GitRevisions
+from casecap.capture_bun_registrations import GitRevisions
 from casecap.capture_bun_registrations_test import write_build_events
 from casecap.git_fixture_test_helper import SIGNATURE, Repository
 from casecap.registrations import Unknown, UnresolvedCallbacks, compare_target
@@ -70,6 +70,24 @@ HELPER = ('import { test } from "bun:test";\n'
           "  test(name, async () => {}, budget);\n}\n")
 
 
+@contextlib.contextmanager
+def one_git_reader():
+    """A block in which the action check reads through one GitRevisions, which the block ends. The check closes
+    the reader it starts after each run; this one stays open, so the runs of a test read their one repository
+    through one git process instead of starting one each."""
+
+    class KeptOpen(GitRevisions):
+        def close(self):
+            pass
+
+    reader = KeptOpen()
+    try:
+        with mock.patch("casecap.bun_action_timeouts.GitRevisions", return_value=reader):
+            yield reader
+    finally:
+        GitRevisions.close(reader)
+
+
 class BunActionRoutingTest(TestCase):
     def compiler(self):
         return (
@@ -78,9 +96,9 @@ class BunActionRoutingTest(TestCase):
             else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
         )
 
-    def action_main_runs(self, runs, *, files=None, inputs=None, directories=None, extra_rules=()):
+    def action_main_runs(self, runs, *, files=None, inputs=None, directories=None, extra_rules=(), one_reader=True):
         """Run the action check's command once per run, in one repository, and return its status, output lines,
-        findings and step summary.
+        findings and step summary. With `one_reader`, every run reads through one git process (one_git_reader).
 
         A run gives the list at the base and at the head (None is no list) and, for each target, its entry
         and the entry's source and receipt rows at both revisions:
@@ -143,7 +161,7 @@ class BunActionRoutingTest(TestCase):
                 ]}],
             }}) + "\n" for target, entry in targets.items()) + "".join(
                 json.dumps({"type": "RULE", "rule": rule}) + "\n" for rule in extra_rules))
-            with contextlib.chdir(root):
+            with contextlib.chdir(root), one_git_reader() if one_reader else contextlib.nullcontext():
                 local_compiler = Path("node_modules/typescript/lib/typescript.js")
                 local_compiler.parent.mkdir(parents=True)
                 local_compiler.symlink_to(compiler)
@@ -257,7 +275,7 @@ class BunActionRoutingTest(TestCase):
         with mock.patch.object(GitRevisions, "changed", changed_then_end):
             control, ended = self.action_main_runs(
                 [run, run], inputs={target: [f"//{package}:helper.ts"]},
-                files={helper: HELPER})
+                files={helper: HELPER}, one_reader=False)
         self.assertEqual(len(calls), 2)
         (status, lines, findings, _), notice = control, (
             f"::notice::Bun action budget (not enforced in {package}): UNKNOWN: {target}: indistinguishable Bun "
@@ -690,9 +708,14 @@ class BunActionRoutingTest(TestCase):
             trees = [zlib.decompress(Path(".git/objects", commit[:2], commit[2:]).read_bytes())
                      .split(b"\0", 1)[1].split(b"\n", 1)[0].removeprefix(b"tree ").decode()
                      for commit, _ in history]
-            subprocess.run(["git", "fast-import", "--quiet", "--export-marks=marks"],
-                           input=bytes(stream), check=True)
-            subprocess.run(["git", "fsck", "--strict", "--no-progress"], check=True, capture_output=True)
+            # With its defaults git would start `git unpack-objects` to store a pack this small as loose objects,
+            # wait for the disk to write the pack, which a scratch repository does not need, and start a process
+            # from fsck for each of a commit graph and a multi-pack index, which this repository never holds.
+            subprocess.run(["git", "-c", "fastimport.unpackLimit=0", "-c", "core.fsync=none", "fast-import", "--quiet",
+                            "--export-marks=marks"], input=bytes(stream), check=True)
+            subprocess.run(["git", "-c", "core.commitGraph=false", "-c", "core.multiPackIndex=false", "fsck",
+                            "--strict", "--no-progress"], check=True, capture_output=True)
+            self.assertEqual(len(list(Path(".git/objects/pack").glob("*.pack"))), 1)
             marks = dict(line.split() for line in Path("marks").read_text().splitlines())
         self.assertEqual([commit for commit, _ in history], [marks[f":{mark}"] for mark in range(1, 4)])
         self.assertEqual([tree for _, tree in history], trees)

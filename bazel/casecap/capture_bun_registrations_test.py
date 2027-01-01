@@ -1,4 +1,6 @@
+import contextlib
 from hashlib import sha256
+import io
 import json
 import os
 from pathlib import Path
@@ -6,13 +8,13 @@ from select import select
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import traceback
 from unittest import TestCase, main
 from unittest.mock import patch
 
 from bazel_patterns import RuleGraph
 from casecap import capture_bun_registrations as capture
 from casecap.git_fixture_test_helper import Repository, working_files
-from casecap.registrations import read_bundle, workflow_identity
 
 
 WORKSPACE = Path(__file__).absolute().parents[2]
@@ -89,15 +91,23 @@ def write_build_events(path, invocation, tree, outputs, *, result_fields=None, m
     path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
 
 
-class CaptureBunRegistrationsTest(TestCase):
+class CaptureFixture(TestCase):
+    """The fixture repository and the driver runs that the capture controls share. It holds no test."""
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         # The fixture commits are written with no git process (git_fixture_test_helper); the driver reads them
-        # with git.
+        # through one `git cat-file` process.
         self.repository = Repository(self.root)
         self.head = None
+
+    def revisions(self):
+        """A GitRevisions of the fixture repository, which the test ends when it ends."""
+        revisions = capture.GitRevisions(self.root)
+        self.addCleanup(revisions.close)
+        return revisions
 
     def git(self, *args):
         return subprocess.check_output(
@@ -150,7 +160,8 @@ class CaptureBunRegistrationsTest(TestCase):
         return tree
 
     def fake_bazel(self, script):
-        self.write("fake-bazel", "#!/usr/bin/env bash\n" + script)
+        # The kernel starts bash itself, where `#!/usr/bin/env bash` starts env first: a process each call.
+        self.write("fake-bazel", "#!/bin/bash\n" + script)
         bazel = self.root / "fake-bazel"
         bazel.chmod(0o700)
         return bazel
@@ -166,10 +177,43 @@ class CaptureBunRegistrationsTest(TestCase):
         env.pop("GITHUB_ACTIONS", None)
         return env
 
-    def run_driver(self, base, head, *args, env=None):
+    def run_driver_process(self, base, head, *args, env=None):
+        """Run the driver as the workflow runs it: alone, with `python3 -I`."""
         return subprocess.run(self.driver_command(base, head, *args), cwd=self.root,
                               env=self.driver_env() if env is None else env,
                               capture_output=True, text=True, timeout=20)
+
+    def run_driver(self, base, head, *args, env=None):
+        """Run the driver's main() in this process, with the arguments, environment and working directory that
+        run_driver_process gives its process, and return its exit status and output as that process would: an
+        exception that main() lets through is status 1 with its traceback. A process of its own took a second or
+        more to start on a loaded machine; run_driver_process and the SIGTERM control run it alone.
+        self.driver_readers holds the git readers that the run started, each ended when main() returns."""
+        argv = [str(item) for item in self.driver_command(base, head, *args)[2:]]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        popen, readers = subprocess.Popen, []
+
+        def record(command, *arguments, **options):
+            process = popen(command, *arguments, **options)
+            if tuple(command) == capture.GitRevisions.COMMAND:
+                readers.append(process)
+            return process
+
+        with (patch.object(sys, "argv", argv), patch.dict(os.environ, self.driver_env() if env is None else env,
+                                                         clear=True),
+              patch.object(subprocess, "Popen", record), contextlib.chdir(self.root),
+              contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
+            try:
+                returncode = capture.main()
+            except SystemExit as stop:
+                returncode = 0 if stop.code is None else stop.code if isinstance(stop.code, int) else 1
+            except Exception:
+                traceback.print_exc()
+                returncode = 1
+        self.assertEqual([process.returncode is None for process in readers], [False] * len(readers),
+                         "the driver left its git process running")
+        self.driver_readers = readers
+        return subprocess.CompletedProcess(argv, returncode, stdout.getvalue(), stderr.getvalue())
 
     def workflow_artifact(self, *, protocol_on_base=False):
         base, head = self.snapshots(protocol_on_base=protocol_on_base)
@@ -233,23 +277,35 @@ class CaptureBunRegistrationsTest(TestCase):
         binding["hashes"][name] = sha256((artifact / name).read_bytes()).hexdigest()
         write_json(workflow, binding)
 
-    def verify_artifact(self, base, head, artifact, *, env=None):
+    def verify_artifact(self, base, head, artifact, *, env=None, run=None):
         if env is None:
             env = {**self.driver_env(), **WORKFLOW_ENV}
-        return self.run_driver(base, head, "--verify-workflow-artifact", artifact, env=env)
+        return (run or self.run_driver)(base, head, "--verify-workflow-artifact", artifact, env=env)
 
     def assert_artifact_refused(self, message, base, head, artifact, *, env=None):
         result = self.verify_artifact(base, head, artifact, env=env)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(message, result.stderr)
 
+
+class CaptureBunRegistrationsTest(CaptureFixture):
+    """The capture driver's reads, scope and capture steps. The controls of the workflow artifact it verifies are
+    in capture_workflow_artifact_test.py."""
+
     def test_the_fixture_commit_is_what_git_writes(self):
         """commit() stores the tree that `git add --all` and `git write-tree` store for the same working tree, and
         `git fsck --strict` finds nothing wrong: an executable file, links to a file and to a directory, a
         directory that holds nothing, names that sort differently by name alone and by Git's order, a name that
-        is not UTF-8, and a second commit beside the objects of the first."""
-        for name, text in {"a.txt": "one\n", "dir/sub/b.ts": "two\n", "dir-x": "three\n", "dir.txt": ""}.items():
+        is not UTF-8, and a second commit beside the objects of the first. stage() writes an index that git reads:
+        fsck also checks the index and its checksum, which no other git command here reads, its tree is the tree
+        of a commit of the same files, and `git diff-files` finds each file unchanged by the stat data that stage()
+        wrote, which git compares without reading the file."""
+        for name, text in {"a.txt": "one\n", "dir/sub/b.ts": "two\n", "dir-x": "three\n", "dir.txt": "",
+                           "staged/a/b.ts": "six\n", "staged/a-b.ts": "seven\n", "staged/a.ts": "",
+                           "staged/run.sh": "#!/bin/sh\n", "other/c.ts": "eight\n"}.items():
             self.write(name, text)
+        (self.root / "staged/run.sh").chmod(0o755)
+        (self.root / "staged/link").symlink_to("a.ts")
         self.write("tool.sh", "#!/bin/sh\n")
         (self.root / "tool.sh").chmod(0o755)
         (self.root / "link").symlink_to("a.txt")
@@ -262,7 +318,14 @@ class CaptureBunRegistrationsTest(TestCase):
         tree = self.tree_of(self.commit())
         self.git("add", "--all")
         self.assertEqual(self.git("write-tree"), tree)
-        self.git("fsck", "--strict", "--no-progress")
+        staged = self.repository.stage(self.root, ("dir", "staged"))
+        # fsck checks the objects and the index, before write-tree rewrites the index; the commit graph and
+        # multi-pack index it would also start a process each to check are files that these fixtures never write.
+        self.git("-c", "core.commitGraph=false", "-c", "core.multiPackIndex=false", "fsck", "--strict", "--no-progress")
+        self.assertEqual(sorted(staged), ["dir/sub/b.ts", "staged/a-b.ts", "staged/a.ts", "staged/a/b.ts",
+                                          "staged/link", "staged/run.sh"])
+        self.assertEqual(self.git("write-tree"), self.tree_of(self.repository.commit(staged)))
+        self.git("diff-files", "--quiet")
 
     def test_cross_package_dependency_is_captured_on_both_sides(self):
         for package in ("provider", "consumer", "other"):
@@ -278,8 +341,9 @@ class CaptureBunRegistrationsTest(TestCase):
             ("//consumer:live_test", "sh_test", ["//provider:exports"]),
             ("//other:independent_test", "sh_test", ["//other:local.ts"]),
         ))
-        packages = tuple(capture.packages_at(self.root, rev) for rev in (base, head))
-        self.assertEqual(capture.changed_packages(self.root, base, head, packages, (graph, graph)),
+        revisions = self.revisions()
+        packages = tuple(capture.packages_at(revisions, rev) for rev in (base, head))
+        self.assertEqual(capture.changed_packages(revisions, base, head, packages, (graph, graph)),
                          {"provider", "consumer"})
 
     def test_a_package_the_change_adds_to_the_unknown_list_is_captured(self):
@@ -287,6 +351,7 @@ class CaptureBunRegistrationsTest(TestCase):
         captures that package's actions and the packages below it. Taking a package off the list captures none."""
         for package in ("listed", "listed/web", "other", "unlisted"):
             self.write(f"{package}/BUILD.bazel", "")
+        unlisted = self.commit()
         self.write(capture.UNKNOWN_FAILS_PACKAGES, "# Packages where an UNKNOWN fails.\nother\n")
         base = self.commit()
         self.write(capture.UNKNOWN_FAILS_PACKAGES, "# Packages where an UNKNOWN fails.\nlisted\n")
@@ -294,8 +359,12 @@ class CaptureBunRegistrationsTest(TestCase):
         graph = RuleGraph(json.dumps({"type": "RULE", "rule": {
             "name": name, "ruleClass": "sh_test", "ruleInput": [],
         }}) for name in ("//listed:test", "//listed/web:test", "//other:test", "//unlisted:test"))
-        packages = tuple(capture.packages_at(self.root, rev) for rev in (base, head))
-        self.assertEqual(capture.changed_packages(self.root, base, head, packages, (graph, graph)),
+        revisions = self.revisions()
+        packages = tuple(capture.packages_at(revisions, rev) for rev in (base, head))
+        self.assertEqual(capture.changed_packages(revisions, base, head, packages, (graph, graph)),
+                         {"listed", "listed/web"})
+        # A base with no list: every package the change lists is one it adds.
+        self.assertEqual(capture.changed_packages(revisions, unlisted, head, packages, (graph, graph)),
                          {"listed", "listed/web"})
 
     def test_capture_refuses_a_saved_graph_from_the_wrong_tree(self):
@@ -312,230 +381,29 @@ class CaptureBunRegistrationsTest(TestCase):
         self.attest_graph(graph, base)
         for scope in (("--changed-packages-out", self.root / "packages.json"),
                       ("--target", "//provider:fixture_test")):
-            with self.subTest(scope=scope[0]):
+            with (self.subTest(scope=scope[0]),
+                  patch.object(capture, "disposable_tree", side_effect=AssertionError("the driver made a tree"))):
+                # The saved graph is refused before the driver makes a tree for the capture.
                 result = self.run_driver(base, head, "--base-rules", graph, "--head-rules", graph,
                                          "--out", self.root / "bundle", *scope)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("saved rule graph does not identify the head snapshot", result.stderr)
                 self.assertFalse((self.root / "bundle").exists())
 
-    def test_workflow_artifact_verifies_both_nonempty_action_sets_without_bazel(self):
-        base, head, artifact = self.workflow_artifact()
-        workflow = artifact / "workflow.json"
-        expected = json.loads(workflow.read_bytes())
-        manifest = json.loads((artifact / "manifest.json").read_bytes())
-        capture.write_workflow_binding(artifact, expected["run"], expected["recorder"], manifest)
-        self.assertEqual(json.loads(workflow.read_bytes()), expected)
-        started = self.root / "bazel-started"
-        bazel = self.fake_bazel('touch "$FAKE_BAZEL_STARTED"\nexit 2\n')
-        env = {**self.driver_env(bazel), **WORKFLOW_ENV, "FAKE_BAZEL_STARTED": str(started)}
-        result = self.verify_artifact(base, head, artifact, env=env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("verified the workflow capture artifact for 1 base and 1 head actions", result.stdout)
-        self.assertFalse(started.exists())
-
-    def test_workflow_artifact_loads_the_receipt_reader_from_the_trusted_base(self):
-        base, head, artifact = self.workflow_artifact(protocol_on_base=True)
-        env = {**self.driver_env(), **WORKFLOW_ENV, "GITHUB_ACTIONS": "true"}
-        result = self.verify_artifact(base, head, artifact, env=env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("verified the workflow capture artifact for 1 base and 1 head actions", result.stdout)
-
-    def test_workflow_artifact_requires_workflow_json(self):
-        base, head, artifact = self.workflow_artifact()
-        (artifact / "workflow.json").unlink()
-        self.assert_artifact_refused("missing a regular workflow.json", base, head, artifact)
-
-    def test_workflow_artifact_rejects_unknown_workflow_fields(self):
-        base, head, artifact = self.workflow_artifact()
-        workflow = artifact / "workflow.json"
-        binding = json.loads(workflow.read_bytes())
-        binding["unexpected"] = True
-        write_json(workflow, binding)
-        self.assert_artifact_refused("invalid format", base, head, artifact)
-
-    def test_workflow_artifact_requires_current_github_run_identity(self):
-        base, head, artifact = self.workflow_artifact()
-        for name in WORKFLOW_ENV:
-            with self.subTest(missing=name):
-                env = {**self.driver_env(), **WORKFLOW_ENV}
-                del env[name]
-                self.assert_artifact_refused("missing or invalid GitHub workflow run identity",
-                                             base, head, artifact, env=env)
-
-    def test_workflow_artifact_refuses_a_different_github_run_identity(self):
-        base, head, artifact = self.workflow_artifact()
-        for name, other in (("GITHUB_REPOSITORY", "example/other"), ("GITHUB_RUN_ID", "654321"),
-                            ("GITHUB_RUN_ATTEMPT", "2")):
-            with self.subTest(different=name):
-                env = {**self.driver_env(), **WORKFLOW_ENV, name: other}
-                self.assert_artifact_refused("different workflow run or attempt", base, head, artifact, env=env)
-
-    def test_workflow_artifact_refuses_a_different_recorder_commit(self):
-        base, head, artifact = self.workflow_artifact()
-        workflow = artifact / "workflow.json"
-        binding = json.loads(workflow.read_bytes())
-        binding["recorder"] = base
-        write_json(workflow, binding)
-        self.assert_artifact_refused("does not identify the trusted recorder commit", base, head, artifact)
-
-    def test_workflow_artifact_refuses_a_graph_attested_to_the_wrong_tree(self):
-        base, head, artifact = self.workflow_artifact()
-        self.attest_graph(artifact / "head.rules", base)
-        self.refresh_workflow_hash(artifact, "head.snapshot")
-        self.assert_artifact_refused("saved rule graph does not identify the head snapshot", base, head, artifact)
-
-    def test_workflow_artifact_refuses_modified_graph_bytes(self):
-        base, head, artifact = self.workflow_artifact()
-        with (artifact / "base.rules").open("a", encoding="utf-8") as graph:
-            graph.write("\n")
-        self.assert_artifact_refused("saved rule graph does not identify the base snapshot", base, head, artifact)
-
-    def test_workflow_artifact_refuses_modified_manifest_bytes(self):
-        base, head, artifact = self.workflow_artifact()
-        with (artifact / "manifest.json").open("a", encoding="utf-8") as manifest:
-            manifest.write("\n")
-        self.assert_artifact_refused("manifest.json digest does not match", base, head, artifact)
-
-    def test_workflow_artifact_refuses_modified_receipt_bytes(self):
-        base, head, artifact = self.workflow_artifact()
-        manifest = json.loads((artifact / "manifest.json").read_bytes())
-        receipt = artifact / manifest["head"]["targets"]["//pkg:renamed_test"]["file"]
-        with receipt.open("a", encoding="utf-8") as stream:
-            stream.write("\n")
-        self.assert_artifact_refused("invalid head Bun registration receipt for //pkg:renamed_test",
-                                     base, head, artifact)
-
-    def test_workflow_artifact_requires_well_formed_receipts_even_with_matching_digests(self):
-        base, head, artifact = self.workflow_artifact()
-        manifest_path = artifact / "manifest.json"
-        manifest = json.loads(manifest_path.read_bytes())
-        record = manifest["head"]["targets"]["//pkg:renamed_test"]
-        receipt = artifact / record["file"]
-        data = json.loads(receipt.read_bytes())
-        data["rows"][0]["timeout"] = 6000
-        write_json(receipt, data)
-        record["digest"] = sha256(receipt.read_bytes()).hexdigest()
-        write_json(manifest_path, manifest)
-        self.refresh_workflow_hash(artifact, "manifest.json")
-        self.assert_artifact_refused("invalid head Bun registration receipt for //pkg:renamed_test",
-                                     base, head, artifact)
-
-    def test_workflow_artifact_refuses_an_invocation_other_than_the_receipt_invocation(self):
-        base, head, artifact = self.workflow_artifact()
-        workflow = artifact / "workflow.json"
-        for field in ("invocations", "discovery_invocations"):
-            with self.subTest(field=field):
-                binding = json.loads(workflow.read_bytes())
-                old_id = binding[field]["head"]
-                binding[field]["head"] = "1d016d06-055d-4e6d-a731-260dad069327"
-                write_json(workflow, binding)
-                self.assert_artifact_refused("invocations do not match its receipts", base, head, artifact)
-                binding[field]["head"] = old_id
-                write_json(workflow, binding)
-
-    def test_workflow_artifact_refuses_discovery_bound_to_another_side_tree_or_invocation(self):
-        base, head, artifact = self.workflow_artifact()
-        manifest_path = artifact / "manifest.json"
-        original = manifest_path.read_bytes()
-        for field, value in (
-            ("side", "base"),
-            ("snapshot", self.tree_of(base)),
-            ("invocation", "ea05d67d-a324-4a27-9880-d10ce8b3392a"),
-        ):
-            with self.subTest(field=field):
-                manifest = json.loads(original)
-                record = manifest["head"]["targets"]["//pkg:renamed_test"]["discovery"]
-                record[field] = value
-                write_json(manifest_path, manifest)
-                self.refresh_workflow_hash(artifact, "manifest.json")
-                self.assert_artifact_refused("head Bun discovery", base, head, artifact)
-
-    def test_workflow_artifact_refuses_relabelled_stale_discovery(self):
-        base, head, artifact = self.workflow_artifact(protocol_on_base=True)
-        clean = self.verify_artifact(base, head, artifact)
-        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
-
-        unexecuted = "1d016d06-055d-4e6d-a731-260dad069327"
-        manifest_path = artifact / "manifest.json"
-        manifest = json.loads(manifest_path.read_bytes())
-        before_tree = self.tree_of(base)
-        head_tree = self.tree_of(head)
-        args = (artifact, "head", before_tree, head_tree, ["//pkg:fixture_test"], ["//pkg:renamed_test"])
-        with patch.dict(os.environ, WORKFLOW_ENV, clear=True):
-            identity = workflow_identity()
-        options = {"recorder_digest": manifest["base"]["recorder_digest"], "workflow": identity}
-        before, after = read_bundle(*args, **options)
-        self.assertEqual(set(before), {"//pkg:fixture_test"})
-        self.assertEqual(set(after), {"//pkg:renamed_test"})
-        with patch.dict(os.environ, {**WORKFLOW_ENV, "GITHUB_RUN_ATTEMPT": "2"}, clear=True):
-            with self.assertRaisesRegex(ValueError, "base Bun discovery: .*discovery side, tree, registration or workflow"):
-                read_bundle(*args, **{**options, "workflow": workflow_identity()})
-
-        side = manifest["head"]
-        record = side["targets"]["//pkg:renamed_test"]["discovery"]
-        side["discovery_invocation"] = record["invocation"] = unexecuted
-        write_json(manifest_path, manifest)
-
-        workflow_path = artifact / "workflow.json"
-        workflow = json.loads(workflow_path.read_bytes())
-        workflow["discovery_invocations"]["head"] = unexecuted
-        write_json(workflow_path, workflow)
-        self.refresh_workflow_hash(artifact, "manifest.json")
-
-        self.assert_artifact_refused("head Bun discovery", base, head, artifact)
-        with self.assertRaisesRegex(ValueError, "head Bun discovery: .*completed capture invocation"):
-            read_bundle(*args, **options)
-
-    def test_workflow_artifact_refuses_modified_discovery_bytes(self):
-        base, head, artifact = self.workflow_artifact()
-        manifest = json.loads((artifact / "manifest.json").read_bytes())
-        record = manifest["head"]["targets"]["//pkg:renamed_test"]["discovery"]
-        with (artifact / record["file"]).open("a", encoding="utf-8") as stream:
-            stream.write("\n")
-        self.assert_artifact_refused("head Bun discovery", base, head, artifact)
-
-    def test_workflow_artifact_refuses_discovery_bytes_other_than_the_completed_output(self):
-        base, head, artifact = self.workflow_artifact()
-        manifest_path = artifact / "manifest.json"
-        manifest = json.loads(manifest_path.read_bytes())
-        record = manifest["head"]["targets"]["//pkg:renamed_test"]["discovery"]
-        discovery = artifact / record["file"]
-        discovery.write_bytes(discovery.read_bytes() + b"\n")
-        record["digest"] = sha256(discovery.read_bytes()).hexdigest()
-        write_json(manifest_path, manifest)
-        self.refresh_workflow_hash(artifact, "manifest.json")
-        self.assert_artifact_refused("bytes disagree with the completed discovery output", base, head, artifact)
-
-    def test_workflow_artifact_refuses_a_different_discovery_command_with_matching_digests(self):
-        base, head, artifact = self.workflow_artifact()
-        manifest_path = artifact / "manifest.json"
-        manifest = json.loads(manifest_path.read_bytes())
-        record = manifest["head"]["targets"]["//pkg:renamed_test"]["discovery"]
-        path = artifact / record["file"]
-        data = json.loads(path.read_bytes())
-        data["arguments"].extend(["--timeout", "5000"])
-        write_json(path, data)
-        record["digest"] = sha256(path.read_bytes()).hexdigest()
-        write_json(manifest_path, manifest)
-        self.refresh_workflow_hash(artifact, "manifest.json")
-        self.assert_artifact_refused("head Bun discovery", base, head, artifact)
-
-    def test_workflow_artifact_refuses_a_different_package_scope(self):
-        base, head, artifact = self.workflow_artifact()
-        write_json(artifact / "packages.json", ["other", "pkg"])
-        self.refresh_workflow_hash(artifact, "packages.json")
-        self.assert_artifact_refused("affected packages do not match", base, head, artifact)
-
-    def test_workflow_artifact_requires_receipts_for_every_selected_action(self):
-        base, head, artifact = self.workflow_artifact()
-        graph = artifact / "head.rules"
-        with graph.open("a", encoding="utf-8") as rules:
-            rules.write(bun_rule("//pkg:extra_test"))
-        self.attest_graph(graph, head)
-        self.refresh_workflow_hash(artifact, "head.snapshot")
-        self.assert_artifact_refused("head Bun registration receipt targets differ (missing //pkg:extra_test)",
-                                     base, head, artifact)
+    def test_the_recorder_comes_from_a_base_with_the_whole_protocol(self):
+        """A base with the driver and the recorder gives the recorder; a base with none leaves the head's, as the
+        legacy bridge; a base with part of them is refused."""
+        self.write("pkg/BUILD.bazel", "")
+        empty = self.commit()
+        self.copy_fixture(capture.DRIVER)
+        partial = self.commit()
+        self.copy_fixture(*capture.RECORDER)
+        whole = self.commit()
+        revisions = self.revisions()
+        self.assertEqual(capture.recorder_source(revisions, whole, empty), (whole, False))
+        self.assertEqual(capture.recorder_source(revisions, empty, whole), (whole, True))
+        with self.assertRaisesRegex(capture.CaptureError, "partial Bun registration protocol"):
+            capture.recorder_source(revisions, partial, whole)
 
     def test_public_targets_refuses_an_action_overriding_capture_mode(self):
         label = "//pkg:fixture_test"
@@ -548,7 +416,8 @@ class CaptureBunRegistrationsTest(TestCase):
     def test_capture_runs_and_binds_discovery_before_recording_the_same_actions(self):
         self.copy_fixture(*capture.BRIDGE_REGIONS, *capture.RECORDER, capture.TRUSTED_TIMEOUT)
         trusted = self.commit()
-        recorder = tuple(capture.read_blob(self.root, trusted, name) for name in capture.RECORDER)
+        revisions = self.revisions()
+        recorder = tuple(capture.read_blob(revisions, trusted, name) for name in capture.RECORDER)
         self.write(capture.RECORDER[0], 'printf "candidate recorder\\n"\n')
         candidate = self.commit()
         snapshot = self.tree_of(candidate)
@@ -595,7 +464,7 @@ class CaptureBunRegistrationsTest(TestCase):
 
         with patch.object(capture, "run_bazel", side_effect=fake_run):
             side = capture.capture_side(
-                self.root, self.root, bundle, "head", candidate, trusted, recorder, labels,
+                revisions, self.root, bundle, "head", candidate, trusted, recorder, labels,
                 self.root, output_base, ("bazel",), legacy=False,
             )
         self.assertEqual(modes, [True, False])
@@ -625,7 +494,7 @@ class CaptureBunRegistrationsTest(TestCase):
         bundle = self.root / "bundle"
         bundle.mkdir()
         result = capture.capture_side(
-            self.root, self.root, bundle, "head", commit, commit, (), [],
+            self.revisions(), self.root, bundle, "head", commit, commit, (), [],
             self.root, self.root / "no-output-base", (), legacy=False,
         )
         self.assertIsNone(result["invocation"])
@@ -795,9 +664,10 @@ class CaptureBunRegistrationsTest(TestCase):
         for name in paths:
             self.write(name, (workspace / name).read_text())
         trusted = self.commit()
-        recorder = tuple(capture.read_blob(self.root, trusted, name) for name in capture.RECORDER)
+        revisions = self.revisions()
+        recorder = tuple(capture.read_blob(revisions, trusted, name) for name in capture.RECORDER)
         self.write(capture.RECORDER[0], "exit 0\n")
-        capture.install_recorder(self.root, self.root, trusted, recorder, "head", legacy=False)
+        capture.install_recorder(revisions, self.root, trusted, recorder, "head", legacy=False)
         self.assertEqual((self.root / capture.RECORDER[0]).read_bytes(), recorder[0])
         runner = "bazel/bun/runner.sh"
         source = (self.root / runner).read_text()
@@ -805,7 +675,7 @@ class CaptureBunRegistrationsTest(TestCase):
         self.assertEqual(source.count(anchor), 1)
         self.write(runner, source.replace(anchor, anchor + 'test -z "$LEGION_BUN_REGISTRATIONS" || : > entry.test.ts\n'))
         with self.assertRaisesRegex(capture.CaptureError, "runner.sh.*outside.*bridge"):
-            capture.install_recorder(self.root, self.root, trusted, recorder, "head", legacy=False)
+            capture.install_recorder(revisions, self.root, trusted, recorder, "head", legacy=False)
 
 
 if __name__ == "__main__":

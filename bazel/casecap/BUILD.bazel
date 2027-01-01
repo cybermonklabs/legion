@@ -74,6 +74,7 @@ tool_harness_test(
     data = [
         "bun_exports_test.py",
         "bun_timeouts.py",
+        "capture_bun_registrations.py",
         "graph.py",
         "registrations.py",
         "//bazel:bazel_patterns.py",
@@ -82,8 +83,9 @@ tool_harness_test(
     tools = ["bun"],
 )
 
-# The reader that the Bun checks read both revisions through, compared with git's own commands. It runs in its
-# own target because each of its git processes can take a second to start on a loaded machine.
+# The reader that the Bun checks and the capture driver read revisions through, compared with git's own
+# commands. It runs in its own target because each of its git processes can take a second to start on a loaded
+# machine.
 tool_harness_test(
     name = "git_revisions_test",
     size = "small",
@@ -94,6 +96,8 @@ tool_harness_test(
     ],
     data = [
         "bun_timeouts.py",
+        "capture_bun_registrations.py",
+        "git_fixture_test_helper.py",
         "git_revisions_test.py",
         "graph.py",
         "registrations.py",
@@ -105,7 +109,8 @@ tool_harness_test(
 
 # Graph controls using the pinned TypeScript syntax tree reader. The registration tests import a
 # helper from capture_bun_registrations_test.py. The source controls send their syntax-tree batches to
-# one node process (ast_server_test_helper.py), as the action controls below do.
+# one node process (ast_server_test_helper.py), as the action controls below do, and write their
+# comparison bases with no git process.
 tool_harness_test(
     name = "bun_timeouts_test",
     size = "small",
@@ -113,7 +118,6 @@ tool_harness_test(
     args = [
         "bazel",
         "casecap.bun_timeouts_test",
-        "casecap.capture_bun_registrations_test",
         "casecap.registrations_test",
     ],
     data = [
@@ -146,6 +150,43 @@ tool_harness_test(
         "node",
     ],
 )
+
+# The capture driver's controls, and the controls of the workflow artifact it verifies, run in targets of
+# their own. They write their fixture commits with no git process and run the driver's main() in the test
+# process, where each run reads through one git process; the SIGTERM control and one verification run the
+# driver alone, as the workflow does. A process for each read, commit or driver run took the two modules
+# past half of the small timeout on a loaded machine, and one git process per driver run still took them
+# close to it together.
+[
+    tool_harness_test(
+        name = module,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            "bazel",
+            "casecap." + module,
+        ],
+        data = [
+            "capture_bun_registrations.py",
+            "capture_bun_registrations_test.py",
+            "capture_workflow_artifact_test.py",
+            "git_fixture_test_helper.py",
+            "registrations.py",
+            "//bazel:bazel_patterns.py",
+            "//bazel/bun:BUILD.bazel",
+            "//bazel/bun:case-timeout.sh",
+            "//bazel/bun:defs.bzl",
+            "//bazel/bun:registration-mode.sh",
+            "//bazel/bun:registrations.ts",
+            "//bazel/bun:runner.sh",
+        ],
+        tools = ["git"],
+    )
+    for module in [
+        "capture_bun_registrations_test",
+        "capture_workflow_artifact_test",
+    ]
+]
 
 # The action budget controls run in their own target, which keeps each target well inside the small
 # timeout. They import a helper from capture_bun_registrations_test.py. Their syntax-tree batches go to
@@ -247,6 +288,7 @@ tool_harness_test(
         "bun-timeout-ast.cjs",
         "bun_timeouts.py",
         "bun_timeouts_moves_test.py",
+        "capture_bun_registrations.py",
         "git_fixture_test_helper.py",
         "graph.py",
         "registrations.py",

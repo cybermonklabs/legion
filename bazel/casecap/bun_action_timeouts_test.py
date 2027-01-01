@@ -22,6 +22,7 @@ from casecap.bun_action_timeouts import (
 )
 from casecap.bun_action_timeouts import ast_answers as ast_answers_alone
 from casecap.capture_bun_registrations_test import write_build_events
+from casecap.git_fixture_test_helper import Repository
 from casecap.registrations import Unknown, UnresolvedCallbacks, compare_target, source_positions, valid_receipt
 
 
@@ -317,17 +318,17 @@ class BunActionTimeoutTest(TestCase):
         recorder_digest = hashlib.sha256(b"\0".join(text.encode() for text in recorder.values())).hexdigest()
         label_digest = hashlib.sha256(target.encode()).hexdigest()
 
-        def revision(ref):
-            return subprocess.check_output(["git", "rev-parse", ref], text=True).strip()
+        commits = []
 
         def commit():
-            subprocess.run(["git", "add", "--", *files], check=True)
-            subprocess.run([
-                "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                "-c", "core.hooksPath=/dev/null", "commit", "-qm", "replay rows", "--no-gpg-sign",
-            ], check=True)
+            # A commit of the fixture files as the working tree holds them, at a detached HEAD, written with no
+            # git process (git_fixture_test_helper): `git add` and `git commit` started three processes for each.
+            commits.append(repository.commit({name: Path(name).read_bytes() for name in files},
+                                             commits[-1] if commits else None, b"replay rows"))
+            repository.detach_head(commits[-1])
+            return commits[-1]
 
-        def bind(side, ref, rows, args=arguments):
+        def bind(side, commit, rows, args=arguments):
             relative = f"{side}/{label_digest}.json"
             (bundle / side).mkdir(exist_ok=True)
             records = [
@@ -344,7 +345,7 @@ class BunActionTimeoutTest(TestCase):
                         for name in launch["entries"]]
             content = json.dumps({**launch, "format": 2, "scopes": [], "rows": records, "defaults": defaults}).encode()
             (bundle / relative).write_bytes(content)
-            tree = revision(f"{ref}^{{tree}}")
+            tree = repository.trees[commit]
             discovery = json.dumps({**launch, "format": 1}).encode()
             selected = f"{side}/{label_digest}.discovery.json"
             (bundle / selected).write_bytes(discovery)
@@ -373,9 +374,8 @@ class BunActionTimeoutTest(TestCase):
                 fixture = Path(name)
                 fixture.parent.mkdir(parents=True, exist_ok=True)
                 fixture.write_text(text)
-            subprocess.run(["git", "init", "-q", "--template="], check=True)
-            commit()
-            base = revision("HEAD")
+            repository = Repository(".")
+            base = commit()
             existing = (2, "existing replay", None, 300_000)
             before = bind("base", base, [existing])
             for argument, operand, timeout, expected in (
@@ -386,8 +386,7 @@ class BunActionTimeoutTest(TestCase):
             ):
                 with self.subTest(operand=operand):
                     Path(path).write_text(original + f'test("new replay", () => {{}}{argument});\n')
-                    commit()
-                    after = bind("head", "HEAD", [existing, (3, "new replay", operand, timeout)])
+                    after = bind("head", commit(), [existing, (3, "new replay", operand, timeout)])
                     (bundle / "manifest.json").write_text(json.dumps({"format": 2, "base": before, "head": after}))
                     problems = []
                     output = io.StringIO()
@@ -408,10 +407,10 @@ class BunActionTimeoutTest(TestCase):
             explicit = (2, "existing replay", 5000, 5000)
             Path(path).write_text(original.replace("() => {});", "() => {}, 5000);"))
             Path(second_path).write_text(files[second_path].replace("() => {});", "() => {}, 5000);"))
-            commit()
-            before = bind("base", "HEAD", [explicit])
+            head = commit()
+            before = bind("base", head, [explicit])
             raised = ["--timeout", "20000", *arguments]
-            after = bind("head", "HEAD", [explicit], args=raised)
+            after = bind("head", head, [explicit], args=raised)
             (bundle / "manifest.json").write_text(json.dumps({"format": 2, "base": before, "head": after}))
             problems = []
             with mock.patch.dict(os.environ, {

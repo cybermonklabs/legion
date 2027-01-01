@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
@@ -68,21 +69,254 @@ class CaptureError(Exception):
     """Evidence is absent, inconsistent, or outside the supported capture protocol."""
 
 
+_OCTAL = frozenset(b"01234567")
+
+
+def tree_entries(tree, size, where):
+    """Yield the (mode, name, object id) of each entry of the bytes of a Git tree whose ids take `size` bytes, as
+    git's tree reader reads them (decode_tree_entry in tree-walk.c). The mode is the canonical one that `git ls-tree`
+    prints, as six octal digits: 040000 for a directory, 100644 or 100755 for a file, 120000 for a symbolic link
+    and 160000 for anything else. An entry that git refuses raises ValueError naming `where`: an entry cut short,
+    a mode that is empty or not octal, or an empty name."""
+    position = 0
+    while position < len(tree):
+        space = tree.find(b" ", position)
+        end = tree.find(b"\0", position)
+        if end < 0 or end + 1 + size > len(tree):
+            raise ValueError(f"{where} is cut short")
+        if not position < space < end or not set(tree[position:space]) <= _OCTAL:
+            raise ValueError(f"{where} has a malformed mode in an entry")
+        if space + 1 == end:
+            raise ValueError(f"{where} has an entry with an empty name")
+        # git keeps the mode in 16 bits, then makes it canonical (canon_mode in cache.h).
+        mode = int(tree[position:space], 8) & 0xFFFF
+        kind = mode & 0o170000
+        if kind == 0o100000:
+            mode = 0o100755 if mode & 0o100 else 0o100644
+        elif kind not in (0o120000, 0o040000):
+            mode = 0o160000
+        else:
+            mode = kind
+        yield b"%06o" % mode, tree[space + 1:end], tree[end + 1:end + 1 + size].hex()
+        position = end + 1 + size
+
+
+class GitProcessError(subprocess.CalledProcessError):
+    """`git cat-file --batch` ended, or wrote an answer that GitRevisions cannot follow. It is a CalledProcessError,
+    so the checks report it as they report a git command that failed: as an UNKNOWN of the whole run, which fails
+    in every package, and not as an UNKNOWN about one target."""
+
+    def __init__(self, message, returncode=None):
+        super().__init__(returncode, list(GitRevisions.COMMAND))
+        self.message = message
+
+    def __str__(self):
+        return self.message
+
+
+class GitRevisions:
+    """Read Git revisions through one `git cat-file --batch -z` process, started at the first read, in the
+    repository of the directory `root` (by default the working directory).
+
+    The action check reads its two revisions in about fifteen steps: their file lists, the files it compares,
+    the tree ids, the recorder and the changed paths. This driver reads its snapshots in as many: their ids, file
+    lists and changed paths, and the trusted files it runs. A git process for each step took up to a second to
+    start on a loaded machine. The class lives here because this driver runs alone, copied out of the trusted base
+    with `python3 -I`, and the checks import it from here. Use it as a context manager or call close(), which ends
+    the process. The names go to git ended by NUL bytes (`-z`), so a name that holds a newline or ends in a
+    carriage return reads as itself."""
+
+    COMMAND = ("git", "cat-file", "--batch", "-z")
+    _OBJECT = re.compile(rb"([0-9a-f]{40}|[0-9a-f]{64}) (blob|tree|commit|tag) ([0-9]+)\n")
+    # From Git 2.51, git answers a path that names a gitlink with `<oid> submodule` (builtin/cat-file.c).
+    _GITLINK = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64}) submodule\n")
+
+    def __init__(self, root=None):
+        self.root = root
+        self.process = None
+        self.listings = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        if self.process is not None:
+            self._discard()
+
+    def _discard(self):
+        """Stop using the process and return its exit status. Its pipes close before the wait, so a process that
+        still has answers to write ends instead of waiting for a reader."""
+        process, self.process = self.process, None
+        with suppress(OSError):
+            process.stdin.close()
+        process.stdout.close()
+        return process.wait()
+
+    def objects(self, names):
+        """The (kind, id, bytes) of each object that a name of `names` gives, in order. A name that gives no
+        object raises ValueError, after every answer of the batch is read, so the process stays in step with its
+        answers. When git ends, or writes an answer this reader cannot follow, the process is killed and
+        GitProcessError is raised."""
+        names = list(names)
+        if not names:
+            return []
+        if any("\0" in name for name in names):
+            raise ValueError("git cannot read a name that holds a NUL byte")
+        if self.process is None:
+            self.process = subprocess.Popen(self.COMMAND, cwd=self.root, stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE)
+        process = self.process
+        # git answers each name before it reads the next one, and stops while its output pipe is full. A writer
+        # thread sends the names while this thread reads the answers, so a batch larger than a pipe cannot stop
+        # both processes.
+        writer = threading.Thread(target=self._send, args=(process, "".join(f"{name}\0" for name in names).encode()))
+        writer.start()
+        try:
+            answers = [self._receive(process, name) for name in names]
+        except BaseException as error:
+            # The answers after this one cannot be matched to their names any more. Kill the process, so that
+            # neither the writer nor close() waits for it.
+            process.kill()
+            writer.join()
+            returncode = self._discard()
+            if isinstance(error, GitProcessError):
+                error.returncode = returncode
+            raise
+        writer.join()
+        for answer in answers:
+            if isinstance(answer, ValueError):
+                raise answer
+        return answers
+
+    @staticmethod
+    def _send(process, data):
+        try:
+            process.stdin.write(data)
+            process.stdin.flush()
+        except BrokenPipeError:
+            pass  # _receive reports that the process ended.
+
+    def _receive(self, process, name):
+        echo = name.encode()
+        header = process.stdout.readline()
+        if b"\n" in echo and header == echo.partition(b"\n")[0] + b"\n":
+            # git echoes a name that gives no object, newlines and all: read the rest of the echo.
+            for _ in range(echo.count(b"\n")):
+                line = process.stdout.readline()
+                header += line
+                if not line.endswith(b"\n"):
+                    break
+        if not header.endswith(b"\n"):
+            raise GitProcessError(f"git cat-file ended before it read {name}")
+        if header in (echo + b" missing\n", echo + b" ambiguous\n") or self._GITLINK.fullmatch(header):
+            return ValueError(f"{name}: {header.rsplit(b' ', 1)[1].decode().strip()}")
+        answer = self._OBJECT.fullmatch(header)
+        if answer is None:
+            raise GitProcessError(f"git cat-file answered {name} with {header[:200]!r}, which this reader cannot "
+                                  "follow")
+        oid, kind, size = answer[1], answer[2], int(answer[3])
+        data = process.stdout.read(size + 1)
+        if len(data) != size + 1:
+            raise GitProcessError(f"git cat-file ended inside {name}")
+        if not data.endswith(b"\n"):
+            raise GitProcessError(f"git cat-file wrote more than the {size} bytes it gave for {name}")
+        return kind.decode(), oid.decode(), data[:-1]
+
+    def tree_id(self, revision):
+        return self.objects([f"{revision}^{{tree}}"])[0][1]
+
+    def listing(self, revision):
+        """Map each path in the tree of `revision`, below every directory, to its mode and object id: the
+        paths and the canonical modes that `git ls-tree -r` lists. A tree that git's tree reader refuses raises
+        ValueError, as do a directory entry that names no tree and a path whose name is no UTF-8 text."""
+        [(_, root, data)] = self.objects([f"{revision}^{{tree}}"])
+        if root not in self.listings:
+            result, level = {}, [("", root, data)]
+            while level:
+                directories = []
+                for prefix, oid, tree in level:
+                    for mode, name, entry in tree_entries(tree, len(root) // 2, f"{revision}: tree {oid}"):
+                        path = prefix + name.decode()
+                        if mode == b"040000":
+                            directories.append((f"{path}/", entry))
+                        else:
+                            result[path] = mode, entry
+                answers = self.objects(entry for _, entry in directories)
+                for (path, entry), (kind, _, _) in zip(directories, answers, strict=True):
+                    if kind != "tree":
+                        raise ValueError(f"{revision}: {path} names {kind} {entry}, not a tree")
+                level = [(prefix, entry, tree) for (prefix, entry), (_, _, tree) in zip(directories, answers)]
+            self.listings[root] = result
+        return self.listings[root]
+
+    def tracked(self, revision):
+        return set(self.listing(revision))
+
+    def changed(self, base, head):
+        """The paths whose mode or object differ between the two revisions, or that only one of them has:
+        the paths that `git diff --name-only --no-renames` lists."""
+        before, after = self.listing(base), self.listing(head)
+        return {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+
+    def files(self, revision, paths, problems=None):
+        """The text of each path of `paths` at `revision`, read as the head's files are read: bytes whose
+        text this check cannot read are a reason naming that path, recorded in `problems` where a
+        caller gives one, and the file is left out rather than ending the run. The base is history
+        and no one can fix it."""
+        paths = sorted(paths)
+        result = {}
+        for path, (kind, _, raw) in zip(paths, self.objects(f"{revision}:{path}" for path in paths), strict=True):
+            if kind != "blob":
+                raise ValueError(f"{revision}:{path}: expected a blob")
+            try:
+                result[path] = raw.decode()
+            except UnicodeDecodeError as error:
+                if problems is None:
+                    raise ValueError(f"{revision}:{path}: its bytes are no UTF-8 text ({error.reason})") from None
+                problems.append(f"{revision}:{path}: its bytes are no UTF-8 text ({error.reason}), so this "
+                                "comparison reads none of it, and every other finding stands")
+        return result
+
+    def blobs(self, revision, paths):
+        """The bytes of each path of `paths` at `revision`, in order."""
+        answers = self.objects(f"{revision}:{path}" for path in paths)
+        for path, (kind, _, _) in zip(paths, answers, strict=True):
+            if kind != "blob":
+                raise ValueError(f"{revision}:{path}: expected a blob")
+        return [raw for _, _, raw in answers]
+
+
 def git(root, *args):
     return subprocess.check_output(["git", "-C", root, *args])
 
 
-def git_id(root, revision, kind):
-    return git(root, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{{kind}}}").decode().strip()
+def git_id(revisions, revision, kind):
+    """The id of the `kind` object that `revision` names, as `git rev-parse --verify <revision>^{<kind>}` prints
+    it, read through `revisions`, a GitRevisions."""
+    [(_, oid, _)] = revisions.objects([f"{revision}^{{{kind}}}"])
+    return oid
 
 
-def read_blob(root, commit, name):
-    entry = git(root, "ls-tree", commit, "--", name)
-    if not entry:
+def listed_mode(revisions, commit, name):
+    """The mode of the entry that `git ls-tree <commit> -- <name>` lists: a file's canonical mode, 040000 for a
+    directory, or None where `commit` has no `name`."""
+    listing = revisions.listing(commit)
+    if name in listing:
+        return listing[name][0]
+    return b"040000" if any(path.startswith(f"{name}/") for path in listing) else None
+
+
+def read_blob(revisions, commit, name):
+    mode = listed_mode(revisions, commit, name)
+    if mode is None:
         raise CaptureError(f"{name} is missing at {commit}")
-    if entry.split()[0] not in (b"100644", b"100755"):
+    if mode not in (b"100644", b"100755"):
         raise CaptureError(f"{name} at {commit} is not a regular file")
-    return git(root, "show", f"{commit}:{name}")
+    [(_, _, data)] = revisions.objects([revisions.listing(commit)[name][1]])
+    return data
 
 
 def region(source, before, after, name):
@@ -95,28 +329,28 @@ def region(source, before, after, name):
     return start, end
 
 
-def packages_at(root, commit):
-    paths = git(root, "ls-tree", "-r", "--name-only", "-z", commit).split(b"\0")
-    return {os.fsdecode(path.rpartition(b"/")[0]) for path in paths
-            if path.rsplit(b"/", 1)[-1] in (b"BUILD", b"BUILD.bazel")}
+def packages_at(revisions, commit):
+    return {path.rpartition("/")[0] for path in revisions.listing(commit)
+            if path.rpartition("/")[2] in ("BUILD", "BUILD.bazel")}
 
 
-def unknown_list(root, commit):
+def unknown_list(revisions, commit):
     """The package paths that the UNKNOWN list names at `commit`, none when it is absent. The action check
     reads and validates the same lines."""
-    if not git(root, "ls-tree", commit, "--", UNKNOWN_FAILS_PACKAGES):
+    if listed_mode(revisions, commit, UNKNOWN_FAILS_PACKAGES) is None:
         return set()
-    lines = (line.strip() for line in read_blob(root, commit, UNKNOWN_FAILS_PACKAGES).decode().splitlines())
+    lines = (line.strip() for line in read_blob(revisions, commit, UNKNOWN_FAILS_PACKAGES).decode().splitlines())
     return {line for line in lines if line and not line.startswith("#")}
 
 
-def changed_packages(root, base, head, package_sets, graphs):
-    changed = [os.fsdecode(path) for path in git(root, "diff", "--name-only", "--no-renames",
-                                                "-z", base, head).split(b"\0") if path]
+def changed_packages(revisions, base, head, package_sets, graphs):
+    # The paths that `git diff --name-only --no-renames <base> <head>` lists.
+    changed = revisions.changed(base, head)
     packages = set()
     # An UNKNOWN fails in a package that the change adds to the list, so that package's actions are compared.
     # Taking a package off the list changes nothing, because the base's list still applies.
-    added = unknown_list(root, head) - unknown_list(root, base) if UNKNOWN_FAILS_PACKAGES in changed else set()
+    added = (unknown_list(revisions, head) - unknown_list(revisions, base) if UNKNOWN_FAILS_PACKAGES in changed
+             else set())
     for known, graph in zip(package_sets, graphs, strict=True):
         packages.update(package for package in known
                         if any(package == path or package.startswith(f"{path}/") for path in added))
@@ -183,11 +417,11 @@ def checked_path(tree, name):
     return path
 
 
-def install_recorder(root, tree, trusted, recorder, side, *, legacy):
+def install_recorder(revisions, tree, trusted, recorder, side, *, legacy):
     for name, anchors in BRIDGE_REGIONS.items():
         path = checked_path(tree, name)
         source = path.read_bytes()
-        instrumented = read_blob(root, trusted, name)
+        instrumented = read_blob(revisions, trusted, name)
         if legacy:
             path.write_bytes(bridge(name, source, instrumented))
         else:
@@ -212,7 +446,7 @@ def install_recorder(root, tree, trusted, recorder, side, *, legacy):
         if not path.is_file() or path.read_bytes() != source:
             path.write_bytes(source)
     timeout = checked_path(tree, TRUSTED_TIMEOUT)
-    trusted_timeout = read_blob(root, trusted, TRUSTED_TIMEOUT)
+    trusted_timeout = read_blob(revisions, trusted, TRUSTED_TIMEOUT)
     if timeout.read_bytes() != trusted_timeout:
         timeout.write_bytes(trusted_timeout)
 
@@ -524,14 +758,14 @@ def capture_invocation(startup, tree, labels, event_file, invocation, *, binding
     return events_for(event_file, invocation, tree, set(labels), output_name, binding=binding, retained=retained)
 
 
-def capture_side(root, work, bundle, side, commit, trusted, recorder, labels, tree, output_base, startup, *,
+def capture_side(revisions, work, bundle, side, commit, trusted, recorder, labels, tree, output_base, startup, *,
                  legacy, identity=None):
     (bundle / side).mkdir()
-    snapshot = git_id(root, commit, "tree")
+    snapshot = git_id(revisions, commit, "tree")
     files = {}
     invocation = discovery_invocation = None
     if labels:
-        install_recorder(root, tree, trusted, recorder, side, legacy=legacy)
+        install_recorder(revisions, tree, trusted, recorder, side, legacy=legacy)
         discovery_invocation, invocation = str(uuid4()), str(uuid4())
         binding = discovery_metadata(side, snapshot, invocation, identity)
         retained = []
@@ -608,17 +842,16 @@ def prepare_graph(reader, tree, startup, query_file, output, side, snapshot, con
     return graph
 
 
-def recorder_source(root, base, head):
-    files = git(root, "ls-tree", "--name-only", "-z", base, "--", DRIVER, *RECORDER)
-    present = set(files.rstrip(b"\0").split(b"\0")) if files else set()
-    if present and present != {os.fsencode(name) for name in (DRIVER, *RECORDER)}:
+def recorder_source(revisions, base, head):
+    present = {name for name in (DRIVER, *RECORDER) if listed_mode(revisions, base, name) is not None}
+    if present and present != {DRIVER, *RECORDER}:
         raise CaptureError("the comparison base has a partial Bun registration protocol")
     return (base, False) if present else (head, True)
 
 
-def committed_module(root, revision, name, workspace):
+def committed_module(revisions, revision, name, workspace):
     path = workspace / Path(name).name
-    path.write_bytes(read_blob(root, revision, name))
+    path.write_bytes(read_blob(revisions, revision, name))
     return runpy.run_path(str(path))
 
 
@@ -674,16 +907,15 @@ def write_workflow_binding(bundle, identity, trusted, manifest):
     (bundle / "workflow.json").write_text(json.dumps(binding, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def workflow_recorder(root, base, head):
-    trusted, legacy = recorder_source(root, base, head)
+def workflow_recorder(revisions, base, head):
+    trusted, legacy = recorder_source(revisions, base, head)
     if legacy and os.environ.get("GITHUB_ACTIONS") == "true":
         raise CaptureError("the comparison base has no trusted workflow capture protocol")
     return trusted, legacy
 
 
-def verify_workflow_artifact(args):
-    root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).rstrip("\n"))
-    base, head = (git_id(root, revision, "commit") for revision in (args.base, args.head))
+def verify_workflow_artifact(args, revisions):
+    # The checks that read no revision come first, so an artifact they refuse starts no git process.
     bundle = args.verify_workflow_artifact.resolve()
     if not bundle.is_dir():
         raise CaptureError("the required workflow capture artifact is missing")
@@ -695,7 +927,8 @@ def verify_workflow_artifact(args):
     identity = workflow_identity()
     if binding.get("run") != identity:
         raise CaptureError("the capture artifact belongs to a different workflow run or attempt")
-    trusted, _ = workflow_recorder(root, base, head)
+    base, head = (git_id(revisions, revision, "commit") for revision in (args.base, args.head))
+    trusted, _ = workflow_recorder(revisions, base, head)
     if binding.get("recorder") != trusted:
         raise CaptureError("the workflow artifact does not identify the trusted recorder commit")
     manifest = decode_json(artifact_file(bundle, "manifest.json").read_bytes())
@@ -709,19 +942,19 @@ def verify_workflow_artifact(args):
     for name, digest in actual_hashes.items():
         if digest != hashes[name]:
             raise CaptureError(f"the workflow artifact's {name} digest does not match")
-    trees = tuple(git_id(root, commit, "tree") for commit in (base, head))
+    trees = tuple(git_id(revisions, commit, "tree") for commit in (base, head))
     with tempfile.TemporaryDirectory(prefix="bun-artifact-reader-") as temporary:
         work = Path(temporary)
-        reader = committed_module(root, base, GRAPH_READER, work)["RuleGraph"]
+        reader = committed_module(revisions, base, GRAPH_READER, work)["RuleGraph"]
         graphs = tuple(read_saved_graph(artifact_file(bundle, f"{side}.rules"), reader, side=side, snapshot=tree)
                        for side, tree in zip(("base", "head"), trees, strict=True))
-        known = tuple(packages_at(root, commit) for commit in (base, head))
-        packages = changed_packages(root, base, head, known, graphs)
+        known = tuple(packages_at(revisions, commit) for commit in (base, head))
+        packages = changed_packages(revisions, base, head, known, graphs)
         if sorted(packages) != decode_json(artifact_file(bundle, "packages.json").read_bytes()):
             raise CaptureError("the workflow artifact's affected packages do not match the compared snapshots")
         expected = resolve_selections(graphs, None, packages)
-        recorder = tuple(read_blob(root, trusted, name) for name in RECORDER)
-        read_bundle = committed_module(root, trusted, RECEIPT_READER, work)["read_bundle"]
+        recorder = tuple(read_blob(revisions, trusted, name) for name in RECORDER)
+        read_bundle = committed_module(revisions, trusted, RECEIPT_READER, work)["read_bundle"]
         options = {"recorder_digest": sha256(b"\0".join(recorder)).hexdigest(), "allow_empty": True}
         if "workflow" in signature(read_bundle).parameters:
             read_bundle(bundle, "head", *trees, *expected, **options, workflow=identity,
@@ -735,30 +968,36 @@ def verify_workflow_artifact(args):
           f"{len(expected[1])} head actions", flush=True)
 
 
-def capture(args):
+def capture(args, revisions):
     root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).rstrip("\n"))
-    base, head = (git_id(root, revision, "commit") for revision in (args.base, args.head))
+    base, head = (git_id(revisions, revision, "commit") for revision in (args.base, args.head))
     out = args.out.absolute()
     if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
         raise CaptureError("the output directory must be absent or empty")
     out.parent.mkdir(parents=True, exist_ok=True)
     identity = workflow_identity() if args.workflow_artifact else None
     if not args.graphs_only:
-        trusted, legacy = workflow_recorder(root, base, head) if identity else recorder_source(root, base, head)
-        recorder = tuple(read_blob(root, trusted, name) for name in RECORDER)
+        trusted, legacy = (workflow_recorder(revisions, base, head) if identity
+                           else recorder_source(revisions, base, head))
+        recorder = tuple(read_blob(revisions, trusted, name) for name in RECORDER)
     bazel = bazel_path(os.environ.get("BAZEL", "bazel"))
     base_bazel = bazel_path(os.environ.get("LEGION_TARGET_BAZEL") or bazel)
     with tempfile.TemporaryDirectory(prefix="bun-registration-", dir=out.parent.resolve()) as scratch:
         work = Path(scratch)
         bundle = work / "bundle"
         bundle.mkdir(mode=0o700)
-        reader = committed_module(root, base, GRAPH_READER, work)["RuleGraph"]
+        reader = committed_module(revisions, base, GRAPH_READER, work)["RuleGraph"]
         graph_paths = (bundle / "base.rules", bundle / "head.rules") if identity else (args.base_rules, args.head_rules)
         sides = (("base", base, base_bazel), ("head", head, bazel))
         tree = work / "tree"
         packages = None
         graphs = []
         manifest = {"format": 2}
+        if not (args.prepare_rules or identity) and args.base_rules is not None:
+            # A saved graph needs no tree, so one of another snapshot is refused before the tree is made.
+            for (side, commit, _), path in zip(sides, (args.base_rules, args.head_rules), strict=True):
+                snapshot = git_id(revisions, commit, "tree")
+                graphs.append(read_saved_graph(path, reader, side=side, snapshot=snapshot))
         with (disposable_tree(root, tree, base),
               lease_output_base(work / "bazel", args.output_base) as (output_base, lease),
               bazel_server(tree, output_base, lease) as command):
@@ -769,7 +1008,7 @@ def capture(args):
                     checkout_snapshot(tree, commit)
                     print(f"Test inventory: querying the complete {side} rule graph", flush=True)
                     cache = args.base_repo_contents_cache if side == "base" else None
-                    snapshot = git_id(root, commit, "tree")
+                    snapshot = git_id(revisions, commit, "tree")
                     graphs.append(prepare_graph(reader, tree, command(executable), query_file, path,
                                                 side, snapshot, cache))
             elif args.base_rules is None:
@@ -777,16 +1016,12 @@ def capture(args):
                 for side, commit, executable in sides:
                     checkout_snapshot(tree, commit)
                     graphs.append(query_packages(reader, tree, command(executable),
-                                                 packages_at(root, commit) & packages, work / f"{side}.query"))
-            else:
-                for (side, commit, _), path in zip(sides, (args.base_rules, args.head_rules), strict=True):
-                    snapshot = git_id(root, commit, "tree")
-                    graphs.append(read_saved_graph(path, reader, side=side, snapshot=snapshot))
+                                                 packages_at(revisions, commit) & packages, work / f"{side}.query"))
             if args.graphs_only:
                 return
             if args.changed_packages_out is not None or identity:
-                known = tuple(packages_at(root, commit) for _, commit, _ in sides)
-                packages = changed_packages(root, base, head, known, graphs)
+                known = tuple(packages_at(revisions, commit) for _, commit, _ in sides)
+                packages = changed_packages(revisions, base, head, known, graphs)
             if packages is not None:
                 print(f"Bun registration capture scope: {json.dumps(sorted(packages))}", flush=True)
             labels_by_side = resolve_selections(graphs, args.target, packages)
@@ -796,7 +1031,7 @@ def capture(args):
                 startup = ()
                 if labels:
                     startup = command(executable)
-                manifest[side] = capture_side(root, work, bundle, side, commit, trusted, recorder, labels,
+                manifest[side] = capture_side(revisions, work, bundle, side, commit, trusted, recorder, labels,
                                               tree, output_base, startup, legacy=legacy and side == "base",
                                               identity=identity)
         (bundle / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
@@ -856,10 +1091,12 @@ def main():
     if args.target is not None and (not args.target.startswith("//") or ":" not in args.target):
         parser.error("--target must be an exact public label, such as //scripts:bun_test_same_code")
     try:
-        if args.verify_workflow_artifact is not None:
-            verify_workflow_artifact(args)
-        else:
-            capture(args)
+        # One git process reads every object of the run, in the repository of the working directory.
+        with GitRevisions() as revisions:
+            if args.verify_workflow_artifact is not None:
+                verify_workflow_artifact(args, revisions)
+            else:
+                capture(args, revisions)
     except (CaptureError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         print(f"Bun registration capture UNKNOWN: {error}", file=sys.stderr)
         return 1

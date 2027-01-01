@@ -15,10 +15,10 @@ from pathlib import Path, PurePosixPath
 
 from bazel_patterns import RuleGraph, bazel_args, manifest_of, path_of
 from casecap.bun_timeouts import (
-    DEFAULT_MS, MAX_MS, SOURCE, GitRevisions, command_words, expanded_bun_runner, git_files, recorder_digest,
+    DEFAULT_MS, MAX_MS, SOURCE, command_words, expanded_bun_runner, git_files, recorder_digest,
     runner_env, shaped_manifests, timeout_compiler, workspace_exports,
 )
-from casecap.capture_bun_registrations import GLOBAL_LAUNCH_INPUTS, UNKNOWN_FAILS_PACKAGES
+from casecap.capture_bun_registrations import GLOBAL_LAUNCH_INPUTS, UNKNOWN_FAILS_PACKAGES, GitRevisions
 from casecap.graph import EXCEPTIONS, read_rows
 from casecap.registrations import (
     Unknown, compare_target, milliseconds, read_bundle, source_positions, source_site, workflow_identity,

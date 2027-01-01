@@ -1,15 +1,17 @@
-"""Fixture Git commits written as Git stores them, with no git process.
+"""Fixture Git commits and indexes written as Git stores them, with no git process.
 
 A commit made with `git add` and `git commit` takes three or four processes (the two commands, the automatic
 maintenance that `git commit` starts, and `git rev-parse` for its id), and each can take a second to start on a
 loaded machine. These functions write loose objects instead: the zlib-compressed header and body, named by
 their SHA-1. bun_action_routing_test's test_the_fixture_history_is_what_git_writes compares what they write with
-`git fast-import` and `git fsck --strict`.
+`git fast-import` and `git fsck --strict`, and capture_bun_registrations_test's
+test_the_fixture_commit_is_what_git_writes compares a commit and an index with what `git add` writes.
 """
 
 import hashlib
 import os
 import stat
+import struct
 import zlib
 from pathlib import Path
 
@@ -64,6 +66,26 @@ class Repository:
     def detach_head(self, commit):
         # A detached HEAD is the commit id in .git/HEAD (gitrepository-layout).
         (self.git / "HEAD").write_text(f"{commit}\n")
+
+    def stage(self, root, directories):
+        """Write the index that `git add --all -- <directories>` writes in a new repository, and return the
+        files it holds: each file below the directories of `root` (working_files) with the stat data that git
+        keeps, so that git finds the working tree clean without reading the files again (index-format)."""
+        files = {path: value for path, value in working_files(root).items()
+                 if any(path.startswith(f"{directory}/") for directory in directories)}
+        entries = []
+        for path, (mode, data) in sorted(files.items(), key=lambda item: os.fsencode(item[0])):
+            name = os.fsencode(path)
+            status = os.lstat(os.path.join(root, path))
+            fields = (*divmod(status.st_ctime_ns, 10**9), *divmod(status.st_mtime_ns, 10**9), status.st_dev,
+                      status.st_ino, int(mode, 8), status.st_uid, status.st_gid, status.st_size)
+            entry = struct.pack(">10I", *(field & 0xFFFFFFFF for field in fields))
+            entry += bytes.fromhex(self.store(b"blob", data)) + struct.pack(">H", min(len(name), 0xFFF)) + name
+            # Each entry ends with 1 to 8 NUL bytes, so that its length is a multiple of 8.
+            entries.append(entry + b"\0" * (8 - len(entry) % 8))
+        index = b"DIRC" + struct.pack(">II", 2, len(entries)) + b"".join(entries)
+        (self.git / "index").write_bytes(index + hashlib.sha1(index).digest())
+        return files
 
 
 def working_files(root):

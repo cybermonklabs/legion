@@ -1,7 +1,6 @@
 """Compare native Bun timeouts with the trusted change base and the case cap list."""
 
 import ast
-import contextlib
 import fnmatch
 import hashlib
 import json
@@ -11,12 +10,12 @@ import re
 import shlex
 import subprocess
 import sys
-import threading
 import tomllib
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
 from bazel_patterns import manifest_of, path_of
+from casecap.capture_bun_registrations import GitRevisions
 from casecap.graph import EXCEPTIONS, read_rows
 from casecap.registrations import base_case_budgets
 
@@ -265,240 +264,46 @@ def timeout_compiler():
     return Path(output) / "bazel/bun/typescript.cjs"
 
 
-def tracked_files(base=None):
-    args = ["ls-tree", "-r", "--name-only", "-z", base] if base else ["ls-files", "-z"]
-    return set(subprocess.check_output(["git", *args], text=True).rstrip("\0").split("\0")) - {""}
+def worktree_files(base, old_files):
+    """The paths where the working tree differs from `base`, the paths that `git diff --name-only --no-renames
+    <base> --` lists, and the files of the working tree that git tracks: those that `git ls-files` lists, less
+    each one that the working tree no longer has. `old_files` are the files of `base`. One `git diff
+    --name-status` process gives both: each path it marks `D` is one the working tree does not have, and each
+    other path it lists is one the working tree has."""
+    fields = subprocess.check_output(["git", "diff", "--name-status", "--no-renames", "-z", base, "--"],
+                                     text=True).split("\0")
+    if fields[-1] == "":
+        fields.pop()
+    if len(fields) % 2:
+        raise ValueError(f"git diff --name-status against {base} gave a status without a path")
+    statuses = dict(zip(fields[1::2], fields[0::2], strict=True))
+    changed = set(statuses)
+    return changed, (old_files | changed) - {path for path, status in statuses.items() if status == "D"}
 
 
-_OCTAL = frozenset(b"01234567")
+def git_files(base, paths, problems=None, revisions=None):
+    """The text of each path of `paths` at `base`, as `GitRevisions.files` reads it. `revisions` is the
+    GitRevisions to read them with, by default one of its own."""
+    if revisions is None:
+        with GitRevisions() as revisions:
+            return revisions.files(base, paths, problems)
+    return revisions.files(base, paths, problems)
 
 
-def tree_entries(tree, size, where):
-    """Yield the (mode, name, object id) of each entry of the bytes of a Git tree whose ids take `size` bytes, as
-    git's tree reader reads them (decode_tree_entry in tree-walk.c). The mode is the canonical one that `git ls-tree`
-    prints, as six octal digits: 040000 for a directory, 100644 or 100755 for a file, 120000 for a symbolic link
-    and 160000 for anything else. An entry that git refuses raises ValueError naming `where`: an entry cut short,
-    a mode that is empty or not octal, or an empty name."""
-    position = 0
-    while position < len(tree):
-        space = tree.find(b" ", position)
-        end = tree.find(b"\0", position)
-        if end < 0 or end + 1 + size > len(tree):
-            raise ValueError(f"{where} is cut short")
-        if not position < space < end or not set(tree[position:space]) <= _OCTAL:
-            raise ValueError(f"{where} has a malformed mode in an entry")
-        if space + 1 == end:
-            raise ValueError(f"{where} has an entry with an empty name")
-        # git keeps the mode in 16 bits, then makes it canonical (canon_mode in cache.h).
-        mode = int(tree[position:space], 8) & 0xFFFF
-        kind = mode & 0o170000
-        if kind == 0o100000:
-            mode = 0o100755 if mode & 0o100 else 0o100644
-        elif kind not in (0o120000, 0o040000):
-            mode = 0o160000
-        else:
-            mode = kind
-        yield b"%06o" % mode, tree[space + 1:end], tree[end + 1:end + 1 + size].hex()
-        position = end + 1 + size
+_CALLER_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 
 
-class GitProcessError(subprocess.CalledProcessError):
-    """`git cat-file --batch` ended, or wrote an answer that GitRevisions cannot follow. It is a CalledProcessError,
-    so the checks report it as they report a git command that failed: as an UNKNOWN of the whole run, which fails
-    in every package, and not as an UNKNOWN about one target."""
-
-    def __init__(self, message, returncode=None):
-        super().__init__(returncode, list(GitRevisions.COMMAND))
-        self.message = message
-
-    def __str__(self):
-        return self.message
-
-
-class GitRevisions:
-    """Read Git revisions through one `git cat-file --batch -z` process, started at the first read.
-
-    The action check reads its two revisions in about fifteen steps: their file lists, the files it compares,
-    the tree ids, the recorder and the changed paths. A git process for each step took up to a second to start
-    on a loaded machine. Use it as a context manager or call close(), which ends the process. The names go to git
-    ended by NUL bytes (`-z`), so a name that holds a newline or ends in a carriage return reads as itself."""
-
-    COMMAND = ("git", "cat-file", "--batch", "-z")
-    _OBJECT = re.compile(rb"([0-9a-f]{40}|[0-9a-f]{64}) (blob|tree|commit|tag) ([0-9]+)\n")
-    # From Git 2.51, git answers a path that names a gitlink with `<oid> submodule` (builtin/cat-file.c).
-    _GITLINK = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64}) submodule\n")
-
-    def __init__(self):
-        self.process = None
-        self.listings = {}
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.close()
-
-    def close(self):
-        if self.process is not None:
-            self._discard()
-
-    def _discard(self):
-        """Stop using the process and return its exit status. Its pipes close before the wait, so a process that
-        still has answers to write ends instead of waiting for a reader."""
-        process, self.process = self.process, None
-        with contextlib.suppress(OSError):
-            process.stdin.close()
-        process.stdout.close()
-        return process.wait()
-
-    def objects(self, names):
-        """The (kind, id, bytes) of each object that a name of `names` gives, in order. A name that gives no
-        object raises ValueError, after every answer of the batch is read, so the process stays in step with its
-        answers. When git ends, or writes an answer this reader cannot follow, the process is killed and
-        GitProcessError is raised."""
-        names = list(names)
-        if not names:
-            return []
-        if any("\0" in name for name in names):
-            raise ValueError("git cannot read a name that holds a NUL byte")
-        if self.process is None:
-            self.process = subprocess.Popen(self.COMMAND, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        process = self.process
-        # git answers each name before it reads the next one, and stops while its output pipe is full. A writer
-        # thread sends the names while this thread reads the answers, so a batch larger than a pipe cannot stop
-        # both processes.
-        writer = threading.Thread(target=self._send, args=(process, "".join(f"{name}\0" for name in names).encode()))
-        writer.start()
-        try:
-            answers = [self._receive(process, name) for name in names]
-        except BaseException as error:
-            # The answers after this one cannot be matched to their names any more. Kill the process, so that
-            # neither the writer nor close() waits for it.
-            process.kill()
-            writer.join()
-            returncode = self._discard()
-            if isinstance(error, GitProcessError):
-                error.returncode = returncode
-            raise
-        writer.join()
-        for answer in answers:
-            if isinstance(answer, ValueError):
-                raise answer
-        return answers
-
-    @staticmethod
-    def _send(process, data):
-        try:
-            process.stdin.write(data)
-            process.stdin.flush()
-        except BrokenPipeError:
-            pass  # _receive reports that the process ended.
-
-    def _receive(self, process, name):
-        echo = name.encode()
-        header = process.stdout.readline()
-        if b"\n" in echo and header == echo.partition(b"\n")[0] + b"\n":
-            # git echoes a name that gives no object, newlines and all: read the rest of the echo.
-            for _ in range(echo.count(b"\n")):
-                line = process.stdout.readline()
-                header += line
-                if not line.endswith(b"\n"):
-                    break
-        if not header.endswith(b"\n"):
-            raise GitProcessError(f"git cat-file ended before it read {name}")
-        if header in (echo + b" missing\n", echo + b" ambiguous\n") or self._GITLINK.fullmatch(header):
-            return ValueError(f"{name}: {header.rsplit(b' ', 1)[1].decode().strip()}")
-        answer = self._OBJECT.fullmatch(header)
-        if answer is None:
-            raise GitProcessError(f"git cat-file answered {name} with {header[:200]!r}, which this reader cannot "
-                                  "follow")
-        oid, kind, size = answer[1], answer[2], int(answer[3])
-        data = process.stdout.read(size + 1)
-        if len(data) != size + 1:
-            raise GitProcessError(f"git cat-file ended inside {name}")
-        if not data.endswith(b"\n"):
-            raise GitProcessError(f"git cat-file wrote more than the {size} bytes it gave for {name}")
-        return kind.decode(), oid.decode(), data[:-1]
-
-    def tree_id(self, revision):
-        return self.objects([f"{revision}^{{tree}}"])[0][1]
-
-    def listing(self, revision):
-        """Map each path in the tree of `revision`, below every directory, to its mode and object id: the
-        paths and the canonical modes that `git ls-tree -r` lists. A tree that git's tree reader refuses raises
-        ValueError, as do a directory entry that names no tree and a path whose name is no UTF-8 text."""
-        [(_, root, data)] = self.objects([f"{revision}^{{tree}}"])
-        if root not in self.listings:
-            result, level = {}, [("", root, data)]
-            while level:
-                directories = []
-                for prefix, oid, tree in level:
-                    for mode, name, entry in tree_entries(tree, len(root) // 2, f"{revision}: tree {oid}"):
-                        path = prefix + name.decode()
-                        if mode == b"040000":
-                            directories.append((f"{path}/", entry))
-                        else:
-                            result[path] = mode, entry
-                answers = self.objects(entry for _, entry in directories)
-                for (path, entry), (kind, _, _) in zip(directories, answers, strict=True):
-                    if kind != "tree":
-                        raise ValueError(f"{revision}: {path} names {kind} {entry}, not a tree")
-                level = [(prefix, entry, tree) for (prefix, entry), (_, _, tree) in zip(directories, answers)]
-            self.listings[root] = result
-        return self.listings[root]
-
-    def tracked(self, revision):
-        return set(self.listing(revision))
-
-    def changed(self, base, head):
-        """The paths whose mode or object differ between the two revisions, or that only one of them has:
-        the paths that `git diff --name-only --no-renames` lists."""
-        before, after = self.listing(base), self.listing(head)
-        return {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
-
-    def files(self, revision, paths, problems=None):
-        """The text of each path of `paths` at `revision`, read as the head's files are read: bytes whose
-        text this check cannot read are a reason naming that path, recorded in `problems` where a
-        caller gives one, and the file is left out rather than ending the run. The base is history
-        and no one can fix it."""
-        paths = sorted(paths)
-        result = {}
-        for path, (kind, _, raw) in zip(paths, self.objects(f"{revision}:{path}" for path in paths), strict=True):
-            if kind != "blob":
-                raise ValueError(f"{revision}:{path}: expected a blob")
-            try:
-                result[path] = raw.decode()
-            except UnicodeDecodeError as error:
-                if problems is None:
-                    raise ValueError(f"{revision}:{path}: its bytes are no UTF-8 text ({error.reason})") from None
-                problems.append(f"{revision}:{path}: its bytes are no UTF-8 text ({error.reason}), so this "
-                                "comparison reads none of it, and every other finding stands")
-        return result
-
-    def blobs(self, revision, paths):
-        """The bytes of each path of `paths` at `revision`, in order."""
-        answers = self.objects(f"{revision}:{path}" for path in paths)
-        for path, (kind, _, _) in zip(paths, answers, strict=True):
-            if kind != "blob":
-                raise ValueError(f"{revision}:{path}: expected a blob")
-        return [raw for _, _, raw in answers]
-
-
-def git_files(base, paths, problems=None):
-    """The text of each path of `paths` at `base`, as `GitRevisions.files` reads it."""
-    with GitRevisions() as revisions:
-        return revisions.files(base, paths, problems)
-
-
-def source_candidates():
-    result = subprocess.run(
-        ["git", "grep", "-l", "-z", "-F", "-e", "bun:test", "--",
-         "*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs"],
-        check=False, capture_output=True, text=True,
-    )
-    if result.returncode not in (0, 1):
-        raise ValueError(f"could not enumerate Bun test callers: {result.stderr.strip()}")
-    return set(result.stdout.rstrip("\0").split("\0")) - {""}
+def source_candidates(head_files):
+    """The files of `head_files` whose bytes hold `bun:test`: the Bun test callers that
+    `git grep -l -F -e bun:test -- '*.ts' ...` lists. As git grep does, it reads each regular file of the working
+    tree with one of the source suffixes, the file's bytes as they are now, and passes over a symbolic link and a
+    file that the working tree does not have. It starts no process."""
+    found = set()
+    for path in head_files:
+        if path.endswith(_CALLER_SUFFIXES) and not os.path.islink(path) and os.path.isfile(path):
+            if b"bun:test" in Path(path).read_bytes():
+                found.add(path)
+    return found
 
 
 def syntax_inputs(old_files, old, head):
@@ -817,8 +622,8 @@ def referenced_bindings(source, expressions):
     return selected
 
 
-def table_timeout_inputs(base, graph, launch_files):
-    files = git_files(base, set(_TABLE_DECISIVE_FILES + _TABLE_PROJECTED_FILES))
+def table_timeout_inputs(base, graph, launch_files, revisions=None):
+    files = git_files(base, set(_TABLE_DECISIVE_FILES + _TABLE_PROJECTED_FILES), revisions=revisions)
     missing = set(_TABLE_DECISIVE_FILES + _TABLE_PROJECTED_FILES) - files.keys()
     if missing:
         raise ValueError(f"UNKNOWN: audited Bun timeout input missing: {min(missing)}")
@@ -858,13 +663,13 @@ def compact_timeout_input(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def require_table_bootstrap_inputs(base, graph, launch_files):
+def require_table_bootstrap_inputs(base, graph, launch_files, revisions=None):
     data = (CHECKER / "bun-table-timeout-inputs.json").read_bytes()
     expected = "09e0cf646528390ac653e91673c51195439cd4f4542c167b400e21eb95c1f165"
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError("UNKNOWN: Bun table bootstrap input manifest does not match the audited census")
     audited = json.loads(data)
-    actual = table_timeout_inputs(base, graph, launch_files)
+    actual = table_timeout_inputs(base, graph, launch_files, revisions)
     changed = sorted(path for path in audited.keys() | actual.keys() if audited.get(path) != actual.get(path))
     if changed:
         raise ValueError(
@@ -873,12 +678,12 @@ def require_table_bootstrap_inputs(base, graph, launch_files):
         )
 
 
-def bootstrap_table_bounds(base, sources, graph, launch_files, *, adopted):
+def bootstrap_table_bounds(base, sources, graph, launch_files, *, adopted, revisions=None):
     # The case list in the trusted base ends the bootstrap. Compare that base
     # directly, without reading or using any recorded historical allowances.
     if adopted:
         return {}
-    require_table_bootstrap_inputs(base, graph, launch_files)
+    require_table_bootstrap_inputs(base, graph, launch_files, revisions)
     data = (CHECKER / "bun-table-timeout-bootstrap.json").read_bytes()
     expected = "5d7fa8169353f636c8ab9d31b2820a8402a77bdbe707b0be9e32eae706d8bc70"
     if hashlib.sha256(data).hexdigest() != expected:
@@ -895,13 +700,12 @@ def bootstrap_table_bounds(base, sources, graph, launch_files, *, adopted):
     return result
 
 
-def bootstrap_bounds(base):
+def bootstrap_bounds(base_files):
     # The first comparison reads the measured native operands at the seed. A
     # later change compares literal syntax with literal syntax and ignores this file.
-    existing = subprocess.check_output(
-        ["git", "ls-tree", base, "--", _CHECK_PATH], text=True,
-    )
-    if existing:
+    # `base_files` lists the base's files; the path there, or a directory at the path, ends the bootstrap, as a
+    # `git ls-tree <base> -- <path>` that prints an entry did.
+    if any(path == _CHECK_PATH or path.startswith(f"{_CHECK_PATH}/") for path in base_files):
         return {}
     data = (CHECKER / "bun-timeout-bootstrap.json").read_bytes()
     expected = "608af9b0117496e7c969810b1da53a74c2eb13b5057b5f4aa67f581c457e4ca9"
@@ -1055,7 +859,7 @@ def recorder_digest(ref, revisions=None):
     return hashlib.sha256(b"\0".join(revisions.blobs(ref, _RECORDER_PATHS))).hexdigest()
 
 
-def base_receipt_budgets(base):
+def base_receipt_budgets(base, revisions):
     """The budgets of `casecap.registrations.base_case_budgets` from the workflow artifact that the
     inventory step names, or None. Without them a newly visible row keeps its target default, so a
     missing or unreadable artifact can only make this check stricter."""
@@ -1063,8 +867,8 @@ def base_receipt_budgets(base):
     if not root:
         return None
     try:
-        tree = subprocess.check_output(["git", "rev-parse", "--verify", f"{base}^{{tree}}"], text=True).strip()
-        budgets = base_case_budgets(Path(root), tree, recorder_digest=recorder_digest(base))
+        tree = revisions.tree_id(base)
+        budgets = base_case_budgets(Path(root), tree, recorder_digest=recorder_digest(base, revisions))
     except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Bun timeout ratchet: did not read the base receipts ({error}); "
               "a newly visible row keeps its target default")
@@ -1073,7 +877,13 @@ def base_receipt_budgets(base):
     return budgets
 
 
-def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozenset()):
+def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozenset(), revisions=None):
+    """Compare the Bun timeouts of the working tree with those of `base`. The base is read through `revisions`,
+    a GitRevisions, by default one of its own; a caller that compares several working trees against revisions of
+    one repository can pass one reader to them all."""
+    if revisions is None:
+        with GitRevisions() as revisions:
+            return check(graph, base, previous_graph, problems, preloaded, rejected, revisions)
     try:
         has_trusted_base = bool(base)
         if not base:
@@ -1081,13 +891,13 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             if os.environ.get("GITHUB_ACTIONS") == "true":
                 raise ValueError("trusted change base is missing")
             base = "HEAD"
-        head_files, old_files = tracked_files(), tracked_files(base)
-        changed = set(subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, "--"], text=True).split("\0"))
+        old_files = revisions.tracked(base)
+        changed, head_files = worktree_files(base, old_files)
         introduced = has_trusted_base and _CHECK_PATH in old_files
         scope = registration_scope(changed, introduced=introduced)
         manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
         if scope is None:
-            relevant = source_candidates() | {path for path in changed if SOURCE.search(path)}
+            relevant = source_candidates(head_files) | {path for path in changed if SOURCE.search(path)}
             if str(EXCEPTIONS) not in old_files:
                 manifests.update(("BUILD.bazel", "BUILD"))
         else:
@@ -1100,7 +910,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             relevant.update(_TABLE_HEAD_FILES)
         head = head_texts(relevant & head_files, preloaded, rejected)
         old = {path: text for path, text in head.items() if path in old_files and path not in changed}
-        old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files, problems))
+        old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files, problems, revisions))
         # The base is read to compare, not to judge: a manifest of it this check cannot read is a
         # reason naming it, and every finding of the head still reports. No one can fix history.
         head = shaped_manifests(head, problems, "")
@@ -1138,12 +948,12 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             file_commands.append((target, directory, words, before_dir, before_words, before, after, members, old_preloads, new_preloads))
         if scope is not None and (commands_changed or changed & preload_sources):
             scope = None  # Other sources can inherit the changed command default.
-            preload_sources.update(source_candidates())
+            preload_sources.update(source_candidates(head_files))
         additional = preload_sources - relevant
         head.update(shaped_manifests(head_texts(additional & head_files, preloaded, rejected), problems, ""))
         old.update({path: head[path] for path in additional & head.keys() & old_files - changed})
         old.update(shaped_manifests(
-            git_files(base, (changed | (old_files - head_files)) & additional & old_files, problems),
+            git_files(base, (changed | (old_files - head_files)) & additional & old_files, problems, revisions),
             problems, f"{base}:"))
         for read in (manifest_commands, config_values):
             current, previous = dict(read(head)), dict(read(old))
@@ -1160,8 +970,9 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         if introduced:
             for target, path, *parts in caps:
                 by_file[path].append((target, (path, *parts)))
-        old_bounds = {} if introduced else bootstrap_bounds(base)
-        old_tables = bootstrap_table_bounds(base, old, graph, head, adopted=str(EXCEPTIONS) in old_files)
+        old_bounds = {} if introduced else bootstrap_bounds(old_files)
+        old_tables = bootstrap_table_bounds(base, old, graph, head, adopted=str(EXCEPTIONS) in old_files,
+                                            revisions=revisions)
         for path, source in before_ids.items():
             apply_bootstrap_bounds(path, scanned[source]["calls"], old_bounds)
         effective = []
@@ -1219,7 +1030,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 {path for path in deleted if old_tables.get(path) or path not in base_runners},
                 runners=(base_runners, head_runners),
             )
-        base_budgets = base_receipt_budgets(base) if has_trusted_base and checked else None
+        base_budgets = base_receipt_budgets(base, revisions) if has_trusted_base and checked else None
         for path, key in checked.items():
             current = scanned[key]
             prior = scanned.get(before_ids.get(path), {"calls": [], "problems": []})

@@ -102,8 +102,10 @@ harness_test(
             "//bazel:bazel_patterns.py",
             "//bazel:ratchet_moves.py",
             # Four cases read the export resolver of the Bun timeout census, which reads these
-            # (graph.py also reads //bazel:ratchet_moves.py above).
+            # (graph.py also reads //bazel:ratchet_moves.py above, and bun_timeouts.py reads the git
+            # reader in capture_bun_registrations.py).
             "//bazel/casecap:bun_timeouts.py",
+            "//bazel/casecap:capture_bun_registrations.py",
             "//bazel/casecap:go_census.py",
             "//bazel/casecap:graph.py",
             "//bazel/casecap:registrations.py",

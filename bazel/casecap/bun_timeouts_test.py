@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import struct
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,10 +31,73 @@ from casecap.bun_timeouts import (
     syntax_inputs,
 )
 from casecap.bun_timeouts import ast_answers as ast_answers_alone
+from casecap.capture_bun_registrations import GitRevisions
+from casecap.git_fixture_test_helper import Repository, working_files
 
 
 def setUpModule():
     serve_ast_answers("casecap.bun_timeouts", "bun-timeout-ast.cjs")
+
+
+def commit_fixture(directories):
+    """Make the files of the working tree below `directories` the comparison base, as `git init`, `git add` and
+    `git commit` do, with no git process (git_fixture_test_helper): a commit at a detached HEAD, and an index that
+    holds the same files. Return the repository, the commit and its files."""
+    repository = Repository(".")
+    files = repository.stage(".", directories)
+    commit = repository.commit(files)
+    repository.detach_head(commit)
+    return repository, commit, files
+
+
+def changed_paths(files, base):
+    """The paths where the files of `files` and `base` differ, as `git diff --name-only` lists them."""
+    return sorted(path for path in files.keys() | base.keys() if files.get(path) != base.get(path))
+
+
+def no_other_reader():
+    """A block in which bun_timeouts starts no GitRevisions of its own, so that a check given a reader reads every
+    revision through it."""
+    return mock.patch("casecap.bun_timeouts.GitRevisions",
+                      side_effect=AssertionError("the check started a git reader of its own"))
+
+
+def index_paths():
+    """The paths that .git/index holds, as stage() writes it: index-format version 2 with no extension."""
+    data = Path(".git/index").read_bytes()
+    paths, offset = [], 12
+    for _ in range(struct.unpack(">I", data[8:12])[0]):
+        end = data.index(b"\0", offset + 62)
+        paths.append(os.fsdecode(data[offset + 62:end]))
+        # 62 bytes of stat data, id and flags, the name, and 1 to 8 NUL bytes to a multiple of 8.
+        offset += (end - offset + 8) // 8 * 8
+    return paths
+
+
+@contextlib.contextmanager
+def modelled_worktree(test, revisions):
+    """A block in which the check reads the working tree's changes against its base from the index, the working
+    tree and the base's listing through `revisions`, with no process: what worktree_files reads with one `git diff`
+    for each check, which took up to a second to start on a loaded machine. A path differs when its mode or blob id
+    differs or one side lacks it, and the head's files are the index's paths that the working tree holds. The first
+    check of the block compares this with worktree_files, so that a difference fails; WorkingTreeParityTest
+    compares worktree_files with git."""
+    real, compared = bun_timeouts.worktree_files, []
+
+    def model(base, old_files):
+        listing, files = revisions.listing(base), working_files(".")
+        head = {path: (files[path][0], hashlib.sha1(b"blob %d\0%s" % (len(files[path][1]), files[path][1])).hexdigest())
+                for path in index_paths() if path in files}
+        test.assertEqual(old_files, set(listing))
+        result = {path for path in head.keys() | listing.keys() if head.get(path) != listing.get(path)}, set(head)
+        if not compared:
+            compared.append(base)
+            test.assertEqual(real(base, old_files), result)
+        return result
+
+    with mock.patch("casecap.bun_timeouts.worktree_files", side_effect=model):
+        yield
+    test.assertEqual(len(compared), 1, "no check read the working tree")
 
 
 class BunTimeoutTest(TestCase):
@@ -284,7 +348,8 @@ class BunTimeoutTest(TestCase):
 
         def findings(candidate, previous, *, base="HEAD"):
             problems = []
-            check(candidate, base, previous, problems)
+            with no_other_reader():
+                check(candidate, base, previous, problems, revisions=revisions)
             return problems
 
         def replace_source(name, text):
@@ -299,6 +364,8 @@ class BunTimeoutTest(TestCase):
             TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory,
             contextlib.chdir(directory),
             mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
+            GitRevisions() as revisions,
+            modelled_worktree(self, revisions),
         ):
             local_compiler = Path("node_modules/typescript/lib/typescript.js")
             local_compiler.parent.mkdir(parents=True)
@@ -326,39 +393,26 @@ class BunTimeoutTest(TestCase):
                 file = Path(name)
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(contents)
-            subprocess.run(["git", "init", "-q", "--template="], check=True)
-            subprocess.run(["git", "add", "--", *files], check=True)
-            commit = [
-                "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                "-c", "core.hooksPath=/dev/null", "commit", "-qm", "comparison base", "--no-gpg-sign",
-            ]
-            subprocess.run(commit, check=True)
+            repository, base_commit, base_files = commit_fixture(("bazel", "test"))
             literal_enable = Path("test/enable-literal-clock.txt")
             literal_enable.touch()
-            subprocess.run(["git", "add", "--", literal_enable], check=True)
+            staged = repository.stage(".", ("bazel", "test"))
             literal_graph = command_graph([*args, "--preload=./literal-clock.ts"])
             self.assertNotEqual(literal_graph.values(target, "args"), old_graph.values(target, "args"))
-            self.assertEqual(
-                subprocess.check_output(["git", "diff", "--name-only", "HEAD", "--"], text=True).splitlines(),
-                [literal_enable.as_posix()],
-            )
+            self.assertEqual(changed_paths(staged, base_files), [literal_enable.as_posix()])
             with self.subTest(case="constant-true literal preload"):
                 self.assertIn(
                     f"{target}: inherited Bun default rose from 5000 to 55000 ms",
                     findings(literal_graph, old_graph),
                 )
             literal_enable.unlink()
-            subprocess.run(["git", "add", "-u", "--", literal_enable], check=True)
 
             enable = "test/enable-clock.txt"
             Path(enable).touch()
-            subprocess.run(["git", "add", "--", enable], check=True)
+            staged = repository.stage(".", ("bazel", "test"))
 
             self.assertNotEqual(graph.values(target, "args"), old_graph.values(target, "args"))
-            self.assertEqual(
-                subprocess.check_output(["git", "diff", "--name-only", "HEAD", "--"], text=True).splitlines(),
-                [enable],
-            )
+            self.assertEqual(changed_paths(staged, base_files), [enable])
             errors = findings(graph, old_graph)
             self.assertIn(
                 "test/worker-clock.ts:1: Bun preload timeout must be a positive integer literal, got bound",
@@ -389,10 +443,11 @@ class BunTimeoutTest(TestCase):
 
             build.write_text(files[build.as_posix()])
 
-            subprocess.run(commit, check=True)
+            # The files staged above become the commit at HEAD, as `git commit` commits the index.
+            repository.detach_head(repository.commit(staged, base_commit))
             Path(path).write_text(files[path])
             with self.subTest(case="local run without a comparison graph"):
-                subprocess.run(["git", "diff", "--exit-code", "HEAD", "--"], check=True)
+                self.assertEqual(changed_paths(repository.stage(".", ("bazel", "test")), staged), [])
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
                     self.assertEqual(findings(graph, None, base=None), [])
@@ -438,8 +493,8 @@ class BunTimeoutTest(TestCase):
 
         def found(base, head):
             problems = []
-            with contextlib.redirect_stdout(io.StringIO()):
-                check(head, "HEAD", base, problems)
+            with contextlib.redirect_stdout(io.StringIO()), no_other_reader():
+                check(head, "HEAD", base, problems, revisions=revisions)
             return problems
 
         def refused(file, before):
@@ -449,6 +504,8 @@ class BunTimeoutTest(TestCase):
             TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory,
             contextlib.chdir(directory),
             mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
+            GitRevisions() as revisions,
+            modelled_worktree(self, revisions),
         ):
             local_compiler = Path("node_modules/typescript/lib/typescript.js")
             local_compiler.parent.mkdir(parents=True)
@@ -460,15 +517,10 @@ class BunTimeoutTest(TestCase):
             for name, contents in files.items():
                 Path(name).parent.mkdir(parents=True, exist_ok=True)
                 Path(name).write_text(contents)
-            subprocess.run(["git", "init", "-q", "--template="], check=True)
-            subprocess.run(["git", "add", "--", *files], check=True)
-            subprocess.run([
-                "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                "-c", "core.hooksPath=/dev/null", "commit", "-qm", "comparison base", "--no-gpg-sign",
-            ], check=True)
+            repository, _, _ = commit_fixture(("bazel", "test"))
             Path("test/BUILD.bazel").write_text("# a changed target\n")
             Path("test/new.test.ts").write_text(row)
-            subprocess.run(["git", "add", "-A", "--", "test"], check=True)
+            repository.stage(".", ("bazel", "test"))
             for case, base, head, expected in (
                 ("a target of the base gave the row this limit",
                  graph(first=("old", 55_000)), graph(first=("old", 55_000), second=("old", 55_000)), []),
@@ -536,6 +588,58 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(answer["staticRows"], [[path, "plain"], [path, "scope", "nested"]])
         self.assertIsNone(literal_rows(answer))
 
+    def test_the_working_tree_changes_pair_each_status_with_its_path(self):
+        """worktree_files reads `git diff --name-status -z`: a status and then its path. A path marked D is one the
+        working tree no longer has, and output that ends on a status is refused by name."""
+        with mock.patch("casecap.bun_timeouts.subprocess.check_output",
+                        return_value="M\0kept.ts\0D\0gone.ts\0A\0added.ts\0T\0typed.ts\0"):
+            self.assertEqual(bun_timeouts.worktree_files("HEAD", {"kept.ts", "gone.ts", "typed.ts", "same.ts"}), (
+                {"kept.ts", "gone.ts", "added.ts", "typed.ts"}, {"kept.ts", "added.ts", "typed.ts", "same.ts"}))
+        with mock.patch("casecap.bun_timeouts.subprocess.check_output", return_value="M\0kept.ts\0D\0"), \
+                self.assertRaisesRegex(ValueError, "gave a status without a path"):
+            bun_timeouts.worktree_files("HEAD", set())
+
+    def test_the_modelled_working_tree_is_what_git_diff_gives(self):
+        """modelled_worktree, which the checks of the git tests read their working tree through, gives what
+        worktree_files reads with `git diff` for a changed file, a changed mode, a new file, a link, a file that only
+        the base has, and a file that the index holds and the working tree does not."""
+        with (TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory),
+              GitRevisions() as revisions):
+            for name, text in {"src/same.ts": "same\n", "src/changed.ts": "one\n", "src/run.sh": "#!/bin/sh\n",
+                               "src/gone.ts": "gone\n", "src/unstaged.ts": "base\n"}.items():
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_text(text)
+            Path("src/link").symlink_to("same.ts")
+            repository, _, _ = commit_fixture(("src",))
+            Path("src/gone.ts").unlink()
+            Path("src/new.ts").write_text("new\n")
+            repository.stage(".", ("src",))
+            Path("src/unstaged.ts").unlink()
+            Path("src/changed.ts").write_text("two\n")
+            Path("src/run.sh").chmod(0o755)
+            with modelled_worktree(self, revisions):
+                changed, head_files = bun_timeouts.worktree_files("HEAD", revisions.tracked("HEAD"))
+        self.assertEqual(changed, {"src/changed.ts", "src/run.sh", "src/new.ts", "src/gone.ts", "src/unstaged.ts"})
+        self.assertEqual(head_files, {"src/same.ts", "src/changed.ts", "src/run.sh", "src/new.ts", "src/link"})
+
+    def test_a_source_candidate_is_a_regular_file_of_the_working_tree(self):
+        """source_candidates reads the files that `git grep` reads: it passes over a path that the working tree
+        holds as a directory (a submodule) or as a link, or does not hold."""
+        with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
+            Path("module.ts").mkdir()
+            Path("file.ts").write_text('import { test } from "bun:test";\n')
+            Path("link.ts").symlink_to("file.ts")
+            self.assertEqual(bun_timeouts.source_candidates({"module.ts", "file.ts", "link.ts", "absent.ts"}),
+                             {"file.ts"})
+
+    def test_the_checker_at_the_base_ends_the_bootstrap(self):
+        """bootstrap_bounds gives the seed's bounds until the base holds the checker: its file, or a directory at
+        its path, which `git ls-tree <base> -- <path>` lists as well."""
+        self.assertNotEqual(bun_timeouts.bootstrap_bounds({"bazel/casecap/bun_timeouts.py.orig", "other.py"}), {})
+        for files in ({"bazel/casecap/bun_timeouts.py"}, {"bazel/casecap/bun_timeouts.py/inner.py"}):
+            with self.subTest(files=files):
+                self.assertEqual(bun_timeouts.bootstrap_bounds(files), {})
+
     def test_registration_scan_scope(self):
         changed = {"web/list.test.ts", "docs/notes.md"}
         self.assertIsNone(registration_scope(changed, introduced=False))
@@ -566,7 +670,8 @@ class BunTimeoutTest(TestCase):
                 ]}],
             }})])
 
-        with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
+        with (TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory),
+              GitRevisions() as revisions, modelled_worktree(self, revisions)):
             local_compiler = Path("node_modules/typescript/lib/typescript.js")
             local_compiler.parent.mkdir(parents=True)
             local_compiler.symlink_to(compiler)
@@ -576,10 +681,7 @@ class BunTimeoutTest(TestCase):
                 path = Path(path)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(contents)
-            subprocess.run(["git", "init", "-q", "--template="], check=True)
-            subprocess.run(["git", "add", "--", "bazel", "pkg"], check=True)
-            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                            "-c", "core.hooksPath=/dev/null", "commit", "-qm", "base", "--no-gpg-sign"], check=True)
+            commit_fixture(("bazel", "pkg"))
             base = graph(5000)
             swap = original.replace('"fast", () => {}, 8000', '"fast", () => {}, 20000')
             swap = swap.replace('"slow", () => {}, 20000', '"slow", () => {}, 8000')
@@ -593,7 +695,8 @@ class BunTimeoutTest(TestCase):
                 with self.subTest(change=name), mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
                     source.write_text(head)
                     problems = []
-                    check(launch, "HEAD", base, problems)
+                    with no_other_reader():
+                        check(launch, "HEAD", base, problems, revisions=revisions)
                     self.assertEqual(bool(problems), bool(expected), problems)
                     for diagnostic in expected:
                         self.assertIn(diagnostic, "\n".join(problems))
@@ -669,7 +772,8 @@ class BunTimeoutTest(TestCase):
             ]}],
         }})])
         with (TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory,
-              TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as artifacts, contextlib.chdir(directory)):
+              TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as artifacts, contextlib.chdir(directory),
+              GitRevisions() as revisions, modelled_worktree(self, revisions)):
             local_compiler = Path("node_modules/typescript/lib/typescript.js")
             local_compiler.parent.mkdir(parents=True)
             local_compiler.symlink_to(compiler)
@@ -681,11 +785,8 @@ class BunTimeoutTest(TestCase):
                                    (source, imports + 'storeTest("reads", async () => {});\n'), *recorder.items()):
                 Path(path).parent.mkdir(parents=True, exist_ok=True)
                 Path(path).write_text(contents)
-            subprocess.run(["git", "init", "-q", "--template="], check=True)
-            subprocess.run(["git", "add", "--", "bazel", "pkg"], check=True)
-            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                            "-c", "core.hooksPath=/dev/null", "commit", "-qm", "base", "--no-gpg-sign"], check=True)
-            tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+            repository, commit, _ = commit_fixture(("bazel", "pkg"))
+            tree = repository.trees[commit]
             digest = hashlib.sha256(b"\0".join(text.encode() for text in recorder.values())).hexdigest()
 
             def artifact(name, *, snapshot=tree, recorder_digest=digest, budget=30000):
@@ -720,8 +821,8 @@ class BunTimeoutTest(TestCase):
                     if receipts is not None:
                         os.environ["LEGION_BUN_RECEIPTS"] = receipts
                     problems, output = [], io.StringIO()
-                    with contextlib.redirect_stdout(output):
-                        check(graph, "HEAD", graph, problems)
+                    with contextlib.redirect_stdout(output), no_other_reader():
+                        check(graph, "HEAD", graph, problems, revisions=revisions)
                     if rise is None:
                         self.assertEqual(problems, [])
                     else:
@@ -731,6 +832,19 @@ class BunTimeoutTest(TestCase):
                         self.assertNotIn("base receipts", output.getvalue())
                     else:
                         self.assertIn(f"Bun timeout ratchet: {line}", output.getvalue())
+            # Before the base holds the exceptions list, the check reads the table bootstrap's audited inputs at
+            # the base through the reader it is given; this base has none of them.
+            changed = Path(source).read_text()
+            Path("bazel/test-case-exceptions.tsv").unlink()
+            Path(source).write_text(imports + 'storeTest("reads", async () => {});\n')
+            commit_fixture(("bazel", "pkg"))
+            Path(source).write_text(changed)
+            problems = []
+            with (mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}), contextlib.redirect_stdout(io.StringIO()),
+                  no_other_reader()):
+                os.environ.pop("LEGION_BUN_RECEIPTS", None)
+                check(graph, "HEAD", graph, problems, revisions=revisions)
+            self.assertEqual(problems, ["HEAD:.bun-version: missing"])
 
 
 BUN = "$(rlocationpath @bun//:bun)"

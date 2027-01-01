@@ -11,8 +11,9 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, main, mock
 
 from bazel_patterns import RuleGraph
-from casecap.bun_timeouts import applies, check, parse_sources
-from casecap.git_fixture_test_helper import Repository
+from casecap.bun_timeouts import applies, check, parse_sources, worktree_files
+from casecap.capture_bun_registrations import GitRevisions
+from casecap.git_fixture_test_helper import REGULAR, Repository
 
 
 class BunTimeoutMoveTest(TestCase):
@@ -426,12 +427,38 @@ class BunTimeoutMoveTest(TestCase):
         }, compiler)
         fixed = ("bazel/casecap/bun_timeouts.py", "bazel/test-case-exceptions.tsv", "test/.keep")
         results = {}
+        popen, readers = subprocess.Popen, []
+
+        def record(command, *args, **kwargs):
+            if tuple(command) == GitRevisions.COMMAND:
+                readers.append(command)
+            return popen(command, *args, **kwargs)
+
+        sides, compared = {}, []
+
+        def working_tree(base, old_files):
+            # What worktree_files reads with `git diff` against the base, from the files that stage() wrote: the
+            # paths whose mode or bytes differ, and the files of the index. WorkingTreeParityTest compares
+            # worktree_files with git; here its process would start once for each scenario. The first scenario
+            # that adds a file and deletes one compares this with worktree_files, so that a difference fails.
+            committed, staged = sides["base"], sides["head"]
+            self.assertEqual((base, old_files), ("HEAD", set(committed)))
+            result = ({path for path in staged.keys() | committed.keys() if staged.get(path) != committed.get(path)},
+                      set(staged))
+            if not compared and staged.keys() - committed.keys() and committed.keys() - staged.keys():
+                compared.append(base)
+                self.assertEqual(worktree_files(base, old_files), result)
+            return result
+
         with (
             TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory,
             contextlib.chdir(directory),
             mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
             mock.patch("casecap.bun_timeouts.parse_sources", side_effect=shared_parse),
             mock.patch("casecap.bun_timeouts.applies", wraps=applies) as matches,
+            mock.patch.object(subprocess, "Popen", record),
+            mock.patch("casecap.bun_timeouts.worktree_files", side_effect=working_tree),
+            GitRevisions() as revisions,
         ):
             local_compiler = Path("node_modules/typescript/lib/typescript.js")
             local_compiler.parent.mkdir(parents=True)
@@ -439,11 +466,9 @@ class BunTimeoutMoveTest(TestCase):
             for name in fixed:
                 Path(name).parent.mkdir(parents=True, exist_ok=True)
                 Path(name).write_text("")
-            subprocess.run(["git", "init", "-q", "--template="], check=True)
-            subprocess.run(["git", "add", "--", "bazel", "test"], check=True)
-            # Each comparison base is a commit written with no git process (git_fixture_test_helper), so a
-            # scenario starts one process of its own: the `git add` of its head, which the check reads from the
-            # working tree and the index.
+            # Each comparison base is a commit and each head an index written with no git process
+            # (git_fixture_test_helper). A scenario starts no process of its own: the check's working tree comes
+            # from working_tree, and the checks read every base through one `git cat-file` process.
             repository, base_commit = Repository("."), None
             for name, base, head, options, expected in scenarios:
                 files = {**dict.fromkeys(fixed, b""), **{f"test/{file}": text.encode() for file, text in base.items()}}
@@ -453,7 +478,8 @@ class BunTimeoutMoveTest(TestCase):
                     file.unlink()
                 for file, text in head.items():
                     Path(f"test/{file}").write_text(text)
-                subprocess.run(["git", "add", "-A", "--", "test"], check=True)
+                sides["base"] = {path: (REGULAR, data) for path, data in files.items()}
+                sides["head"] = repository.stage(".", ("bazel", "test"))
                 problems = []
                 bounds = (
                     mock.patch("casecap.bun_timeouts.bootstrap_table_bounds", return_value=options["tables"])
@@ -462,8 +488,11 @@ class BunTimeoutMoveTest(TestCase):
                 with contextlib.redirect_stdout(io.StringIO()), bounds:
                     check(graph(head.keys() - options.get("head_unselected", set()), options.get("timeout"),
                                 options.get("twice", ())), "HEAD",
-                          graph(base.keys() - options.get("unselected", set()), options.get("timeout")), problems)
+                          graph(base.keys() - options.get("unselected", set()), options.get("timeout")), problems,
+                          revisions=revisions)
                 results[name] = problems
+        self.assertEqual(len(readers), 1, "each check reads its base through the one git process it was given")
+        self.assertEqual(len(compared), 1, "no scenario both adds and deletes a file")
         for name, _, _, _, expected in scenarios:
             if expected is not None:
                 with self.subTest(case=name):
