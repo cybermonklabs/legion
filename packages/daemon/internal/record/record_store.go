@@ -216,8 +216,6 @@ type Store interface {
 	OpenProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]ProductionCheck, error)
 	SparedThroughLinger(ctx context.Context, tx pgx.Tx, root Issue) (map[string]bool, error)
 	PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
-	SetProductionCheckWake(ctx context.Context, tx pgx.Tx, issue, project string, openedAt, wakeAt time.Time) error
-	MarkCheckWakeOverride(ctx context.Context, tx pgx.Tx, check ProductionCheck, at time.Time, cooldown time.Duration) (bool, error)
 
 	CarryProductionChecks(ctx context.Context, tx pgx.Tx, issue, tree string, from, to uint64) error
 
@@ -242,7 +240,7 @@ type Store interface {
 	OpenRetrosOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]RunRetro, error)
 
 	NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
-	RunBeganAfter(ctx context.Context, tx pgx.Tx, issue string, at time.Time) (bool, error)
+	RunBeganAfter(ctx context.Context, tx pgx.Tx, issue Issue, newest *RunRetro, at time.Time) (bool, error)
 	NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
 
 	OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
@@ -740,6 +738,8 @@ type Store interface {
 	WaitingNoticesOfIssue(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]OutboxRow, error)
 
 	ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error)
+	ExpediteLingerClosesPastLinger(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]string, error)
+	ExpediteLingerCloseOf(ctx context.Context, tx pgx.Tx, root string, now time.Time) (moved, saved bool, err error)
 
 	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
 
@@ -751,8 +751,6 @@ type Store interface {
 
 	DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error
 
-	DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
-	CheckHoldRetryQueued(ctx context.Context, tx pgx.Tx, check ProductionCheck) (bool, error)
 	LockCheckWakeLease(ctx context.Context, tx pgx.Tx, issue string, id int64, leaseToken string, now time.Time) error
 
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
