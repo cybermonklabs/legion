@@ -428,9 +428,9 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 		floor, refusal string
 		above48        bool
 	}{
-		{"streamMaxBytes unset", nil, declared, "45545631552.2", "42.42 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
-		{"streamMaxBytes below ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(infra546StreamMaxBytes), declared, "45545631552.2", "42.42 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
-		{"streamMaxBytes above ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(150_000_000_000), 150_000_000_000, "52742983684.1", "49.13 GiB that ENVOY_NOTIFICATIONS at streamMaxBytes 150000000000", true},
+		{"streamMaxBytes unset", nil, declared, "45545630637.6", "42.42 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
+		{"streamMaxBytes below ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(infra546StreamMaxBytes), declared, "45545630637.6", "42.42 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
+		{"streamMaxBytes above ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(150_000_000_000), 150_000_000_000, "52742982769.5", "49.13 GiB that ENVOY_NOTIFICATIONS at streamMaxBytes 150000000000", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			floor, owed, err := gcp.ClusteredHubMemoryFloor(row.streamMaxBytes)

@@ -70,6 +70,7 @@ const (
 	PublishDedupePrefix           = bus.PublishDedupePrefix
 	KeptCopyDispatchDelivery      = bus.KeptCopyDispatchDelivery
 	KeptExpiredSubjectPrefix      = bus.KeptExpiredSubjectPrefix
+	KeptKeepForHeader             = bus.KeptKeepForHeader
 	KeptKeepKeyHeader             = bus.KeptKeepKeyHeader
 	MessageIDKeyFileEnvVar        = bus.MessageIDKeyFileEnvVar
 	NotificationTopicPrefix       = bus.NotificationTopicPrefix

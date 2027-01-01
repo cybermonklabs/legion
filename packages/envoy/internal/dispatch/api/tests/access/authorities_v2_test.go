@@ -83,7 +83,7 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	change.Versions, change.Method, change.Pattern, change.Kind = routing.OnlyV2, http.MethodPatch, "/widgets/{id}", routing.KindItem
 	change.Scope = routing.ScopeDeployment
 	change.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
-	change.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person}}
+	change.Authorities = append(routing.AnyoneChanges("title"), routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person})
 	inbox := testserver.MadeUpRow()
 	inbox.Versions, inbox.Query, inbox.List = routing.OnlyV2, widgetInboxQuery{}, routing.ListBounds{}
 	inbox.Authorities = []routing.AuthorityRule{
@@ -315,7 +315,12 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-persons-token-proving-one-session"
 	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
-	proved, err := testserver.CheckCaller(rig.Served, caller.Presenting(t, http.MethodPost, "/api/v2/me/capability-checks", token, nil))
+	request := caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)
+	actor, human, err := api.ServerOptionalActorForTest(rig.Served, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proved, err := api.ServerCallerOfForTest(rig.Served, core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: human})))
 	if err != nil {
 		t.Fatal(err)
 	}

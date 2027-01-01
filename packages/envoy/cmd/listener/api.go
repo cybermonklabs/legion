@@ -1516,6 +1516,10 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
 		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
+		if query.IncludeUnresponsive && scope == nil && hold.mayHide() && d.known.Refilling() {
+			writeListRefilling(w)
+			return
+		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
@@ -1583,7 +1587,7 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusNotFound, unknownSession(sessionID))
 		return
 	}
-	sought, err := d.sought(hold, sessionID, found, session.Gone, err, d.copiedRecord)
+	sought, err := d.sought(hold, sessionID, found, session.Gone, err, d.recordOf)
 	entry := sought.entry
 	_, needsList := sought.withAgent(legionEntryRead{}, hold)
 	switch {
@@ -1846,12 +1850,16 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		defer cancel()
 		found, foundState, err := d.shownSessionEntry(ctx, r, sessionID, sendRequestBound(roleHolderReadTimeout), accept, d.sessions.Refresh)
 		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
-		sought, err := d.sought(hold, sessionID, found, foundState, err, d.copiedRecord)
+		sought, err := d.sought(hold, sessionID, found, foundState, err, d.recordOf)
 		entry, state := sought.entry, sought.state
 		switch {
 		case errors.Is(err, bus.ErrRefused):
 			writeBusUnavailable(w, err)
 		case errors.Is(err, nats.ErrKeyNotFound):
+			if scope == nil && asked && sought.recordErr != nil {
+				writeBusUnavailable(w, sought.recordErr)
+				return
+			}
 			stopped := includes(include, sessionStateStopped)
 			recordFirst := scope == nil && asked && !hold.mayHide()
 			if recordFirst && writeRecordedSession(ctx, w, d, hold, sessionID, entry, sought.known, sought.recorded, stopped) {
