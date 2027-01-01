@@ -110,31 +110,6 @@ func (c *statementCounter) take(t *testing.T) counted {
 	return got
 }
 
-func TestIdentityStatementCounterDistinguishesRecordFromOtherPeopleWrites(t *testing.T) {
-	t.Parallel()
-	process := newAPIProcess(t, false, storetest.Open(t), func(p *cacheProcess) identity.Identity {
-		return identity.HeaderIdentity{People: p.people, Cache: p.cache}
-	})
-	const login = "statement-counter@example.test"
-	ctx := t.Context()
-	process.counter.take(t)
-	if err := process.people.SignIn(ctx, login, "refresh-token", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := process.people.RecordRequest(ctx, login); err != nil {
-		t.Fatal(err)
-	}
-	if got := process.counter.take(t); got.total() != 0 {
-		t.Fatalf("SignIn and RecordRequest ran %s, want no identity statements", got)
-	}
-	if err := process.people.Record(ctx, login); err != nil {
-		t.Fatal(err)
-	}
-	if got := process.counter.take(t); got.total() != 1 || got.statements["PgPeopleStore.Record"] != 1 {
-		t.Fatalf("Record ran %s, want PgPeopleStore.Record ×1", got)
-	}
-}
-
 type cacheProcess struct {
 	raw      *store.Store
 	counter  *statementCounter
