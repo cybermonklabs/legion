@@ -156,6 +156,11 @@ func TestAConvertedMergersPassHoldsTheWorkUntilItsWorkerStops(t *testing.T) {
 				if merger := w.Attempt(m.merger); merger == nil || !merger.Current || w.MergedWork(merger) != nil {
 					t.Fatalf("UNKNOWN: after the plan the converted merger is %+v, want a current merger that merges no work (MergedWork)", merger)
 				}
+				// The plan write leaves the issue's check scope owed (check_state_pull_scope_owed, or a
+				// scope stamp that no longer matches): until the settler publishes the scope again, no
+				// check set of the issue is current (scopeCurrent) and no failed check starts a fix. In
+				// production the write wakes the settler at once; here it publishes the same failure.
+				m.publish("no", "fail", "failure")
 				m.requireHeldFailure(t)
 				m.recordMergerEnd(t, at)
 				m.requireHeldFailure(t)
