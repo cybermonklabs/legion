@@ -459,7 +459,21 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 
 func windowTestPushEnvelope(t *testing.T, branch, before, after, forced string) contracts.Envelope {
 	t.Helper()
-	envelope, _ := pushEnvelopeOf(t, "acme", "widgets", "refs/heads/"+branch, windowTestPush(before, after, forced, time.Time{}))
+	if forced == "" || forced == "true" || forced == "false" {
+		envelope, _ := pushEnvelopeOf(t, "acme", "widgets", "refs/heads/"+branch, windowTestPush(before, after, forced, time.Time{}))
+		return envelope
+	}
+	envelope, _ := pushEnvelopeOf(t, "acme", "widgets", "refs/heads/"+branch, windowTestPush(before, after, "", time.Time{}))
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload[contracts.GithubPushForcedField] = forced
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope.Payload = string(raw)
 	return envelope
 }
 
