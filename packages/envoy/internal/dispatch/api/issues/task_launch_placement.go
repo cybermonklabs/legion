@@ -227,7 +227,9 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	task := workflowstore.PlanTask(a.Definition)
 	plannedPull := !production && opening == nil && assigned != nil &&
 		(task.Checking() || task.Role == "implementer" || task.Type == "implementation")
-	if plannedPull {
+	if plannedPull && a.BoundPull != nil {
+		assigned.RepositoryID, assigned.PullID = a.BoundPull.RepositoryID, a.BoundPull.PullID
+	} else if plannedPull {
 		identity, err := workflowstore.TaskBoundPullIdentity(ctx, tx, workflow.Issue, a.TaskKey, assigned.Repository, assigned.Number)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
@@ -260,6 +262,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 				current.State == "open" && current.AttributionComplete && current.Issue == workflow.Issue &&
 				current.Head == saved.Placement.Revision
 			if current.Ambiguous || pull == nil || current.State != pull.State ||
+				plannedPull && a.BoundPull != nil && !strings.EqualFold(a.BoundPull.Repository, currentRepository) ||
 				!replaysUnread && (!proved || current.Head != pull.Head) ||
 				!assigned.MatchesIdentity(pull.RepositoryID, pull.PullID) ||
 				!assigned.MatchesIdentity(current.RepositoryID, current.PullRequestID) {
@@ -282,6 +285,12 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			replayRepository = saved.Placement.Repository
 		}
 		if !launchRepositoryMatches(requested, assigned.Repository, currentRepository, replayRepository) {
+			return nil, core.ErrReportStale
+		}
+		// An exact start can race with a rename at the same head. Only the request
+		// without a revision can discover a new placement from the old name.
+		if plannedPull && a.BoundPull != nil && mayTakeNewTaskPlace(a, turn) && input.Revision != "" &&
+			requested != "" && !strings.EqualFold(requested, currentRepository) {
 			return nil, core.ErrReportStale
 		}
 	}

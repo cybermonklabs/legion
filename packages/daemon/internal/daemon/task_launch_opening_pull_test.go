@@ -329,13 +329,19 @@ func TestReturnedImplementerUsesDispatchsConfirmedRenamedPull(t *testing.T) {
 func TestReadyImplementerRestartsOnlyForItsOwnRenamedPull(t *testing.T) {
 	t.Parallel()
 	const original, other, number = "acme/widgets", "acme/other", 41
+	const pushedHead = "cccccccccccccccccccccccccccccccccccccccc"
 	for _, tc := range []struct {
-		name       string
-		repository string
-		renamed    bool
+		name                             string
+		renamed, push, takeover, foreign bool
+		olderDispatch, missingProof      bool
 	}{
-		{name: "same pull at a new name", repository: other, renamed: true},
-		{name: "different pull with the same number", repository: original},
+		{name: "same name on older Dispatch", olderDispatch: true},
+		{name: "same name on current Dispatch"},
+		{name: "same head after rename", renamed: true},
+		{name: "pushed head after rename", renamed: true, push: true},
+		{name: "old name taken by a different pull", renamed: true, takeover: true},
+		{name: "renamed pull has no own-repository proof", renamed: true, missingProof: true},
+		{name: "confirmation returns a foreign pull", renamed: true, foreign: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -376,29 +382,70 @@ func TestReadyImplementerRestartsOnlyForItsOwnRenamedPull(t *testing.T) {
 			}
 			pulls := []dispatch.WorkflowPull{
 				{Repository: original, Number: number, Head: pacedLaunchHead, State: "open", RepositoryID: 102, PullID: 785},
-				{Repository: other, Number: number, Head: pacedLaunchHead, State: "open", RepositoryID: 200, PullID: 900},
+				{Repository: other, Number: number, Head: pushedHead, State: "open", RepositoryID: 200, PullID: 900},
 			}
+			repository, revision := original, pacedLaunchHead
 			wantSession, wantRevision, wantRestarts := held.Session, pacedLaunchHead, 0
 			if tc.renamed {
-				pulls[0].Head, pulls[1].RepositoryID, pulls[1].PullID = "", 102, 785
+				repository = other
+				if tc.push {
+					revision = pushedHead
+				}
+				projectedHead := revision
+				if tc.missingProof {
+					projectedHead = ""
+				}
+				pulls = append(pulls[:1], dispatch.WorkflowPull{
+					Repository: other, Number: number, Head: projectedHead, State: "open", RepositoryID: 102, PullID: 785})
 				wantSession, wantRevision, wantRestarts = "", "", 1
+			}
+			if tc.takeover {
+				pulls[0].RepositoryID, pulls[0].PullID = 200, 900
 			}
 			client := &openingPullConfirmationClient{
 				taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6},
-				repositoryID:               102, pullID: 785, repository: tc.repository, revision: pacedLaunchHead,
+				repositoryID:               102, pullID: 785, repository: repository, revision: revision,
+			}
+			if tc.foreign {
+				client.repositoryID, client.pullID = 200, 900
 			}
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION",
 				projectID: r.project, outbox: &outbox{supervisor: r.sup}}
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, PullRequests: pulls,
 				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
 					Definition: definition, Current: true, Previous: previous.ID}, previous}}
+			if !tc.olderDispatch {
+				// Add the field as wire data so the regression also runs against the previous daemon.
+				raw, err := json.Marshal(map[string]any{"bound_pull": report.ResultPullRequest{
+					Repository: repository, Number: number, RepositoryID: 102, PullID: 785}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(raw, &snapshot.Attempts[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
 			slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, Role: "implementer", TeamRun: take.TeamRun,
 				Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			err = w.launchSelectedTask(ctx, snapshot, slot)
+			if tc.foreign {
+				if !errors.Is(err, store.ErrTaskCustodyChanged) || len(client.requested) != 1 {
+					t.Fatalf("foreign confirmation returned %v after %d requests, want custody refusal after one", err, len(client.requested))
+				}
+			} else if err != nil {
 				t.Fatal(err)
 			}
-			if len(client.requested) == 0 || client.requested[0].Session != wantSession {
+			if tc.missingProof && len(client.requested) != 0 {
+				t.Fatalf("confirmed an unproved renamed pull: %+v", client.requested)
+			}
+			if tc.missingProof || tc.foreign {
+				if calls := len(r.rt.CallsOf("Stop")) + len(r.rt.CallsOf("Resume")); calls != 0 {
+					t.Fatalf("the daemon restarted the ready worker without proof (%d calls)", calls)
+				}
+				return
+			}
+			if len(client.requested) == 0 || client.requested[0].Session != wantSession || client.requested[0].Repository != original {
 				t.Fatalf("confirmations = %+v, want a binding with session %q", client.requested, wantSession)
 			}
 			if got := client.requested[0].Revision; got != wantRevision {
@@ -408,8 +455,21 @@ func TestReadyImplementerRestartsOnlyForItsOwnRenamedPull(t *testing.T) {
 			if spawns := len(r.rt.CallsOf("Spawn")); spawns != 1 || len(stops) != wantRestarts || len(resumes) != wantRestarts {
 				t.Fatalf("starts = %d, stops = %d, resumes = %d, want one initial start and %d restart(s)", spawns, len(stops), len(resumes), wantRestarts)
 			}
-			if tc.renamed && (resumes[0].Spec.Repository.String() != tc.repository || resumes[0].Spec.ReviewHead != pacedLaunchHead) {
-				t.Fatalf("resumed on %s at %s, want %s at %s", resumes[0].Spec.Repository.String(), resumes[0].Spec.ReviewHead, tc.repository, pacedLaunchHead)
+			if tc.renamed {
+				if len(client.requested) != 2 || client.requested[1].Repository != repository || client.requested[1].Revision != revision {
+					t.Fatalf("confirmations = %+v, want the original name followed by the confirmed repository and head", client.requested)
+				}
+				if resumes[0].Spec.Repository.String() != repository || resumes[0].Spec.ReviewHead != revision {
+					t.Fatalf("resumed on %s at %s, want %s at %s", resumes[0].Spec.Repository.String(), resumes[0].Spec.ReviewHead, repository, revision)
+				}
+				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+					t.Fatal(err)
+				}
+				if stops, resumes := len(r.rt.CallsOf("Stop")), len(r.rt.CallsOf("Resume")); stops != 1 || resumes != 1 {
+					t.Fatalf("after repeating launch: stops = %d, resumes = %d, want one restart", stops, resumes)
+				}
+			} else if len(client.requested) != 1 {
+				t.Fatalf("same-name launch made %d confirmations, want one exact confirmation", len(client.requested))
 			}
 		})
 	}

@@ -989,7 +989,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	opening := openingPullForDefaultCheck(snapshot, attempt)
 	plannedPull := opening == nil && taskHasPlannedPull(attempt)
 	plannedCheck := plannedPull && taskChecksPull(attempt.Definition)
-	renamePossible := plannedPull && binding.Revision == "" && hasRenamedPullHead(snapshot, binding)
+	renamedPull := boundTaskLaunchPull(snapshot, attempt.BoundPull)
+	renamePossible := plannedPull && binding.Revision == "" &&
+		(renamedPull != nil && renamedPull.Head != "" && !strings.EqualFold(binding.Repository, renamedPull.Repository) ||
+			attempt.BoundPull == nil && hasRenamedPullHead(snapshot, binding))
 	if binding.Revision == "" && !(renamePossible || plannedCheck && identifiedPullHead(snapshot, binding.PullRequest)) &&
 		(binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		retained := false
@@ -1120,7 +1123,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		!renamed && !strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || !revisionMatches) {
 		return store.ErrTaskCustodyChanged
 	}
-	if opening != nil && !opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
+	if opening != nil && !opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) ||
+		renamePossible && attempt.BoundPull != nil && !attempt.BoundPull.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
 		return store.ErrTaskCustodyChanged
 	}
 	attachToProcess := binding.Session != "" && !resumeHeldSession
@@ -1783,6 +1787,13 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		b.Revision = prepared.Revision
 		return b, nil
 	}
+	if opening == nil && taskHasPlannedPull(attempt) && attempt.BoundPull != nil {
+		if pull := boundTaskLaunchPull(snapshot, attempt.BoundPull); pull != nil &&
+			strings.EqualFold(pull.Repository, b.Repository) && !taskChecksPull(attempt.Definition) {
+			b.Revision = pull.Head
+		}
+		return b, nil
+	}
 	if pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest, opening, followRename); pull != nil {
 		if opening == nil && taskHasPlannedPull(attempt) && taskChecksPull(attempt.Definition) &&
 			(pull.RepositoryID != 0 || pull.PullID != 0) {
@@ -2063,6 +2074,13 @@ func taskHasPlannedPull(attempt dispatch.WorkflowAttempt) bool {
 func taskChecksPull(task dispatch.WorkflowTask) bool {
 	return task.Role == "tester" || task.Role == "reviewer" || task.Role == "acceptance" ||
 		task.Type == "testing" || task.Type == "reviewing" || len(task.Attests) > 0
+}
+
+func boundTaskLaunchPull(snapshot dispatch.WorkflowSnapshot, pull *report.ResultPullRequest) *dispatch.WorkflowPull {
+	if pull == nil || pull.Repository == "" || pull.RepositoryID <= 0 || pull.PullID <= 0 {
+		return nil
+	}
+	return taskLaunchPull(snapshot, pull.Repository, pull.Number, pull, false)
 }
 
 func hasRenamedPullHead(snapshot dispatch.WorkflowSnapshot, binding report.Binding) bool {
