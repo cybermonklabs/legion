@@ -597,3 +597,26 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 		})
 	}
 }
+
+// TestScratchNamesOfTheShippedMigrations is scratch only (INFRA-10310, legion #19552 round 4): it prints
+// each name that previousNames reads from the shipped store migrations, to compare with what a
+// PostgreSQL database that applied them holds in public.
+func TestScratchNamesOfTheShippedMigrations(t *testing.T) {
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, m := range all {
+		files[daemon+"/internal/store/migrations/"+m.Name] = m.SQL
+	}
+	names, err := previousNames(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []string
+	for name := range names {
+		list = append(list, name)
+	}
+	t.Logf("SCRATCH NAMES files=%d names=%d list=%s", len(files), len(list), strings.Join(list, ","))
+}
