@@ -2,7 +2,7 @@ package pmdoc
 
 import "sync/atomic"
 
-const DisplayTreeVersion = 11
+const DisplayTreeVersion = 12
 
 var displayTreeVersionNow = func() *atomic.Int64 {
 	version := &atomic.Int64{}

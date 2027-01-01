@@ -231,10 +231,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
-		switch statement.sql {
-		case pullRequestLinkReadsSQL:
-			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})
-		case pullRequestLinkReadPairsSQL:
+		if statement.sql == pullRequestLinkReadPairsSQL {
 			return LockPullRequestLinkReadPairs([]string{in["repo"]}, []int{number})
 		}
 		return LockPullRequestLinkRead(in["repo"], number)
@@ -439,6 +436,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		must(t, err)
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
+		must(t, err)
+	case row == &PersonNodesSession || row == &PersonNodesPerson:
+		_, err = q.Exec(ctx, `select public.person_nodes_lock($1, array[$2])`, row.Name, want.input["value"])
 		must(t, err)
 	case row == &MeaningVectorsOwner:
 		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, pool, statement.Mode), want.input["kind"], want.input["id"])

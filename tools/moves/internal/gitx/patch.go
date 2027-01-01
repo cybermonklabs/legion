@@ -119,11 +119,6 @@ func headerPath(s []byte) (string, error) {
 	return "", fmt.Errorf("%+q is not a path Git quoted", s)
 }
 
-var emptyTrees = []string{
-	"4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-	"6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
-}
-
 func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (MergeResult, error) {
 	scratch, err := os.MkdirTemp("", "legion-carry-patch-")
 	if err != nil {
@@ -188,12 +183,18 @@ func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (Merge
 			return MergeResult{}, err
 		}
 	}
-	out, err = r.exec(ctx, env, nil, "write-tree")
+	if out, err = r.exec(ctx, env, nil, "write-tree"); err != nil {
+		return MergeResult{}, err
+	}
 	result.Tree = strings.TrimSpace(string(out))
-	if err == nil && slices.Contains(emptyTrees, result.Tree) {
+	empty, err := r.EmptyTree(ctx)
+	if err != nil {
+		return MergeResult{}, err
+	}
+	if result.Tree == empty {
 		return MergeResult{}, fmt.Errorf("the patch on %s leaves a tree with no file", tree)
 	}
-	return result, err
+	return result, nil
 }
 
 func (r *Repo) patchProbe(ctx context.Context, stages []Stage) (Stage, error) {

@@ -24,7 +24,7 @@ func TestMultiblockRangeIsTheTextblocksTheEditorReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			quote, err := FindQuote(doc, test.quote, nil, nil)
+			quote, err := FindQuote(doc, test.quote, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

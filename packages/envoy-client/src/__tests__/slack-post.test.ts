@@ -954,7 +954,7 @@ describe("postSlackReply", () => {
       expect(said).toContain("PARTIAL_MOVED");
     });
 
-    test("a surrogate pair at a piece match boundary is extended into the masked span", async () => {
+    test("a character beside a masked fragment stays intact", async () => {
       const body = `${"xoxb-granted".slice(0, 8)}${String.fromCodePoint(0x1f600)}rest`;
       const slack = reflectingSlack(
         () =>
@@ -966,8 +966,7 @@ describe("postSlackReply", () => {
       const { env } = brokerEnvironment("granted", slack.url);
       const said = await outcome(env);
       expect(said).not.toMatch(/[\uD800-\uDFFF]/u);
-      expect(said).toContain("[redacted]");
-      expect(said).toContain("rest");
+      expect(said).toContain(`[redacted]${String.fromCodePoint(0x1f600)}rest`);
       expect(said).toContain("PAIR_AT_EDGE");
     });
   });

@@ -140,7 +140,7 @@ type writer struct {
 func (g graph) writer() writer {
 	g.t.Helper()
 	tx := g.begin()
-	return writer{g, tx, store.BackendPID(tx), make(chan locked, 1)}
+	return writer{g, tx, storetest.ConnOf(tx).PgConn().PID(), make(chan locked, 1)}
 }
 
 func (w writer) lock(write Write) {

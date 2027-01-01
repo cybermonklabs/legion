@@ -42,6 +42,7 @@ import (
 type nativeHub struct {
 	binary, dir      string
 	address, monitor string
+	name, cluster    string
 	file             string
 	process          *cmdtest.Process
 }
@@ -100,6 +101,23 @@ func newNativeHub(t *testing.T, keys testnats.CalloutKeys) *nativeHub {
 	return h
 }
 
+// newNativeCluster is a new set of three servers that are routed to each other.
+func newNativeCluster(t *testing.T, keys testnats.CalloutKeys) []*nativeHub {
+	t.Helper()
+	var hubs []*nativeHub
+	var listens, routes []string
+	for _, name := range []string{"m1", "m2", "m3"} {
+		h := newNativeHub(t, keys)
+		h.name = name
+		listen := reservedAddress(t)
+		hubs, listens, routes = append(hubs, h), append(listens, listen), append(routes, strconv.Quote("nats-route://"+listen))
+	}
+	for i, h := range hubs {
+		h.cluster = fmt.Sprintf("server_name: %q\ncluster { name: \"envoy-test-native\", listen: %q, no_advertise: true, routes: [ %s ] }\n", h.name, listens[i], strings.Join(routes, ", "))
+	}
+	return hubs
+}
+
 func reservedAddress(t *testing.T) string {
 	t.Helper()
 	ip := testport.LoopbackIP()
@@ -142,7 +160,7 @@ func (h *nativeHub) start(t *testing.T) {
 func (h *nativeHub) startOn(t *testing.T, file string) {
 	t.Helper()
 	path := filepath.Join(h.dir, "nats.conf")
-	text := fmt.Sprintf("listen: %q\nhttp: %q\njetstream { store_dir: %q }\n%s", h.address, h.monitor, filepath.Join(h.dir, "store"), file)
+	text := fmt.Sprintf("listen: %q\nhttp: %q\njetstream { store_dir: %q }\n%s%s", h.address, h.monitor, filepath.Join(h.dir, "store"), h.cluster, file)
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +172,30 @@ func (h *nativeHub) stop(t *testing.T) {
 	t.Helper()
 	h.process.Terminate(t)
 	h.process.WaitExit(t, "its stop")
+}
+
+// freeze stops the server where it is, with its connections open, until the caller calls goOn.
+func (h *nativeHub) freeze(t *testing.T) (goOn func()) {
+	t.Helper()
+	process := h.process.Cmd.Process
+	if err := process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatalf("stop %s where it is: %v", h.name, err)
+	}
+	t.Cleanup(func() { _ = process.Signal(syscall.SIGCONT) })
+	var state syscall.WaitStatus
+	_, err := syscall.Wait4(process.Pid, &state, syscall.WUNTRACED, nil)
+	for errors.Is(err, syscall.EINTR) {
+		_, err = syscall.Wait4(process.Pid, &state, syscall.WUNTRACED, nil)
+	}
+	if err != nil || !state.Stopped() {
+		t.Fatalf("%s does not stand still: status %#x, %v", h.name, uint32(state), err)
+	}
+	return func() {
+		t.Helper()
+		if err := process.Signal(syscall.SIGCONT); err != nil {
+			t.Fatalf("have %s go on: %v", h.name, err)
+		}
+	}
 }
 
 func (h *nativeHub) makeStores(t *testing.T) {
@@ -184,7 +226,7 @@ func (store nativeStore) makeOver(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	js, err := conn.JetStream()
 	if err == nil {
-		_, err = js.AddStream(&nats.StreamConfig{Name: store.stream, Subjects: []string{store.subjects}})
+		_, err = js.AddStream(&nats.StreamConfig{Name: store.stream, Subjects: []string{store.subjects}, AllowDirect: strings.HasPrefix(store.stream, "KV_")})
 	}
 	readers := append(topology.FanoutReaders(), topology.FixedReader{Stream: native.MailboxStream, Consumer: topology.CatchupOldMail()})
 	for _, reader := range readers {

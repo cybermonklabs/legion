@@ -118,12 +118,6 @@ function mask(text) {
       at = text.indexOf(piece, at + 1);
     }
   }
-  for (let i = 1; i < covered.length; i++) {
-    if (covered[i] !== covered[i - 1]) {
-      const hi = text.charCodeAt(i - 1);
-      if (hi >= 0xD800 && hi <= 0xDBFF) { covered[i - 1] = 1; covered[i] = 1; }
-    }
-  }
   let result = "";
   let kept = 0;
   for (let start = covered.indexOf(1); start !== -1; start = covered.indexOf(1, kept)) {
