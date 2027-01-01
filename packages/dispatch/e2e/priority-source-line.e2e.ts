@@ -10,6 +10,12 @@ import { hasReadingPane } from "./reading-pane";
 import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
 
+declare global {
+  interface Window {
+    __prioritySourceHighAt?: WeakMap<Element, number>;
+  }
+}
+
 const ASKER: FakeSession = {
   ...THREAD_SESSION,
   session_id: sessionIds.reviewer,
@@ -84,6 +90,25 @@ for (const width of WIDTHS) {
   test(`the inherited priority's source stands on the line of the priority and High, in the quiet size, in the Inbox and the Threads tab at ${width} px${width === 390 ? " @phone" : ""}`, async ({
     page,
   }) => {
+    await page.addInitScript(() => {
+      const highAt = new WeakMap<Element, number>();
+      window.__prioritySourceHighAt = highAt;
+      const record = () => {
+        for (const word of document.querySelectorAll("[data-ask-head-urgency]")) {
+          if (highAt.has(word) || word.textContent?.trim() !== "High") continue;
+          if (!word.closest("[data-ask-card-head]")?.checkVisibility()) continue;
+          highAt.set(word, Date.now());
+        }
+      };
+      new MutationObserver(record).observe(document, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ["class", "style", "hidden"],
+      });
+      record();
+    });
     await holdReadMarks(page);
     await setLiveSessions([ASKER]);
     await createProject({ key: "CORE", name: "Core" });
@@ -118,7 +143,12 @@ for (const width of WIDTHS) {
             ? inboxPane(page)
             : readingViewOf(page, ask.id);
       const head = scope.locator("[data-ask-card-head]").filter({ visible: true }).first();
-      await expect(head.locator("[data-ask-head-urgency]")).toHaveText("High");
+      const urgency = head.locator("[data-ask-head-urgency]");
+      const waitStartedAt = Date.now();
+      await expect(urgency).toHaveText("High");
+      const waitFinishedAt = Date.now();
+      const highAt = await urgency.evaluate((word) => window.__prioritySourceHighAt?.get(word) ?? null);
+      console.log(`priority source readiness ${JSON.stringify({ place, width, waitStartedAt, highAt, waitFinishedAt })}`);
       for (const colorScheme of width === 1440
         ? (["light", "dark"] as const)
         : (["light"] as const)) {
