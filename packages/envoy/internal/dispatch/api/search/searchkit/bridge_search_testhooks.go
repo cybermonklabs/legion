@@ -142,7 +142,8 @@ const (
 )
 
 func SearchConditionMetForTest(p SearchParameters, engine searchEngine, most int) (settings []string, statement string, arguments []any) {
-	return searchConditionScan, searchConditionMetSQL(p.projectScope(), p.conditionWindow(), p.Kinds.candidateKinds()), append(searchBM25FilterArguments(p, engine), most)
+	statement, arguments = p.conditionMet(engine, p.Kinds.candidateKinds(), most)
+	return searchConditionScan, statement, arguments
 }
 
 func SearchParametersLookedRowsForTest(v *SearchParameters) *int { return &v.lookedRows }
