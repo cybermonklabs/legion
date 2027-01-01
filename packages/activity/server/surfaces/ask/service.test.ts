@@ -104,19 +104,26 @@ function routesAt(server: { readonly url: URL }) {
 }
 
 /**
- * Puts the read workers and the writer that the service starts from `entry` in this process: each
- * read worker says at once that it has loaded the read model and answers no read, and the writer
- * waits for its stop. The service then starts no process but its surface children. Returns the
- * undo, after which every start is a real one again, also through a patch made over this one.
+ * Stands in, in this process, for the processes that the service starts from `entry`: its writer,
+ * and its read workers but the first `real` of the model lane, which start as processes. A stand-in
+ * read worker answers no read. With no real one, it says at once that it has loaded the read
+ * model, so that the service serves; beside a real one, it never says so, so that the pool sends
+ * every read to the real one. The writer stand-in waits for its stop. Returns the undo, after
+ * which every start is a real one again, also through a patch made over this one.
  */
-function workersInThisProcess(entry: string) {
+function workersInThisProcess(entry: string, real: number) {
   const spawn = Bun.spawn;
   let active = true;
+  let realLeft = real;
   const standIn = new Proxy(spawn, {
     apply(target, receiver, args) {
       const options = args[0];
-      const [, path, mode] = Array.isArray(options) ? options : options.cmd;
+      const [, path, mode, lane] = Array.isArray(options) ? options : options.cmd;
       if (!active || path !== entry || (mode !== "--read" && mode !== "--refresh")) {
+        return Reflect.apply(target, receiver, args);
+      }
+      if (mode === "--read" && lane === "model" && realLeft > 0) {
+        realLeft--;
         return Reflect.apply(target, receiver, args);
       }
       const exited = Promise.withResolvers<number>();
@@ -127,7 +134,7 @@ function workersInThisProcess(entry: string) {
           exited.resolve(0);
         },
       };
-      if (mode === "--read") {
+      if (mode === "--read" && real === 0) {
         queueMicrotask(() => options.ipc({ type: "ready", operations: [] }, worker));
       }
       return worker;
@@ -142,15 +149,18 @@ function workersInThisProcess(entry: string) {
 
 /**
  * Starts the real service over a saved generation and a store that answers with `fetch`. With
- * `workersInProcess`, its read workers and writer are this process's stand-ins
- * (`workersInThisProcess`), for a row whose fact is the service's Ask children.
+ * `realReadWorkers`, its writer and its other read workers stand in this process
+ * (`workersInThisProcess`), for a row whose fact needs no more of them.
  */
 async function startAsk(
   fetch: (request: Request) => Response | Promise<Response>,
-  { workersInProcess = false }: { workersInProcess?: boolean } = {}
+  { realReadWorkers }: { realReadWorkers?: 0 | 1 } = {}
 ) {
   const { settings, selection, stopStore } = await askSettings(fetch);
-  const restoreSpawn = workersInProcess ? workersInThisProcess(askServiceEntry.path) : undefined;
+  const restoreSpawn =
+    realReadWorkers === undefined
+      ? undefined
+      : workersInThisProcess(askServiceEntry.path, realReadWorkers);
   async function release() {
     try {
       restoreSpawn?.();
@@ -240,24 +250,28 @@ processRowWithSetup(
   async () => {
     const asked = Promise.withResolvers<{ url: URL; hungUp: Promise<void> }>();
     const events: string[] = [];
-    const fixture = await startAsk(async (request) => {
-      const query = String((await request.formData()).get("query") ?? "");
-      if (!query.includes("activity.ask.pulls")) return storeAnswer("");
-      events.push("store read starts");
-      const hungUp = Promise.withResolvers<void>();
-      const ended = () => {
-        events.push("store read hung up");
-        hungUp.resolve();
-      };
-      if (request.signal.aborted) ended();
-      else request.signal.addEventListener("abort", ended, { once: true });
-      asked.resolve({ url: new URL(request.url), hungUp: hungUp.promise });
-      await hungUp.promise;
-      return storeAnswer("");
-    });
+    const fixture = await startAsk(
+      async (request) => {
+        const query = String((await request.formData()).get("query") ?? "");
+        if (!query.includes("activity.ask.pulls")) return storeAnswer("");
+        events.push("store read starts");
+        const hungUp = Promise.withResolvers<void>();
+        const ended = () => {
+          events.push("store read hung up");
+          hungUp.resolve();
+        };
+        if (request.signal.aborted) ended();
+        else request.signal.addEventListener("abort", ended, { once: true });
+        asked.resolve({ url: new URL(request.url), hungUp: hungUp.promise });
+        await hungUp.promise;
+        return storeAnswer("");
+      },
+      { realReadWorkers: 1 }
+    );
     try {
-      // The service serves once one model worker has loaded; that worker answers the Timeline
-      // summary, and the preview needs none. The other workers and the writer load during the row.
+      // The service serves once its one real read worker has loaded; that worker answers the
+      // Timeline summary, and the preview needs none. Its other read workers, which never load,
+      // and its writer stand in this process.
       await settled("the Ask service to start serving", fixture.service.ready);
       return { ...fixture, asked: asked.promise, events };
     } catch (cause) {
@@ -392,7 +406,7 @@ function patchable<T extends { stop: () => Promise<void> }>(fixture: T) {
  * process but its Ask children: a row whose fact is how the service stops those children.
  */
 async function launchFixture() {
-  const fixture = await startAsk(() => storeAnswer(""), { workersInProcess: true });
+  const fixture = await startAsk(() => storeAnswer(""), { realReadWorkers: 0 });
   try {
     await settled("the Ask service to start serving", fixture.service.ready);
     return patchable(fixture);
