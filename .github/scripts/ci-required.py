@@ -1123,6 +1123,27 @@ def macros_changed(base, head):
                     ':(glob)**/*.bzl'))
 
 
+def outside_imports(source):
+    """The import paths of a Go file that are not the standard library's: the first element of each holds a dot."""
+    declarations = re.findall(r'^import\b(\s*\(.*?^\)|.*?$)', source, re.MULTILINE | re.DOTALL)
+    return set(re.findall(r'"([^"/\s]*\.[^"\s]*)"', '\n'.join(declarations)))
+
+
+def go_imports_changed(base, head):
+    """Whether a Go file is added or removed, or imports other packages from outside the standard library. go mod tidy
+    reads those imports, so such a change can leave a go.mod or go.sum untidy without changing a module file."""
+    fields = iter(git('diff', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-z', base, head,
+                      '--', ':(glob)**/*.go').split('\0')[:-1])
+    edits = []
+    for change, _ in zip(fields, fields, strict=True):
+        _, _, old, new, status = change.split()
+        if status != 'M':
+            return True
+        edits.append((old, new))
+    sources = blob_texts({oid for edit in edits for oid in edit})
+    return any(outside_imports(sources[old]) != outside_imports(sources[new]) for old, new in edits)
+
+
 def gazelle_changed(base, head):
     diff = ('--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     if git('diff', '--name-only', *diff, *GAZELLE_INPUTS):
@@ -1191,6 +1212,8 @@ def select(base, head, mode='required'):
         previous = base_tests(base, before | whole | (order & old_tree.keys()), compared, extra_tests,
                               triggered.keys())
     workspace_tests = ()
+    if mode != 'medium' and go_imports_changed(base, head):
+        workspace_tests = ('//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum',)
     if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
     go_suites = {}

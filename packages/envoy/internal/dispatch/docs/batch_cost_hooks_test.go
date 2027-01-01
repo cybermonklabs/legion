@@ -70,7 +70,7 @@ func TestAnotherOperationOfABatchReadsLittleOfALargeDocument(t *testing.T) {
 				var read atomic.Int64
 				stop := pmdoc.CountTreeWorkForTest(func(nodes int) { read.Add(int64(nodes)) })
 				defer stop()
-				batch, err := applyBatch(newBatchTree(tree), ops, nil, "", notInTransaction)
+				batch, err := applyBatch(newBatchTree(tree), ops, nil, notInTransaction)
 				if err != nil {
 					t.Fatal(err)
 				}

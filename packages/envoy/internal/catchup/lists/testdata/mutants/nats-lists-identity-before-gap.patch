@@ -5,18 +5,18 @@
 # must fail: TestEachLossIsToldOnce
 --- a/packages/envoy/internal/catchup/lists/record.go
 +++ b/packages/envoy/internal/catchup/lists/record.go
-@@ -172,8 +172,12 @@
- 	if err := forms.PutNumbers(&next, numbers); err != nil {
- 		return false, k.failed(r.Session, "the session's record was not changed", err)
+@@ -147,8 +147,12 @@
+ 	if err != nil {
+ 		return false, err
  	}
 -	if err := k.record(ctx, c, r, next, false); err != nil {
 -		return false, err
 +	bare := next
-+	bare.Gaps = old.Gaps
++	bare.Gaps = r.Record.Gaps
 +	for _, step := range []stores.Session{bare, next} {
 +		if err := k.record(ctx, c, r, step, false); err != nil {
 +			return false, err
 +		}
  	}
- 	c.gap = named(numbers.Gaps, gap.ID, joined)
+ 	c.gap = gap
  	return true, nil

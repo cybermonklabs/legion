@@ -3,8 +3,12 @@
 # must fail: TestAMailboxRecoveryCutsEveryCopyField
 --- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
 +++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
-@@ -90,3 +90,3 @@
- 		if loss.From <= through {
--			loss.To = min(loss.To, through)
-+			loss.To++
- 			out.NotedLost = append(out.NotedLost, loss)
+@@ -134,7 +134,7 @@
+ func clipRanges(ranges []NumberRange, through uint64) (out []NumberRange) {
+ 	for _, each := range ranges {
+ 		if each.From <= through {
+-			each.To = min(each.To, through)
++			each.To++
+ 			out = append(out, each)
+ 		}
+ 	}

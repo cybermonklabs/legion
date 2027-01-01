@@ -188,7 +188,7 @@ func (p *leasePlay) serves(c leaseCall, isUnseen bool) leaseAnswer {
 			return p.old
 		case isUnseen && !p.isMine():
 			return leaseAnswer{result: "not_allowed"}
-		case l == nil:
+		case l == nil, p.isHidden && !p.isMine() && !l.free:
 			return leaseAnswer{result: "no_lease"}
 		}
 		return leaseAnswer{result: "lease", epoch: l.epoch, holder: p.holder(), handedBack: !l.free && l.handedBack, isAway: !l.free && l.isAway}
@@ -722,10 +722,10 @@ var leaseScripts = []leaseScript{
 	{"B4 an old claim won the epoch that a look names", "none", 90, "claim@0 unheard, read@1-1799 lost, claim@1799 arrives +8", "0 host claim, 3 host release, 1799.5 host claim, 1801 host release, 1801.6 end", 1870, "", "", "", ""},
 	{"B5 the refusal comes before the late held", "none", 90, "claim@0 answers 12", "0 host claim, 3 B takes", 120, "lost B@6.4", "B", "", ""},
 	{"C1 a look for an epoch that is over", "held", 90, "claim@10 arrives 16, read@14 answers 18", "10 host claim, 14 host force, 15.5 B takes", 200, "held@1, lost B@16.2, held@18.5", "me", "2", ""},
-	{"C2 a look after a claim without an epoch is overtaken", "held", 90, "read@10 arrives 22, read@10 quick, read@10 answers +5, claim@11 lost", "10 B takes, 10 push, 11 gone, 11 host force, 21.5 C takes, 200 free, 201 break", 400, "held@1, lost@15.2, lost C@28", "", "none", ""},
+	{"C2 a look after the claim behind no lease is overtaken", "held", 90, "read@10 arrives 22, read@10 quick, read@10 answers +5, claim@11 lost", "10 B takes, 10 push, 11 gone, 11 host force, 21.5 C takes, 200 free, 201 break", 400, "held@1, lost@15.2, held@21, lost C@28", "", "", ""},
 	{"C3 an old look leaves out the epoch", "held", 90, "claim@10 arrives +6, read@11 answers +3", "10 host claim, 11 host force, 15.5 gone, 17 C takes", 200, "held@1, lost C@18.5, held@18.6", "me", "3", ""},
 	{"C4 a claim by itself on a new connection", "held", 90, "claim@82 lost, claim@86 arrives 93", "82 host claim, 91 B takes, 200 free, 300 break", 330, "held@1, held@90.2, lost B@93.2", "", "", "claim 3"},
-	{"D1 by force after an overtaken held", "held", 90, "read@10 arrives 17.5, claim@15 answers +4", "10 B takes, 10 push, 11 gone, 15.5 host force, 17 C takes", 200, "held@1, lost@15.2, lost C@20", "C", "none", ""},
+	{"D1 by force after an overtaken held", "held", 90, "read@10 arrives 17.5, claim@15 answers +4", "10 B takes, 10 push, 11 gone, 15.5 host force, 17 C takes", 200, "held@1, lost@15.2, lost C@20", "C", "", ""},
 	{"D2 by force after a named wait", "none", 90, "claim@0 waits 120", "0 host claim, 1 host force, 5 B takes, 100 C takes", 330, "lost B@90.2, lost C@180.2", "C", "", "claim 1"},
 	{"D3 a look without an answer after a refusal", "held", 90, "claim@82 lost, claim@86 arrives +4, read@91-99 lost", "82 host claim, 90.5 B takes, 94 free", 330, "held@1, held@90.2, lost B@92.5", "", "", "claim 3"},
 	{"D4 old answers to each look", "held", 90, "", "5 remember, 10 B takes, 10 push, 20 old looks, 130 right again", 330, "held@1, lost B@10.3", "B", "", "read 5, release 1"},
@@ -734,10 +734,10 @@ var leaseScripts = []leaseScript{
 	{"D7 a hold after an overtaken refusal", "held", 90, "claim@82 lost, claim@86 arrives 91", "82 gone, 82 push, 90.5 B takes", 200, "held@1, lost B@91.2", "B", "", ""},
 	{"D8 softly after an overtaken held", "held", 90, "claim@10 arrives 17, claim@14 answers +6", "10 host claim, 16.4 B takes, 18.5 free", 200, "held@1, lost B@17.3", "", "", "claim 3"},
 	{"D9 by force after an overtaken renewal", "held", 90, "claim@10 arrives 17, claim@14 answers +6", "10 host force, 16.4 B takes", 200, "held@1, held@10.2, lost B@90.2", "B", "", ""},
-	{"E1 one old look before a claim by force", "held", 90, "claim@10 answers 10.3", "5 gone, 5.5 remember, 10 push, 10.12 host force, 10.15 old looks, 11 right again", 200, "held@1, held@16.5", "me", "none", ""},
+	{"E1 one old look before a claim by force", "held", 90, "claim@10 answers 10.3", "5 gone, 5.5 remember, 10 push, 10.12 host force, 10.15 old looks, 11 right again", 200, "held@1, held@16.5", "me", "", ""},
 	{"E2 one old look at a heartbeat", "none", 90, "", "0 remember, 1 host claim, 85 old looks, 95 right again", 400, "held@1.2", "me", "", "release 1"},
 	{"E3 a claim that waits goes after a loss", "held", 0, "claim@0 arrives 1 answers 14.6, claim@4 answers 14.9, claim@9 waits 120 answers 15.1", "1.2 host claim, 7.9 B takes", 330, "held@14.7, lost B@15", "B", "", "claim 3"},
-	{"V1 a claim by force waits, and a read names a holder", "none", 90, "claim@0 waits 120", "0 host force, 5 B takes, 100 C takes", 330, "lost B@90.2, lost C@180.2", "C", "none", "claim 1"},
+	{"V1 a claim by force waits, and a read names a holder", "none", 90, "claim@0 waits 120", "0 host force, 5 B takes, 100 C takes", 330, "lost B@90.2, lost C@180.2", "C", "", "claim 1"},
 	{"V2 refused in the own name, the host silent", "held", 90, "", "10 gone, 10 own name, 10 push, 200 right again", 400, "held@1", "me", "", "claim 10"},
 	{"V3 a held behind a new holder", "none", 90, "claim@88 answers 92", "88 host claim, 89 B takes", 330, "held@92.1, lost B@92.4", "B", "", "claim 1"},
 	{"V4 a held behind a holder that has gone", "none", 90, "claim@88 answers 92", "88 host claim, 89 B takes, 89.5 free", 330, "held@92.1, lost@92.4", "", "", "claim 1"},
@@ -747,7 +747,7 @@ var leaseScripts = []leaseScript{
 	{"V7 the leases come back from a restore", "held", 90, "claim@90 arrives 91", "5 save, 89 gone, 90.5 restored", 400, "held@1", "me", "", "release 1"},
 	{"V8 a read from before the word names the holder", "held", 90, "read@90 arrives 97, read@90 quick, claim@90 waits 120", "80 host release, 90.5 host force, 95 B takes", 400, "held@1, held@247", "me", "2 2", ""},
 	{"V9 the epoch that a claim by force names", "none", 90, "claim@10 waits 120", "5 B takes, 10 host force, 20 C takes", 330, "lost C@90.2", "C", "1", "claim 1"},
-	{"V10 a claim by force waits, and no read has named the holder", "none", 90, "claim@0 waits 120", "0 host claim, 1 host force, 100 B takes", 330, "lost B@152", "B", "", "claim 1"},
+	{"V10 a claim by force waits, and no read has named the holder", "none", 90, "claim@0 waits 120", "0 host claim, 1 host force, 100 B takes", 330, "lost B@152", "B", "", "claim 2"},
 	{"V11 a read names the older holder once more", "held", 90, "claim@88 arrives 92", "10 B takes, 10 push, 88 host claim, 91 C takes", 170, "held@1, lost B@10.3, lost C@92.2", "C", "", ""},
 	{"V12 a held behind another process", "none", 90, "claim@88 answers 92", "88 host claim, 89 twin takes, 200 free", 400, "held@92.1, pending@92.4, held@280", "me", "", "claim 10"},
 	{"V13 a held after superseded, and no read is answered", "held", 90, "claim@10 answers 14, read@11-60 lost", "10 host claim, 11 B takes, 11 push", 80, "held@1, lost@16.2", "B", "", "claim 2"},
