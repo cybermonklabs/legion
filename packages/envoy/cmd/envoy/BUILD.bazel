@@ -277,6 +277,7 @@ go_test(
     data = _ENVOY_TEST_DATA,  # keep
     embed = [":envoy_lib"],
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
+    shards = 3,  # keep
     deps = [
         "//packages/envoy/agentsession",
         "//packages/envoy/agentsession/agentsessiontest",
