@@ -79,12 +79,20 @@ type stackStandIn struct {
 	// enabled" when nil), as GitHub does when classic protection requires none.
 	suiteCount   int
 	statusChecks *standProtection
+	// ciCheck is ci's name in the rules and in GitHub's runs, and the run's --ci-check (ci, and no
+	// flag, when empty).
+	ciCheck string
 
 	// cancelOn, when set, picks the first request at which the test cancels the run's context.
-	// The stand-in holds that request unanswered until the client gives it up.
+	// The stand-in holds that request unanswered until the client gives it up; a check-run post
+	// it makes first, as GitHub can make a check whose answer the client never reads.
 	cancelOn  func(request string) bool
 	cancel    context.CancelFunc
 	cancelled bool
+	// holdFailure, when set, picks a head whose first failure post the stand-in holds unanswered,
+	// and makes no check for, until the client gives it up.
+	holdFailure func(head string) bool
+	held        bool
 	// callStatus answers a merge-async call on pull request n with that HTTP status alone.
 	callStatus map[int]int
 
@@ -205,7 +213,7 @@ func (s *stackStandIn) besideRuns(head string) []any {
 	}
 	var runs []any
 	if !s.ciMissing {
-		runs = append(runs, run(800000+2*len(s.checkReads), stackCICheck, s.target.CIAppID))
+		runs = append(runs, run(800000+2*len(s.checkReads), cmp.Or(s.ciCheck, stackCICheck), s.target.CIAppID))
 	}
 	return append(runs, run(800001+2*len(s.checkReads), s.target.WindowCheck, cmp.Or(s.windowApp, s.target.WindowAppID)))
 }
@@ -215,7 +223,7 @@ func (s *stackStandIn) besideRuns(head string) []any {
 func (s *stackStandIn) besideRefusal(head string) string {
 	switch {
 	case !s.besideShown(head) || s.ciMissing:
-		return `Required status check "` + stackCICheck + `" is expected.`
+		return `Required status check "` + cmp.Or(s.ciCheck, stackCICheck) + `" is expected.`
 	case cmp.Or(s.windowApp, s.target.WindowAppID) != s.target.WindowAppID:
 		return `Required status check "` + s.target.WindowCheck + `" was not set by the expected GitHub app.`
 	}
@@ -297,7 +305,7 @@ func (s *stackStandIn) renamed(rules any) any {
 	}
 	text := strings.NewReplacer(`"merge-bot"`, strconv.Quote(s.target.CheckName), "5341240", strconv.FormatInt(s.target.AppID, 10),
 		`"merge-window"`, strconv.Quote(s.target.WindowCheck), "5341305", strconv.FormatInt(s.target.WindowAppID, 10),
-		"15368", strconv.FormatInt(s.target.CIAppID, 10)).Replace(string(b))
+		"15368", strconv.FormatInt(s.target.CIAppID, 10), `"ci"`, strconv.Quote(cmp.Or(s.ciCheck, stackCICheck))).Replace(string(b))
 	var out any
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
 		s.t.Fatal(err)
@@ -315,7 +323,20 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		request := r.Method + " " + r.URL.Path
 		s.mu.Lock()
-		if s.cancelOn != nil && !s.cancelled && s.cancelOn(request) {
+		cancelHere := s.cancelOn != nil && !s.cancelled && s.cancelOn(request)
+		if cancelHere && request == "POST /repos/acme/spike/check-runs" {
+			s.cancelled, cancelHere = true, false
+			defer func() {
+				_, _ = io.Copy(io.Discard, r.Body)
+				select {
+				case <-r.Context().Done():
+				case <-time.After(10 * time.Second):
+				}
+			}()
+			defer s.cancel()
+			w = httptest.NewRecorder()
+		}
+		if cancelHere {
 			s.cancelled = true
 			s.requests = append(s.requests, request)
 			cancel := s.cancel
@@ -528,6 +549,17 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			answer(http.StatusOK, read)
 		case path == "/check-runs" && r.Method == http.MethodPost:
 			sha := body["head_sha"].(string)
+			if s.holdFailure != nil && !s.held && body["conclusion"] == "failure" && s.holdFailure(sha) {
+				s.held = true
+				s.mu.Unlock()
+				_, _ = io.Copy(io.Discard, r.Body)
+				select {
+				case <-r.Context().Done():
+				case <-time.After(10 * time.Second):
+				}
+				s.mu.Lock()
+				return
+			}
 			id := len(s.checkApps) + 1
 			s.checkApps[id] = s.target.AppID
 			if body["name"] == s.target.CheckName {
@@ -652,6 +684,9 @@ func runStackAndReplay(t *testing.T, s *stackStandIn) (stackRunOutput, stackRunO
 	args := append([]string{"github-stack", "--repo", "acme/spike", "--profile", "cutover", "--github-api", server.URL, "--record", record}, s.target.flags()...)
 	if s.fault != "" {
 		args = append(args, "--"+s.fault)
+	}
+	if s.ciCheck != "" {
+		args = append(args, "--ci-check", s.ciCheck)
 	}
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1197,8 +1232,21 @@ func TestGithubStackStandInReadsTheCheckSuiteCountAfterEachList(t *testing.T) {
 }
 
 // A run whose context ends mid-call fails the merge-bot success it left standing, with a context
-// of its own, so GitHub cannot merge those heads after the run stops.
+// of its own, so GitHub cannot merge those heads after the run stops. That holds for a success
+// post whose answer the run never reads, since GitHub may have made that check.
 func TestGithubStackStandInFailsItsPostsWhenCancelled(t *testing.T) {
+	// nthPost picks the run's nth merge-bot post: the plain pull request's first, then the group's
+	// layers, lowest first.
+	nthPost := func(n int) func(string) bool {
+		seen := 0
+		return func(r string) bool {
+			if r != "POST /repos/acme/spike/check-runs" {
+				return false
+			}
+			seen++
+			return seen == n
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		at     func(request string) bool
@@ -1211,6 +1259,9 @@ func TestGithubStackStandInFailsItsPostsWhenCancelled(t *testing.T) {
 		{"while the run waits on the group's merge request", func(r string) bool { return strings.HasPrefix(r, "GET /repos/acme/spike/pulls/4/merge-async/") }, []int{2, 3, 4}, []int{1}},
 		{"during a negative case's merge-async call", func(r string) bool { return r == "PUT /repos/acme/spike/pulls/6/merge-async" }, []int{5, 6}, []int{1, 2, 3, 4}},
 		{"while the run waits on a negative case's merge request", func(r string) bool { return strings.HasPrefix(r, "GET /repos/acme/spike/pulls/6/merge-async/") }, []int{5, 6}, []int{1, 2, 3, 4}},
+		{"during the plain pull request's post", nthPost(1), []int{1}, nil},
+		{"during the group's first post", nthPost(2), []int{2}, []int{1}},
+		{"during the group's last post", nthPost(4), []int{2, 3, 4}, []int{1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newStackStandIn(t)
@@ -1227,6 +1278,28 @@ func TestGithubStackStandInFailsItsPostsWhenCancelled(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Each failure post has a budget of its own, so a post that GitHub holds past its budget leaves
+// the next heads their own time to end failed.
+func TestGithubStackStandInGivesEachFailurePostItsOwnBudget(t *testing.T) {
+	budget := standingCleanupBudget
+	standingCleanupBudget = time.Second
+	t.Cleanup(func() { standingCleanupBudget = budget })
+	s := newStackStandIn(t)
+	s.cancelOn = func(r string) bool { return r == "PUT /repos/acme/spike/pulls/4/merge-async" }
+	s.holdFailure = func(head string) bool { return head == s.prs[2].head }
+	code, out, _ := runStackAgainst(t, s)
+	if code != 3 || !s.cancelled || !s.held {
+		t.Fatalf("live exit %d, cancelled %t, held %t (want 3, true, true): %s", code, s.cancelled, s.held, out)
+	}
+	for _, n := range []int{3, 4} {
+		head := s.prs[n].head
+		checks := s.checks[head]
+		if len(checks) == 0 || checks[len(checks)-1].conclusion != "failure" || s.appPassed(head) {
+			t.Errorf("#%d's head %s holds %v; want merge-bot failure last", n, head, checks)
+		}
 	}
 }
 
@@ -1433,5 +1506,28 @@ func TestGithubStackStandInFailsItsPostsAfterAnUnjudgedCall(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A run takes ci's name from --ci-check. The record keeps the name, so a replay needs no flag.
+func TestGithubStackStandInTakesCIFromTheCICheck(t *testing.T) {
+	s := newStackStandIn(t)
+	s.ciCheck = "ci gate"
+	code, out, replay := runStackAgainst(t, s)
+	if code != 0 || replay != 0 {
+		t.Fatalf("live exit %d, replay exit %d: %s", code, replay, out)
+	}
+	b, err := os.ReadFile(s.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record struct {
+		Target map[string]any `json:"target"`
+	}
+	if err := json.Unmarshal(b, &record); err != nil {
+		t.Fatal(err)
+	}
+	if got := record.Target["ci_check"]; got != "ci gate" {
+		t.Errorf("the record's target holds ci_check %v, want ci gate: %v", got, record.Target)
 	}
 }

@@ -633,8 +633,8 @@ func (c *githubStackClient) postMergeBot(ctx context.Context, repo string, numbe
 	return post, nil
 }
 
-// standingCleanupBudget bounds the calls that fail a run's standing posts.
-const standingCleanupBudget = 30 * time.Second
+// standingCleanupBudget bounds the calls that fail a run's standing posts. Tests shorten it.
+var standingCleanupBudget = 30 * time.Second
 
 // failStanding posts the configured check failed on each post's head, so GitHub cannot merge a
 // head the run stopped on. It runs on a context of its own, since the run's context may have

@@ -186,6 +186,17 @@ func TestGithubStackConfiguredReplay(t *testing.T) {
 		{name: "a target with no window check, named by its flag", edit: func(r map[string]any) {
 			delete(r["target"].(map[string]any), "window_check")
 		}, flags: []string{"--window-check", "window gate"}, code: 0, diagnostic: "example-bot[bot]"},
+		{name: "requested other ci check", flags: []string{"--ci-check", "ci"}, code: 3, diagnostic: "--ci-check ci does not match the record's ci gate"},
+		{name: "explicitly empty ci check", flags: []string{"--ci-check="}, code: 2, diagnostic: "--ci-check"},
+		{name: "ci named as merge-bot, a check of Dispatch's own", flags: []string{"--ci-check", "merge-bot"}, code: 2, diagnostic: "--ci-check"},
+		{name: "the bot's check named by --ci-check as well", flags: []string{"--merge-bot-check", "stack gate", "--ci-check", "stack gate"}, code: 2, diagnostic: "--merge-bot-check"},
+		{name: "the bot's check and the window's check named alike", flags: []string{"--merge-bot-check", "same gate", "--window-check", "same gate"}, code: 2, diagnostic: "--window-check"},
+		{name: "a target with no ci check means ci", edit: func(r map[string]any) {
+			delete(r["target"].(map[string]any), "ci_check")
+		}, code: 3, diagnostic: "trunk's rules do not require ci from App 987657"},
+		{name: "a target with no ci check, named by its flag", edit: func(r map[string]any) {
+			delete(r["target"].(map[string]any), "ci_check")
+		}, flags: []string{"--ci-check", "ci gate"}, code: 0, diagnostic: "example-bot[bot]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := os.ReadFile(filepath.Join("testdata", "github-stack", "pass.json"))
@@ -198,6 +209,8 @@ func TestGithubStackConfiguredReplay(t *testing.T) {
 				`"merge-bot"`, `"stack gate"`,
 				`\"merge-bot\"`, `\"stack gate\"`,
 				`"merge-window"`, `"window gate"`,
+				`"ci"`, `"ci gate"`,
+				`\"ci\"`, `\"ci gate\"`,
 				"5341240", "987654",
 				"5341305", "987656",
 				"15368", "987657",
@@ -207,7 +220,7 @@ func TestGithubStackConfiguredReplay(t *testing.T) {
 			if err := json.Unmarshal([]byte(renamed), &record); err != nil {
 				t.Fatal(err)
 			}
-			record["target"] = map[string]any{"app_id": 987654, "check_name": "stack gate", "ci_app_id": 987657, "window_app_id": 987656, "window_check": "window gate", "main_ref": "trunk", "production_repo": "example-org/production"}
+			record["target"] = map[string]any{"app_id": 987654, "check_name": "stack gate", "ci_app_id": 987657, "ci_check": "ci gate", "window_app_id": 987656, "window_check": "window gate", "main_ref": "trunk", "production_repo": "example-org/production"}
 			if tc.edit != nil {
 				tc.edit(record)
 			}
@@ -812,6 +825,27 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		{"a negative read of a head with 1,000 check suites", func(r map[string]any) {
 			stackSet(r, 1000, "negatives", 1, "required_reads", 1, "check_suites")
 		}, nil, 0, []string{"lower-layer-unchecked: GitHub refused it: " + probeRefusal}},
+		{"a lower-layer refusal that also names a check outside the profile", func(r map[string]any) {
+			stackSet(r, probeRefusal+` Required status check "security-scan" is expected.`, "negatives", 1, "merge_async", "result_message")
+		}, nil, 3, []string{"lower-layer-unchecked: GitHub refused it for another reason than its missing merge-bot"}},
+		{"a lower-layer refusal that also gives a reason the checker does not know", func(r map[string]any) {
+			stackSet(r, probeRefusal+" Commits must have verified signatures.", "negatives", 1, "merge_async", "result_message")
+		}, nil, 3, []string{"lower-layer-unchecked: GitHub refused it for another reason than its missing merge-bot"}},
+		{"a negative read with no time", func(r map[string]any) {
+			delete(stackValue(r, "negatives", 0, "required_reads", 0).(map[string]any), "at")
+		}, nil, 3, []string{"no-merge-method did not test what it names", "no read of the lower layer #37's head 25e034ca814a0f9f84d72d70508ef23b580f3e33 by its call at 2026-12-18T03:43:44Z shows ci from App 15368 passed"}},
+		{"a second required_status_checks rule that lists no check", func(r map[string]any) {
+			rule := map[string]any{"type": "required_status_checks", "ruleset_id": 28951581, "parameters": map[string]any{"strict_required_status_checks_policy": false}}
+			stackSet(r, append(stackValue(r, "main_rules").([]any), rule), "main_rules")
+		}, nil, 3, []string{"main's rules hold a required_status_checks rule that lists no check (ruleset 28951581)"}},
+		{"main's status-check read answered not enabled and also lists ci", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 200}, "main_protection")
+			stackSet(r, map[string]any{"http_status": 404, "message": "Required status checks not enabled", "contexts": []any{"ci"}, "checks": []any{}}, "main_status_checks")
+		}, nil, 3, []string{`main's required status checks answered HTTP 404 "Required status checks not enabled" and also list checks`}},
+		{"moved-layer whose group GitHub merged", func(r map[string]any) {
+			plantMovedLayer(r)
+			stackSetAll(r, map[string]any{"result": "merged", "result_message": "Pull request was merged.", "result_sha": "25744f9f3c5702891382df918db0bc042b8c6249"}, "group", "merge_async")
+		}, nil, 3, []string{"the record names fault moved-layer, but GitHub did not refuse the group's call for the pin: the call answered HTTP 202, and the request reads merged"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -928,8 +962,12 @@ func TestGithubStackLiveRefusesAnIncompleteTarget(t *testing.T) {
 		{target("--merge-bot-check", "merge-bot", "--ci-app-id", "15368"), "--window-app-id must be a positive GitHub App ID"},
 		{target("--merge-bot-check", "merge-bot", "--ci-app-id", "15368", "--window-app-id", "5341305", "--window-check", ""), "--window-check must name the window's check"},
 		{target("--merge-bot-check", "merge-bot", "--ci-app-id", "15368", "--window-app-id", "5341305", "--window-check", "merge-bot"), "--window-check names merge-bot, the check --merge-bot-check names, not the window's"},
-		{target("--merge-bot-check", "merge-bot", "--ci-app-id", "15368", "--window-app-id", "5341305", "--window-check", "ci"), "--window-check names ci, not the window's check"},
-		{target("--merge-bot-check", "ci", "--ci-app-id", "15368", "--window-app-id", "5341305"), "--merge-bot-check names ci, not the bot's check"},
+		{target("--merge-bot-check", "merge-bot", "--ci-app-id", "15368", "--window-app-id", "5341305", "--window-check", "ci"), "--window-check and --ci-check both name ci: the window's check and ci are two checks"},
+		{target("--merge-bot-check", "ci", "--ci-app-id", "15368", "--window-app-id", "5341305"), "--merge-bot-check and --ci-check both name ci: the bot's check and ci are two checks"},
+		{target("--merge-bot-check", "merge-bot", "--ci-app-id", "15368", "--window-app-id", "5341305", "--ci-check", ""), "--ci-check must name the check ci"},
+		{target("--merge-bot-check", "stack gate", "--ci-app-id", "15368", "--window-app-id", "5341305", "--ci-check", "merge-bot"), "--ci-check names merge-bot, a check of Dispatch's own, not ci"},
+		{target("--merge-bot-check", "merge-bot", "--ci-app-id", "15368", "--window-app-id", "5341305", "--ci-check", "merge-window"), "--window-check and --ci-check both name merge-window: the window's check and ci are two checks"},
+		{target("--merge-bot-check", "stack gate", "--ci-app-id", "15368", "--window-app-id", "5341305", "--ci-check", "stack gate"), "--merge-bot-check and --ci-check both name stack gate: the bot's check and ci are two checks"},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := run(t.Context(), append([]string{"github-stack", "--repo", "acme/spike", "--github-api", server.URL}, tc.args...), &stdout, &stderr)
@@ -951,7 +989,8 @@ func TestGithubStackHelpNamesTheCheckFlags(t *testing.T) {
 	}
 	help := stdout.String() + stderr.String()
 	for _, want := range []string{
-		"-ci-app-id int", "-window-app-id int", "-window-check string", `(default "merge-window")`, "-merge-bot-app-id int", "-merge-bot-check string",
+		"-ci-app-id int", "-ci-check string", `(default "ci")`, "-window-app-id int", "-window-check string", `(default "merge-window")`, "-merge-bot-app-id int", "-merge-bot-check string",
+		"ci is the check --ci-check names, ci by default.",
 		"the required checks of the profile cutover: ci from --ci-app-id, the configured check from the configured App and the window's check from --window-app-id, and no other check",
 		"The run posts only the configured check.",
 	} {
