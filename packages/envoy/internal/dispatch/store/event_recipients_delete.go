@@ -10,7 +10,6 @@ import (
 
 const unlistedRecipientsBatch = 1000
 
-// roleCopyKept is how long the role service keeps a copy that nobody takes (rolelease.CopyAge).
 const roleCopyKept = contracts.DeliveryDuplicateWindow
 
 // newestEventBeforeSQL is the newest event created before $1, through events_created_at, at which

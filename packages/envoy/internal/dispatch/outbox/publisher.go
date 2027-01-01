@@ -976,10 +976,7 @@ type outcome struct {
 	// unrecorded are those of reached that the record leaves out of published_destinations
 	// (unrecordedCopies).
 	unrecorded []unrecordedCopy
-	// batched are those of reached that a fast batch's answer covered, or that the role service keeps: recordBatch
-	// counts them only while this process has the hold. A later holder passes over the notice of a kept copy whose
-	// event is still open, so a late record that closed the event would leave the copy's end untold.
-	batched []string
+	batched    []string
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string

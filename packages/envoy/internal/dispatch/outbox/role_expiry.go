@@ -406,9 +406,8 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 }
 
 type cannotKeep struct {
-	held expiredCopy
-	tell tellCopy
-	// logged is the log's reason where tell takes its own from the tries, which the database alone holds.
+	held   expiredCopy
+	tell   tellCopy
 	logged string
 }
 

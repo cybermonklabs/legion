@@ -73,8 +73,6 @@ func saysPossiblyDeliveredSQL(text string) string {
 	return `coalesce(` + text + ` like '%` + rolesend.PossiblyDeliveredWords + `%', false)`
 }
 
-// mayHaveReachedSQL is whether the attempt in the row named row may have reached a session: its error says so, or a
-// session reported it.
 func mayHaveReachedSQL(row string) string {
 	return `(` + saysPossiblyDeliveredSQL(row+".error") + ` or coalesce(` + row + `.error_author ->> 'kind' = 'session', false))`
 }
