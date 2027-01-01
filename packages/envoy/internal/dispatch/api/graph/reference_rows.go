@@ -95,6 +95,7 @@ func (s *Server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []GraphEdgeRead{}
 	}
+	nameEdgesAsAsked(items, query.Kind)
 	answer := referencedByRowsV2{
 		Node:    node,
 		Sources: make([]referencedBySourceRead, len(page.Sources)),
@@ -190,7 +191,7 @@ func referencedByListingOf(filter referencedByFilter, origins text.Origins) (ref
 	if filter.Surface == "" {
 		return refs.ReferencedByQuery{}, core.Errorf(apicode.InvalidQuery, "surface is required: header or details")
 	}
-	edgeKinds, named := refs.ReferencedByEdgeKinds(filter.Kind)
+	edgeKinds, named := refs.ReferencedByEdgeKinds(edgeKindsToRead(filter.Kind))
 	if !named {
 		return refs.ReferencedByQuery{}, core.Errorf(apicode.InvalidQuery, "kind is required: the edge kinds the page draws")
 	}

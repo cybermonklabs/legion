@@ -12,6 +12,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -28,10 +29,11 @@ func useTestBlockSchema(t testing.TB, value BlockSchema) {
 	t.Cleanup(restore)
 }
 
-// A block[] attribute's name is the kind of the links it makes, so it is one `?kind=` can name and
-// never a structural edge kind; its targets are types whose blocks the link graph holds; only it
-// carries targets. The shipped schema declares five: a plan task's serves, needs, attests and parent,
-// the first of which a check shares, and the shaped a decision and an ask share.
+// A block[] attribute's name is the kind of the links it makes, so it is one `?kind=` can name, and
+// a structural edge kind only where that kind declares the other pairs of ends it joins; its
+// targets are types whose blocks the link graph holds; only it carries targets. The shipped
+// schema declares five: a plan task's serves, needs, attests and parent, the first of which a check
+// shares, and the shaped a decision and an ask share.
 func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
 	wantKinds := []string{"attests", "needs", "parent", "serves", "shaped"}
 	if kinds := LinkKinds(); !slices.Equal(kinds, wantKinds) {
@@ -52,6 +54,7 @@ func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
 		"a name that is not lower case":            oneAttribute("Serves", pointer("requirement")),
 		"a name that is a structural kind":         oneAttribute("mentions", pointer("requirement")),
 		"a name that is the blocks' own kind":      oneAttribute("part_of", pointer("requirement")),
+		"a name with one pair of ends":             oneAttribute("blocked_by", pointer("requirement")),
 		"a target the schema does not declare":     oneAttribute("serves", pointer("nope")),
 		"a list item target":                       oneAttribute("serves", pointer("list_item")),
 		"a table cell target":                      oneAttribute("serves", pointer("table_cell")),
@@ -67,6 +70,27 @@ func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
 	}
 	if err := validateBlockSchema(blockPointerTestSchema(oneAttribute("serves", BlockAttributeSchema{Kind: BlockAttributeBlockList, Default: []string{}}))); err != nil {
 		t.Errorf("an empty default: %v, want valid", err)
+	}
+
+	needs := blockPointerTestSchema(oneAttribute("needs", pointer("requirement")))
+	if err := validateBlockSchema(needs); err != nil {
+		t.Errorf("a name whose structural edges join other ends: %v, want valid", err)
+	}
+	for kind, ends := range blockwire.GraphEdgeEnds {
+		pairs := map[blockwire.EdgeEnds]bool{}
+		for _, pair := range ends {
+			if pairs[pair] {
+				t.Errorf("kind %s declares the ends %+v twice", kind, pair)
+			}
+			pairs[pair] = true
+		}
+	}
+	declared := blockwire.GraphEdgeEnds["needs"]
+	blockwire.GraphEdgeEnds["needs"] = append(slices.Clone(declared), blockwire.EdgeEnds{From: "block", To: "block"})
+	err := validateBlockSchema(needs)
+	blockwire.GraphEdgeEnds["needs"] = declared
+	if err == nil {
+		t.Error("a name whose structural edges join a block to a block: the schema validates, want it refused")
 	}
 
 	twice := blockPointerTestSchema(nil)

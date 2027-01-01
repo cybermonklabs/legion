@@ -114,7 +114,7 @@ func GoingIssueValues(issue model.Issue, fields []string) map[string]json.RawMes
 	values := make(map[string]json.RawMessage, len(fields))
 	for _, field := range fields {
 		var value any
-		switch field {
+		switch goingplan.IssueField(field) {
 		case "title":
 			value = issue.Title
 		case "status":

@@ -925,6 +925,34 @@ func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 	}
 }
 
+func TestAnIssuesAnswerSaysWhatTheIssueNeedsUnderEitherName(t *testing.T) {
+	for _, tc := range []struct {
+		answer string
+		want   []string
+	}{
+		{`{"needs":["ACME-2"]}`, []string{"ACME-2"}},
+		{`{"needs":["ACME-2"],"blocked_by":["ACME-2"]}`, []string{"ACME-2"}},
+		{`{"needs":[],"blocked_by":["ACME-3"]}`, []string{}},
+		{`{"blocked_by":["ACME-3"]}`, []string{"ACME-3"}},
+		{`{"blocked_by":[]}`, []string{}},
+		{`{}`, nil},
+	} {
+		var row issueSummaryResponse
+		var issue issueResponse
+		var tree TreeIssue
+		for _, into := range []any{&row, &issue, &tree} {
+			if err := json.Unmarshal([]byte(tc.answer), into); err != nil {
+				t.Fatalf("read %s: %v", tc.answer, err)
+			}
+		}
+		for reader, got := range map[string][]string{"a list's row": row.summary().BlockedBy, "an issue": issue.issue().BlockedBy, "a tree's issue": tree.NeededIssues()} {
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s read from %s needs %#v, want %#v", reader, tc.answer, got, tc.want)
+			}
+		}
+	}
+}
+
 func TestReleaseClaimDeletesTheClaimUnderTheDaemonSession(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete || r.URL.EscapedPath() != "/api/v2/issues/LEGION-4/claim" {
