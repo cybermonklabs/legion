@@ -15,6 +15,7 @@ This package has no `AGENTS.md`.
   Many of the controls, including dialogs and popovers, wrap Base UI and share focus and layering behaviour.
   `EarlyDialogPopup` draws the frame of a dialog without Base UI, for an app that opens a dialog before the script that holds `DialogPopup` has come.
   The two take their look from `src/ui/dialog-look.ts`.
+  `EarlyPopoverPopup` is the same for a popover: it draws the frame of `PopoverPopup`, and the app places it and handles its focus and its keys.
   A pending or refused `Button` stays focusable and suppresses activation.
   A `Radio`, `Checkbox` or `Switch` is held by `aria-disabled` or `readOnly`, and a `Radio` also by a `readOnly` group: it stays focusable, keeps its choice, calls no `onClick` and submits no form.
 
