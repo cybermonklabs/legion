@@ -788,7 +788,7 @@ func TestAListingOfAProvedAttemptAndItsRerunListsNoJobsAsMainDoes(t *testing.T) 
 		}},
 		{"the backfill's listing", func(ctx context.Context, reconcile *Reconcile, settings DeliverySettings) error {
 			now := time.Now()
-			_, _, err := reconcile.backfillCheckWindow(ctx, "acme", "widgets", settings.DeployRepo, settings.PRChecksWorkflowPath, settings.Production(), now.Add(-time.Hour), now)
+			_, _, err := reconcile.backfillCheckWindow(ctx, "acme", "widgets", settings.DeployRepo, settings.PRChecksWorkflowPath, settings.Production(), now.Add(-time.Hour), now, nil)
 			return err
 		}},
 	} {

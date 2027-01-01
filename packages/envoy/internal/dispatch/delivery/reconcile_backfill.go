@@ -46,12 +46,31 @@ func (r *Reconcile) backfillChecksRuns(ctx context.Context, owner, repo string, 
 		}
 		since := progress.through
 		until := backfillWindowEnd(since, progress.beganAt)
-		through, held, err := r.backfillCheckWindow(ctx, owner, repo, repoFull, workflowPath, production, since, until)
+		taken, carried := r.takeBackfillCarry(scope, since)
+		var carry *backfillCarry
+		if carried {
+			carry = &taken
+		}
+		// keep puts back the carry this window took, so the next pass, whose backfill starts at
+		// since again, reads the same runs from it rather than listing the window again: after a
+		// window that fails, and after a window whose progress write fails, which leaves the
+		// progress at since as a failed window does. A window listed afresh has no carry to put
+		// back: after its progress write fails, the next pass lists it again, as main's next pass
+		// does after its own failed write, unless the window held at since and left its carry there.
+		keep := func() {
+			if carried {
+				taken.listedAt = r.clock.Now()
+				r.backfillCarry = &taken
+			}
+		}
+		through, held, err := r.backfillCheckWindow(ctx, owner, repo, repoFull, workflowPath, production, since, until, carry)
 		if err != nil {
+			keep()
 			warn("window", err, "window_start", formatWindowBound(since), "window_end", formatWindowBound(until))
 			return
 		}
 		if err := AdvanceBackfillProgress(ctx, r.pool, checksBackfillStep, scope, through); err != nil {
+			keep()
 			warn("record progress", err, "through", formatWindowBound(through))
 			return
 		}
@@ -85,7 +104,8 @@ func backfillWindowEnd(since, beganAt time.Time) time.Time {
 // run the backfill held at. The next pass of this Reconcile starts its backfill where it held
 // (since), stores these runs in place of listing the window again, and records the window's end
 // (until), so a held window costs main's one workflow-run listing. A pass that fails in the
-// window after taking its carry puts the carry back for the next pass.
+// window after taking its carry, or whose progress write after the window fails, puts the carry
+// back for the next pass (backfillChecksRuns).
 //
 // The carry lives in this process's memory alone, which is a named limit of INFRA-3663: only on
 // the failure path (the ordinary listing's 500, or another answer that is not final) plus a
@@ -129,22 +149,16 @@ func (r *Reconcile) takeBackfillCarry(scope string, since time.Time) (backfillCa
 // pass lists a run's jobs once, and no run of the window is passed over: a run the reconcile
 // listing failed on, or answered with no jobs, near the floor of that listing's range, is listed by
 // a later backfill as main's backfill lists it in the same pass. A window whose listing or whose
-// store fails answers an error, and the backfill tries it again in its next pass, as main's does;
-// a window read from a carry puts the carry back, so that pass reads the same runs again without
-// listing the window.
-func (r *Reconcile) backfillCheckWindow(ctx context.Context, owner, repo, repoFull, workflowPath string, production Production, since, until time.Time) (time.Time, bool, error) {
+// store fails answers an error, and the backfill tries it again in its next pass, as main's does.
+// carried, where it is not nil, is the carry of the window that starts at since
+// (takeBackfillCarry): the window stores its runs, up to its end, in place of listing them. Its
+// caller puts the carry back where the window fails or its progress write does
+// (backfillChecksRuns), so the next pass reads the same runs again without listing the window.
+func (r *Reconcile) backfillCheckWindow(ctx context.Context, owner, repo, repoFull, workflowPath string, production Production, since, until time.Time, carried *backfillCarry) (time.Time, bool, error) {
 	scope := runsProgressScope(repoFull, workflowPath)
 	var runs []FetchedRun
-	taken, carried := r.takeBackfillCarry(scope, since)
-	fail := func(err error) (time.Time, bool, error) {
-		if carried {
-			taken.listedAt = r.clock.Now()
-			r.backfillCarry = &taken
-		}
-		return since, false, err
-	}
-	if carried {
-		runs, until = taken.runs, taken.until
+	if carried != nil {
+		runs, until = carried.runs, carried.until
 	} else {
 		last := until.Add(-time.Second)
 		if last.Before(since) {
@@ -160,7 +174,7 @@ func (r *Reconcile) backfillCheckWindow(ctx context.Context, owner, repo, repoFu
 	}
 	skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, runs)
 	if err != nil {
-		return fail(fmt.Errorf("list PR-checks runs whose jobs the backfill skips: %w", err))
+		return since, false, fmt.Errorf("list PR-checks runs whose jobs the backfill skips: %w", err)
 	}
 	kept := oneCopyPerRun(runs)
 	heldAt, held := runListedThisPass(ctx, kept, skipJobs)
@@ -169,7 +183,7 @@ func (r *Reconcile) backfillCheckWindow(ctx context.Context, owner, repo, repoFu
 			continue
 		}
 		if err := r.storeListedCheckRun(ctx, owner, repo, repoFull, production, run, skipJobs, nil); err != nil {
-			return fail(fmt.Errorf("run %d: %w", run.RunID, err))
+			return since, false, fmt.Errorf("run %d: %w", run.RunID, err)
 		}
 	}
 	if !held {

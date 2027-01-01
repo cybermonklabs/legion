@@ -37,17 +37,27 @@ import (
 // 502 or 504, or one that ends in a network timeout (an error in whose chain Timeout() is true,
 // nettimeout.InChain, internal/nettimeout/nettimeout.go:5-20), is asked again after a back-off, up
 // to githubPageAttempts (3) requests in all (retryGitHubPage and askRetryableGitHubPage,
-// internal/dispatch/delivery/github_pages.go:15-19 and :57-81, reached through pageRetry at :37-41
-// from ListWorkflowRunJobs, internal/dispatch/delivery/github_runs.go:362-375). A request whose
-// answer timed out can have reached GitHub, so that retry can be charged, as main's is.
+// internal/dispatch/delivery/github_pages.go:15-19 and :73-97, reached through pageRetrySent at
+// :43-57 and askGitHubPage at :66-71 from listWorkflowRunJobs, github_runs.go:369-383; main's
+// github_pages.go:15-19 and :57-81, reached through pageRetry from ListWorkflowRunJobs). A request
+// whose answer timed out can have reached GitHub, so that retry can be charged, as main's is.
 //
 // The successor lists the run's jobs once in each pass until a listing gets a final answer: 404,
-// which marks the run, or 200 with every job of the run finished, which proves its stored jobs. A
-// listing that GitHub answers 500, which the client does not ask again, or 200 with no jobs, leaves
-// the run unmarked and unproved, so the next pass lists it again, as main's next pass lists any run
-// whose jobs listing failed or came back with no jobs. Main's successor lists none, because its
-// former holder's mark stands.
+// which marks the run, or a whole 200 made after the run ended, every job of which finished or
+// which lists no jobs at all, which proves its stored jobs (UpsertRunJobs). A listing that GitHub
+// answers 500, which the client does not ask again, leaves the run unmarked and unproved, so the
+// next pass lists it again, as main's next pass lists any run whose jobs listing failed. Main's
+// successor lists none, because its former holder's mark stands.
 const jobsListingsPerPass = 1
+
+// takeoverRunsPerPass is the number of PR-checks workflow-run listing requests that each pass of
+// main's successor sends in this test, where the former holder's mark makes it skip run 901: the
+// pass's workflow-run listing, one page since GitHub counts one run, and one page for each of its
+// backfill's backfillWindowsPerPass windows. No pass of this branch's successor sends more. A pass
+// that lists run 901's jobs without a final answer holds its backfill at the run
+// (backfillCheckWindow) after the backfill's first window, and the next pass reads that window's
+// runs from the carry and lists only the windows after it.
+const takeoverRunsPerPass = 1 + backfillWindowsPerPass
 
 // takeoverJobsRow is one way GitHub answers the successor's jobs listings of the run.
 type takeoverJobsRow struct {
@@ -55,8 +65,12 @@ type takeoverJobsRow struct {
 	// copies is how many times each workflow-run listing carries the run.
 	copies int
 	// first is the status GitHub answers the successor's first jobs request with, 0 for the 404
-	// every other jobs request gets; 200 answers it with no jobs.
+	// every other jobs request gets; 200 answers it with no jobs, or with unfinished's job.
 	first int
+	// unfinished answers the successor's first jobs request, a 200, with the run's one job not yet
+	// finished, and each later one of its jobs requests 200 with that job finished, in place of the
+	// 404.
+	unfinished bool
 	// timeout loses GitHub's answer to the successor's first jobs request on the way back: the
 	// request reached GitHub, which charged it, and the successor's client reads a network timeout.
 	timeout bool
@@ -65,6 +79,11 @@ type takeoverJobsRow struct {
 	rerun bool
 	// perPass is the successor's jobs requests in each of its three passes, each charged.
 	perPass [3]int
+	// runsPerPass is the successor's PR-checks workflow-run listing requests in each of its three
+	// passes, each at most takeoverRunsPerPass, main's.
+	runsPerPass [3]int
+	// proves is a final 200 in place of the 404: it proves the run's jobs, and no mark is written.
+	proves bool
 }
 
 // The jobs-unfetchable mark of a run is written under the reconcile lease's fence. So a former
@@ -75,9 +94,9 @@ type takeoverJobsRow struct {
 // installation access token of installation fake.installID, the credential whose rate limit the
 // listing spends. Each pass takes the lease again and advances its generation, so the three passes
 // are three takes of the lease. Each of them lists the workflow's runs and then backfills, and the
-// backfill's listing holds the run too. The successor's own mark is written under its current
-// fence, and that mark stops the later passes from listing the run's jobs again. The rows count
-// HTTP requests exactly:
+// backfill's listing holds the run too. The successor's own mark, or its proof of the run's jobs,
+// is written under its current fence, and stops the later passes from listing the run's jobs
+// again. The rows count HTTP requests exactly:
 //
 //   - one copy of the run, GitHub answering 404: one request, in the first pass;
 //   - the run listed twice in one workflow-run listing (a page shift), GitHub answering 404: still
@@ -87,36 +106,56 @@ type takeoverJobsRow struct {
 //     in the first pass, the one listing and the client's standard retry;
 //   - GitHub's answer to the successor's first jobs request lost to a network timeout, then 404:
 //     two requests in the first pass, the one listing and the client's standard retry;
-//   - GitHub answering the successor's first jobs request 500, or 200 with no jobs, and then 404:
-//     one request in the first pass, whose backfill lists no jobs of the run the pass listed, and
-//     one in the second pass, which lists the run again;
+//   - GitHub answering the successor's first jobs request 200 with no jobs: one request, in the
+//     first pass, whose answer is final and proves the run has no jobs, so no later pass lists
+//     them and no mark is written;
+//   - GitHub answering the successor's first jobs request 200 with the run's job unfinished, and
+//     later ones with it finished: one request in the first pass, whose answer is not final, so
+//     its backfill holds at the run, and one in the second pass, whose answer is final. This is
+//     the bound a 200 that is not final leaves: one listing in each pass until GitHub answers one
+//     whole, with every job finished, where main's successor lists none;
+//   - GitHub answering the successor's first jobs request 500, and then 404: one request in the
+//     first pass, whose backfill lists no jobs of the run the pass listed, and one in the second
+//     pass, which lists the run again;
 //   - GitHub answering the successor's first jobs request, of attempt 1, 500, and listing attempt 2
 //     after it, then answering 404: one request in the first pass, whose backfill lists no jobs of
 //     the run's attempt 2, and one in the second pass.
 //
+// Each row also counts the successor's PR-checks workflow-run listing requests in each pass
+// exactly, each at most main's takeoverRunsPerPass (25): 25 in each pass where a pass's jobs
+// listing gets a final answer; 2, 24 and 25 where the first pass's gets 500, or a 200 that is not
+// final, whose backfill holds at the run after its first window and whose next pass reads that
+// window from the carry.
+//
 // Fails on main's unfenced mark (the former holder's mark sticks, so the case does not occur), on
 // a mark that never sticks (the successor lists the jobs every pass), on a listing visited once
 // per copy of its run, on a backfill that lists the jobs of a run its pass listed, whether the
-// listing failed or came back with no jobs and whichever attempt it named, on a client that does
-// not ask a 502, a 504 or a timed-out request again, and on a retry of a 404. The former holder's
-// own count is not this bound: it lists the jobs once or more, as main's former holder does.
+// listing failed or GitHub answered it with jobs not final, and whichever attempt it named, on a
+// 200 with no jobs that proves nothing (the successor lists the jobs again in its second pass, and
+// its first backfill holds), on a client that does not ask a 502, a 504 or a timed-out request
+// again, and on a retry of a 404. The former holder's own count is not this bound: it lists the
+// jobs once or more, as main's former holder does.
 func TestATakeoverListsTheJobsOfARunWhoseMarkItsFormerHolderLostOnce(t *testing.T) {
 	t.Parallel()
+	final := [3]int{takeoverRunsPerPass, takeoverRunsPerPass, takeoverRunsPerPass}
+	held := [3]int{2, takeoverRunsPerPass - 1, takeoverRunsPerPass}
 	for _, row := range []takeoverJobsRow{
-		{name: "one copy of the run, answered 404", copies: 1, perPass: [3]int{jobsListingsPerPass, 0, 0}},
-		{name: "the run listed twice, answered 404", copies: 2, perPass: [3]int{jobsListingsPerPass, 0, 0}},
+		{name: "one copy of the run, answered 404", copies: 1, perPass: [3]int{jobsListingsPerPass, 0, 0}, runsPerPass: final},
+		{name: "the run listed twice, answered 404", copies: 2, perPass: [3]int{jobsListingsPerPass, 0, 0}, runsPerPass: final},
 		{name: "one copy of the run, answered 502 then 404", copies: 1, first: http.StatusBadGateway,
-			perPass: [3]int{2 * jobsListingsPerPass, 0, 0}},
+			perPass: [3]int{2 * jobsListingsPerPass, 0, 0}, runsPerPass: final},
 		{name: "one copy of the run, answered 504 then 404", copies: 1, first: http.StatusGatewayTimeout,
-			perPass: [3]int{2 * jobsListingsPerPass, 0, 0}},
+			perPass: [3]int{2 * jobsListingsPerPass, 0, 0}, runsPerPass: final},
 		{name: "one copy of the run, its answer lost to a network timeout, then 404", copies: 1, timeout: true,
-			perPass: [3]int{2 * jobsListingsPerPass, 0, 0}},
+			perPass: [3]int{2 * jobsListingsPerPass, 0, 0}, runsPerPass: final},
 		{name: "one copy of the run, answered 500 then 404", copies: 1, first: http.StatusInternalServerError,
-			perPass: [3]int{jobsListingsPerPass, jobsListingsPerPass, 0}},
-		{name: "one copy of the run, answered 200 with no jobs then 404", copies: 1, first: http.StatusOK,
-			perPass: [3]int{jobsListingsPerPass, jobsListingsPerPass, 0}},
+			perPass: [3]int{jobsListingsPerPass, jobsListingsPerPass, 0}, runsPerPass: held},
+		{name: "one copy of the run, answered 200 with no jobs", copies: 1, first: http.StatusOK, proves: true,
+			perPass: [3]int{jobsListingsPerPass, 0, 0}, runsPerPass: final},
+		{name: "one copy of the run, answered 200 with its job unfinished, then with it finished", copies: 1, first: http.StatusOK, unfinished: true, proves: true,
+			perPass: [3]int{jobsListingsPerPass, jobsListingsPerPass, 0}, runsPerPass: held},
 		{name: "attempt 1 answered 500, attempt 2 listed after it, then 404", copies: 1, first: http.StatusInternalServerError, rerun: true,
-			perPass: [3]int{jobsListingsPerPass, jobsListingsPerPass, 0}},
+			perPass: [3]int{jobsListingsPerPass, jobsListingsPerPass, 0}, runsPerPass: held},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -157,9 +196,17 @@ func measureTakeoverJobsListings(t *testing.T, row takeoverJobsRow) {
 	isRunsListing := func(r *http.Request) bool {
 		return strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/actions/workflows/") && strings.HasSuffix(r.URL.Path, "/runs")
 	}
+	isChecksRunsListing := func(r *http.Request) bool {
+		return isRunsListing(r) && strings.HasSuffix(r.URL.Path, "/pr-checks.yml/runs")
+	}
 	var successorGitHub http.HandlerFunc = fake.mux.ServeHTTP
+	firstJobs := noJobsListing
+	if row.unfinished {
+		successorGitHub = answerEvery(isJobsListing, finishedJobListing, successorGitHub)
+		firstJobs = unfinishedJobListing
+	}
 	if row.first != 0 {
-		successorGitHub = answerFirst(isJobsListing, row.first, successorGitHub)
+		successorGitHub = answerFirst(isJobsListing, row.first, firstJobs, successorGitHub)
 	}
 	if row.rerun {
 		successorGitHub = afterFirst(isJobsListing, func() { reran.Store(true) }, successorGitHub)
@@ -174,7 +221,7 @@ func measureTakeoverJobsListings(t *testing.T, row takeoverJobsRow) {
 	formerJobs := &requestTally{match: isJobsListing, installation: fake.installID}
 	formerHandle, formerEntered, releaseFormer := holdFirstRequest(isJobsListing, formerJobs.count(fake.mux.ServeHTTP))
 	successorJobs := &requestTally{match: isJobsListing, installation: fake.installID}
-	successorRuns := &requestTally{match: isRunsListing, installation: fake.installID}
+	successorRuns := &requestTally{match: isChecksRunsListing, installation: fake.installID}
 	successorHandle, successorEntered, releaseSuccessor := holdFirstRequest(isRunsListing, successorRuns.count(successorJobs.count(successorGitHub)))
 	wait := githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))
 	successorOptions := []githubapp.Option{wait}
@@ -233,15 +280,17 @@ func measureTakeoverJobsListings(t *testing.T, row takeoverJobsRow) {
 			run, formerSent.sent, formerRan, formerCause, formerMarked, duty.ErrFenced)
 	}
 
-	// Each successor pass ran: it recorded its attempt at reading GitHub, and it listed the runs,
-	// run 901 among them.
+	// Each successor pass ran: it recorded its attempt at reading GitHub, and it sent exactly the
+	// PR-checks workflow-run listing requests its row names, never more than main's.
+	var runsSent [3]int
 	requirePassListedRuns := func(n, runsBefore int) {
 		t.Helper()
 		recorded := reads.take()
 		listed := successorRuns.snapshot().sent - runsBefore
-		if len(recorded) != 1 || listed < 1 {
-			t.Errorf("the successor's pass %d recorded %d attempts at reading GitHub and listed the runs %d times; want one attempt and at least one listing",
-				n, len(recorded), listed)
+		runsSent[n-1] = listed
+		if len(recorded) != 1 || listed != row.runsPerPass[n-1] || listed > takeoverRunsPerPass {
+			t.Errorf("the successor's pass %d recorded %d attempts at reading GitHub and sent %d PR-checks workflow-run listing requests; "+
+				"want one attempt and exactly %d requests, at most main's %d", n, len(recorded), listed, row.runsPerPass[n-1], takeoverRunsPerPass)
 		}
 	}
 	var sent [3]int
@@ -256,13 +305,22 @@ func measureTakeoverJobsListings(t *testing.T, row takeoverJobsRow) {
 		sent[n-1] = successorJobs.snapshot().sent - jobsBefore
 	}
 	got := successorJobs.snapshot()
-	t.Logf("TAKEOVER-JOBS-LISTINGS run %d, %s: former holder %d; successor %v over 3 passes that listed the runs %d times (%d charged, %d signed with installation %d's token)",
-		run, row.name, formerSent.sent, sent, successorRuns.snapshot().sent, got.charged, got.installationSigned, fake.installID)
+	t.Logf("TAKEOVER-JOBS-LISTINGS run %d, %s: former holder %d; successor %v over 3 passes whose PR-checks runs listings were %v requests, main's %d each (%d charged, %d signed with installation %d's token)",
+		run, row.name, formerSent.sent, sent, runsSent, takeoverRunsPerPass, got.charged, got.installationSigned, fake.installID)
 	if want := row.perPass[0] + row.perPass[1] + row.perPass[2]; sent != row.perPass || got.charged != want {
 		t.Errorf("after the takeover the successor's three passes sent %v requests for the jobs of run %d (%d charged), want exactly %v (%d charged)",
 			sent, run, got.charged, row.perPass, want)
 	}
-	if !runJobsUnfetchable(t, ctx, pool, "acme/widgets", run) {
+	marked := runJobsUnfetchable(t, ctx, pool, "acme/widgets", run)
+	var proved bool
+	if err := pool.QueryRow(ctx, `select jobs_final_digest is not null from delivery_runs where repo = 'acme/widgets' and run_id = $1`, run).Scan(&proved); err != nil {
+		t.Fatalf("read the proof of run %d's jobs: %v", run, err)
+	}
+	switch {
+	case row.proves && (marked || !proved):
+		t.Errorf("after the successor's passes, run %d is marked jobs-unfetchable %t and its jobs are proved %t; want no mark and its final 200's proof of no jobs",
+			run, marked, proved)
+	case !row.proves && !marked:
 		t.Errorf("after the successor's passes, run %d has no jobs-unfetchable mark; want the successor's own mark, written under its current fence", run)
 	}
 	if got.installationSigned != got.sent {
@@ -271,18 +329,38 @@ func measureTakeoverJobsListings(t *testing.T, row takeoverJobsRow) {
 	}
 }
 
+// noJobsListing, unfinishedJobListing and finishedJobListing are 200 answers to a listing of run
+// 901's jobs: no jobs, its one job not yet finished, and that job finished.
+const (
+	noJobsListing        = `{"total_count":0,"jobs":[]}`
+	unfinishedJobListing = `{"total_count":1,"jobs":[{"name":"build","status":"in_progress","started_at":"2024-01-01T02:01:00Z"}]}`
+	finishedJobListing   = `{"total_count":1,"jobs":[{"name":"build","status":"completed","conclusion":"success","started_at":"2024-01-01T02:01:00Z","completed_at":"2024-01-01T02:09:00Z"}]}`
+)
+
 // answerFirst answers the first request that match accepts with status, and every other request as
-// next does. A 200 is a listing of no jobs; any other status is a server error.
-func answerFirst(match func(*http.Request) bool, status int, next http.HandlerFunc) http.HandlerFunc {
+// next does. A 200 carries listing; any other status is a server error.
+func answerFirst(match func(*http.Request) bool, status int, listing string, next http.HandlerFunc) http.HandlerFunc {
 	var answered atomic.Bool
 	return func(w http.ResponseWriter, r *http.Request) {
 		if match(r) && answered.CompareAndSwap(false, true) {
 			w.WriteHeader(status)
 			if status == http.StatusOK {
-				_, _ = w.Write([]byte(`{"total_count":0,"jobs":[]}`))
+				_, _ = w.Write([]byte(listing))
 				return
 			}
 			_, _ = w.Write([]byte(`{"message":"Server Error"}`))
+			return
+		}
+		next(w, r)
+	}
+}
+
+// answerEvery answers each request that match accepts 200 with listing, and every other request
+// as next does.
+func answerEvery(match func(*http.Request) bool, listing string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if match(r) {
+			_, _ = w.Write([]byte(listing))
 			return
 		}
 		next(w, r)

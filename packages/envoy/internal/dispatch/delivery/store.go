@@ -612,14 +612,24 @@ func listedAfterEnd(attempt *int, whole bool) JobsListing {
 	return listing
 }
 
-const runJobsDigest = `(select sha256(convert_to(jsonb_agg(jsonb_build_array(
+// runJobsDigest is the digest of a run's stored jobs, of the empty list where it stores none: a
+// final listing of no jobs (UpsertRunJobs) proves the run has none, as a final listing of jobs
+// proves those. A digest of stored jobs is the same as main's, whose digest of no jobs is null.
+const runJobsDigest = `(select sha256(convert_to(coalesce(jsonb_agg(jsonb_build_array(
 		j.name, extract(epoch from j.started_at), extract(epoch from j.completed_at),
-		j.conclusion, j.apply_step, j.apply_step_conclusion) order by j.name collate "C")::text, 'UTF8'))
+		j.conclusion, j.apply_step, j.apply_step_conclusion) order by j.name collate "C"), '[]'::jsonb)::text, 'UTF8'))
 	from delivery_run_jobs j where j.repo = r.repo and j.run_id = r.run_id)`
 
+// UpsertRunJobs stores a listing of a run's jobs. A whole listing made after the run ended is final
+// where every job it lists finished, or where it lists none: GitHub answered 200 with a total of no
+// jobs for an attempt that had ended, so none of that attempt is still to come. A final listing
+// proves the stored jobs (jobs_final_attempt, jobs_final_digest), so a later listing of the run's
+// attempt skips its jobs (ListRunIDsSkippingJobs). Main proves no listing of no jobs, and lists
+// that run's jobs again in each pass that lists the run; a listing of none still leaves
+// jobs_complete false, as on main.
 func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, attempt *int, jobs []DeliveryRunJob, listing JobsListing) error {
 	complete := jobsComplete(jobs)
-	final := listing.afterEnd && !listing.short && complete
+	final := listing.afterEnd && !listing.short && (complete || len(jobs) == 0)
 	type foldedJob struct {
 		name                                       string
 		startedAt, completedAt                     *time.Time
