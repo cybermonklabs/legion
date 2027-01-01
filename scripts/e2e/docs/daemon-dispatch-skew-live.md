@@ -3,7 +3,7 @@
 The launcher of `//scripts/skew-live:daemon_dispatch_skew_live_test`, a large Bazel test tagged `requires-docker`, which runs in main's full run with the rest of `//...`.
 It runs [`daemon-dispatch-skew.sh`](daemon-dispatch-skew.md) twice against a scratch PostgreSQL in the Job's test Docker:
 the pass arm runs one named database test, which must pass, and the failure arm runs a selector that matches no test, which the script must reject.
-[The skew script's page](daemon-dispatch-skew.md#the-manual-bazel-test) gives the commands that make the test's two inputs and the flags of its Job.
+[The skew script's page](daemon-dispatch-skew.md#the-bazel-test) lists the pages of the test's parts.
 
 ## Before the test starts
 

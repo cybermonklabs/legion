@@ -85,9 +85,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   That action runs the pinned GNU tar binary without the package's shell wrapper and keys on `host-runtime.json`, the Debian repository's record of the libraries resolved on the Bazel client.
   The execution image supplies the dynamic loader and shared libraries.
 
-  Register `pmdoc_comparison_proxy` and `skew_packs` (`bazel/skew_packs.bzl`) after the existing `use_repo_rule` declarations in `MODULE.bazel` to preserve their canonical repository names.
+  Register `pmdoc_comparison_proxy` after the existing `use_repo_rule` declarations in `MODULE.bazel` to preserve its canonical repository name.
   Bazel 8.9 assigns those names in declaration order.
-  Moving either of them ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
+  Moving it ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
 
 - `go_sdk` is the same Go SDK with no module source, no `//:go_work` and no caches of its own: a target that loads or builds packages with it sets `GOCACHE`, `GOMODCACHE` and `GOPATH` under `TEST_TMPDIR`, or also names `go_stdlib`, which sets all three.
   Without them, `ci` hands the test the runner's own caches.

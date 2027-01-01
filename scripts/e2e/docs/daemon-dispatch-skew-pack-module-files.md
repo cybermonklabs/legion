@@ -1,7 +1,7 @@
 # daemon-dispatch-skew-pack-module-files.sh
 
 Write the Go module files of the one commit in a skew pack, so that each pack's build reads the modules its own commit pins.
-The repository rule `skew_packs` (`bazel/skew_packs.bzl`) runs it on each pack of `//scripts/skew-live:daemon_dispatch_skew_live_test`, with the commit and root tree that its `SKEW_PACK_PINS` names for the pack, the host's `git` and the host-compatible Go SDK:
+[`fetch-daemon-dispatch-skew-pack.sh`](fetch-daemon-dispatch-skew-pack.md), in the `SkewPack` action of each pack of `//scripts/skew-live:daemon_dispatch_skew_live_test`, runs it with the commit and root tree that `scripts/skew-live/BUILD.bazel` pins for the pack, the declared `git` and the Go SDK of `rules_go`'s toolchain:
 
 ```sh
 scripts/e2e/daemon-dispatch-skew-pack-module-files.sh <pack> <commit> <tree> <output-directory> <go> <import-daemon-dispatch-skew-pack.sh>
@@ -22,7 +22,7 @@ A `use` path that is absolute, leaves the tree, or holds a `\` or a `"` fails.
 The script prints `<commit> <tree>`, and the repository rule fails unless that is the pin it passed.
 A failure prints `skew pack modules:` and the reason, and exits 1.
 
-The repository rule then passes the files to `fetch_go_module_proxy` (`bazel/go/module_proxy.bzl`), which downloads the modules they name with `bazel/go/module-proxy.sh` in its workspace mode and archives them as a `GOPROXY=file://` tree, the target `@daemon_dispatch_skew_packs//:<pack>-modules`.
+The fetch script then downloads the modules they name with `bazel/go/module-proxy.sh` in its workspace mode and archives them, and the target `//scripts/skew-live:<pack>-modules` unpacks them as a `GOPROXY=file://` tree.
 go checks each download against the commit's `go.sum` and `go.work.sum` files, and module-proxy.sh fails on a zip that those files do not pin.
 So each module zip in the tree is one that the commit pins, with the bytes it pins.
 A `.mod` file that those files do not pin, go checks against the public checksum database during the fetch, and the tree keeps it.

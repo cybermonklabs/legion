@@ -92,28 +92,20 @@ The worker image holds no Docker, and the Job does not run a test whose every Ba
 The Job supplies the pool's NATS server.
 A test of a published release runs on the Job's own image helper, which runs the nats-server the Job staged and refuses, by name, a request for any other release.
 
-## The manual Bazel test
+## The Bazel test
 
-`//scripts/skew-live:daemon_dispatch_skew_live_test` is a manual target for an isolated `--grade-docker` Job.
-It is in a package of its own, `scripts/skew-live`, so that loading `//scripts` does not evaluate the `@daemon_dispatch_skew_packs` repository.
-It runs this script twice against a PostgreSQL in the Job's test Docker, with the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` and the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2`:
+`//scripts/skew-live:daemon_dispatch_skew_live_test` is a large test tagged `requires-docker`, which main's full run runs with the rest of `//...`.
+It runs this script twice against a PostgreSQL in the isolated test Docker, with the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` and the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2`:
 once with one named database test, which must pass, and once with a selector that matches no test, which the script must reject.
-The two commits reach the Job as two staged inputs named `daemon-pack` and `dispatch-pack`.
-From a local clone that has the two commits and their trees, make the input files with these commands.
-
-```sh
-scripts/e2e/make-daemon-dispatch-skew-pack.sh . a8d1243215896292303a83ca01ebe3213e20485f daemon-pack
-scripts/e2e/make-daemon-dispatch-skew-pack.sh . 05cdb479489f0cb6fca2362c549173e3d85161d2 dispatch-pack
-sha256sum daemon-pack dispatch-pack
-```
-
-Stage the packs as immutable objects and pass `--input "daemon-pack=$daemon_object#$daemon_generation@$daemon_sha256"` and `--input "dispatch-pack=$dispatch_object#$dispatch_generation@$dispatch_sha256"` to the Job.
-Use `--mem 32Gi --shm 1Gi` for the test container and its shared memory: the launcher refuses to run unless the memory limit of its container's cgroup is 32 GiB.
+The two commits are the build targets `//scripts/skew-live:daemon-pack` and `//scripts/skew-live:dispatch-pack`, which fetch each commit by its ID from GitHub.
+The launcher refuses to run unless the memory limit of its container's cgroup is 32 GiB.
 These pages describe the parts of the test:
 
 - [`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md), the target's launcher, which guards the container's memory, runs both arms, checks what each arm leaves behind and keeps the evidence.
 
 - [`daemon-dispatch-skew-docker.sh`](daemon-dispatch-skew-docker.md), the `docker` that the launcher puts first on `PATH`, which checks the limits of the script's Postgres and reads the server without `docker exec`.
+
+- [`fetch-daemon-dispatch-skew-pack.sh`](fetch-daemon-dispatch-skew-pack.md), which fetches one pinned commit and the Go modules it pins.
 
 - [`make-daemon-dispatch-skew-pack.sh`](make-daemon-dispatch-skew-pack.md), which makes a pack of one commit and its tree.
 
@@ -121,7 +113,7 @@ These pages describe the parts of the test:
 
 - [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md), which selects the named test's passing event from go test's JSON output.
 
-- [`daemon-dispatch-skew-pack-module-files.sh`](daemon-dispatch-skew-pack-module-files.md), which takes the module files of a pack's commit, from which the test's repository rule makes the Go modules that the commit pins.
+- [`daemon-dispatch-skew-pack-module-files.sh`](daemon-dispatch-skew-pack-module-files.md), which takes the module files of a pack's commit, from which the fetch script downloads the Go modules that the commit pins.
 
 - [`daemon-dispatch-skew-go-failures.sh`](daemon-dispatch-skew-go-failures.md), which writes each arm's record of failed tests, builds and packages.
 
