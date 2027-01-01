@@ -719,6 +719,73 @@ test("a topic has the time of the line that left it last", () => {
   ]).toEqual([undefined, T0 + 1, T0 + 3, T0 + 1, undefined, T0 + 1, T0 - HOUR, T0 + 1, undefined]);
 });
 
+test("a topic that is saved again keeps the time of the first line since it was last left, and has that of the newest ask beside it", () => {
+  const T = "notifications.team.deploys";
+  const follow = { operation: "change", added: { topics: [T] }, removed: {} };
+  const leave = { operation: "change", added: {}, removed: { topics: [T] } };
+  const timesAfter = (...payloads: readonly object[]) => {
+    const lines = payloads.map((payload, index) =>
+      JSON.stringify({
+        format: 1,
+        required: true,
+        ...BINDING,
+        recordedAt: T0 + index,
+        id: `record-${index}`,
+        kind: "follow-change",
+        payload,
+      })
+    );
+    const { addedAt, askedAt, lastAskAt } = savedFollows(found(projectRecords(BINDING, lines)));
+    return [addedAt, askedAt, lastAskAt].map((times) => times.get(T));
+  };
+  expect(timesAfter(follow, follow)).toEqual([T0, T0, T0 + 1]);
+  expect(timesAfter(follow, leave, follow, follow)).toEqual([T0 + 2, T0 + 2, T0 + 3]);
+});
+
+test("a topic that a follow saved has the time of that line until a position saves its time", () => {
+  const T = "notifications.team.deploys";
+  const follow = { operation: "change", added: { topics: [T] }, removed: {} };
+  const leave = { operation: "change", added: {}, removed: { topics: [T] } };
+  const position = { consumer: "stream", sequence: 1, follows: { [T]: 5 } };
+  const change = { id: "change-1", topic: T, kind: "follow" };
+  const datedBy = (...payloads: readonly object[]) =>
+    savedFollows(
+      found(
+        projectRecords(
+          BINDING,
+          payloads.map((payload, index) =>
+            JSON.stringify({
+              format: 1,
+              required: true,
+              ...BINDING,
+              recordedAt: T0 + index,
+              id: `record-${index}`,
+              kind: "operation" in payload ? "follow-change" : "relay-position",
+              payload,
+            })
+          )
+        )
+      )
+    ).askedAt.get(T);
+  expect({
+    follow: datedBy(follow),
+    dated: datedBy(follow, position),
+    left: datedBy(follow, leave),
+    again: datedBy(follow, position, leave, follow),
+    takeover: datedBy({ operation: "replace", topics: [T] }),
+    fromTheRow: datedBy({ ...follow, rowTaken: true }),
+    native: datedBy({ ...follow, native: { changes: [change] } }),
+  }).toEqual({
+    follow: T0,
+    dated: undefined,
+    left: undefined,
+    again: T0 + 3,
+    takeover: undefined,
+    fromTheRow: undefined,
+    native: undefined,
+  });
+});
+
 describe("the names that the agent asked for", () => {
   const TOPIC = "notifications.team.deploys";
   const WIDE = `${TOPIC}.>`;

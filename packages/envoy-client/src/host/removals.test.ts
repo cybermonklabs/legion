@@ -10,9 +10,10 @@ import {
   roleClaimMayLand,
   type UnsubscribeInput,
 } from "../transport";
-import { FollowedTopics, removalTopics } from "./followed-topics";
+import { FollowedTopics, NO_ASKS, removalTopics } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import {
+  type FollowLists,
   type FollowPayload,
   type HostRecord,
   hostRecord,
@@ -63,9 +64,9 @@ function viewOf(records: readonly HostRecord[]): RecordView {
   if (view.kind !== "found") throw new Error(`no records: ${view.kind}`);
   return view.value;
 }
-const followRecord = (topics: readonly string[], asked: readonly string[] = []) => {
+const followRecord = (topics: readonly string[], asked: readonly string[] = [], at = T0) => {
   const change = { operation: "change", added: { topics, asked }, removed: {} } as const;
-  return hostRecord(BINDING, "follow-change", change, T0);
+  return hostRecord(BINDING, "follow-change", change, at);
 };
 
 const followRecords = (
@@ -74,6 +75,7 @@ const followRecords = (
 ): FollowRecords => ({
   binding: BINDING,
   now: () => T0,
+  lastAsks: () => NO_ASKS,
   inOrder: (write) => write(),
   saved: async () => savedFollows(viewOf(records)).state,
   current: async () => savedFollows(viewOf(records)),
@@ -383,7 +385,7 @@ describe("an unsubscribe request", () => {
       f.follow(TOPIC);
       f.records.push(followRecord([], [ISSUE]));
       const removals = createRemovals(f.host);
-      if (isAfterTheWideForm) await removals.carryOut({ ...REQUEST, askedAt: HOUR_MS });
+      if (isAfterTheWideForm) await removals.carryOut({ ...REQUEST, askedAt: T0 + HOUR_MS });
       await removals.carryOut({ eventId: "dispatch-8", topics: [ISSUE], askedAt: -HOUR_MS });
       expect(f.followed).toEqual(new Set(isAfterTheWideForm ? [ISSUE] : [ISSUE, TOPIC]));
     }
@@ -526,6 +528,18 @@ describe("an unsubscribe request", () => {
     expect([...second.followed]).toEqual(kept);
     expect(savedFollows(viewOf(first.records)).state?.topics).toEqual(kept);
     expect(second.steps).toEqual([]);
+  });
+
+  test("that another process of the session carried out first ends no topic that was asked for here after it", async () => {
+    const first = removalHost();
+    const second = removalHost(undefined, first.records);
+    for (const { follow } of [first, second]) follow(TOPIC);
+    second.turns.follow([TOPIC], T0 + 2 * HOUR_MS);
+    for (const { host } of [first, second]) {
+      await createRemovals(host).carryOut({ ...REQUEST, askedAt: T0 + HOUR_MS });
+      await settled();
+    }
+    expect([first, second].map(({ followed }) => [...followed])).toEqual([[], [TOPIC]]);
   });
 
   test("that another process of the session carried out leaves the time of a follow that the records hold again, so an older request leaves it too", async () => {
@@ -1242,6 +1256,20 @@ test("a removal that ends after a newer one of its topic leaves the newer one's 
   expect([TOPIC, TEAM].map(waiting.isOvertaken)).toEqual([true, false]);
 });
 
+test("a topic that the other process follows too keeps what this one was asked for, until this one leaves it", () => {
+  const turns = createTopicTurns(() => T0);
+  const seen = () => [turns.ownAskAt(TOPIC, 50), turns.isFollowedAfter(TOPIC, 90_000)];
+  turns.follow([TOPIC], 100_000);
+  turns.takeOver(TOPIC, 10);
+  const own = seen();
+  turns.remove([TOPIC]);
+  turns.takeOver(TOPIC, 10);
+  expect([own, seen()]).toEqual([
+    [100_000, true],
+    [undefined, false],
+  ]);
+});
+
 describe("the save of a request", () => {
   const followed = followRecord([TOPIC]);
   const { records } = removalClaim(BINDING, { ...REQUEST, state: "taken-out" }, T0);
@@ -1261,7 +1289,7 @@ describe("the save of a request", () => {
     ["is saved, where Dispatch's clock is ahead", T0 + HOUR_MS, T0],
     ["is saved, where it does not say when it was asked for", undefined, T0],
   ])("ends its topics at the time at which it %s", async (_when, askedAt, leftAt) => {
-    const saved: HostRecord[] = [followed];
+    const saved: HostRecord[] = [followRecord([TOPIC], [], T0 - 2 * HOUR_MS)];
     const records = followRecords(saved, (batch) => saved.push(...batch));
     await createFollowWriter(records).claim({ ...REQUEST, askedAt });
     expect(savedFollows(viewOf(saved)).leftAt.get(TOPIC)).toBe(leftAt);
@@ -1296,9 +1324,11 @@ describe("the save of a request", () => {
 describe("the save of a list beside another process of the session", () => {
   function beside(...topics: readonly string[]) {
     const saved: HostRecord[] = [followRecord(topics)];
+    const turns = createTopicTurns(() => T0);
     let writes: Promise<unknown> = Promise.resolve();
     const writer = createFollowWriter({
       ...followRecords(saved, (batch) => saved.push(...batch)),
+      lastAsks: () => turns.lastAsks(),
       saved: async (known) => known ?? { topics: [...topics] },
       inOrder(write) {
         const written = writes.then(write);
@@ -1307,12 +1337,19 @@ describe("the save of a list beside another process of the session", () => {
       },
     });
     const read = () => writer.takeChanges(() => ({ topics: [] }));
-    const other = (kind: "added" | "removed", topic: string) => {
-      const lists = { added: {}, removed: {}, [kind]: { topics: [topic] } };
+    const other = (kind: "added" | "removed", topic: string, names: FollowLists = {}) => {
+      const lists = { added: {}, removed: {}, [kind]: { topics: [topic], ...names } };
       const change: FollowPayload = { operation: "change", ...lists };
       saved.push(hostRecord(BINDING, "follow-change", change, T0));
     };
-    return { writer, read, other, topics: () => savedFollows(viewOf(saved)).state?.topics };
+    return {
+      writer,
+      turns,
+      read,
+      other,
+      lines: () => saved.map(({ payload }) => payload),
+      topics: () => savedFollows(viewOf(saved)).state?.topics,
+    };
   }
 
   test("leaves a topic that a read before it finds, where the list was made before that read", async () => {
@@ -1329,6 +1366,19 @@ describe("the save of a list beside another process of the session", () => {
     other("added", TEAM);
     await writer.save({ topics: [TOPIC, OTHER_TOPIC] });
     expect(topics()).toEqual([TOPIC, TEAM, OTHER_TOPIC]);
+  });
+
+  test("leaves the topic of a wide form that it ends out of its line where the other one was asked for it by name, which an older build needs", async () => {
+    const { writer, turns, other, topics, lines } = beside(ISSUE, TOPIC);
+    other("added", ISSUE, { asked: [ISSUE] });
+    turns.remove([ISSUE, TOPIC], [TOPIC]);
+    await writer.save({ topics: [], unfollowed: [ISSUE, TOPIC] });
+    expect(lines().at(-1)).toEqual({
+      operation: "change",
+      added: { unfollowed: [TOPIC] },
+      removed: { topics: [TOPIC] },
+    });
+    expect(topics()).toEqual([ISSUE]);
   });
 
   test("gives its line the time at which the save was asked for, where the save waits", async () => {

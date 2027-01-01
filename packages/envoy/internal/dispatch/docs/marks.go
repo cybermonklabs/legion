@@ -472,6 +472,21 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 	return kind, nil
 }
 
+func withWrittenBlockIDs(before, after *pmdoc.Node) *pmdoc.Node {
+	after = after.Clone()
+	first := 0
+	for first < len(before.Children) && first < len(after.Children) &&
+		before.Children[first].EqualWithBlockIDs(after.Children[first]) {
+		first++
+	}
+	last, behind := len(after.Children)-1, len(before.Children)-1
+	for last >= first && behind >= first && before.Children[behind].EqualWithBlockIDs(after.Children[last]) {
+		last, behind = last-1, behind-1
+	}
+	pmdoc.StampMissingBlockIDs(after, after.Children[first:last+1]...)
+	return after
+}
+
 const refusedUnshown = "something that the suggestion does not show, such as other words or a picture, stands between its words, " +
 	"and accepting it would remove that"
 

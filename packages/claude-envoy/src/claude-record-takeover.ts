@@ -3,6 +3,7 @@ import { constants } from "node:fs"
 import { open, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import { type LastAsks, NO_ASKS } from "@legion/envoy-client/host/followed-topics"
 import { decideDelivery, type HandledIdentity, namesOf } from "@legion/envoy-client/host/identity"
 import {
   computeLegacyTakeover,
@@ -25,6 +26,7 @@ import {
 import { createFollowWriter, type FollowWriter } from "@legion/envoy-client/host/removals"
 import {
   relayPosition,
+  type SavedFollows,
   savedFollows,
   withoutEmptyTopics,
 } from "@legion/envoy-client/host/saved-follows"
@@ -467,9 +469,12 @@ export async function takeOverClaudeRecords(options: {
   }
 }
 
-export function claudeRecordReplay(view: RecordView): ReplayStateFile {
-  const { state = { topics: [] }, position = { follows: {} } } = savedFollows(view)
-  return { ledger: [], state, consumer: position }
+export type RestoredFollows = ReplayStateFile & Partial<Pick<SavedFollows, "lastAskAt">>
+
+export function claudeRecordReplay(view: RecordView): RestoredFollows {
+  const { state = { topics: [] }, position, askedAt, lastAskAt } = savedFollows(view)
+  const follows = { ...position?.follows, ...Object.fromEntries(askedAt) }
+  return { ledger: [], state, consumer: { ...position, follows }, lastAskAt }
 }
 
 export interface RecordStateWriter extends ReplayStateWriter {
@@ -480,6 +485,7 @@ export function claudeRecordStateWriter(
   runtime: ClaudeRecordRuntime,
   restored: ReplayStateFile,
   earlier: Promise<void> = Promise.resolve(),
+  lastAsks: () => LastAsks = () => NO_ASKS,
 ): RecordStateWriter {
   let newest = restored.consumer
   let saved = JSON.stringify(newest)
@@ -495,6 +501,7 @@ export function claudeRecordStateWriter(
   const follows = createFollowWriter({
     binding: runtime.binding,
     now: runtime.now,
+    lastAsks,
     inOrder: write,
     saved: async (known) => known ?? restored.state,
     current: async () => savedFollows(await runtime.read()),
@@ -506,6 +513,7 @@ export function claudeRecordStateWriter(
   return {
     ledger: ({ state }) => follows.save({ ...state, topics: rememberedTopics(state?.topics) }),
     takeChanges: follows.takeChanges,
+    followAlways: follows.followAlways,
     claimRemoval: follows.claim,
     consumer(snapshot) {
       newest = snapshot

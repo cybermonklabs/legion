@@ -19,6 +19,12 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   While a message waits for that, the server reads its own session every 250 ms.
   After those 10 s the message waits for the mod's next connection or the next of the reads every 5 s.
   A mod that is gone for two looks in a row is given up, and each message that it took and did not answer goes back; a command or a side question ends without an answer.
+  Each question of the mod to its server has 10 s for an answer, and the poll that waits for the server's requests has 15 s, since the server holds it for up to 5 s (`exchange` in `hooks/mod.ts`).
+  Events without an answer go again under the same number, and the server takes a number of one mod once (`takenBatches` in `src/mod-link.ts`).
+  It answers a repeat as taken before it asks whether it still serves that mod, since a refused batch goes again under a new number.
+  One batch is out at a time, also when the mod looks for its server again, since the server drops a number below the last one that it took.
+  After a poll without an answer the mod polls again under the same number, and the server gives it that number's open requests again (`handedOut`).
+  The mod still runs what a late answer brings, and each request once.
   Claude Code gives the plugin no process number, so a mod and its server find each other through session ids alone.
   Three rules make them meet again once both name the same session, whichever way they got there:
 
@@ -551,16 +557,23 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   It does so before each registration, at a follow, and before it answers `done` for a message on a topic that it does not follow.
   An unsubscribe does not read the list first, since one that waits can be overtaken by a stop, a move or a newer follow: it ends at once what the process holds, and the other process takes that over at its next read.
   So where the other process has followed a topic that this one has not read yet, an unsubscribe of it here leaves it in both, and the answer names it only where this one was following it too.
-  Where the other process was asked by name for a topic that this one holds only through its wide form, and this one has not read that yet, an unsubscribe of the wide form here ends the topic in both.
-  Each of the two can happen for at most one heartbeat while the list can be read, and while it cannot, until it answers again.
+  That can happen for at most one heartbeat while the list can be read, and while it cannot, until it answers again.
+  Where the other process was asked by name for a topic that this one holds only through its wide form, an unsubscribe of the wide form here leaves the topic in both, also where this one has not read that yet.
+  This one then takes the topic up again at its next read, and its answer still names the topic as removed.
   A follow asked for after the other one's unsubscribe wins, whichever is saved first.
-  An unsubscribe that waits for an older save of its list counts from the end of that save.
+  So does one asked for after a removal by Dispatch was, whichever process that removal reaches first, and also where both end before they read the list again.
+  An unsubscribe counts from its ask too, also where it waits for an older save of its list.
+  Where the other process ends a topic between a follow here and its answer, that answer refuses the topic and says why, so no agent reads that it follows a topic that is gone.
   A start and a heartbeat read the list once more after the listener's row, so a topic that the other process followed in between is not taken off.
   A topic that is taken over has the follow time of the process that was asked for it first, or a message from between the two follows would be answered and not shown.
+  Where this process was asked first and the other one saved its later follow before, this one counts from its own ask, but the saved time stays that of the other one, and the next start counts from it.
   That process saves the topic before the time, so until the time is there, the other one judges by the time of the topic's saved line, and leaves the topic out of each position that it saves.
+  A start that finds no such time takes that of the line too (`askedAt` in `savedFollows`), and saves it, since the process that was asked can have ended between the two saves.
+  It does so only for a line that a follow saved: a topic from the listener's row, from an older release's files or from the native path can be followed since before its line, so it counts as followed since always.
   While the list cannot be read, a process that runs or starts registers what it has in memory, and takes off the row only what it still owes an unsubscribe for.
   A message on a topic that it does not follow then waits as each followed message does, and a stop or a move to another session gives it back to the listener.
-  While the native path stands, the process makes none of these reads, since each registration reads the list there itself (`takeSaved` in `src/native-channel.ts`).
+
+- While the native path stands, a process reads the list of a session with two processes only at a registration (`takeSaved` in `src/native-channel.ts`).
   A registration decides what it follows by one read, since a topic that the other process leaves between two reads would be followed again.
   Where a change waits, it reads the list once before that too, to see whether the change still counts.
   The first read on a path ends each topic that left the saved list since this process last read or wrote it, and no topic that was never saved.

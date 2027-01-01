@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_HEARTBEAT_MS } from "@legion/envoy-client/envoy-settings";
 import { relayPosition } from "@legion/envoy-client/host/saved-follows";
@@ -758,6 +758,62 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   );
 
+  test.each([
+    ["the agent unsubscribes its wide form through the other one", "stays", false, true],
+    ["a person removes its wide form through the other one", "stays", true, true],
+    ["the agent unsubscribes both of its forms through the other one", "ends", false, false],
+  ])(
+    "a topic that one process was asked for by its name, where %s, %s for the next start",
+    async (_what, _end, isRemoval, stays) => {
+      const sessionID = "ses_rows_named_elsewhere";
+      const topic = "notifications.dispatch.issue.INFRA-92";
+      const wide = `${topic}.>`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 92 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const open = (name: string) =>
+        opened(processes, processes.start(name, { offset: 1_000 }), { sessionID, entries });
+      const ask = (host: PiHost, tool: string, topics: readonly string[]) =>
+        acted(scheduler, host, `${tool} ${topics}`, () => host.tool(tool, { topics }));
+      const first = await open("p1");
+      await ask(first, "envoy_subscribe", [wide]);
+      const second = await open("p2");
+      await ask(second, "envoy_subscribe", [topic]);
+      await scheduler.advance(10_000);
+      if (isRemoval) {
+        await scheduler.inject("p1:removal", () =>
+          dispatchRemoval(first, "rows-named-elsewhere", 9, first.process.now(), [wide])
+        );
+        await takeEveryFrame(scheduler, first);
+        await scheduler.settle();
+      } else await ask(first, "envoy_unsubscribe", stays ? [wide] : [wide, topic]);
+      for (const { process } of [first, second]) {
+        await scheduler.settle();
+        processes.kill(process);
+      }
+      await scheduler.settle();
+      const third = await open("p3");
+      try {
+        const followed = await scheduler.settled("p3's followed topics", third.followed());
+        const saved = savedIn(entries);
+        expect({
+          saved: [topic, wide].filter((each) => saved.state?.topics.includes(each)),
+          owed: saved.state?.unfollowed,
+          followed: [topic, wide].filter((each) => followed.includes(each)),
+          row: [topic, wide].filter((each) => registered(listener, sessionID, each)),
+        }).toEqual({
+          saved: stays ? [topic] : [],
+          owed: undefined,
+          followed: stays ? [topic] : [],
+          row: stays ? [topic] : [],
+        });
+      } finally {
+        await scheduler.settled("p3's shutdown", third.shutdown());
+      }
+    }
+  );
+
   test("a topic that a person took off through one process and another one followed again before it was killed stays on the row, and the first sends no second unsubscribe", async () => {
     const sessionID = "ses_rows_followed_after_removal";
     const topic = "notifications.dispatch.issue.INFRA-93";
@@ -795,6 +851,89 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     } finally {
       await scheduler.settled("p2's shutdown", remover.shutdown());
     }
+  });
+
+  describe("a removal by Dispatch that comes late, while one of two processes is asked again for a topic that both follow", () => {
+    const FIRST = 0;
+    const SECOND = 1;
+    const removedLate = async (
+      wasAskedFirst: boolean,
+      reaches: readonly number[],
+      reachesNextStart = false
+    ) => {
+      const sessionID = `ses_rows_late_${wasAskedFirst}_${reaches.join("_")}`;
+      const topic = "notifications.dispatch.issue.INFRA-94";
+      const label = `${sessionID}-mail`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 94 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const saved = { sessionID, entries };
+      const follow = (host: PiHost) =>
+        acted(scheduler, host, "follow", () => host.tool("envoy_subscribe", { topics: [topic] }));
+      const first = await opened(processes, processes.start("p1", { offset: 1_000 }), saved);
+      await follow(first);
+      const second = await opened(processes, processes.start("p2", { offset: 2_000 }), saved);
+      const hosts = [first, second];
+      await scheduler.advance(10_000);
+      if (wasAskedFirst) await follow(second);
+      await scheduler.advance(10_000);
+      const removedAt = first.process.now();
+      await scheduler.advance(10_000);
+      if (!wasAskedFirst) await follow(second);
+      await scheduler.advance(10_000);
+      const remove = async (host: PiHost) => {
+        await scheduler.inject(`${host.process.name}:removal`, () =>
+          dispatchRemoval(host, "rows-late-removal", 9, removedAt, [topic])
+        );
+        await takeEveryFrame(scheduler, host);
+        await scheduler.settle();
+      };
+      for (const each of reaches) await remove(hosts[each] as PiHost);
+      for (const { process } of hosts) {
+        await scheduler.settle();
+        processes.kill(process);
+      }
+      const third = await opened(processes, processes.start("p3", { offset: 1_000 }), saved);
+      try {
+        if (reachesNextStart) await remove(third);
+        const seen = await seenOf(processes, listener, third, entries, [topic]);
+        mail(third, label, 10, third.process.now(), topic);
+        await takeEveryFrame(scheduler, third);
+        const shown = third.fixture.deliveries.filter((delivery) =>
+          JSON.stringify(delivery).includes(label)
+        ).length;
+        return { seen: seen[topic], shown };
+      } finally {
+        await scheduler.settled("p3's shutdown", third.shutdown());
+      }
+    };
+    const ORDERS = [
+      ["the other one and then this one", [FIRST, SECOND]],
+      ["this one and then the other one", [SECOND, FIRST]],
+      ["the other one alone", [FIRST]],
+    ] as const;
+
+    test.each(ORDERS)(
+      "leaves the topic at the next start where it was asked for before that, and reaches %s",
+      async (_, reaches) => {
+        expect(await removedLate(false, reaches)).toEqual({ seen: [true, true, true], shown: 1 });
+      }
+    );
+
+    test.each(ORDERS)(
+      "ends the topic at the next start where it was asked for after that, and reaches %s",
+      async (_, reaches) => {
+        expect(await removedLate(true, reaches)).toEqual({ seen: [false, false, false], shown: 0 });
+      }
+    );
+
+    test.each([
+      ["leaves the topic where it was asked for before that", false, [true, true, true], 1],
+      ["ends the topic where it was asked for after that", true, [false, false, false], 0],
+    ] as const)("%s, and reaches only the next start", async (_, wasAskedFirst, seen, shown) => {
+      expect(await removedLate(wasAskedFirst, [], true)).toEqual({ seen: [...seen], shown });
+    });
   });
 
   test("a topic that the lost first try of a follow puts back on the row, after its second try was answered and the topic was unfollowed, is taken out again", async () => {
@@ -3828,7 +3967,7 @@ describe("the saved time of a follow", () => {
 describe("a topic that is asked for again after a person asked to remove it", () => {
   const topic = "notifications.dispatch.issue.INFRA-99";
 
-  test("the removal ends it where it arrives only after a restart, and the agent is shown the removal", async () => {
+  test("the topic stays where the removal arrives only after a restart, and the agent is shown the removal", async () => {
     const sessionID = "ses_rows_asked_again";
     const label = "rows-asked-again-removal";
     const listener = createListenerModel();
@@ -3868,7 +4007,7 @@ describe("a topic that is asked for again after a person asked to remove it", ()
         shown: second.fixture.deliveries.filter((delivery) =>
           JSON.stringify(delivery).includes(label)
         ).length,
-      }).toEqual({ restored: true, followed: false, row: false, shown: 1 });
+      }).toEqual({ restored: true, followed: true, row: true, shown: 1 });
     } finally {
       await scheduler.settled("p2's shutdown", second.shutdown());
     }
@@ -4250,6 +4389,58 @@ describe("a session whose messages envoy-agent brought before, and whose plugin 
     };
   };
 
+  test("what another process is asked for while the plugin makes its list new counts at the next start, also for a topic that the agent left there", async () => {
+    const sessionID = "ses_rows_way_beside";
+    const AGAIN = "notifications.team.rows-way-again";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 145 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    let asks = 0;
+    const ask = (host: PiHost, tool: string, topic: string) => {
+      asks += 1;
+      return acted(scheduler, host, `${tool} ${asks}`, () => host.tool(tool, { topics: [topic] }));
+    };
+    const start = (name: string, offset: number) =>
+      booted(processes, processes.start(name, { offset }), { sessionID, entries });
+    const { host: first, started } = await start("p1", 1_000);
+    await scheduler.settled("p1's session start", started);
+    for (const topic of [KEPT, LEFT, AGAIN]) await ask(first, "envoy_subscribe", topic);
+    await scheduler.advance(10_000);
+    const file = join(scratch(), "envoy-asked.json");
+    writeFileSync(file, JSON.stringify({ topics: [], leaving: [AGAIN] }));
+    utimesSync(file, first.process.now() / 1_000, first.process.now() / 1_000);
+    process.env.ENVOY_ASKED_FILE = file;
+    await scheduler.advance(10_000);
+    const reading = listener.holdNext(
+      ({ process, op }) => process === "p2" && op === "read",
+      "before-apply"
+    );
+    const { host: second, started: making } = await start("p2", 2_000);
+    await reading.reached;
+    for (const topic of [NEW, AGAIN]) await ask(first, "envoy_subscribe", topic);
+    await ask(first, "envoy_unsubscribe", LEFT);
+    reading.release();
+    await scheduler.settled("p2's session start", making);
+    for (const { process } of [first, second]) {
+      await scheduler.settle();
+      processes.kill(process);
+    }
+    await scheduler.settle();
+    const { host: third, started: again } = await start("p3", 3_000);
+    await scheduler.settled("p3's session start", again);
+    try {
+      expect(await seenOf(processes, listener, third, entries, [...ALL, AGAIN])).toEqual({
+        [KEPT]: STAYS,
+        [LEFT]: GONE,
+        [NEW]: STAYS,
+        [AGAIN]: STAYS,
+      });
+    } finally {
+      await scheduler.settled("p3's shutdown", third.shutdown());
+    }
+  });
+
   test("a topic that the agent left there does not come back, one that it followed there stays and its mail shows, and a later start keeps what the agent did since", async () => {
     const sessionID = "ses_rows_way_back";
     const { listener, entries, processes, scheduler, fileNow, start } = returning(
@@ -4376,6 +4567,54 @@ describe("a session whose messages envoy-agent brought before, and whose plugin 
       });
     } finally {
       await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
+  test("where the listener answers only a later try, a follow in this process waits for its list, and what another process was asked for before that counts at the next start", async () => {
+    const sessionID = "ses_rows_way_own_words";
+    const OWN = "notifications.team.rows-way-own";
+    const { listener, entries, processes, scheduler, start } = returning(
+      sessionID,
+      147,
+      { topics: [] },
+      [KEPT]
+    );
+    const file = process.env.ENVOY_ASKED_FILE;
+    process.env.ENVOY_ASKED_FILE = undefined;
+    const { host: first, started } = await start("p1", 1_000);
+    await scheduler.settled("p1's session start", started);
+    process.env.ENVOY_ASKED_FILE = file;
+    let isDown = true;
+    listener.holdEvery(
+      ({ process, op }) => process === "p2" && op === "read" && isDown,
+      "before-apply",
+      (hold) => hold.fail(503)
+    );
+    const { host: second, started: making } = await start("p2", 2_000);
+    await scheduler.settled("p2's session start", making);
+    await acted(scheduler, first, "follow", () => first.tool("envoy_subscribe", { topics: [NEW] }));
+    const { pending: own } = await act(scheduler, second, "own follow", () =>
+      second.tool("envoy_subscribe", { topics: [OWN] })
+    );
+    await scheduler.settle();
+    const meanwhile = savedIn(entries).state?.topics.includes(OWN);
+    isDown = false;
+    await onItsClock(scheduler, second, "own follow", own);
+    for (const { process } of [first, second]) {
+      await scheduler.settle();
+      processes.kill(process);
+    }
+    await scheduler.settle();
+    const { host: third, started: again } = await start("p3", 3_000);
+    await scheduler.settled("p3's session start", again);
+    try {
+      const seen = await seenOf(processes, listener, third, entries, [KEPT, NEW, OWN]);
+      expect({ meanwhile, seen }).toEqual({
+        meanwhile: false,
+        seen: { [KEPT]: STAYS, [NEW]: STAYS, [OWN]: STAYS },
+      });
+    } finally {
+      await scheduler.settled("p3's shutdown", third.shutdown());
     }
   });
 

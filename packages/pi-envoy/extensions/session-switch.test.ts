@@ -7,6 +7,7 @@ import {
   mockScheduledTimers,
 } from "@legion/envoy-client/test/harness-scheduler";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
+import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { EnvoyModule } from "../test/envoy-module";
 import { useExtensionHarness } from "../test/extension-harness";
@@ -19,6 +20,7 @@ mockScheduledTimers();
 const entry: EnvoyModule = await import("./envoy.ts?session-switch");
 
 useExtensionHarness();
+restoreEnvironment(["ENVOY_ROLE_TOPICS"]);
 
 type World = Awaited<ReturnType<typeof switchWorld>>;
 
@@ -478,9 +480,11 @@ describe("topics that only the listener's list names", () => {
 
   const outageWorld = (
     A: string,
-    isOut: (arrival: { readonly op: string; readonly process: string }) => boolean
+    isOut: (arrival: { readonly op: string; readonly process: string }) => boolean,
+    roleTopics?: Readonly<Record<string, readonly string[]>>
   ) =>
     switchWorld(entry, A, {
+      ...(roleTopics === undefined ? {} : { roleTopics }),
       entries: [recordEntry(A, "follow-change", { operation: "replace", topics: [U] })],
       before(listener) {
         listener.seedRow(A, [U, LISTED]);
@@ -556,6 +560,40 @@ describe("topics that only the listener's list names", () => {
       follows: [await w.follows(U), await w.follows(LISTED), await w.follows(MISTYPED)],
     }).toEqual({ before: [MISTYPED], after: [], asked: 1, follows: [true, true, false] });
     await w.stop();
+  });
+
+  test("a topic of the session's role that the agent names in an unsubscribe before the list is read is not owed, and the next start asks the listener for no removal of it", async () => {
+    const ROLE = "switch-reviewer";
+    const ROLE_TOPIC = "notifications.team.switch-role";
+    let isOut = true;
+    const w = await outageWorld("ses_list_role_topic", (arrival) => isOut && reads(arrival), {
+      [ROLE]: [ROLE_TOPIC],
+    });
+    await w.role(ROLE);
+    await unfollows(w, ROLE_TOPIC);
+    const before = {
+      owed: owedIn(w),
+      isFollowed: await w.follows(ROLE_TOPIC),
+      isRegistered: w.listener.row(w.A)?.topics.includes(ROLE_TOPIC),
+      isListRead: await w.follows(LISTED),
+    };
+    w.processes.kill(w.host.process);
+    isOut = false;
+    const since = w.mark();
+    const next = await w.next(w.A, w.entries);
+    await w.beat("p2");
+    expect({
+      before,
+      isAskedToRemove: w.asked("unsubscribe", ROLE_TOPIC, w.A, since),
+      isFollowed: [await w.follows(ROLE_TOPIC, next), await w.follows(LISTED, next)],
+      isRegistered: w.listener.row(w.A)?.topics.includes(ROLE_TOPIC),
+    }).toEqual({
+      before: { owed: [], isFollowed: true, isRegistered: true, isListRead: false },
+      isAskedToRemove: false,
+      isFollowed: [true, true],
+      isRegistered: true,
+    });
+    await w.stop(next);
   });
 
   test("a topic that one process leaves before its read of the list, and that a second live process of the session follows, is back on the row at the second one's next registration", async () => {

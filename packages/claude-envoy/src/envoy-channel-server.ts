@@ -66,6 +66,7 @@ import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-clie
 import {
   type FollowTool,
   followRefusal,
+  LEFT_ELSEWHERE,
   NO_LONGER_LISTED,
   RefusedFollows,
   type SubscribeAnswer,
@@ -277,6 +278,7 @@ import {
 import {
   claudeRecordReplay,
   claudeRecordStateWriter,
+  type RestoredFollows,
   takeOverClaudeRecords,
 } from "./claude-record-takeover"
 import {
@@ -3765,6 +3767,24 @@ function installRelay(
     topicTurns.remove(noLongerFollowed(topics, (topic) => userTopics.has(topic)))
   }
 
+  const unlessLeft = async (save: Promise<unknown>): Promise<string | undefined> =>
+    await Promise.race([
+      save.then(() => undefined, messageFor),
+      vars.saveRefused.promise,
+      vars.sessionLeft.promise.then(() => "this session was left"),
+    ])
+
+  const saveRepeatedFollows = async (
+    topics: readonly string[],
+    named: readonly string[],
+    askedAt: number,
+  ): Promise<string | undefined> => {
+    const { stateWriter } = vars
+    if (vars.native?.stands() === true || stateWriter?.followAlways === undefined) return undefined
+    if (topics.length === 0) return undefined
+    return await unlessLeft(stateWriter.followAlways(topics, named, askedAt))
+  }
+
   const takeSavedFollows = async (): Promise<string | undefined> => {
     const { stateWriter } = vars
     const takeChanges = stateWriter?.takeChanges
@@ -3787,17 +3807,18 @@ function installRelay(
       const left = again.filter((topic) => leftAt.get(topic) !== undefined)
       relay?.unfollow(left)
       for (const topic of left) relay?.adoptFollows([topic], askOf(topic) ?? askedAt)
-      endFollows(gone.filter((topic) => !again.includes(topic)))
+      const ended = gone.filter((topic) => !again.includes(topic))
+      refusedFollows.refuse(ended, LEFT_ELSEWHERE)
+      endFollows(ended)
       takeOverFollows(added.topics ?? [], since)
       const unopened = vars.unopened?.sessionID === identity.id ? vars.unopened : undefined
+      const ownAsks = topicTurns.lastAsks()
       for (const topic of [...(added.topics ?? []), ...dated].filter((each) =>
         userTopics.has(each),
       )) {
-        const at = since.get(topic) ?? 0
+        const at = Math.min(since.get(topic) ?? 0, ownAsks.at(topic) ?? Number.POSITIVE_INFINITY)
         topicTurns.takeOver(topic, at)
-        if (unopened !== undefined) {
-          unopened.snapshot.follows[topic] = Math.min(unopened.snapshot.follows[topic] ?? at, at)
-        }
+        if (unopened !== undefined) unopened.snapshot.follows[topic] = at
         relay?.adoptFollows([topic], at)
         relay?.dateFollow(topic, at)
       }
@@ -3805,20 +3826,17 @@ function installRelay(
       void ledger.followedChanged()
       return { topics: again, asked: userTopics.asked().filter((topic) => again.includes(topic)) }
     }
-    return await Promise.race([
-      takeChanges(take).then(() => undefined, messageFor),
-      vars.saveRefused.promise,
-      vars.sessionLeft.promise.then(() => "this session was left"),
-    ])
+    return await unlessLeft(takeChanges(take))
   }
 
   function dropFromTopicsAndRegistry(
     topics: readonly string[],
     unregistered: readonly string[] = topics,
     exactShortKeys: readonly string[] = [],
+    named: readonly string[] = topics,
   ): Promise<void> {
     dropFromTopics(topics)
-    topicTurns.remove(topics)
+    topicTurns.remove(topics, named)
     if (unregistered.length === 0 && exactShortKeys.length === 0) return Promise.resolve()
     const sessionID = identity.id
     return serialized(() => {
@@ -4056,6 +4074,7 @@ function installRelay(
     renewRelayEpoch,
     followedTopics,
     refusedFollows,
+    saveRepeatedFollows,
     takeSavedFollows,
     takeOverFollows,
     endFollows,
@@ -4084,6 +4103,7 @@ function installRecordRestore(
     showStatus,
     ledger,
     userTopics,
+    topicTurns,
     deliveryReply,
     tellAnswer,
     bridgeQueue,
@@ -4158,7 +4178,7 @@ function installRecordRestore(
     earlier?: Promise<void>,
   ): ReplayStateWriter => {
     const { sessionId } = active.binding
-    const writer = claudeRecordStateWriter(active, replay, earlier)
+    const writer = claudeRecordStateWriter(active, replay, earlier, () => topicTurns.lastAsks())
     vars.replayWriters.set(sessionId, writer)
     vars.stateWriter = writer
     vars.removals?.end()
@@ -4193,7 +4213,7 @@ function installRecordRestore(
   const restoreRecords = async (
     config: NonNullable<DispatchSessionOptions["hostRecords"]>,
     sessionId: string,
-  ): Promise<ReplayStateFile | undefined> => {
+  ): Promise<RestoredFollows | undefined> => {
     const binding = { sessionId, journalId: sessionId }
     const left = vars.replayWriters.get(sessionId)
     if (openedFor !== sessionId) outages.get(sessionId)?.sessionChanged()
@@ -4346,7 +4366,7 @@ function installRecordRestore(
       ])
       if (isLate) void moving.then(() => recordDelivery?.showOwed()).catch(() => undefined)
     }
-    const replay = left?.state() ?? claudeRecordReplay(view)
+    const replay: RestoredFollows = left?.state() ?? claudeRecordReplay(view)
     followRecords(active, view, replay, left?.idle())
     return replay
   }
@@ -4375,7 +4395,7 @@ function installDeliveryOpening(
     releaseAtListener,
     restoreRecords,
   } = scope
-  const restoreReplay = async (sessionId: string): Promise<ReplayStateFile> => {
+  const restoreReplay = async (sessionId: string): Promise<RestoredFollows> => {
     const unsaved = vars.replayWriters.get(sessionId)
     if (unsaved !== undefined) {
       vars.stateWriter = unsaved
@@ -4409,7 +4429,8 @@ function installDeliveryOpening(
       if (userTopics.has(topic)) continue
       userTopics.add(topic)
       followedTopics.follow(topic)
-      topicTurns.follow([topic], replay.consumer?.follows[saved] ?? 0)
+      const since = replay.consumer?.follows[saved] ?? 0
+      topicTurns.follow([topic], Math.max(since, replay.lastAskAt?.get(topic) ?? 0))
     }
     userTopics.ask(replay.state?.asked ?? [])
     vars.unopened = {
@@ -5457,6 +5478,7 @@ function nativeChannelHost(
   scope: NativeHostScope,
 ): NativeChannelHost {
   const { vars, identity, sessionStderr, deliveryReply, userTopics, followedTopics } = scope
+  const { topicTurns } = scope
   const { closingRelays, ledger, refusedFollows, watchConnection } = scope
   const log = (line: string): void => sessionStderr(`envoy-channel: ${line}\n`)
   return {
@@ -5554,6 +5576,7 @@ function nativeChannelHost(
       scope.endFollows(topics)
     },
     knownTopics: () => vars.stateWriter?.knownTopics?.() ?? [],
+    lastAsks: () => topicTurns.lastAsks(),
     asked: () => userTopics.asked(),
     asks: (names) => void userTopics.ask(names),
     pathMoved: scope.requestHeartbeat,
@@ -5642,6 +5665,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     renewRelayEpoch,
     followedTopics,
     refusedFollows,
+    saveRepeatedFollows,
     takeSavedFollows,
     dropFromTopicsAndRegistry,
     releaseAtListener,
@@ -5978,11 +6002,17 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         }
         vars.native?.changed(requested, "follow")
         const waiting = vars.native?.waiting()
-        const isSavedAgain = fresh.length === requested.length || (await reading) === undefined
+        let isSavedAgain = fresh.length === requested.length || (await reading) === undefined
         if (fresh.length < requested.length && isSavedAgain) {
           waiting?.savedIn(vars.stateWriter?.knownTopics?.() ?? [])
         }
         let isSaved = !isChanged || (await ledger.followedChanged())
+        if (isSavedAgain && identity.id === sessionID) {
+          const repeated = requested.filter(
+            (topic) => !fresh.includes(topic) && userTopics.has(topic) && !asked.isOvertaken(topic),
+          )
+          isSavedAgain = (await saveRepeatedFollows(repeated, topics, askedAt)) === undefined
+        }
         if (vars.relay?.sessionID === sessionID) {
           const kept = fresh.filter((topic) => userTopics.has(topic) && !asked.isOvertaken(topic))
           vars.relay.delivery.adoptFollows(kept, askedAt)
@@ -6036,10 +6066,12 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       const unregistered = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
       const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()]
       vars.native?.changed(unregistered, "unfollow")
-      const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered, exactShortKeys).then(
-        () => undefined,
-        messageFor,
-      )
+      const unsubscribing = dropFromTopicsAndRegistry(
+        removed,
+        unregistered,
+        exactShortKeys,
+        topics,
+      ).then(() => undefined, messageFor)
       const isSaved = await ledger.followedChanged(unregistered, exactShortKeys)
       const error = await unsubscribing
       return unsubscribeAnswer({

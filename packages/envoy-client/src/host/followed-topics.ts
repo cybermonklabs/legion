@@ -14,6 +14,28 @@ export function endedTopics(
   );
 }
 
+export interface LastAsks {
+  at(topic: string): number | undefined;
+  newest(topic: string): number | undefined;
+  goesAlong(topic: string): boolean;
+}
+
+export const NO_ASKS: LastAsks = {
+  at: () => undefined,
+  newest: () => undefined,
+  goesAlong: () => false,
+};
+
+export function keptByName(
+  asked: Iterable<string>,
+  goesAlong: LastAsks["goesAlong"]
+): (topic: string) => boolean {
+  const names = new Set(asked);
+  return (topic) =>
+    goesAlong(topic) &&
+    topicForms(normalizeSubscriptionTopic(topic)).some((form) => names.has(form));
+}
+
 export function noLongerFollowed(
   topics: readonly string[],
   isFollowed: (topic: string) => boolean

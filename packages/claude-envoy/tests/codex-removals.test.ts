@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "@legion/envoy-client/host/follows"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
@@ -21,7 +22,7 @@ const TEAM = "notifications.team.deploys"
 const OTHER_TEAM = "notifications.team.reviews"
 const ALICE = { kind: "user", id: "alice" }
 
-const removal = (): RelayedFrame => ({
+const removal = (askedAt = Date.now()): RelayedFrame => ({
   subject: legacyAgentSubject(THREAD),
   payload: JSON.stringify({
     event_id: EVENT,
@@ -35,7 +36,7 @@ const removal = (): RelayedFrame => ({
     payload: JSON.stringify({
       issue_key: "CORE-2",
       type: "subscription.removed",
-      created_at: new Date().toISOString(),
+      created_at: new Date(askedAt).toISOString(),
       actor: ALICE,
       payload: { session_id: THREAD, by: ALICE, topics: [TOPIC] },
     }),
@@ -90,6 +91,33 @@ test("a topic that one of two Codex programs on a thread left is not put back by
     run.registrations.slice(before).filter(({ instance }) => instance !== first?.instance)
   await run.until("two registrations of the second program", () => later().length > 1)
   expect(later().at(-1)?.topics).not.toContain(TEAM)
+})
+
+// SLOW(>=2s): two real Codex programs start one after the other, and the second reads the saved list only at its own heartbeat
+test("a removal from before one of two Codex programs on a thread was asked for the topic again, which reaches the other one first, ends it in neither", async () => {
+  useRowGuard(ROW_MS)
+  const run = openConversation(THREAD, { follows: FORMS })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const beside = await run.startBeside(journal, { ENVOY_HEARTBEAT_MS: "800" })
+  await beside("envoy_subscribe", { topics: [TOPIC] })
+  beside.signal("SIGSTOP")
+  run.send(removal(Date.now() - 2 * FOLLOW_CLOCK_ALLOWANCE_MS))
+  await run.until("the report", () => run.unsubscribeReports.length > 0)
+  beside.signal("SIGCONT")
+  const [first] = run.registrations
+  const before = run.registrations.length
+  const isOfFirst = ({ instance }: { readonly instance: string }) => instance === first?.instance
+  const since = (isFirst: boolean) =>
+    run.registrations.slice(before).filter((each) => isOfFirst(each) === isFirst)
+  await run.until("two registrations of the second program", () => since(false).length > 1)
+  const count = since(true).length
+  await run.until("two more registrations of the first one", () => since(true).length > count + 1)
+  expect([true, false].map((isFirst) => forms(since(isFirst).at(-1)?.topics))).toEqual([
+    FORMS,
+    FORMS,
+  ])
+  expect(run.releases).not.toContain(RELEASE)
 })
 
 async function cutOff() {

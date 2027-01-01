@@ -321,7 +321,11 @@ export function stepOfNews(
   for (const { id, topic, wasFollowed } of native.changes.values())
     if (wasFollowed === true && closed.has(topic)) answered.add(id);
   const made = news.changes ?? [];
-  const unanswered = [...made, ...native.changes.values()].filter(({ id }) => !answered.has(id));
+  const followedAgain = followedSinceTheirEnd(view);
+  const standing = [...native.changes.values()].filter(
+    ({ topic, kind }) => kind === "follow" || !followedAgain.has(normalizeSubscriptionTopic(topic))
+  );
+  const unanswered = [...made, ...standing].filter(({ id }) => !answered.has(id));
   const takenOff = new Set(news.takenOff.map(({ topic }) => topic));
   const ended = new Set([...news.refused.map(({ topic }) => topic), ...takenOff]);
   const listed = new Set(list?.topics);
@@ -415,13 +419,21 @@ export function stepOfWishes(
 const normalized = (topics: Iterable<string>): ReadonlySet<string> =>
   new Set([...topics].map(normalizeSubscriptionTopic));
 
+function followedSinceTheirEnd(view: RecordView): ReadonlySet<string> {
+  const isFollowed = normalized(savedFollows(view).state?.topics ?? []);
+  const ended = [...newestChanges(view).values()].filter(({ kind }) => kind === "unfollow");
+  return new Set(
+    [...normalized(ended.map(({ topic }) => topic))].filter((topic) => isFollowed.has(topic))
+  );
+}
+
 export function notAtEnvoy(
   view: RecordView,
   list: Pick<NativeList, "topics"> | undefined = view.native.list
 ): readonly string[] {
   if (list === undefined) return [];
   const { sessionId } = view.binding;
-  const known = normalized([...list.topics, ...newestChanges(view).keys()]);
+  const known = normalized(followed(list.topics, newestChanges(view).values()));
   return (savedFollows(view).state?.topics ?? []).filter(
     (topic) =>
       !known.has(normalizeSubscriptionTopic(topic)) &&
@@ -431,11 +443,12 @@ export function notAtEnvoy(
 }
 
 export function answeredByListener(
-  { native }: RecordView,
+  view: RecordView,
   topics: Iterable<string>
 ): NativeSessionPayload | undefined {
-  const settled = normalized(topics);
-  const answered = [...native.changes.values()].flatMap(({ id, topic }) =>
+  const followedAgain = followedSinceTheirEnd(view);
+  const settled = new Set([...normalized(topics)].filter((topic) => !followedAgain.has(topic)));
+  const answered = [...view.native.changes.values()].flatMap(({ id, topic }) =>
     settled.has(normalizeSubscriptionTopic(topic)) ? [id] : []
   );
   return answered.length === 0 ? undefined : { answered };

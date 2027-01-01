@@ -26,6 +26,7 @@ import { readRoleCopy } from "../native/read-copy";
 import type { TopicChange } from "../native/session-news";
 import type { SessionMailNotice } from "../native/session-state";
 import { taskSubagentAddress } from "../task-subagent-address";
+import { NO_ASKS } from "./followed-topics";
 import { MAY_BE_A_REPEAT } from "./identity";
 import { createNativeRegistry, type NativeRegistryOptions } from "./native-registry";
 import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
@@ -74,6 +75,7 @@ import {
   STOP_WORDS,
   World,
 } from "./session-mail-host-test-fixtures";
+import { notAtEnvoy } from "./session-mail-news";
 import {
   COMMAND_NOT_RUN,
   ciEventWords,
@@ -4658,6 +4660,7 @@ describe("what a start gives back", () => {
         },
       } as unknown as NativeRegistryOptions["native"],
       view: () => world.view(),
+      lastAsks: () => NO_ASKS,
       directory: () => "/work",
       listener: {} as NativeRegistryOptions["listener"],
       wasNative: () => true,
@@ -4675,6 +4678,49 @@ describe("what a start gives back", () => {
       asked: ["follow deploys"],
       saved: ["alerts", "deploys"],
     });
+  });
+
+  test.each([
+    ["answers the unsubscribe", []],
+    ["gives its list once more before it answers the unsubscribe", ["alerts", "builds"]],
+    ["gives a list without the topic before it answers the unsubscribe", ["alerts"]],
+  ])(
+    "a topic that is left here, and that another process follows on the relay since, stays where Envoy %s",
+    async (_what, between) => {
+      const world = new World(
+        follows("alerts", "builds"),
+        native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+      );
+      const { mail } = await world.start();
+      const [left] = await handedOn(mail, [{ topic: "builds", kind: "unfollow" }]);
+      if (left === undefined) throw new Error("the unsubscribe was not saved");
+      const atFirst = await topicsOf(world);
+      await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
+      if (between.length > 0) await mail.host.save(news({ list: list(...between) }));
+      const waiting = notAtEnvoy(await world.view());
+      await mail.host.save(news({ list: newer("alerts"), answered: [left.id] }));
+      expect({
+        atFirst,
+        waiting,
+        saved: await topicsOf(world),
+        toAsk: notAtEnvoy(await world.view()),
+      }).toEqual({
+        atFirst: ["alerts"],
+        waiting: ["builds"],
+        saved: ["alerts", "builds"],
+        toAsk: ["builds"],
+      });
+    }
+  );
+
+  test("a topic that is left here and followed on the relay since ends where a person takes it off before Envoy answers", async () => {
+    const world = new World(follows("alerts", "builds"));
+    const { mail } = await world.start();
+    await handedOn(mail, [{ topic: "builds", kind: "unfollow" }]);
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
+    const takenOff = [{ topic: "builds", reason: "person" }] as const;
+    await mail.host.save(news({ list: list("alerts"), takenOff }));
+    expect(await topicsOf(world)).toEqual(["alerts"]);
   });
 
   test.each([

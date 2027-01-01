@@ -301,16 +301,25 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A topic that the call left out keeps its debt.
   The saved list of owed unfollows also names the topics that only a running task subagent follows, since a crash would leave them at the listener.
   In memory the delivery ledger keeps the two apart (`relayedSubjects`), so the end of a subagent clears no unfollow that the session still owes.
-  Another process of the same session can end a topic that this process still follows, so both hosts save a repeated follow.
-  Claude Code saves it with the time of that ask, and only where the saved list no longer holds its topic (`takeChanges`).
-  On the relay path of Claude Code and Codex the saved line of a leave carries the time at which that leave was asked for, and not the time of its writing (`save` in `createFollowWriter`).
+  Another process of the same session can end a topic that this process still follows, so each host saves a repeated follow, with the time of that ask (`followAlways`).
+  On the relay path of Claude Code and Codex the saved line of a follow or a leave carries the time at which that was asked for, and not the time of its writing (`save` in `createFollowWriter`).
+  A save can hold several that waited for an older save of the same list, so the topics of each such time have a line of their own.
   The line of a person's removal carries the time of the request in Dispatch, or that of its writing where this is earlier or the request has none (`removalClaim`).
   A topic that the other process left stays where this process was itself asked for it at that time or later (`ownAskAt`).
-  It then counts as followed from the first such ask, as a topic does that is followed twice.
-  With the time of the leave, a removal by Dispatch from between the leave and that ask would end the topic at the next start.
+  Its messages then count from the first such ask, as those of a topic do that is followed twice, and the line that puts it back has the time of the last one.
   Only the newest 16 asks are kept (`ASKS_KEPT`), so after more of them a late message from before those is passed over.
-  Oh My Pi reads only its own copy of the transcript and does not see that end, so it saves each repeat (`followAlways`): a topic that is still held stays as it is, and one that was left comes back with the time of its first follow.
-  It saves that repeat after the list of the same call, so it leaves out each topic that was unfollowed since the follow was asked for.
+  Oh My Pi reads only its own copy of the transcript and does not see that end: for it a topic that was left comes back with the time of its first follow.
+  A host saves that repeat after the list of the same call, so it leaves out each topic that was unfollowed since the follow was asked for.
+
+- A follow has two times: the first ask says which messages belong to it, and the last one (`lastAskAt` in `savedFollows`) says which removal by Dispatch is older.
+  A removal by Dispatch can reach one process late, and then stand in the file behind the newer ask of the other one.
+  Its line has the mark `byDispatch`, and the reader passes over its whole word on each topic that was asked for more than `FOLLOW_CLOCK_ALLOWANCE_MS` after it.
+  The last ask is the newest one, also where the line of an older one stands after it, and it is forgotten where the topic leaves the list.
+  In Claude Code and Codex the process that takes such a removal reads that ask with the saved list (`claimIn`), so it keeps the topic and the listener's row does too.
+  In Oh My Pi that process cannot see it and takes the topic off the row, which then lacks it until the process that was asked registers again.
+  A start gives each follow that last time too, so it judges a removal that still comes as the process did that was asked.
+  An unsubscribe of the agent is judged by its place in the file, since a clock that was set back would undo it otherwise.
+  A build that does not know the mark ends the topic.
 
 - A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
@@ -341,11 +350,18 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The file of `envoy-agent` with what the agent asked for (`envoy-asked.json`) shows that this happened, and Legion names it to the plugin in `ENVOY_ASKED_FILE`.
   Before the plugin restores its follows, it makes its saved list new (`takeFollowsOfEnvoyAgent` in `src/host/saved-follows.ts`).
   It keeps the saved topics that the row still has, adds those that the file names, and owes an unfollow for each one that the agent was still leaving.
+  A topic that was asked for after `envoy-agent` wrote that file stays too, since the row can lack a follow that is still on its way.
+  Only a saved ask counts for that, since a list that is taken over from older state has the time of the takeover.
   It reads the row, saves the list and then marks the file with `taken_over`, in this order.
   The list names the state of the file that it was made from (its words and its time), and a second list from the same state counts for nothing.
   So a process that ends before the mark, or a second one that is late, takes back nothing that the agent did since.
+  The list also names the last record that it was made from (`readThrough`), and `savedFollows` counts it right behind that record and not where its line stands.
+  So what another process saves while the row is read counts on top of the list, a leave as well as a follow.
+  A process's own follow waits until the list is saved, so none of its own words stand before the list behind a word of another process.
+  Of two lists from the same state, the one whose line comes first counts, wherever each was made.
+  Where the named record is gone, the list counts where its line stands, and so it does for an older plugin, which does not know the name.
   A topic that the new list lacks and does not name as left is no leave for another running process of the session: that one keeps it, and saves it again at its next read.
-  Where that process ends before this read, the saved list has lost the topic for the next start.
+  Where that process ends before this read, the saved list has lost for the next start a topic that was asked for before `envoy-agent` wrote its file and that the row lacks.
   A time in the list's `ended` names no leave either: it is when the session lost a controller's role, and the session still follows the topic of that role.
   A topic that the list names as left counts as left at the time of that file and not of the list, since `envoy-agent` left nothing after it wrote the file, and an unsubscribe that the list only copies is older still.
   A file that names another session is left alone, and where its words are damaged, all of the row stays.
@@ -476,7 +492,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - On the native path the first list that Envoy gives replaces the follows that Envoy was asked for and has answered, as each later one does.
   `native.list` keeps that list as Envoy gave it, and the follow fields of the same record hold it with the changes that have no answer yet: an older build, or a return to the relay, reads only those fields, and would otherwise follow a topic again that the agent has ended.
-  A topic that those fields have, and neither that list nor an open change, was followed on the relay, perhaps by another live process of the session (`notAtEnvoy` in `session-mail-news.ts`).
+  A topic that those fields have, and neither that list nor an open follow, was followed on the relay, perhaps by another live process of the session (`notAtEnvoy` in `session-mail-news.ts`).
+  That holds also where its newest open change is an unfollow: the saved list lost the topic with that change, so it was followed again since, and neither Envoy's answer to the unfollow nor a list from before that answer ends it.
+  The listener's answer to a registration leaves such an unfollow open (`answeredByListener`), or Envoy's next list would count as one that took the topic off.
   A new list does not take it off, and the next registration asks Envoy for it, or the session would lose a topic that its agent was told it follows.
   The first list has none before it, so a saved topic that it lacks stays too, unless an open change or the same news ends it.
   A topic that Envoy takes off ends in both of its spellings, since the relay can have saved the other one.
@@ -508,9 +526,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The step that saves the request asks it with the names in the records at that moment (`claimIn` in `src/host/removals.ts`), so a name that another process of the session saved or dropped counts, and a restart or a second process ends the saved topics and no others.
   A name that the own process has not saved yet counts too: the host first hands its list over, and the claim adds what a failed save left open.
   No list says which follows the agent asked for after the request, so `createRemovals` names the topics of those that were carried out to the claim, and it leaves them out.
-  The follow changes keep those names in `asked`, so the rule holds through a restart and in a fork.
+
+- The follow changes keep the names that the agent asked for in `asked`, so the rule for `<topic>.>` holds through a restart and in a fork.
   On the native path the host saves the names in a change of their own after the follow (`saveAsked`), and such a change does not count as a list of topics.
   An older build passes over the names, and one that saves the removal of a topic says nothing about its name, so the reader ends the name with the topic.
+  A saved line that ends `<topic>.>` names in `removed.unlessAsked` each topic that goes only for that reason, and the reader keeps such a topic where an earlier line names it in `asked` (`changed` in `src/host/saved-follows.ts`).
+  So a process ends no topic that another process of the session was asked for by its name, also where it has not read that ask, and in Oh My Pi no process reads it before the next start.
+  An older build does not know that mark and ends the topic, so the writer asks the records once more before it writes such a line and leaves out a topic that they name in `asked`.
+  On the native path the same question decides which unfollows go to Envoy (`keptByName` in `src/host/followed-topics.ts`).
   A host without records keeps the names only while its process runs, so after a restart `<topic>.>` takes both.
   An unsubscribe request names only topics that the session no longer follows in either spelling, and does not go out where none is left: the listener takes an empty list for every topic and role of the session.
   The removal of `<topic>.>` names `<topic>` to the listener also where the agent had ended that one before, since a registration of an older build lists both there.
@@ -1947,9 +1970,7 @@ It may end a follow only where the follow was made at most 2 s after the removal
 A removal for which the first two hold also excuses a follow that the host left out, whichever of the two reached the session first.
 So a call that a host sends again for a removal it took before excuses nothing, whichever process sends it.
 The judge writes those 2 s itself and does not read the hosts' `FOLLOW_CLOCK_ALLOWANCE_MS`, so it finds a host that allows more.
-Oh My Pi's search leaves out one known loss, by its six exact steps and the judge's exact words: a topic that is followed a second time keeps the time of its first follow, and after a move a removal stored between the two ends it.
-A row in Pi's `harness-explore.test.ts` turns red once that loss is gone.
-Claude Code's search leaves out no loss, and new seeds can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
+Neither host's search leaves out a loss, and new seeds of Claude Code's can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
 A `test.failing` row is a loss that a host still has.
 `HARNESS_EXPLORE_PRODUCT=1 bun test --timeout 800000 harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.

@@ -7,6 +7,7 @@ import { LoggableError } from "../errors";
 import { machineID } from "../machine";
 import type { NativeClock } from "../native/clock";
 import { type EnvoyClient, listenerRoleKey, type RoleInfo, UNNAMED_HOLDER } from "../transport";
+import { keptByName, type LastAsks } from "./followed-topics";
 import { isOwnSubject } from "./follows";
 import type { RecordView } from "./records";
 import { savedFollows } from "./saved-follows";
@@ -22,6 +23,7 @@ export interface NativeRegistryOptions {
   readonly clientInstanceID: string;
   readonly native: NativeSession;
   readonly view: () => Promise<RecordView>;
+  readonly lastAsks: () => LastAsks;
   readonly directory: () => string;
   readonly listener: Pick<
     EnvoyClient,
@@ -65,7 +67,6 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     const topics = savedFollows(view).state?.topics ?? unlistedWishes(view).follow;
     return new Set(topics.filter(isFollow));
   };
-  const follows = async (): Promise<ReadonlySet<string>> => followsIn(await options.view());
   const inSpellingOf = (
     saved: ReadonlySet<string>,
     topics: readonly string[]
@@ -139,11 +140,13 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
           throw new LoggableError(`Envoy has not said yet that role ${role.role} is given back`);
         }
       }
-      const saved = await follows();
-      const unwanted = input.topics.filter((topic) => saved.has(topic));
-      if (unwanted.length === 0) return;
-      await native.change(unwanted.map((topic) => ({ topic, kind: "unfollow" })));
-      for (const topic of unwanted) known?.delete(topic);
+      const view = await options.view();
+      const isKept = keptByName(savedFollows(view).asked, options.lastAsks().goesAlong);
+      const saved = followsIn(view);
+      const unwanted = input.topics.filter((topic) => saved.has(topic) && !isKept(topic));
+      if (unwanted.length > 0)
+        await native.change(unwanted.map((topic) => ({ topic, kind: "unfollow" })));
+      for (const topic of input.topics) known?.delete(topic);
     },
     async setRole({ role, soft, previousSessionID }) {
       const name = roleName(role);
@@ -195,7 +198,7 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     },
     async getInterest(asked) {
       if (asked !== sessionID) return listener.getInterest(asked);
-      return interest(await follows());
+      return interest(followsIn(await options.view()));
     },
     async unregisterSession(input) {
       if (!options.wasNative(input.sessionID)) await listener.unregisterSession(input);
