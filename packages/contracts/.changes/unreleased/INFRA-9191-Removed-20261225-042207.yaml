@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  The daemon API's state fixtures carry no `settings.private_name_rules_file`, the repository
+  visibility answer schema (`LegionRepositoryVisibilityResponse`) and its fixture are removed, and
+  the entry fixture of daemon contract entry 20261225041832 private-name-rules-removed records
+  `POST /legion/v1/repositories/visibility` as removed.
+time: 2026-12-25T04:22:07Z
+custom:
+  Issue: INFRA-9191

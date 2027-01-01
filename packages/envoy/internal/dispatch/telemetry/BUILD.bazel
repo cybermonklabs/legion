@@ -197,11 +197,17 @@ CONTAINER_PARTS = {
     "telemetry_containers_deliveries_body_copy_test": [
         "TestTheTypedDeliveriesLeaveOutTheBodyCopy",
     ],
+    "telemetry_containers_deliveries_repository_columns_test": [
+        "TestAPartOlderThanTheRepositoryColumnsStoresThem",
+    ],
     "telemetry_containers_tree_facts_test": [
         "TestTheStoredTreeFactsEqualTheLiveViews",
     ],
     "telemetry_containers_tree_facts_cache_test": [
         "TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn",
+    ],
+    "telemetry_containers_one_snapshot_test": [
+        "TestTheStoredViewsReadOneSnapshotWhileARefreshStoresTheNext",
     ],
     "telemetry_containers_timeline_figures_test": [
         "TestTheTimelinesFiguresByIssueType",
@@ -494,6 +500,7 @@ _PART_BUDGETS = {
     "telemetry_containers_blocked_by_edges_test": ("small", 60),
     "telemetry_containers_blocker_hours_test": ("small", 60),
     "telemetry_containers_blocker_waits_test": ("small", 60),
+    "telemetry_containers_one_snapshot_test": ("small", 60),
     "telemetry_containers_public_view_isolation_test": ("small", 60),
     "telemetry_containers_public_view_isolation_projects_test": ("small", 60),
     "telemetry_containers_public_view_isolation_derived_test": ("small", 60),
@@ -532,6 +539,7 @@ _PART_BUDGETS = {
     "telemetry_containers_claim_visits_tl_test": ("small", 60),
     "telemetry_containers_claim_visits_wide_test": ("small", 60),
     "telemetry_containers_deliveries_body_copy_test": ("small", 60),
+    "telemetry_containers_deliveries_repository_columns_test": ("small", 60),
     "telemetry_containers_document_versions_test": ("small", 60),
     "telemetry_containers_github_use_anchor_window_test": ("small", 60),
     "telemetry_containers_github_use_copied_message_test": ("small", 60),
@@ -634,6 +642,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_blocked_by_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocker_hours_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocker_waits_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_one_snapshot_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_projects_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_derived_test": _MIGRATED_CLICKHOUSE,
@@ -781,6 +790,7 @@ go_test(
         "github_body_copy_test.go",
         "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",
+        "github_deliveries_repository_columns_test.go",
         "github_rate_example_test.go",
         "github_rate_hour_cells_test.go",
         "github_rate_parts_test.go",
@@ -794,6 +804,7 @@ go_test(
         "linear_views_test.go",
         "no_loss_test.go",
         "node_changed_audience_test.go",
+        "one_snapshot_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
         "projection_by_kind_time_test.go",

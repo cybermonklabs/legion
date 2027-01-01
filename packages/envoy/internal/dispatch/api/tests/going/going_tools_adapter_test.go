@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
@@ -37,10 +38,7 @@ func TestGoingRegistryFollowsLiveToolSpec(t *testing.T) {
 		if !ok || !reflect.DeepEqual(tool.Spec.Arguments, spec.Arguments) || len(tool.Routes) == 0 {
 			t.Fatalf("shared registry lost the live field or its route: %+v", tool)
 		}
-		catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV2ForTest)
-		if err != nil {
-			t.Fatal(err)
-		}
+		catalogue := goingCatalogue(t)
 		action, ok := catalogue.Lookup(spec.Name)
 		if !ok || !reflect.DeepEqual(action.Request, spec.Arguments) {
 			t.Fatalf("served catalogue lost the planted field: %+v", action)
@@ -54,7 +52,7 @@ type candidateTestDoer func(*http.Request) (*http.Response, error)
 
 func (d candidateTestDoer) Do(r *http.Request) (*http.Response, error) { return d(r) }
 
-func candidateReadForTest(ctx context.Context, doer core.GoingDoer, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
+func candidateReadForTest(ctx context.Context, doer going.GoingDoer, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
 	allowIssue := func(keys []string) (map[string]bool, error) {
 		return map[string]bool{"TEST-1": len(keys) == 1 && keys[0] == "TEST-1"}, nil
 	}
@@ -220,6 +218,8 @@ func TestGoingCandidateReadsGrantNoWrite(t *testing.T) {
 	for _, call := range []struct{ name, args, reason string }{
 		{"dispatch_read", `{"ref":"https://untrusted.example/issues/TEST-1"}`, "reference does not name a candidate of this tool"},
 		{"dispatch_read", `{"issue":"TEST-1","project":"TEST"}`, "name an issue or a project, not both"},
+		{"dispatch_read", `{"issue":"TEST-1","references":"in"}`, "candidate issue reads name one issue or its children"},
+		{"dispatch_read", `{"issue":"TEST-1","offset":50}`, "candidate issue reads name one issue or its children"},
 		{"dispatch_search", `{"query":"harbour","as_of":"2026-01-01T00:00:00Z"}`, "candidate reads use the current records, not as_of"},
 		{"dispatch_search", `{"query":"harbour","limit":50.5}`, "limit must be a whole number within its bounds"},
 		{"dispatch_search", `{"query":"harbour","limit":9007199254740993}`, "limit must be a whole number within its bounds"},

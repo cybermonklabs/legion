@@ -1,0 +1,80 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "calls",
+    srcs = [
+        "answer.go",
+        "calls.go",
+        "end.go",
+        "inherited.go",
+        "list.go",
+        "move.go",
+        "request.go",
+        "stands.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/catchup/calls",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/forms",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/lists",
+        "//packages/envoy/internal/catchup/mailrules",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/catchup/topics",
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "calls_test",
+    size = "small",
+    srcs = [
+        "answer_test.go",
+        "end_live_test.go",
+        "list_live_test.go",
+        "move_live_test.go",
+        "move_test.go",
+        "rig_test.go",
+        "stands_live_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":calls"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/jsonobject",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/lists",
+        "//packages/envoy/internal/catchup/mailrules",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/catchup/topics",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "calls_natslive_test",
+    size = "small",
+    of = "calls_test",
+    args = ["-test.parallel=8"],
+    deadline = 60,
+    shards = 2,
+    tag = "natslive",
+)
