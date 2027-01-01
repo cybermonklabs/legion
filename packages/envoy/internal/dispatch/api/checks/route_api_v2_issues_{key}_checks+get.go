@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
-			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
+			"names none), its text - bare URLs, autolinks, dispatch:// addresses and the visible text of Markdown links - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
 			"newest first by insertion time, or created_at for older rows. The result and its recorded event share created_at. " +
 			"After them come the proposed and settled check nodes of the issue's conversation tree, in the order they were made, each in its accepted version (while a change to a settled node waits for a person, the version last settled): block_id and ref its address dispatch://check/<id>, artifact_id empty, version 0, sha256 the digest of its words, state and revision, serves the addresses of the requirement nodes it serves, and results those recorded against the node and against each check block the conversion moved to it (moved_to) that no document holds now, each once; an issue with no Verification document lists them too, and a read at a cut lists none. " +

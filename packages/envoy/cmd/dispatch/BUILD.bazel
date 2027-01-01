@@ -2,7 +2,7 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
-load("//bazel/go:test_pipeline.bzl", "part_of", "parts_suite")  # keep
+load("//bazel/go:test_pipeline.bzl", "part_of")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -181,6 +181,7 @@ go_library(
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/envoybus",
         "//packages/envoy/eventline",
         "//packages/envoy/fileerr",
@@ -247,6 +248,7 @@ go_library(
         "//packages/envoy/internal/dispatch/hnswfreeze",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/issuerecords",
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/legion",
@@ -1314,7 +1316,6 @@ go_test(
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
-        "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
@@ -1524,7 +1525,7 @@ _ISSUE_CREATE_DATA = [
     ":issue_create_inner",
     "//:bazel_pins",
     "//packages/envoy/cmd/cipherd",
-    "//packages/envoy/scripts:issue_create_producer",
+    "//packages/envoy/scripts:dispatch_previous_release",
     "//plugins/pi-dispatch:dispatch_cli_bundle",
     "//scripts/e2e/lib:go-tests-passed.sh",
     "//scripts/e2e/lib:print-log.sh",
@@ -1532,7 +1533,7 @@ _ISSUE_CREATE_DATA = [
 
 # keep
 _ISSUE_CREATE_ENV = {
-    "ISSUE_CREATE_BASE_BIN": "$(rlocationpath //packages/envoy/scripts:issue_create_producer)/envoy-dispatch",
+    "ISSUE_CREATE_BASE_BIN": "$(rlocationpath //packages/envoy/scripts:dispatch_previous_release)/envoy-dispatch",
     "ISSUE_CREATE_BROKER_BIN": "$(rlocationpath //packages/envoy/cmd/cipherd)",
     "ISSUE_CREATE_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)/dispatch.js",
     "ISSUE_CREATE_DISPATCH_BIN": "$(rlocationpath :dispatch_test_plain)",
@@ -1679,23 +1680,23 @@ _MEMORY_SMALL_PARTS = {
         "postgres_large",
         ["TestEmptyFootnoteDefinitionsWithAFullMarginStayWithinTheMemoryBound"],
     ),
-    "dispatch_full_margin_memory_other_test_shard_1": (
+    "dispatch_full_margin_memory_list_items_test": (
         "postgres_large",
-        ["TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
+        ["TestListItemsWithAFullMarginStayWithinTheMemoryBound"],
     ),
-    "dispatch_full_margin_memory_other_test_shard_2": (
+    "dispatch_full_margin_memory_empty_quotes_test": (
         "postgres_large",
-        ["TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
+        ["TestEmptyQuotesWithAFullMarginStayWithinTheMemoryBound"],
     ),
     "dispatch_full_margin_memory_delimiters_test": (
         "postgres_dispatch",
         ["TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound"],
     ),
-    "dispatch_full_margin_memory_tables_links_test_shard_1": (
+    "dispatch_full_margin_memory_four_column_tables_test": (
         "postgres_dispatch",
         ["TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound"],
     ),
-    "dispatch_full_margin_memory_tables_links_test_shard_2": (
+    "dispatch_full_margin_memory_autolinks_test": (
         "postgres_dispatch",
         ["TestAutolinksWithAFullMarginStayWithinTheMemoryBound"],
     ),
@@ -1777,18 +1778,6 @@ go_tagged_test(
         ],
     )
     for name, (service, cases) in _MEMORY_SMALL_PARTS.items()
-]
-
-# keep
-[
-    parts_suite(
-        name,
-        len([part for part in _MEMORY_SMALL_PARTS if part.startswith(name + "_shard_")]),
-    )
-    for name in [
-        "dispatch_full_margin_memory_other_test",
-        "dispatch_full_margin_memory_tables_links_test",
-    ]
 ]
 
 # keep
@@ -2246,8 +2235,8 @@ dispatch_next_release_edits(
     name = "dispatch_next_release_edits",
     migrations = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     sets = [
-        "0001_init.up.sql",
-        "0001_init.up.sql,20261105070440_pull_request_heads_attribution_rule.up.sql,20261202072449_search_text_versions_spec.up.sql,20261203165018_question_map_revisions.up.sql,20261205112557_reference_excerpt_owed.up.sql",
+        "20261222230001_meaning_vectors_readable_copies.up.sql",
+        "20261222230001_meaning_vectors_readable_copies.up.sql,20261224082125_session_move_legacy_receipt.up.sql",
     ],
 )
 
@@ -2382,53 +2371,6 @@ go_binary(
     gotags = [SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
-)
-
-# keep
-dispatch_build_test(
-    name = "dispatch_basebuild_test",
-    size = "small",
-    base = "//packages/envoy/scripts:dispatch_base_release",
-    data = [":dispatch_test_basebuild_head"],
-    deadline = 60,
-    env = _BASEBUILD_ENV,
-    inner = ":dispatch_basebuild_inner",
-    services = ["postgres"],
-    tags = [
-        "release-comparison",
-        "resources:memory:2700",
-        "x86_64",
-    ],
-    test = "TestNoReadReachesTheDecisionsDocument",
-    tools = ["jq"],
-)
-
-# keep
-dispatch_build_test(
-    name = "dispatch_attribute_removal_test",
-    size = "small",
-    base = "//packages/envoy/scripts:dispatch_base_release",
-    data = [
-        ":dispatch_test_basebuild_head",
-        "//packages/dispatch-client:dispatch_cli_bundle",
-    ],
-    deadline = 60,
-    env = dict(
-        _BASEBUILD_ENV,
-        DISPATCH_TEST_CLI = "$(rlocationpath //packages/dispatch-client:dispatch_cli_bundle)",
-    ),
-    inner = ":dispatch_basebuild_inner",
-    services = ["postgres"],
-    tags = [
-        "release-comparison",
-        "resources:memory:2700",
-        "x86_64",
-    ],
-    test = "TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes",
-    tools = [
-        "bun",
-        "jq",
-    ],
 )
 
 # keep

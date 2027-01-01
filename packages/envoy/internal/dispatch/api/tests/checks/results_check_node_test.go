@@ -726,7 +726,7 @@ func TestTheMergeGateAndTheCloseOfAnIssueLeaveItsCheckNodesOut(t *testing.T) {
 		t.Fatalf("the checks read lists the node %v with pass_stands %+v, want it listed and not passing", held, listed.PassStands)
 	}
 
-	gate, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue, head, false, &checkkit.CiGate{}, nil)
+	gate, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue, head, &checkkit.CiGate{})
 	if err != nil {
 		t.Fatalf("the merge gate's read of %s: %v", issue, err)
 	}

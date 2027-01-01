@@ -35,7 +35,7 @@ retry() {
     if [ "$mode" = once ]; then return 1; fi
     if [ "$mode" = snap ] && ! grep -q 'transient scope' "$work/retry.err"; then return 1; fi
     if [ "$try" -ge 5 ]; then
-      echo "daemon-go-job: giving up after $try tries: $call" >&2
+      echo "daemon-go-job: giving up after $try tries: $call" >&4
       return 1
     fi
     echo "daemon-go-job: try $try of 5 failed: $call" >&2
@@ -284,28 +284,50 @@ title=${title:-Daemon Go test Job}
 trap 'echo "daemon-go-job: could not obtain a verdict" >&2; exit 3' ERR
 exec 4>&2
 mkdir -p -- "$out" || refuse "cannot make --out directory: $out"
-job='' finished=false create_started=false ended=false
+job='' job_uid='' state='' finished=false create_started=false ended=false ambiguous=false
+job_identity() {
+  jq -er --arg key "$label_domain/run" --arg attempt "$attempt" --arg namespace "$namespace" '
+    .metadata | select(.namespace == $namespace and .labels[$key] == $attempt) |
+    [.name, .uid] |
+    select((.[0] | type == "string" and test("^[a-z0-9][a-z0-9.-]*$")) and
+           (.[1] | type == "string" and test("^[a-zA-Z0-9-]+$"))) | @tsv'
+}
+set_job_identity() {
+  local identity
+  identity=$(job_identity <<<"$1") || return 1
+  IFS=$'\t' read -r job job_uid <<<"$identity"
+}
+matches_job() {
+  local identity
+  identity=$(job_identity <<<"$1") && [ "$identity" = "$job"$'\t'"$job_uid" ]
+}
 run_jobs() {
   local found
-  found=$(retry kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s get jobs -l "$label_domain/run=$run" -o json) || return 1
-  jq -r --arg key "$label_domain/run" --arg run "$run" '.items[] | select(.metadata.labels[$key] == $run) | .metadata.name' <<<"$found"
+  found=$(retry kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s get jobs -l "$label_domain/run=$attempt" -o json) || return 1
+  jq -ce --arg key "$label_domain/run" --arg attempt "$attempt" \
+    '.items | arrays | map(select(.metadata.labels[$key] == $attempt))' <<<"$found"
 }
 adopt_job() {
-  local jobs
+  local jobs problem selector="$label_domain/run=$attempt"
   if ! jobs=$(run_jobs); then
-    echo "daemon-go-job: the create failed, and the Jobs of run $run cannot be listed" >&2
+    problem="cannot list the Jobs of attempt $attempt"
+  elif [ "$jobs" = '[]' ]; then
+    problem="no Job of attempt $attempt was found"
+  elif [ "$(jq 'length' <<<"$jobs")" = 1 ] && set_job_identity "$(jq -c '.[0]' <<<"$jobs")"; then
+    echo "daemon-go-job: the answer of the create was lost; the create made Job $job, which this run uses" >&2
+    return 0
+  else
+    ambiguous=true
+    printf 'daemon-go-job: cannot identify a single Job of attempt %s. Matching Jobs: %s. Inspect with: kubectl --kubeconfig %q -n %q get jobs -l %q\n' \
+      "$attempt" "$(jq -r 'map(.metadata.name // "(unnamed)") | join(", ")' <<<"$jobs")" "$kube" "$namespace" "$selector" >&2
     return 1
   fi
-  case "$jobs" in
-    '')
-      echo "daemon-go-job: the create failed, and no Job of run $run was found; $out/job.yaml stays, so a new run needs a new --out" >&2
-      return 1 ;;
-    *$'\n'*)
-      echo "daemon-go-job: the create failed, and run $run has more than one Job: ${jobs//$'\n'/ }" >&2
-      return 1 ;;
-  esac
-  echo "daemon-go-job: the answer of the create was lost; the create made Job $jobs, which this run uses" >&2
-  job=$jobs
+  printf 'daemon-go-job: %s\n' "$problem" >&2
+  if [ "${1:-}" = cleanup ]; then
+    printf 'daemon-go-job: if a Job of this attempt is still running, delete it: kubectl --kubeconfig %q -n %q delete job -l %q\n' \
+      "$kube" "$namespace" "$selector" >&2
+  fi
+  return 1
 }
 # shellcheck disable=SC2329 # invoked by cleanup
 cancel_job() {
@@ -313,14 +335,19 @@ cancel_job() {
   for ((try = 1; try <= 3; try++)); do
     if ! current=$(retry kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s get job "$job" --ignore-not-found -o json); then
       current=${state:-} last=true
+      [ -n "$current" ] || break
     elif [ -z "$current" ]; then
+      return 0
+    fi
+    if ! matches_job "$current"; then
+      echo "daemon-go-job: cannot confirm the identity of Job $job of attempt $attempt; left it in place" >&2
       return 0
     fi
     if jq -e '[.status.conditions[]? | select((.type == "Complete" or .type == "Failed" or .type == "SuccessCriteriaMet" or .type == "FailureTarget") and .status == "True")] | length > 0' <<<"$current" >/dev/null 2>&1; then
       echo "daemon-go-job: kept finished Job $job" >&2
       return 0
     fi
-    jq -e 'select((.metadata.uid | type) == "string" and (.metadata.resourceVersion | type) == "string") | {apiVersion: "v1", kind: "DeleteOptions", propagationPolicy: "Background", preconditions: {uid: .metadata.uid, resourceVersion: .metadata.resourceVersion}}' <<<"$current" > "$work/delete.json" 2>/dev/null || break
+    jq -e 'select(.metadata.resourceVersion | type == "string" and length > 0) | {apiVersion: "v1", kind: "DeleteOptions", propagationPolicy: "Background", preconditions: {uid: .metadata.uid, resourceVersion: .metadata.resourceVersion}}' <<<"$current" > "$work/delete.json" 2>/dev/null || break
     if retry --snap kubectl --kubeconfig "$kube" --request-timeout=30s delete --raw "/apis/batch/v1/namespaces/$namespace/jobs/$job" -f "$work/delete.json" >/dev/null; then
       echo "daemon-go-job: deleted unfinished Job $job" >&2
       return 0
@@ -328,30 +355,18 @@ cancel_job() {
     why='each delete of it, while a read showed it unfinished, was refused or failed'
     [ "$last" = false ] || break
   done
-  echo "daemon-go-job: Job $job stays: $why; if it still runs, delete it: kubectl --kubeconfig $kube -n $namespace delete job $job" >&2
+  printf 'daemon-go-job: Job %s stays: %s; if it still runs, delete it: kubectl --kubeconfig %q -n %q delete job %q\n' \
+    "$job" "$why" "$kube" "$namespace" "$job" >&2
 }
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
-  local status=$? jobs by_label
+  local status=$?
   trap '' INT TERM HUP
   trap - EXIT
   exec 2>&4
-  if [ "$create_started" = true ] && [ -z "$job" ]; then
+  if [ "$create_started" = true ] && [ -z "$job" ] && [ "$ambiguous" = false ]; then
     wait 2>/dev/null || true
-    if [ -s "$work/job-name" ]; then
-      job=$(cat "$work/job-name")
-    else
-      by_label="kubectl --kubeconfig $kube -n $namespace delete job -l $label_domain/run=$run"
-      if ! jobs=$(run_jobs); then
-        echo "daemon-go-job: cannot list the Jobs of run $run; if one runs, delete it: $by_label" >&2
-      elif [ -z "$jobs" ]; then
-        echo "daemon-go-job: no Job of run $run was found; if a lost create makes one later, delete it: $by_label" >&2
-      elif [ "$jobs" != "${jobs%%$'\n'*}" ]; then
-        echo "daemon-go-job: run $run has more than one Job (${jobs//$'\n'/ }), so cleanup touched none; delete each that still runs: kubectl --kubeconfig $kube -n $namespace delete job <name>" >&2
-      else
-        job=$jobs
-      fi
-    fi
+    set_job_identity "$(<"$work/created-job.json")" || adopt_job cleanup || true
   fi
   if [ -n "$job" ] && [ "$finished" != true ]; then
     for ((n=1; n<=job_steps; n++)); do
@@ -412,6 +427,7 @@ io_bucket=$(jq -r '.worker.bucket // .bucket' <<<"$settings")
 io_account=$(jq -r '.worker.account // ""' <<<"$settings")
 suffix=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 run="daemon-go-$(date -u +%Y%m%dT%H%M%SZ)-${ref:0:12}-$suffix"
+attempt=$run
 input="gs://$io_bucket/in/builds/$project/$run"
 output="gs://$io_bucket/out/builds/$project/$run"
 env_json='{}'
@@ -668,10 +684,11 @@ if [ "$dry" = false ]; then
   config_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/config.json" --format='value(generation)')
 fi
 PG_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .]' <<<"$pg_settings")
-export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" CLUSTER="$cluster" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" MODULES="$modules" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" DISK="$disk" SCRATCH="$scratch" PG_ARGS
+export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" CLUSTER="$cluster" IMAGE="$image" INPUT="$input" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" MODULES="$modules" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" DISK="$disk" SCRATCH="$scratch" PG_ARGS
 cp "$here/daemon-go-job.yaml" "$work/daemon-go-job.yaml" || exit 3
 daemon_go_submit() {
   local managed
+  export RUN_LABEL="$attempt" OUTPUT="$output"
   export SNAPSHOT_GENERATION="$snapshot_gen" SNAPSHOT_SHA256="$snapshot_sha" MODULES_GENERATION="$modules_gen" MODULES_SHA256="$modules_sha"
   # shellcheck disable=SC2016 # ${LABEL_DOMAIN} is template text that the Python substitution below fills.
   python3 -c 'import json, os, re, sys
@@ -690,16 +707,14 @@ print(s, end="")
   managed=$(retry kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
   [ "$managed" = kueue.x-k8s.io/multikueue ] || { echo "manager did not admit MultiKueue: $managed" >&2; exit 3; }
   [ "$dry" = false ] || { echo "rendered $out/job.yaml"; exit 0; }
-  : > "$work/job-name" || exit 3
+  : > "$work/created-job.json" || exit 3
   if [ "$replayed" = true ] && [ "$SECONDS" -ge "$wait_end" ]; then
     echo 'wait limit reached during replacement Job admission' >&2
     exit 3
   fi
   create_started=true
-  (trap '' INT TERM HUP; retry --once kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}' > "$work/job-name") &
-  if wait "$!"; then
-    job=$(cat "$work/job-name") || exit 3
-  else
+  (trap '' INT TERM HUP; retry --once kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s create -f "$work/job.yaml" -o json > "$work/created-job.json") &
+  if ! wait "$!" || ! set_job_identity "$(<"$work/created-job.json")"; then
     adopt_job || exit 3
   fi
   [ -n "$job" ] || exit 3
@@ -724,6 +739,7 @@ admission='' past_cutoff=false
 while :; do
   [ "$SECONDS" -lt "$wait_end" ] || past_cutoff=true
   latest=$(retry kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || { echo 'cannot read Job state' >&2; exit 3; }
+  matches_job "$latest" || { echo "cannot confirm the identity of Job $job of attempt $attempt" >&2; exit 3; }
   state=$latest
   current_admission=$(jq -r '"suspended=\(.spec.suspend // false) start=\(.status.startTime // "not-started")"' <<<"$state")
   if [ "$current_admission" != "$admission" ]; then
@@ -738,13 +754,13 @@ while :; do
       failed_pod=$(daemon_go_cache_miss_pod) &&
       retry --snap daemon_go_io "$gcloud_timeout" storage cp "$output/shared-cache-miss-$failed_pod" "$work/shared-cache-miss" &&
       printf '%s %s\n' "$job" "$failed_pod" | cmp -s - "$work/shared-cache-miss"; then
-      echo "Shared cache changed before Job $job could read it; resolving the inputs again." >&2
-      retry --snap kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=true --timeout=30s || exit 3
-      job='' create_started=false ended=false state=''
+      echo "Shared cache changed before Job $job could read it; keeping the finished Job and resolving the inputs again." >&2
       daemon_go_pin_snapshot || exit 3
       daemon_go_pin_modules || exit 3
       [ "$SECONDS" -lt "$wait_end" ] || { echo 'wait limit reached while resolving the shared cache' >&2; exit 3; }
-      replayed=true admission=''
+      job='' job_uid='' state='' create_started=false ended=false replayed=true admission=''
+      attempt=$run-retry
+      output="gs://$io_bucket/out/builds/$project/$attempt"
       daemon_go_submit
       continue
     fi
@@ -761,7 +777,10 @@ while :; do
   sleep 15
 done
 [[ $complete = true && -s "$work/verdict.tsv" ]] || { echo 'no completed verdict' >&2; exit 3; }
-retry daemon_go_io "$gcloud_timeout" storage cp "$output/run.json" "$out/run.json" || exit 3
+retry daemon_go_io "$gcloud_timeout" storage cp "$output/run.json" "$work/received-run.json" || exit 3
+jq -e --arg run "$run" --arg job "$job" '.run == $run and .job == $job' "$work/received-run.json" >/dev/null ||
+  { echo "run.json does not identify Job $job of run $run" >&2; exit 3; }
+mv "$work/received-run.json" "$out/run.json"
 jq -e --slurpfile config "$work/config.json" '
   (.build_dispatch // []) as $built |
   all($built[]; .sha256 | type == "string" and test("^[0-9a-f]{64}$")) and
@@ -794,11 +813,12 @@ archive_size=$(stat -c %s "$work/artifacts.tar")
 mkdir -p "$out/artifacts"
 tar -xf "$work/artifacts.tar" -C "$out/artifacts" --strip-components=1 || exit 3
 rm -f -- "$work/artifacts.tar"
-state=$(retry kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || exit 3
-failed_pods=$(jq -er '(.status.failed // 0) | select(type == "number" and . >= 0 and floor == .)' <<<"$state") || exit 3
+latest=$(retry kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || exit 3
+matches_job "$latest" || { echo "cannot confirm the identity of Job $job of attempt $attempt" >&2; exit 3; }
+failed_pods=$(jq -er '(.status.failed // 0) | select(type == "number" and . >= 0 and floor == .)' <<<"$latest") || exit 3
 echo "Job failed pods: $failed_pods"
 jq -e --argjson count "$job_steps" '.step_exit_codes | type == "array" and length == $count and all(.[]; type == "number" and . >= 0 and floor == .)' "$out/run.json" >/dev/null || exit 3
-jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
+jq --argjson failed "$failed_pods" '.job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
 retry daemon_go_io "$gcloud_timeout" storage cp "$out/run.json" "$output/run.json" || exit 3
 result=0 skipped=()

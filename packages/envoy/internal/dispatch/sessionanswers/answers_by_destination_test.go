@@ -235,7 +235,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 // under no project beside the agent subject, so those events name each session twice.
 func recordOnDispatchsForm(f *answersFixture) {
 	f.exec(`
-		update events e set published_destinations = array(
+		update event_delivery_state e set published_destinations = array(
 			select recorded
 			from unnest(e.published_destinations) with ordinality d (subject, place)
 			cross join lateral unnest(case
@@ -413,8 +413,7 @@ func queryAnswerRows(database *store.Store, statement, session string, arguments
 // Only the reads with command outcomes read failed receipts: each plan must scan that window once;
 // the others must not.
 //
-// The control is main's text, which reads the window's person's events through
-// events_person_words_destinations or events_person_words_with_declines and tests the session's
+// The control is main's text, which reads the window's person's events and tests the session's
 // topic on their published_destinations: the check of the read, run on it, must fail under each
 // plan, and the test fails when it passes, since the check would then be one that cannot fail.
 // That check reads each node's type, relation, index and index condition, never what a run

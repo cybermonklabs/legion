@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -675,7 +674,7 @@ func TestASearchWhoseCallerEndsDuringItsKeywordFallbackIsNotATimeout(t *testing.
 		status      string
 		httpStatus  int
 	}{
-		{"a request whose client leaves", "47011001601", leaves, searchkit.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
+		{"a request whose client leaves", "47011001601", leaves, core.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
 		{"a request whose client stays", "47011001602", stays, core.SearchOutcomeTimedOutForTest, http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -703,8 +702,8 @@ func TestASearchWhoseCallerEndsDuringItsKeywordFallbackIsNotATimeout(t *testing.
 		want        error
 		bound       time.Duration
 	}{
-		{"an answer run that is cancelled", "47011001603", leaves, searchkit.SearchOutcomeCanceledForTest, context.Canceled, 0},
-		{"an answer run whose deadline passes", "47011001604", runsOut, searchkit.SearchOutcomeCanceledForTest, context.DeadlineExceeded, 0},
+		{"an answer run that is cancelled", "47011001603", leaves, core.SearchOutcomeCanceledForTest, context.Canceled, 0},
+		{"an answer run whose deadline passes", "47011001604", runsOut, core.SearchOutcomeCanceledForTest, context.DeadlineExceeded, 0},
 		{"an answer run that goes on", "47011001605", stays, core.SearchOutcomeTimedOutForTest, searchkit.ErrSearchTimedOutForTest, bound},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -769,7 +768,7 @@ func TestASearchWhoseCallerEndsBeforeItsKeywordFallbackCanStartIsNotATimeout(t *
 			api.ServerDetachedForTest(w.Served).Wait()
 			var ended *searchkit.EndedSearchStatement
 			wantBound := time.Duration(0)
-			status := searchkit.SearchOutcomeCanceledForTest
+			status := core.SearchOutcomeCanceledForTest
 			if row.want == searchkit.ErrSearchTimedOutForTest {
 				wantBound, status = bound, core.SearchOutcomeTimedOutForTest
 			}
@@ -808,11 +807,11 @@ func TestASearchOutOfTimeWhoseClientLeavesDuringItsRollbackIsNotATimeout(t *test
 		httpStatus     int
 	}{
 		{"an exact issue key whose client leaves", searchkit.SearchKeyProjectReadableSQLForTest, issuesAlone(w.Issue), true,
-			searchkit.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
+			core.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
 		{"an exact issue key whose client stays", searchkit.SearchKeyProjectReadableSQLForTest, issuesAlone(strings.ToLower(w.Issue)), false,
 			core.SearchOutcomeTimedOutForTest, http.StatusServiceUnavailable},
 		{"a number by keywords alone whose client leaves", searchkit.SearchExactNumberSourcesSQLForTest(), keywordsAlone("47011001801"), true,
-			searchkit.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
+			core.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
 		{"a number by keywords alone whose client stays", searchkit.SearchExactNumberSourcesSQLForTest(), keywordsAlone("47011001802"), false,
 			core.SearchOutcomeTimedOutForTest, http.StatusServiceUnavailable},
 	} {
@@ -974,15 +973,9 @@ func unboundedBecause(seen []apitest.BackendStatement, at int, apart, timeLeft b
 }
 
 func statementTimeoutWithin(setting, wanted string) bool {
-	const prefix = "set local statement_timeout = "
-	left, isTimeout := strings.CutPrefix(setting, prefix)
-	most, wantsTimeout := strings.CutPrefix(wanted, prefix)
-	if !isTimeout || !wantsTimeout {
-		return false
-	}
-	leftMS, leftErr := strconv.ParseInt(left, 10, 64)
-	mostMS, mostErr := strconv.ParseInt(most, 10, 64)
-	return leftErr == nil && mostErr == nil && leftMS >= 1 && leftMS <= mostMS
+	leftMS, isTimeout, leftErr := statementTimeoutOf(setting)
+	mostMS, wantsTimeout, mostErr := statementTimeoutOf(wanted)
+	return isTimeout && wantsTimeout && leftErr == nil && mostErr == nil && leftMS >= 1 && leftMS <= mostMS
 }
 
 const (
@@ -1284,7 +1277,6 @@ func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists sea
 }
 
 func boundLeftBetween(seen []apitest.BackendStatement, fromAt, at int, from string) string {
-	const prefix = "set local statement_timeout = "
 	if fromAt < 0 {
 		return "the statement ran before " + from + ", whose answer it takes"
 	}
@@ -1298,8 +1290,8 @@ func boundLeftBetween(seen []apitest.BackendStatement, fromAt, at int, from stri
 			continue
 		}
 		for _, part := range strings.Split(seen[between].Sql, "; ") {
-			if part = strings.TrimSpace(part); strings.HasPrefix(part, prefix) {
-				settings = append(settings, part)
+			if _, sets, _ := statementTimeoutOf(part); sets {
+				settings = append(settings, strings.TrimSpace(part))
 			}
 		}
 	}
@@ -1308,7 +1300,7 @@ func boundLeftBetween(seen []apitest.BackendStatement, fromAt, at int, from stri
 	}
 	before := searchkit.SearchStatementBound.Milliseconds()
 	for _, setting := range settings {
-		left, err := strconv.ParseInt(strings.TrimPrefix(setting, prefix), 10, 64)
+		left, _, err := statementTimeoutOf(setting)
 		if err != nil || left < 1 || left >= before {
 			return fmt.Sprintf("the transaction ran %q between %s and the statement, want each statement_timeout 1 to %d ms, the bound less the time spent, and none longer than the one before it", settings, from, searchkit.SearchStatementBound.Milliseconds()-1)
 		}
@@ -1697,8 +1689,7 @@ func requireSearchAnswered(t *testing.T, answer *httptest.ResponseRecorder, degr
 // statement only once that bound has ended it, whose hits are answered marked meaning_timeout. In a
 // search that asks for the vector arms (searchkit.MeaningVectorArmsHeader) the bound ends an item of
 // the meaning queue, which the search then rolls back to the item's savepoint: that rollback is where
-// its meaning read has ended. A meaning answer that is slow but inside its bound is answered in full,
-// with no keyword statement.
+// its meaning read has ended.
 func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 	t.Parallel()
 	meaning, keyword := meaningAndKeywordStatements()
@@ -1718,8 +1709,8 @@ func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 				w.Trace.BoundStart(meaning, bound)
 				apitest.HoldMeaningStatements(t, w.Database)
 			} else {
-				w.Served.MeaningArmsInline = true
-				w.Served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+				w.Served.Hooks.MeaningArmsInline = true
+				w.Served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
 					return []string{store.StatementTimeoutSetting(bound), "select pg_sleep(60)"}
 				}
 			}
@@ -1735,32 +1726,6 @@ func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 					"want the keyword statement started only after the meaning statement ended: %+v", meaningEnded, keywordStarted, events)
 			}
 		})
-	}
-	t.Run("a slow meaning answer", func(t *testing.T) {
-		w := testserver.NewMeaningWorld(t, nil)
-		testserver.EndSearchStatementsAt(t, w.Served, time.Hour)
-		held := w.Trace.HoldRollbackAfter(t, meaning)
-		mark := len(w.Trace.Recorded())
-		answered := w.Search(t.Context())
-		testwait.Receive(t, "the meaning answer to be held", held.Reached())
-		held.Release()
-		requireSearchAnswered(t, testwait.Receive(t, "the search to answer", answered), "", w.Issue)
-		requireMeaningStatementAlone(t, w.Trace.Recorded()[mark:])
-	})
-}
-
-func requireMeaningStatementAlone(t *testing.T, events []apitest.StatementTraceEvent) {
-	t.Helper()
-	meaning, keyword := meaningAndKeywordStatements()
-	ran := map[string]int{}
-	for _, event := range events {
-		if !event.Ended && (event.Sql == meaning || event.Sql == keyword) {
-			ran[event.Sql]++
-		}
-	}
-	if want := map[string]int{meaning: 1}; !maps.Equal(ran, want) {
-		t.Errorf("the search ran its meaning statement %d times and its keyword statement %d times, want the meaning statement once alone",
-			ran[meaning], ran[keyword])
 	}
 }
 

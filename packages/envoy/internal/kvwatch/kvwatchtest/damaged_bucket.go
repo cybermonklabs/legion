@@ -13,20 +13,32 @@ import (
 // read its record.
 func StartDamagedBucket(t testing.TB, bucket, damaged string, rows ...[2]string) *nats.Conn {
 	t.Helper()
+	return StartDamaged(t, nats.KeyValueConfig{Bucket: bucket}, []string{damaged}, rows...)
+}
+
+// StartDamaged is StartDamagedBucket with a bucket of config, and with each of the values in damaged
+// damaged. Where the bucket keeps a history, rows can name a key again.
+func StartDamaged(t testing.TB, config nats.KeyValueConfig, damaged []string, rows ...[2]string) *nats.Conn {
+	t.Helper()
 	server, url := testnats.Start(t)
 	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage})
+	config.Storage = nats.FileStorage
+	kv, err := js.CreateKeyValue(&config)
 	if err != nil {
-		t.Fatalf("create bucket %s: %v", bucket, err)
+		t.Fatalf("create bucket %s: %v", config.Bucket, err)
 	}
 	for _, row := range rows {
-		if _, err := kv.Create(row[0], []byte(row[1])); err != nil {
-			t.Fatalf("create %s: %v", row[0], err)
+		if _, err := kv.Put(row[0], []byte(row[1])); err != nil {
+			t.Fatalf("put %s: %v", row[0], err)
 		}
 	}
-	server.FlipStored(t, "KV_"+bucket, []byte(damaged))
+	bodies := make([][]byte, len(damaged))
+	for i, value := range damaged {
+		bodies[i] = []byte(value)
+	}
+	server.FlipStored(t, "KV_"+config.Bucket, bodies...)
 	return testnats.Connect(t, server.URL())
 }
