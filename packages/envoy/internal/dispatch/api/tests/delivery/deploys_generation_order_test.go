@@ -16,7 +16,7 @@ import (
 func TestANewGenerationTheRouteRecordsIsTheProgramsCurrentDeploy(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAfterMergeRig(t)
-	first, _ := postGenerationDeploy(t, rig.Handler, generationBody("renderer", apitest.AfterMergeC1, 1, "config-a"), http.StatusCreated)
+	first := postGenerationDeploy(t, rig.Handler, generationBody("renderer", apitest.AfterMergeC1, 1, "config-a"), http.StatusCreated)
 	roll := generationBody("renderer", apitest.AfterMergeC1, 2, "config-b")
 	roll["deployed_at"] = first.DeployedAt.Add(-10 * time.Minute)
 	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/deploys", roll, "alice")
