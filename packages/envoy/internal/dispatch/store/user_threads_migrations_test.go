@@ -87,6 +87,7 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
+	execFixture(t, ctx, store, "remove a seeded thread", `delete from user_threads where login = 'alice' and thread_id = $1`, comment)
 	for _, want := range []struct{ thread, kind string }{{comment, "comment"}, {ask, "ask"}, {message, "message"}} {
 		row, ok := readUserThread(t, store, "alice", want.thread)
 		if !ok || row.kind != want.kind || row.unread {
