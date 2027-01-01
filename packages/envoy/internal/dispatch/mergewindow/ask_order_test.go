@@ -487,7 +487,7 @@ func TestAPullRequestOnAnotherTrunkTakesNoPlaceUnderTheQueueCap(t *testing.T) {
 	s := capped(2, inQueue(1),
 		pull(1, issueAt("ACME", 1), queued, func(p *mergewindow.PullRequest) { p.HeadRef = "release" }),
 		pull(2, issueAt("ACME", 2), func(p *mergewindow.PullRequest) {
-			p.BaseRef = "release"
+			p.BaseRef, p.Stack, p.StackKnown = "release", &mergewindow.StackPlace{Number: 2, Trunk: "release"}, true
 			mergewindowtest.SetGitHubInputs(p, "")
 		}),
 		pull(3, issueAt("ACME", 3)))
