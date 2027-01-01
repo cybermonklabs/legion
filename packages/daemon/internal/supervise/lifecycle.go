@@ -321,7 +321,11 @@ func (m *Machine) waitForReport(ctx context.Context, report ReportWait, again fu
 	return nil
 }
 
-func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {
+func relaunchAgain(m *Machine, ctx context.Context, ev Event) error {
+	if _, fired := ev.(Timer); fired {
+		m.arm(TimerRelaunch, podRoundRetry, "")
+		return nil
+	}
 	relaunch := m.relaunch
 	m.relaunch = nil
 	return relaunch.retry(ctx)
