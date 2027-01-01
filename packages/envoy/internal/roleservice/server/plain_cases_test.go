@@ -126,6 +126,8 @@ func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string
 	p.stream, err = admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, copies))
+	_, err = p.stream.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.LastSeenBucket, Storage: nats.FileStorage, Replicas: copies})
+	require.NoError(t, err)
 	rolestoretest.ProvisionMissing(t, cluster, admin)
 	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupListener})
 
