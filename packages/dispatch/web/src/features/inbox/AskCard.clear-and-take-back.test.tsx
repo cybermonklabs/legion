@@ -1,8 +1,9 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { act, type RenderResult, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import {
   answerAskAnswers,
   answerAskStates,
@@ -13,6 +14,8 @@ import type { Result } from "../../api/paths";
 import type { Ask, AskAnswer, AskRead, CreateCommentInput } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import {
   answeredAsk,
@@ -449,6 +452,124 @@ test("a repeat press while taking back an answer sends one request", async () =>
   } finally {
     result.resolve(askWritten(reopened));
     view.unmount();
+    reads.mockRestore();
+  }
+});
+
+test("a take-back sent before a reload stays in Pending changes, and its Retry sends it again under its key and opens the question", async () => {
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const states = answerAskStates().mockImplementation(() => new Promise<never>(() => {}));
+  const reads = spyOn(api, "getAsk").mockResolvedValue(thread(before));
+  const first = signedInClient();
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  const earlier = renderCard(<AskCard ask={before} initialThread={thread(before)} />, first);
+  try {
+    await userEvent
+      .setup()
+      .click(await earlier.view.findByRole("button", { name: "Take back answer" }));
+    await waitFor(() => expect(states).toHaveBeenCalledTimes(1));
+    key = states.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(key);
+    expect(kept.subject).toBe(`take-back:${before.id}`);
+  } finally {
+    earlier.view.unmount();
+    writesOf(first).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const again = renderCard(
+    <>
+      <PendingWritesIndicator />
+      <AskCard ask={before} initialThread={thread(before)} />
+    </>,
+    client
+  );
+  try {
+    const corner = await screen.findByTestId("pending-writes");
+    const row = await within(corner).findByRole("listitem");
+    expect(row).toHaveTextContent(`Take back the answer to “${before.question}”`);
+    states.mockResolvedValue(askWritten(reopened));
+    reads.mockResolvedValue(
+      thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
+    );
+    await userEvent.setup().click(within(row).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(states).toHaveBeenCalledTimes(2));
+    expect(states.mock.calls[1]?.[0]).toBe(before.id);
+    expect(states.mock.calls[1]?.[1]).toEqual({
+      expected_answer_at: firstAnswer.at,
+      state: "open",
+    });
+    expect(states.mock.calls[1]?.[2].key).toBe(key);
+    expect(await again.view.findByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(again.view.getByTestId("ask-answer-history")).toHaveTextContent("Answer taken back");
+  } finally {
+    again.view.unmount();
+    writes.clear();
+    reads.mockRestore();
+  }
+});
+
+test("a take-back pressed while another tab signs out is kept through a reload, and its Retry sends it under its key and opens the question", async () => {
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const states = answerAskStates().mockResolvedValue(askWritten(reopened));
+  const reads = spyOn(api, "getAsk").mockResolvedValue(thread(before));
+  const first = signedInClient();
+  writesOf(first).holdFor("alice");
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  const earlier = renderCard(<AskCard ask={before} initialThread={thread(before)} />, first);
+  try {
+    await userEvent
+      .setup()
+      .click(await earlier.view.findByRole("button", { name: "Take back answer" }));
+    const held = await waitFor(() => {
+      const row = writesOf(first)
+        .rows()
+        .find((write) => write.subject === `take-back:${before.id}`);
+      if (row === undefined) throw new Error("the take-back made no write");
+      return row;
+    });
+    expect(states).not.toHaveBeenCalled();
+    key = held.key;
+    kept = keptWriteOf(key);
+  } finally {
+    earlier.view.unmount();
+    writesOf(first).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const again = renderCard(
+    <>
+      <PendingWritesIndicator />
+      <AskCard ask={before} initialThread={thread(before)} />
+    </>,
+    client
+  );
+  try {
+    const corner = await screen.findByTestId("pending-writes");
+    const row = await within(corner).findByRole("listitem");
+    expect(row).toHaveTextContent(`Take back the answer to “${before.question}”`);
+    reads.mockResolvedValue(
+      thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
+    );
+    await userEvent.setup().click(within(row).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(states).toHaveBeenCalledTimes(1));
+    expect(states.mock.calls[0]?.[0]).toBe(before.id);
+    expect(states.mock.calls[0]?.[1]).toEqual({
+      expected_answer_at: firstAnswer.at,
+      state: "open",
+    });
+    expect(states.mock.calls[0]?.[2].key).toBe(key);
+    expect(await again.view.findByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(again.view.getByTestId("ask-answer-history")).toHaveTextContent("Answer taken back");
+  } finally {
+    again.view.unmount();
+    writes.clear();
     reads.mockRestore();
   }
 });

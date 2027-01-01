@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef } from "react";
 
-import { api } from "../../api/client";
+import { api, takeBackAnswerRequest } from "../../api/client";
 import { dispatchNow } from "../../api/dispatch-clock";
 import { inboxThreadsKey } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
@@ -63,8 +63,9 @@ export function useTakeBackAnswer({
   const write = useKeyedWrite({
     inline: true,
     label: (press: TakeBackPress) => `Take back the answer to “${press.ask.question}”`,
-    method: "PUT",
+    request: (press: TakeBackPress) => takeBackAnswerRequest(press.ask.id, press.answer.at),
     subject: (press: TakeBackPress) => takeBackSubject(press.ask.id),
+    target: () => undefined,
     write: (press: TakeBackPress, bounds) =>
       api.takeBackAnswer(press.ask.id, press.answer.at, bounds),
     onError: (_error, { ask }) => {
