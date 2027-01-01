@@ -32,7 +32,6 @@ const (
 	callerOutbox            = "outbox"
 	callerDefaultBranch     = "default_branch"
 	callerRoleFile          = "role_file"
-	callerProjectVisibility = "project_visibility"
 	callerRepositoryRefresh = "repository_refresh"
 	callerAppLogins         = "app_logins"
 	callerAppKeyProof       = "app_key_proof"

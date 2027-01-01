@@ -450,7 +450,7 @@ func runReplica(ctx context.Context, plan, out, limitsOut string, stderr io.Writ
 	if err := writeJSON(limitsOut, limits); err != nil {
 		return fail(err)
 	}
-	if lacking := pace.JudgeLimits(limits, []string{"replica"}); len(lacking) > 0 {
+	if lacking := pace.JudgeStart(limits, []string{"replica"}); len(lacking) > 0 {
 		return fail(fmt.Errorf("not started without its bound: %s", strings.Join(lacking, "; ")))
 	}
 	stopWatch, err := fanouttest.WatchMachine(ctx, cgroup)
