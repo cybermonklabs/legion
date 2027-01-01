@@ -238,6 +238,10 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 			jsonb_build_object('session_id', $2::text, 'projects', jsonb_build_array($3::text))), now(), now() + interval '1 minute')
 		on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
 			sent_at = excluded.sent_at, expires_at = excluded.expires_at`, privateRow.session, publicRow.session, publicRow.project)
+	// Once a project is private, a full member sees a session only where a project pair, an agent
+	// session or an owner makes it known; the listener's list alone does not.
+	apitest.SeedExec(t, w.Db, "pair each session with its project", `insert into session_projects (session_id, project_key)
+		values ($1, 'VAULT'), ($2, $3)`, privateRow.session, publicRow.session, publicRow.project)
 	// A list read has one path for both answers: the path answers the public rows until the agent
 	// reads the private answer, and that answer from then on. The reads are told apart by their
 	// order, never by their path.
