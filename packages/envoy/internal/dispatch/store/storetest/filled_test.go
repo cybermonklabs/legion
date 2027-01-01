@@ -127,13 +127,13 @@ func TestAFillThatReportsATurnFaultDoesNotBecomeATemplate(t *testing.T) {
 	const opener = "internal/dispatch/api/projects.createProject"
 	const fault = "locks a project outside the queue"
 	var name string
-	filled := Filled{Key: filledKey(t), Fill: WithFillTurnChecks(t, func(_ context.Context, database *store.Store) error {
+	filled := Filled{Key: filledKey(t), Fill: func(_ context.Context, database *store.Store) error {
 		name = database.Pool.Config().ConnConfig.Database
 		turnFaults.Lock()
 		turnFaults.byDatabase[name] = map[string]string{opener: fault}
 		turnFaults.Unlock()
 		return nil
-	})}
+	}}
 	t.Cleanup(func() {
 		turnFaults.Lock()
 		delete(turnFaults.byDatabase, name)
