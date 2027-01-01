@@ -41,7 +41,10 @@ function isMessage(data: unknown): data is Message {
  * Reports a subagent session's work to the top-level instance until the returned call. `read`
  * answers `null` when the host cannot say, and the top-level answer is then unavailable.
  */
-export function joinActorWork(agent: string | undefined, read: () => SessionWork | null): () => void {
+export function joinActorWork(
+  agent: string | undefined,
+  read: () => SessionWork | null
+): () => void {
   const channel = new BroadcastChannel(CHANNEL);
   channel.unref();
   const key = crypto.randomUUID();
@@ -78,10 +81,7 @@ export interface ActorWorkWatch {
   close(): void;
 }
 
-export function watchActorWork(
-  log: (message: string) => void,
-  answerMs = 1_500
-): ActorWorkWatch {
+export function watchActorWork(log: (message: string) => void, answerMs = 1_500): ActorWorkWatch {
   const channel = new BroadcastChannel(CHANNEL);
   channel.unref();
   const children = new Map<string, string | null>();

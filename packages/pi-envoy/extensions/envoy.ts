@@ -368,13 +368,13 @@ import { encode } from "@toon-format/toon";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
-import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../src/admission-socket";
 import {
+  type SessionWork as ActorSessionWork,
   type ActorWorkWatch,
   joinActorWork,
-  type SessionWork as ActorSessionWork,
   watchActorWork,
 } from "../src/actor-work";
+import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../src/admission-socket";
 import {
   endsEval,
   PLAN_REREAD_MS,
@@ -1513,7 +1513,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     later
   );
   installAdmissionSocket(
-    { ...setup, ...inboundDialPart, ...unwrittenFramesPart, ...runHooksPart, ...subagentRelaysPart },
+    {
+      ...setup,
+      ...inboundDialPart,
+      ...unwrittenFramesPart,
+      ...runHooksPart,
+      ...subagentRelaysPart,
+    },
     vars,
     later
   );

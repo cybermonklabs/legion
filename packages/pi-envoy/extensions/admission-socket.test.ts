@@ -619,7 +619,10 @@ for (const [cause, options, setUp] of [
   ],
   [
     "an idle subagent never reported",
-    { pendingWork: idleWork, listAgents: () => [{ id: "quiet-child", kind: "sub", status: "idle" }] },
+    {
+      pendingWork: idleWork,
+      listAgents: () => [{ id: "quiet-child", kind: "sub", status: "idle" }],
+    },
     () => undefined,
   ],
 ] as const) {
@@ -665,11 +668,14 @@ test(
 test(
   "a socket a killed agent left at the path is replaced",
   withAdmissionSocket(async (socket) => {
-    const stale = Bun.spawn([
-      process.execPath,
-      "-e",
-      `require("node:net").createServer().listen(${JSON.stringify(socket)}, () => console.log("up")); setInterval(() => {}, 1000);`,
-    ], { stdout: "pipe" });
+    const stale = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `require("node:net").createServer().listen(${JSON.stringify(socket)}, () => console.log("up")); setInterval(() => {}, 1000);`,
+      ],
+      { stdout: "pipe" }
+    );
     const reader = stale.stdout.getReader();
     await settled("the stale listener to start", reader.read());
     stale.kill("SIGKILL");
