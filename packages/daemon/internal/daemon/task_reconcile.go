@@ -3674,7 +3674,7 @@ func taskSeparatelyMerges(snapshot dispatch.WorkflowSnapshot, task dispatch.Work
 }
 
 func taskProducesWork(task dispatch.WorkflowTask) bool {
-	return task.Role == "implementer" || task.Type == "implementation" || task.Role == "joiner" || task.Type == "joining"
+	return report.IsProducerTask(task.Role, task.Type, task.Attests)
 }
 
 // taskNeedsTask reports whether task needs task id, by name or by a same-issue reference to the key of id's live slot.
@@ -3736,8 +3736,13 @@ func taskWorkCanBeHead(snapshot dispatch.WorkflowSnapshot, slot dispatch.Workflo
 		})
 	}
 	attempt, found := taskAttemptOf(snapshot, slot.Attempt)
-	if !found || len(attempt.Definition.Attests) != 0 {
+	if !found {
 		return false
+	}
+	if len(attempt.Definition.Attests) != 0 {
+		if _, produced := taskCheckedWorkLaunch(attempt); !produced {
+			return false
+		}
 	}
 	reported := attempt.Report
 	return reported == nil || reported.Commit == "" || strings.EqualFold(reported.Commit, head)
