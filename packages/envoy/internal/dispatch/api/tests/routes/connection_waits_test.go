@@ -34,7 +34,7 @@ const pastBothWaits = time.Second
 
 func boundedWritingRig(t *testing.T, options testserver.TestServerOptions, answer func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite)) *testserver.KeyedRig {
 	t.Helper()
-	options.Store = storetest.WithConnectionWaits(t, storetest.Open(t), keyedWaits, 4)
+	options.Store = storetest.WithConnectionWaits(t, storetest.Open(t), keyedWaits)
 	rig := testserver.NewWritingRigWith(t, options, answer)
 	rig.Handler = accesslog.HandlerOn(apitest.KeyedRigPattern, rig.Handler, nil, slog.New(slog.DiscardHandler), nil)
 	return rig

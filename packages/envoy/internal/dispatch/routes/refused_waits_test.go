@@ -246,7 +246,7 @@ func requireTryAgain(t *testing.T, what string, response *httptest.ResponseRecor
 func TestWhoamiIsRefusedWhereOnlyThePoolOfTheSafeHorizonIsBusy(t *testing.T) {
 	t.Parallel()
 	bounds := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
-	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds, 4)
+	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds)
 	handler := storeRouter(t, database)
 	horizon, err := database.Pool.Horizon()
 	if err != nil {

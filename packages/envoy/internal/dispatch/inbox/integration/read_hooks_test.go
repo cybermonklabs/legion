@@ -114,7 +114,7 @@ func (s *statements) count() int {
 func TestReadWhoseImporterIsRefusedAConnectionAnswersTheWholePage(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
-	bounded := storetest.WithConnectionWaits(t, s.db, connwait.Bounds{First: 50 * time.Millisecond, Later: 100 * time.Millisecond}, 3).Pool
+	bounded := storetest.WithConnectionWaits(t, s.db, connwait.Bounds{First: 50 * time.Millisecond, Later: 100 * time.Millisecond}).Pool
 	storetest.HoldConnections(t, bounded, 1)
 	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
 	want := read(t, s.db.Pool, r)

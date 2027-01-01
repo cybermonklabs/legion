@@ -183,7 +183,7 @@ func TestACloseWhoseTransactionGetsNoConnectionCountsAsALaterRefusal(t *testing.
 	t.Parallel()
 	const closeRepeats = 2 * time.Second
 	longerThanACloseRepeats := connwait.Bounds{First: time.Hour, Later: time.Hour}
-	rig := newCloseOnChecks(t, storetest.WithConnectionWaits(t, storetest.Open(t), longerThanACloseRepeats, 6))
+	rig := newCloseOnChecks(t, storetest.WithConnectionWaits(t, storetest.Open(t), longerThanACloseRepeats))
 	rig.readAhead(t)
 	clock := clocktest.New(time.Now())
 	options := rig.options

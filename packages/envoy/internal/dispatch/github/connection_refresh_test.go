@@ -168,7 +168,7 @@ func TestARefreshOutcomeEndsReleasesOrNeverAsks(t *testing.T) {
 func TestARefreshIsRefusedAConnectionOnlyBeforeItAsksGitHub(t *testing.T) {
 	t.Parallel()
 	bounds := connwait.Bounds{First: 100 * time.Millisecond, Later: 400 * time.Millisecond}
-	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds, 3)
+	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds)
 	connections, c := expiredConnection(t, database)
 	provider := &heldProvider{arrived: make(chan struct{}, 2), release: make(chan struct{}), answer: rotatedPair}
 	type outcome struct {

@@ -23,7 +23,7 @@ import (
 
 func boundedStore(t *testing.T, bounds connwait.Bounds) *store.Store {
 	t.Helper()
-	return storetest.WithConnectionWaits(t, storetest.Open(t), bounds, 4)
+	return storetest.WithConnectionWaits(t, storetest.Open(t), bounds)
 }
 
 type answered struct {

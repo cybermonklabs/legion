@@ -21,7 +21,7 @@ import (
 func TestASnippetReadIsRefusedAConnectionOnceGitHubAnswered(t *testing.T) {
 	t.Parallel()
 	bounds := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
-	rig := testserver.SnippetRigOn(t, testserver.TestServerOptions{Store: storetest.WithConnectionWaits(t, storetest.Open(t), bounds, 4)})
+	rig := testserver.SnippetRigOn(t, testserver.TestServerOptions{Store: storetest.WithConnectionWaits(t, storetest.Open(t), bounds)})
 	rig.PrivateProjectNaming(t, "VAULT", apitest.SnippetRepository)
 	hold := make(chan struct{})
 	answerGitHub := sync.OnceFunc(func() { close(hold) })

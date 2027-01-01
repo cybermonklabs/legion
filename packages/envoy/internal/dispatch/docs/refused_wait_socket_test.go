@@ -108,7 +108,7 @@ func TestAnOpenDocumentSocketWaitsForAConnectionHoweverLongItTakes(t *testing.T)
 	database := storetest.Open(t)
 	artifactID := createDocuments(t, database, 1)[0]
 	bounds := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
-	bounded := storetest.WithConnectionWaits(t, database, bounds, 6)
+	bounded := storetest.WithConnectionWaits(t, database, bounds)
 	service, _ := newHeldAppendsService(t, bounded)
 	server := httptest.NewServer(accesslog.HandlerOn("/ws/doc/{room}", http.HandlerFunc(service.ServeHTTP), nil, slog.New(slog.DiscardHandler), nil))
 	testcleanup.Add(t, server.Close)

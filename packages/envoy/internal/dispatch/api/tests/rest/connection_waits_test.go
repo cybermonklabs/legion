@@ -128,7 +128,7 @@ func TestADocumentSettlesOnceAConnectionIsFreeHoweverLongItWaits(t *testing.T) {
 	t.Parallel()
 	bounds := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
 	settles := clocktest.New(time.Now())
-	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds, 6)
+	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, DocumentClock: settles})
 	turnProject(t, handler, "TEST")
 	document := testserver.CreateProjectDocument(t, handler, "TEST", "handbook.md", turnParagraphs(1)).ID

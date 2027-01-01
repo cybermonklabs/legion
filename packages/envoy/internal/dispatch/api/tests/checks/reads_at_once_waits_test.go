@@ -101,7 +101,7 @@ func TestReadsAtOnceAreRefusedOnlyAtTheLaterBoundWhileOneKeepsTheirConnection(t 
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			bounded := storetest.WithConnectionWaits(t, database, connwait.DefaultBounds, 4)
+			bounded := storetest.WithConnectionWaits(t, database, connwait.DefaultBounds)
 			reads := build(t, bounded)
 			unlock := apitest.HoldLock(t, database, reads.keepsWaiting)
 			storetest.HoldConnections(t, bounded.Pool, 1)

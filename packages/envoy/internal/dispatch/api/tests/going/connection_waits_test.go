@@ -25,7 +25,7 @@ import (
 func TestAnApprovedRowWaitsForAConnectionHoweverLongItTakes(t *testing.T) {
 	t.Parallel()
 	bounds := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
-	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds, 6)
+	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds)
 	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Store: database})
 	document := testserver.SeedCommandDocument(t, w)
 	writes, held := w.HoldFirstWrite()
@@ -58,7 +58,7 @@ func TestAnApprovedRowWaitsForAConnectionHoweverLongItTakes(t *testing.T) {
 func TestAnAgentsReadWaitsForAConnectionHoweverLongItTakes(t *testing.T) {
 	t.Parallel()
 	bounds := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
-	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds, 6)
+	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database})
 	reads, reached, proceed := api.ServerAgentReadsForTest(served), make(chan struct{}, 1), make(chan struct{})
 	routes := *reads
@@ -106,7 +106,7 @@ func TestAnOpenAnswerStreamOutlivesAFullPool(t *testing.T) {
 		searches: phrase, first: going.Text("Before, "), rest: []going.Event{going.Text("after."), going.End(2, 0)},
 		release: make(chan struct{}), stored: make(chan error, 1),
 	}
-	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds, 6)
+	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds)
 	handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: answerer, Store: database})
 	rig := testserver.GoingRoutesRig{Handler: handler, Server: testserver.DirectServer(deps), Database: database}
 	apitest.CreateInteractionIssue(t, handler, "GWS", "Where the answer reads "+phrase, "The issue.")

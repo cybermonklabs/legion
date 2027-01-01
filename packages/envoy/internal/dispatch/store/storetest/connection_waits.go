@@ -14,19 +14,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const boundedConnections = 6
+
 var (
 	connectionWaits = connwait.Bounds{First: 24 * time.Hour, Later: 24 * time.Hour}
 	openedAhead     sync.Map
 )
 
 // WithConnectionWaits opens a second store on database's database, closed after t ends, that refuses
-// a request's wait for a connection past bounds. Its shared pool holds the connections given. That pool
-// and the safe horizon's have opened theirs, so that no bounded wait is the time that a slow machine
-// takes to open one. So has a store that Reopened opens from this one. The stores that Open gives refuse
-// no wait.
-func WithConnectionWaits(t testing.TB, database *store.Store, bounds connwait.Bounds, connections int) *store.Store {
+// a request's wait for a connection past bounds. Its shared pool is small, so that a test holds all of
+// it at once (HoldConnections). That pool and the safe horizon's have opened their connections, so that
+// no bounded wait is the time that a slow machine takes to open one. So has a store that Reopened opens
+// from this one. The stores that Open gives refuse no wait.
+func WithConnectionWaits(t testing.TB, database *store.Store, bounds connwait.Bounds) *store.Store {
 	t.Helper()
-	shared := connections + store.IndexBuildConnections
+	shared := boundedConnections + store.IndexBuildConnections
 	bounded, err := store.Open(testwait.Context(t), database.Pool.Config().ConnString(),
 		store.WithDecorator(defaultDecorators...), store.WithConnectionWaits(bounds), store.WithPoolSizes(store.PoolSizes{Shared: &shared}))
 	if err != nil {
