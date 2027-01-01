@@ -2,9 +2,9 @@ import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createIssueArtifact, createProject, getArtifactText } from "./api";
 import { admittedSocket, socketAnswers } from "./document-checks";
 import {
+  type DocumentTransport,
   documentEditor,
   documentTransport,
-  type DocumentTransport,
   paste,
   placeCaretAtEnd,
 } from "./editor";

@@ -3,11 +3,6 @@ import { getArtifactText } from "./api";
 import { lastSocket, refusalCloses } from "./document-checks";
 import { carriesClocks } from "./document-frames";
 import {
-  deleteEditorText,
-  documentEditor,
-  placeCaretAtEnd,
-} from "./editor";
-import {
   expectKeptPaste,
   expectRefusedOnce,
   LAST_PARAGRAPH,
@@ -15,11 +10,12 @@ import {
   PASTE,
   pasteText,
   SAVED_TEN,
+  SIZE_WARNING,
   seedSizeDocument,
   settledSizeSocket,
-  SIZE_WARNING,
   sizeWarning,
 } from "./edit-size";
+import { deleteEditorText, documentEditor, placeCaretAtEnd } from "./editor";
 import { pendingEditRows } from "./kept-edits";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -91,8 +87,9 @@ test("edit size: three offline edits combined in one frame are all refused and k
     );
     for (const piece of pieces) await page.keyboard.insertText(piece);
     await expect
-      .poll(async () =>
-        (await pendingEditRows(page, document.id)).filter((row) => row.kind !== "recovery").length
+      .poll(
+        async () =>
+          (await pendingEditRows(page, document.id)).filter((row) => row.kind !== "recovery").length
       )
       .toBeGreaterThanOrEqual(3);
     await transport.release();
@@ -104,9 +101,9 @@ test("edit size: three offline edits combined in one frame are all refused and k
     await expect(sizeWarning(page)).toContainText(
       "2 later edits that build on it were not saved either. All are kept in this browser."
     );
-    const combined = transport.clientFrames().find(
-      (frame) => frame.socket > 0 && frame.sync === "step2" && frame.clocks.length > 0
-    );
+    const combined = transport
+      .clientFrames()
+      .find((frame) => frame.socket > 0 && frame.sync === "step2" && frame.clocks.length > 0);
     expect(combined, "the reconnect sends the offline edits in one frame").toBeDefined();
     if (combined === undefined) throw new Error("the reconnect sent no combined frame");
     const closes = transport.closes().filter((close) => close.code === 4413);
@@ -120,11 +117,13 @@ test("edit size: three offline edits combined in one frame are all refused and k
     await expect(sizeWarning(page)).toBeVisible();
     expect(transport.closes().filter((close) => close.code === 4413)).toHaveLength(1);
     expect(
-      transport.clientFrames().filter(
-        (frame) =>
-          frame.socket > combined.socket &&
-          refusedRanges.some((range) => carriesClocks(frame, range))
-      ),
+      transport
+        .clientFrames()
+        .filter(
+          (frame) =>
+            frame.socket > combined.socket &&
+            refusedRanges.some((range) => carriesClocks(frame, range))
+        ),
       "the recovery connection resends no refused clocks"
     ).toEqual([]);
     expect((await getArtifactText(document.id)).markdown).toBe(document.stored);

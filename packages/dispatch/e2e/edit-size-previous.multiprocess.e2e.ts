@@ -64,9 +64,11 @@ test("edit size: the previous-release page warns once and never resends its over
     });
     await expect(warning).toContainText("Your last edit was not saved");
     await expect(warning).toBeInViewport({ ratio: 1 });
-    const pasteFrames = transport.clientFrames().filter(
-      (frame) => frame.index > before && frame.sync === "update" && frame.clocks.length > 0
-    );
+    const pasteFrames = transport
+      .clientFrames()
+      .filter(
+        (frame) => frame.index > before && frame.sync === "update" && frame.clocks.length > 0
+      );
     expect(pasteFrames.length, "the paste reached the real document transport").toBeGreaterThan(0);
     const ranges = pasteFrames.flatMap((frame) => frame.clocks);
     await settledSizeSocket(page, transport, document.id, 0);
@@ -77,9 +79,9 @@ test("edit size: the previous-release page warns once and never resends its over
     await expect(warning).toBeVisible();
     expect(transport.closes().filter((close) => close.code === 4413)).toHaveLength(1);
     expect(
-      transport.clientFrames().filter(
-        (frame) => frame.socket > 0 && ranges.some((range) => carriesClocks(frame, range))
-      ),
+      transport
+        .clientFrames()
+        .filter((frame) => frame.socket > 0 && ranges.some((range) => carriesClocks(frame, range))),
       "no later socket resends the refused paste"
     ).toEqual([]);
     expect((await getArtifactText(document.id)).markdown).toBe(document.stored);
