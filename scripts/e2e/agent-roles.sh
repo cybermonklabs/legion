@@ -428,7 +428,11 @@ records_model_errors() {
   expect 0 '' '.refused.provider.record = {said: "Codex turn failed.", code: "429"}'
   expect 1 'the run daemon-down has 3 tries, and the plain run 2' '.runs["daemon-down"].tries += [{at: 40, agent: "a", said: "529 overloaded"}] | .runs["daemon-down"].given += [{at: 39, agent: "a"}]'
   expect 1 'the run pod-restart has 3 tries, and the plain run 2' '.runs["pod-restart"].tries += [{at: 60, agent: "a", said: "529 overloaded"}] | .runs["pod-restart"].given += [{at: 59, agent: "a"}]'
+  expect 1 $'the run daemon-down has 2 tries, and the plain run 3\nthe run pod-restart has 2 tries, and the plain run 3' '.runs.plain.tries += [{at: 30, agent: "a", said: "529 overloaded"}] | .runs.plain.given += [{at: 29, agent: "a"}]'
+  expect 2 $'UNKNOWN the run plain did not reach the last of several tries\nUNKNOWN the run daemon-down did not reach the last of several tries\nUNKNOWN the run pod-restart did not reach the last of several tries\nUNKNOWN the pod did not restart between two tries' '.runs[].tries |= .[1:]'
+  expect 2 'UNKNOWN the gateway has no answer 529 to the agent for a try of the run plain' '.runs.plain.given[1].at = 21'
   expect 2 'UNKNOWN no try came while the daemon was down' '.runs["daemon-down"].down = [31, 35]'
+  expect 2 'UNKNOWN no try came while the daemon was down' '.runs["daemon-down"].down = [5, 9]'
   expect 2 'UNKNOWN the pod did not restart between two tries' '.runs["pod-restart"].moved = 55'
   expect 2 'UNKNOWN the pod did not restart between two tries' '.runs["pod-restart"].moved = 35'
   for each in provider adapter; do
@@ -532,9 +536,15 @@ a path, assignments and more commands|envoy session list|{"name": "Bash", "rawIn
 the last command behind another|envoy session list|{"name": "Bash", "rawInput": {"command": "true; test -f /x && envoy session list"}}
 a command behind another, and more commands||{"name": "Bash", "rawInput": {"command": "false && envoy session list; true"}}
 a command behind another, and a next line||{"name": "Bash", "rawInput": {"command": "false && envoy session list\ntrue"}}
-a command behind another in a group, and more commands||{"name": "Bash", "rawInput": {"command": "false && (envoy session list); true"}}
+a command in a group||{"name": "Bash", "rawInput": {"command": "true \u007c\u007c { true; envoy session list; }"}}
+a command in a subshell||{"name": "Bash", "rawInput": {"command": "! (envoy session list)"}}
+a command after a group|envoy session list|{"name": "Bash", "rawInput": {"command": "{ true; }; (true); envoy session list"}}
+a command over two lines|envoy session list|{"name": "Bash", "rawInput": {"command": "envoy session \\\n  list"}}
+a command behind another, in a substitution||{"name": "Bash", "rawInput": {"command": "false && echo $(envoy session list); true"}}
 a command behind another in a substitution||{"name": "Bash", "rawInput": {"command": "echo $(false && envoy session list)"}}
 a command after an exit||{"name": "Bash", "rawInput": {"command": "exit 0; envoy session list"}}
+a command after an exit in an if||{"name": "Bash", "rawInput": {"command": "if true; then exit 0; fi; envoy session list"}}
+a command after another program took over||{"name": "Bash", "rawInput": {"command": "exec true; envoy session list"}}
 a command in a substitution|envoy session list|{"name": "Bash", "rawInput": {"command": "x=\"$(envoy session list)\""}}
 a text that names the command||{"name": "Bash", "rawInput": {"command": "echo envoy session list"}}
 a text in quotes||{"name": "Bash", "rawInput": {"command": "echo 'x; envoy session list'"}}
@@ -627,6 +637,8 @@ EOF
       '[{"tester":["a","b"]},{"status":"applied","given":false,"command":""}]'
     of_role 'the report of another agent of the role' . '.attempts[0].report.session = "s1"' '[{"tester":["a","b"]},{"status":"applied","given":false,"command":""}]'
     of_role 'the report of an agent that nobody saw' . '.attempts[0].report.session = "s3"' '[{"tester":["a","b"]},{"status":"applied","given":null,"command":null}]'
+    of_role 'the last report of a role' . '.attempts |= [{definition: {role: "tester", text: "First."}, report: {session: "s1", status: "refused"}}] + .' \
+      '[{"tester":["a","b"]},{"status":"applied","given":true,"command":"dispatch report --body x"}]'
     of_role 'a task without a report' . 'del(.attempts[0].report)' '[{"tester":["a","b"]},{"status":null,"given":null,"command":null}]'
     of_role 'a role that nobody saw' '{"homes": {}, "sessions": {}}' . '[{},{"status":"applied","given":null,"command":null}]'
   }
@@ -675,19 +687,54 @@ EOF
   }
 
   test_finish() {
-    local fails held
-    for fails in none put_back cleanup; do
+    local fails held made
+    for fails in none put_back cleanup issue; do
+      [ "$fails" = issue ] && made='' || made=',"capture --label end","cleanup --abort"'
       held=$(
-        at=$(mktemp -d) undo=(put_back)
-        mkdir "$at/run" && echo '{}' >"$at/run/manifest.json" && echo '{}' >"$at/evidence.json"
+        at=$(mktemp -d) undo=(first put_back) code=0
+        mkdir "$at/run" && echo '{}' >"$at/evidence.json"
+        [ "$fails" = issue ] || echo '{}' >"$at/run/manifest.json"
+        first() { echo first >>"$at/calls"; }
         put_back() { echo put_back >>"$at/calls" && [ "$fails" != put_back ]; }
-        runner() { echo "$1" >>"$at/calls" && [ "$fails" != "$1" ]; }
-        (finish) >/dev/null
-        jq -c --rawfile calls "$at/calls" '[($calls | split("\n")[:-1]), (.absent // [] | length)]' "$at/evidence.json"
+        runner() { echo "$*" >>"$at/calls" && [ "$fails" != "$1" ]; }
+        (trap finish EXIT && exit 3) >/dev/null || code=$?
+        jq -c --rawfile calls "$at/calls" --argjson code "$code" '[($calls | split("\n")[:-1]), (.absent // [] | length), $code]' "$at/evidence.json"
         rm -r "$at"
       )
-      gives "the end of a run where $fails fails" . "$held" "[[\"put_back\",\"capture\",\"cleanup\"],$([ "$fails" = none ] && echo 0 || echo 1)]"
+      gives "the end of a run where $fails fails" . "$held" "[[\"first\",\"put_back\"$made],$([[ $fails = none || $fails = issue ]] && echo 0 || echo 1),3]"
     done
+  }
+
+  test_cases() {
+    local held what end names
+    while IFS='|' read -r what end names; do
+      held=$(
+        dir=$(mktemp -d) program=a code=0
+        read -ra cases <<<"$names"
+        drive_right() { :; }
+        drive_wrong() { :; }
+        drive_gap() { :; }
+        drive_off() { exit 5; }
+        drive_unread() { :; }
+        judge_right() { :; }
+        judge_wrong() { echo 'a fault'; }
+        judge_gap() { echo 'UNKNOWN a gap'; }
+        judge_off() { jq -r '.absent[]? | "UNKNOWN \(.)"' "$1"; }
+        judge_unread() { return 1; }
+        said=$(run_cases) || code=$?
+        jq -nc --arg said "$said" --argjson code "$code" '[$code, ($said | split("\n") | map(select(startswith("==") or startswith("   ") | not)) | join("; "))]'
+        rm -r "$dir"
+      )
+      gives "the end of $names" . "$held" "[$end,\"$what\"]"
+    done <<'EOF'
+ok a right|0|right
+FAIL a wrong; a fault; ok a right|1|wrong right
+UNKNOWN a gap; UNKNOWN a gap; ok a right|2|gap right
+UNKNOWN a gap; UNKNOWN a gap; FAIL a wrong; a fault|1|gap wrong
+FAIL a wrong; a fault; UNKNOWN a gap; UNKNOWN a gap|1|wrong gap
+UNKNOWN a off; UNKNOWN the run broke off|2|off
+UNKNOWN a unread; UNKNOWN nobody can read what the run recorded|2|unread
+EOF
   }
 
   while read -r _ _ of; do
@@ -720,6 +767,7 @@ EOF
   test_target
   test_has_file
   test_finish
+  test_cases
   gives 'the kinds of the requests' "kinds(\"s\"; \"MARK\"; 50) | map(.kind)" \
     '[{"at":1,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"say MARK"},{"at":60,"agent":"o","tools":["a"]},{"at":1,"agent":"s"}]' \
     '["main","compacted","subagent","other","main"]'
@@ -1215,6 +1263,32 @@ finish() {
   exit "$status"
 }
 
+run_cases() {
+  local case at wrong got ended=0
+  for case in "${cases[@]}"; do
+    at=$dir/$case
+    mkdir "$at"
+    jq -n --arg program "$program" --arg name "${AGENT_ROLES_AGENT_NAME:-}" '{program: $program} + if $name == "" then {} else {name: $name} end' >"$at/evidence.json"
+    printf '== %s on %s\n' "$case" "$program"
+    (
+      issue='' pod='' sent='' reply='' failed='[]' helper_sent='' kill_after='' replicas='' daemon_pods='' undo=()
+      trap finish EXIT
+      trap 'exit 130' INT TERM HUP
+      "drive_${case//-/_}"
+    ) || lack "the run broke off" || true
+    wrong=$("judge_${case//-/_}" "$at/evidence.json") || wrong='UNKNOWN nobody can read what the run recorded'
+    got=0
+    verdict "$wrong" || got=$?
+    case $got in
+      0) printf 'ok %s %s\n' "$program" "$case" ;;
+      1) printf 'FAIL %s %s\n%s\n' "$program" "$case" "$wrong" ;;
+      *) printf 'UNKNOWN %s %s\n%s\n' "$program" "$case" "$wrong" ;;
+    esac
+    [ "$got" = 0 ] || [ "$ended" = 1 ] || ended=$got
+  done
+  return "$ended"
+}
+
 targets='def origin: . // "" | tostring | ascii_downcase | capture("^(?<o>https?://[^/]+)/?$").o // "";
 def targets($mode; $dispatch; $project; $repository):
   must($mode == "staging"; "STAGING_RUN_TARGET is \($mode), and this script works on staging only"),
@@ -1273,28 +1347,6 @@ elsewhere=$(jq -r --arg mode "${STAGING_RUN_TARGET:-staging}" --arg dispatch "$S
 [ -z "$elsewhere" ] || unknown "${elsewhere//$'\n'/; }"
 [ "$(takes <<<"$config" | jq -r '.takes?')" = true ] || unknown "the daemon does not take its own configuration in a check, so a refusal of it shows nothing"
 
-ended=0
-for case in "${cases[@]}"; do
-  at=$dir/$case
-  mkdir "$at"
-  jq -n --arg program "$program" --arg name "${AGENT_ROLES_AGENT_NAME:-}" '{program: $program} + if $name == "" then {} else {name: $name} end' >"$at/evidence.json"
-  printf '== %s on %s\n' "$case" "$program"
-  (
-    issue='' pod='' sent='' reply='' failed='[]' helper_sent='' kill_after='' replicas='' daemon_pods='' undo=()
-    trap finish EXIT
-    trap 'exit 130' INT TERM HUP
-    "drive_${case//-/_}"
-  ) || lack "the run broke off" || true
-  wrong=$("judge_${case//-/_}" "$at/evidence.json") || wrong='UNKNOWN nobody can read what the run recorded'
-  got=0
-  verdict "$wrong" || got=$?
-  case $got in
-    0) printf 'ok %s %s\n' "$program" "$case" ;;
-    1) printf 'FAIL %s %s\n%s\n' "$program" "$case" "$wrong" ;;
-    *) printf 'UNKNOWN %s %s\n%s\n' "$program" "$case" "$wrong" ;;
-  esac
-  [ "$got" = 0 ] || [ "$ended" = 1 ] || ended=$got
-done
 [ -n "$only" ] || [ "${cases[0]}" = fourth-program ] || printf 'not run: fourth-program, which needs --program with a program that has no code of ours\n'
-printf 'what the run read is in %s\n' "$dir"
-exit "$ended"
+printf 'what the run reads goes to %s\n' "$dir"
+run_cases

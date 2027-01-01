@@ -123,9 +123,9 @@ const textOf = (content: unknown): string => {
 const metaOf = (notice: Notice, key: string): unknown =>
   notice._meta?.[`${space}/${key}`] ?? notice.update?._meta?.[`${space}/${key}`] ?? null;
 
-const reserved = new Set(["then", "elif", "else", "do", "{", "time"]);
-const opens = new Set(["if", "while", "until", "for", "select", "case"]);
-const closes = new Set(["fi", "done", "esac"]);
+const reserved = new Set(["then", "elif", "else", "do", "time"]);
+const opens = new Set(["if", "while", "until", "for", "select", "case", "{"]);
+const closes = new Set(["fi", "done", "esac", "}"]);
 const carriers = new Set(["env", "exec", "command", "nohup", "timeout"]);
 const assigns = /^[A-Za-z_]\w*\+?=/;
 const surely = new Set(["cd", "export", "set", "true", ":"]);
@@ -137,10 +137,8 @@ interface Ran {
 
 function commandsIn(script: string): Ran[] {
   const found: Ran[] = [];
-  const braces: boolean[] = [];
   let at = 0;
   let doubt = 0;
-  let named = false;
   let behind = false;
   let over = false;
 
@@ -151,27 +149,19 @@ function commandsIn(script: string): Ran[] {
   const leading = (words: string[]): string[] => {
     const [first] = words;
     if (first === undefined) return words;
-    if (first === "function") {
-      named = true;
-      return leading(words.slice(2));
-    }
+    if (first === "function") return leading(words.slice(2));
     if (opens.has(first)) doubt++;
     else if (closes.has(first)) doubt--;
-    else if (first === "{") {
-      braces.push(named);
-      if (named) doubt++;
-      named = false;
-    } else if (first === "}") {
-      if (braces.pop()) doubt--;
-    } else if (!reserved.has(first) && !assigns.test(first)) return words;
+    else if (!reserved.has(first) && !assigns.test(first)) return words;
     return leading(words.slice(1));
   };
 
   const add = (words: string[]) => {
     let rest = leading(words);
-    if (rest[0] === "exit" && /^0?$/.test(rest[1] ?? "")) over = true;
-    if (doubt > 0 || over) return;
+    const unsure = over || doubt > 0;
+    if (rest[0] === "exit" && (rest[1] === "0" || (rest.length === 1 && doubt === 0))) over = true;
     if (rest[0] === "exec" && rest.length > 1) over = true;
+    if (unsure) return;
     for (;;) {
       while (rest.length > 0 && assigns.test(rest[0])) rest = rest.slice(1);
       const name = (rest[0] ?? "").replace(/^.*\//, "");
@@ -204,15 +194,15 @@ function commandsIn(script: string): Ran[] {
     const end = script.startsWith("$(", at) ? ")" : "`";
     if (end === "`" && script[at] !== "`") return undefined;
     at += end === ")" ? 2 : 1;
-    nested(end, false);
+    nested(end);
     return "$()";
   };
 
-  const nested = (end: string, passesItsEnd: boolean) => {
+  const nested = (end: string) => {
     const before = { behind, over, from: found.length };
     behind = false;
     block(end);
-    if (!passesItsEnd) dropIfLast(before.from);
+    dropIfLast(before.from);
     if (before.behind) for (const ran of found.slice(before.from)) ran.ifLast = true;
     behind = before.behind;
     over = before.over;
@@ -272,12 +262,13 @@ function commandsIn(script: string): Ran[] {
         ends = [];
         if (!joined) endList(/\S/.test(script.slice(at)));
       } else if (/\s/.test(c)) at++;
+      else if (script.startsWith("\\\n", at)) at += 2;
       else if (c === "#") while (at < script.length && script[at] !== "\n") at++;
       else if (c === "<" || c === ">") {
         const sign = /^(<<<|<<-?|[<>]\(|[<>]+[&|]?)/.exec(script.slice(at))?.[0] ?? c;
         at += sign.length;
         if (sign.endsWith("(")) {
-          nested(")", false);
+          nested(")");
           continue;
         }
         if (/^\d+$/.test(words.at(-1) ?? "") && /\d/.test(script[at - sign.length - 1]))
@@ -292,17 +283,12 @@ function commandsIn(script: string): Ran[] {
         if (empty && (words.length === 1 || words[0] === "function")) {
           at += empty[0].length;
           words = [];
-          named = true;
           continue;
         }
-        const turned = words[0] === "!";
         finish();
-        const body = named;
-        named = false;
-        if (body) doubt++;
-        nested(")", true);
-        if (body) doubt--;
-        if (turned || /^\s*\|(?!\|)/.test(script.slice(at))) dropIfLast(start);
+        doubt++;
+        nested(")");
+        doubt--;
       } else if (/[;&|)]/.test(c)) {
         const sign = /^(&&|\|[|&]?|;[;&]+|.)/.exec(script.slice(at))?.[0] ?? c;
         at += sign.length;
