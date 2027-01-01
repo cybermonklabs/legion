@@ -276,8 +276,46 @@ func TestStartTablesCarryTheWorkersStartIntoTheRunsRecord(t *testing.T) {
 	}
 }
 
+func TestARunsRecordHoldsTheSecondsOfTheDecisionsStepAndItsRestartSaysSo(t *testing.T) {
+	r := newStartTablesRig(t)
+	if err := writeIndentedJSON(filepath.Join(r.dir, afterHourFile), afterHourRecord{BoundS: 1200, Before: afterHourCounts{At: startTablesAt}, Times: afterHourTimes{RestartS: new(150.0)}}); err != nil {
+		t.Fatal(err)
+	}
+	step := filepath.Join(r.dir, "step.json")
+	for _, runs := range []bool{true, false} {
+		server := decisionsStepServer{Pod: "dispatch-worker-1", StartedAt: &startTablesAt, RunsStep: runs}
+		if runs {
+			server.FinishedAt = new(startTablesAt.Add(47500 * time.Millisecond))
+		}
+		if err := writeIndentedJSON(step, decisionsStep{LimitS: 1800, Servers: []decisionsStepServer{{Pod: "dispatch-api-1", StartedAt: &startTablesAt}, server}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.run(r.clk, "-limit", "30m", "-decisions-step", step); err != nil {
+			t.Fatal(err)
+		}
+		if s := r.record().DecisionsStep; s == nil || len(s.Servers) != 2 || (s.Servers[1].SinceStartS != nil) != runs || (runs && *s.Servers[1].SinceStartS != 47.5) {
+			t.Errorf("with a worker that runs the step %t, the run's record holds %+v", runs, s)
+		}
+		if lines := strings.Join(startTablesText(r.dir), "\n"); strings.Contains(lines, "dispatch-worker-1 47.5 s") != runs || strings.Contains(lines, "dispatch-api-1") {
+			t.Errorf("with a worker that runs the step %t, the report's lines are:\n%s", runs, lines)
+		}
+		restarts := 0
+		for _, line := range new(campaign).readingsAfterHourText(&campaignJob{Dir: r.dir, Kind: shapeKindFirst}) {
+			if strings.Contains(line, decisionsStepRestart) {
+				restarts++
+				if !strings.HasPrefix(line, "item 2: before the restart ") {
+					t.Errorf("the sentence on the restart stands in the line %q", line)
+				}
+			}
+		}
+		if (restarts == 1) != runs || restarts > 1 {
+			t.Errorf("with a worker that runs the step %t, %d lines say what the restart's times hold", runs, restarts)
+		}
+	}
+}
+
 func TestStartTablesRefuseAWaitWithoutALimit(t *testing.T) {
-	for _, args := range [][]string{{}, {"-limit", "30m", "-no-wait", "why"}, {"-limit", "30m", "-before-worker"}, {"-before-worker", "-no-wait", "why"}, {"-limit", "30m", "-read-before-worker", "absent.json"}, {"-limit", "-1s"}, {"-limit", "30m", "-worker-started-at", "noon"}, {"-limit", "30m", "-worker-start", "absent.json"}, {"-limit", "30m", "more"}} {
+	for _, args := range [][]string{{}, {"-limit", "30m", "-no-wait", "why"}, {"-limit", "30m", "-before-worker"}, {"-before-worker", "-no-wait", "why"}, {"-limit", "30m", "-read-before-worker", "absent.json"}, {"-limit", "-1s"}, {"-limit", "30m", "-worker-started-at", "noon"}, {"-limit", "30m", "-worker-start", "absent.json"}, {"-limit", "30m", "-decisions-step", "absent.json"}, {"-limit", "30m", "more"}} {
 		dir := t.TempDir()
 		if err := startTablesCommand(append([]string{"-dsn-file", "absent", "-out", filepath.Join(dir, startTablesFile)}, args...), clock.Real()); err == nil || strings.Contains(err.Error(), "-dsn-file") {
 			t.Errorf("%v ended with %v, want a refusal of these arguments", args, err)

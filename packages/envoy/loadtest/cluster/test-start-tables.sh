@@ -66,13 +66,31 @@ local args
 FAKE_MIGRATE=carries FAKE_BUILD_SETTINGS=DISPATCH_SEARCH_KEYWORD_LIST replay_mix_setup "$tmp/root-start-tables-replay"
 start_tables_replay ready
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
-in_order "search-prepare=$(rline 'cat /work/logs/search-prepare-ready.rc')" "wait=$(rline 'sh start-tables-ready sh -c')" "waited=$(rline 'cat /work/logs/start-tables-ready.rc')" \
+in_order "search-prepare=$(rline 'cat /work/logs/search-prepare-ready.rc')" "decisions-step=$(rline '-timestamps -since-time=')" "wait=$(rline 'sh start-tables-ready sh -c')" "waited=$(rline 'cat /work/logs/start-tables-ready.rc')" \
   "pg-statements=$(rline 'loadgen pg-statements')" "load=$(rline 'run -source mix')"
 args=$(grep -A12 -- '^start-tables-ready ' "$fake/runner-starts")
-grep -qE -- ' -limit 1800s -worker-start /work/worker-start-tables\.json -scope-questions -out /work/steps/ready/start-tables\.json$' <<<"$args" ||
+grep -qE -- ' -limit 1800s -worker-start /work/worker-start-tables\.json -scope-questions -decisions-step /work/steps/ready/decisions-step\.json -out /work/steps/ready/start-tables\.json$' <<<"$args" ||
   fail "the wait before the load has no limit, does not carry the worker's start or reads no document_scope_questions: $args"
-pass "replay-mix starts its load only after loadgen start-tables has ended well, once its search text is prepared"
+jq -e '.servers | length > 0 and all(.[]; .runs_step and .finished_at != null)' "$run_dir/steps/ready/decisions-step.json" >/dev/null ||
+  fail "the run's record does not say when each server finished a tick of its decisions step: $(cat "$run_dir/steps/ready/decisions-step.json")"
+pass "replay-mix starts its load only after each worker's decisions step and loadgen start-tables have ended well, once its search text is prepared"
 run_cluster down --namespace "$ns"
+}
+
+part_start_tables_replay_decisions() {
+local profile=$tmp/start-tables-search-profile.json
+FAKE_MIGRATE=carries replay_mix_setup "$tmp/root-start-tables-decisions"
+printf '{"version":3,"sample":1}\n' >"$profile"
+printf 'source "%s"\nDECISIONS_STEP_LIMIT_SECONDS=1 DECISIONS_STEP_POLL_SECONDS=1\nmain "$@"\n' "$cluster" >"$tmp/cluster-short-wait.sh"
+set +e
+FAKE_DECISIONS_STEP=failed bash "$tmp/cluster-short-wait.sh" replay-mix --namespace "$ns" walks --mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m --search-profile "$profile" >"$tmp/out" 2>&1
+RC=$?
+set -e
+{ ((RC != 0)) && grep -qE 'replay-mix walks: dispatch-[^ ]+ runs the decisions step and logged no finished tick of it with succeeded=true within [1-9][0-9]* s \([1-9][0-9]* failed\)' "$tmp/out"; } ||
+  fail "replay-mix went on past a worker whose decisions step never ended well, or does not name it (exit $RC): $(cat "$tmp/out")"
+[ -n "$(rline '-timestamps -since-time=')" ] && [ -z "$(rline 'run -source mix')$(rline 'loadgen pg-statements')" ] || fail "replay-mix started a load after the failed wait"
+run_cluster down --namespace "$ns"
+pass "a worker that never logs a finished tick of its decisions step ends replay-mix with the worker named, before any load"
 }
 
 part_start_tables_replay_held() {
@@ -88,11 +106,12 @@ pass "a table above 500 rows at the limit ends replay-mix with the table named, 
 part_start_tables_replay_other() {
 local args
 FAKE_MIGRATE=carries replay_mix_setup "$tmp/root-start-tables-other"
-FAKE_RC_FAIL_JOB=start-tables-other start_tables_replay other
+FAKE_DECISIONS_STEP=absent FAKE_RC_FAIL_JOB=start-tables-other start_tables_replay other
 ((RC == 0)) && [ -n "$(rline 'run -source mix')" ] || fail "a failed count held the load of a build that clears no such table (exit $RC): $(cat "$tmp/out")"
 args=$(grep -A12 -- '^start-tables-other ' "$fake/runner-starts")
-[[ $args == *" -no-wait the run's servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one"*" -scope-questions -out /work/steps/other/start-tables.json"* && $args != *" -limit "* ]] ||
+[[ $args == *" -no-wait the run's servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one"*" -scope-questions -decisions-step /work/steps/other/decisions-step.json -out /work/steps/other/start-tables.json"* && $args != *" -limit "* ]] ||
   fail "a build that does not list DISPATCH_SEARCH_KEYWORD_LIST waited, or its record does not say why it did not: $args"
+grep -qE "replay-mix other: none of the [1-9][0-9]* Dispatch servers names the decision step" "$tmp/out" || fail "replay-mix does not say that it waited for no decisions step: $(cat "$tmp/out")"
 grep -qF "replay-mix other: loadgen start-tables failed, so the run's record lacks start-tables.json" "$tmp/out" || fail "replay-mix does not say that its record lacks the count: $(cat "$tmp/out")"
 run_cluster down --namespace "$ns"
 pass "a build that does not list DISPATCH_SEARCH_KEYWORD_LIST has the tables counted and its load held by neither"
