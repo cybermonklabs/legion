@@ -35,7 +35,9 @@ export function holdsSpecDocument(spec: Artifact | undefined): boolean {
   for (const version of spec?.versions ?? []) {
     if (newest === undefined || version.number > newest.number) newest = version;
   }
-  return newest !== undefined && (newest.size === undefined || newest.size > 0);
+  return (
+    newest !== undefined && (newest.number > 1 || newest.size === undefined || newest.size > 0)
+  );
 }
 
 export function holdsRequirement(read: ConversationPages): boolean {
