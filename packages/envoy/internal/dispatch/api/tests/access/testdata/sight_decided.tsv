@@ -59,6 +59,8 @@ agent	GET /api/v1/issues/{key}/comments	[].author.act.session
 agent	GET /api/v1/issues/{key}/comments	[].author.id
 agent	GET /api/v1/issues/{key}/comments	[].deleted_by.id
 agent	GET /api/v1/issues/{key}/comments	[].resolved_by.id
+agent	GET /api/v1/issues/{key}/comments	threads[].comment.author.id
+agent	GET /api/v1/issues/{key}/comments	threads[].comment.deleted_by.id
 agent	GET /api/v1/issues/{key}/comments	threads[].comment.resolved_by.id
 agent	GET /api/v1/issues/{key}/comments	threads[].replies[].author.act.session
 agent	GET /api/v1/issues/{key}/comments	threads[].replies[].author.id

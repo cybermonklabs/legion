@@ -1192,7 +1192,9 @@ test("Agents lists the agents' own comment threads beside their messages by last
       </QueryClientProvider>
     </MemoryRouter>
   );
-  expect(screen.getByRole("button", { name: "Show more (5 left)" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^Show more/u }).textContent).toBe(
+    "Show more (5 left)"
+  );
 });
 
 test("Retry after one failed read keeps the rows the other reads returned and the failure line until the read answers", async () => {
