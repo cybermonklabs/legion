@@ -223,7 +223,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const covered = (pinned: readonly string[]) =>
       pinned.reduce((sum, id) => sum + (widths[id] ?? 0), 0);
     const divide = (pinned: readonly string[], values: Measured["fitted"] = {}) => {
-      const last = pinned.findLast((id) => visibility[id] !== false);
+      const last = pinned.filter((id) => visibility[id] !== false).at(-1);
       const width = last === undefined ? undefined : widths[last];
       if (last !== undefined && width !== undefined)
         widths[last] = Math.max(
