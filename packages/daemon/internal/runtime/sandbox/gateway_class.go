@@ -343,6 +343,10 @@ func testFailed(err error) bool {
 	return details == nil || len(details.Causes) == 0
 }
 
+func patchRefused(err error) bool {
+	return apierrors.IsForbidden(err) || apierrors.IsInvalid(err) && !testFailed(err)
+}
+
 func answered(err error) bool {
 	var status apierrors.APIStatus
 	return errors.As(err, &status)

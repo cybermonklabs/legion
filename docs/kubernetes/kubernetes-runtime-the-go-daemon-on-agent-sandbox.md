@@ -48,7 +48,8 @@ the operator's claims and pod carry the root's tokens and names, so the workflow
 `todo` with the label queues it again.
 
 A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless it keeps an agent running (`leave`, `beginLinger`, `internal/workflow/linger.go`).
-At verified close, a retro or an agent still running a previously taken Dispatch production task can keep its pod to finish and report.
+A root that leaves the workflow queues neither a stop nor that effect for a child that had already closed.
+After any close a retro can keep its pod to finish and report, and after a verified close so can an agent still running a previously taken Dispatch production task.
 A close as `done` closes any open production check in the daemon as `not_run`.
 A merged child leaving the workflow without closing can still have a worker for an open daemon check.
 Role-topic publishes, direct Envoy messages and Dispatch-routed comments or answers still reach a live session.
@@ -78,12 +79,17 @@ Every lifecycle step takes the global serializer before it reads the lifecycle r
 
 Once no claim of the tree runs or is launching, the runtime deletes the tree's Sandboxes, found by listing them from the API by the tree's label, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`):
 each delete carries the listed object's UID and resourceVersion plus `foreground` propagation and is awaited until the API no longer has it, the listing is read again until it holds none or holds only Sandboxes the cleanup keeps (below), and a delete the API refuses because the Sandbox changed since the listing lists again after a short wait.
-Nothing is handed over any more: the cleanup deletes every Sandbox the listing names, a carried child's included, because a child carried into a tree of its own has nothing left to be handed
-— the work was on its pod's disk, which went with the pod, or on a kept volume, which goes with the Sandbox — and that child's own tree creates a Sandbox for it at its first launch (`ensureSandbox`).
-The exception is the Sandbox of an issue admitted under `codex_issues` while that issue's home is another live tree: the cleanup keeps it and its volume (`cleanupTreeSandbox`), and a launch of the issue's own tree that is not refused relabels it (`ensureSandbox`).
+The cleanup keeps the Sandbox of an issue that now lives in another tree (`cleanupTreeSandbox`, `sandboxHome`):
+when `Store.IssueSandboxHome` names a live tree other than the one cleaned up, or names the issue's own key while that issue waits for its slot, and no claim of the issue may still run outside that tree, the cleanup relabels the Sandbox for that tree and leaves its pod, so a carried child keeps its pod and the unpushed work on its disk.
+While such a claim still runs, the cleanup leaves the Sandbox as it is, and the orphan sweep decides it again once that claim has stopped.
+A Sandbox whose issue has no such tree is deleted, and a kept volume with it.
 A Sandbox the new tree's launch relabelled before the cleanup reached it fails the cleanup's fence and is no longer in the next listing, so it is left to that tree.
-The orphan sweep still keeps a Sandbox whose home is another tree (`Store.IssueSandboxHome`:
-a child whose hand-over is pending, or one carried into a tree of its own that it is in or can still be admitted into), which is how a carried child's Sandbox survives a sweep between its launch and its old tree's cleanup.
+The orphan sweep applies the same rule to a Sandbox whose tree has ended: it keeps one labelled with its issue's home, relabels one whose issue lives in another tree, and deletes the rest.
+Both read the issue's home, whether that tree and the tree of the issue's key are live, and the claim of the issue that may run outside it from one snapshot (`Store.ReadIssueHome`), so a move of the issue and the end of a tree that commit between two reads cannot together delete a Sandbox whose issue had a tree at every moment.
+A move that commits after that read and before the delete gives the same end as a move just after the cleanup: each holds the pod's launch turn from the read to the delete, so no launch reaches the pod in between, and the moved issue's next launch makes a new pod, as after any cleanup that took its Sandbox.
+The wait of a child for its slot ends by itself: once the child leaves the line or closes, or its hand-over is cancelled into a tree that is gone, `Store.IssueSandboxHome` names nothing and the sweep deletes the Sandbox.
+A root that waits for its slot to open its tree again (`todo`, handed over, its own root) keeps its tree's Sandboxes, also after the last cleanup of that tree is confirmed: `Store.IssueSandboxHome` names that root's tree for the root and for a child whose hand-over was cancelled into it, and the sweep relabels the child's Sandbox for that tree and keeps its pod.
+Once the root leaves that wait (`backlog`, `icebox` or a close), the home is no tree again and the sweep deletes the Sandbox.
 Agent Sandbox v1.0.3 creates each Sandbox's PVC with that Sandbox as its controller owner and `blockOwnerDeletion: true`;
 foreground deletion keeps the owner visible until Kubernetes garbage collection deletes every blocking dependent
 — an issue Sandbox's role Secrets, one for each role its pod was built with, and the claim a controller's or a cache's Sandbox owns.
@@ -99,8 +105,17 @@ A root that left admission's waiting line before a slot opened its tree (labelle
 A child of a closed tree re-admitted as a root of its own keeps its key, so its claims and its Sandbox's name.
 Its old tree's cleanup does not wait on a claim of it that runs nothing;
 each of its claims is re-pointed to its new tree before its first start there, and binds that tree's epoch;
-and its root launch takes over the Sandbox its old tree left, if the cleanup has not reached it yet:
-the Sandbox is relabelled for the new tree (`ensureSandbox`, `internal/runtime/sandbox/relaunch.go`), and whether it is that Sandbox or one made afresh, the launch brings a new pod, with a disk of its own or on the kept volume of a relabelled Sandbox, and the roles resume from the session table.
+and its root launch takes over the Sandbox its old tree left, or the one the cleanup or the sweep already relabelled for it:
+when no claim of the issue still runs outside the new tree, the launch relabels the Sandbox and keeps its pod and the work on its disk (`ensureSandbox`, `internal/runtime/sandbox/relaunch.go`), and the roles resume from the session table; a launch that finds no Sandbox makes one, with a new pod and a disk of its own.
+While such a claim still runs, a launch over a Sandbox that is not suspended and still has another tree's label is refused with `ErrPreviousTreeInUse` at its read of the issue's home (`sandboxHome`), before it touches the Sandbox, so a claim that stops while the launch runs cannot make the launch suspend the pod.
+A launch that still names the old tree does not take the Sandbox, whatever tree the Sandbox's label names, and takes no warm pod: before it adopts a warm pod or reuses, makes or relabels the Sandbox, it reads the issue's home, and a home other than the tree it names refuses it (`refuseLeftTree` and `launchOfLeftTree`, `relaunch.go`, and `adoptGuest`, `warmpool.go`).
+The relabel reads the home again in its one snapshot and refuses the same way, so a move that commits while the launch reads the Sandbox does not let it relabel the Sandbox for the tree the issue left; a move that commits after that read gives the same end as a move just after the launch.
+A move that commits after the launch adopted a warm pod refuses it at the launch's next read of the home, and the launch, which still holds the warm pod's turn, labels the pod with the tree the issue is in, where the issue's next launch takes it and that tree's cleanup or the orphan sweep ends it, or deletes the pod where the issue is in no tree or the label is refused (`settleRefusedAdoption`, `warmpool.go`).
+Where the launch cannot read which tree the issue is in, it deletes the warm pod too, since no role ran in it.
+Where it cannot read or delete the warm pod, or the daemon ends first, the warm pod keeps the issue's label without a tree's label until the issue's next launch labels it for its tree and uses it (`ensureSandbox`), or the orphan sweep deletes it (`settleStrandedGuest`).
+So a retry of the old tree that runs before the cleanup relabels the Sandbox does not start in it, and one that finds the Sandbox in a third tree does not suspend its pod.
+It is refused with `ErrLaunchOfLeftTree`: a worker of a Dispatch task waits, charging nothing, and its next start reads the issue's tree again (`deferBehindPreviousTree`), while a launch that the supervisor makes itself, a retry or a delivery, is charged as a launch failure, so a claim that the move did not end fails and does not wait for ever.
+While the issue waits for its slot as a root of its own, the tree of its key is not live yet and the hand-over can still be cancelled, so the launch is refused with `ErrPreviousTreeInUse` and waits.
 A role still in a turn when the old tree closed holds that close's stop until the turn ends, and the carry's new generation can reach the issue before the close's stop row for that role has run.
 So the move itself, a hand-over, an orphan carry or an adoption, queues a stop of the old tree for every role of the issue (`Engine.StopLeftTree`, `internal/workflow/adopt.go`).
 Every row of the old tree serves an earlier generation, but such a stop or tree close still stops a claim that stands in the old tree, waiting while its claim's machine is still to come: a claim stored with no machine of this daemon's, which a stopped daemon, or a daemon of an earlier release during an upgrade, left in the store.
@@ -111,18 +126,25 @@ Nor does a start of the new tree launch anything while a claim of the issue stil
 the start stops that claim itself and waits on its backoff, charging nothing, until the claim has stopped (`stopElsewhere`).
 When that call stops a claim and no other claim of the issue still runs, it makes the close rows of the tree it stood in due at once.
 If another claim still runs, `stopElsewhere` returns its wait before that wake; when it later finds the first claim already stopped, that tree's close rows retry at most 64 seconds on.
+Either stop ends a task worker that runs a process also while a launch confirms the worker's session with Dispatch: the launch binds the process it saw before the confirmation (`BindTaskProcessSeen`), so the next pass ends that launch and starts the next one.
+Neither stop ends a task worker with no process whose launch is not settled (`settleBeforeMove`, `internal/daemon/task_launch.go`): while a launch of the worker is under way, the stop waits, charging nothing, and its next retry tries again; and a worker whose launch recorded no process is searched for first, so the stop ends the process the search adopts, or finds the launch released, and waits only while the search cannot tell.
 Either stop is bounded where the old tree's close would have ended the turn, at the old root's linger expiry (`linger_hours`):
 a turn that ends within the linger ends on its own, and one still running at the expiry is stopped there.
 Once the old root no longer lingers (it was reopened, say), there is no close left to wait for, and the stop falls back to the stop timeout (`worker_stop_timeout_seconds`) from then (`carriedStopDeadline`):
 a role still in a turn is stopped that long after, losing only the tool call in flight.
 Either way the claim keeps the issue's branch and its session, which the new tree's start resumes: a phase worker's with its phase's resume task, and the issue's own architect's, now its root's, with the task the start of a carried root gives it;
-the workspace is provisioned again from that branch in the new pod.
+the relabel itself leaves the pod and the work on its disk as they are (above), and the launch's usual checks can still replace a pod that is not live; the workspace is provisioned again from that branch only in a new pod, where the launch found no Sandbox or replaced its pod.
 A turn that hangs inside the linger is the operator's to stop sooner:
 `legion claims stop` ends it at once, losing that turn, with the claim already re-pointed to the new tree, and `legion claims retry` relaunches its session there.
-A Sandbox the old tree left `Running`, none of whose claims runs any more, is relabelled and suspended in one patch fenced to the uid and resourceVersion it read, so the launch waits its pod out;
+A Sandbox the old tree left `Running` whose home is the launch's tree, none of whose claims runs any more, is relabelled and keeps its pod (above); one whose issue has no home is relabelled and suspended in one patch fenced to the uid and resourceVersion it read, so the launch waits its pod out, except that a start that waits for its pod's round waits for that round first while the pod lives;
 while a claim of the old tree still runs, the launch is refused, naming it.
+A worker of a Dispatch task then waits, charging nothing, and the daemon tries it again at its next paced read of the issue (`deferBehindPreviousTree`, `internal/daemon/task_launch.go`).
 That holds whether the new tree's start or the old tree's cleanup comes first:
-a cleanup that reaches the issue first deletes its Sandbox, and the new tree's first launch makes one (above), while the orphan sweep keeps a Sandbox whose home is the tree it is labelled with.
+a cleanup that reaches the issue first relabels its Sandbox for the issue's tree and keeps its pod, or leaves it as it is while a claim of the issue still runs outside that tree (above), and the orphan sweep keeps a Sandbox whose home is the tree it is labelled with.
+A Sandbox labelled with its issue's own key while no tree of that key is live has no old tree to wait for.
+An earlier release labelled the Sandbox of a child that way when it started the child's worker for a Dispatch task.
+A launch of the tree that is the Sandbox's home then changes the label alone, and so does the orphan sweep where that tree is live, so the pod, the turns in it and its unpushed work stay.
+While a hand-over of the child is pending, the home is the child's own key: over a Sandbox with a pod, a launch of the closing root's tree waits, charging nothing, and changes neither the label nor the pod.
 A Sandbox's home ends when its issue can no longer be admitted into that tree.
 For a tree admission has not opened, a child set to `backlog`, `icebox` or `done`, or to a status only a running tree has (`in_progress`, `testing`, `needs_review`, `retro`), leaves the waiting line and lingers like any root, so its Sandbox stays until its linger expires;
 one whose label is taken off leaves the line with no linger, so its Sandbox goes at the next sweep.
