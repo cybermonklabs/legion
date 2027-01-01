@@ -1547,11 +1547,9 @@ func refusesRoleCopyExpiryKey(t *testing.T, database *store.Store, eventID int64
 // copy kept for such a role comes first, then the notice of another event's copy kept for a short
 // role. One pass records nothing for the long role and keeps nothing again on its lane, records the
 // later expiry and keeps that event again, and moves the cursor past both notices. The first
-// event's actor is made a session's before its destinations name the long role, so that the
-// partial GIN index of a person's events (events_person_words_destinations) holds no entry of the
-// long role's topic, which it would refuse too. With the record written outside a savepoint, the
-// refusal ends the pass's transaction: the cursor stays before the long role's notice, and the
-// later expiry is not recorded.
+// event's delivery state names the long role's topic among its destinations. With the record
+// written outside a savepoint, the refusal ends the pass's transaction: the cursor stays before the
+// long role's notice, and the later expiry is not recorded.
 func TestAnEventCopysExpiryNoticeWhoseRecordPostgreSQLRefusesHoldsNoLaterNoticeBack(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -1567,12 +1565,11 @@ func TestAnEventCopysExpiryNoticeWhoseRecordPostgreSQLRefusesHoldsNoLaterNoticeB
 	if len(firstLane) != 1 || len(lane) != 1 {
 		t.Fatalf("the kept lanes of roles %s and %s hold %d and %d copies, want the scan's one each", first, role, len(firstLane), len(lane))
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `
-		update events set actor = '{"kind":"session","id":"ses_refused_record"}',
-			published_destinations = array_append(published_destinations, $2)
+	if tag, err := rig.database.Pool.Exec(ctx, `
+		update event_delivery_state set published_destinations = array_append(published_destinations, $2)
 		where id = $1
-	`, refused.ID, contracts.RoleTopicPrefix+long); err != nil {
-		t.Fatalf("name the long role's topic among event %d's destinations: %v", refused.ID, err)
+	`, refused.ID, contracts.RoleTopicPrefix+long); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("name the long role's topic among event %d's destinations: %v %v", refused.ID, tag, err)
 	}
 	refusesRoleCopyExpiryKey(t, rig.database, refused.ID, long)
 	planted, err := rig.client.JS().Publish(envoybustest.KeptRoleSubject(long), firstLane[0].Data)
