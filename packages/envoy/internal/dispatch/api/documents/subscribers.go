@@ -28,10 +28,7 @@ func (s *Server) documentSubscribers(w http.ResponseWriter, r *http.Request) ([]
 		return nil, false
 	}
 	after, subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
-	if ok && after != r.Context() {
-		ok = s.requireDocumentAfterWait(w, r.WithContext(after))
-	}
-	return subscribers, ok
+	return subscribers, ok && s.requireDocumentAfterWait(w, r.WithContext(after))
 }
 
 func (s *Server) requireDocumentAfterWait(w http.ResponseWriter, r *http.Request) bool {

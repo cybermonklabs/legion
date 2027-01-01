@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  After the listener's answers, the read of the subscribers of an issue or a document repeats the checks
+  of its caller and of the issue or document that it made before them. Turning on a check-in for a
+  session that Dispatch has no record of asks for that session again after the listener's answer.
+time: 2027-01-01T21:00:00Z
+custom:
+  Issue: INFRA-10471
