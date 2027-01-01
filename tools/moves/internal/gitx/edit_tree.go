@@ -26,11 +26,12 @@ func newDirectory() *directory {
 }
 
 // EditTree makes the deletions of edits in tree, then its other edits, and returns the new tree. A
-// file takes the place of a directory and the reverse, as in an index. It refuses a path that an index
-// leaves out. Unlike an index, it keeps an empty directory of the tree and each mode as it is given,
-// and it writes an entry whose object the repository lacks, since a partial clone can lack the blobs
-// beside an edited path. It reads and writes only the directories of the edited paths, since an index
-// holds every path of the tree and takes many times as long.
+// file takes the place of a directory and the reverse, as in an index. It refuses an unclean path and
+// the usual forms of .git, which an index leaves out too. Unlike an index, it keeps an empty directory
+// of the tree and each mode as it is given, and it writes an entry whose object the repository lacks,
+// since a partial clone can lack the blobs beside an edited path. It reads and writes only the
+// directories of the edited paths, since an index holds every path of the tree and takes many times as
+// long.
 func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string, error) {
 	treeOID, err := r.Tree(ctx, tree)
 	if err != nil {

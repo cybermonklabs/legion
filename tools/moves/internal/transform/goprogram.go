@@ -1,14 +1,17 @@
 package transform
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -23,10 +26,10 @@ type goPrograms struct {
 
 // WithGoPrograms returns a context under which a splitter or joiner that go run runs is built once
 // for the content of its source files, and the function that removes the built programs. go run still
-// runs a program that does not build from those files alone, so that it says what is wrong. Without
-// the context each run links the program again wherever GOCACHEPROG is set, as in a Bazel test: go keeps the
-// executable of a go run only in a cache on its own disk (updateBuildID in
-// cmd/go/internal/work/buildid.go).
+// runs a program that embeds a file, since it needs the files beside it, and one that does not build,
+// so that it says what is wrong. Without the context each run links the program again wherever
+// GOCACHEPROG is set, as in a Bazel test: go keeps the executable of a go run only in a cache on its
+// own disk (updateBuildID in cmd/go/internal/work/buildid.go).
 func WithGoPrograms(ctx context.Context) (context.Context, func() error, error) {
 	dir, err := os.MkdirTemp("", "legion-carry-programs-")
 	if err != nil {
@@ -48,7 +51,7 @@ func (p *goPrograms) command(ctx context.Context, registry string, argv, env []s
 	key := sha256.New()
 	for _, file := range files {
 		source, err := os.ReadFile(filepath.Join(registry, file))
-		if err != nil || bytes.Contains(source, []byte("//go:embed")) {
+		if err != nil || !buildsAlone(source) {
 			return argv, nil
 		}
 		sources[file] = source
@@ -91,6 +94,13 @@ func (p *goPrograms) build(ctx context.Context, files []string, sources map[stri
 		return "", ctx.Err()
 	}
 	return program, nil
+}
+
+func buildsAlone(source []byte) bool {
+	file, err := parser.ParseFile(token.NewFileSet(), "", source, parser.ImportsOnly)
+	return err == nil && !slices.ContainsFunc(file.Imports, func(spec *ast.ImportSpec) bool {
+		return strings.Trim(spec.Path.Value, "`\"") == "embed"
+	})
 }
 
 func goRunFiles(argv []string) (files, args []string) {
