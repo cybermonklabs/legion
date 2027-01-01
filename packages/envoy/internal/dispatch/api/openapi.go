@@ -80,7 +80,7 @@ type OpenAPIFile struct {
 
 // RenderOpenAPI renders the OpenAPI 3.1 document of each version of the API, /api/v1's first,
 // each of every route that version mounts with no test hook, then the document of /api/internal,
-// and after them, in the testhooks build alone, the test hooks' own document (renderOpenAPIHooks),
+// and after them, in the testhooks build alone, the test hooks' own document (withOpenAPIHooks),
 // each two spaces to the level and a newline at its end. So the first three documents are the same
 // bytes in both builds. Two runs on one tree write identical bytes: every map it walks is sorted and
 // every list it writes is the table's own order. These three are rendered in one call because the
@@ -98,11 +98,7 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 		}
 		files = append(files, OpenAPIFile{Version: document.version, Path: document.path, Bytes: rendered})
 	}
-	hooks, err := renderOpenAPIHooks()
-	if err != nil {
-		return nil, err
-	}
-	return append(files, hooks...), nil
+	return withOpenAPIHooks(files)
 }
 
 func encodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {

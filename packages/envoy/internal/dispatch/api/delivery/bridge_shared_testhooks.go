@@ -4,6 +4,7 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -51,7 +52,13 @@ func CheckStatesComputedHeadsForTest(v *checkStatesComputed) []headStates { retu
 
 var CheckStatesProductionForTest = CheckStatesProduction
 
-var CheckStatesSerialForTest = checkStatesSerial
+func CheckStatesSerialForTest(ctx context.Context, q core.Queryer, issue string) (int64, error) {
+	var serial int64
+	if err := q.QueryRow(ctx, `select coalesce((select serial from check_state_serials where issue_key = $1), 0)`, issue).Scan(&serial); err != nil {
+		return 0, fmt.Errorf("read the check states serial of %s: %w", issue, err)
+	}
+	return serial, nil
+}
 
 func CheckStatesSettledEventsForTest(v *checkStatesSettled) int { return v.events }
 
