@@ -67,7 +67,6 @@ type (
 	ServiceSubject              = sightkit.ServiceSubject
 	SessionListQuery            = sightkit.SessionListQuery
 	SessionMoveLegacy           = sightkit.SessionMoveLegacy
-	SessionPosition             = sightkit.SessionPosition
 	TaskApprovalBasis           = sightkit.TaskApprovalBasis
 	TaskApprovalReadinessChange = sightkit.TaskApprovalReadinessChange
 	TaskPlanHolder              = sightkit.TaskPlanHolder
