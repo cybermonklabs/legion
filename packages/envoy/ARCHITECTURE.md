@@ -167,11 +167,13 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/catchup/forms` (`stores`, `mailrules`, `listentry`, `jsonobject`) turns stored values into those of the rules and back.
   `internal/catchup/topics` (`stores`, `mailrules`) judges what a session may follow, by its rights and the private projects, whose list `internal/privatelist` keeps for each connection to the log's servers; a topic that cannot be judged now waits, and is never refused for that.
   `internal/catchup/lists` (`forms`, `stores`, `mailrules`, `listentry`) keeps one session's list right across the log, its copy and fan-out's row.
+  It also follows the handovers from one session to the next, and notes in the reader's record the sessions whose mail comes to it.
   `internal/catchup/copies` (none of the others) reads one stored entry of a mailbox, and says what of it a session may get.
   `internal/catchup/chains` (`copies`, `stores`, `mailrules`) reads what a session lacks of one mailbox, and gives out only copies that fit without a doubt.
   `internal/catchup/duties` (`lists`, `stores`) does what one replica at a time does for all sessions.
   `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `stores`, `mailrules`, `listentry`) answers what a session asks, and knows no subject of a call, no login and no metric.
   A page of mail and a refusal take the list of private projects after they have read the last copy, so a project that became private while they read is hidden.
+  The duties get two of its steps as functions, since both judge replaced sessions: the one through an open look, and the one through the names of a renewed list.
   `internal/catchup/stores` (`listentry`, `jsonobject`) reads and writes the stores of the session mail.
   `internal/catchup/listentry` (`jsonobject`) holds the form of a list's entry in the log, which fan-out reads too.
   `internal/catchup/jsonobject` (none of the others) reads and writes a JSON object, and keeps the fields that this build does not know.
@@ -228,7 +230,7 @@ The four share one module, which pins their dependency versions, and one image; 
   What a replica cannot read it never calls lost; only that reader's answer does.
   No reader stands there yet, so a page that needs it ends before that copy and says when to ask again.
 
-- Two duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
+- Three duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
   It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.
   `duty.renewal` writes each list again every 6 hours while its session is present, and once more after the session has gone, since what the log and the records hold ends after 72 hours.
   It goes by the time at which the log took the entry, which the copy holds as `logged_at`: a try that fails writes the copy too, so the time of the copy's own key makes an old list look new.
@@ -236,14 +238,19 @@ The four share one module, which pins their dependency versions, and one image; 
   A list that is due and that a pass could not write is the case `list_old` once the log took it more than 48 hours ago.
   A pass ends early, and does not count as a run, once the log has refused or not answered 64 tries since the last entry that it took: the rest would only wait at it, and the next pass begins with the oldest list again.
   What fails at one list alone does not count there, and neither does the silence of another store.
+  The duty writes a handover, the entry by which one session reads another's mail, once a day while the reading session is there, or gone with a last entry that still stands.
+  The names of the sessions that one replaced, `replaced.<session>`, are written once a day while its own last entry stands, also where that entry is an end.
   `duty.lists` compares every list with the log after the log or the records have a new identity.
+  `duty.looks` goes once a minute through the open requests for the mail of replaced sessions, `look.<session>`, and hands the mail over once the replaced session is gone.
+  A takeover closes the names of the session that it replaces, so that none comes in that it has not taken along.
+  Where its handover never came, the duty opens them again before it puts a name in: once the session's own list still is its last entry a minute after the names were last written, which is longer than any takeover runs.
 
 - The read service's storage login, `catchup-store`, has these rights on the stores and no others (`natsgrant.CatchupStore`), on each set of NATS servers that it signs in to:
 
   | Store | What it may read | What it may write |
   | --- | --- | --- |
   | `envoy_presence` | `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, each by its exact name, and the service's own record by a direct get | The presences and the service's own record |
-  | `envoy_session_records` | Its state, and single values at the leader | Its keys: a session's copy of its list (`list.<session>`), its record (`session.<session>`) and the names that it replaced (`replaced.<session>`), and those of the duties (`duty.<name>`, `compare.lists`) |
+  | `envoy_session_records` | Its state, and single values at the leader | Its keys: a session's copy of its list (`list.<session>`), its record (`session.<session>`) and the names that it replaced (`replaced.<session>`), an open request for its mail (`look.<session>`), and those of the duties (`duty.<name>`, `compare.lists`) |
   | The log, `ENVOY_NOTIFICATIONS` | Its state, and single messages at the leader | `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>` |
   | The mailboxes, `ENVOY_MAILBOXES` | Its state, single messages at the leader, and through the one consumer `catchup-old-mail` old messages in a row | No message. Of that consumer the start and the server that leads it, never its making or its end: the topology step makes it (`topology.CatchupOldMail`) |
   | `envoy_fanout`, `envoy_private_projects`, `envoy_transfers` | The state of each, and single values at the leader | Nothing |
@@ -1173,15 +1180,17 @@ The four share one module, which pins their dependency versions, and one image; 
   For this answer and that of an ended `/api/v2` route, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
   `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
 
-- `/api/internal` holds the calls that only Dispatch's own programs make: the Legion daemon, the secrets broker and the other servers that are deployed beside it.
+- `/api/internal` holds the calls that only Dispatch's own programs make: the Legion daemon, the plugins' `legion` tool, the web page and the stores that hold a copy of a project's rows.
   An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.
+  `POST /api/internal/rum/forward` alone is no row: `internal/dispatch/routes/mounted_paths.go` mounts it, as it mounts its public address, since no caller rule of a row answers an agent's token with the forward's `401 NO_IDENTITY`.
+  `internal/dispatch/api/internal_mounts.go` states its programs, its callers and its refusals, from which the document describes it.
   The same handler stands at each address, so the caller rule, the sight class, the project, the Legion fence, the request key, the types and the refusals are one.
   The internal address can have another method and other words than the row, and a rule that finds a route by its method or its path asks `ApiRoute.RowAddress`, which is the same at each address.
   One rule compares the public address instead: whoever removed a document gets its kept answer again at `DELETE /api/v2/artifacts/{id}` alone (`ownRemovalFirst`), so that row takes no internal address while the rule stands so.
   The digest of a keyed write covers the public address at both (`ApiRoute.KeyedAddress`), so a write sent again at the row's other address gets its first answer.
   The `Link` to the document stays the one of the address in hand, also on a kept answer.
-  The row names each program that the call is for; the names are shown in the document and give no right.
-  The index `GET /api/v2`, the public OpenAPI documents, the capability check and the going catalogue leave these addresses out, and `GET /api/internal/openapi` describes them alone.
+  The row, or the facts of the mount, name each program that the call is for; the names are shown in the document and give no right.
+  The index `GET /api/v2`, the public OpenAPI documents, the capability check and the going catalogue leave these addresses out, and `GET /api/internal/openapi` describes them alone, each of them: `TestTheInternalCallsStandInTheirOwnDocumentAlone` compares it with every address that is served there.
   They change together with the program that calls them, so they carry no promise to another client.
   `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListedAndFew` holds their number down: a call that a public one can answer belongs there.
   The server does not start with such an address that names no program, or whose path values are not those of its row.
@@ -1358,9 +1367,9 @@ The four share one module, which pins their dependency versions, and one image; 
   A publish pass ends at the first failure so announcements reach the stream in their order.
   A process that freezes while publishing keeps the session lock until its connection ends; the idle-transaction limit does not release it.
 
-- A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/core/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/usecases/request_keys.go`).
+- A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/platform/routing/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/usecases/request_keys.go`).
 
-- Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row the rules of `/api/v2` bind (`ApiRoute.V2Bound`), and as `{code, error}` on `/api/v1`, on the rows that `OfINFRA979` marks and on the test hooks.
+- Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row the rules of `/api/v2` bind (`ApiRoute.V2Bound`), and as `{code, error}` on `/api/v1`, on the rows that `Undecoded` marks and on the test hooks.
   The router's refusals that write through `apirefusal` follow the version of the path.
   The route's refusal policy and the test binary's check of each refusal body against the committed document hold only the routes in the problem form.
 
@@ -1705,6 +1714,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Its statement also resolves what the asker sees, so a start about a project or an issue costs a full member none of its own while every project is public.
   Only the check of a call by the run's agent brings that rule itself (`authorizeCallOn` in `internal/dispatch/api/going/going_agent_call.go`), because a row of the run's plan goes through the route of its tool, which does not declare it.
   Each snippet route reads, as the request, whether a project or an issue that its caller sees names the repository, before a rule of its own reaches the cached GitHub files.
+  The process that reads GitHub for it first takes a claim, which is a row of `duty_holds` that nothing renews and whose end wakes nobody: a duty's release wakes the standbys of every duty, and none waits for a read of GitHub.
 
 - A repeat under an `Idempotency-Key` gets the kept answer only while its caller sees what that answer names (`internal/dispatch/api/usecases/request_key_sight.go`).
   All agents of a person share the person's keys, so the check asks what whoever repeats sees now; only an answer to somebody who did not see the row of the path goes back as it is.
