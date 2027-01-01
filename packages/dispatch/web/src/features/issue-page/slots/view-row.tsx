@@ -6,8 +6,11 @@ import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { pagePaperBg } from "../../../theme/classes";
 import { pageLineBorder } from "../../../theme/shell-classes";
+import type { TreeViewsDrawn } from "../../conversation-tree/tree-here";
+import { type TreeCounts, treeCountsOf } from "../../conversation-tree/tree-counts";
+import { conversationTreeQuery } from "../../conversation-tree/useConversationTree";
 import { parseIssuePath } from "../../refs/page-routes";
-import { OutlineSheet, PAGE_INSET } from "../contents-frame";
+import { PAGE_INSET } from "../contents-frame";
 import { standingDetailsControl } from "../DetailsControl";
 import { type FocusFallback, useFocusKeeper } from "../focus-keeper";
 import { IssuePresets } from "../IssuePresets";
@@ -19,56 +22,71 @@ import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { useFollowing } from "./following";
+import { useIssueConversationPage } from "./tree-view";
 import { useTakeViewPress, useViewPress } from "./view-press";
 
 const VIEW_ROW_FOCUS_FALLBACKS: readonly FocusFallback[] = [standingDetailsControl];
 
-export function ViewRowSlot({
-  contentsPaned,
-  issue,
-  route,
-}: SlotProps & { readonly contentsPaned: boolean }): ReactNode {
+export function ViewRowSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
   const { filter } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  return <ViewRowCounts contentsPaned={contentsPaned} filter={filter} issue={issue} />;
+  return <ViewRowCounts filter={filter} issue={issue} />;
+}
+
+type Signals = Readonly<Partial<Record<Filter, PresetSignal>>>;
+
+function viewSignals(
+  views: TreeViewsDrawn,
+  tree: TreeCounts | undefined,
+  written: Readonly<Record<Filter, PresetSignal>> | undefined
+): Signals | undefined {
+  if (views === "today") return written;
+  const plan = written?.plan;
+  if (views === "wait") return plan === undefined ? undefined : { plan };
+  if (tree === undefined || (views === "both" && written === undefined)) return undefined;
+  const counted = (filter: "decisions" | "spec" | "verification"): PresetSignal => ({
+    count: tree[filter] + (views === "both" ? (written?.[filter].count ?? 0) : 0),
+  });
+  return {
+    decisions: counted("decisions"),
+    ...(plan === undefined ? {} : { plan }),
+    spec: counted("spec"),
+    verification: counted("verification"),
+  };
 }
 
 const ViewRowCounts = memo(function ViewRowCounts({
-  contentsPaned,
   filter,
   issue,
 }: Pick<SlotProps, "issue"> & {
-  readonly contentsPaned: boolean;
   readonly filter: string;
 }): ReactNode {
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   const viewer = useQuery(whoAmIQuery()).data?.login;
-  const signals = useMemo(
+  const { views } = useIssueConversationPage(issue);
+  const tree = useQuery({
+    ...conversationTreeQuery(issue.key),
+    enabled: views === "tree" || views === "both",
+    select: treeCountsOf,
+  }).data;
+  const written = useMemo(
     () =>
       readsHeld && viewer !== undefined && (namesHeld || filter === "")
         ? filterSignals(root, filter)
         : undefined,
     [filter, namesHeld, readsHeld, root, viewer]
   );
+  const signals = useMemo(() => viewSignals(views, tree, written), [tree, views, written]);
   const waiting = useWaitingCount(issue.key, issue.project);
-  return (
-    <ViewRowControls
-      contentsPaned={contentsPaned}
-      issue={issue}
-      signals={signals}
-      threads={threadsSignal(waiting)}
-    />
-  );
+  return <ViewRowControls issue={issue} signals={signals} threads={threadsSignal(waiting)} />;
 });
 
 function ViewRowControls({
-  contentsPaned,
   issue,
   signals,
   threads,
 }: Pick<SlotProps, "issue"> & {
-  readonly contentsPaned: boolean;
-  readonly signals: Readonly<Record<Filter, PresetSignal>> | undefined;
+  readonly signals: Signals | undefined;
   readonly threads: PresetSignal | undefined;
 }): ReactNode {
   const { hash, pathname, search } = useLocation();
@@ -83,7 +101,6 @@ function ViewRowControls({
   if (route === undefined) return null;
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const active = press?.preset ?? address.preset;
-  const outlined = !contentsPaned && active === "conversation";
   return (
     <div
       className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-(--layer-page-bar)`}
@@ -91,14 +108,11 @@ function ViewRowControls({
     >
       <IssuePresets
         active={active}
-        asMenu={outlined}
         issueKey={issue.key}
         signals={signals}
         takePress={takePress}
         threads={threads}
-      >
-        {outlined ? <OutlineSheet slot={{ issue, route }} /> : null}
-      </IssuePresets>
+      />
     </div>
   );
 }
