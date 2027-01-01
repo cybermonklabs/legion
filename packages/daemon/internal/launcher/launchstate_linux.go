@@ -19,16 +19,17 @@ import (
 // as the agent. The receiver feeds it the stream in order. It holds the prepared child's descriptor
 // from prepare on, and the receiver holds the slot's. Snapshot reads it without waiting.
 //
-// The phases are those of the protected reaper: the slot arms with its monotonic clock, which fixes
-// the deadline at arm plus reportWindow; the slot prepares the exact child it forked, with that
-// child's process descriptor; the child commits under its own credentials with no descriptor. A
-// commit before the deadline reports the child. A packet whose kernel sender is the prepared child
-// but that is no valid commit refuses the report for good, and no other process is selected then.
-// A stream that ends, or a window that passes, before a commit leaves the report fallen back. Only a
-// refused report changes which process is the agent: while the report is pending, once it reports
-// and after it falls back, the agent is the held slot's prepared child while that child runs the
-// agent's executable, and no process at all where the slot prepared none. A packet processed after
-// the decision is drained and noted, and changes nothing.
+// The phases are those of the protected reaper: the slot arms with its monotonic clock, within
+// armWindow of the generation's start, which fixes the deadline at arm plus reportWindow; the slot
+// prepares the exact child it forked, with that child's process descriptor; the child commits under
+// its own credentials with no descriptor. A commit before the deadline reports the child. A packet
+// whose kernel sender is the prepared child but that is no valid commit refuses the report for good,
+// and no other process is selected then. A stream that ends, a slot that does not arm within
+// armWindow, or a window that passes, before a commit leaves the report fallen back. Only a refused
+// report changes which process is the agent: while the report is pending, once it reports and after
+// it falls back, the agent is the held slot's prepared child while that child runs the agent's
+// executable, and no process at all where the slot prepared none. A packet processed after the
+// decision is drained and noted, and changes nothing.
 type launchState struct {
 	generation uint64
 	clock      func() (int64, error)
@@ -46,13 +47,22 @@ type launchState struct {
 	disposals []string
 	timer     *time.Timer
 	closed    bool
+
+	// armBy is the clock's value by which the slot must arm, armWindow after the state was made; 0
+	// where the clock could not be read then.
+	armBy int64
 }
 
 func newLaunchState(generation uint64, clock func() (int64, error)) *launchState {
 	if clock == nil {
 		clock = launchreport.MonotonicNow
 	}
-	return &launchState{generation: generation, clock: clock, changed: make(chan struct{})}
+	s := &launchState{generation: generation, clock: clock, changed: make(chan struct{})}
+	if now, err := clock(); err == nil {
+		s.armBy = now + armWindow.Nanoseconds()
+		s.timer = time.AfterFunc(armWindow, s.tick)
+	}
+	return s
 }
 
 // setSlot records the slot the receiver accepted. The receiver keeps its descriptor.
@@ -100,6 +110,9 @@ func (s *launchState) observe(message launchreport.Message) {
 			if now >= s.deadline {
 				s.decideLocked(decisionFallback, "the arm was read after its report window ended")
 				return
+			}
+			if s.timer != nil {
+				s.timer.Stop()
 			}
 			s.timer = time.AfterFunc(time.Duration(s.deadline-now), s.tick)
 			s.notifyLocked()
@@ -237,8 +250,12 @@ func (s *launchState) Snapshot() launchSnapshot {
 }
 
 func (s *launchState) settleLocked(now int64) {
-	if s.decision == decisionPending && s.armed && now >= s.deadline {
+	switch {
+	case s.decision != decisionPending:
+	case s.armed && now >= s.deadline:
 		s.decideLocked(decisionFallback, "the report window ended before a commit")
+	case !s.armed && s.armBy != 0 && now >= s.armBy:
+		s.decideLocked(decisionFallback, fmt.Sprintf("the slot did not arm within %s of the generation's start", armWindow))
 	}
 }
 

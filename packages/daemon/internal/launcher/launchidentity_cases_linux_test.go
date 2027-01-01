@@ -874,6 +874,59 @@ func TestSessionPeerAdmitsTheHeldSlotChildAlone(t *testing.T) {
 	}
 }
 
+// TestLaunchReportFallsBackWhenTheSlotDoesNotArm checks the deadline before the arm: a report whose
+// slot keeps the endpoint and does not arm stays pending until armWindow after the generation's
+// start, then falls back, and an arm read after that is set aside. A slot that arms in time is held
+// to its own report window instead, past armWindow too. The clock is the test's own.
+func TestLaunchReportFallsBackWhenTheSlotDoesNotArm(t *testing.T) {
+	t.Parallel()
+	slotPID := os.Getppid()
+	slotFD := reportPidfd(t, slotPID)
+	arm := func(value int64) launchreport.Message {
+		return launchreport.Message{Kind: launchreport.Arm, Value: value, Sender: launchreport.Sender{PID: slotPID}}
+	}
+	t.Run("no-arm", func(t *testing.T) {
+		t.Parallel()
+		var now atomic.Int64
+		state := newLaunchState(1, func() (int64, error) { return now.Load(), nil })
+		t.Cleanup(state.close)
+		state.setSlot(slotFD, slotPID)
+		now.Store(armWindow.Nanoseconds() - 1)
+		if snap := state.Snapshot(); snap.decision != decisionPending {
+			t.Fatalf("1 ns before the arm's deadline the report is %s (%q), want pending", snap.decision, snap.reason)
+		}
+		now.Store(armWindow.Nanoseconds())
+		snap := state.Snapshot()
+		if snap.decision != decisionFallback || !strings.Contains(snap.reason, "did not arm within") {
+			t.Fatalf("at the arm's deadline the report is %s (%q), want fallback because the slot did not arm", snap.decision, snap.reason)
+		}
+		state.observe(arm(now.Load()))
+		late := "kind " + strconv.Itoa(int(launchreport.Arm)) + " from pid " + strconv.Itoa(slotPID) + ": processed after the decision (fallback)"
+		if final := state.Snapshot(); final.decision != decisionFallback || final.armed || !slices.Contains(final.disposals, late) {
+			t.Fatalf("a late arm left the report %s (armed %t), disposals %q; want it set aside", final.decision, final.armed, final.disposals)
+		}
+	})
+	t.Run("armed-in-time", func(t *testing.T) {
+		t.Parallel()
+		var now atomic.Int64
+		state := newLaunchState(1, func() (int64, error) { return now.Load(), nil })
+		t.Cleanup(state.close)
+		state.setSlot(slotFD, slotPID)
+		at := armWindow.Nanoseconds() - 1
+		now.Store(at)
+		state.observe(arm(at))
+		now.Store(armWindow.Nanoseconds() + 1)
+		if snap := state.Snapshot(); snap.decision != decisionPending || !snap.armed || snap.deadline != at+reportWindow.Nanoseconds() {
+			t.Fatalf("past armWindow a report armed in time is %s (armed %t, deadline %d, %q), want pending until %d",
+				snap.decision, snap.armed, snap.deadline, snap.reason, at+reportWindow.Nanoseconds())
+		}
+		now.Store(at + reportWindow.Nanoseconds())
+		if snap := state.Snapshot(); snap.decision != decisionFallback || !strings.Contains(snap.reason, "report window ended") {
+			t.Fatalf("at its report window's end the report is %s (%q), want fallback for the window", snap.decision, snap.reason)
+		}
+	})
+}
+
 // reportPidfd opens a PID descriptor of a live process for a report state fixture.
 func reportPidfd(t *testing.T, pid int) *os.File {
 	t.Helper()
