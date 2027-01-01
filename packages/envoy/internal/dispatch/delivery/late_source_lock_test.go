@@ -242,7 +242,8 @@ func TestTheWordsThatCiteAnAddressAndTheLinkToItAgree(t *testing.T) {
 	}
 }
 
-// A server of the release before asks for no limit, and it has no answer for a save that one ended.
+// A server of the release before asks for no limit, and it has no answer for a save that one ended. PostgreSQL keeps the
+// name of a setting on the connection after the transaction that set it, so each save follows one that asked for the limit.
 func TestOnlyASaveThatAsksForALimitStopsAtALockedValue(t *testing.T) {
 	t.Parallel()
 	const address = "https://github.com/acme/gadgets/issues/31"
@@ -275,10 +276,16 @@ func TestOnlyASaveThatAsksForALimitStopsAtALockedValue(t *testing.T) {
 				if limit.held {
 					claimMarkExec(t, holder, `select pg_advisory_xact_lock_shared($1, `+store.ValueLockKey(save.parent, save.named)+`)`, store.ValueLockNamespace, save.value)
 				}
+				connection, err := database.Pool.Acquire(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer connection.Release()
+				claimMarkExec(t, connection, store.LimitSaveLocks)
 				var after string
 				saved := make(chan error, 1)
 				go func() {
-					saved <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+					saved <- pgx.BeginFunc(ctx, connection, func(tx pgx.Tx) error {
 						if _, err := tx.Exec(ctx, limit.asks, pgx.QueryExecModeSimpleProtocol); err != nil {
 							return err
 						}
