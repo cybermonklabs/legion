@@ -8,6 +8,10 @@ body: >-
   Each Bazel command of a plan or part Job now starts Bazel's server with a 4 GiB heap, the heap
   main's CI gives the full CI graph: with the 1 GiB heap of the workspace's `.bazelrc`, the plan
   Job's query ran out of memory on the repository.
+  The plan now runs each alias by its own label: it read an alias's label from cquery's
+  `target.label`, which names the target the alias names, so on the repository it dropped all
+  110 aliases as incompatible and gave the parts external-repository and patch-file labels that
+  their `bazel test` refused.
 time: 2027-01-01T00:26:30Z
 custom:
   Issue: INFRA-7964
