@@ -36,7 +36,7 @@ func unresolved(reason string) resolution {
 type record struct {
 	container, id, imagePin, imageID                                string
 	nanoCPUs, memory, memorySwap, shmSize, cgroupns, tmpfs, mounts  string
-	networkMode, portBindings, publishAllPorts, ports               string
+	networkMode, portBindings                                       string
 	bridgeAddress                                                   string
 	cgroup, cpuMax, memoryMax, memoryPeak, dataDirectory, mountinfo string
 	data, shm                                                       resolution
@@ -58,7 +58,7 @@ func newRecord(o startOptions) *record {
 func (r *record) dockerValues() []*string {
 	return []*string{
 		&r.nanoCPUs, &r.memory, &r.memorySwap, &r.shmSize, &r.cgroupns, &r.tmpfs, &r.mounts,
-		&r.networkMode, &r.portBindings, &r.publishAllPorts, &r.ports,
+		&r.networkMode, &r.portBindings,
 	}
 }
 
@@ -72,6 +72,9 @@ func (r *record) unreadDocker(reason string) {
 func (r *record) fill(info container.InspectResponse) {
 	host := info.HostConfig
 	r.imageID = info.Image
+	if info.Image == "" {
+		r.imageID = unknown("Docker did not report the image ID")
+	}
 	r.nanoCPUs = strconv.FormatInt(host.NanoCPUs, 10)
 	r.memory = strconv.FormatInt(host.Memory, 10)
 	r.memorySwap = strconv.FormatInt(host.MemorySwap, 10)
@@ -81,11 +84,6 @@ func (r *record) fill(info container.InspectResponse) {
 	r.mounts = jsonText(host.Mounts)
 	r.networkMode = string(host.NetworkMode)
 	r.portBindings = jsonText(host.PortBindings)
-	r.publishAllPorts = strconv.FormatBool(host.PublishAllPorts)
-	r.ports = "null"
-	if info.NetworkSettings != nil {
-		r.ports = jsonText(info.NetworkSettings.Ports)
-	}
 }
 
 func jsonText(value any) string {
@@ -163,8 +161,6 @@ func (r *record) render(failure string) string {
 	put("Mounts", r.mounts)
 	put("NetworkMode", r.networkMode)
 	put("PortBindings", r.portBindings)
-	put("PublishAllPorts", r.publishAllPorts)
-	put("Ports", r.ports)
 	put("bridge_address", r.bridgeAddress)
 	put("kernel_reader", "pg_read_file in the Postgres server process")
 	each("cgroup_view", r.cgroup)
