@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -349,13 +350,25 @@ const (
 	goingIssueComment   = "POST /api/v2/issues/{key}/comments"
 	goingDocumentReview = "POST /api/v2/artifacts/{id}/reviews"
 	goingBerthRoute     = "POST /api/v2/issues/{key}/berths"
+	goingBerthRow       = "Berth the ferry at"
+	goingBerthExample   = "berth the ferry at the north quay"
+	goingBerthSays      = "Berth the ferry at the quay that an issue names"
 )
 
 type ferryBerth struct {
 	Berth string `json:"berth"`
 }
 
-func withBerthRoute(t *testing.T, berthed chan<- []byte) testserver.RegisterServer {
+type ferryBerthQuery struct {
+	Tide *string `query:"tide" description:"The tide the ferry berths at."`
+}
+
+type berthCall struct {
+	body  []byte
+	query url.Values
+}
+
+func withBerthRoute(t *testing.T, berthed chan<- berthCall) testserver.RegisterServer {
 	t.Helper()
 	table := core.ApiRegistryForTest
 	builders := core.RouteRegistryRowBuildersForTest(table)
@@ -371,16 +384,17 @@ func withBerthRoute(t *testing.T, berthed chan<- []byte) testserver.RegisterServ
 		row := comments(s)
 		row.Pattern, row.Resource = strings.TrimPrefix(goingBerthRoute, "POST /api/v2"), "berths"
 		row.TargetsPathIssue, row.Delegation = false, ""
-		row.Description = "Berth the ferry at the quay that an issue names, a route that only this test declares. " + row.Description
+		row.Description = goingBerthSays + ", a route that only this test declares. " + row.Description
 		row.Body, row.Shape.Response = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: ferryBerth{}}, ferryBerth{}
-		row.Going = goingapi.Declared{Row: "Berth the ferry at", Example: "berth the ferry at the north quay"}
+		row.Query = ferryBerthQuery{}
+		row.Going = goingapi.Declared{Row: goingBerthRow, Example: goingBerthExample}
 		row.Handler = func(w http.ResponseWriter, r *http.Request) {
 			body, err := json.Marshal(core.V2Body[ferryBerth](r))
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			berthed <- body
+			berthed <- berthCall{body: body, query: r.URL.Query()}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write(body)
@@ -432,9 +446,11 @@ func optionalMembers(t *testing.T, catalogue goingapi.Catalogue, name string) []
 // TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares: for an issue comment, a document
 // review and a route that only this test declares, the decision model is asked of each member that
 // the served route's body may leave out, and of no other, so the schema a run reads is the server's
-// current one and no fixed list. On the route that only this test declares, the writing model is
-// given berth, the one member of its type, and the approved run sends the route that member. The
-// planner reaches the server only through the planner's socket, as the served planner does.
+// current one and no fixed list. On the route that only this test declares, the catalogue holds
+// the words and the query its declaration gives, the plan's row says the declared words and not
+// its description's, the writing model is given berth, the one member of its type, and the
+// approved run sends the route that member and the declared query key alone. The planner reaches
+// the server only through the planner's socket, as the served planner does.
 func TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ route, words string }{
@@ -444,7 +460,7 @@ func TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares(t *testing.T)
 	} {
 		t.Run(tc.route, func(t *testing.T) {
 			t.Parallel()
-			berthed := make(chan []byte, 4)
+			berthed := make(chan berthCall, 4)
 			w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) {
 				if tc.route == goingBerthRoute {
 					options.Register = withBerthRoute(t, berthed)
@@ -455,6 +471,9 @@ func TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares(t *testing.T)
 			if !held {
 				t.Fatalf("the served catalogue holds no %s", tc.route)
 			}
+			if tc.route == goingBerthRoute {
+				requireBerthDeclared(t, catalogue, operation)
+			}
 			target, slot := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable"), "path:key"
 			if tc.route == goingDocumentReview {
 				target = apitest.UploadDocument(t, w.Alice, "/api/v1/issues/"+target, "timetable.md", "# Timetable\n\nThe ferry leaves at nine.\n").Artifact.ID
@@ -463,7 +482,7 @@ func TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares(t *testing.T)
 			var mu sync.Mutex
 			asked, every := map[string]bool{}, map[string]bool{}
 			testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{
-				Yes:   []string{"instructs", "touch:berth"},
+				Yes:   []string{"instructs", "touch:berth", "touch:query:tide"},
 				Picks: map[string]string{"group": operation.Group, "route": tc.route, slot: target},
 				Seen: func(body []byte) {
 					var sent struct{ Questions map[string]json.RawMessage }
@@ -481,6 +500,9 @@ func TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares(t *testing.T)
 				},
 			})
 			writer := &apitest.RecordedWriter{Answer: `{"berth":"North quay"}`}
+			if tc.route == goingBerthRoute {
+				writer.Answer = `{"berth":"North quay","query:tide":"high"}`
+			}
 			api.ServerDepsForTest(w.Server).ChangeWriter = writer
 			socket, err := (&apiMoveGoing.Server{Server: w.Server.Server}).ListenPlannerAtItsDirectory("")
 			if err != nil {
@@ -510,17 +532,49 @@ func TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares(t *testing.T)
 			if input := writer.Since(0); !strings.Contains(input, `"berth":`) {
 				t.Errorf("the writing model was not given berth, the member of the type that only this test declares:\n%s", input)
 			}
+			if row := w.ReadPlan(t, path).Rows[0]; !strings.HasPrefix(row.Says, goingBerthRow) || strings.HasPrefix(row.Says, goingBerthSays) {
+				t.Errorf("the plan's row of the route that only this test declares says %q, want the words its route declares, %q, and not its description's, %q",
+					row.Says, goingBerthRow, goingBerthSays)
+			}
 			w.Approve(t, path)
 			w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
 			select {
-			case body := <-berthed:
-				if !strings.Contains(string(body), `"berth":"North quay"`) {
-					t.Errorf("the route that only this test declares was sent %s, want the berth its body declares", body)
+			case call := <-berthed:
+				if !strings.Contains(string(call.body), `"berth":"North quay"`) {
+					t.Errorf("the route that only this test declares was sent %s, want the berth its body declares", call.body)
+				}
+				if want := (url.Values{"tide": {"high"}}); !maps.EqualFunc(call.query, want, slices.Equal) {
+					t.Errorf("the route that only this test declares was sent the query %q, want %q, the one key its declaration gives", call.query, want)
 				}
 			default:
 				t.Error("the run carried out its one change, and the route that only this test declares was never reached")
 			}
 		})
+	}
+}
+
+func requireBerthDeclared(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation) {
+	t.Helper()
+	if operation.Row != goingBerthRow || operation.Example != goingBerthExample {
+		t.Errorf("the catalogue gives the route that only this test declares the words %q and the example %q, want its declaration's %q and %q",
+			operation.Row, operation.Example, goingBerthRow, goingBerthExample)
+	}
+	copied, held := catalogue.Named(goingIssueComment)
+	if !held {
+		t.Fatalf("the served catalogue holds no %s, the row the route that only this test declares copies", goingIssueComment)
+	}
+	keys := func(query []goingapi.Parameter) []string {
+		names := make([]string, 0, len(query))
+		for _, key := range query {
+			names = append(names, key.Name)
+		}
+		return slices.Sorted(slices.Values(names))
+	}
+	want := slices.Sorted(slices.Values(append(keys(copied.Query), "tide")))
+	tide := slices.IndexFunc(operation.Query, func(key goingapi.Parameter) bool { return key.Name == "tide" })
+	if got := keys(operation.Query); !slices.Equal(got, want) || tide < 0 || operation.Query[tide].Required || !strings.Contains(string(operation.Query[tide].Schema), `"string"`) {
+		t.Errorf("the catalogue gives the route that only this test declares the query keys %q (%+v), want %q: those of the row it copies and tide, the one optional text key its declaration adds",
+			got, operation.Query, want)
 	}
 }
 
