@@ -31,6 +31,7 @@ type actorReads struct {
 	verifier  *actortoken.Verifier
 	start     actorstart.Input
 	operators *actorOperators // the operator route's admission and a rescue's; nil when the block names none
+	workers   *actorWorkers
 }
 
 // readActors reads the `runtime: actors:` block into what the runtime needs at its build.
@@ -51,7 +52,11 @@ func readActors(cfg config.Config) (actorReads, error) {
 	if err != nil {
 		return actorReads{}, err
 	}
-	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators}, nil
+	workerReads, err := readActorWorkers(block.Workers)
+	if err != nil {
+		return actorReads{}, err
+	}
+	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators, workers: workerReads}, nil
 }
 
 // actorStartInput is what every role's start in an actor is told, from the daemon's config; the
@@ -142,6 +147,9 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	if err != nil {
 		return nil, err
 	}
+	if f.reads.workers != nil {
+		f.reads.workers.run(ctx, rt, f.log)
+	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
 	return rt, nil
 }
@@ -174,6 +182,9 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 	}
 	if f.reads.operators != nil {
 		opts.Rescue = f.reads.operators.rescue
+	}
+	if f.reads.workers != nil {
+		opts.StopProof = f.reads.workers.proof
 	}
 	return opts
 }

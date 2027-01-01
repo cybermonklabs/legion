@@ -81,6 +81,7 @@ go_test(
     srcs = [
         "acproles_test.go",
         "actors_test.go",
+        "actors_workers_test.go",
         "admission_p0_bound_test.go",
         "answers_paths_test.go",
         "answers_paths_written_test.go",

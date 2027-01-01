@@ -686,6 +686,8 @@ var nestedKeys = []memberGroup{
 			Description: "The hosts an actor reaches, each `host` or `host:port` with a lowercase DNS name and port 443 where none is named, from which the daemon writes each actor's egress policy: no host is both passed through and inspected."},
 		{Name: "operators", Default: "the daemon serves no operator route", RequiredBy: "no",
 			Description: "The operator route beside the worker stream: `POST /v1/requests` with the actor owner's requests (suspend, resume, reach-resume, rescue, move and return) for the daemon's own actors, each admitted by a TokenReview and two SubjectAccessReviews, in `agent-session-control`, that name the actor's atespace; and a rescue's claim writer and copy pod."},
+		{Name: "workers", Default: "the daemon reads no worker cluster, so a crashed actor whose save is not confirmed stays stopped with an alert", RequiredBy: "no",
+			Description: "The Agent Substrate worker cluster that the daemon reads for its actors' recovery: it confirms from a worker pod and its node, or from the node's Compute Engine instance, that a crashed actor's old worker stopped, watches the worker pods and nodes, and reads Agent Substrate's crash events."},
 	}},
 	{Path: actorsIssuersKey, Members: []member{
 		{Name: "url", Default: "none: an issuer that names no URL is refused", RequiredBy: "yes",
@@ -716,6 +718,16 @@ var nestedKeys = []memberGroup{
 			Description: "The image of a rescue's copy pod, pinned by digest (`@sha256:…`): it runs `tar` over the actor's work volume, mounted read-only."},
 		{Name: "rescue_worker_pool", Default: "none: a block that names no pool is refused", RequiredBy: "yes",
 			Description: "The node pool a rescue's copy pod runs on: one of Agent Substrate's microVM pools that the share's admission lets a rescue pod name, `substrate-mvm-4g`, `-8g` or `-16g`, or `stg-mvm-4g`, `-8g` or `-16g`."},
+	}},
+	{Path: actorsWorkersKey, Members: []member{
+		{Name: "kubeconfig", Default: "the daemon's own in-cluster credentials", RequiredBy: "no",
+			Description: "A clean absolute path to the kubeconfig of Agent Substrate's worker cluster: the daemon reads, lists and watches its worker pods and its nodes there."},
+		{Name: "context", Default: "the kubeconfig's own current context", RequiredBy: "no",
+			Description: "Which context of that kubeconfig the daemon uses; naming one requires `kubeconfig`."},
+		{Name: "namespaces", Default: "none: a block that names no namespace is refused", RequiredBy: "yes",
+			Description: "The namespaces of Agent Substrate's worker pods, each a DNS label: the daemon watches the pods in them, and a pod that ends or is deleted starts the recovery of each actor whose recorded worker it was."},
+		{Name: "crash_subscription", Default: "the daemon reads no crash events", RequiredBy: "no",
+			Description: "The full name `projects/<project>/subscriptions/<subscription>` of the Pub/Sub subscription to the topic that a log sink fills with Agent Substrate's `ate.actor.crashed` events: each event of one of the daemon's actors starts its recovery."},
 	}},
 	{Path: actorsEgressKey, Members: []member{
 		{Name: "envoy_wss", Default: "none: refused unset", RequiredBy: "yes",
