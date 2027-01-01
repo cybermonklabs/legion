@@ -828,22 +828,55 @@ test("a reading the page shows at another reading's time fails where the answer 
   expect(partial.report).toContain(".values.total.points");
 });
 
-test("an answer record that holds one reading twice fails, whichever copy is whole", async () => {
-  const twice = (order: "partial first" | "whole first" | "same") => (answer: Json) => {
+test("an answer record that holds one reading twice fails, whichever copy is whole and however its time is written", async () => {
+  type Order = "partial first" | "whole first" | "same" | "partial first, written another way";
+  const twice = (order: Order) => (answer: Json) => {
     const record = (answer as { record: { readings: { values: Record<string, number> }[] } })
       .record;
     const [first, ...rest] = record.readings;
     if (first === undefined) throw new Error("The fake answer has no reading.");
     const { "total.points": _total, ...values } = first.values;
-    const copy = order === "same" ? first : { ...first, values };
-    const readings = order === "partial first" ? [copy, first] : [first, copy];
+    // The fixture's reading is at 06:00Z; +01:00 writes the same instant another way.
+    const copy =
+      order === "same"
+        ? first
+        : order === "partial first, written another way"
+          ? { ...first, at: "2026-12-26T07:00:00+01:00", values }
+          : { ...first, values };
+    const readings = order.startsWith("partial first") ? [copy, first] : [first, copy];
     return withMember(answer, "record", { readings: [...readings, ...rest] as Json });
   };
-  for (const order of ["partial first", "whole first", "same"] as const) {
+  const orders: Order[] = [
+    "partial first",
+    "whole first",
+    "same",
+    "partial first, written another way",
+  ];
+  for (const order of orders) {
     const { ok, report: text } = await report({ item: twice(order) });
     expect([order, ok]).toEqual([order, false]);
-    expect(text).toContain("the answer's record holds the reading twice");
+    expect(text).toContain(
+      "DIFFERENT    record.readings[1798264800000.000000000/3]: the answer's record holds the reading twice"
+    );
   }
+  // The control: two readings whose times are not RFC 3339 are two readings, not one held twice.
+  const unreadable = await report({
+    item: (answer) => {
+      const record = (answer as { record: { readings: { at: string }[] } }).record;
+      const [first, ...rest] = record.readings;
+      if (first === undefined) throw new Error("The fake answer has no reading.");
+      const copies = [
+        { ...first, at: "not a time" },
+        { ...first, at: "another time" },
+      ];
+      return withMember(answer, "record", { readings: [...copies, ...rest] as Json });
+    },
+  });
+  expect(unreadable.ok).toBe(false);
+  expect(unreadable.report).not.toContain("holds the reading twice");
+  expect(unreadable.report).toContain(
+    "the page shows the reading and the answer's record does not"
+  );
 });
 
 test("an unknown record on both sides is equal, and a null record publication needs the answer's source reason", async () => {

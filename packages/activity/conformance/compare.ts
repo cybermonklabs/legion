@@ -382,17 +382,19 @@ function pageRows(api: Json, page: Experiment): Compared[] {
   // The page's one run of the experiment's own record: each reading it shows is a reading of the
   // answer's record, by its time and step, and each value it shows is a value of that reading. The
   // walk over the answer compares the values the answer holds; a value it leaves out has no leaf.
-  // A record holds one reading at a time and step, so a second one there fails.
+  // A record holds one reading at a time and step, so a second one there fails. A reading's time
+  // is its instant, or its text where it is not RFC 3339, so two unreadable times differ.
+  const readingKey = (at: string, step: string | number) => `${canonicalInstant(at) ?? at}/${step}`;
   const readings = new Map<string, Json>();
   for (const reading of rows(held(held(api, "record"), "readings"))) {
-    const key = `${canonicalInstant(text(held(reading, "at")))}/${text(held(reading, "step"))}`;
+    const key = readingKey(text(held(reading, "at")), text(held(reading, "step")));
     if (readings.has(key))
       missing(`record.readings[${key}]`, "the answer's record holds the reading twice");
     readings.set(key, reading);
   }
   for (const run of page.record.runs)
     for (const reading of run.readings) {
-      const found = readings.get(`${canonicalInstant(reading.at)}/${reading.step}`);
+      const found = readings.get(readingKey(reading.at, reading.step));
       if (found === undefined) {
         missing(
           `record.readings[${reading.at}/${reading.step}]`,
