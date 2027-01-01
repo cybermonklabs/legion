@@ -140,6 +140,7 @@ type hit struct {
 	ID      string `json:"id"`
 	Snippet string `json:"snippet"`
 	Href    string `json:"href"`
+	subject bool
 }
 
 type answer struct {
@@ -416,7 +417,8 @@ func (a *answer) readFirst(ctx context.Context) error {
 
 // searchSubject searches Dispatch for the title of the one issue the question is about, where the
 // question's words do not hold it, so that what other issues say of its subject reaches the answer.
-// The hits on other issues come before those of the question's own words.
+// The hits on other issues come before those of the question's own words, and take none of their
+// places: readHits keeps and ranks the hits of each search on their own.
 func (a *answer) searchSubject(ctx context.Context, key string) error {
 	label, path, wanted := a.subjectSearch(key)
 	if !wanted {
@@ -433,6 +435,7 @@ func (a *answer) searchSubject(ctx context.Context, key string) error {
 	var first []hit
 	for _, found := range found.Items {
 		if owner := found.issue(); owner != "" && owner != key && !seen[found.Kind+" "+found.ID] && len(first) < subjectHits {
+			found.subject = true
 			first = append(first, found)
 		}
 	}
@@ -1481,17 +1484,17 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 	if err != nil {
 		return err
 	}
-	kept, threads := 0, map[string]bool{}
+	kept, threadsOf, threads := map[bool]int{}, map[bool]int{}, map[string]bool{}
 	for _, found := range a.hits {
-		if kept == hitsKept {
-			break
+		if kept[found.subject] == hitsKept {
+			continue
 		}
 		owner := found.issue()
 		snippet := snippetWords(found.Snippet)
 		if owner != "" && slices.Contains(targets, owner) && (found.Kind == "issue" || a.holds(snippet)) {
 			continue
 		}
-		kept++
+		kept[found.subject]++
 		switch {
 		case found.Kind == "issue" && issues[owner].Key != "":
 			a.citeIssue(issues[owner], "issue "+issues[owner].line())
@@ -1500,8 +1503,9 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 				fmt.Sprintf("issue %s · %s · %s", owner, statusWords(found.Owner.Status), found.Owner.Title))
 		case found.Kind == "comment" || found.Kind == "ask" || found.Kind == "message":
 			thread := owner + " " + found.Kind
-			if owner != "" && !slices.Contains(targets, owner) && !threads[thread] && len(threads) < hitThreadsRead {
+			if owner != "" && !slices.Contains(targets, owner) && !threads[thread] && threadsOf[found.subject] < hitThreadsRead {
 				threads[thread] = true
+				threadsOf[found.subject]++
 				if err := a.readThread(ctx, found.Kind, issueRead{Key: owner, Title: found.Owner.Title}); err != nil {
 					return err
 				}
@@ -1512,7 +1516,7 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 					fmt.Sprintf("%s on %s (%s), in part: %s", found.Kind, owner, found.Owner.Title, cut(snippet, itemChars)))
 			}
 		case found.Kind == "document":
-			if err := a.readHitDocument(ctx, found, snippet, kept <= 2 || a.hitAnswers(found)); err != nil {
+			if err := a.readHitDocument(ctx, found, snippet, kept[found.subject] <= 2 || a.hitAnswers(found)); err != nil {
 				return err
 			}
 		}
@@ -1525,7 +1529,7 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 func (a *answer) hitIssues(ctx context.Context, targets []string) (map[string]issueRead, error) {
 	var keys []string
 	for _, found := range a.hits {
-		if owner := found.issue(); found.Kind == "issue" && owner != "" && !slices.Contains(targets, owner) && !slices.Contains(keys, owner) && len(keys) < hitsKept {
+		if owner := found.issue(); found.Kind == "issue" && owner != "" && !slices.Contains(targets, owner) && !slices.Contains(keys, owner) && len(keys) < hitsKept+subjectHits {
 			keys = append(keys, owner)
 		}
 	}
