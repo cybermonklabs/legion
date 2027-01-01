@@ -618,7 +618,7 @@ jobs:
           if sudo -n true 2> /dev/null && renice --priority 19 -p $$ > /dev/null; then
             ionice -c 2 -n 7 -p $$ || echo '::warning::The test inventory could not lower its disk priority.'
             (
-              for ((waited = 0; waited < 150; waited++)); do
+              for ((waited = 0; waited < 300; waited++)); do
                 kill -0 $$ 2> /dev/null || exit 0
                 sleep 1
               done
