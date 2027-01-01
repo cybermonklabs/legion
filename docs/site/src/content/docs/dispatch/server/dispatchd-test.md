@@ -28,6 +28,8 @@ CI's production actions omit it: the untagged vet (`//packages/envoy:go_vet_linu
 The untagged vet fails if a file names a tag-only symbol without the tag, and the same target vets the files of each Linux tag, `testhooks` among them.
 An in-process test that builds the OIDC readers from a `bootConfig` calls `giveUpOIDCAt` instead of naming `DISPATCH_TEST_OIDC_GIVE_UP`, as `iapBoot` does: only a file with the `testhooks` tag can name the field `OIDCGiveUp`.
 In a build without the tag `giveUpOIDCAt` does nothing, so a test file without the tag compiles in both builds.
+An in-process test that builds the broker-token verifier from a `bootConfig` calls `giveUpBrokerTokenAt` instead of naming `DISPATCH_TEST_BROKER_TOKEN_GIVE_UP`, as `TestDispatchReadsItsProofOrigins` does: only a file with the `testhooks` tag can name the field `BrokerTokenGiveUp`.
+A released build older than that setting keeps both bounds.
 
 ## Older builds
 
