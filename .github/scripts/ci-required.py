@@ -669,10 +669,16 @@ def route_tests(commit, definitions):
 
 
 def public_test(label):
-    """The label of the test that label is a shard of, or label itself. A go_test with shards is <name>, which runs
-    shard 1, and <name>_shard_<n> from n = 2 (bazel/go/defs.bzl), so a selection that takes the test takes each
-    of its shards."""
-    return re.sub(r'_shard_(?:[2-9]|[1-9][0-9]+)$', '', label)
+    """The label of the test that label is a shard of, or label itself, so a selection that takes the test takes
+    each of its shards, <name>_shard_<n> (bazel/go/defs.bzl)."""
+    return re.sub(r'_shard_[1-9][0-9]*$', '', label)
+
+
+def absent(wanted, labels):
+    """The labels of wanted that are not in labels. A test and its first shard stand for each other: a test that is
+    split, or joined again, keeps one of the two names."""
+    return {label for label in wanted - labels
+            if (label.removesuffix('_shard_1') if label.endswith('_shard_1') else label + '_shard_1') not in labels}
 
 
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
@@ -1385,8 +1391,8 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
-        check_demotions(previous - labels, new_tree.keys(), triggered.keys())
-        unlisted = related - labels - DEMOTION_EXCEPTIONS
+        check_demotions(absent(previous, labels), new_tree.keys(), triggered.keys())
+        unlisted = absent(related, labels) - DEMOTION_EXCEPTIONS
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         shards = {label for label in labels if public_test(label) in guarded} - related - reached

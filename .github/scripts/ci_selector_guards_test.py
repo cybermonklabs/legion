@@ -1148,9 +1148,9 @@ class StoreCheckTest(RequiredFixture):
         self.write('bazel', QUERY_BAZEL)
         (self.root / 'bazel').chmod(0o755)
 
-    def shards(self, count, name='legion-store-check_test'):
+    def shards(self, count, name='legion-store-check_test', first=''):
         numbered = (f'//{self.check}:{name}_shard_{number}' for number in range(2, count + 1))
-        return [f'//{self.check}:{name}', *numbered]
+        return [f'//{self.check}:{name}{first}', *numbered]
 
     def rules(self, shards):
         return {self.migrations: [['go_test', 'migrations_test', []]],
@@ -1158,7 +1158,10 @@ class StoreCheckTest(RequiredFixture):
                     ['go_test', 'legion-store-check_image_test', []]]}
 
     def selected(self, path, before, after, *, fails=False):
+        if (self.root / 'base').exists():
+            self.git('worktree', 'remove', '--force', 'base')
         self.write('bazel-rules.json', json.dumps(self.rules(before)))
+        self.write(path, 'before')
         self.base = self.commit()
         self.write('bazel-rules.json', json.dumps(self.rules(after)))
         self.write(path, 'changed')
@@ -1180,7 +1183,7 @@ class StoreCheckTest(RequiredFixture):
     def test_only_a_suffix_that_the_go_test_macro_gives_a_shard_names_one(self):
         public_test = runpy.run_path(str(SCRIPT))['public_test']
         for label, test in (('//p:t_shard_2', '//p:t'), ('//p:t_shard_10', '//p:t'), ('//p:t_shard_38', '//p:t'),
-                            ('//p:t_shard_1', '//p:t_shard_1'), ('//p:t_shard_02', '//p:t_shard_02'),
+                            ('//p:t_shard_1', '//p:t'), ('//p:t_shard_02', '//p:t_shard_02'),
                             ('//p:t_shard_', '//p:t_shard_'), ('//p:t', '//p:t')):
             with self.subTest(label=label):
                 self.assertEqual(test, public_test(label))
@@ -1190,10 +1193,35 @@ class StoreCheckTest(RequiredFixture):
         self.assertEqual(sorted([*self.vets, f'//{self.migrations}:migrations_test', *self.shards(4)]),
                          result.stdout.splitlines())
 
+    def test_a_test_and_its_first_shard_stand_for_each_other(self):
+        absent = runpy.run_path(str(SCRIPT))['absent']
+        for wanted, labels, missing in (
+            ('//p:t', '//p:t_shard_1', False), ('//p:t_shard_1', '//p:t', False),
+            ('//p:t', '//p:t_shard_2', True), ('//p:t_shard_2', '//p:t_shard_1', True),
+            ('//p:t', '//p:u_shard_1', True),
+        ):
+            with self.subTest(wanted=wanted, labels=labels):
+                self.assertEqual({wanted} if missing else set(), absent({wanted}, {labels}))
+
+    def test_a_split_test_keeps_its_selection_when_its_first_shard_is_numbered(self):
+        plain, numbered = self.shards(3), self.shards(3, first='_shard_1')
+        own = [*self.vets, f'//{self.migrations}:migrations_test']
+        for before, path, selected in (
+            (plain, self.migration, [*own, *numbered]), (plain, 'pkg/macros.bzl', ['//:gazelle_test']),
+            (numbered, self.migration, [*own, *numbered]),
+        ):
+            with self.subTest(before=before[0], path=path):
+                result = self.selected(path, before, numbered)
+                self.assertEqual(sorted(selected), result.stdout.splitlines())
+                self.assertNotIn('required test: ', result.stderr)
+
     def test_a_migration_change_fails_when_the_store_check_is_gone(self):
-        result = self.selected(self.migration, self.shards(3), self.shards(3, 'store_check_test'), fails=True)
-        self.assertIn('Removed or renamed a required test that the selector names: '
-                      f'//{self.check}:legion-store-check_test', result.stderr)
+        for first, message in (('', 'Removed or renamed a required test that the selector names:'),
+                               ('_shard_1', 'Bazel lists no small nonmanual test at')):
+            with self.subTest(first=first):
+                result = self.selected(self.migration, self.shards(3, first=first),
+                                       self.shards(3, 'store_check_test', first), fails=True)
+                self.assertIn(f'{message} //{self.check}:legion-store-check_test\n', result.stderr)
 
     def test_a_macro_change_compares_each_shard_of_the_store_check_and_runs_none(self):
         result = self.selected('pkg/macros.bzl', self.shards(3), self.shards(2))
