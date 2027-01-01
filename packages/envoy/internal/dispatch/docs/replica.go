@@ -38,6 +38,7 @@ type roomRendering struct {
 	followers []*commitFollower
 	resident  residentRendering
 	verdict   atomic.Uint64
+	settled   atomic.Pointer[settledReading]
 
 	paths  *renderPathCounts
 	hooks  *commitHooks
@@ -88,6 +89,30 @@ func (s *Service) residentVerdict(ctx context.Context, room string) (schemaVerdi
 		return verdictUnknown, err
 	}
 	return rendering.verdictUnder(pmdoc.ServedSchema()), nil
+}
+
+type settledReading struct {
+	seq     uint64
+	reading pmdoc.TextReading
+}
+
+func (r *roomRendering) settle(reading settledReading) {
+	for {
+		held := r.settled.Load()
+		if held != nil && held.seq >= reading.seq || r.settled.CompareAndSwap(held, &reading) {
+			return
+		}
+	}
+}
+
+func (r *roomRendering) withSettledReading() *layoutRendering {
+	settled := r.settled.Load()
+	if r.rendering == nil || settled == nil || settled.seq != r.seq {
+		return r.rendering
+	}
+	read := *r.rendering
+	read.layout = read.layout.WithReading(settled.reading)
+	return &read
 }
 
 type layoutRendering struct {
