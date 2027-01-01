@@ -1,7 +1,13 @@
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 
-import type { Actor, AskRead, CommentWithTrees, MyReplyRow } from "../../../web/src/api/types";
+import type {
+  Actor,
+  AskRead,
+  CommentWithTrees,
+  IssueAskRow,
+  MyReplyRow,
+} from "../../../web/src/api/types";
 import {
   answers,
   type Endpoint,
@@ -285,6 +291,16 @@ function detail(thread: AskThread, world: World): AskRead {
     route_status: null,
     route_status_reason: null,
   };
+}
+
+export function issueAskRow(thread: AskThread, world: World): IssueAskRow {
+  const {
+    opened_event_id: _event,
+    referenced_by_count: _count,
+    ...ask
+  } = detail(thread, world).ask;
+  const last = thread.replies.at(-1);
+  return { ...ask, last_reply: last === undefined ? null : reply(thread, last) };
 }
 
 const askDetail: Endpoint = {

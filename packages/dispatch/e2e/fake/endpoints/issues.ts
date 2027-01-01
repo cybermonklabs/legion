@@ -1,7 +1,7 @@
 import { type IssueStatus, isIssueStatus } from "@legion/contracts/dispatch-tools-constants";
 
 import type { Result } from "../../../web/src/api/paths";
-import type { Actor, ArtifactWithTrees } from "../../../web/src/api/types";
+import type { Actor, ArtifactWithTrees, IssueAskRow } from "../../../web/src/api/types";
 import {
   type Answer,
   type Ask,
@@ -14,6 +14,7 @@ import {
   UnmodelledRequest,
 } from "../endpoint";
 import type { Issue, World } from "../world";
+import { issueAskRow } from "./threads";
 
 export interface IssueState {
   readonly status: IssueStatus;
@@ -311,9 +312,51 @@ const myIssueMark: Endpoint = {
   path: "/api/v1/me/issues/{key}/state",
 };
 
+const ASK_STATES = ["all", "answered", "open"];
+
+export function issueAsksRead(
+  asksOf: (world: World, key: string) => readonly IssueAskRow[] | undefined
+): Endpoint {
+  const endpoint: Endpoint = getEndpoint(
+    "/api/v1/issues/{key}/asks",
+    (world, ask) => {
+      const state = singleQuery(ask, "state") ?? "all";
+      const document = singleQuery(ask, "document");
+      const issueOpen = singleQuery(ask, "include_issue_open");
+      if (!ASK_STATES.includes(state)) {
+        throw new UnmodelledQuery("expected state=all, state=answered or state=open");
+      }
+      if (issueOpen !== undefined && (issueOpen !== "1" || document === undefined)) {
+        throw new UnmodelledQuery("expected include_issue_open=1 beside document");
+      }
+      const rows = asksOf(world, named(endpoint, ask).key ?? "");
+      if (rows === undefined) throw new UnmodelledRequest("issue absent from the fixture");
+      return rows
+        .filter(
+          (row) =>
+            document === undefined ||
+            row.artifact_id === document ||
+            (issueOpen === "1" && row.state === "open")
+        )
+        .filter((row) => state === "all" || row.state === state);
+    },
+    ["document", "include_issue_open", "state"]
+  );
+  return endpoint;
+}
+
+const threadAsks = issueAsksRead((world, key) =>
+  scenarioIssue(world, key) === undefined
+    ? undefined
+    : world.threads
+        .filter((thread) => thread.issue.key === key)
+        .map((thread) => issueAskRow(thread, world))
+);
+
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,
   issueStatusWrite,
   myState,
   myIssueMark,
+  threadAsks,
 ];

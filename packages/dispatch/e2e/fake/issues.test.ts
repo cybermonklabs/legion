@@ -4,7 +4,7 @@ import type { Endpoint } from "./endpoint";
 import { changeIssueState, isIssueClosed, issueEndpoints, issueState } from "./endpoints/issues";
 import { shellScenario } from "./scenarios/shell";
 import { type Fake, startFake } from "./server";
-import { person, project, type World, world } from "./world";
+import { askThread, person, project, type World, world } from "./world";
 
 const started: Fake[] = [];
 
@@ -299,4 +299,44 @@ test("a scenario gives an issue a spec document or leaves it out, and the issue 
     status: "done",
   });
   expect(await report(running)).toEqual({ checked: 2, offContract: [], unanswered: [] });
+});
+
+test("GET /api/v1/issues/{key}/asks lists an issue's questions, and state=open its open ones, on the contract", async () => {
+  const author = { id: "01a2c0de-0000-7000-8000-000000000001", kind: "session" } as const;
+  const asked = { key: "CORE-21", project: "CORE", title: "Two questions" };
+  const question = (id: string, answer: { by: string; selected: string[] } | null) =>
+    askThread({
+      answer,
+      at: "2026-01-01T00:00:01.000Z",
+      author,
+      id,
+      issue: asked,
+      options: ["Yes", "No"],
+      question: `Question ${id}?`,
+      readThrough: 0,
+      replies: [],
+    });
+  const running = fake(
+    issueEndpoints,
+    world({
+      issues: [{ key: "CORE-20", project: "CORE", title: "No questions" }, asked],
+      projects: [project({ key: "CORE" })],
+      signedInAs: person("alice"),
+      threads: [
+        question("q-open", null),
+        question("q-answered", { by: "alice", selected: ["Yes"] }),
+      ],
+    })
+  );
+  const ids = async (path: string) => {
+    const read = await call(running, "GET", path);
+    expect(read.status).toBe(200);
+    return (read.body as { id: string; state: string }[]).map((row) => `${row.id} ${row.state}`);
+  };
+
+  expect(await ids("/api/v1/issues/CORE-20/asks")).toEqual([]);
+  expect(await ids("/api/v1/issues/CORE-20/asks?state=open")).toEqual([]);
+  expect(await ids("/api/v1/issues/CORE-21/asks")).toEqual(["q-open open", "q-answered answered"]);
+  expect(await ids("/api/v1/issues/CORE-21/asks?state=open")).toEqual(["q-open open"]);
+  expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
 });
