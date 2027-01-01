@@ -206,7 +206,7 @@ func TestTheServingJudgeClientTakesTheAdmittedGiveUpInPlaceOfItsTenSecondGuard(t
 	})
 	if cleaned && timedOut {
 		requireServingJudgeBudget(t, "after owned-resource cleanup")
-		t.Fatal("entry16 S1 classified live-serving Client.Timeout ended the held judge issue before fixture release; want the judge issue read live for 12s and until fixture release")
+		t.Fatal("Client.Timeout ended the held judge issue read before fixture release. The read must stay live for 12s and until fixture release.")
 	}
 }
 
@@ -235,7 +235,7 @@ func runServingJudgeIssue(t *testing.T) bool {
 	held := newServingJudgeIssue()
 	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "Bearer "+access {
-			if r.URL.Path == "/api/v1/projects/EX/membership" {
+			if r.URL.Path == "/api/v2/projects/EX/membership" {
 				_, _ = w.Write([]byte(`{"visible":true}`))
 			} else {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -249,16 +249,16 @@ func runServingJudgeIssue(t *testing.T) bool {
 			return
 		}
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v1/issues/" + issue:
+		case "GET /api/v2/issues/" + issue:
 			if held.take(r) {
 				held.hold(w, r)
 				return
 			}
 			_, _ = w.Write([]byte(servingJudgeIssueAnswer))
-		case "GET /api/v1/issues/" + issue + "/artifacts/spec/text":
-			_, _ = w.Write([]byte(`{"markdown":"# Public spec"}`))
-		case "GET /api/v1/asks/" + ask:
-			_, err := w.Write([]byte(`{"ask":{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-42","state":"answered","question":"May the judge read this?","answer":{"user":"ada@example.com"}}}`))
+		case "GET /api/v2/issues/" + issue + "/artifacts":
+			_, _ = w.Write([]byte(`{"items":[{"slug":"spec","kind":"doc","markdown":"# Public spec"}],"total":1,"limit":50,"offset":0}`))
+		case "GET /api/v2/asks/" + ask:
+			_, err := w.Write([]byte(`{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-42","state":"answered","question":"May the judge read this?","answer":{"user":"ada@example.com"}}`))
 			held.answeredAsk(err)
 		default:
 			held.refuse(w, http.StatusNotFound, "a judge read of no fixture route")

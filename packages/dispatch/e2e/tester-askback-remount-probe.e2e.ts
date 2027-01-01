@@ -5,6 +5,7 @@ import type { JSHandle, Page } from "@playwright/test";
 
 import { createAsk, createComment, createIssue, createProject, patchIssue } from "./api";
 import { nextFrames } from "./frames";
+import { viewPanel } from "./issue-views";
 import { onBody } from "./keyboard-issue";
 import { settledScrollTop, withoutScrollAnchoring } from "./mermaid-helpers";
 import { expect, test } from "./test";
@@ -131,7 +132,7 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
     await recordScrollCalls(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/issues/${issue.key}/conversation`);
-    const conversation = page.getByRole("tabpanel", { name: "Conversation", exact: true });
+    const conversation = viewPanel(page, "Conversation");
     await expect(conversation).toBeVisible();
     await withoutScrollAnchoring(page);
     await page.addStyleTag({

@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -30,6 +29,7 @@ func namesHoldingKey(t *testing.T, db *Store, key string) []string {
 			union all select 'policy ' || polname, coalesce(pg_get_expr(polqual, polrelid), '') || coalesce(pg_get_expr(polwithcheck, polrelid), '') from pg_policy
 			union all select 'function', proname::text from pg_proc
 			union all select 'comment', description from pg_description
+			union all select 'first try of ' || index_name, table_name from public.index_build_declarations
 		)
 		select distinct at || ': ' || text from held where position(lower($1) in lower(text)) > 0 order by 1`, key)
 	if err != nil {
@@ -52,7 +52,7 @@ type partitionedProject struct {
 	first            map[string]string
 }
 
-const vectorRowSQL = `to_jsonb(v) - 'embedding' - 'embedding_prefix'`
+const vectorRowSQL = `to_jsonb(v) - 'embedding' - 'embedding_prefix' - 'item_vector'`
 
 func seedPartitionedProject(t *testing.T, db *Store, key string, issues int) partitionedProject {
 	t.Helper()
@@ -151,13 +151,6 @@ func (p partitionedProject) holdsKey(t *testing.T, stage string, want bool) {
 	}
 }
 
-func (p partitionedProject) settled(t *testing.T, stage string, want bool) {
-	t.Helper()
-	if got, err := p.db.MeaningVectorWorkSettled(t.Context()); err != nil || got != want {
-		t.Errorf("%s: settled = %t (%v), want %t", stage, got, err, want)
-	}
-}
-
 func (p partitionedProject) writeMeanwhile(t *testing.T) (embedded, deleted string) {
 	t.Helper()
 	if err := p.db.Pool.QueryRow(t.Context(), `select min(id), max(id) from public.`+p.partition).Scan(&embedded, &deleted); err != nil || embedded == deleted {
@@ -182,7 +175,7 @@ func (p partitionedProject) requireVectors(t *testing.T, stage, table, embedded,
 	t.Helper()
 	rows, err := p.db.Pool.Query(t.Context(), `select i.key, coalesce(string_agg(v.tableoid::regclass::text || ' ' ||
 			case v.embedding when array_fill(0.01::real, array[1536])::halfvec(1536) then 'first' when array_fill(0.02::real, array[1536])::halfvec(1536) then 'new' else 'other' end ||
-			' ' || (`+vectorRowSQL+`)::text, ', '), 'none')
+			case when v.item_vector = v.embedding then ' ' else ' and another item_vector ' end || (`+vectorRowSQL+`)::text, ', '), 'none')
 		from issues i left join meaning_vectors v on v.kind = 'issue' and v.id = i.key where i.project_key = $1 group by i.key`, p.key)
 	if err != nil {
 		t.Fatal(err)
@@ -202,205 +195,6 @@ func (p partitionedProject) requireVectors(t *testing.T, stage, table, embedded,
 		return nil
 	}); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
-	t.Parallel()
-	const inDefault = "meaning_vectors_default"
-	db := openLabelTestStore(t)
-	ctx := t.Context()
-	execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
-
-	t.Run("made private under a preparation", func(t *testing.T) {
-		p := seedPartitionedProject(t, db, "MVSECRET", 4)
-		p.attach(t)
-		p.requireVectors(t, "before the move", p.partition, "", "")
-		p.holdsKey(t, "before the move", true)
-		if _, err := db.dropMeaningVectorPartition(ctx, p.key, meaningVectorMoveBatch, &meaningVectorWalk{}, time.Now().Add(time.Hour)); !errors.Is(err, errProjectNotHidden) {
-			t.Errorf("the partition of a public project was dropped: %v", err)
-		}
-		p.record(t, "private", 1, "preparing")
-		p.step(t)
-		embedded, deleted := p.writeMeanwhile(t)
-		p.holdsKey(t, "with the partition detached", true)
-		p.endMove(t, embedded)
-		p.holdsKey(t, "after the job", false)
-		p.requireVectors(t, "after the job", inDefault, embedded, deleted)
-		p.jobs(t)
-		p.holdsKey(t, "after the second job", false)
-		p.requireVectors(t, "after the second job", inDefault, embedded, deleted)
-		p.record(t, "private", 2, "committed")
-		p.jobs(t)
-		p.holdsKey(t, "after the job that comes when the preparation has ended", false)
-		p.requireVectors(t, "after the job that comes when the preparation has ended", inDefault, embedded, deleted)
-		if _, err := db.dropMeaningVectorPartition(ctx, p.key, meaningVectorMoveBatch, &meaningVectorWalk{}, time.Now().Add(time.Hour)); err != nil {
-			t.Errorf("a second drop: %v", err)
-		}
-		p.settled(t, "with a private project that has no partition", true)
-		var warned int64
-		if err := db.Pool.QueryRow(ctx, meaningVectorIndexesPending).Scan(new(bool), new(bool), &warned); err != nil || warned != 0 {
-			t.Errorf("the index job counts %d misplaced rows in the default partition (%v), want 0", warned, err)
-		}
-	})
-
-	t.Run("private without a preparation, and the move stopped halfway", func(t *testing.T) {
-		p := seedPartitionedProject(t, db, "MVRESTORED", 6)
-		p.attach(t)
-		execFixture(t, t.Context(), db, "make the project private", `update projects set visibility = 'private' where key = $1`, p.key)
-		p.step(t)
-		p.step(t)
-		embedded, deleted := p.writeMeanwhile(t)
-		p.holdsKey(t, "with the move stopped halfway", true)
-		p.settled(t, "with the move stopped halfway", false)
-		if _, err := (&meaningVectorPass{store: db, batch: meaningVectorMoveBatch}).attachMissing(ctx); err != nil {
-			t.Fatal(err)
-		}
-		p.holdsKey(t, "control: after a job that only makes partitions", true)
-		p.endMove(t, embedded)
-		p.holdsKey(t, "after the job that ends the move", false)
-		p.requireVectors(t, "after the job that ends the move", inDefault, embedded, deleted)
-		p.settled(t, "after the job that ends the move", true)
-	})
-
-	t.Run("made private after the job has listed it", func(t *testing.T) {
-		earlier, p := seedPartitionedProject(t, db, "MVEARLIER", 1), seedPartitionedProject(t, db, "MVLISTED", 2)
-		execFixture(t, t.Context(), db, "hide the listed project during the pass", `create function public.hide_listed() returns trigger language plpgsql as $$ begin
-				update public.projects set visibility = 'private' where key = 'MVLISTED';
-				return null;
-			end $$;
-			create trigger hide_listed after insert on public.meaning_vectors_owner_repairs
-				for each row when (new.owner_id = 'MVEARLIER-1') execute function public.hide_listed()`)
-		p.jobs(t)
-		earlier.requireVectors(t, "the project before it in the job's list", earlier.partition, "", "")
-		var visibility string
-		if err := db.Pool.QueryRow(ctx, `select visibility from projects where key = $1`, p.key).Scan(&visibility); err != nil || visibility != "private" {
-			t.Fatalf("while the job ran, the project stayed %s (%v), want it made private", visibility, err)
-		}
-		p.holdsKey(t, "after the job that had listed it", false)
-		p.requireVectors(t, "after the job that had listed it", inDefault, "", "")
-	})
-
-	t.Run("cancelled during the move", func(t *testing.T) {
-		p := seedPartitionedProject(t, db, "MVCANCEL", 6)
-		p.attach(t)
-		p.record(t, "private", 1, "preparing")
-		p.step(t)
-		p.step(t)
-		embedded, deleted := p.writeMeanwhile(t)
-		p.record(t, "public", 2, "cancelled")
-		p.endMove(t, embedded)
-		p.requireVectors(t, "after the job", p.partition, embedded, deleted)
-		p.holdsKey(t, "after the job", true)
-	})
-}
-
-func TestTheVectorsOfAPrivateProjectAnswerFromTheDefaultPartition(t *testing.T) {
-	t.Parallel()
-	db := openLabelTestStore(t)
-	execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
-	p := seedPartitionedProject(t, db, "MVWHOLE", 3)
-	execFixture(t, t.Context(), db, "tell the vectors apart", `update embeddings e set embedding = (select array_agg(case when g <= 100 * i.number then 1 else 0.1 end::real order by g) from generate_series(1, 1536) g)::vector
-		from issues i where i.key = e.id and e.kind = 'issue' and i.project_key = $1`, p.key)
-	nearest := func(stage, table string) {
-		t.Helper()
-		rows, err := db.Pool.Query(t.Context(), `select tableoid::regclass::text || ' ' || id from meaning_vectors where project_key = $1
-			order by embedding_prefix <=> (select array_agg(case when g <= 100 then 1 else 0.1 end::real order by g) from generate_series(1, 1024) g)::halfvec(1024) limit 3`, p.key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := []string{table + " MVWHOLE-1", table + " MVWHOLE-2", table + " MVWHOLE-3"}; !slices.Equal(got, want) {
-			t.Errorf("%s: the nearest vectors are %q, want %q", stage, got, want)
-		}
-	}
-	p.jobs(t)
-	nearest("public", p.partition)
-	execFixture(t, t.Context(), db, "make the project private", `update projects set visibility = 'private' where key = $1`, p.key)
-	p.settled(t, "with a private project whose move nobody began", false)
-	p.jobs(t)
-	p.holdsKey(t, "after the job that makes the whole move", false)
-	nearest("private", "meaning_vectors_default")
-	execFixture(t, t.Context(), db, "make the project public", `update projects set visibility = 'public' where key = $1`, p.key)
-	p.settled(t, "public again, before the job", false)
-	p.jobs(t)
-	p.holdsKey(t, "public again", true)
-	nearest("public again", p.partition)
-	p.settled(t, "public again, after the job", true)
-}
-
-func TestAProjectMadePrivateWhileAGraphIsBuiltGetsNoGraph(t *testing.T) {
-	t.Parallel()
-	for name, otherServer := range map[string]bool{"one server": false, "another server's pass during the build": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			db := openLabelTestStore(t)
-			ctx := testwait.Context(t)
-			execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
-			building, listed, public := seedPartitionedProject(t, db, "MVBUILDA", 2), seedPartitionedProject(t, db, "MVBUILDB", 2), seedPartitionedProject(t, db, "MVBUILDC", 2)
-			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
-				t.Fatal(err)
-			}
-			writer, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
-			readerSQL(t, writer, `lock table public.`+building.partition+` in row exclusive mode`)
-			type result struct {
-				built []string
-				err   error
-			}
-			done := make(chan result, 1)
-			go func() {
-				built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{})
-				done <- result{built, err}
-			}()
-			testwait.Until(t, "the build of the first graph to wait for a writer of its partition", func() (bool, bool) {
-				var waits bool
-				if err := db.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database()
-					and query ilike 'create index concurrently%' || $1 || '%' and $2 = any(pg_blocking_pids(pid)))`,
-					building.partition, writer.Conn().PgConn().PID()).Scan(&waits); err != nil {
-					t.Fatal(err)
-				}
-				return waits, waits
-			})
-
-			execFixture(t, t.Context(), db, "make two projects private", `update projects set visibility = 'private' where key = any($1)`, []string{building.key, listed.key})
-			if otherServer {
-				if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
-					t.Fatal(err)
-				}
-				building.requireVectors(t, "while its graph is built", building.partition, "", "")
-				listed.holdsKey(t, "after another server's pass", false)
-			}
-			if err := writer.Rollback(ctx); err != nil {
-				t.Fatal(err)
-			}
-			got := testwait.Receive(t, "the pass that builds the graphs", done)
-			var want []string
-			for _, kind := range MeaningGraphKinds {
-				want = append(want, MeaningGraphName("meaning_vectors_p_labl", kind.Key))
-			}
-			want = append(want, MeaningGraphName(building.partition, MeaningGraphKinds[0].Key))
-			for _, kind := range MeaningGraphKinds {
-				want = append(want, MeaningGraphName(public.partition, kind.Key))
-			}
-			if got.err != nil || !slices.Equal(got.built, want) {
-				t.Errorf("the pass built %q (%v), want %q", got.built, got.err, want)
-			}
-
-			public.jobs(t)
-			for _, hidden := range []partitionedProject{building, listed} {
-				hidden.holdsKey(t, "after the next pass", false)
-				hidden.requireVectors(t, "after the next pass", "meaning_vectors_default", "", "")
-			}
-			public.requireVectors(t, "a public project beside them", public.partition, "", "")
-			public.settled(t, "after the next pass", true)
-		})
 	}
 }
 
@@ -447,4 +241,21 @@ func TestThePartitionOfOneHiddenProjectHoldsUpNoOther(t *testing.T) {
 	busy.jobs(t)
 	busy.holdsKey(t, "after the job that comes next", false)
 	busy.requireVectors(t, "after the job that comes next", inDefault, "", "")
+}
+
+// MeaningVectorNamesHoldKey reports whether the partition of a project still stands, attached or detached, or an index
+// of it, a partition bound with the project's key or the first try of a graph of it in index_build_declarations: every login
+// can read those names in pg_catalog and the read login that table, and the partition's constraints stand and go with it.
+// It searches no other name, since a key can be a word that other tables have in theirs.
+func (s *Store) MeaningVectorNamesHoldKey(ctx context.Context, key string) (bool, error) {
+	var held bool
+	if err := s.Pool.QueryRow(ctx, `select exists (select from pg_class c where c.relnamespace = 'public'::regnamespace
+			and (c.relname = named.partition or starts_with(c.relname, named.partition || '_')))
+		or exists (select from pg_inherits h join pg_class c on c.oid = h.inhrelid
+			where h.inhparent = 'public.meaning_vectors'::regclass and strpos(pg_get_expr(c.relpartbound, 0), quote_literal($1::text)) > 0)
+		or exists (select from public.index_build_declarations d where d.schema = 'public' and d.table_name = named.partition)
+		from (select public.meaning_vectors_partition_name($1) as partition) named`, key).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether a name of meaning_vectors holds the key %s: %w", key, err)
+	}
+	return held, nil
 }

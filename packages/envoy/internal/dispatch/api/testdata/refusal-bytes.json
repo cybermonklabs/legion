@@ -47,17 +47,7 @@
         "\u003c/api/v2/issues\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny, POST /api/v1/machine-logins/{id}/revoke, POST /api/v1/signins/{id}/revoke; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
-  },
-  "v1/architecture-source-access": {
-    "status": 409,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/projects/CORE/architecture-sources/legion/missing\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read branch main of legion/missing: the GitHub App is not installed\"}\n"
+    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, DELETE /api/v2/tokens/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
   },
   "v1/architecture-source-sync-access": {
     "status": 409,
@@ -124,7 +114,7 @@
     "content_type": "application/json",
     "headers": {
       "Link": [
-        "\u003c/api/v2/me/signins\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
       ]
     },
     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n"
@@ -230,17 +220,7 @@
         "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
-  },
-  "v1/deploys-recorder-ownership": {
-    "status": 403,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/deploys\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"the deploy token cannot record this repository and program\"}\n"
+    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
   },
   "v1/doc-schema": {
     "status": 409,
@@ -300,7 +280,7 @@
         "\u003c/api/v2/issues/TEST-1/artifacts\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
+    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as `--precondition-json '{\\\"document\\\":\\\"sha256:…\\\"}'` (in a call of the API, the same JSON as `precondition`)\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
   },
   "v1/foreign-child-open": {
     "status": 409,
@@ -472,17 +452,17 @@
         "\u003c/api/v2/issues\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"READ_ONLY_TOKEN\",\"error\":\"this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"code\":\"READ_ONLY_TOKEN\",\"error\":\"this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
   },
-  "v1/result-check-run-not-shown": {
-    "status": 403,
+  "v1/result-check-run-unreadable": {
+    "status": 503,
     "content_type": "application/json",
     "headers": {
       "Link": [
-        "\u003c/api/v2\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/projects/ACME/spec-check-results\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"CHECK_RUN_NOT_SHOWN\",\"error\":\"GitHub refuses Dispatch the read of check run 97 of example-org/example-repo, as it refuses a check run the App cannot see or that does not exist, so this token's run is not proven: the result is refused, and a write again is refused the same\"}\n"
+    "body": "{\"code\":\"CHECK_RUN_UNREADABLE\",\"error\":\"Dispatch does not have a readable record of check run 98 of example-org/example-repo. Submit the result again.\"}\n"
   },
   "v1/result-linked-read-unreadable": {
     "status": 502,
@@ -502,7 +482,7 @@
         "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
   },
   "v1/spec-form": {
     "status": 409,
@@ -577,16 +557,6 @@
     },
     "body": "{\"code\":\"STREAM_UNAVAILABLE\",\"error\":\"this deployment's relay takes frames from sessions, not from a test hook\"}\n"
   },
-  "v1/unsubscribe-earlier-page": {
-    "status": 409,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/issues/TEST-1/subscribers/planner\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"EARLIER_PAGE_REFUSED\",\"error\":\"This page is out of date: it would say \\\"unsubscribed\\\" for what is only a request to the agent. Nothing was written. Reload the page, then unsubscribe the agent again.\"}\n"
-  },
   "v1/upload-issue-closed": {
     "status": 409,
     "content_type": "application/json",
@@ -605,7 +575,7 @@
         "\u003c/api/v2/issues/TEST-1/artifacts\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
+    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as `--precondition-json '{\\\"document\\\":\\\"sha256:…\\\"}'` (in a call of the API, the same JSON as `precondition`)\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
   },
   "v1/user-state-stale": {
     "status": 409,
@@ -622,6 +592,12 @@
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_no_answer\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"no session is listening for the stop request\",\"code\":\"AGENT_NO_ANSWER\",\"error\":\"no session is listening for the stop request\",\"cause\":\"no_responder\"}\n"
+  },
+  "v2/architecture-source-access": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#source_access\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"Dispatch cannot read branch main of legion/missing: the GitHub App is not installed\",\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read branch main of legion/missing: the GitHub App is not installed\"}\n"
   },
   "v2/artifact-deleted": {
     "status": 410,
@@ -663,7 +639,7 @@
     "status": 403,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
   },
   "v2/deploys-recorder-ownership": {
     "status": 403,
@@ -681,7 +657,7 @@
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as `--precondition-json '{\\\"document\\\":\\\"sha256:…\\\"}'` (in a call of the API, the same JSON as `precondition`)\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as `--precondition-json '{\\\"document\\\":\\\"sha256:…\\\"}'` (in a call of the API, the same JSON as `precondition`)\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
   },
   "v2/github-app-installation-unreadable": {
     "status": 502,
@@ -789,7 +765,7 @@
     "status": 403,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
   },
   "v2/infra979/settings-scope-required": {
     "status": 403,
@@ -825,7 +801,7 @@
     "status": 400,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#query_key_unknown\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"this route does not declare the query key \\\"unknown\\\"; it declares exclude, include, session\",\"code\":\"QUERY_KEY_UNKNOWN\",\"error\":\"this route does not declare the query key \\\"unknown\\\"; it declares exclude, include, session\",\"key\":\"unknown\",\"declared\":[\"exclude\",\"include\",\"session\"]}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#query_key_unknown\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"this route does not declare the query key \\\"unknown\\\"; it declares as_of, exclude, include, session\",\"code\":\"QUERY_KEY_UNKNOWN\",\"error\":\"this route does not declare the query key \\\"unknown\\\"; it declares as_of, exclude, include, session\",\"key\":\"unknown\",\"declared\":[\"as_of\",\"exclude\",\"include\",\"session\"]}\n"
   },
   "v2/test-hook-failed": {
     "status": 500,
@@ -851,6 +827,12 @@
     "headers": {},
     "body": "{\"code\":\"TEST_HOOK_UNAVAILABLE\",\"error\":\"this process's test-hook listener did not take its lock\"}"
   },
+  "v2/unsubscribe-earlier-page": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#earlier_page_refused\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"This page is out of date: it would say \\\"unsubscribed\\\" for what is only a request to the agent. Nothing was written. Reload the page, then unsubscribe the agent again.\",\"code\":\"EARLIER_PAGE_REFUSED\",\"error\":\"This page is out of date: it would say \\\"unsubscribed\\\" for what is only a request to the agent. Nothing was written. Reload the page, then unsubscribe the agent again.\"}\n"
+  },
   "v2/upload-issue-closed": {
     "status": 409,
     "content_type": "application/problem+json",
@@ -861,12 +843,12 @@
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as `--precondition-json '{\\\"document\\\":\\\"sha256:…\\\"}'` (in a call of the API, the same JSON as `precondition`)\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as `--precondition-json '{\\\"document\\\":\\\"sha256:…\\\"}'` (in a call of the API, the same JSON as `precondition`)\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
   },
   "ws/deploys-only-token": {
     "status": 403,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
   }
 }

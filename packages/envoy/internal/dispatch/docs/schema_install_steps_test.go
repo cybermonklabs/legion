@@ -292,3 +292,58 @@ func uploadAcrossACarryInstall(t *testing.T, creatable, approvedUnderInstalled, 
 	requireCarryDecided(t, database, id, approvedUnderInstalled)
 	return readWriteRecord(t, service, id)
 }
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAStepAfterAnInstallInTheVersionStepUsesNoOlderRendering(t *testing.T) {
+	for _, resident := range []bool{true, false} {
+		t.Run(fmt.Sprintf("room loaded %t", resident), func(t *testing.T) {
+			t.Run("another version", func(t *testing.T) {
+				service, id := editVersionInstallAnd(t, resident, func(ctx context.Context, service *Service, id string) error {
+					_, err := service.NamedVersion(ctx, id, "Named again", schemaInstallReplayActor)
+					return err
+				})
+				if number, stored := newestVersion(t, service, id); number != 3 || !strings.Contains(stored, taskSizeSpelling(true)) {
+					t.Errorf("version %d holds %q, want version 3 with the task spelled%s", number, stored, taskSizeSpelling(true))
+				}
+			})
+			t.Run("a comment", func(t *testing.T) {
+				service, id := editVersionInstallAnd(t, resident, func(ctx context.Context, service *Service, id string) error {
+					_, err := service.MarkQuote(ctx, id, MarkSpec{Kind: MarkComment, ID: "c-after-install", By: schemaInstallReplayActor}, "edited", nil)
+					return err
+				})
+				var changed bool
+				if err := service.store.Pool.QueryRow(context.Background(), `
+					select content_changed from doc_updates where artifact_id = $1 order by version desc limit 1
+				`, id).Scan(&changed); err != nil {
+					t.Fatalf("read the comment's update: %v", err)
+				}
+				if changed {
+					t.Error("the comment's update is stored as a change of the content")
+				}
+			})
+		})
+	}
+}
+
+func editVersionInstallAnd(t *testing.T, resident bool, step func(ctx context.Context, service *Service, id string) error) (*Service, string) {
+	t.Helper()
+	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+	_, service, id := seededChecksDocument(t, sizedTaskDocument)
+	installNow(t, service, sizeSchema(t, false))
+	requireRoomLoaded(t, service, id, resident)
+
+	requireLanded := installDuringOrBefore(t, service, true, versionStep, sizeSchema(t, true))
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if err := applyOps(service, id, schemaInstallReplayActor, model.EditOp{Op: "replace", Find: "First paragraph.", With: "First paragraph, edited."})(ctx); err != nil {
+			return err
+		}
+		if _, err := service.NamedVersion(ctx, id, "Named across the install", schemaInstallReplayActor); err != nil {
+			return err
+		}
+		return step(ctx, service, id)
+	}); err != nil {
+		t.Fatalf("the write answered %v, want it taken", err)
+	}
+	requireLanded(1)
+	return service, id
+}

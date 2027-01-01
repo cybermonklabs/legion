@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 var outerSightKeyTable = regexp.MustCompile(`(?i)\brequest_key(s|_steps)\b`)
@@ -40,13 +39,13 @@ type outerSightKeyPair struct {
 func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: apitest.LiveSessionListener(t).URL, Oidc: issuer.Verifier(t), Tracer: apitest.RequestTracer{}, Register: apptest.RegisterModules})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: apitest.LiveSessionListener(t).URL, Oidc: issuer.Verifier(t), Tracer: apitest.RequestTracer{}})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	seeds := &testserver.UnreadableRowSeeds{T: t, Rig: rig}
 	private := seeds.Place(apitest.PrivateTestProject)
 
 	mounted := map[string]core.ApiRouteForTest{}
-	for _, route := range testserver.ServedRoutes(rig.Served) {
+	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		mounted[route.Method+" "+route.Pattern] = route
 	}
 	var outer, kept []testserver.UnreadableRowWrite
@@ -85,6 +84,10 @@ func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 	agents := []apitest.UnreadableRowCaller{sharedAgent, {Name: "a service-account token of the bare issuer, naming another session", NamesSession: true, Scopeless: true,
 		Request: bearer(issuer.MintMethod(t, apitest.ServiceTokenAudience))}}
 	readers := []apitest.UnreadableRowCaller{browser, personalToken}
+	agentNames := map[string]bool{}
+	for _, agent := range agents {
+		agentNames[agent.Name] = true
+	}
 	var callerNames []string
 	for _, caller := range slices.Concat(persons, agents) {
 		callerNames = append(callerNames, caller.Name)
@@ -163,6 +166,10 @@ func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 			for _, caller := range pair.callers {
 				if pair.missing {
 					status, code, message = pair.write.MissingAnswer(caller)
+					if route := mounted[pair.write.Method+" "+pair.write.Path]; route.Caller.Kind == core.CallerPersonForTest && agentNames[caller.Name] {
+						status, code = answerOn(route, apicode.OAuthScopeRequired)
+						message = ""
+					}
 				}
 				const what = "a request under a fresh Idempotency-Key"
 				missingKey, rowKey := uuid.NewString(), uuid.NewString()

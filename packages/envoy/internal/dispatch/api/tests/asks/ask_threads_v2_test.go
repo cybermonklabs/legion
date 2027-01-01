@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type askThreadItem struct {
@@ -113,7 +114,7 @@ func TestAskThreadsPageByTheirNewestActivity(t *testing.T) {
 
 	at := time.Date(2025, 1, 1, 0, 0, 0, 120000000, time.UTC)
 	fifth, sixth := threads.open(t, asker, "The fifth?"), threads.open(t, asker, "The sixth?")
-	apitest.LegionExec(t, database, `update asks set created_at = $2 where id = any($1::uuid[])`, []string{fifth, sixth}, at)
+	facts.ExecItems(t, database.Pool, `update asks set created_at = $2 where id = any($1::uuid[])`, []string{fifth, sixth}, at)
 	tied := []string{max(fifth, sixth), min(fifth, sixth)}
 	read := threads.require(t, "limit=1&offset=4", 6, tied[0])
 	if want := "2025-01-01T00:00:00.120000Z"; read[0].LastActivityAt != want {
@@ -155,7 +156,9 @@ func TestAskThreadsRefuseAPositionOrAFilterThatTheyCannotRead(t *testing.T) {
 	refused := func(query, code string, naming ...string) {
 		t.Helper()
 		response := apitest.OutsidePerson("alice").Send(t, threads.handler, http.MethodGet, threads.target(query), nil)
-		requireAgreementRefusal(t, "?"+query, response, http.StatusBadRequest, code)
+		t.Run("?"+query, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusBadRequest, code)
+		})
 		for _, named := range naming {
 			if !strings.Contains(response.Body.String(), named) {
 				t.Errorf("?%s: the refusal %s does not name %s", query, response.Body.String(), named)

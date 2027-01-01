@@ -1,7 +1,52 @@
-import { BEAT, CALL } from "./list-order-events";
+import { BEAT, CALL, type Event, SAVE } from "./list-order-events";
 import type { KnownOrder } from "./list-order-known";
 
+export const SHORTER_WAIT_IN_WHOLE_LIST: readonly Event[] = [
+  "the list is asked",
+  "a move adds t",
+  "the list is judged",
+  "t cannot be judged",
+  "the list is answered",
+  ...SAVE,
+  ...CALL,
+  "the save goes out",
+  "a heartbeat goes out",
+  "a move adds t",
+  "the heartbeat is answered",
+  "the session comes back by a new move",
+  "the save succeeds",
+  ...CALL,
+  "the host gives its whole list",
+  "the list is asked",
+  "a topic has to wait less than a second",
+  "the list is judged",
+];
+
+export const SHORTER_WAIT_IN_NEXT_CALL: readonly Event[] = [
+  "u cannot be judged",
+  "the host ends t",
+  ...CALL,
+  ...SAVE,
+  ...CALL,
+  ...SAVE,
+  "the host follows u",
+  ...CALL,
+  ...SAVE,
+  "thirty seconds pass",
+  "the list is asked",
+  "a topic has to wait less than a second",
+  "the list is judged",
+];
+
 export const REPAIRED_CALLS: readonly KnownOrder[] = [
+  {
+    name: "a whole list whose answer names a shorter wait for a follow that still waits",
+    order: SHORTER_WAIT_IN_WHOLE_LIST,
+  },
+  {
+    name: "a follow that goes after its wait, and whose answer names a shorter one",
+    order: SHORTER_WAIT_IN_NEXT_CALL,
+  },
   {
     name: "a lower stored under the same log",
     order: ["the list is asked", "the list is judged", "the log goes far back"],

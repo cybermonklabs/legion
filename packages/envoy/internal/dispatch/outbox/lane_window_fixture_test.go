@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -37,8 +38,6 @@ type lanePreflight struct {
 	refusals []error
 }
 
-// laneRecordingPublisher records each batch with its outcome, since a stored message keeps no
-// batch header, and each one-at-a-time send, around a real client's windows.
 type laneRecordingPublisher struct {
 	Publisher
 	mu               sync.Mutex
@@ -51,15 +50,12 @@ type laneRecordingPublisher struct {
 	plainActive      int
 	plainPeak        int
 	batchActive      int
-	// firstGate holds the outcome and answers of the batches at the indexes gated, the first by
-	// default, back from the outbox, so the test reads the stream before the lane sends again.
-	firstGate chan struct{}
-	gated     []int
-	release   sync.Once
-	// neverWritten picks the sends the client refuses before their write, for a cause of its own.
-	neverWritten func(contracts.Envelope) bool
-	stopped      chan struct{}
-	stopOnce     sync.Once
+	firstGate        chan struct{}
+	gated            []int
+	release          sync.Once
+	neverWritten     func(contracts.Envelope) bool
+	stopped          chan struct{}
+	stopOnce         sync.Once
 }
 
 func (p *laneRecordingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
@@ -101,23 +97,24 @@ func (s laneRecordingSender) Stop() {
 	})
 }
 
-func (s laneRecordingSender) BatchRefusals(items []contracts.Envelope) ([]error, error) {
+func (s laneRecordingSender) BatchRefusals(items []envoybustest.BatchItem) ([]error, error) {
 	refusals, window := s.Sender.BatchRefusals(items)
-	for index, item := range items {
+	stored := storedEnvelopes(items)
+	for index, item := range stored {
 		if window == nil && s.publisher.refusesToWrite(item) {
 			refusals[index] = errNeverWritten
 		}
 	}
 	s.publisher.mu.Lock()
 	s.publisher.preflightOverlap = s.publisher.preflightOverlap || s.publisher.batchActive != 0
-	s.publisher.preflights = append(s.publisher.preflights, lanePreflight{items: slices.Clone(items), refusals: slices.Clone(refusals)})
+	s.publisher.preflights = append(s.publisher.preflights, lanePreflight{items: stored, refusals: slices.Clone(refusals)})
 	s.publisher.mu.Unlock()
 	return refusals, window
 }
 
-func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
+func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	p := s.publisher
-	copied := slices.Clone(items)
+	copied := storedEnvelopes(items)
 	p.mu.Lock()
 	overlapped := p.plainActive != 0 || p.batchActive != 0
 	for _, previous := range p.calls {
@@ -224,16 +221,39 @@ type laneScene struct {
 func newLaneScene(t *testing.T, options ...envoybustest.ConnectOption) *laneScene {
 	t.Helper()
 	_, url := testnats.Start(t)
+	return newLaneSceneAt(t, url, options...)
+}
+
+func newLaneSceneKeyed(t *testing.T, keyed bool, options ...envoybustest.ConnectOption) *laneScene {
+	t.Helper()
+	if keyed {
+		options = append(options, withMessageIDKey(t))
+	}
+	return newLaneScene(t, options...)
+}
+
+func (s *laneScene) requireStorageIDs(t *testing.T, keyed bool) {
+	t.Helper()
+	for _, message := range streamMessages(t, s.conn) {
+		if id := message.Header.Get(natsgo.MsgIdHdr); envoybustest.KeyedMessageID(id) != keyed {
+			t.Fatalf("message %d on %s is stored under %q, want an id derived under the message-id key: %t", message.Sequence, message.Subject, id, keyed)
+		}
+	}
+}
+
+func newLaneSceneAt(t *testing.T, url string, options ...envoybustest.ConnectOption) *laneScene {
+	t.Helper()
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	envoybustest.SetStreamAllowsBatches(t, conn, true)
-	return laneSceneOn(t, url, conn, testnats.StartProxy(t, url), options...)
+	noAnswerTimesOut := envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))
+	return laneSceneOn(t, url, conn, testnats.StartProxy(t, url), append([]envoybustest.ConnectOption{noAnswerTimesOut}, options...)...)
 }
 
 func laneSceneOn(t *testing.T, url string, conn *natsgo.Conn, proxy *testnats.Proxy, options ...envoybustest.ConnectOption) *laneScene {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{proxy.URL()}, options...)
+	client, err := envoybustest.Connect([]string{proxy.URL()}, append([]envoybustest.ConnectOption{envoybustest.WithLogger(envoybustest.Logger(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the lane's publisher: %v", err)
 	}
@@ -280,17 +300,19 @@ type laneScan struct {
 	end  scanEnd
 }
 
-// scan runs one pass with no Run around it, so nothing but the pass itself can send the lane's
-// rest before the test reads the stream.
 func (s *laneScene) scan(t *testing.T) *laneScan {
 	t.Helper()
 	return s.scanUntil(t.Context())
 }
 
 func (s *laneScene) scanUntil(ctx context.Context) *laneScan {
+	return s.scanUnder(ctx, unfenced{})
+}
+
+func (s *laneScene) scanUnder(ctx context.Context, hold fence) *laneScan {
 	run := &laneScan{done: make(chan struct{})}
 	go func() {
-		run.end = s.outbox.scan(ctx, unfenced{})
+		run.end = s.outbox.scan(ctx, hold)
 		close(run.done)
 	}()
 	return run
@@ -361,6 +383,9 @@ func (s *laneScene) assertStored(t *testing.T, written []model.Event, holder str
 	t.Helper()
 	if holder == "" {
 		s.assertStoredOn(t, written, laneSubjects()...)
+		if _, all := streamOrder(t, s.conn); firstDescent(all) >= 0 {
+			t.Fatalf("the stream holds the lane's events in the order %v, want both sends of each event before the next event's", all)
+		}
 		return
 	}
 	want := make([]int64, len(written))
@@ -405,7 +430,7 @@ func (s *laneScene) assertStoredOn(t *testing.T, written []model.Event, subjects
 func (s *laneScene) assertPublishedWithoutAttempts(t *testing.T, written []model.Event) {
 	t.Helper()
 	for _, event := range written {
-		row := readRefusedRow(t, s.database, event.ID)
+		row := readDelivery(t, s.database, event.ID)
 		if row.publishedAt == nil || row.attempts != 0 || row.nextAttempt != nil {
 			t.Fatalf("event %d: published_at %v, attempt_count %d, next_attempt_at %v, want published with no attempt",
 				event.ID, row.publishedAt, row.attempts, row.nextAttempt)

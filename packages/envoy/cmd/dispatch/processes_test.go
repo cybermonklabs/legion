@@ -35,12 +35,7 @@ func provisionNATS(t *testing.T, url string) {
 	t.Helper()
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, url)
-	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-		t.Fatalf("provision private-projects bucket: %v", err)
-	}
-	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-		t.Fatalf("provision CI evidence streams: %v", err)
-	}
+	provisionStreamsBesideNotifications(t, js)
 	durable := envoybustest.ClickHouseDurableConfig()
 	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
@@ -237,7 +232,7 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (string, bool) {
 		var unpublished int
 		if err := database.Pool.QueryRow(reading, `
-			select count(*) from events
+			select count(*) from event_delivery
 			where `+unpublishedEventPredicate+`
 		`).Scan(&unpublished); err != nil {
 			return fmt.Sprintf("count unpublished events: %v", err), false

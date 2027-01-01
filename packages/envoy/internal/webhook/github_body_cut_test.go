@@ -28,8 +28,9 @@ type cutDelivery struct {
 }
 
 // cutDeliveries are the recorded deliveries of the three events (the push deletes a tag), a review
-// that mentions the trigger (its own envelopes are three), and a push of a branch to a GitHub App's
-// webhook, which names its installation.
+// that mentions the trigger (its own envelopes are three), a push of a branch to a GitHub App's
+// webhook, which names its installation, and the edits of a pull request's title, of its base
+// alone and of its body.
 func cutDeliveries(t *testing.T) []cutDelivery {
 	t.Helper()
 	var rows []cutDelivery
@@ -45,7 +46,21 @@ func cutDeliveries(t *testing.T) []cutDelivery {
 		}), false},
 		cutDelivery{"push of a tag", "push", push, true},
 		cutDelivery{"push of a branch to an App's webhook", "push", bodyVariant(t, push, cutBranchPush), false},
+		cutDelivery{"pull_request edited, its title", "pull_request", pullRequestEdited(t, map[string]any{"title": oldText("An old title")}), false},
+		cutDelivery{"pull_request edited, its base alone", "pull_request", pullRequestEdited(t, map[string]any{"base": map[string]any{"ref": oldText("An old base")}}), false},
+		cutDelivery{"pull_request edited, its body", "pull_request", pullRequestEdited(t, map[string]any{"body": oldText("An old body")}), false},
 	)
+}
+
+func pullRequestEdited(t *testing.T, changes map[string]any) []byte {
+	t.Helper()
+	return ctxVariant(t, githubFixtureBody(t, "recorded/pull_request-opened.json"), func(body map[string]any) {
+		body["action"], body["changes"] = "edited", changes
+	})
+}
+
+func oldText(text string) map[string]any {
+	return map[string]any{"from": text}
 }
 
 // cutBranchPush makes a push body the push of one commit to a branch, sent to a GitHub App's
@@ -149,7 +164,8 @@ func TestCtxBuildsNoRecordFromAnOwnEnvelopeAndItsRecordsFromTheCopy(t *testing.T
 }
 
 // ctxReads are the fields ctx-memory v0.4.32-3 reads from a delivery's body to build its records,
-// each by its path, where name[] reads the field of each item of the array name:
+// each by its path, where name[] reads the field of each item of the array name, and name{} only
+// whether the body holds name:
 //   - Event::parse (src/source/github/bus.rs:606-634): repository.full_name, repository.id and
 //     installation.id;
 //   - Item::new (src/source/github/bus/changes.rs:254-305): action, and the number and id of the
@@ -161,13 +177,24 @@ func TestCtxBuildsNoRecordFromAnOwnEnvelopeAndItsRecordsFromTheCopy(t *testing.T
 //     html_url, body, and user's login, id and type;
 //   - Push::new and touches_code_owners (src/source/github/bus/changes.rs:353-424), push_as_commit
 //     (src/source/github/records.rs:128-138): ref, before, after, size, distinct_size, forced, and
-//     each commit's id, url, message, timestamp, author's name, and added, removed and modified.
+//     each commit's id, url, message, timestamp, author's name, and added, removed and modified;
+//   - from v0.4.32-15, of an issue, an issue comment, a review comment and a sub-issue change
+//     (CTX's list, Envoy e414ad63): the action and Event::parse's fields, the item's number, a
+//     comment's id (Item::new, src/source/github/bus/changes.rs:270-310), and the rest in
+//     issue_built, comment_built and review_comment_built (src/source/github/records.rs:61-254,
+//     476-525), an issue's pull_request only for being there. Of a sub_issues delivery ctx reads the
+//     issue of the delivery's own repository: the parent (sub_issues), or the sub-issue of a
+//     parent_issue_* action (sub_issues/sub_issue);
+//   - an issue's or pull request's created_at, without which Omitted::partial
+//     (src/source/github/bus.rs:612-633) reads the item from GitHub, and whether an edited delivery
+//     holds changes and its changes the title or the body (edits_text,
+//     src/source/github/bus/changes.rs:397-403).
 var ctxReads = map[string][]string{
 	"pull_request": {
 		"action", "repository.full_name", "repository.id", "installation.id",
-		"pull_request.number", "pull_request.id", "pull_request.updated_at", "pull_request.title", "pull_request.html_url",
-		"pull_request.body", "pull_request.user.login", "pull_request.user.id", "pull_request.user.type",
-		"pull_request.state", "pull_request.assignees[].login", "pull_request.url",
+		"pull_request.number", "pull_request.id", "pull_request.created_at", "pull_request.updated_at", "pull_request.title",
+		"pull_request.html_url", "pull_request.body", "pull_request.user.login", "pull_request.user.id", "pull_request.user.type",
+		"pull_request.state", "pull_request.assignees[].login", "pull_request.url", "changes.title{}", "changes.body{}",
 	},
 	"pull_request_review": {
 		"action", "repository.full_name", "repository.id", "installation.id", "pull_request.number",
@@ -180,16 +207,48 @@ var ctxReads = map[string][]string{
 		"commits[].id", "commits[].url", "commits[].message", "commits[].timestamp", "commits[].author.name",
 		"commits[].added", "commits[].removed", "commits[].modified",
 	},
+	"issues": {
+		"action", "repository.full_name", "repository.id", "installation.id",
+		"issue.number", "issue.title", "issue.body", "issue.html_url", "issue.state", "issue.created_at", "issue.updated_at",
+		"issue.user.login", "issue.user.id", "issue.user.type", "issue.assignees[].login", "issue.pull_request{}",
+		"changes.title{}", "changes.body{}",
+	},
+	"issue_comment": {
+		"action", "repository.full_name", "repository.id", "installation.id", "issue.number",
+		"comment.id", "comment.body", "comment.html_url", "comment.created_at", "comment.updated_at",
+		"comment.user.login", "comment.user.id", "comment.user.type",
+	},
+	"pull_request_review_comment": {
+		"action", "repository.full_name", "repository.id", "installation.id", "pull_request.number",
+		"comment.id", "comment.body", "comment.html_url", "comment.created_at", "comment.updated_at",
+		"comment.user.login", "comment.user.id", "comment.user.type",
+	},
+	"sub_issues": {
+		"action", "repository.full_name", "repository.id", "installation.id",
+		"parent_issue.number", "parent_issue.title", "parent_issue.body", "parent_issue.html_url", "parent_issue.state",
+		"parent_issue.created_at", "parent_issue.updated_at",
+		"parent_issue.user.login", "parent_issue.user.id", "parent_issue.user.type", "parent_issue.assignees[].login", "parent_issue.pull_request{}",
+	},
+	"sub_issues/sub_issue": {
+		"action", "repository.full_name", "repository.id", "installation.id",
+		"sub_issue.number", "sub_issue.title", "sub_issue.body", "sub_issue.html_url", "sub_issue.state",
+		"sub_issue.created_at", "sub_issue.updated_at",
+		"sub_issue.user.login", "sub_issue.user.id", "sub_issue.user.type", "sub_issue.assignees[].login", "sub_issue.pull_request{}",
+	},
 }
 
 // ctxRead is the value at path in a body decoded with json.Number, nil where the body holds none
-// or holds null, as ctx's serde_json reads it.
+// or holds null, as ctx's serde_json reads it, and for name{} whether the body holds name.
 func ctxRead(value any, path string) any {
 	if path == "" {
 		return value
 	}
 	name, rest, _ := strings.Cut(path, ".")
 	object, _ := value.(map[string]any)
+	if key, presence := strings.CutSuffix(name, "{}"); presence {
+		_, ok := object[key]
+		return ok
+	}
 	child, ok := object[strings.TrimSuffix(name, "[]")]
 	if !ok {
 		return nil
@@ -223,9 +282,12 @@ func ctxReadsOf(t *testing.T, event string, raw []byte) map[string]any {
 	return reads
 }
 
-// ctxHolds reports whether read holds a value: not null, and for an array's field, a value of at
-// least one item.
+// ctxHolds reports whether read holds a value: not null, true for a name{} read, and for an
+// array's field, a value of at least one item.
 func ctxHolds(read any) bool {
+	if held, ok := read.(bool); ok {
+		return held
+	}
 	if items, ok := read.([]any); ok {
 		return slices.ContainsFunc(items, func(item any) bool { return item != nil })
 	}
@@ -242,7 +304,10 @@ func TestCtxBuildsTheSameRecordsFromTheCopyAsFromTheDelivery(t *testing.T) {
 	// The control: some recorded delivery of each event holds each of these fields, so a body copy
 	// without one reads otherwise than its delivery.
 	for event, paths := range map[string][]string{
-		"pull_request":        {"pull_request.user.id", "pull_request.user.type", "pull_request.assignees[].login", "pull_request.url", "repository.id", "installation.id"},
+		"pull_request": {
+			"pull_request.user.id", "pull_request.user.type", "pull_request.assignees[].login", "pull_request.url", "repository.id", "installation.id",
+			"pull_request.created_at", "changes.title{}", "changes.body{}",
+		},
 		"pull_request_review": {"review.user.id", "review.user.type", "repository.id", "installation.id"},
 		"push":                {"repository.id", "installation.id"},
 	} {
