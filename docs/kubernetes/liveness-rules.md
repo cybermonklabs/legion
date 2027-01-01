@@ -148,8 +148,12 @@ The limits are `tool_call_limit_seconds` (1 hour), `wait_call_limit_seconds` (4 
 A tool call with a longer time limit of its own gets that limit and five minutes more.
 At the limit the launcher cancels the turn as a person's stop does, and then starts one new turn in the same conversation, which names the call and the other calls that had no answer.
 An agent program that does not end the turn is ended, and the next generation starts that turn.
-When the launcher or the agent program ends during the new turn, nobody knows whether the agent read it, so the next turn names the call again and says so.
-A person's stop counts more: no new turn follows it.
+Only a completed turn tells that the agent read its prompt.
+So until a turn with these words completes, they stand in front of each later prompt of that conversation, whatever it is for: a turn after a restart, a new try after an error of the model, or a message.
+They also tell the agent what to do if it has read them before.
+A prompt that is a command, such as `/compact`, goes without them.
+These words alone start no turn: when the new turn fails for good, they wait for the next message.
+A person's stop counts more: no new turn follows it, and the words go too.
 The launcher does this by itself, so it also works while the daemon is down.
 The end of the cancelled turn names the call, and for an agent other than the architect the daemon then queues one `message-refused` notice for the issue's architect.
 When the call still gets its answer before the cancel takes effect and the turn completes, there is no new turn and no notice.

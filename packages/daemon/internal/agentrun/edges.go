@@ -312,7 +312,7 @@ func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 }
 // after each later turn.
 //
 // A Quiet job is one that was cancelled. When a person's stop or the cancel of an overdue call did that, the
-// runner says so before the next prompt, and starts no turn: one text that begins with StoppedNote goes in as
+// runner says so before the next prompt, and starts no turn: one text that begins with StoppedNote goes into
 // the first block of that prompt. When neither ended the turn, the model itself ended the job, and hears nothing.
 type Job struct {
 	ID     string

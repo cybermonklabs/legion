@@ -94,22 +94,24 @@ func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 	return []acp.ContentBlock{acp.TextBlock(text + goOn(hasTask))}
 }
 
-func cancelledPrompt(debt journal.Debt, calls []journal.Call, taskAgain bool) []acp.ContentBlock {
-	overdue := *debt.End.Overdue
+// cancelledNote goes before each prompt until a turn with it completes. So it cannot say which turn was the
+// cancelled one, and the agent can have read it before.
+func cancelledNote(cancelled []journal.Debt) string {
+	text := ""
+	for _, debt := range cancelled {
+		text += cancelledWords(*debt.End.Overdue, debt.Calls) + "\n\n"
+	}
+	return text + "If you have read this before, check what you did since then, before you do it again."
+}
+
+func cancelledWords(overdue journal.Overdue, calls []journal.Call) string {
 	since := overdue.Since.UTC().Format(time.RFC3339)
 	what := fmt.Sprintf("a call of the model, which began at %s, did not end within %s.", since, overdue.Limit)
 	if overdue.ID != journal.ModelCall {
 		what = fmt.Sprintf("the tool call `%s` (%s), which began at %s, did not end within %s.",
 			strings.ReplaceAll(cmp.Or(overdue.Title, overdue.Name), "\n", " "), overdue.Name, since, overdue.Limit)
 	}
-	which := "Your last turn"
-	if debt.Retold {
-		which = "A turn of yours"
-	}
-	text := which + " was cancelled, because one call in it did not end: " + what + " Nobody stopped your work on purpose."
-	if debt.Retold {
-		text += " The turn after it was interrupted, so you can have read this before. Check what you did since then, before you do it again."
-	}
+	text := "A turn of yours was cancelled, because one call in it did not end: " + what + " Nobody stopped your work on purpose."
 	if overdue.ID != journal.ModelCall {
 		text += "\n\nThe call can have had its effect or not, so check what it did. When you need it again, run it so that it ends: give it a time limit, or let it run in the background."
 	}
@@ -120,7 +122,11 @@ func cancelledPrompt(debt journal.Debt, calls []journal.Call, taskAgain bool) []
 			text += "\n- `" + strings.ReplaceAll(known.Title, "\n", " ") + "`"
 		}
 	}
-	return []acp.ContentBlock{acp.TextBlock(text + goOn(taskAgain))}
+	return text
+}
+
+func goOnPrompt(taskAgain bool) []acp.ContentBlock {
+	return []acp.ContentBlock{acp.TextBlock(strings.TrimSpace(goOn(taskAgain)))}
 }
 
 func goOn(taskAgain bool) string {

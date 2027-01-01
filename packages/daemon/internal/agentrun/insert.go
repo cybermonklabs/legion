@@ -167,25 +167,30 @@ func (r *runner) stoppedFromOutside() bool {
 	if r.turn != nil {
 		return r.turn.stopped || r.turn.overdue != nil
 	}
-	if debt, _ := r.journal.Owed(); debt.End.Overdue != nil && !debt.Retold {
+	if debt, _ := r.journal.Owed(); debt.End.Overdue != nil {
 		return true
 	}
 	last, _ := r.journal.LastEnd()
 	return last.Reason == launcherwire.EndReasonStopped
 }
 
+// before gives what goes in front of the prompt of a turn: what the agent must hear, whichever turn comes next.
 func (r *runner) before(t *turn) []acp.ContentBlock {
 	if len(t.blocks) > 0 && t.blocks[0].Text != nil && strings.HasPrefix(strings.TrimSpace(t.blocks[0].Text.Text), "/") {
 		return nil
 	}
 	var quiet []*item
 	var lines []string
+	if cancelled := r.journal.Cancelled(); len(cancelled) > 0 {
+		t.tells, lines = true, []string{cancelledNote(cancelled)}
+		r.hub.Message(acphub.Message{ID: t.id + ":cancelled", Actor: legionacp.ActorLegion, Blocks: []acp.ContentBlock{acp.TextBlock(lines[0])}})
+	}
 	for _, it := range r.items {
 		if it.quiet && !it.sought {
 			quiet, lines = append(quiet, it), append(lines, it.blocks[0].Text.Text)
 		}
 	}
-	if len(quiet) == 0 {
+	if len(lines) == 0 {
 		return nil
 	}
 	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}

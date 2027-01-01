@@ -322,6 +322,11 @@ func (r *runner) saveEnd(t *turn) error {
 		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
 	}
 	r.saveRunning()
+	if t.tells && ending.Reason == launcherwire.EndReasonCompleted {
+		if err := r.failure(r.journal.Told()); err != nil {
+			return err
+		}
+	}
 	owed := t.message != "" && r.journal.Message(t.message).State != journal.MessageStarted
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
@@ -340,7 +345,7 @@ func (r *runner) saveEnd(t *turn) error {
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
 		if end.Overdue != nil && !r.closing {
-			r.owed, r.anew, r.calls = t.id, false, owedCalls(debt.Calls)
+			r.owed, r.anew, r.calls = t.id, false, nil
 		}
 	}
 	if t.message != "" && !t.shown {

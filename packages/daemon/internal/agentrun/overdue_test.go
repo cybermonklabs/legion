@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
@@ -15,10 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
-const (
-	wasCancelled      = "Your last turn was cancelled"
-	wasCancelledAgain = "A turn of yours was cancelled"
-)
+const wasCancelled = "A turn of yours was cancelled"
 
 func limited(t *testing.T, play func(*agentruntest.Turn) agentruntest.Outcome) *rig {
 	r := newRig(t)
@@ -304,12 +302,91 @@ func TestAProgramThatIgnoresTheCancelIsEndedAndTheNextRunGoesOnOnce(t *testing.T
 	})
 }
 
-// Nobody knows whether the agent read the words of a turn that was cut, so the next turn says them again.
-func TestTheNextTurnNamesTheCancelledCallAgainWhenTheNewTurnWasCut(t *testing.T) {
+// Each way in which the turn after a cancelled one can end. Only a completed turn tells that the agent read the
+// words in its prompt, so each other end leaves them for the next prompt, whatever that one is for.
+func TestEachPromptNamesTheCancelledCallUntilATurnWithItCompletes(t *testing.T) {
 	t.Parallel()
-	for name, cut := range map[string]func(*rig){
-		"the launcher died": (*rig).dies,
-		"the program died":  func(r *rig) { r.crash(); r.launch() },
+	type play = func(*agentruntest.Turn) agentruntest.Outcome
+	const (
+		named          = "with the words: "
+		goOn           = "Go on with your work where it stopped."
+		wasInterrupted = "A turn of yours was interrupted"
+	)
+	holds := (*agentruntest.Turn).Hold
+	completes := func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }
+	fails := func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() }
+	tooLong := func(*agentruntest.Turn) agentruntest.Outcome {
+		outcome := agentruntest.Overloaded()
+		outcome.Terminal = "prompt_too_long"
+		return outcome
+	}
+	dies := func(r *rig) { r.dies(); pass(time.Minute) }
+	for name, tc := range map[string]struct {
+		plays     []play // the turns after the cancelled one; each turn after these completes
+		tries     int
+		then      func(r *rig)
+		want      []string // the prompts after the cancelled turn
+		cancelled int      // how many of the turns after it are cancelled too
+	}{
+		"it completed": {want: []string{named + goOn, "And on."}},
+		"the launcher died in it, twice": {
+			plays: []play{holds, holds}, then: func(r *rig) { dies(r); dies(r) },
+			want: []string{named + goOn, named + wasInterrupted, named + wasInterrupted, "And on."},
+		},
+		"the program died in it": {
+			plays: []play{holds}, then: func(r *rig) { r.crash(); r.launch() },
+			want: []string{named + goOn, named + wasInterrupted, "And on."},
+		},
+		"it failed": {plays: []play{fails, fails}, tries: 3, want: []string{named + goOn, named + newTry, named + newTry, "And on."}},
+		"it failed, and the launcher died before the new try": {
+			plays: []play{fails}, tries: 3, then: dies, want: []string{named + goOn, named + newTry, "And on."},
+		},
+		"it failed for good": {plays: []play{fails}, want: []string{named + goOn, named + "And on."}},
+		"the model refused it": {plays: []play{func(*agentruntest.Turn) agentruntest.Outcome {
+			return agentruntest.Outcome{Stop: acp.StopReasonRefusal}
+		}}, tries: 3, want: []string{named + goOn, named + "And on."}},
+		"the conversation got too long, and was compacted": {
+			plays: []play{tooLong, func(turn *agentruntest.Turn) agentruntest.Outcome {
+				turn.Compaction("completed")
+				return agentruntest.Outcome{}
+			}},
+			tries: 3, then: func(r *rig) { r.wantCompaction(r.compact(), true, "") },
+			want: []string{named + goOn, "/compact", named + "And on."},
+		},
+		"a person stopped it": {
+			plays: []play{holds}, then: func(r *rig) { wantStop(r.t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped) },
+			want: []string{named + goOn, "And on."},
+		},
+		"a message came before the new try": {
+			plays: []play{fails}, tries: 3, then: func(r *rig) { r.turn("m2", "A question.").next() },
+			want: []string{named + goOn, named + "A question.", "And on."},
+		},
+		"a message came before the new try, and failed too": {
+			plays: []play{fails, fails}, tries: 3, then: func(r *rig) { r.turn("m2", "A question.").next() },
+			want: []string{named + goOn, named + "A question.", named + newTry, "And on."},
+		},
+		"a command came after it failed for good": {
+			plays: []play{fails, completes}, then: func(r *rig) { r.turn("m2", "/status") },
+			want: []string{named + goOn, "/status", named + "And on."},
+		},
+		"it was cancelled too": {
+			plays: []play{func(turn *agentruntest.Turn) agentruntest.Outcome {
+				turn.Use("WebFetch", "a page", nil)
+				return turn.Hold()
+			}},
+			then: func(r *rig) { pass(time.Hour) },
+			want: []string{named + goOn, named + "the tool call `a page` (WebFetch)", "And on."}, cancelled: 1,
+		},
+		"the next agent has another conversation": {
+			plays: []play{holds}, then: func(r *rig) {
+				if err := r.end(); err != nil {
+					r.t.Fatal(err)
+				}
+				r.opened = ""
+				r.launch()
+			},
+			want: []string{named + goOn, "And on."},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -317,40 +394,91 @@ func TestTheNextTurnNamesTheCancelledCallAgainWhenTheNewTurnWasCut(t *testing.T)
 				var turns atomic.Int32
 				r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
-					switch turns.Add(1) {
-					case 1:
+					after := int(turns.Add(1)) - 2
+					if after < 0 {
 						turn.Use("Bash", "make deploy", nil)
-					case 4:
-						return agentruntest.Outcome{}
+						turn.Use("WebFetch", "the other page", nil)
+						return turn.Hold()
 					}
-					return turn.Hold()
+					if after < len(tc.plays) {
+						return tc.plays[after](turn)
+					}
+					return agentruntest.Outcome{}
 				})
+				r.settings.NewTries = tc.tries
 				r.launch()
 				r.turn("m1", "Do it.").next()
-				pass(time.Hour + time.Minute)
-				wantPrompts(t, r, "Do it.", wasCancelled)
-				for range 2 {
-					cut(r)
-					pass(time.Minute)
+				pass(time.Hour + time.Second)
+				if tc.then != nil {
+					tc.then(r)
 				}
-				wantPrompts(t, r, "Do it.", wasCancelled, wasCancelledAgain, wasCancelledAgain)
-				for _, prompt := range r.prompts()[2:] {
-					for _, want := range []string{"the tool call `make deploy` (Bash)", "within 1h0m0s", "you can have read this before", again} {
-						if !strings.Contains(prompt, want) {
-							t.Errorf("the prompt is %q, want it to say %q", prompt, want)
+				pass(time.Minute)
+				r.turn("m3", "And on.")
+				pass(time.Minute)
+				r.turn("m4", "And then.")
+				pass(time.Hour)
+				prompts, want := r.prompts(), append([]string{"Do it."}, append(tc.want, "And then.")...)
+				if len(prompts) != len(want) {
+					t.Fatalf("the program got %d prompts, want %d: %q", len(prompts), len(want), prompts)
+				}
+				for i, prompt := range prompts {
+					text, words := strings.CutPrefix(want[i], named)
+					if !strings.Contains(prompt, text) {
+						t.Errorf("prompt %d is %q, want it to hold %q", i+1, prompt, text)
+					}
+					for _, word := range []string{"the tool call `make deploy` (Bash)", "within 1h0m0s", "- `the other page`", "If you have read this before"} {
+						if strings.Contains(prompt, word) != words {
+							t.Errorf("prompt %d is %q, want the words on the cancelled call in it: %v", i+1, prompt, words)
+							break
 						}
 					}
 				}
-				const interrupted = launcherwire.EndReasonInterrupted
-				wantReasons(t, r, interrupted, interrupted, interrupted, launcherwire.EndReasonCompleted)
 				for i, end := range r.daemon.ends() {
-					if (end.Overdue != nil) != (i == 0) {
-						t.Errorf("end %d names the call %+v, want the call in the end of the cancelled turn alone", i, end.Overdue)
+					if (end.Overdue != nil) != (i <= tc.cancelled) {
+						t.Errorf("end %d names the call %+v, want one in the end of each cancelled turn alone", i+1, end.Overdue)
 					}
 				}
 			})
 		})
 	}
+}
+
+// The turn of the program ends what the launcher owes, so no new turn starts by itself, and no prompt said the words yet.
+func TestTheNextPromptNamesTheCancelledCallWhenATurnOfTheProgramCameFirst(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				turn.Use("Bash", "make deploy", nil)
+				turn.Hold()
+				time.Sleep(time.Minute)
+			}
+			return agentruntest.Outcome{}
+		})
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(time.Hour + time.Second)
+		if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
+			t.Fatalf("the runner returned %v, want ErrProgramEnded", err)
+		}
+		r.wrap = func(program agentrun.Program) agentrun.Program {
+			return worksAtOnce{program, func() {
+				r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome {
+					return agentruntest.Outcome{Stop: acp.StopReasonRefusal}
+				})
+			}}
+		}
+		r.launch()
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.")
+		r.turn("m2", "A question.").next()
+		pass(time.Minute)
+		wantPrompts(t, r, "Do it.", "A question.")
+		if prompt := r.prompts()[1]; !strings.HasPrefix(prompt, wasCancelled) || !strings.Contains(prompt, "the tool call `make deploy` (Bash)") {
+			t.Fatalf("the prompt is %q, want the words on the cancelled call in front", prompt)
+		}
+	})
 }
 
 func TestAStopCountsMoreThanTheCancelOfACall(t *testing.T) {

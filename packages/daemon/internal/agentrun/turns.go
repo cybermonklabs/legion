@@ -39,6 +39,7 @@ type turn struct {
 	stopped      bool
 	overdue      *journal.Overdue
 	replied      bool
+	tells        bool
 	shown        bool
 	resulted     bool
 	result       *journal.Ending

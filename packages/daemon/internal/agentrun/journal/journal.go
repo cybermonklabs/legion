@@ -204,17 +204,16 @@ type Call struct {
 // Debt is the work that the launcher owes. End is the end of the turn that it takes up again: it goes
 // on with a turn that was interrupted, and tries a failed one again when Retry says so. Calls are the
 // tool calls without an answer that EndTurn got with an interrupted end: the last 20 of them, with
-// each title cut at 200 characters. An interrupted turn that came after a cancelled one keeps that one's
-// Overdue, because nobody knows whether the agent read of it. Retold says that the agent can have read of it.
+// each title cut at 200 characters.
 type Debt struct {
-	End    End    `json:"end"`
-	Calls  []Call `json:"calls,omitempty"`
-	Retold bool   `json:"retold,omitempty"`
+	End   End    `json:"end"`
+	Calls []Call `json:"calls,omitempty"`
 }
 
 const (
-	keptCalls = 20
-	keptTitle = 200
+	keptCalls     = 20
+	keptTitle     = 200
+	keptCancelled = 5
 )
 
 func cut(calls []Call) []Call {
@@ -858,7 +857,8 @@ func (o *Overdue) copied() *Overdue {
 // with an end that has the key of a report or a wait. A turn that the program started itself settles
 // nothing otherwise: the debt outlasts its end, and when it fails too, only the time of the new try
 // changes. An interrupted turn that was cancelled for an overdue call is owed also when its end has such
-// a key: the agent does not know yet that the call was cancelled.
+// a key: the agent does not know yet that the call was cancelled. What the agent must hear of it stands in
+// Cancelled, which no end changes but that of a stopped turn.
 //
 // None of this holds for a compaction, which has no work of the agent in it. It is never owed, and it
 // settles a debt only with the key of a report or a wait, or with one of those two codes. It clears the
@@ -916,6 +916,12 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			calls = open.Calls
 		}
 		s.Ends = append(s.Ends, end)
+		if ending.Reason == launcherwire.EndReasonStopped {
+			s.Cancelled = nil
+		}
+		if end.Overdue != nil {
+			s.Cancelled = append(s.Cancelled[max(0, len(s.Cancelled)-keptCancelled+1):], Debt{End: end, Calls: cut(calls)})
+		}
 		switch {
 		case ending.Reason == launcherwire.EndReasonCompleted:
 			s.drop(false)
@@ -950,7 +956,35 @@ func (j *Journal) Owed() (Debt, bool) {
 	if debt == nil || debt.End.Conversation != j.state.Conversation.ID {
 		return Debt{}, false
 	}
-	return Debt{End: copied([]End{debt.End})[0], Calls: slices.Clone(debt.Calls), Retold: debt.Retold}, true
+	return debt.copied(), true
+}
+
+func (d Debt) copied() Debt {
+	return Debt{End: copied([]End{d.End})[0], Calls: slices.Clone(d.Calls)}
+}
+
+// Cancelled gives the turns of the present conversation that were cancelled for an overdue call, the last 5 of
+// them and the oldest first, until Told or the end of a stopped turn. They do not hang on what is owed: each
+// prompt says them, whichever turn it starts, because an end other than a completed one does not tell whether the
+// agent read its prompt.
+func (j *Journal) Cancelled() []Debt {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var cancelled []Debt
+	for _, debt := range j.state.Cancelled {
+		if debt.End.Conversation == j.state.Conversation.ID {
+			cancelled = append(cancelled, debt.copied())
+		}
+	}
+	return cancelled
+}
+
+// Told records that a turn completed whose prompt said all that Cancelled gives.
+func (j *Journal) Told() error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Cancelled = slices.DeleteFunc(s.Cancelled, func(debt Debt) bool { return debt.End.Conversation == s.Conversation.ID })
+		return nil
+	})
 }
 
 // Given says whether an end already got the key of this report or wait, also after the journal has
