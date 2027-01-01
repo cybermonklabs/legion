@@ -396,6 +396,15 @@ export function eventPictures(event: DispatchEvent): string[] {
   } else if (event.type.startsWith("comment.")) {
     const parsed = CommentPayloadSchema.safeParse(event.payload);
     text = parsed.success ? parsed.data.body : undefined;
+  } else if (event.type === "ask.opened") {
+    const parsed = AskOpenedPayloadSchema.safeParse(event.payload);
+    if (!parsed.success) return [];
+    return [
+      ...new Set([
+        ...pictureAddresses(parsed.data.question ?? ""),
+        ...pictureAddresses(parsed.data.withdrawn_answer?.text ?? ""),
+      ]),
+    ];
   } else if (event.type.startsWith("ask.")) {
     const parsed = (
       event.type === "ask.edited" ? AskEditedPayloadSchema : AskPayloadSchema
@@ -408,7 +417,6 @@ export function eventPictures(event: DispatchEvent): string[] {
         case "ask.resolved":
           text = parsed.data.resolution?.reason;
           break;
-        case "ask.opened":
         case "ask.edited":
           text = parsed.data.question;
           break;
