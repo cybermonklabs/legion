@@ -16,7 +16,10 @@ import {
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
 import { attemptKey, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import type { PlacedWork } from "@legion/envoy-client/host/placed"
+import type { BeginCommand } from "@legion/envoy-client/host/record-delivery"
 import type { ConfirmedOutcome, DeliveryWork, RecordView } from "@legion/envoy-client/host/records"
+import type { PersonEnd, PersonMessage } from "@legion/envoy-client/host/session-mail-host"
 import { lostAnswers } from "@legion/envoy-client/lost-answer"
 import {
   type AcceptedUserTurnDelivery,
@@ -223,6 +226,7 @@ export interface UserTurnMod<Effort> {
     readonly saveAttempt?: () => Promise<void>
     readonly attribute?: (uuid: string) => Promise<void>
     readonly recordRecovered: (uuid: string) => Promise<void>
+    readonly sessionId?: string
     readonly takenBy?: (holder: ModHolder) => void
   }) => Promise<DeliveredMessage>
   readonly recordedRow: (eventId: string) => Promise<string | undefined>
@@ -279,6 +283,7 @@ export interface PreparedRecordedTurn {
 
 export interface UserTurnRouter {
   prepareRecorded(input: RecordedTurnInput): Promise<PreparedRecordedTurn | undefined>
+  carryOut?(message: PersonMessage, begin: BeginCommand, work: PlacedWork<PersonEnd>): Promise<void>
   stopOutcome?(identity: HandledIdentity, view: RecordView): Promise<StopOutcome | undefined>
   observe(event: ModEvent): void
   idle(): Promise<void>
