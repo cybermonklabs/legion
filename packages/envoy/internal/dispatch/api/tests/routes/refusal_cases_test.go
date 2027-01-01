@@ -72,6 +72,8 @@ func refusalFaults(cases, layers []apicode.Refusal, beside []string, listed map[
 	why := func(refusal apicode.Refusal) string {
 		condition, code := refusal.Condition, refusal.Code.Name()
 		switch {
+		case !refusal.Code.InV2():
+			return refusal.Code.V1Name() + " is a code that /api/v2 never answers"
 		case codeOf[condition] == code, layerCodeOf[condition] == code:
 			return ""
 		case codeOf[condition] != "":
@@ -79,8 +81,8 @@ func refusalFaults(cases, layers []apicode.Refusal, beside []string, listed map[
 		case layerCodeOf[condition] != "":
 			return "the shared layers answer this condition with " + layerCodeOf[condition]
 		case conditionOf[code] == apicode.ThingMissing:
-			return fmt.Sprintf("the one condition of this code is %q, for a thing whose kind has no code of its own; "+
-				"a kind that has one, as a question has ASK_NOT_FOUND, answers that", conditionOf[code])
+			return fmt.Sprintf("the one condition of this code is %q, for a request that names no kind; "+
+				"one that names the kind is answered with the code of that kind, and a new kind declares one", conditionOf[code])
 		case conditionOf[code].String() != "":
 			return fmt.Sprintf("the one condition of this code is %q", conditionOf[code])
 		case followsNoCase(refusal.Code.Status()) || slices.Contains(beside, code):
@@ -189,11 +191,17 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 				"NOT_FOUND ask missing (the one code of this condition is ASK_NOT_FOUND)" + followTheCases + scratch},
 		},
 		{
-			name:     "a condition of its own with NOT_FOUND fails, and is told of the kind's own code",
+			name:     "a condition of its own with NOT_FOUND fails, and is told of the code of the kind",
 			refusals: []apicode.Refusal{{Condition: apicode.NodePostMissing, Code: apicode.NotFound}},
 			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: NOT_FOUND " + apicode.NodePostMissing.String() +
-				fmt.Sprintf(" (the one condition of this code is %q, for a thing whose kind has no code of its own; ", apicode.ThingMissing) +
-				"a kind that has one, as a question has ASK_NOT_FOUND, answers that)" + followTheCases + scratch},
+				fmt.Sprintf(" (the one condition of this code is %q, for a request that names no kind; ", apicode.ThingMissing) +
+				"one that names the kind is answered with the code of that kind, and a new kind declares one)" + followTheCases + scratch},
+		},
+		{
+			name:     "a code that /api/v2 never answers fails",
+			refusals: []apicode.Refusal{{Condition: apicode.NodePostMissing, Code: apicode.CheckRunNotShown}},
+			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet:  " + apicode.NodePostMissing.String() +
+				" (CHECK_RUN_NOT_SHOWN is a code that /api/v2 never answers)" + followTheCases + scratch},
 		},
 		{
 			name:     "a pair of the shared layers passes",

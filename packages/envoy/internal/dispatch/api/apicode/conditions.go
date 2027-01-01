@@ -32,8 +32,7 @@ var (
 )
 
 // The things a request names by their kind, in its path, its query or its body, each missing: no row
-// holds it, or the caller may not see it. ThingMissing is one that the request names by no kind, or by
-// a kind with no code of its own.
+// holds it, or the caller may not see it. ThingMissing is one that the request names by no kind.
 var (
 	//carry:part issues_conditions.go
 	//carry:part projects_conditions.go
