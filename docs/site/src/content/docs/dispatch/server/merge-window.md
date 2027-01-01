@@ -99,7 +99,9 @@ A try waits at most two seconds for the repository's base lock and for each owed
 Where the comparison finds that the tip does not contain the stored one, the record of that also waits at most two seconds for the base lock; where it gives up, the read fails and keeps the stored tip, so the next pass asks again.
 A push whose body was too large for one message arrives as a marker.
 Where the envelope's own fields, which the listener writes from that same body, name the same repository, branch, and old and new tips, the window takes their `forced` flag, their push time and a deleted branch's zero tip of the old tip's width, so the marker moves the branch as the whole push would: an ordinary push records no invalidation.
-Where its fields name no `forced` flag, or another push, a new tip that differs from the marker's old tip, or is missing, is a move the window cannot judge if the marker names that old tip, and the window records it as an uncertain invalidation.
+Where its fields name no `forced` flag and the push deletes no branch, or name another push, a new tip that differs from the marker's old tip, or is missing, is a move the window cannot judge if the marker names that old tip, and the window records it as an uncertain invalidation.
+Parked moves of one branch that a repair pass records together count as one confirmed rewrite if any of them is one.
+During a roll, a replica of an earlier release still records every parked move as uncertain.
 
 When you add draft or stack fields of a pull request, roll the listener before Dispatch, or Dispatch can judge a new head by a missing or an old value.
 Do not roll the listener back alone to a build that omits the push's `forced` flag: where the envelope carries no GitHub body, a changed branch tip without that flag invalidates its saved file lists even for an ordinary push.
