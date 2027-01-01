@@ -878,7 +878,9 @@
 #       -phase-copies M), into <step>/phase/, while the Legion stand-in publishes the day at
 #       multiple 1 for T, each message M times (mode=phase&copies=M&for=T), and holds the
 #       stand-in's publishing again once they end. T counts from the start of the phase's load, for
-#       whose lists the run waits as it does for the window's. The phase runs no step 4: no
+#       whose lists the run waits as it does for the window's. state.json's phase_writes gives that
+#       start by NAME, from which the copy holds the phase's writes; a run that ends before the
+#       phase's load does stops that load and says so. The phase runs no step 4: no
 #       open-documents drive holds the copy's documents, no api or rooms pod is stopped and no
 #       sender is probed for receipts. Step 5 raises
 #       each re-mark loop by M × max(B, R) − R and step 6 counts the start (-phase start -before
@@ -10287,7 +10289,7 @@ cmd_replay_mix() {
   [ -z "$SOURCE_DATA" ] || db_readings_seed_only replay-mix
   require_own_issuer
   ci_lane_builds_check replay-mix "$(state .dispatch_commit)"
-  trap 'replay_sender_cancel; replay_pod_clocks_cancel; outbox_watch_end; replay_deleted_watch_cancel' EXIT
+  trap 'replay_writers_cancel; replay_pod_clocks_cancel; outbox_watch_end; replay_deleted_watch_cancel' EXIT
   exit_on_signal
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
 }
@@ -12940,7 +12942,7 @@ tenfold_hold() {
 tenfold_exit() {
   local rc=$?
   trap - EXIT
-  replay_sender_cancel
+  replay_writers_cancel
   outbox_watch_end
   replay_deleted_watch_cancel
   replay_pod_clocks_cancel

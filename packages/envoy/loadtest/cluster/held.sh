@@ -440,7 +440,7 @@ held_step_run() {
   local tries earlier=""
   use_run
   require_own_issuer
-  trap 'replay_sender_cancel; replay_pod_clocks_cancel; outbox_watch_end; replay_deleted_watch_cancel; dispatch_rank_cancel' EXIT
+  trap 'replay_writers_cancel; replay_pod_clocks_cancel; outbox_watch_end; replay_deleted_watch_cancel; dispatch_rank_cancel' EXIT
   exit_on_signal
   tries=$(state ".steps[\"$LOADTEST_TENFOLD_STEP\"].tries // 1")
   case $LOADTEST_TENFOLD_STEP in
