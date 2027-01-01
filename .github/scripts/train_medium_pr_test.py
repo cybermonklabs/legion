@@ -35,22 +35,37 @@ replay = mode == '--replay'
 variant = os.environ['FIXTURE']
 tagged_go = variant not in ('wrong-class', 'untagged-junit', 'untagged-regression', 'untagged-renumbered')
 calls = Path(os.environ['RUNNER_TEMP'], 'bazel-calls')
-squash_base = output.parent / 'squash/output-base'
+squash_paths = output.parent / 'squash/fixture-paths'
+present = ({name: os.path.lexists(path) for name, path in json.loads(squash_paths.read_text()).items()}
+           if replay else {})
 with calls.open('a') as log:
-    kept = squash_base.exists() and Path(squash_base.read_text()).exists()
-    log.write(json.dumps(['runner', mode, os.getcwd(), kept]) + chr(10))
-workspace = hashlib.md5(os.path.realpath(os.getcwd()).encode()).hexdigest()
-output_base = output / ('0' * 32 if variant == 'expunge-fails-foreign' else workspace)
-(output / 'output-base').write_text(str(output_base))
+    log.write(json.dumps(['runner', mode, os.getcwd(), present]) + chr(10))
+workspace = hashlib.md5(os.getcwd().encode()).hexdigest()
+output_base = output / ('real' if variant == 'expunge-fails-linked' else 'user-root') / workspace
+named_base = output / 'link' / workspace if variant == 'expunge-fails-linked' else output_base
+logs_base = output / 'elsewhere' / workspace if variant == 'expunge-fails-elsewhere' else output_base
+paths = dict(base=output_base, keep=output_base.parent / 'keep')
+for path in (output_base, paths['keep'], logs_base):
+    path.mkdir(parents=True, exist_ok=True)
+if variant == 'expunge-fails-linked':
+    paths['link'] = named_base.parent
+    named_base.parent.symlink_to(output_base.parent)
+if variant == 'expunge-fails-elsewhere':
+    paths['elsewhere'] = logs_base
+(output / 'fixture-paths').write_text(json.dumps({name: str(path) for name, path in paths.items()}))
 fake_bazel = output / 'bazel'
 fake_bazel.write_text(chr(10).join([
     '#!/usr/bin/env python3',
     'import json, os, shutil, sys, time',
     f'with open({str(calls)!r}, "a") as log:',
     '    log.write(json.dumps(["bazel", os.getcwd(), *sys.argv[1:]]) + chr(10))',
-    'if os.environ["FIXTURE"] == "expunge-hangs":',
+    'variant = os.environ["FIXTURE"]',
+    'if sys.argv[1:] == ["info", "output_base"]:',
+    f'    print({str(named_base)!r})',
+    '    sys.exit(variant == "info-fails")',
+    'if variant == "expunge-hangs":',
     '    time.sleep(60)',
-    'if os.environ["FIXTURE"] in ("expunge-fails", "expunge-fails-foreign"):',
+    'if variant.startswith(("expunge-fails", "info-fails")):',
     '    sys.exit(1)',
     f'shutil.rmtree({str(output_base)!r})',
 ]) + chr(10))
@@ -75,11 +90,11 @@ if variant == 'empty':
 if variant == 'missing' and not replay:
     sys.exit(0)
 
-logs = output_base / 'execroot/_main/bazel-out/k8-fastbuild/testlogs'
+logs = logs_base / 'execroot/_main/bazel-out/k8-fastbuild/testlogs'
 xml = logs / 'pkg' / label.split(':')[1] / 'test.xml'
 (output / 'testlogs-path').write_text(str(logs))
 xml.parent.mkdir(parents=True)
-if variant == 'expunge-fails' and not replay:
+if variant in ('expunge-fails', 'expunge-fails-linked') and not replay:
     (output_base / 'external/module/files').mkdir(parents=True)
     (output_base / 'external/module').chmod(0o555)
 started = str(time.time_ns() // 1_000_000)
@@ -519,33 +534,37 @@ class TrainMediumPRTest(unittest.TestCase):
         self.run_pr(variant, verdict, code)
         return [json.loads(line) for line in calls.read_text().splitlines()]
 
+    def squash_disk_at_replay(self, variant):
+        calls = self.bazel_calls(variant, 'BLOCK', 1)
+        record, replay = calls[0], calls[-1]
+        self.assertEqual(record[:2], ['runner', '--record'])
+        self.assertEqual(replay[:2], ['runner', '--replay'])
+        self.assertNotEqual(replay[2], record[2])
+        for call in calls[1:-1]:
+            self.assertEqual(call[:2], ['bazel', record[2]])
+        return [call[2:] for call in calls[1:-1]], replay[3]
+
     def test_the_squash_output_base_is_removed_before_the_main_replay(self):
-        for variant in ('regression', 'expunge-fails', 'expunge-cannot-start'):
+        for variant in ('regression', 'expunge-fails', 'expunge-fails-elsewhere', 'expunge-fails-linked'):
             with self.subTest(variant=variant):
-                calls = self.bazel_calls(variant, 'BLOCK', 1)
-                record, replay = calls[0], calls[-1]
-                self.assertEqual(record[:2], ['runner', '--record'])
-                expunge = [] if variant == 'expunge-cannot-start' else [['bazel', record[2], 'clean', '--expunge']]
-                self.assertEqual(calls[1:-1], expunge)
-                self.assertEqual(replay[:2], ['runner', '--replay'])
-                self.assertNotEqual(replay[2], record[2])
-                self.assertFalse(replay[3], 'the squash output base is still on disk at the main replay')
+                commands, present = self.squash_disk_at_replay(variant)
+                self.assertEqual(commands, [['info', 'output_base'], ['clean', '--expunge']])
+                self.assertEqual({name for name, exists in present.items() if not exists}, {'base'}, present)
 
     def test_a_clean_that_times_out_still_frees_the_squash_disk(self):
         text = self.command.read_text()
         self.assertEqual(text.count('\nCLEAN_SECONDS = 1800\n'), 1)
         self.command = self.command.with_name('train-medium-pr-quick-clean.py')
-        self.command.write_text(text.replace('\nCLEAN_SECONDS = 1800\n', '\nCLEAN_SECONDS = 1\n'))
-        calls = self.bazel_calls('expunge-hangs', 'BLOCK', 1)
-        self.assertEqual([call[:2] for call in calls],
-                         [['runner', '--record'], ['bazel', calls[0][2]], ['runner', '--replay']])
-        self.assertFalse(calls[-1][3], 'the squash output base is still on disk at the main replay')
+        self.command.write_text(text.replace('\nCLEAN_SECONDS = 1800\n', '\nCLEAN_SECONDS = 5\n'))
+        commands, present = self.squash_disk_at_replay('expunge-hangs')
+        self.assertEqual(commands, [['info', 'output_base'], ['clean', '--expunge']])
+        self.assertEqual({name for name, exists in present.items() if not exists}, {'base'}, present)
 
-    def test_a_failed_clean_deletes_no_directory_but_the_squash_output_base(self):
-        calls = self.bazel_calls('expunge-fails-foreign', 'BLOCK', 1)
-        self.assertEqual([call[:2] for call in calls],
-                         [['runner', '--record'], ['bazel', calls[0][2]], ['runner', '--replay']])
-        self.assertTrue(calls[-1][3], 'the fallback deleted a directory that Bazel did not name for the squash')
+    def test_a_failed_clean_deletes_nothing_when_bazel_cannot_name_the_output_base(self):
+        for variant, commands in (('expunge-cannot-start', []),
+                                  ('info-fails', [['info', 'output_base'], ['clean', '--expunge']])):
+            with self.subTest(variant=variant):
+                self.assertEqual(self.squash_disk_at_replay(variant), (commands, {'base': True, 'keep': True}))
 
     def test_a_squash_that_needs_no_replay_keeps_its_output_base(self):
         self.assertEqual([call[:2] for call in self.bazel_calls('passed-label', 'PASS', 0)], [['runner', '--record']])
