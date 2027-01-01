@@ -30,6 +30,10 @@ type item struct {
 	tried  *turn
 	idle   int
 	passed *turn
+	held   bool
+	// read is set when a turn that the model completed came after the text of the item went into the
+	// conversation.
+	read bool
 }
 
 func quietItem(job journal.Held) *item {
@@ -71,7 +75,17 @@ func (r *runner) heldItems() []*item {
 			lost = append(lost, job)
 		}
 	}
-	return append(items, lostItem(lost, r.hasTask())...)
+	taskAgain := len(lost) > 0 && r.hasTask()
+	r.anew = r.anew || taskAgain
+	items = append(items, lostItem(lost, taskAgain)...)
+	if last, _ := r.journal.LastEnd(); len(lost) == 0 && last.Question != "" && r.unasked(last.Question) {
+		r.anew = true
+		if last.About.Attempt != "" {
+			r.waitsFor(last.About)
+		}
+		items = append(items, &item{id: last.Question, blocks: []acp.ContentBlock{acp.TextBlock(openPrompt + goOn(true))}})
+	}
+	return items
 }
 
 func (r *runner) cutOff(jobs ...journal.Held) []journal.Held {
@@ -128,6 +142,9 @@ func (r *runner) add(job Job) {
 		it = quietItem(kept)
 	case job.Untold != nil:
 		kept.State = journal.HeldUntold
+	}
+	if !job.Quiet {
+		r.came()
 	}
 	it.jobs = []journal.Held{kept}
 	r.hold(kept)
@@ -190,14 +207,26 @@ func (r *runner) personStopped() bool {
 	return last.Reason == launcherwire.EndReasonStopped
 }
 
-func (r *runner) before(t *turn) []acp.ContentBlock {
+func (r *runner) unheard() []*item {
+	r.mu.Lock()
+	notes := slices.DeleteFunc(slices.Clone(r.items), func(it *item) bool {
+		return !it.quiet || it.tried == nil || it.tried.answered()
+	})
+	r.mu.Unlock()
+	return slices.DeleteFunc(notes, func(it *item) bool {
+		_, shown, _ := r.shows(it.id, it.tried.conversation, []string{it.tried.id})
+		return shown
+	})
+}
+
+func (r *runner) before(t *turn, unheard []*item) []acp.ContentBlock {
 	if len(t.blocks) > 0 && t.blocks[0].Text != nil && strings.HasPrefix(strings.TrimSpace(t.blocks[0].Text.Text), "/") {
 		return nil
 	}
 	var quiet []*item
 	var lines []string
 	for _, it := range r.items {
-		if it.quiet && !it.sought {
+		if it.quiet && (it.tried == nil || slices.Contains(unheard, it)) {
 			quiet, lines = append(quiet, it), append(lines, it.blocks[0].Text.Text)
 		}
 	}
@@ -207,6 +236,7 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
 	t.notes = quiet
 	for _, it := range quiet {
+		it.tried = t
 		r.given(it, t, t.id, true)
 	}
 	return note
@@ -253,8 +283,10 @@ func (r *runner) nextItem() func() {
 		case len(message.Sent) > 0 && it.absent != r.steps:
 			r.seek(it, func() bool { return r.settled(it) })
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
+		case it.held:
 		case r.starts():
 			return func() { r.startFor(it) }
+		case r.asksLater(it): // The verdict on the turn that runs takes the place of this question.
 		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped:
 			session := r.session
 			return func() { r.steer(it, t, session) }
@@ -276,12 +308,16 @@ func (r *runner) startFor(it *item) {
 	r.mu.Lock()
 	var err error
 	switch {
-	case len(blocks) == 0:
+	case !slices.Contains(r.items, it): // A later turn took a waiting question back.
+	case len(blocks) == 0, r.asksLater(it) && r.reported():
 		r.went(it)
 	case it.told:
 	case r.starts():
 		it.blocks = blocks
 		err = r.begin(journal.KindWork, it.id, blocks)
+		if errors.Is(err, ErrAdmissionClosed) {
+			it.held, err = true, nil
+		}
 	}
 	r.mu.Unlock()
 	if err != nil {
@@ -291,6 +327,9 @@ func (r *runner) startFor(it *item) {
 }
 
 func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
+	if r.holds(it) {
+		return
+	}
 	sent, err := r.journal.Into(t.id, it.id, legionacp.ActorLegion, r.program.Size(it.blocks))
 	switch err := r.failure(err); {
 	case errors.Is(err, journal.ErrNotOpen):
@@ -424,6 +463,19 @@ func (r *runner) release(it *item) {
 	}
 	if err := r.failure(r.journal.Release(ids...)); err != nil {
 		r.log.Error("the journal still holds the job, so a restart says that its result may be lost", "job", it.id, "error", err)
+	}
+}
+
+// readItems notes, at the end of a turn that the model completed, each item whose text the conversation has:
+// the model has read it. The runner holds r.mu.
+func (r *runner) readItems(ending journal.Ending) {
+	if ending.Reason != launcherwire.EndReasonCompleted {
+		return
+	}
+	for _, it := range r.items {
+		if it.told || r.journal.Message(it.id).State == journal.MessageStarted {
+			it.read = true
+		}
 	}
 }
 

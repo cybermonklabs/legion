@@ -142,6 +142,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 	if err != nil {
 		return BlockIndexing{}, false, err
 	}
+	indexing.numberHeld(texts.held)
 	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: links, stand: index.stand, placed: placed}
 	return indexing, true, nil
 }
@@ -253,7 +254,7 @@ func (s storedBlock) differs(node pmdoc.BlockOffset, markdown string, fits bool,
 // storedParents is the parent that the index of this version holds for each of nodes.blocks, "" for none.
 func storedParents(nodes versionNodes) []string {
 	stored := make([]string, len(nodes.blocks))
-	placed, parents, _ := placeBlocks(nodes)
+	placed, parents := placeBlocks(nodes)
 	for position, block := range placed {
 		if parents[position] >= 0 {
 			stored[block] = nodes.id(parents[position])
@@ -369,7 +370,7 @@ func droppedByBlock(index BlockIndex, types map[string]string, links linkChoice,
 }
 
 func compareLinks(a, b blockPairKey) int {
-	return cmp.Or(cmp.Compare(a.blockID, b.blockID), cmp.Compare(a.kind, b.kind),
+	return cmp.Or(cmp.Compare(a.blockID, b.blockID), cmp.Compare(a.kind.String(), b.kind.String()),
 		cmp.Compare(a.target.Kind, b.target.Kind), cmp.Compare(a.target.ID, b.target.ID))
 }
 
@@ -468,10 +469,12 @@ func (b BlockIndexing) QueueStampPlanned(batch *store.WriteBatch) {
 		return
 	}
 	blockIDs, kinds, toKinds, toIDs := pairColumns(waiting)
-	batch.Queue(fmt.Sprintf("stamp the block mentions a batch of version %d of %s wrote", b.version, b.artifactID), `
+	store.QueueAsOwner(batch, store.OwnerWritesTextReferences, func(batch *store.WriteBatch) {
+		batch.Queue(fmt.Sprintf("stamp the block mentions a batch of version %d of %s wrote", b.version, b.artifactID), `
 		`+namedLinks("", "")+`
 		update block_refs r set source_seq = `+store.LatestEventID+`
 		from p
 		where `+isNamedLink+` and num_nulls(r.source_seq, p.block_id) = 1
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs)
+	})
 }

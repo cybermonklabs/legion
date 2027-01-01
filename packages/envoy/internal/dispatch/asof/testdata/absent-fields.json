@@ -406,6 +406,10 @@
     "/results/*/snippet_tree",
     "/results/*/snippet_tree_task_comments"
   ],
+  "GET /api/v2/agents/{session_id}/answers": [
+    "/items/*/ask/question",
+    "/items/*/ask/question_tree"
+  ],
   "GET /api/v2/artifacts/{id}": [
     "/approval/content_sha256",
     "/approval/content_sha256_source",

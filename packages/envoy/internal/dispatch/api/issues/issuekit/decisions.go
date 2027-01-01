@@ -22,8 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// WriteDecisionKeep keeps the decision for actor and appends its event. A keep that stands accepts,
+// read under the lock of the document's owner, is answered with nothing written. With a nil stands
+// every keep is written.
 func (s *Server) WriteDecisionKeep(
 	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision,
+	stands func(kept *model.DecisionKeep) bool,
 ) (model.DecisionKeep, error) {
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return store.LockOwner(ctx, tx, store.IssueOwner(*document.IssueKey))
@@ -32,18 +36,20 @@ func (s *Server) WriteDecisionKeep(
 		return model.DecisionKeep{}, err
 	}
 	defer tx.Rollback(ctx)
-	keep, event, err := s.keepDecisionNode(ctx, tx, actor, document, decision)
+	keep, event, err := s.keepDecisionNode(ctx, tx, actor, document, decision, stands)
 	if err != nil {
 		return model.DecisionKeep{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.DecisionKeep{}, err
 	}
-	s.Publish(ctx, event)
+	if event.ID != 0 {
+		s.Publish(ctx, event)
+	}
 	return keep, nil
 }
 
-func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision) (model.DecisionKeep, model.Event, error) {
+func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Actor, document model.Artifact, decision displaymodel.Decision, stands func(kept *model.DecisionKeep) bool) (model.DecisionKeep, model.Event, error) {
 	own := core.IssueOwner(*document.IssueKey)
 	document, err := documentkit.LoadLiveArtifactRowByID(ctx, tx, document.ID)
 	if err != nil {
@@ -60,11 +66,14 @@ func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 		return model.DecisionKeep{}, model.Event{}, core.Errorf(apicode.DecisionChanged,
 			"the decision changed since it was read; read it again and keep what it says now")
 	}
+	if stands != nil && stands(current.Kept) {
+		return *current.Kept, model.Event{}, nil
+	}
 	decision = current
 	login := model.CanonicalLogin(actor.ID)
 	address := refs.BlockAddress(document.RefKey, decision.BlockID)
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	earlier, err := graphstore.CurrentOut(ctx, tx, refs.BlockNodeKind, address, []string{refs.TupleKeptBy})
+	earlier, err := graphstore.CurrentOut(ctx, tx, refs.BlockNodeKind, address, []string{graphstore.TupleKeptBy})
 	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}
@@ -72,18 +81,18 @@ func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 	for _, kept := range earlier {
 		if kept.ToKind != graphstore.KindPerson || kept.ToID != login {
 			tuples = append(tuples, graphstore.Tuple{
-				FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.TupleKeptBy,
+				FromKind: refs.BlockNodeKind, FromID: address, Kind: graphstore.LinkKeptBy,
 				ToKind: kept.ToKind, ToID: kept.ToID, At: at, Who: actor, Asserted: false,
 			})
 		}
 	}
 	tuples = append(tuples,
 		graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.TupleKeptBy,
+			FromKind: refs.BlockNodeKind, FromID: address, Kind: graphstore.LinkKeptBy,
 			ToKind: graphstore.KindPerson, ToID: login, At: at, Who: actor, Asserted: true,
 		},
 		graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.ValueKeptTextSum,
+			FromKind: refs.BlockNodeKind, FromID: address, Attribute: refs.ValueKeptTextSum,
 			ToKind: graphstore.KindValue, ToID: decision.TextSHA256, At: at, Who: actor, Asserted: true,
 		},
 	)

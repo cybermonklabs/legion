@@ -342,7 +342,7 @@ The count goes in that flag alone: `--precondition-json` holds no count, and a `
 The count is the number the read printed, never the number of blocks or deletes in your own change: a document never deleted has count 0, and a write naming a count above the document's is refused `400 DELETE_COUNT_NOT_READ`, with a message that names both counts, and nothing is written.
 A call that names no count reads the document's text just before it writes and sends that read's count.
 An upload naming a token the document has moved past is refused `409 PRECONDITION_FAILED` and nothing is written: the refusal tells you to read the document again with `dispatch doc-read`, which prints the token it carries now, decide what that version says, and upload again naming that token.
-An upload that names no token is refused `400 PRECONDITION_REQUIRED` and nothing is written, and the refusal says how to read and name the token.
+An upload that names no token is refused `428 PRECONDITION_REQUIRED` (`400` under `/api/v1`) and nothing is written, and the refusal says how to read and name the token.
 An upload over a document whose content does not fit Dispatch's block schema (a read of it answers `DOC_SCHEMA`), or over a file at the issue's plan or Verification name that Markdown turns into a document, has no token to name and is taken without one.
 An upload over a document that holds content of a newer Dispatch is refused `409 DOC_NEWER_CONTENT` and nothing is written.
 An upload that replaces a file or a picture names the token of the version it replaces the same way, and one that names none is taken unchecked: `dispatch doc-read` of the file prints its latest version's `Document token: sha256:…` line in the header, before the file's text, and an upload naming any other token is refused `409 PRECONDITION_FAILED` as a document's is; a named version's read prints its hash as `Content: sha256:…` instead.
@@ -370,7 +370,7 @@ A choice you made yourself is a `decision` block in the spec's `## Decisions` pa
 first, then its reason and the options you weighed. Its attributes are `shaped`, the spec blocks
 the choice shaped; `from_ask`, the answered ask it carries out; `uncertainty` (`low`, `medium` or
 `high`) with `uncertainty_reason`; and `replaced`, set on a decision that is no longer the design.
-It asks nothing, and the person reviews it in the Decisions view of the issue's Conversation tab
+It asks nothing, and the person reviews it on the issue's Decisions tab
 (`/issues/<key>/decisions`).
 A person's answered ask is their decision: it stays in the spec, and your reading of it goes inside
 it as a `:::reading` block. An edit of what the ask asks does not last: Dispatch writes the decided
@@ -485,10 +485,13 @@ Where you have seen a later edit time for a comment's ID, an earlier one or none
 Read the comment by its ID before you act, also when the attempt number is higher.
 A comment that was never edited has no edit time.
 
-Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every event on the issue.
+Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every event on the issue but `check_in.changed` (below).
 For example, `notifications.dispatch.issue.LEGION.LEGION-42.>` receives events for `LEGION-42`.
 The legacy topic `notifications.dispatch.issue.<KEY>.>` also receives those events.
 A Legion run's records, `step.recorded` and `plan.recorded`, are no events of the issue: they go out on `notifications.dispatch.record.<PROJECT>.<KEY>.>`, and your plugin shows them only to a Legion controller.
+A check-in reminder, `check_in.reminded`, is also a record of the issue and no event of the issue: its `issue_key` is null, `payload.issue` names the issue, and Dispatch publishes it on no topic.
+A `check_in.changed` event reaches only the sessions that its payload names (`session_id`, `previous_session_id`), on each one's own inbox topic and on no topic of the issue.
+Your plugin shows you no card for it and starts no turn.
 A person's changes also reach the session on the issue's route.
 A write suggests the project-qualified topic when the client can read your subscriptions and none covers the issue.
 
@@ -690,8 +693,8 @@ and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an 
 `GET` and `PUT /api/v2/settings/delivery`,
 `GET /api/v2/projects/{key}/legion/board`, `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
-no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
-`DELETE` take no `Idempotency-Key`.
+no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they do not
+declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built with the Go
@@ -702,7 +705,7 @@ carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route t
 answers for it (or `GET /api/v2`). Its routes go one by one, and a request under `/api/v1` that no
 route serves answers `410 API_V1_ENDED`, which says how to update the `dispatch` command
 ([HTTP API v1](/legion/dispatch/reference/api-v1/)). A request at a route that `/api/v2` has no longer
-answers `410 API_ROUTE_ENDED`, which names the route to use in its place. The `dispatch` command still calls `/api/v1`
+answers `410 API_ROUTE_ENDED`, which names the route to use in its place, or says that none took it. The `dispatch` command still calls `/api/v1`
 at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 

@@ -13,7 +13,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -78,13 +79,6 @@ func TestAPrivateProjectsDaemonPostsOnItsIssuesForAPersonWhoDoesNotSeeThem(t *te
 			}
 		}
 	}
-
-	check := rig.Send(t, own, http.MethodPost, "/api/v2/me/capability-checks",
-		map[string]any{"command": "dispatch_comment", "targets": map[string]string{"issue": issue}, "policy": remark})
-	apitest.RequireTaken(t, own+" asks whether it may comment", check, http.StatusOK)
-	if verdict := apitest.DecodeBody[struct{ Decision string }](t, check).Decision; verdict != "allowed" {
-		t.Errorf("%s asks whether it may comment: %q, want allowed: %s", own, verdict, check.Body)
-	}
 }
 
 // The two lists that a project's daemon reads show it its private project and the project's events whoever its person is.
@@ -106,7 +100,7 @@ func TestAPrivateProjectsDaemonReadsItsProjectAndItsEventsForAPersonWhoDoesNotSe
 	rig.MakePrivate(t)
 
 	named, creates := apitest.LiveNamedToken(rig.Caller.Jkt), testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project)
-	named.Projects, creates.Scope = []string{project}, ciphertoken.ScopeLegionStatus+" "+ciphertoken.ScopeIssueCreate
+	named.Projects, creates.Scope = []string{project}, cipheroauth.ScopeLegionStatus+" "+cipheroauth.ScopeIssueCreate
 	for _, reader := range []struct {
 		name, token string
 		answer      ciphertoken.Introspection
@@ -203,6 +197,63 @@ func TestAPrivateProjectsDaemonReadsItsAsksAtAPastTimeForAPersonWhoDoesNotSeeThe
 			}
 			if one := reader.read("/api/v2/asks/" + of.ask + "?" + past); one.Code != want {
 				t.Errorf("%s reads an ask of %s at a past time: %d, want %d: %.600s", reader.name, of.project, one.Code, want, one.Body)
+			}
+		}
+	}
+}
+
+// An ask at a past time names the Legion daemon of a private project only to a person who sees the project. To any other reader
+// the ask's author and the author of its last reply are the system actor `dispatch`.
+func TestAnAskAtAPastTimeNamesNoDaemonOfAProjectThatItsReaderDoesNotSee(t *testing.T) {
+	t.Parallel()
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), nil)
+	caller := testserver.NewBrokerCaller(t)
+	const token = "the private project's daemon"
+	f.Rig.Broker.Says(token, testserver.LiveDaemonTokenOf(caller.Jkt, apitest.SightHidden))
+	write := func(kind string, body map[string]any) string {
+		t.Helper()
+		return testserver.CreatedID(t, f.Rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+f.Seen.Issue+"/"+kind, token, body)))
+	}
+	ask := write("asks", map[string]any{"question": "Which way now?"})
+	write("comments", map[string]any{"body": "The work ended.", "ask_id": ask})
+	past := "as_of=" + testserver.DatabaseNow(t, f.Rig.Database.Pool).UTC().Format(time.RFC3339Nano)
+
+	type row struct {
+		ID        string      `json:"id"`
+		Author    model.Actor `json:"author"`
+		LastReply struct {
+			Author model.Actor `json:"author"`
+		} `json:"last_reply"`
+	}
+	daemon := core.LegionDaemonSessionPrefixForTest + apitest.SightHidden
+	for login, want := range map[string]struct{ kind, id string }{
+		apitest.SightControl:  {"session", daemon},
+		apitest.SightOutsider: {"system", contracts.DispatchHiddenWorkflowActorID},
+	} {
+		for _, target := range []string{
+			"/api/v2/asks?project=" + apitest.SightSeen + "&sort=created_at&" + past,
+			"/api/v2/asks/" + ask + "?" + past,
+		} {
+			answer := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, login)
+			apitest.RequireTaken(t, login+" reads "+target, answer, http.StatusOK)
+			body := answer.Body.String()
+			read := apitest.DecodeAnswer[struct {
+				row
+				Items []row `json:"items"`
+			}](t, []byte(body))
+			rows := append(read.Items, read.row)
+			at := slices.IndexFunc(rows, func(one row) bool { return one.ID == ask })
+			if at < 0 {
+				t.Errorf("%s reads no ask %s from %s: %.600s", login, ask, target, body)
+				continue
+			}
+			for place, actor := range map[string]model.Actor{"author": rows[at].Author, "author of its last reply": rows[at].LastReply.Author} {
+				if actor.Kind != want.kind || actor.ID != want.id {
+					t.Errorf("%s reads from %s that the ask's %s is %s %q, want %s %q", login, target, place, actor.Kind, actor.ID, want.kind, want.id)
+				}
+			}
+			if names := strings.Contains(body, daemon); names != (want.id == daemon) {
+				t.Errorf("%s reads %s: the answer holds %s: %t, want %t: %.600s", login, target, daemon, names, !names, body)
 			}
 		}
 	}

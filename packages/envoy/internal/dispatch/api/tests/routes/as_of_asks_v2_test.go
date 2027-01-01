@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"slices"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -457,13 +460,31 @@ func TestAnAskMadeAfterTheCutIsMissingOnV2(t *testing.T) {
 }
 
 // TestAPrivateProjectsAsksStayHiddenAtACutOnV2: a person whom a private project does not list sees
-// none of its asks at a past time when they could read them, and no count of a list holds one. The
-// present read hides them too.
+// none of its asks at a past time when they could read them, and no count of a list holds one. One ask
+// that they name, by its id or by the start of it, reads as one that is not there. The present read
+// hides them too.
 func TestAPrivateProjectsAsksStayHiddenAtACutOnV2(t *testing.T) {
 	t.Parallel()
 	w := newPastAsks(t, "ASVP")
+	absent := uuid.NewString()
+	named := map[string]string{w.edited: absent, w.edited[:8]: absent[:8]}
+	atTheCut := func(id string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, w.Handler, http.MethodGet, testserver.WithAsOf(t, "/api/v2/asks/"+id, w.cut), nil, "bob")
+	}
+	for id := range named {
+		if before := atTheCut(id); before.Code != http.StatusOK {
+			t.Fatalf("the ask %s at the cut before the project was private: %d %s, want 200", id, before.Code, before.Body)
+		}
+	}
 	apitest.SeedExec(t, api.ServerDepsForTest(w.Served).Store, "the project is made private",
 		`update projects set owner = 'alice', visibility = 'private' where key = 'ASVP'`)
+	for id, missing := range named {
+		hidden, none := atTheCut(id), atTheCut(missing)
+		if want := strings.ReplaceAll(none.Body.String(), missing, id); hidden.Code != none.Code || hidden.Body.String() != want {
+			t.Errorf("the ask %s at the cut, which bob no longer sees: %d %s, want the answer of an ask that is not there, %d %s",
+				id, hidden.Code, hidden.Body, none.Code, want)
+		}
+	}
 	for target, hidden := range map[string]int{
 		"/api/v2/asks/" + w.edited:                  http.StatusNotFound,
 		"/api/v2/asks?sort=created_at&project=ASVP": http.StatusOK,

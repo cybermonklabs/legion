@@ -25,14 +25,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
-
-var PremortemConverter = model.Actor{Kind: "system", ID: "premortem-convert"}
 
 type PremortemEntry struct {
 	Risk   int      `json:"risk" required:"true"`
@@ -478,14 +477,6 @@ func checksOf(entries []PremortemEntry) []string {
 	return checks
 }
 
-func ConvertPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broker, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
-	unlocked, err := issuekit.LockReasoningOwners(ctx, tx, reader, key, checksOf(entries))
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return PremortemReport{}, nil, fmt.Errorf("lock the issue %s and the documents of the checks its map names: %w", key, err)
-	}
-	return convertLockedPremortem(ctx, tx, broker, proving, recorded, reader, key, slug, entries, unlocked, dryRun)
-}
-
 func missingPremortem(key, slug string) error {
 	return &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
 }
@@ -511,7 +502,7 @@ func convertLockedPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broke
 		Lens:     PremortemLens{Kind: graphstore.LensKindPreMortem, On: "dispatch://" + key},
 		Risks:    []PremortemRisk{},
 	}
-	moved, err := graphstore.CurrentOut(ctx, tx, graphstore.KindArtifact, source.refKey, []string{graphstore.TupleMovedTo})
+	moved, err := graphstore.LinksOut(ctx, tx, graphstore.KindArtifact, source.refKey, []string{graphstore.TupleMovedTo})
 	if err != nil {
 		return PremortemReport{}, nil, err
 	}
@@ -610,7 +601,7 @@ func convertLockedPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broke
 
 func retireConvertedDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (docs.Retirement, error) {
 	if err := issuekit.WriteReasoningPointer(ctx, tx, issuekit.ReasoningPointer{Issue: key, Action: issuekit.PointerAppend, Pointer: graphstore.Tuple{
-		FromKind: graphstore.KindArtifact, FromID: source.refKey, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: lensID,
+		FromKind: graphstore.KindArtifact, FromID: source.refKey, Kind: graphstore.LinkMovedTo, ToKind: graphstore.KindLens, ToID: lensID,
 		At: at.UTC(), Who: actor, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
 		return docs.Retirement{}, err
@@ -749,7 +740,7 @@ func (s *Server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	if !report.DryRun {
 		graphkit.Of(s.Server).StoreDisplayTrees(ctx, key, graphkit.WalkedTexts(report.texts)...)
 	}
-	core.WriteJSON(w, http.StatusOK, report)
+	routing.WriteJSON(w, http.StatusOK, report)
 }
 
 const (

@@ -81,6 +81,7 @@ filegroup(
     srcs = [":go_cgo_stdlib_cache"],
     output_group = "zig_cache",
     visibility = [
+        "//bazel:__pkg__",
         "//bazel/go:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//tools/models:__subpackages__",
@@ -213,6 +214,12 @@ alias(
     name = "nats_server_2_15_4",
     actual = "@com_github_nats_io_nats_server_v2//:v2",
     visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "nats_server_2_15_4_published",
+    repository = "nats_server_2_15_4_published",
+    target = "nats-server",
 )
 
 linux_tool(

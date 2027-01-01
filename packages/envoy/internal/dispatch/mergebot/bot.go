@@ -32,6 +32,7 @@ type GitHubReads interface {
 type PullRequestState struct {
 	Head        string
 	Base        string
+	BaseSHA     string
 	Merged      bool
 	Closed      bool
 	MergedAt    time.Time
@@ -126,6 +127,7 @@ type Bot struct {
 	StagingGitHub StagingReads
 	Results       func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
 	OwnCI         OwnCIReader
+	GroupTargets  func(context.Context, Staging, int) (GroupTargetEvidence, error)
 	Log           *slog.Logger
 	Now           func() time.Time
 	Builder       StagingBuilder
@@ -135,6 +137,20 @@ type Bot struct {
 	WindowLease   func(context.Context, func(context.Context) error) (bool, error)
 	TimeoutClock  clock.Timeouts
 	Intervals     Intervals
+	// BuildTester tests the stagings that the build-service tester started. NewStagingTester names
+	// the tester of each new staging: TesterBuild from the cutover, else the GitHub tester.
+	BuildTester      *BuildTester
+	NewStagingTester string
+	// Rules reads the rules GitHub applies to a repository's default branch now. The bot reads them
+	// before it starts a staging, and again at each guard of a landing (before each post and each
+	// merge), and acts only where they are the rules the window judged under (Version). After a read
+	// fails, the bot asks again only at the retry time it stored (readRules). Where Rules is nil the
+	// rules are never current, so the bot starts and lands nothing.
+	Rules mergewindow.BranchRulesReader
+
+	rulesNoticed     map[string]string
+	rulesFailures    map[string]rulesFailure
+	staleBaseNoticed map[string]string
 
 	stagingLogs stagingLogState
 
@@ -185,6 +201,10 @@ type evaluated struct {
 	refresh    bool
 	snapshot   mergewindow.Snapshot
 	evaluation mergewindow.Evaluation
+}
+
+func (seen *evaluated) readinessCurrent() bool {
+	return seen.snapshot.Unread == "" && seen.snapshot.GitHubReadinessCompleteAt != nil
 }
 
 func (b *Bot) init() {
@@ -239,6 +259,13 @@ func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapsho
 	b.nextEvaluation++
 	b.pending[repo] = append(queue, evaluated{at: at, sequence: b.nextEvaluation, snapshot: s, evaluation: e})
 	b.mu.Unlock()
+	b.Wake()
+}
+
+// Wake makes the bot's loop run a step, as a new evaluation does. The build tester's watch calls
+// it on a change of one of the bot's Jobs or pods.
+func (b *Bot) Wake() {
+	b.init()
 	select {
 	case b.wake <- struct{}{}:
 	default:
@@ -277,7 +304,8 @@ func (b *Bot) Run(ctx context.Context) {
 // Step records pending judged passes in order, retaining a pass on any failed record.
 // It rechecks the latest evaluation's issue results after a lease-held window
 // pass, which can see a retracted result without issuing a new judgement.
-// It also retries a group whose recorded decision contains unread results.
+// It also retries a group whose recorded decision contains unread results, and builds the group
+// again when a wait of one of its pull requests begins or ends (groupWaitsChanged).
 // Stage and land also advance staging work; only land advances tested-tree checks.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
@@ -339,7 +367,7 @@ func (b *Bot) Step(ctx context.Context) {
 		if mode == ModeOff || now.Sub(b.lastSeen[repo]) > ActiveFor {
 			continue
 		}
-		if seen, held := b.latest[repo]; held && seen.refresh && !attempted[repo] {
+		if seen, held := b.latest[repo]; held && !attempted[repo] && (seen.refresh || b.groupWaitsChanged(ctx, repo, seen.snapshot)) {
 			if retry, err := b.recordGroup(ctx, repo, seen); err == nil {
 				seen.refresh = retry
 				b.latest[repo] = seen
@@ -365,7 +393,8 @@ func (b *Bot) Step(ctx context.Context) {
 }
 
 func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unreadResults bool, err error) {
-	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() {
+	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() ||
+		!seen.readinessCurrent() {
 		return false, nil
 	}
 	log := b.log().With("repo", repo)
@@ -377,24 +406,37 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	if latest > seen.evaluation.Judgement {
 		return false, nil
 	}
-	seen.evaluation.Admissions = approvalSubjects(seen.snapshot, seen.evaluation.Admissions)
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
 		return false, err
 	}
-	var excluded map[int][]string
+	var excluded, coolingDown map[int][]string
 	var evidenceFor []int
 	mode := b.Modes.Of(repo)
 	if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
-		candidates := make([]Member, len(seen.snapshot.PullRequests))
-		for i, pr := range seen.snapshot.PullRequests {
-			candidates[i] = Member{Number: pr.Number, Head: pr.Head}
+		var landed map[int][]string
+		if landed, err = b.Stagings.LandedHeads(ctx, repo, stagingCandidates(seen.snapshot)); err != nil {
+			log.Error("dispatch: merge bot: read the heads it landed", "error", err)
+			return false, err
 		}
+		seen = withoutLanded(seen, landed)
+		candidates := stagingCandidates(seen.snapshot)
 		excluded, err = b.Stagings.ExcludedHeads(ctx, repo, candidates)
 		if err != nil {
 			log.Error("dispatch: merge bot: read excluded heads", "error", err)
 			return false, err
+		}
+		var cooldowns map[int]StagingCooldown
+		if cooldowns, err = b.Stagings.StagingMemberCooldowns(ctx, repo, candidates); err != nil {
+			log.Error("dispatch: merge bot: read the retry deadlines", "error", err)
+			return false, err
+		}
+		coolingDown = map[int][]string{}
+		for _, c := range candidates {
+			if cooldowns[c.Number].Active || windowLeavesOut(seen.snapshot, c) {
+				coolingDown[c.Number] = []string{c.Head}
+			}
 		}
 		evidenceFor, err = b.Stagings.StagingEvidenceNumbers(ctx, repo)
 		if err != nil {
@@ -404,7 +446,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
-		StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
+		CoolingDown: coolingDown, StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -425,18 +467,78 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	return unreadResults, nil
 }
 
-func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission) []mergewindow.Admission {
-	prs := make(map[int]mergewindow.PullRequest, len(s.PullRequests))
-	for _, p := range s.PullRequests {
-		prs[p.Number] = p
+// windowLeavesOut is whether the window judged s with m's head left out of what the bot takes. Such
+// a head held no other there, so a group of that judgment may hold what conflicts with it, and the
+// head waits for a judgment made after its deadline.
+func windowLeavesOut(s mergewindow.Snapshot, m Member) bool {
+	return s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: m.Number, Head: m.Head})
+}
+
+func stagingCandidates(s mergewindow.Snapshot) []Member {
+	candidates := make([]Member, len(s.PullRequests))
+	for i, pr := range s.PullRequests {
+		candidates[i] = Member{Number: pr.Number, Head: pr.Head}
 	}
-	kept := make([]mergewindow.Admission, 0, len(admissions))
-	for _, a := range admissions {
-		if p, held := prs[a.Number]; !held || mergewindow.ApprovalSubject(s, p) {
-			kept = append(kept, a)
+	return candidates
+}
+
+func withoutLanded(seen evaluated, landed map[int][]string) evaluated {
+	if len(landed) == 0 {
+		return seen
+	}
+	gone := map[int]bool{}
+	seen.snapshot.PullRequests = slices.DeleteFunc(slices.Clone(seen.snapshot.PullRequests), func(pr mergewindow.PullRequest) bool {
+		gone[pr.Number] = gone[pr.Number] || slices.Contains(landed[pr.Number], pr.Head)
+		return gone[pr.Number]
+	})
+	seen.evaluation.Admissions = slices.DeleteFunc(slices.Clone(seen.evaluation.Admissions), func(a mergewindow.Admission) bool {
+		return gone[a.Number]
+	})
+	return seen
+}
+
+func (b *Bot) noticeStaleBase(repo, base, main string) {
+	if b.staleBaseNoticed[repo] == base {
+		return
+	}
+	if b.staleBaseNoticed == nil {
+		b.staleBaseNoticed = map[string]string{}
+	}
+	b.staleBaseNoticed[repo] = base
+	b.log().Info("dispatch: merge bot waits for the window to read main: main moved from the base of the group",
+		"repo", repo, "base", base, "main", main)
+}
+
+func (b *Bot) groupWaitsChanged(ctx context.Context, repo string, judged mergewindow.Snapshot) bool {
+	if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand || b.Stagings == nil {
+		return false
+	}
+	group, found, err := b.Store.LastGroup(ctx, repo)
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read the last group for its waits", "repo", repo, "error", err)
+	}
+	if err != nil || !found {
+		return false
+	}
+	members := slices.Clone(group.Members)
+	waited := map[int]bool{}
+	for _, l := range group.LeftOut {
+		if l.Reason == LeftOutCoolingDown || l.Reason == LeftOutBeyondSize {
+			members = append(members, Member{Number: l.Number, Head: l.Head})
+			waited[l.Number] = l.Reason == LeftOutCoolingDown
 		}
 	}
-	return kept
+	if len(members) == 0 {
+		return false
+	}
+	cooldowns, err := b.Stagings.StagingMemberCooldowns(ctx, repo, members)
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read the retry deadlines of the group", "repo", repo, "error", err)
+		return false
+	}
+	return slices.ContainsFunc(members, func(m Member) bool {
+		return (cooldowns[m.Number].Active || windowLeavesOut(judged, m)) != waited[m.Number]
+	})
 }
 
 func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
@@ -448,7 +550,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	for _, admission := range seen.evaluation.Admissions {
 		pr, held := prs[admission.Number]
-		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
+		if !held || !readyBeforeIssue(pr, &admission, seen.snapshot.DefaultBranch, bases[pr.BaseRef], seen.snapshot.Producer.DispatchApp).Ready {
 			continue
 		}
 		read, err := b.readIssue(ctx, repo, seen.snapshot.EventCIEvidence, pr, pr.Head, bases[pr.BaseRef])
@@ -462,20 +564,26 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 }
 
 // SameGroup compares group contents, not their record ids, judgement ids or
-// decision times. A rank does not matter beside the member's resulting place. A left-out row's
+// decision times. Only the claim fields of the rank affect departure routing. A left-out row's
 // head and the window's verdicts (Verdicts) are the group's evidence, so a change of either is a
 // new group. What a verdict names, and whether a left-out row's names are known, do not matter beside
 // their texts, and a group that an older build recorded holds neither.
 func SameGroup(a, b Group) bool {
 	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size && a.Waits == b.Waits &&
-		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower }) &&
+		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool {
+			return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower && sameClaim(x.Rank, y.Rank)
+		}) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind &&
-				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness
+				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness && sameClaim(x.Rank, y.Rank)
 		}) &&
 		slices.EqualFunc(a.Verdicts, b.Verdicts, func(x, y WindowVerdict) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Line == y.Line && x.Fact == y.Fact && x.Trunk == y.Trunk && x.DefaultBranch == y.DefaultBranch
 		})
+}
+
+func sameClaim(a, b mergewindow.DeliveryRank) bool {
+	return a.Known == b.Known && a.HasIssue == b.HasIssue && a.IssueKey == b.IssueKey
 }
 
 type headKey struct {

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -108,7 +109,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		// its reader sees that project, which a private project's own daemon always does.
 		viewer, err := s.ViewerAt(r.Context(), caller)
 		unseen := !access.SeesEveryRow(viewer) && !viewer.Reads(project)
-		if err == nil && covers.Tied() {
+		if err == nil && !unseen && covers.Tied() {
 			var private, found bool
 			private, found, err = core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
 			unseen = !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)
@@ -148,7 +149,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	stopShutdown := core.OnContextEnd(s.Lifetime, func() {
 		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	})
-	worker.Go(func() {
+	core.GoReserved(r.Context(), worker, func() {
 		defer endWindow()
 		defer stopShutdown()
 		defer cancel(nil)
@@ -157,7 +158,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	answer := request
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), request.ID, graphkit.WalkedTexts(answer.texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.CancelCauseFunc, origin searchorigin.Origin, request GoingRequest, caller model.Actor, page string) {
@@ -259,7 +260,7 @@ func (s *Server) GoingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return going.Found{}, err
 		}
-		return going.Found{Hits: goingHits(found), Incomplete: found.Degraded != ""}, nil
+		return going.Found{Hits: goingHits(found), Incomplete: found.Degraded != "" || found.Query.WordsLeftOut > 0}, nil
 	}
 }
 
@@ -459,7 +460,7 @@ func GoingRunIsTheCallers(author, caller model.Actor) bool {
 
 func (s *Server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	configured := s.Deps.Answerer != nil
-	core.WriteJSON(w, http.StatusOK, goingCapability{
+	routing.WriteJSON(w, http.StatusOK, goingCapability{
 		ModelConfigured: configured,
 		Answer:          goingAnswerCapability{Configured: configured, Model: s.Deps.AnswerModel},
 		CanChange:       s.PlansChanges(),

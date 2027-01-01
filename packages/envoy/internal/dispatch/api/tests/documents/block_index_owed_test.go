@@ -158,7 +158,7 @@ func thePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocksOn(t *testin
 	rig.Routes = routes
 	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.WantStatus(t, "write a constraint", rig.Post("/constraints",
 		map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, "alice"), http.StatusCreated))
-	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.Post("/lenses",
+	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.PostLens(
 		map[string]any{"on": "dispatch://" + rig.Issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
 	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, apitest.WantStatus(t, "write a risk under it", rig.Post("/risks", map[string]any{
 		"lens": premortem.Address, "heading": "A write runs twice.", "early_warning": "Rows double.", "prevention": "Key every write.",
@@ -246,13 +246,13 @@ func TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.
 	}
 	invoke := func(on string) {
 		t.Helper()
-		apitest.WantStatus(t, "a lens on "+on, rig.Post("/lenses", map[string]any{"on": on, "kind": "trade-off"}, "alice"), http.StatusCreated)
+		apitest.WantStatus(t, "a lens on "+on, rig.PostLens(map[string]any{"on": on, "kind": "trade-off"}, "alice"), http.StatusCreated)
 	}
 	invoke(rig.Address("d1"))
 	before := apitest.DecodeBody[graph.NodeLensesForTest](t, apitest.WantStatus(t, "the lens read of the owed version's decision d1", read(rig.Address("d1")), http.StatusOK))
 	rig.RequireOwed("the lens read of the owed version's requirement r1", read(rig.Address("r1")))
-	rig.RequireOwed("a lens on r1", rig.Post("/lenses", map[string]any{"on": rig.Address("r1"), "kind": "trade-off"}, "alice"))
-	rig.RequireOwed("a lens triggered by r1", rig.Post("/lenses", map[string]any{
+	rig.RequireOwed("a lens on r1", rig.PostLens(map[string]any{"on": rig.Address("r1"), "kind": "trade-off"}, "alice"))
+	rig.RequireOwed("a lens triggered by r1", rig.PostLens(map[string]any{
 		"on": "dispatch://" + rig.Issue, "kind": "trade-off", "triggered_by": rig.Address("r1"),
 	}, "alice"))
 	rig.RequireOwed("a finding under r1", rig.Post(apitest.NodePath(rig.Address("r1"), "findings"), map[string]any{"text": "A finding under a block."}, "alice"))
@@ -456,7 +456,7 @@ func anOwedSpecsCheckIsNotFoundAsARisksPreventedByForACallerWhoMayNotSeeItOn(t *
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
 	rig.Routes = routes
-	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.Post("/lenses",
+	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "invoke a pre-mortem on the issue", rig.PostLens(
 		map[string]any{"on": "dispatch://" + rig.Issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
 	risk := func(login string) *httptest.ResponseRecorder {
 		return rig.Post("/risks", map[string]any{
@@ -502,7 +502,7 @@ func TestARequirementOfASpecRebuildRefsMarkedAnswersFromItsIndex(t *testing.T) {
 
 func requireNoDocumentHolds(t *testing.T, name string, response *httptest.ResponseRecorder, code, address string) {
 	t.Helper()
-	apitest.ExpectRefusal(t, name, response, http.StatusBadRequest, code, `"serves"`, address+", which no document holds")
+	apitest.RequireRefused(t, response, http.StatusBadRequest, code, `"serves"`, address+", which no document holds")
 	if retry := response.Header().Get("Retry-After"); retry != "" {
 		t.Fatalf("%s: Retry-After %q, want none: a retry of a wrong pointer is refused again", name, retry)
 	}
@@ -618,10 +618,10 @@ func TestAnInsertThatDoesNotFitIsRefusedAsBeforeWhileItsPointersDocumentIsOwed(t
 	insert := func() *httptest.ResponseRecorder {
 		return rig.InsertIn(notes, "The notes hold one requirement.", apitest.CheckServing("c1", rig.Address("r1")))
 	}
-	apitest.ExpectRefusal(t, "a check inserted in a requirement while its target's document is owed", insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `"r7"`)
+	apitest.RequireRefused(t, insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `"r7"`)
 
 	rig.Reconcile()
-	apitest.ExpectRefusal(t, "the same insert once indexed", insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `after: "block:r7"`)
+	apitest.RequireRefused(t, insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `after: "block:r7"`)
 }
 
 // A document a project holds points only at a block of itself, so no owed index can defer a write

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -84,7 +85,7 @@ type CreateBroadcastInput struct {
 	IdempotencyKey json.RawMessage `json:"idempotency_key"`
 }
 
-func (s *Server) CreateBroadcast(w http.ResponseWriter, r *http.Request) {
+func (s *Server) CreateBroadcast(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.BroadcastRecovery]) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
@@ -99,12 +100,12 @@ func (s *Server) CreateBroadcast(w http.ResponseWriter, r *http.Request) {
 			"idempotency_key is the Idempotency-Key header, not a body member")
 		return
 	}
-	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs)
+	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs, recovery)
 }
 
-func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
+func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string, recovery core.RecoveryHandle[core.BroadcastRecovery]) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.sendBroadcast(w, r, actor, body, delivery, sessionIDs)
+		s.sendBroadcast(w, r, actor, body, delivery, sessionIDs, recovery)
 	}) {
 		return
 	}
@@ -119,7 +120,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, false)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -138,15 +139,12 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx, _, err := s.ViewerAfterWait(r.Context())
-	if err == nil {
-		visibility, err = s.AgentRosterVisibility(ctx, w, visible, false)
-	}
+	seen, err := s.SeesAgentsAfterWait(r.Context(), w, visible...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	maps.DeleteFunc(sessions, func(sessionID string, _ dispatchenvoy.Session) bool { return !visibility.Seen[sessionID] })
+	maps.DeleteFunc(sessions, func(sessionID string, _ dispatchenvoy.Session) bool { return !seen[sessionID] })
 	targets := resolveBroadcastTargets(requested, delivery, sessions)
 	recipients := make([]BroadcastTarget, 0, len(targets))
 	excluded := make([]core.BroadcastExclusion, 0)
@@ -165,14 +163,14 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 
-	created, events, err := s.WriteBroadcast(r.Context(), actor, body, delivery, recipients, excluded)
+	created, events, committed, err := s.WriteBroadcast(r.Context(), actor, body, delivery, recipients, excluded, recovery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), events...)
+	s.PublishAt(r.Context(), committed, events...)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), created.attachTrees)
-	core.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: created, Excluded: excluded})
+	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: created, Excluded: excluded})
 }
 
 func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]string, error) {
@@ -235,7 +233,7 @@ func (s *Server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: read, Excluded: excluded})
+	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: read, Excluded: excluded})
 }
 
 func (s *Server) withholdHiddenCopies(ctx context.Context, id string) error {
@@ -346,18 +344,19 @@ func (s *Server) WriteBroadcast(
 	body, delivery string,
 	recipients []BroadcastTarget,
 	excluded []core.BroadcastExclusion,
-) (BroadcastRead, []model.Event, error) {
+	recovery core.RecoveryHandle[core.BroadcastRecovery],
+) (BroadcastRead, []model.Event, time.Time, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := HoldRequestKeyUntilBound(ctx, tx); err != nil {
-		return BroadcastRead{}, nil, err
+	if err := recovery.HoldUntilBound(ctx, tx); err != nil {
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	sent := BroadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
 	if err := tx.QueryRow(ctx, `
@@ -365,7 +364,7 @@ func (s *Server) WriteBroadcast(
 		values ($1, $2, $3)
 		returning id::text, created_at
 	`, author, body, delivery).Scan(&sent.ID, &sent.CreatedAt); err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	events := make([]model.Event, 0, len(recipients))
 	sent.Recipients = make([]broadcastRecipient, 0, len(recipients))
@@ -375,13 +374,13 @@ func (s *Server) WriteBroadcast(
 		messageID := uuid.NewString()
 		messageNode, err := conversationkit.PlanMessageNode(ctx, tx, messageID, nil, nil, actor, &target, sent.CreatedAt)
 		if err != nil {
-			return BroadcastRead{}, nil, err
+			return BroadcastRead{}, nil, time.Time{}, err
 		}
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			graphstore.QueueNodes(b, messageNode)
 			return nil
 		}); err != nil {
-			return BroadcastRead{}, nil, err
+			return BroadcastRead{}, nil, time.Time{}, err
 		}
 		message, err := conversationkit.ScanMessage(tx.QueryRow(ctx, `
 			insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position)
@@ -389,15 +388,15 @@ func (s *Server) WriteBroadcast(
 			returning `+conversationkit.MessageColumns+`
 		`, messageID, author, body, target, sent.ID, position))
 		if err != nil {
-			return BroadcastRead{}, nil, err
+			return BroadcastRead{}, nil, time.Time{}, err
 		}
 		if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, message.Body, s.Deps.Origins, message.CreatedAt, nil, nil); err != nil {
-			return BroadcastRead{}, nil, err
+			return BroadcastRead{}, nil, time.Time{}, err
 		}
 		payload := conversationkit.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})
 		payload.ThreadLogins, err = MessageThreadLogins(ctx, tx, message)
 		if err != nil {
-			return BroadcastRead{}, nil, err
+			return BroadcastRead{}, nil, time.Time{}, err
 		}
 		var event model.Event
 		var attempt model.MessageDelivery
@@ -432,7 +431,7 @@ func (s *Server) WriteBroadcast(
 			}, &intentIDs)
 			return nil
 		}); err != nil {
-			return BroadcastRead{}, nil, err
+			return BroadcastRead{}, nil, time.Time{}, err
 		}
 		events = append(events, event)
 		message.Deliveries = []model.MessageDelivery{attempt}
@@ -440,8 +439,8 @@ func (s *Server) WriteBroadcast(
 			SessionID: recipient.sessionID, Message: NewShapedMessage(message, false), Replies: []core.ShapedMessage{},
 		})
 	}
-	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
-		return BroadcastRead{}, nil, err
+	if err := recovery.Bind(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	err = s.Hooks.RunBeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
 		PostKind:  model.IntentPostBroadcast,
@@ -452,10 +451,11 @@ func (s *Server) WriteBroadcast(
 		err = tx.Commit(ctx)
 	}
 	if err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
+	committed := s.Deps.Events.CommitReturned()
 	conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, sent.ID, body)
-	return sent, events, nil
+	return sent, events, committed, nil
 }
 
 func (s *Server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
@@ -467,7 +467,7 @@ func (s *Server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, summaries)
+	routing.WriteJSON(w, http.StatusOK, summaries)
 }
 
 const (
@@ -581,7 +581,7 @@ func (s *Server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *Server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (BroadcastRead, error) {

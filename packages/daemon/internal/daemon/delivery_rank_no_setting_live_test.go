@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
 type rankRoots struct {
@@ -34,7 +35,10 @@ func (p *deliveryRankProof) stillHeld(state api.State, holder scratchIssue) {
 }
 
 func (p *deliveryRankProof) noSettingReader() {
-	board := p.stampedBoard(p.unstampedBranch(), rankSigningKey)
+	board := p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{
+		root: p.root, binary: testbuild.EnvoyBinary(p.t, "./cmd/dispatch"), natsURL: p.broker, log: p.dispatchLog,
+		env: []string{"DISPATCH_SIGNING_KEY=delivery-rank-proof-signing-key"},
+	}))
 	a := board.project("A", 1)
 	proxy := board.dispatchProxy()
 	a.cfg.DispatchURL = proxy.url

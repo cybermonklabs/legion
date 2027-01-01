@@ -5,11 +5,10 @@ sidebar:
   order: 3
 ---
 
-Every issue has one main document, its **spec**, in the Spec view of its Conversation tab. An issue
-can hold other documents too, listed on its Artifacts tab, and a project can hold documents that
+Every issue has one main document, its **spec**, on its Spec tab. An issue can hold other documents too, listed on its Artifacts tab, and a project can hold documents that
 belong to no single issue, on the project's Documents tab. All of them work the same way.
 
-![An issue's Spec view, with the document in the middle and comment threads in the margin](/legion/media/dispatch/issue-spec.png)
+![An issue's Spec tab, with the document in the middle and comment threads in the margin](/legion/media/dispatch/issue-spec.png)
 
 ## Editing
 
@@ -17,7 +16,7 @@ A document is live: you and everyone else with it open edit the same text at the
 see each other's changes as they happen. There is no save button. Dispatch saves what you type as
 you go.
 
-A dot at the end of the row of view buttons shows the document's connection: connecting,
+A dot in the row above the text shows the document's connection: connecting,
 connected, offline, or failed. Point at it to read which. A document left open stays connected
 while nobody types in it: the page renews its presence every 15 to 18 seconds and Dispatch answers
 each renewal (a page that can only read gets an empty answer, since it cannot change who is shown
@@ -83,8 +82,9 @@ The existing send and close keys do not change.
 
 ## Versions
 
-When the text settles, about two seconds after a change, Dispatch records a new version. The
-controls at the end of the Spec view's row of view buttons work with them:
+When the text settles, about two seconds after a change, Dispatch records a new version. It records
+unsaved changes at once when somebody accepts or rejects a suggestion, before the suggestion changes
+the text. The controls above the text on the Spec tab work with them:
 
 - **Version** picks a version to read. An older version is read-only.
 - **Name version** records the current text as a version and asks **What changed?** for a short
@@ -343,8 +343,8 @@ When a document has open ask blocks, a link above its text, such as **2 open dec
 to the next one.
 
 A decision an agent made is a `decision` block in the spec's `## Decisions` part. It asks nothing.
-The issue's Decisions view lists it for your review
-([Issues and projects](/legion/dispatch/issues-and-projects/#the-views-of-the-conversation)).
+The issue's Decisions tab lists it for your review
+([Issues and projects](/legion/dispatch/issues-and-projects/#conversation-spec-verification-plan-and-decisions)).
 
 ## Approvals
 
@@ -450,7 +450,7 @@ The architect can use `dispatch request-approval` to ask the person to approve t
 ## Block links
 
 Every paragraph, list, and other block in a document has a stable link. Put your cursor in a
-block and choose **Copy link to block** in the Spec view's row of view buttons. The link ends in
+block and choose **Copy link to block** above the text on the Spec tab. The link ends in
 `#b-` and the block's id. Opening it scrolls to that block and highlights it briefly. Dispatch
 gives each block its id.
 Markdown an agent writes can name one as `{#id}`. Dispatch stores an id of any length, but a block
@@ -503,6 +503,11 @@ messages. Where the deployment turns it on, it also covers the text files upload
 project, by the first 1 MiB of their latest version. A query needs at least two characters and can be
 up to 1,000. You can use quotes for a phrase, `OR` between words, and `-` before a word to leave it
 out: `"merge queue" -draft`.
+
+A search of more than 150 different words uses 150 of them to find and count matches by keyword:
+words with a digit first, then longer words. The palette and `dispatch search` then say how many
+words were left out. Quoted phrases and excluded words still apply in full, and search by meaning
+still reads the whole text.
 
 A very long text made almost entirely of words that each appear once, such as a list of hundreds
 of kilobytes of identifiers, holds more words than one search index entry can. Search then indexes

@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 func observerStatements() []string { return nil }
@@ -46,6 +48,8 @@ func (*openHooks) configure(*pgxpool.Config) {}
 
 func (*openHooks) forStore() storeHooks { return storeHooks{} }
 
+type GeneratorMarks struct{}
+
 type storeHooks struct{}
 
 func (*storeHooks) largeTable(bound int64) int64 { return bound }
@@ -82,8 +86,10 @@ type dbSamplerHooks struct{}
 
 func (*dbSamplerHooks) afterLoad() {}
 
-func afterUndeclaredRule(context.Context, string, OwnerRule) {}
+func afterUndeclaredRule(context.Context, string, ownerrule.Rule) {}
 
 func sessionStepRows(_ context.Context, rows int) int { return rows }
 
 func afterSessionStep(context.Context, SessionTuplesState) error { return nil }
+
+func keepEntryBeforeDirectPosts(string, RowSecurityTable) {}

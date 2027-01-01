@@ -145,7 +145,7 @@ func (c *receiptCall) try(ctx context.Context) (native.SessionPlaces, error) {
 	}
 	leaves := c.mayLeave(ctx, c.store, c.session, behind, look)
 	at, place, err := c.write(ctx, own.State, facts.Mailboxes[0], own.Record.ContextID, func(record *stores.Session) {
-		forms.LeaveUnfinished(record, leaves, now)
+		forms.LeaveUnfinished(record, says(own.Newest, behind, leaves), now)
 	})
 	if err != nil {
 		return native.SessionPlaces{}, err
@@ -173,12 +173,7 @@ func (c *receiptCall) checkPlaces(ctx context.Context, own lists.State, behind [
 	page := c.store.OpenMailboxPage(own.Mailboxes)
 	var wrong []string
 	for i, each := range at {
-		numbers, err := forms.Numbers(each.Session, each.Record)
-		place := numbers.PlaceFor(i != 0).Seq
-		if err != nil || numbers.MailboxID != own.Mailboxes.Name || place <= newestIn(each) || place < own.Mailboxes.Info.State.FirstSeq {
-			continue
-		}
-		if _, found := c.settings.Walker.One(ctx, page, each.Session, place); found == chains.Foreign || found == chains.Absent || found == chains.Nowhere {
+		if found, err := c.placeIsWrong(ctx, page, each, i != 0); err == nil && found {
 			wrong = append(wrong, each.Session)
 		}
 	}

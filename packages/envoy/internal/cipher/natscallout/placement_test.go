@@ -3,7 +3,6 @@
 package natscallout
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -231,6 +230,25 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 	}
 }
 
+func TestAStepThatIsNotCarriedIsRefused(t *testing.T) {
+	t.Parallel()
+	layouts, err := stepLayouts()
+	require.NoError(t, err)
+	older := maps.Clone(layouts)
+	delete(older, natslayout.StepNative)
+	for step, layout := range layouts {
+		got, refused := carriedLayout(older, step)
+		if step != natslayout.StepNative {
+			require.Nil(t, refused, "%s", step)
+			require.Equal(t, layout, got)
+			continue
+		}
+		require.NotNil(t, refused, "an auth service that does not carry %s answers a server that names it", step)
+		require.Equal(t, "layout_unknown", refused.Label)
+		require.Equal(t, natslayout.Layout{}, got)
+	}
+}
+
 // Each step this release carries places every session in CLIENTS, where no client may publish on
 // catch-up's session subjects (TestNoAdmittedKindPublishesACatchupSession), so a session on native is
 // refused there. With no step tag it is admitted. A session on legacy and a program too old for native,
@@ -277,8 +295,7 @@ func TestASessionOnNativeIsRefusedWhereAStepPlacesItInClients(t *testing.T) {
 // (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
 // a store without a step. Two users are the exception, both placed in the system account: the hold's
 // census user, while the hold row reads held and refused otherwise, and the connection-cut login, which
-// is refused while the row reads held. The session watch, which only a step places, in CLIENTS, is
-// refused session_watch_unplaced.
+// is refused while the row reads held.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
 	kinds := config.NATSServiceKinds()
@@ -286,16 +303,13 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	for _, kind := range kinds {
-		if kind == config.NATSOperator || kind == config.NATSConnectionCut || kind == config.NATSSessionWatch {
+		if kind == config.NATSOperator || kind == config.NATSConnectionCut {
 			continue
 		}
 		t.Run(string(kind), func(t *testing.T) {
 			require.Equal(t, placementAccount, r.account(t, serviceOccupant(kind)))
 		})
 	}
-	t.Run("session-watch", func(t *testing.T) {
-		r.refusedAs(t, "session_watch_unplaced", serviceOccupant(config.NATSSessionWatch))
-	})
 	t.Run("clickhouse", func(t *testing.T) {
 		require.Equal(t, placementAccount, r.account(t, clickHouseOccupant))
 	})
@@ -624,7 +638,6 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	pingWildcard.Publish = []string{"$SYS.REQ.SERVER.PING.*", natsgrant.HoldCensusKick}
 	withoutJsz := census
 	withoutJsz.Publish = []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.*.KICK"}
-	topology := natsgrant.Topology()
 	cut := natsgrant.ConnectionCut()
 	cutWithoutKick := cut
 	cutWithoutKick.Publish = []string{"$SYS.REQ.SERVER.PING.CONNZ"}
@@ -637,12 +650,6 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		grant    natsgrant.Permissions
 		admitted bool
 	}{
-		{"topology-in-callout-account", "", topology, true},
-		{"topology-in-clients", "CLIENTS", topology, true},
-		{"topology-with-its-denies", "", natsgrant.FamilyDeny(topology, natsgrant.FamilyGrantListener), true},
-		{"topology-in-sys", "$SYS", topology, false},
-		{"topology-with-another-system-request", "", with(topology, []string{"$SYS.REQ.USER.AUTH"}, nil), false},
-		{"topology-with-a-system-subscribe", "", with(topology, nil, []string{"$SYS.REQ.USER.AUTH"}), false},
 		{"census-in-sys", "$SYS", census, true},
 		{"census-in-callout-account", "", census, false},
 		{"census-in-clients", "CLIENTS", census, false},
@@ -684,7 +691,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now, nil)
 			if row.admitted {
 				require.Nil(t, refused, "the guard refused %q in %q", row.grant, row.account)
-				require.Equal(t, cmp.Or(row.account, config.GlobalNATSAccount), user.Audience)
+				require.Equal(t, row.account, user.Audience)
 				return
 			}
 			require.NotNil(t, refused, "the guard admitted %q into %s", row.grant, audience(user))
@@ -924,12 +931,13 @@ func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSListener)
 	known := []string{
-		natsgrant.KindClickHouse, natsgrant.KindCatchupCensus, natslayout.KindSession, natslayout.KindStatic,
+		natsgrant.KindClickHouse, natsgrant.KindCatchupCensus, natslayout.KindSession,
+		natslayout.KindStatic, natslayout.KindBackup,
 	}
 	for _, kind := range kinds {
 		known = append(known, string(kind))
 	}
-	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
+	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment, natslayout.StepNative} {
 		layout, err := natslayout.Declared(step, natslayout.Inputs{})
 		require.NoError(t, err)
 		require.NotEmpty(t, layout.Placements, "%s places nothing", step)

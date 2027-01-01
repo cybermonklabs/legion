@@ -1,29 +1,20 @@
-import { ListboxAction } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
+import { ListboxAction, useListbox } from "@legion/design/ui";
 import {
+  type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
   useContext,
-  useEffect,
   useLayoutEffect,
   useRef,
-  useState,
 } from "react";
 
-import { usersQuery } from "../api/queries";
-import { ReferenceReadsHeld } from "../features/refs/reference-reads-held";
-import { inputMethodKey } from "../hooks/inputMethodKey";
 import { foldPerson } from "../lib/fold-person";
 import { textMutedOnSurfaceMuted } from "../theme/shell-classes";
-import {
-  ChoiceRows,
-  choicesMatching,
-  FieldClear,
-  FieldFailure,
-  FieldSearch,
-  useKeptFoot,
-} from "./field-list";
+import { ChoiceRows, FieldClear, FieldFailure, FieldSearch, useKeptFoot } from "./field-list";
 import type { PickManyField, PickOneField } from "./field-menu";
+import { PeopleReads } from "./people-read";
+
+const ROW_KEYS: readonly string[] = ["ArrowDown", "ArrowUp", "Enter"];
 
 function fold(value: string): string {
   return value.trim().toLocaleLowerCase();
@@ -39,15 +30,8 @@ interface Listed {
 
 function useListed(field: PickManyField | PickOneField): Listed {
   const rows = field.kind === "many" ? field.people : undefined;
-  const people = useQuery({
-    ...usersQuery(),
-    enabled: rows !== undefined,
-    subscribed: !useContext(ReferenceReadsHeld),
-  });
-  const { refetch } = people;
-  useEffect(() => {
-    if (rows !== undefined) void refetch({ cancelRefetch: false });
-  }, [refetch, rows]);
+  const usePeople = useContext(PeopleReads);
+  const people = usePeople(rows !== undefined);
   if (field.kind === "one") {
     return {
       error: null,
@@ -67,11 +51,11 @@ function useListed(field: PickManyField | PickOneField): Listed {
     };
   }
   return {
-    error: people.isError ? "Could not load the people list." : null,
-    loading: people.isPending ? "Loading people…" : undefined,
+    error: people.failed ? "Could not load the people list." : null,
+    loading: people.logins === undefined && !people.failed ? "Loading people…" : undefined,
     normalize: foldPerson,
-    options: rows((people.data ?? []).map(({ login }) => login)),
-    retry: () => void refetch(),
+    options: rows(people.logins ?? []),
+    retry: people.retry,
   };
 }
 
@@ -79,15 +63,16 @@ export function FieldChoices({
   close,
   field,
   listId,
+  typed,
 }: {
   readonly close: () => void;
   readonly field: PickManyField | PickOneField;
   readonly listId: string;
+  readonly typed?: string;
 }): ReactNode {
   const listed = useListed(field);
   const many = field.kind === "many";
   const searchable = many && field.searchLabel !== undefined;
-  const [query, setQuery] = useState("");
   const labelOf = (value: string): string =>
     field.kind === "one"
       ? (field.options.find((option) => option.value === value)?.label ?? value)
@@ -96,23 +81,43 @@ export function FieldChoices({
     field.kind === "one"
       ? field.value === value
       : field.selected.some((picked) => listed.normalize(picked) === listed.normalize(value));
-  const visible = choicesMatching(listed.options, labelOf, listed.normalize, query);
-  const firstChosen = listed.options.find(chosen);
-  const [activeValue, setActiveValue] = useState<string | undefined>(firstChosen);
-  const active =
-    activeValue !== undefined && visible.includes(activeValue) ? activeValue : visible[0];
   const optionId = (value: string) => `${listId}-${encodeURIComponent(value)}`;
+  const startQuery = searchable ? typed : undefined;
+  const {
+    active,
+    keys: walk,
+    query,
+    search,
+    setActive,
+    visible,
+  } = useListbox({
+    labelOf,
+    normalize: listed.normalize,
+    onMark: (value) =>
+      document.getElementById(optionId(value))?.scrollIntoView({ block: "nearest" }),
+    onPick: (value) => pick(value),
+    options: listed.options,
+    startOn: startQuery === undefined ? listed.options.find(chosen) : undefined,
+    startQuery,
+  });
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const heldRow = useRef<Element | null>(null);
   useLayoutEffect(() => {
     (input.current ?? list.current)?.focus({ preventScroll: true });
   }, []);
-  const show = (value: string) => {
-    setActiveValue(value);
-    document.getElementById(optionId(value))?.scrollIntoView({ block: "nearest" });
+  useLayoutEffect(() => {
+    const held = heldRow.current;
+    if (held === null || held.isConnected) return;
+    heldRow.current = null;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    (input.current ?? list.current)?.focus({ preventScroll: true });
+  });
+  const noteFocus = ({ target }: FocusEvent<HTMLDivElement>) => {
+    heldRow.current = target.getAttribute("role") === "option" ? target : null;
   };
   const pick = (value: string) => {
-    setActiveValue(value);
+    setActive(value);
     if (field.kind === "one") {
       if (field.value === value) field.onChosenPress?.(value);
       else field.onChange(value);
@@ -128,45 +133,16 @@ export function FieldChoices({
   const picked = field.kind === "many" ? field.selected.length : 0;
   const drawsFoot = useKeptFoot(many, picked);
   const keys = (event: KeyboardEvent<HTMLElement>) => {
-    if (inputMethodKey(event) || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const typing = event.currentTarget === input.current;
-    const at = active === undefined ? -1 : visible.indexOf(active);
-    const step = (by: number) => {
+    if (walk(event, { ends: !typing, space: !typing })) return;
+    if (event.key === "ArrowLeft") {
+      if (typing && query !== "") return;
       event.preventDefault();
-      if (visible.length === 0) return;
-      show(visible[(at + by + visible.length) % visible.length]);
-    };
-    switch (event.key) {
-      case "ArrowDown":
-        step(1);
-        return;
-      case "ArrowUp":
-        step(at === -1 ? 0 : -1);
-        return;
-      case "Home":
-      case "End":
-        if (typing) return;
-        event.preventDefault();
-        if (visible.length > 0)
-          show(event.key === "Home" ? visible[0] : visible[visible.length - 1]);
-        return;
-      case "Enter":
-        event.preventDefault();
-        if (active !== undefined && !event.repeat) pick(active);
-        return;
-      case " ":
-        if (typing) return;
-        event.preventDefault();
-        if (active !== undefined && !event.repeat) pick(active);
-        return;
-      case "ArrowLeft":
-        if (typing && query !== "") return;
-        event.preventDefault();
-        close();
-        return;
-      default:
-        return;
+      close();
+      return;
     }
+    if (ROW_KEYS.includes(event.key) || (!typing && event.key === " ")) event.preventDefault();
   };
   const note =
     listed.error !== null
@@ -185,8 +161,8 @@ export function FieldChoices({
             "aria-describedby": listed.error === null ? undefined : errorId,
             "aria-label": field.searchLabel ?? field.label,
             onChange: (event) => {
-              setQuery(event.target.value);
-              setActiveValue(undefined);
+              search(event.target.value);
+              if (field.kind === "many") field.onQueryChange?.(event.target.value);
             },
             onKeyDown: keys,
             placeholder: field.searchLabel,
@@ -206,6 +182,7 @@ export function FieldChoices({
           className: "outline-none",
           id: `${listId}-options`,
           multiple: many,
+          onFocus: noteFocus,
           onKeyDown: searchable ? undefined : keys,
           ref: list,
           tabIndex: searchable ? undefined : 0,

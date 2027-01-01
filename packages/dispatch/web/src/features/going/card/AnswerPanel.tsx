@@ -3,10 +3,12 @@ import {
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_ERROR_SEARCH_FAILED,
   GOING_ERROR_SERVER_BUSY,
   GOING_ERROR_SERVER_RESTARTED,
 } from "@legion/contracts/going";
-import { Button, KindGlyph } from "@legion/design/ui";
+import { Sign } from "@legion/design/forms";
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
 
@@ -37,6 +39,7 @@ const FAILURE_WORDS: Readonly<Record<string, string>> = {
   [GOING_ERROR_ANSWER_FAILED]: MODEL_UNREACHABLE_WORDS,
   [GOING_ERROR_ANSWER_WITHDRAWN]: ANSWER_WITHDRAWN_WORDS,
   [GOING_ERROR_NO_MODEL_CONFIGURED]: NO_MODEL_WORDS,
+  [GOING_ERROR_SEARCH_FAILED]: "The search for this answer failed.",
   [GOING_ERROR_SERVER_BUSY]: "Dispatch was too busy to finish this answer. Ask again.",
   [GOING_ERROR_SERVER_RESTARTED]: "Dispatch restarted before this answer finished. Ask again.",
 };
@@ -233,7 +236,7 @@ function AnswerBody({
               className={`shrink-0 text-sm ${textMutedOnSurface}`}
               data-testid="going-answer-mark"
             >
-              <KindGlyph kind="agent" />
+              <Sign sign="agent" />
             </span>
             <div
               className={`line-clamp-3 min-w-0 flex-1 ${stale ? textMutedOnSurface : textPrimaryOnSurface}`}

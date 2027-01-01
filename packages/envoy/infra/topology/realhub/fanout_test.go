@@ -35,7 +35,7 @@ func TestFanoutReadersOnARealHub(t *testing.T) {
 		return string(info.Config)
 	}
 	before := logConfig()
-	args := []string{"topology", "apply", "--servers", strings.Join(h.urls, ","), "--seed-file", h.seeds["topology"], "--placement-wait", "30s"}
+	args := []string{"topology", "apply", "--set", "one", "--servers", strings.Join(h.urls, ","), "--seed-file", h.seeds["topology"], "--placement-wait", "30s"}
 	got := runCommand(t, bin.infra, args, cleanEnvironment(), nil)
 	require.Equal(t, 0, got.exit, got.stderr)
 	require.Equal(t, madeLines(), strings.Split(strings.TrimSpace(got.stdout), "\n"))

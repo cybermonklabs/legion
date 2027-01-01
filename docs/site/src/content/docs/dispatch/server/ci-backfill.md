@@ -3,9 +3,9 @@ title: CI backfill
 ---
 
 `envoy-dispatch ci-backfill` reads from GitHub the CI of each head whose CI record holds no row or is not whole, and publishes what it reads for the [CI intake](/legion/dispatch/server/ci-intake/) to apply.
-It reads the head and the former heads of each open pull request, and the head of each pull request merged in the last 30 days.
+It reads the head and the former heads of each open pull request, the head of each pull request merged in the last 30 days, and the newest merged commit of each open issue in each repository, however old that commit is.
 It lists those heads once, when it starts, and skips a head that has become whole by the time it reaches it (`ci-backfill: head whole before read`).
-It reads the heads of the open pull requests first, and [permits `ci-lane serve`](#the-order-and-when-a-run-is-complete) once it has read them.
+It reads first the heads of the open pull requests and the merged commits that open issues need, and [permits `ci-lane serve`](#the-order-and-when-a-run-is-complete) once it has read them.
 It writes no table of the record.
 With [`--compare`](#comparing-the-record-with-github) it reads nothing into the record, and names each place where the record differs from GitHub.
 The server never runs it: run it as a Kubernetes Job, as [Starting a run](#starting-a-run) says.
@@ -36,35 +36,54 @@ In each installation a full run reads in this order, in each group from new to o
 
 1. the heads of the open pull requests;
 
-2. the heads of the merged pull requests whose issue is still open;
+2. for each open issue, the newest commit that it merged in each repository, which is the one that the issue's checks read: a pull request that the issue only links counts too;
 
 3. the heads of the other merged pull requests;
 
 4. the former heads of the open pull requests.
 
-Once the first group is read in every installation, the run waits until the CI intake has applied the answers.
+Once the first two groups are read in every installation, the run waits until the CI intake has applied the answers.
 Then it records the full backfill of the activation, which [`ci-lane serve`](/legion/dispatch/server/ci-lane/) asks for, and prints:
 
 ```
-ci-backfill: complete: every head of an open pull request is read, and `ci-lane serve --generation <N>` is permitted; the run goes on with the other heads
+ci-backfill: complete: every head of an open pull request is read, and the newest merged commit of each open issue in each repository, so `ci-lane serve --generation <N>` is permitted; the run goes on with the other heads
+ci-backfill: open heads: <n> read, <m> not whole, <r> with a suite running now
+ci-backfill: needed by open issues: <n> merged commits, <m> not whole, <r> with a suite running now
+ci-backfill: head still not whole: <owner/name> <sha>: <reason> (needed by <KEY>, <KEY>)
 ```
 
+`<m>` counts the commits that the record does not hold whole although the run read them.
+A check there reads unread after the switch, so the last line names each of them, why it is not whole, and the open issues that need it.
+To read one such commit again, or one that no group holds, use [`--head`](#reading-one-commit).
+
 An installation goes on with its other groups without waiting for that, and nothing that happens there takes the record back.
-Until the run has reached a merged commit, a check there reads unread, so an issue that needs it cannot close.
+Until the run has reached a commit of the third group, a check there reads unread, which holds back only an issue that is opened again or that links the pull request later.
 An unread commit never counts as passed.
 
-A read that failed, or an installation that the run stopped, in the first group prevents the record: the run prints `ci-backfill: not complete: <n> heads of open pull requests were not read, so this run records no full backfill`, and goes on.
+A read that failed, or an installation that the run stopped, in the first two groups prevents the record: the run prints `ci-backfill: not complete: <n> heads of open pull requests were not read, <k> merged commits that open issues need were not read, so this run records no full backfill`, and goes on.
 Run it again.
 
 These do not prevent it, and the run names each commit:
 
 - GitHub answers 404 for the repository or the commit, or 422 with `No commit found for SHA` for the commit (`ci-backfill: GitHub answers not found: <owner/name> <sha>: …`); any other 422 is a read that failed;
 
-- the head is still not whole after the read (`ci-backfill: head still not whole: <owner/name> <sha>`);
+- the head is still not whole after the read (`ci-backfill: head still not whole: <owner/name> <sha>: <reason>`), also where GitHub answers 404;
 
 - the head has more than 10 pages of statuses (`ci-backfill: head's status list stopped at 10 pages: <owner/name> <sha>`).
 
-With `--statuses-only` the run records no full backfill.
+With `--statuses-only` or `--head` the run records no full backfill.
+
+GitHub's list of a commit's workflow runs gives only the newest attempt of a run that was started again.
+So the run also reads each earlier attempt of such a run, and which check runs the newest attempt holds.
+Without them a check that failed and then passed would stay unread.
+
+## Reading one commit
+
+`envoy-dispatch ci-backfill --head <owner/name>@<sha>` reads one commit as a full run does, however old it is, and whether or not a pull request or an issue needs it.
+It takes the 40 digits of the commit and no other flag, and it permits nothing.
+Use it after the switch where an issue cannot close because a check reads unread: at a commit that the full run named as not whole, and at a commit that no run listed, such as the merged commit of an issue that was closed during the backfill and is opened again.
+A commit that is whole is not read again.
+What GitHub no longer holds, such as a commit in a deleted repository, this cannot repair either: the check then needs a result that a person or an agent records.
 
 ## Starting a run
 
@@ -98,6 +117,8 @@ What follows `--args --` is the run's own arguments, the only values to fill in:
 
 - `--statuses-only`, to repair by hand after a recorded lane gap whose loss the repair could name;
 
+- `--head <owner/name>@<sha>` alone, to [read one commit](#reading-one-commit);
+
 - `--compare` alone, to [compare the record with GitHub](#comparing-the-record-with-github).
 
 `kubectl create` prints the Job's name, `job.batch/dispatch-ci-backfill-<suffix>`.
@@ -118,7 +139,7 @@ Choose the hours in which the installations' own use is lowest, because the run 
 The run sends at most one request a second for each installation.
 It waits for an installation's reset while the installation has used a share of its limit in the running hour, whoever used it:
 
-- 50 % or more, before a request for the head of an open pull request;
+- 50 % or more, before a request for the head of an open pull request or for a merged commit that an open issue needs;
 
 - 40 % or more, before a request for any other head.
 
@@ -130,7 +151,7 @@ Every request it sends carries `User-Agent: envoy-dispatch-ci-backfill`.
 The run's answers go to the stream that webhooks come in on, `ENVOY_NOTIFICATIONS`, which refuses every new message at its byte limit.
 So before each head and each request the run asks NATS how many bytes that stream holds, and at 55% of the limit it stops every installation, with `ci-backfill: <owner>: the stream of the answers holds <bytes> of its <limit> bytes, and a backfill stops at 55 %`.
 That is below the 60% at which the repair of lost objects stops ([CI repair](/legion/dispatch/server/ci-repair/)), because nobody waits for a backfill.
-The run then exits 1, and records no full backfill if heads of open pull requests are left.
+The run then exits 1, and records no full backfill if heads of the first two groups are left.
 Run it again once the stream has room, which comes only as messages reach 72 hours: the next run reads the heads that are still not whole.
 
 ## The last line
@@ -144,7 +165,7 @@ ci-backfill: started <RFC 3339>, last call <RFC 3339 or none>, <l> heads listed,
 
 `<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them whose read the run began; `<s>` counts those that it skipped because they had come to read whole since the listing.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
-The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
+A full run reads the status list to its end, and `--statuses-only` until it has seen every context the record holds at the head, or to its end where the record holds none, both at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
 
 After an activation of the CI lane, the record holds what it cannot prove was made after the activation.
 A stored fact counts as made after only when GitHub's time for it is more than 5 minutes past the activation's time:
@@ -182,6 +203,17 @@ So a rerun that the record lacks is a difference, also where it ended as the run
 A result that only one side has is a difference too.
 So is a result that the record does not know for certain: the line then names the gap, such as `unresolved` or `suite_short`, or `unread` for a head of which the record holds no check.
 A suite that is still running at GitHub too is no difference, also where it has no check run yet, such as that of a workflow that waits for an approval.
+
+GitHub's list (`statusCheckRollup`) leaves out every check of a workflow run that was started by hand (`workflow_dispatch`), and the record keeps them.
+So a check of such a run that only the record has is no difference.
+It is one where GitHub has completed the suite and the record still has the check as not completed.
+A gap of such a check is a difference too, and the check then also counts as not compared.
+The run prints how many it did not compare at a head:
+
+```
+ci-backfill: not compared: <owner/name> #<number> <sha>: <m> checks of runs started by hand
+```
+
 The run reads each head that differs once more a minute later, from both sides, because its event can still be on the way, and prints only what differs then:
 
 ```
@@ -211,7 +243,7 @@ Then it prints what the delivery receipts say was lost since the latest activati
 The last line counts the heads:
 
 ```
-ci-backfill: compared: <n> heads read, <e> heads equal, <r> of them with a suite running now, <d> heads different, <u> heads GitHub did not answer, <c> GitHub calls
+ci-backfill: compared: <n> heads read, <e> heads equal, <r> of them with a suite running now, <d> heads different, <u> heads GitHub did not answer, <m> checks of runs started by hand not compared, <c> GitHub calls
 ```
 
 A head that was not read is named, counts among the heads that GitHub did not answer, and never counts as equal.

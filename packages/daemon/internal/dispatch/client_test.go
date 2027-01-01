@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -674,6 +675,65 @@ func TestTheRoutersNoRouteAnswerReadsTheSameInEitherForm(t *testing.T) {
 				t.Fatalf("NoRouteAtV2 of the answer %s (%v) = %v, want %v", tc.file, err, got, tc.noRoute)
 			}
 		})
+	}
+}
+
+// A report in the workflow snapshot names the time Dispatch received it only from a Dispatch that
+// sends received_at: the snapshot of an older Dispatch has no such key, and the daemon reads the time
+// as absent, never as a zero time. A receipt without the time, such as the daemon builds for an
+// import, encodes no received_at key, so a Dispatch that predates the key reads no new field.
+func TestAReportsReceiptTimeIsAbsentInTheSnapshotOfAnOlderDispatch(t *testing.T) {
+	t.Parallel()
+	received := time.Date(2026, 12, 31, 23, 50, 1, 123456000, time.UTC)
+	const older = `{"id":"7f1c1d52-5a0e-4f4e-9d41-0b6e2d1c3a10","issue":"ACME-1","run":"2b0c6f0e-8f57-4a39-a3b1-5c4c0e9d7f21",` +
+		`"launch":1,"session":"session-tester","status":"accepted","summary":"Test recorded","body":"{}","commit":"abc1234"}`
+	for _, tc := range []struct {
+		name   string
+		report string
+		want   *time.Time
+	}{
+		{name: "an older Dispatch", report: older},
+		{name: "a Dispatch that sends received_at", report: strings.TrimSuffix(older, "}") +
+			`,"received_at":"` + received.Format(time.RFC3339Nano) + `"}`, want: &received},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/ACME-1/workflow" {
+					t.Errorf("the daemon called %s %s, want GET /api/v2/issues/ACME-1/workflow", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				writeJSON(t, w, json.RawMessage(`{"issue":"ACME-1","project":"ACME","revision":3,"open":true,`+
+					`"attempts":[{"id":"2b0c6f0e-8f57-4a39-a3b1-5c4c0e9d7f21","task":"test","current":true,"report":`+tc.report+`}]}`))
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+
+			snapshot, err := client.WorkflowSnapshot(t.Context(), "ACME-1")
+			if err != nil {
+				t.Fatalf("the daemon reads the workflow snapshot: %v", err)
+			}
+			if len(snapshot.Attempts) != 1 || snapshot.Attempts[0].Report == nil || snapshot.Attempts[0].Report.ID != "7f1c1d52-5a0e-4f4e-9d41-0b6e2d1c3a10" {
+				t.Fatalf("the daemon reads the attempts %+v, want the one attempt with its report", snapshot.Attempts)
+			}
+			got := snapshot.Attempts[0].Report.ReceivedAt
+			switch {
+			case tc.want == nil && got != nil:
+				t.Fatalf("the daemon reads received_at %s from a report with none, want it absent", got.Format(time.RFC3339Nano))
+			case tc.want != nil && (got == nil || !got.Equal(*tc.want)):
+				t.Fatalf("the daemon reads received_at %v, want %s", got, tc.want.Format(time.RFC3339Nano))
+			}
+		})
+	}
+
+	encoded := mustJSON(t, report.Receipt{ID: "7f1c1d52-5a0e-4f4e-9d41-0b6e2d1c3a10", Issue: "ACME-1", Status: report.Accepted})
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(encoded), &keys); err != nil {
+		t.Fatal(err)
+	}
+	if value, present := keys["received_at"]; present {
+		t.Fatalf("a receipt without its receipt time encodes received_at %s, want no such key: %s", value, encoded)
 	}
 }
 
@@ -1544,7 +1604,7 @@ func TestClientBoundsEveryCall(t *testing.T) {
 	defer server.Close()
 
 	var requestDeadline, sentAt time.Time
-	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		requestDeadline, _ = request.Context().Deadline()
 		sentAt = time.Now()
 		return http.DefaultTransport.RoundTrip(request)

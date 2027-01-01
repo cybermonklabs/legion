@@ -1,11 +1,11 @@
-import { KindGlyph } from "../ui/KindGlyph";
 import { initialsOf } from "./initials";
+import { Sign } from "./Sign";
 import type { PersonValue } from "./types";
 
 const SIZES = {
-  small: "size-5 text-xs",
-  medium: "size-8 text-xs",
-  large: "size-9 text-sm",
+  small: "size-5 text-xs leading-5",
+  medium: "size-8 text-xs leading-8",
+  large: "size-9 text-sm leading-9",
 } as const;
 
 export interface PersonAvatarProps {
@@ -22,18 +22,21 @@ export function PersonAvatar({ value, size = "small", solid = false }: PersonAva
   const agent = value.kind === "agent";
   const name = personName(value);
   const photo = name !== undefined && !agent ? value.avatarUrl : undefined;
-  const letters = name === undefined ? undefined : initialsOf(name);
+  const initials = name === undefined ? undefined : initialsOf(name);
+  const letters = photo === undefined ? (initials ?? (agent ? undefined : "?")) : undefined;
+  const drawing =
+    letters === undefined
+      ? "grid place-items-center"
+      : `block text-center wrap-anywhere ${agent ? "" : "px-px"}`;
   return (
     <span
       aria-hidden="true"
-      className={`grid shrink-0 place-content-center place-items-center overflow-hidden font-semibold whitespace-nowrap select-none ${SIZES[size]} ${agent ? "rounded-md" : "rounded-full"} ${solid ? "bg-page-ink text-page-paper" : "bg-surface-muted-strong text-text-muted"}`}
+      className={`shrink-0 overflow-hidden font-semibold select-none ${SIZES[size]} ${drawing} ${agent ? "rounded-md" : "rounded-full"} ${solid ? "bg-page-ink text-page-paper" : "bg-surface-muted-strong text-text-muted"}`}
       data-person-avatar=""
     >
-      {photo !== undefined ? (
-        <img alt="" className="size-full object-cover" src={photo} />
-      ) : (
-        (letters ?? (agent ? <KindGlyph kind="agent" /> : "?"))
-      )}
+      {letters}
+      {letters === undefined && photo === undefined && <Sign sign="agent" />}
+      {photo !== undefined && <img alt="" className="size-full object-cover" src={photo} />}
     </span>
   );
 }

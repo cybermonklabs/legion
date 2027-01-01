@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 const LargeArgumentBytesForTest = largeArgumentBytes
@@ -30,6 +32,32 @@ func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {
 // ServerTriggersForTest names the triggers that the key fill knows from a running server alone, by their table, each with the
 // table to which it adds rows.
 func ServerTriggersForTest() map[string]map[string]string { return serverTriggers }
+
+// RowSecurityClosingSQLForTest renders the key stamps and the row policies that the named tables get once a migration closes them.
+func RowSecurityClosingSQLForTest(names ...string) (string, error) {
+	classes := maps.Clone(RowSecurityClasses)
+	for _, name := range names {
+		table := classes[name]
+		table.Unkeyed, table.Activated = false, true
+		classes[name] = table
+	}
+	var closing strings.Builder
+	for _, name := range names {
+		if len(classes[name].Parents) != 0 {
+			stamp, err := classes.stampSQL(name)
+			if err != nil {
+				return "", err
+			}
+			closing.WriteString(stamp)
+		}
+		policies, err := rowSecurityPolicySQL(classes, name)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&closing, "drop policy if exists %s on %s;\n%s", openRolePolicy.Name, pgx.Identifier{"public", name}.Sanitize(), policies)
+	}
+	return closing.String(), nil
+}
 
 func CountedArgumentBytesForTest(arg any) int {
 	counted, _ := knownArgumentBytes(arg, 0)
@@ -307,6 +335,7 @@ func SessionUseStatementsForTest() (limit, known, record string) {
 type openHooks struct {
 	budget          *int
 	idle            *time.Duration
+	applicationName *string
 	largeTableBytes *int64
 	extraMigrations fs.FS
 	retired         []string
@@ -323,6 +352,13 @@ func WithPoolBudget(budget int) OpenOption {
 // for one every fifth of it, though no more often than every second.
 func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) { options.hooks.idle = &idle }
+}
+
+// WithApplicationName selects the root connection identity after DSN, environment and service
+// expansion, which each separate pool puts before its own name (separateConfig). An empty value
+// clears that identity, and each separate pool then goes by its own name alone.
+func WithApplicationName(application string) OpenOption {
+	return func(options *openOptions) { options.hooks.applicationName = &application }
 }
 
 func (h *openHooks) check(failed error) error {
@@ -356,6 +392,9 @@ func (h *openHooks) configure(config *pgxpool.Config) {
 		config.MaxConnIdleTime = *h.idle
 		config.HealthCheckPeriod = max(*h.idle/5, time.Second)
 	}
+	if h.applicationName != nil {
+		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "application_name", *h.applicationName)
+	}
 }
 
 var productionPoolSizes = PoolLimits{
@@ -365,7 +404,7 @@ var productionPoolSizes = PoolLimits{
 	GitHubGraphQLBulk: githubGraphQLLanePoolSize, GitHubGraphQLTargeted: githubGraphQLLanePoolSize,
 }
 
-var minimumPoolSizes = PoolLimits{Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+var minimumPoolSizes = PoolLimits{Shared: sharedPartFloor + systemPartFloor, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + eventWakesPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections + IndexBuildConnections
 
@@ -387,9 +426,9 @@ func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 // 2, and the lease pool at 4 below the lease callers its roles declare, whose callers take turns
 // (LeaseCallers.Complete). Three lease connections already avoid a deadlock: each of the two
 // intakes' take-overs holds one and needs a second. The fourth lets them finish while a long leased
-// pass, such as the key fill, keeps one. The shared pool's minimum, 3, is the pool its setting's
-// floor opens in every process, and the background index builds' pool is never scaled
-// (unscaledConnections).
+// pass, such as the key fill, keeps one. The shared pool's minimum is the pool its setting's floor
+// opens in every process, the floors of its two parts together, and the background index builds'
+// pool is never scaled (unscaledConnections).
 func ScaledPoolSizes(budget int) (PoolLimits, error) {
 	least := MinBudget()
 	if budget < least {
@@ -496,5 +535,16 @@ func (p *Pool) Reset() {
 		if pool != nil {
 			pool.Reset()
 		}
+	}
+}
+
+// KeyFillStepsToBeginAgain names the steps of the key fill that begin again once a server has run that records no session's
+// use: they add an agent's project to its words in somebody else's item.
+func KeyFillStepsToBeginAgain() []string {
+	return []string{
+		"agent_sessions", "agent_sessions_projects", "agent_sessions_keys", "session_titles_writer",
+		"comment_deliveries_error_author", "comment_deliveries_error_receipts",
+		"message_deliveries_error_author", "message_deliveries_error_receipts",
+		"definitions_answer_author",
 	}
 }

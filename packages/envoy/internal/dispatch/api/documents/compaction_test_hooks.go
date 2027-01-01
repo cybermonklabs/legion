@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type forceCompactionInput struct {
@@ -46,5 +47,5 @@ func (s *Server) forceCompaction(w http.ResponseWriter, r *http.Request) {
 		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, result)
+	routing.WriteJSON(w, http.StatusOK, result)
 }

@@ -1,5 +1,20 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
-import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
+import {
+  type Actor,
+  type ArchitectureSource,
+  type CommentWithTrees,
+  type DispatchEvent,
+  type DisplayTree,
+  type GraphEdge,
+  type GraphReferences,
+  type Issue,
+  type IssueDetails,
+  MAX_ISSUE_ADVANCES,
+  MAX_ISSUE_BLOCKERS,
+  type MessageWithTrees,
+  type ReferenceTargets,
+  type UserState,
+} from "@legion/contracts";
 import {
   type InfiniteData,
   QueryClient,
@@ -11,7 +26,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
@@ -20,31 +34,18 @@ import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { eventRefreshTargets } from "../../api/event-refresh";
+import { accessChangeReads, eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
 import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
-import type {
-  Actor,
-  ArchitectureSource,
-  CommentWithTrees,
-  DispatchEvent,
-  DisplayTree,
-  GraphEdge,
-  GraphReferences,
-  Issue,
-  IssueDetails,
-  MessageWithTrees,
-  ReferenceTargets,
-  UserState,
-} from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { pageFailedText } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
@@ -68,8 +69,7 @@ import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
-import { userPreferenceStorageKey } from "../shell/userPreference";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
@@ -482,64 +482,72 @@ test("the blocked-by editor stays open on a refusal and says what Dispatch refus
   }
 });
 
-test("a blocked-by save the reader stopped says it may have been saved, and Save sends it anew", async () => {
-  const user = userEvent.setup();
-  const { patchIssue, restore } = stubIssueApi();
-  patchIssue.mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
-  const { queryClient, unmount } = renderDetails();
+test.each(lateEndings)(
+  "a blocked-by save %s says it may have been saved, and Save sends it anew",
+  async (_ending, { end, stopped }) => {
+    const user = userEvent.setup();
+    const { patchIssue, restore } = stubIssueApi();
+    patchIssue.mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    );
+    const { queryClient, unmount } = renderDetails();
 
-  try {
-    await user.click(
-      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
-    );
-    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
-    await user.paste("CORE-9");
-    jest.useFakeTimers();
-    const held = userOnFakeClock();
-    await held.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
-    await stopTheLateWrite(queryClient);
-    const stoppedLine = screen.getByRole("alert");
-    expect(stoppedLine.textContent).toBe(
-      stoppedWriteNote("what CORE-1 waits on", "saved", {
-        anew: "Saving again sends what the box holds now as a new write.",
-      })
-    );
-    expect(stoppedLine, "the stopped sentence is not marked as the page's words").toHaveAttribute(
-      "data-page-chrome"
-    );
-    expect(stoppedLine, "the stopped sentence is marked as Dispatch's words").not.toHaveAttribute(
-      "data-author-text"
-    );
-    expect(
-      (screen.getByLabelText("Issues CORE-1 waits on") as HTMLInputElement).value,
-      "the stopped list is no longer in the box"
-    ).toBe("CORE-9");
+    try {
+      await user.click(
+        await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+      );
+      await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+      await user.paste("CORE-9");
+      jest.useFakeTimers();
+      const held = userOnFakeClock();
+      await held.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
+      await end(queryClient, patchIssue);
+      const stoppedLine = screen.getByRole("alert");
+      expect(stoppedLine.textContent).toBe(
+        stoppedWriteNote("what CORE-1 waits on", "saved", {
+          anew: "Saving again sends what the box holds now as a new write.",
+          stopped,
+        })
+      );
+      expect(stoppedLine, "the stopped sentence is not marked as the page's words").toHaveAttribute(
+        "data-page-chrome"
+      );
+      expect(stoppedLine, "the stopped sentence is marked as Dispatch's words").not.toHaveAttribute(
+        "data-author-text"
+      );
+      expect(
+        (screen.getByLabelText("Issues CORE-1 waits on") as HTMLInputElement).value,
+        "the stopped list is no longer in the box"
+      ).toBe("CORE-9");
 
-    const stoppedKey = patchIssue.mock.calls[0]?.[2].key;
-    const made = patchIssue.mock.calls.length;
-    const saved = Promise.withResolvers<Issue>();
-    patchIssue.mockImplementation(() => saved.promise);
-    await held.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(made + 1));
-    expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { blocked_by: ["CORE-9"] }, keyedAttempt);
-    expect(
-      patchIssue.mock.calls.at(-1)?.[2].key,
-      "Save asked the stopped save again under its key"
-    ).not.toBe(stoppedKey);
-    await act(async () =>
-      saved.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-9"], needs: ["CORE-9"] }))
-    );
-    await waitFor(() =>
-      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
-    );
-  } finally {
-    realClock();
-    unmount();
-    restore();
+      const stoppedKey = patchIssue.mock.calls[0]?.[2].key;
+      const made = patchIssue.mock.calls.length;
+      const saved = Promise.withResolvers<Issue>();
+      patchIssue.mockImplementation(() => saved.promise);
+      await held.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(made + 1));
+      expect(patchIssue).toHaveBeenLastCalledWith(
+        "CORE-1",
+        { blocked_by: ["CORE-9"] },
+        keyedAttempt
+      );
+      expect(
+        patchIssue.mock.calls.at(-1)?.[2].key,
+        "Save asked the stopped save again under its key"
+      ).not.toBe(stoppedKey);
+      await act(async () =>
+        saved.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-9"], needs: ["CORE-9"] }))
+      );
+      await waitFor(() =>
+        expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+      );
+    } finally {
+      realClock();
+      unmount();
+      restore();
+    }
   }
-});
+);
 
 test("a blocked-by save that fails without Dispatch's answer says the page's line in the page's words", async () => {
   const user = userEvent.setup();
@@ -790,6 +798,8 @@ test("closing Development hides its rows and keeps the repository box's refused 
     await user.paste("acme");
 
     const development = screen.getByRole("button", { name: MARGIN_SECTION_NAMES.development });
+    expect(development.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+    expect(development.closest("h2")?.textContent).toBe(MARGIN_SECTION_NAMES.development);
     await user.click(development);
     expect(development).toHaveAttribute("aria-expanded", "false");
     expect(box(), "a closed Development still shows the repository's box").toBeNull();
@@ -2098,6 +2108,33 @@ test.each(PAGED_LISTS)(
   }
 );
 
+test("Blocks drops its issues when the reader's access changes, then draws as many as the reader had opened, with the focus on the same one", async () => {
+  const user = userEvent.setup();
+  const restoreReads = stubManyEntries();
+  const queryClient = detailsQueryClient();
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER, queryClient);
+  const row = () => detailsRow(PROPERTY_LABELS.blocks);
+  const issues = () => within(row()).queryAllByRole("link");
+
+  try {
+    await waitFor(() => expect(issues()).toHaveLength(PAGE_SIZE));
+    await user.click(within(row()).getByRole("button", { name: SHOW_MORE }));
+    expect(issues()).toHaveLength(2 * PAGE_SIZE);
+    const focused = issues()[32];
+    act(() => focused?.focus());
+
+    act(() => refreshQueries(queryClient, accessChangeReads));
+    await waitFor(() => expect(issues(), "the old issues stayed").toHaveLength(0));
+    expect(row().contains(document.activeElement), "the focus left the row").toBe(true);
+    await waitFor(() => expect(issues().length).toBeGreaterThan(0), { timeout: 5_000 });
+    expect(issues(), "the row folded back to its first issues").toHaveLength(2 * PAGE_SIZE);
+    expect(document.activeElement?.textContent).toBe(focused?.textContent ?? "");
+  } finally {
+    unmount();
+    restoreReads();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("Referenced by's control is in the page's ink, opens the list and reads the count", async () => {
   const user = userEvent.setup();
@@ -2465,6 +2502,37 @@ test("Referenced by's control keeps the number it named while the list is closed
     expect(details.margin()).toBe(referencedByControlName(45));
     expect(details.page).toHaveBeenCalledTimes(1);
     expect(details.count).toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
+  }
+});
+
+test("a closed Referenced by drops its number when the reader's access changes and names the new one without a press, though the first read of it fails", async () => {
+  const details = countedReferencedBy();
+  const change = () => act(() => refreshQueries(details.queryClient, accessChangeReads));
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    await waitFor(() => expect(details.readsOut()).toBe(0));
+    await details.toggle();
+    expect(details.margin()).toBe(referencedByControlName(45));
+
+    const offline = details.holdCount();
+    details.list.rows = CITING_COMMENTS.slice(0, 30);
+    change();
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(undefined)));
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    await act(async () => offline.reject(readFailure()));
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    change();
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(30)), {
+      timeout: 5_000,
+    });
+    details.readCountAlone();
+    expect(details.readsOut(), "an event reads the count of a closed list").toBe(0);
+    expect(details.count).toHaveBeenCalledTimes(3);
+    expect(details.page, "the closed list read its rows").toHaveBeenCalledTimes(1);
   } finally {
     details.restore();
   }
@@ -4495,50 +4563,54 @@ test("a repository refused because the issue closed is said without Retry", asyn
   }
 });
 
-test("a stopped repository pick offers its Retry while the issue is open, and says it is closed once it is", async () => {
-  const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  patchIssue.mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
-  const { queryClient, unmount } = renderDetails();
+test.each(lateEndings)(
+  "a repository pick %s offers its Retry while the issue is open, and says it is closed once it is",
+  async (_ending, { end, stopped }) => {
+    const user = userEvent.setup();
+    const { getIssue, patchIssue, restore } = stubIssueApi();
+    patchIssue.mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    );
+    const { queryClient, unmount } = renderDetails();
 
-  try {
-    await user.click(
-      await screen.findByRole("button", {
-        name: repoTextControlName("CORE-1", { resolvedRepo: null, words: CONTROL_NAME_WORDS }),
-      })
-    );
-    await user.click(await screen.findByRole("combobox", { name: repoControlName("CORE-1") }));
-    await user.paste("acme/web");
-    jest.useFakeTimers();
-    await userOnFakeClock().keyboard("{Enter}");
-    await stopTheLateWrite(queryClient);
-    const row = detailsRow(PROPERTY_LABELS.repository);
-    expect(within(row).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the repository of CORE-1", "saved", {
-        method: "PATCH",
-        stopped: new SendStoppedError(),
-      })
-    );
-    expect(within(row).queryByRole("button", { name: CONTROL_LABELS.retry })).not.toBeNull();
+    try {
+      await user.click(
+        await screen.findByRole("button", {
+          name: repoTextControlName("CORE-1", { resolvedRepo: null, words: CONTROL_NAME_WORDS }),
+        })
+      );
+      await user.click(await screen.findByRole("combobox", { name: repoControlName("CORE-1") }));
+      await user.paste("acme/web");
+      jest.useFakeTimers();
+      await userOnFakeClock().keyboard("{Enter}");
+      await end(queryClient, patchIssue);
+      const row = detailsRow(PROPERTY_LABELS.repository);
+      expect(within(row).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the repository of CORE-1", "saved", {
+          method: "PATCH",
+          stopped,
+        })
+      );
+      expect(within(row).queryByRole("button", { name: CONTROL_LABELS.retry })).not.toBeNull();
 
-    drawIssue(getIssue, queryClient, closedIssue);
-    expect(
-      within(row).getByRole("alert").textContent,
-      "the stopped pick's line on a closed issue offers a Retry the row does not draw"
-    ).toBe(
-      stoppedWriteNote("the repository of CORE-1", "saved", {
-        anew: "The issue is closed, so the repository cannot be saved again.",
-      })
-    );
-    expect(within(row).queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
-  } finally {
-    realClock();
-    unmount();
-    restore();
+      drawIssue(getIssue, queryClient, closedIssue);
+      expect(
+        within(row).getByRole("alert").textContent,
+        "the stopped pick's line on a closed issue offers a Retry the row does not draw"
+      ).toBe(
+        stoppedWriteNote("the repository of CORE-1", "saved", {
+          anew: "The issue is closed, so the repository cannot be saved again.",
+          stopped,
+        })
+      );
+      expect(within(row).queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
+    } finally {
+      realClock();
+      unmount();
+      restore();
+    }
   }
-});
+);
 
 function OtherWrites({ issue: details }: { issue: IssueDetails }): ReactNode {
   const writes: IssueHeaderWrites = useIssueHeaderWrites(
@@ -4599,7 +4671,7 @@ function RetitleThenStart({ issue: details }: { issue: IssueDetails }): ReactNod
       >
         Retitle it from the header
       </button>
-      <button onClick={() => writes.pickStatus("in_progress")} type="button">
+      <button onClick={() => writes.requestStatus("in_progress")} type="button">
         Start it from the header
       </button>
     </>
@@ -5391,49 +5463,56 @@ test("a parent Dispatch refuses is said in the Parent row with Dispatch's reason
   }
 });
 
-test("a stopped parent save says it can be saved anew while the issue is open, and that it is closed once it is", async () => {
-  const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  patchIssue.mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
-  const { queryClient, unmount } = renderDetails();
+test.each(lateEndings)(
+  "a parent save %s says it can be saved anew while the issue is open, and that it is closed once it is",
+  async (_ending, { end, stopped }) => {
+    const user = userEvent.setup();
+    const { getIssue, patchIssue, restore } = stubIssueApi();
+    patchIssue.mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    );
+    const { queryClient, unmount } = renderDetails();
 
-  try {
-    await screen.findByText(PROPERTY_LABELS.parent, { selector: "[data-page-chrome]" });
-    await user.click(
-      within(detailsRow(PROPERTY_LABELS.parent)).getByRole("button", {
-        name: CONTROL_LABELS.set_parent,
-      })
-    );
-    await user.click(await screen.findByLabelText(PROPERTY_LABELS.parent));
-    await user.paste("CORE-9");
-    jest.useFakeTimers();
-    await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.save_parent }));
-    await stopTheLateWrite(queryClient);
-    const line = () =>
-      detailsRow(PROPERTY_LABELS.parent).querySelector(`#${PARENT_ERROR_ID}`)?.textContent;
-    expect(line()).toBe(
-      stoppedWriteNote("the new parent", "saved", {
-        anew: "Saving it again sends it as a new write.",
-      })
-    );
+    try {
+      await screen.findByText(PROPERTY_LABELS.parent, { selector: "[data-page-chrome]" });
+      await user.click(
+        within(detailsRow(PROPERTY_LABELS.parent)).getByRole("button", {
+          name: CONTROL_LABELS.set_parent,
+        })
+      );
+      await user.click(await screen.findByLabelText(PROPERTY_LABELS.parent));
+      await user.paste("CORE-9");
+      jest.useFakeTimers();
+      await userOnFakeClock().click(
+        screen.getByRole("button", { name: CONTROL_LABELS.save_parent })
+      );
+      await end(queryClient, patchIssue);
+      const line = () =>
+        detailsRow(PROPERTY_LABELS.parent).querySelector(`#${PARENT_ERROR_ID}`)?.textContent;
+      expect(line()).toBe(
+        stoppedWriteNote("the new parent", "saved", {
+          anew: "Saving it again sends it as a new write.",
+          stopped,
+        })
+      );
 
-    drawIssue(getIssue, queryClient, closedIssue);
-    expect(
-      line(),
-      "the stopped save's line on a closed issue offers a save the row does not draw"
-    ).toBe(
-      stoppedWriteNote("the new parent", "saved", {
-        anew: "The issue is closed, so the parent cannot be saved again.",
-      })
-    );
-  } finally {
-    realClock();
-    unmount();
-    restore();
+      drawIssue(getIssue, queryClient, closedIssue);
+      expect(
+        line(),
+        "the stopped save's line on a closed issue offers a save the row does not draw"
+      ).toBe(
+        stoppedWriteNote("the new parent", "saved", {
+          anew: "The issue is closed, so the parent cannot be saved again.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      unmount();
+      restore();
+    }
   }
-});
+);
 
 test("a route Dispatch refuses is said in the Messages go to row with Dispatch's reason and Retry", async () => {
   const user = userEvent.setup();
@@ -5476,48 +5555,57 @@ test("a route Dispatch refuses is said in the Messages go to row with Dispatch's
   }
 });
 
-test("a route save the reader stopped says in its row that it may have been saved, not that it failed, and that the issue is closed once it is", async () => {
-  const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  const route = "role:legion-controller-core";
-  patchIssue.mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
-  const { queryClient, unmount } = renderDetails();
-
-  try {
-    await user.click(await screen.findByRole("button", { name: "Messages default to no route" }));
-    await user.click(await screen.findByLabelText(PROPERTY_LABELS.route));
-    await user.paste(route);
-    jest.useFakeTimers();
-    await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.save_route }));
-    await stopTheLateWrite(queryClient);
-    expect(within(rowAt("route")).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("this change to the issue", "saved", {
-        anew: "Retry sends what the field holds now as a new write.",
-      })
+test.each(lateEndings)(
+  "a route save %s says in its row that it may have been saved, not that it failed, and that the issue is closed once it is",
+  async (_ending, { end, stopped }) => {
+    const user = userEvent.setup();
+    const { getIssue, patchIssue, restore } = stubIssueApi();
+    const route = "role:legion-controller-core";
+    patchIssue.mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
     );
-    expect(
-      within(rowAt("route")).queryByRole("button", { name: CONTROL_LABELS.retry }),
-      "the sentence names a Retry the row does not offer"
-    ).not.toBeNull();
+    const { queryClient, unmount } = renderDetails();
 
-    drawIssue(getIssue, queryClient, closedIssue);
-    expect(
-      within(rowAt("route")).getByRole("alert").textContent,
-      "the stopped save's line on a closed issue names a Retry the row does not draw"
-    ).toBe(
-      stoppedWriteNote("this change to the issue", "saved", {
-        anew: "The issue is closed, so the route cannot be saved again.",
-      })
-    );
-    expect(within(rowAt("route")).queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
-  } finally {
-    realClock();
-    unmount();
-    restore();
+    try {
+      await user.click(await screen.findByRole("button", { name: "Messages default to no route" }));
+      await user.click(await screen.findByLabelText(PROPERTY_LABELS.route));
+      await user.paste(route);
+      jest.useFakeTimers();
+      await userOnFakeClock().click(
+        screen.getByRole("button", { name: CONTROL_LABELS.save_route })
+      );
+      await end(queryClient, patchIssue);
+      expect(within(rowAt("route")).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("this change to the issue", "saved", {
+          anew: "Retry sends what the field holds now as a new write.",
+          stopped,
+        })
+      );
+      expect(
+        within(rowAt("route")).queryByRole("button", { name: CONTROL_LABELS.retry }),
+        "the sentence names a Retry the row does not offer"
+      ).not.toBeNull();
+
+      drawIssue(getIssue, queryClient, closedIssue);
+      expect(
+        within(rowAt("route")).getByRole("alert").textContent,
+        "the stopped save's line on a closed issue names a Retry the row does not draw"
+      ).toBe(
+        stoppedWriteNote("this change to the issue", "saved", {
+          anew: "The issue is closed, so the route cannot be saved again.",
+          stopped,
+        })
+      );
+      expect(
+        within(rowAt("route")).queryByRole("button", { name: CONTROL_LABELS.retry })
+      ).toBeNull();
+    } finally {
+      realClock();
+      unmount();
+      restore();
+    }
   }
-});
+);
 
 test("the refused route's Retry keeps the focus while the save is out and refused again, and hands it to the row's control once the route lands", async () => {
   const user = userEvent.setup();

@@ -3,9 +3,9 @@
 # release is built by a build job, which runs the dependencies' code (install, pack, build, test,
 # smoke) and holds no write scope and no secret, and published by a publish job, which holds the
 # credentials and runs no dependency code: only release-push.sh, git, gh, jq, sha256sum, skopeo,
-# npm view and npm publish and a handful of pinned actions, with no cache restored and the deploy
-# key only in the env of the steps that push. (release.yaml's one publish job publishes the
-# packages of its build jobs, one after another.)
+# npm view and npm publish and a handful of pinned actions, with no cache restored and no deploy
+# key. (release.yaml's one publish job publishes the packages of its build jobs, one after
+# another.)
 # This check pins that shape, so a later edit cannot undo it quietly:
 #
 # 1. A credentialed job — one whose `permissions` grants contents, id-token, attestations,
@@ -15,9 +15,7 @@
 #    `env:` included, names the deploy key, `secrets.DEPLOY_KEY` or by index
 #    `secrets['DEPLOY_KEY']`, in any casing (GitHub resolves `secrets.deploy_key` too) —
 #    (a) runs no dependency code, (b) uses only the actions on CREDENTIALED_USES below, (c) sets
-#    `cache-mode: none`, and (d) names the deploy key only as `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`
-#    in the step-level `env:` of a step that runs only the checkout's `release-push.sh push-pin`.
-#    A workflow or job `env:` would expose the key to other steps.
+#    `cache-mode: none`, and (d) names the deploy key nowhere: no step of a release needs it.
 # 2. A build job — one that runs dependency code — holds none of those five write scopes and no
 #    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
 #    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
@@ -37,8 +35,8 @@
 #    release-production with queue: max and cancel-in-progress: false; pending releases keep their
 #    slots. Each signer's job 'publish' holds a queue of its own with the same settings
 #    (release-publish-worker, release-publish-listener, release-publish-infra) for its exact-tag
-#    guard and the writes that move a shared name: npm's latest, the release pin and the Listener's
-#    latest image. The worker's publish_worker holds release-publish-legion with the same
+#    guard and the writes that move a shared name: npm's latest and the Listener's latest image.
+#    The worker's publish_worker holds release-publish-legion with the same
 #    settings, because two release runs can publish at once (see the two push groups below): its
 #    second exact-tag guard and the Legion version tag and release after it are separate steps, so
 #    without that queue a run could publish a lower version from a newer commit between them. The
@@ -222,13 +220,11 @@ CHECKOUT = Path.cwd().resolve()
 
 # What makes a job credentialed: one of these scopes, or the deploy key's name anywhere in it, by
 # dot or by index (`secrets.DEPLOY_KEY`, `secrets['DEPLOY_KEY']`, `secrets["DEPLOY_KEY"]`), in any
-# casing, as GitHub resolves it. The env key `DEPLOY_KEY` the allowed site carries stays exact:
-# release-push.sh reads `$DEPLOY_KEY`.
+# casing, as GitHub resolves it.
 WRITE_SCOPES = ("contents", "id-token", "attestations", "actions", "packages")
 DEPLOY_KEY_REF = re.compile(
     r"secrets\s*(\.\s*DEPLOY_KEY\b|\[\s*['\"]DEPLOY_KEY['\"]\s*\])", re.IGNORECASE
 )
-DEPLOY_KEY_VALUE = re.compile(r"\$\{\{\s*secrets\.DEPLOY_KEY\s*\}\}", re.IGNORECASE)
 RELEASE_PUSH = ".github/scripts/release-push.sh"
 NOT_DEPENDENCY_SCRIPTS = (
     RELEASE_PUSH,
@@ -244,7 +240,7 @@ NOT_DEPENDENCY_SCRIPTS = (
 )
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
-KEY_STEP = "only the checkout's release-push.sh push-pin"
+NO_KEY = "no job may hold the deploy key"
 WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, PROVIDER, BACKFILL, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
@@ -544,27 +540,6 @@ def texts_of(node, path=(), line=0) -> list[tuple[tuple, int, str]]:
     return texts
 
 
-def deploy_key_step(run: str) -> bool:
-    commands = commands_of(run)
-    if len(commands) != 1:
-        return False
-    command, *args = commands[0]
-    return (
-        any(command == anchor + RELEASE_PUSH for anchor in WORKSPACE_ANCHORS)
-        and args[:1] == ["push-pin"]
-    )
-
-
-def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
-    """Allow the key only in the env of the step that advances the release pin."""
-    if len(path) != 4 or path[0] != "steps" or path[2:] != ("env", "DEPLOY_KEY"):
-        return False
-    if not DEPLOY_KEY_VALUE.fullmatch(text.strip()):
-        return False
-    run = steps[path[1]].get("run")
-    return isinstance(run, str) and deploy_key_step(run)
-
-
 def describe(step: Mapping, index: int) -> str:
     if isinstance(step.get("name"), str):
         return f"step '{step['name']}'"
@@ -709,15 +684,12 @@ def check_job(
                 problem(
                     site_file(key_path, path), line,
                     f"job '{name}' is handed every secret, secrets.DEPLOY_KEY among them, by its "
-                    f"caller's '{INHERIT}'; the deploy key may appear only as 'DEPLOY_KEY: "
-                    f"${{{{ secrets.DEPLOY_KEY }}}}' in the env of a step whose run calls {KEY_STEP}",
+                    f"caller's '{INHERIT}'; {NO_KEY}",
                 )
-            elif not deploy_key_allowed(steps, key_path, text):
+            else:
                 problem(
                     site_file(key_path, path), line,
-                    f"job '{name}' names secrets.DEPLOY_KEY at {describe_site(steps, key_path)}; "
-                    f"the deploy key may appear only as 'DEPLOY_KEY: ${{{{ secrets.DEPLOY_KEY }}}}' "
-                    f"in the env of a step whose run calls {KEY_STEP}",
+                    f"job '{name}' names secrets.DEPLOY_KEY at {describe_site(steps, key_path)}; {NO_KEY}",
                 )
 
     if dependency:
@@ -944,7 +916,9 @@ def check_job_guard(path: Path, name: str, job: Mapping, line: int, required: tu
 
 
 CREDENTIAL_FREE_BUILDS = {
-    "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build",
+    "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "codex_envoy_build",
+    "pi_cipher_build", "claude_code_cipher_build", "codex_cipher_build",
+    "claude_code_dispatch_build", "codex_dispatch_build",
     "worker_image", "worker_image_test", "dist_build", "envoy_image_build", "envoy_image_test",
     "merge_window_docker", "intake_receiver_docker", "envoy_archive_build",
     "infra_check", "infra_build", "nats_hub_build", "postgres_fixture_build", "postgres_fixture_test", "loadtest_image_build",
@@ -1203,7 +1177,7 @@ def public_write(step: Mapping) -> bool:
         command = words[0].rsplit("/", 1)[-1]
         if command in {"release-create.sh", "release-publish-npm.sh", "release-publish-index.sh"}:
             return True
-        if command == "release-push.sh" and len(words) > 1 and words[1] in {"release", "push-pin", "add-asset"}:
+        if command == "release-push.sh" and len(words) > 1 and words[1] in {"release", "add-asset"}:
             return True
         if words[:2] == ["npm", "publish"] or words[:3] == ["gh", "release", "create"]:
             return True
@@ -1305,7 +1279,9 @@ def check_postgres_signer() -> None:
 
 
 SIGNER_PREFIXES = {
-    WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "legion-v"),
+    WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "codex-envoy-v",
+             "pi-cipher-v", "claude-code-cipher-v", "codex-cipher-v",
+             "claude-code-dispatch-v", "codex-dispatch-v", "legion-v"),
     LISTENER: ("legion-envoy-v",), INFRA: ("envoy-infra-v", "envoy-infra-aws-v"),
 }
 LEGION_QUEUE = "release-publish-legion"
@@ -1334,15 +1310,15 @@ def in_group(item: Mapping, name: str) -> bool:
 
 
 def shared_write(step: Mapping) -> bool:
-    """A write that moves a name every run shares: npm's latest (an npm publish), the release pin
-    (release-push.sh push-pin), the files of a release that is already public (release-push.sh
-    add-asset), or an image's latest tag, in a command or in an action's inputs."""
+    """A write that moves a name every run shares: npm's latest (an npm publish), the files of a
+    release that is already public (release-push.sh add-asset), or an image's latest tag, in a
+    command or in an action's inputs."""
     run = str(step.get("run", ""))
     for words in commands_of(run):
         command = words[0].rsplit("/", 1)[-1]
         if command == "release-publish-npm.sh" or words[:2] == ["npm", "publish"]:
             return True
-        if command == "release-push.sh" and len(words) > 1 and words[1] in {"push-pin", "add-asset"}:
+        if command == "release-push.sh" and words[1:2] == ["add-asset"]:
             return True
     inputs = step.get("with") if isinstance(step.get("with"), Mapping) else {}
     return ":latest" in run or any(":latest" in str(value) for value in inputs.values())
@@ -1440,7 +1416,13 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
                 (("@sjawhar/pi-envoy", "pi-envoy-v"), "pi_envoy"),
                 (("@sjawhar/pi-legion", "pi-legion-v"), "pi_legion"),
                 (("@sjawhar/pi-dispatch", "pi-dispatch-v"), "pi_dispatch"),
-                (("@sjawhar/claude-envoy", "@sjawhar/codex-envoy", "claude-envoy-v"), "claude"),
+                (("@sjawhar/claude-envoy", "claude-envoy-v"), "claude"),
+                (("@sjawhar/codex-envoy", "codex-envoy-v"), "codex"),
+                (("@sjawhar/pi-cipher", "pi-cipher-v"), "pi_cipher"),
+                (("@sjawhar/claude-code-cipher", "claude-code-cipher-v"), "claude_code_cipher"),
+                (("@sjawhar/codex-cipher", "codex-cipher-v"), "codex_cipher"),
+                (("@sjawhar/claude-code-dispatch", "claude-code-dispatch-v"), "claude_code_dispatch"),
+                (("@sjawhar/codex-dispatch", "codex-dispatch-v"), "codex_dispatch"),
             ):
                 if any(marker in run for marker in markers):
                     output = family
@@ -1459,7 +1441,7 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
 
 def check_release_calls() -> None:
     shapes = {
-        "publish": (WORKER, ["legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "worker_image"]),
+        "publish": (WORKER, ["legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "codex_envoy_build", "pi_cipher_build", "claude_code_cipher_build", "codex_cipher_build", "claude_code_dispatch_build", "codex_dispatch_build", "worker_image"]),
         "envoy_publish": (LISTENER, ["envoy_image_build", "merge_window_docker", "intake_receiver_docker", "envoy_archive_build"]),
         "infra_publish": (INFRA, ["infra_check", "infra_build", "nats_hub_build", "postgres_fixture_build"]),
     }
@@ -1482,11 +1464,6 @@ def check_release_calls() -> None:
 
 
 def check_production() -> None:
-    signer_secrets = {
-        LISTENER: ("DEPLOY_KEY",),
-        INFRA: (),
-        WORKER: (),
-    }
     publishing_scopes = {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}
     for path, events in {
         RELEASE: {"push", "workflow_dispatch"},
@@ -1502,20 +1479,15 @@ def check_production() -> None:
         if set(triggers_of(doc)) != events:
             problem(path, doc.lines.get("on", 1),
                     f"producer may only declare these triggers: {', '.join(sorted(events))}")
-        if path in signer_secrets and "concurrency" in doc:
+        if path in SIGNER_QUEUES and "concurrency" in doc:
             problem(path, doc.lines["concurrency"], "a signer must not take another workflow slot")
         if path in (LISTENER, WORKER):
             on = doc.get("on", doc.get(True))
             call = on.get("workflow_call") if isinstance(on, Mapping) else None
-            declared = call.get("secrets") if isinstance(call, Mapping) else None
-            expected = {name: {"required": True} for name in signer_secrets[path]} or None
-            if declared != expected:
-                message = (
-                    "the Listener must require its named release secrets" if path == LISTENER
-                    else "the worker must not declare release secrets"
-                )
-                problem(path, doc.lines.get("on", 1), message)
-        if path in signer_secrets:
+            if isinstance(call, Mapping) and call.get("secrets") is not None:
+                signer = "the Listener" if path == LISTENER else "the worker"
+                problem(path, doc.lines.get("on", 1), f"{signer} must not declare release secrets")
+        if path in SIGNER_QUEUES:
             check_signer(path)
         if path == INFRA:
             check_postgres_signer()
@@ -1627,17 +1599,13 @@ def check_production() -> None:
                 problem(path, job.lines.get("concurrency", 1), f"job '{name}' must not hold a signer's queue; each signer's job 'publish' alone holds its own, and the worker's publish_worker alone holds {LEGION_QUEUE}")
             if in_group(job, RELEASE_GROUP):
                 problem(path, job.lines.get("concurrency", 1), f"job '{name}' must not hold the group of release.yaml's runs, which only a whole run holds")
-            for signer, names in signer_secrets.items():
+            for signer in SIGNER_QUEUES:
                 if not uses.lower().endswith(f"/{signer}"):
                     continue
                 callers = {RELEASE}
                 if signer == INFRA:
                     callers.add(PROVIDER)
-                expected = {name: f"${{{{ secrets.{name} }}}}" for name in names}
-                if names and job.get("secrets") != expected:
-                    problem(path, job.lines.get("secrets", job.lines.get("uses", 1)),
-                            f"job '{name}' must pass exactly the Listener release secrets by name")
-                if not names and "secrets" in job:
+                if "secrets" in job:
                     problem(path, job.lines.get("secrets", job.lines.get("uses", 1)),
                             f"job '{name}' must pass no release secrets to this signer")
                 # The Listener call includes artifact read because GitHub validates the skipped

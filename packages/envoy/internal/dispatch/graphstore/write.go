@@ -139,10 +139,14 @@ func Counting(write Uncaused, appended *int64) Uncaused {
 	return write
 }
 
+// UncausedTuple is a tuple of a write whose event is not written yet. Derived marks a fact that the
+// server draws from a text or from the removal of a document. It is stated as the tables' owner, since the writer may not
+// see its other end.
 type UncausedTuple struct {
 	Tuple
 	LegacyFromCause bool
 	KeepsCause      bool
+	Derived         bool
 }
 
 func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
@@ -183,8 +187,8 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 
 func uncausedConversation(write Uncaused) error {
 	for _, node := range write.Nodes {
-		if IsConversationKind(node.Kind) {
-			return conversationOutsideWrite(node.Kind, node.ID, "an uncaused write")
+		if IsConversationKind(node.Type.Kind()) {
+			return conversationOutsideWrite(node.Type.Kind(), node.ID, "an uncaused write")
 		}
 	}
 	for _, held := range write.Tuples {
@@ -202,7 +206,7 @@ func conversationOutsideWrite(kind, id, how string) error {
 func heldTuplesRead(held []UncausedTuple) bool {
 	for index := range held {
 		tuple := &held[index].Tuple
-		if tuple.Changes || readInWritePhase(tuple.Kind, tuple.FromKind, tuple.ToKind, tuple.ToID) {
+		if tuple.Changes || readInWritePhase(tuple.Name(), tuple.FromKind, tuple.ToKind, tuple.ToID) {
 			return true
 		}
 	}
@@ -259,8 +263,31 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		tuples: len(write.Tuples), tuple: stated,
 		nodes: write.Nodes, mark: write.mark, baseAt: write.baseAt,
 		cause: &event, sentinel: write.sentinel, appended: write.appended,
-		run: b.Run(), changes: changes,
+		run: b.Run(), changes: changes, derived: func(index int) bool { return write.Tuples[index].Derived },
 	})
+}
+
+func actorNodes(nodes []Node) (others, actors []Node) {
+	if !slices.ContainsFunc(nodes, func(node Node) bool { return isActor(node.Type.Kind()) }) {
+		return nodes, nil
+	}
+	for _, node := range nodes {
+		if isActor(node.Type.Kind()) {
+			actors = append(actors, node)
+		} else {
+			others = append(others, node)
+		}
+	}
+	return others, actors
+}
+
+func isActor(kind string) bool { return kind == KindPerson || kind == KindSession }
+
+var personLinkKinds = []LinkKind{LinkAliasOf, LinkAnsweredBy, LinkAuthoredBy, LinkDecidedBy, LinkKeptBy, LinkRemovedBy}
+
+func actorFact(tuple Tuple) bool {
+	return isActor(tuple.FromKind) ||
+		isActor(tuple.ToKind) && (tuple.Kind == LinkFollowedBy || slices.Contains(personLinkKinds, tuple.Kind))
 }
 
 const (
@@ -327,6 +354,14 @@ func BaseAttributeValues(columns ...[len(baseAttributes)]string) string {
 }
 
 func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple func(index int) Tuple) {
+	others, actors := actorNodes(nodes)
+	queueNodeRows(b, others, mark, stated, tuple)
+	if len(actors) > 0 {
+		store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) { queueNodeRows(b, actors, mark, stated, tuple) })
+	}
+}
+
+func queueNodeRows(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple func(index int) Tuple) {
 	if len(nodes) == 0 {
 		return
 	}
@@ -431,7 +466,7 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		}
 		for index := range nodes {
 			node := &nodes[index]
-			skip := ownedAttributes(own, node.Kind, node.ID)
+			skip := ownedAttributes(own, node.Type.Kind(), node.ID)
 			restates[index], states[index] = node.Restates, skip != 0
 			if keepsCause {
 				keeps[index], skips[index] = node.KeepsCause, skip
@@ -450,7 +485,7 @@ func blockDocuments(nodes []Node) []string {
 	named := map[string]struct{}{}
 	for index := range nodes {
 		document, _, ok := strings.Cut(nodes[index].ID, "#")
-		if nodes[index].Kind != blockKind || !ok {
+		if nodes[index].Type.Kind() != blockKind || !ok {
 			continue
 		}
 		if _, held := named[document]; !held {
@@ -551,16 +586,16 @@ func storedState(held, written string, restates bool) string {
 
 func valueTupleOf(node Node, attribute, value string) Tuple {
 	return Tuple{
-		FromKind: node.Kind, FromID: node.ID, Kind: attribute,
+		FromKind: node.Type.Kind(), FromID: node.ID, Attribute: attribute,
 		ToKind: KindValue, ToID: value,
 		At: node.MadeAt, Who: node.MadeBy, SourceEvent: node.SourceEvent, Asserted: true,
 	}
 }
 
 func AttributeTuples(node Node) ([]Tuple, error) {
-	carried, err := carriedValues(node.Supertag, node.Attributes)
+	carried, err := carriedValues(node.Type.Supertag(), node.Attributes)
 	if err != nil {
-		return nil, fmt.Errorf("state the attributes of node %s/%s: %w", node.Kind, node.ID, err)
+		return nil, fmt.Errorf("state the attributes of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 	}
 	tuples := make([]Tuple, 0, len(carried))
 	for _, attribute := range slices.Sorted(maps.Keys(carried)) {

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,6 +30,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -78,7 +80,7 @@ func (state *startupState) exitBoot() {
 	state.cancel()
 	state.stopEarlyHTTP()
 	if state.stopping.registration != nil {
-		deregisterAfterDrain(state.stopping.registration)()
+		deregisterAfterDrain(clock.Real(), state.stopping.registration)(time.Now().Add(deregisterTimeout))
 	}
 	closeAccessLines(state.accessLines, accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
@@ -106,20 +108,15 @@ func (state *startupState) registerBeforeLoops() bool {
 }
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
-	registration, err := joinRegistry(state.ctx, state.database, processes.Instance{
-		Commit:             buildCommit,
-		DashboardBuild:     state.release.DashboardBuild,
-		SigningKeys:        state.signingKey.Fingerprints(),
-		SchemaVersion:      pmdoc.SchemaVersion(),
-		SchemaCreatable:    pmdoc.SchemaCreatable(),
-		EmbedderIdentity:   state.embedderIdentity(),
-		FileStore:          state.fileStore != nil,
-		MergeableReadSince: state.mergeableReadSince,
-	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
-	if err == nil {
-		registrationTestHooks(registration)
-	}
-	return registration, err
+	return registrationTestHooks(joinRegistry(state.ctx, state.database, processes.Instance{
+		Commit:           buildCommit,
+		DashboardBuild:   state.release.DashboardBuild,
+		SigningKeys:      state.signingKey.Fingerprints(),
+		SchemaVersion:    pmdoc.SchemaVersion(),
+		SchemaCreatable:  pmdoc.SchemaCreatable(),
+		EmbedderIdentity: state.embedderIdentity(),
+		FileStore:        state.fileStore != nil,
+	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe))
 }
 
 func (state *startupState) embedderIdentity() string {
@@ -155,11 +152,6 @@ func (state *startupState) prepareServer() {
 			state.stopGitHubRate()
 			state.exitBoot()
 		}
-	}
-	if moved, refused, err := background.DeliveryChanges.Move(ctx); err != nil {
-		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's moves take them", "error", err)
-	} else if moved > 0 || refused {
-		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved, "rest_waits_for_the_lock", refused)
 	}
 	runner.startJob(jobListenerHub, func() { state.listenerHub.Run(ctx) })
 	runner.startJob(jobEventWakes, func() { state.logWaker.Run(ctx) })
@@ -297,6 +289,16 @@ func (state *startupState) serve() {
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
+	sendLastStamps := startCommitStamps(ctx, clock.Real(), runner, state.broker.Delivery(), database.Pool)
+	deregister := deregisterAfterDrain(clock.Real(), registration)
+	var exitDeadline time.Time
+	beginStop := func(by time.Time) {
+		exitDeadline = by
+		state.beginStop(by)
+	}
+	afterDrain := func() {
+		deregisterBeside(func() { sendLastStamps(exitDeadline) }, func() { deregister(exitDeadline) })
+	}
 	ciInstance.set(registration.ID)
 	state.embeddingStopped = state.startEmbeddingQueue()
 	runner.startJob(jobSearchCoverageReport, func() {
@@ -309,9 +311,6 @@ func (state *startupState) serve() {
 	runner.startJob(jobRegistryPrune, func() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})
-	if !boot.MigrateStep {
-		state.startAnnouncer()
-	}
 	state.awaitPrivateProjects()
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
@@ -327,8 +326,8 @@ func (state *startupState) serve() {
 			state.startTextTreeFill()
 		}
 		state.startMeaningVectorIndexBuild()
-		state.startAnnouncer()
 	}
+	state.startAnnouncer()
 	var repairWorkers sync.WaitGroup
 	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
 		Deps: appCtx.APIDeps(), people: state.people, canRevoke: signIn != nil,
@@ -351,13 +350,30 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), state.beginStop,
-		state.planShutdown(&repairWorkers, deregisterAfterDrain(registration)))
+	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), beginStop,
+		state.planShutdown(&repairWorkers, afterDrain))
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		state.stopping.wait(jobs[jobGitHubRatePublisher].name, state.stopGitHubRate)
 		state.exit(1)
+	}
+}
+
+func deregisterBeside(sendLast, deregister func()) {
+	var sending sync.WaitGroup
+	sending.Go(sendLast)
+	deregister()
+	sending.Wait()
+}
+
+func startCommitStamps(ctx context.Context, c clock.Clock, runner *jobRunner, delivery *events.LiveDelivery, pool *store.Pool) (sendLast func(by time.Time)) {
+	stopped := runner.startTrackedJob(jobCommitStamps, func() { delivery.Run(ctx, pool) })
+	return func(by time.Time) {
+		waitForJob(stopped)
+		sending, cancel := c.WithDeadline(context.WithoutCancel(ctx), by)
+		defer cancel()
+		delivery.SendLast(sending, pool)
 	}
 }
 

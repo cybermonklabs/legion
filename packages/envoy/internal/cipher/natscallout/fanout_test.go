@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"encoding/base64"
 	"maps"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
@@ -80,7 +82,9 @@ func TestFanoutAsksItsLoginAndAnswersDispatchOnARealHub(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	dispatchSeed, dispatchKey := testnats.User(t)
 	dispatch := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
-	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: dispatchKey, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe})
+	adminSeed, adminKey := testnats.User(t)
+	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: dispatchKey, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	settings := serviceSettings(t, url, keys)
 	settings.Services = fanoutLogins(t)
 	now := time.Now()
@@ -105,6 +109,26 @@ func TestFanoutAsksItsLoginAndAnswersDispatchOnARealHub(t *testing.T) {
 	login, err := store.Request(natsgrant.LoginSubject, nil, testwait.UntilGiveUp(t))
 	require.NoError(t, err)
 	require.Contains(t, string(login.Data), "fanout")
+
+	admin, err := testnats.ConnectSeed(t, url, adminSeed)
+	require.NoError(t, err)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream(nats.MaxWait(testwait.UntilGiveUp(t)))
+	require.NoError(t, err)
+	agents, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.LegionAgentBucket, Storage: nats.MemoryStorage})
+	require.NoError(t, err)
+	_, err = agents.Put("session.ses_a", []byte("its entry"))
+	require.NoError(t, err)
+	const entry = "$KV." + bus.LegionAgentBucket + ".session.ses_a"
+	read, err := store.Request("$JS.API.STREAM.MSG.GET.KV_"+bus.LegionAgentBucket, []byte(`{"last_by_subj":"`+entry+`"}`), testwait.UntilGiveUp(t))
+	require.NoError(t, err)
+	require.Contains(t, string(read.Data), base64.StdEncoding.EncodeToString([]byte("its entry")))
+	require.NoError(t, store.Publish(entry, []byte("another entry")))
+	require.NoError(t, store.FlushTimeout(testwait.UntilGiveUp(t)))
+	require.ErrorIs(t, store.LastError(), nats.ErrPermissionViolation)
+	stands, err := agents.Get("session.ses_a")
+	require.NoError(t, err)
+	require.Equal(t, "its entry", string(stands.Value()))
 
 	answering, err := connect("fanout-answer", "token")
 	require.NoError(t, err)

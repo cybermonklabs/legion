@@ -13,7 +13,7 @@ import (
 
 func (s *Server) listIssueAskThreadsV2(w http.ResponseWriter, r *http.Request) {
 	seen := func(ctx context.Context, tx store.Tx, key string) (context.Context, *model.Viewer, error) {
-		ctx, err := access.SeenIssueV2(ctx, tx, key)
+		ctx, err := access.SeenIssueV2(ctx, tx, core.StepPath{"key": key})
 		if err != nil {
 			return ctx, nil, err
 		}

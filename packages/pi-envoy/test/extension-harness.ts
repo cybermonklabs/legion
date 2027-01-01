@@ -136,6 +136,7 @@ const configVariables = [
   "XDG_CONFIG_HOME",
   "ENVOY_TOKEN",
   "ENVOY_TOKEN_FILE",
+  "ENVOY_NATIVE_NATS_URL",
   "NATS_NKEY_SEED",
   "NATS_NKEY_SEED_FILE",
   "NATS_AUTH",
@@ -208,6 +209,7 @@ function setUpRow(): void {
   delete process.env.ENVOY_MACHINE_ID;
   delete process.env.ENVOY_MACHINE_LABEL;
   delete process.env.LEGION_ROLE_PROFILE;
+  delete process.env.LEGION_ROLE;
   delete process.env.ENVOY_SESSION_ROLE;
   delete process.env.ENVOY_SESSION_ROLE_SESSION;
   resetSessionRoleLoggedForTests();
@@ -339,6 +341,7 @@ async function tearDownRow(): Promise<void> {
 export function useExtensionHarness(): void {
   restoreEnvironment([
     "LEGION_ROLE_PROFILE",
+    "LEGION_ROLE",
     ...rowSetVariables,
     "ENVOY_MACHINE_ID",
     "ENVOY_MACHINE_LABEL",
@@ -367,7 +370,10 @@ export async function withPacedReads(
 ): Promise<void> {
   const spent = Object.getOwnPropertyDescriptor(RecordLoopSlice.prototype, "spent");
   if (spent === undefined) throw new Error("the harness gave a record slice no spent time");
-  Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => true });
+  Object.defineProperty(RecordLoopSlice.prototype, "spent", {
+    configurable: true,
+    get: () => true,
+  });
   if (next !== undefined) {
     Object.defineProperty(RecordLoopSlice.prototype, "next", { configurable: true, value: next });
   }
@@ -387,15 +393,33 @@ export function createPi(
   clipboardState.error = options.clipboardError;
   const host = createStandInHost({ zod: options.zod });
   let manager: SessionContext["sessionManager"] | undefined;
+  let open: { context: SessionContext; ended: boolean } | undefined;
   const lines: object[] = [];
   const write = (entry: object): void => {
     lines.push(listEntry(manager?.getSessionId() ?? "", entry));
+  };
+  const endWithRow = (event: string, context: SessionContext | undefined): void => {
+    if (open !== undefined) {
+      if (event === "session_shutdown") open.ended = true;
+      else if (event === "session_start" || event === "session_switch") open.ended = false;
+      if (context?.sessionManager !== undefined) open.context = context;
+      return;
+    }
+    if (event === "session_shutdown" || context?.sessionManager === undefined) return;
+    if (fromEndedRow()) return;
+    const session = { context, ended: false };
+    open = session;
+    rowShutdown(async () => {
+      const shutdown = host.handlers.get("session_shutdown");
+      if (!session.ended && shutdown !== undefined) await shutdown({}, session.context);
+    });
   };
   const pi: typeof host.pi = {
     ...host.pi,
     on: (event, handler) =>
       host.pi.on(event, async (data, context) => {
         manager = context?.sessionManager ?? manager;
+        endWithRow(event as string, context);
         if ((event as string) === "message_end") write(writtenLine(data));
         return await handler(data, context);
       }),

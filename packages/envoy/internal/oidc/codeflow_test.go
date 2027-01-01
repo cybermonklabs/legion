@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -391,7 +392,7 @@ func TestCodeFlowRefreshKeepsTimeoutWhileReadingBody(t *testing.T) {
 			releaseHeaders, headersReturned := make(chan struct{}), make(chan struct{})
 			gate := testwait.Context(t)
 			base := restarted.refreshClient.Transport
-			restarted.refreshClient.Transport = bodyHoldRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			restarted.refreshClient.Transport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				trace := &httptrace.ClientTrace{GotFirstResponseByte: func() {
 					select {
 					case <-releaseHeaders:
@@ -428,10 +429,6 @@ func TestCodeFlowRefreshKeepsTimeoutWhileReadingBody(t *testing.T) {
 		})
 	}
 }
-
-type bodyHoldRoundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f bodyHoldRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestCodeFlowAuthenticatesAtTheTokenEndpointAsTheDiscoveryDocumentLists(t *testing.T) {
 	basic, form := []string{"client_secret_basic"}, []string{"client_secret_post"}
