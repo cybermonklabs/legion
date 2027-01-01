@@ -33,8 +33,8 @@ begin
     end loop;
   end loop;
 end $$;
-select artifact_id as middle from (select artifact_id, percent_rank() over (order by pg_column_size(search)) p from public.document_search) x where p >= .5 order by p limit 1 \gset
-select artifact_id as largest from public.document_search order by pg_column_size(search) desc limit 1 \gset
+select artifact_id as middle from (select artifact_id, percent_rank() over (order by pg_column_size(search)) p from public.document_search) x where p >= .5 order by p, artifact_id limit 1 \gset
+select artifact_id as largest from public.document_search order by pg_column_size(search) desc, artifact_id limit 1 \gset
 select 'DOCUMENTS TO SAVE, bytes of their words today: middle', (select pg_column_size(search) from public.document_search where artifact_id = :'middle'), 'largest', (select pg_column_size(search) from public.document_search where artifact_id = :'largest');
 call z_places.save('middle', :'middle');
 call z_places.save('largest', :'largest');
