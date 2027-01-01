@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -135,6 +136,107 @@ func TestARemovalOfAllNamesTheRoleThatStopsItOnlyToACallerWhoMayKnowOfIt(t *test
 			})
 		}
 	}
+}
+
+func TestARemovalOfAllThatIsRefusedChangesNothingOrSaysThatItHadBegun(t *testing.T) {
+	t.Parallel()
+	const first, second, holder, machine, chat = "INFRA.a-first", "INFRA.b-second", "ses_release_begun", "example-host", "notifications.chat"
+	notNow := errors.New("not now")
+	for way, open := range map[string]func(t *testing.T) *Registry{
+		"the view names both": func(t *testing.T) *Registry {
+			conn, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			reg := openRegistry(t, conn)
+			if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: machine}, []string{chat}); err != nil {
+				t.Fatal(err)
+			}
+			for _, role := range []string{first, second} {
+				putRenewedRoleClaim(t, reg.roles().Legacy(), role, holder, roleClaimInstance, reg.now())
+			}
+			waitForHeld(t, reg, holder, first, second)
+			return reg
+		},
+		"a scan finds both": func(t *testing.T) *Registry {
+			reg, _ := unreadableRoleBucketRegistry(t, holder, []string{first, second})
+			return reg
+		},
+		"the row names the first and a scan finds the second": func(t *testing.T) *Registry {
+			reg, _ := unreadableRoleBucketRegistry(t, holder, []string{second})
+			claimRoleAs(t, reg, holder, machine, first, roleClaimInstance)
+			return reg
+		},
+	} {
+		for _, row := range []struct {
+			name    string
+			refusal error
+			turns   bool
+		}{
+			{"the second is refused from the start", notNow, false},
+			{"the second is refused once the first is free", notNow, true},
+			{"another program serves the second once the first is free", ErrServedElsewhere, true},
+		} {
+			t.Run(way+", "+row.name, func(t *testing.T) {
+				t.Parallel()
+				reg := open(t)
+				claims, before := reg.roles().Legacy(), registeredRow(t, reg, holder)
+				reg.GuardRoles(func(role string) error {
+					if role != second {
+						return nil
+					}
+					if _, err := claims.Get(first); row.turns && err == nil {
+						return nil
+					}
+					return row.refusal
+				}, nil)
+				_, err := reg.Remove(t.Context(), holder, nil, releasedByItsProcess, nil)
+				reg.GuardRoles(nil, nil)
+				if !errors.Is(err, row.refusal) || errors.Is(err, ErrReleasedInPart) != row.turns {
+					t.Errorf("answered %v, want %v, and that it had begun: %t", err, row.refusal, row.turns)
+				}
+				if free := storedRoleClaim(t, reg, first).Revision == 0; free != row.turns {
+					t.Errorf("after the refusal the first role is free: %t, want %t", free, row.turns)
+				}
+				if claim := storedRoleClaim(t, reg, second); claim.HolderSessionID != holder {
+					t.Errorf("after the refusal the second role has the claim %+v, want it held by %s", claim, holder)
+				}
+				assertInterestTopicsForSession(t, reg, holder, before.Topics...)
+				if _, err := reg.Remove(t.Context(), holder, nil, releasedByItsProcess, nil); err != nil {
+					t.Errorf("the same removal again answered %v", err)
+				}
+				assertClaimFreed(t, reg, first)
+				assertClaimFreed(t, reg, second)
+				assertInterestTopicsForSession(t, reg, holder)
+			})
+		}
+	}
+}
+
+func TestAReleaseByNameThatFailsOnceTheRoleIsFreeSaysThatItHadBegun(t *testing.T) {
+	t.Parallel()
+	const role, holder, machine, project = "INFRA.named", "ses_release_named", "example-host", "example"
+	controller, lane := contracts.ControllerRoleToken(project), contracts.LegionNoticeTopicPrefix+project+contracts.ControllerNoticeSuffix
+	reg := releasableRoleClaim(t, controller, holder, roleClaimInstance)
+	claimRoleAs(t, reg, holder, machine, role, roleClaimInstance)
+	if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: machine}, []string{lane}); err != nil {
+		t.Fatal(err)
+	}
+	if row := registeredRow(t, reg, holder); !slices.Contains(row.Topics, lane) {
+		t.Fatalf("UNKNOWN: the row holds %v and not the notice lane %s, whose holder a write of the row reads", row.Topics, lane)
+	}
+	notNow := errors.New("not now")
+	var asked atomic.Int32
+	reg.GuardRoles(func(of string) error {
+		if of == controller && asked.Add(1) > 1 {
+			return notNow
+		}
+		return nil
+	}, nil)
+	_, err := reg.Remove(t.Context(), holder, []string{contracts.RoleTopicPrefix + role}, releasedByItsProcess, nil)
+	reg.GuardRoles(nil, nil)
+	if !errors.Is(err, notNow) || !errors.Is(err, ErrReleasedInPart) {
+		t.Errorf("answered %v, want %v, and that the release had begun", err, notNow)
+	}
+	assertClaimFreed(t, reg, role)
 }
 
 func TestARenewalThatNobodyCanJudgeCountsAsFailedAndOneOfAnotherProgramDoesNot(t *testing.T) {

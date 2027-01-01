@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -183,6 +184,38 @@ func TestARemovalOfAllNamesNoRoleThatItsCallerMayNotKnowOf(t *testing.T) {
 			requireTryAgain(t, outsider(contracts.RoleTopicPrefix+sidesSecret), "a release that names the role", listenerwire.CodeBusUnanswered, "", sidesSecret)
 			requireTryAgain(t, rig.release(t, owner, sidesHolder, "epoch-1"), "a removal of all by a caller who may know of the role", listenerwire.CodeBusUnanswered, "", sidesSecret)
 		})
+	}
+}
+
+func TestARemovalOfAllThatStopsOnceARoleIsFreeSaysThatItMayHaveBeenCarriedOut(t *testing.T) {
+	t.Parallel()
+	rig := newSidesRig(t, onListener(sidesSmall), onListener())
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	rig.takes(t, token, sidesHolder, sidesRole)
+	rig.takes(t, token, sidesHolder, sidesSmall)
+	claims, err := rig.harness.client.JS().KeyValue(bus.RoleClaimBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sides := rig.deps.sides
+	rig.deps.registry.GuardRoles(func(role string) error {
+		if _, err := claims.Get(sidesRole); role == sidesSmall && errors.Is(err, natsgo.ErrKeyNotFound) {
+			return sides.away(role, roleKeyUnread)
+		}
+		return sides.serves(role)
+	}, sides.namesHolder)
+	answer := rig.release(t, token, sidesHolder, "epoch-1")
+	requireStatus(t, answer, http.StatusServiceUnavailable, "a removal of all that stops at its second role")
+	if said := answer.Body.String(); !strings.Contains(said, "The call may have been carried out: send the same call again") || strings.Contains(said, "Nothing was stored or changed") {
+		t.Errorf("the removal answered %s, want that it may have been carried out", said)
+	}
+	if first, second := rig.claimAtListener(t, sidesRole), rig.claimAtListener(t, sidesSmall); first.HolderSessionID != "" || second.HolderSessionID != sidesHolder {
+		t.Errorf("after the removal the claims are %+v and %+v, want the first role free and the second held", first, second)
+	}
+	rig.deps.registry.GuardRoles(sides.serves, sides.namesHolder)
+	requireStatus(t, rig.release(t, token, sidesHolder, "epoch-1"), http.StatusOK, "the same removal again")
+	if second := rig.claimAtListener(t, sidesSmall); second.HolderSessionID != "" {
+		t.Errorf("after the same removal again the second role has the claim %+v", second)
 	}
 }
 

@@ -2725,7 +2725,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each claim goes under the holder that the listener has just read, with that holder's epoch, or as a soft one where the answer names nobody.
   So a claim that is long on its way takes the role from nobody who came later.
   A hard claim takes the role also from a live holder whom its caller may not see: the answers say nothing of such a holder, so the claim goes once more then, with no epoch, and that one late claim can take the role from a later holder.
-  A release of several roles asks for every one of them before it changes anything, so one that hears "try again" has left all of them as they were.
+  A release of several roles asks for every one of them before it changes anything, so one that hears that nothing was changed has left all of them as they were.
+  An answer can still change between the question and the release, or a store can fail: once a role may be free, the caller hears that the call may have been carried out, and the same call again releases the rest.
   A presence record is written before the claim, since the service takes a holder without one for gone.
 
 - "Try again" is said in the form that the released clients take for "nothing was stored": for a send `503` with an error that opens with `contracts.MessageNotSentPrefix`, for a claim `503` with `role_claim_not_written`.
