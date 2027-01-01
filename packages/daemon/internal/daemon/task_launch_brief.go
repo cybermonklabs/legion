@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) dispatch.WorkflowTask {
@@ -128,6 +129,7 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		}
 	}
 	writeTaskBriefFindings(&text, snapshot, attempt)
+	writeTaskBriefCurrentCheckFailures(&text, snapshot, p, claim.Role(definition.Role))
 	for _, failure := range snapshot.CIFailures {
 		if failure.Fix != attempt.ID {
 			continue
@@ -186,6 +188,30 @@ const nativeResultPullInstruction = "Include `pull_request` in the JSON `report`
 
 func attestsWithImplementationRole(definition dispatch.WorkflowTask, roleType string) bool {
 	return len(definition.Attests) != 0 && report.IsProducerTask(definition.Role, roleType, nil)
+}
+
+func writeTaskBriefCurrentCheckFailures(text *strings.Builder, snapshot dispatch.WorkflowSnapshot, placement report.Placement, role claim.Role) {
+	if !snapshot.Open || role == claim.RoleMerger || role == claim.RoleRetro {
+		return
+	}
+	pull := taskLaunchPull(snapshot, placement.Repository, placement.PullRequest, nil, false)
+	if pull == nil || pull.State != "open" || pull.Head == "" || taskMergerRuns(snapshot, *pull) {
+		return
+	}
+	seen := make(map[string]bool)
+	for _, set := range snapshot.Checks {
+		if set.Head != pull.Head || !strings.EqualFold(set.Repository, pull.Repository) {
+			continue
+		}
+		for _, check := range set.Checks {
+			if seen[check.ID] || !workflow.CIFailed(check.State, check.Reason, check.CI) {
+				continue
+			}
+			seen[check.ID] = true
+			text.WriteString("\n\n")
+			text.WriteString(workflow.CheckFailureMessage(snapshot.Issue, pull.Repository, pull.Number, check.ID, pull.Head))
+		}
+	}
 }
 
 // reportedTask is what the end of a task's text tells its agent about the report. Dispatch takes a

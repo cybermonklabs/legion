@@ -1606,7 +1606,9 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	recordOutboxWrites(t, pool)
 	queuedBeforeBoot := map[string]string{}
 	if c.rollback {
-		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, `+v34OutboxSnapshot+`) from outbox o where issue = $1 order by id`, key) {
+		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text,
+			jsonb_set((`+v34OutboxSnapshot+`)::jsonb, '{row,task_check_failure}', 'null'::jsonb)::text)
+			from outbox o where issue = $1 order by id`, key) {
 			id, whole, _ := strings.Cut(row, " ")
 			queuedBeforeBoot[id] = whole
 		}
