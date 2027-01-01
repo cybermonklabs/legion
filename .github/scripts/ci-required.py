@@ -268,7 +268,7 @@ def places(path):
 
 def place(path, tree):
     """The path at which tree holds this file or package, or path itself where tree does not hold it."""
-    return next((name for name in places(path) if name in tree), path)
+    return next((name for name in (path, *places(path)) if name in tree), path)
 
 
 def label_at(label, tree):
@@ -276,8 +276,13 @@ def label_at(label, tree):
     return f'//{place(package, tree)}:{target}'
 
 
-NAMED_LABELS = {f'//{path}:{name}' for package, names in (*RELATED_TESTS.items(), *MUTANT_READERS.items())
-                for path in places(package) for name in names}
+def label_places(label):
+    package, _, target = label[2:].partition(':')
+    return {f'//{path}:{target}' for path in places(package)}
+
+
+NAMED_LABELS = {label for package, names in (*RELATED_TESTS.items(), *MUTANT_READERS.items())
+                for name in names for label in label_places(f'//{package}:{name}')}
 
 ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
@@ -488,7 +493,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
             if module in (ENVOY, DISPATCH_MODULE):  # each imports packages of the other
-                modules.update({ENVOY, DISPATCH_MODULE} & after.keys())
+                modules.update({ENVOY, DISPATCH_MODULE})
         if path in ('go.mod', 'go.sum') and root_module(paths):
             modules.update(VETS)
             native.update(tree for tree in NATIVE_VETS if tree in paths and f'{tree}/go.mod' not in paths)
@@ -499,6 +504,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
                 native.add(parent)
                 break
+    modules -= {DISPATCH_MODULE} - after.keys()
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
             entries, build_changed, notes_changed, path_patterns, dispatch_inputs, script_tests)
 
@@ -555,14 +561,14 @@ def dead_code_targets(changed):
 
 
 def census_inputs(base):
-    entry, _, _ = git('ls-tree', '--full-tree', '-z', base, '--', *places(CENSUS_INPUTS)).partition('\0')
-    if not entry:
-        return set()
-    metadata, _, path = entry.partition('\t')
-    if metadata.split()[0] not in ('100644', '100755'):
-        sys.exit(f'Expected a regular file at {path}')
-    lines = git('show', f'{base}:{path}').splitlines()
-    return {table_name(line.strip()) for line in lines if line.strip() and not line.startswith('#')}
+    packages = set()
+    for entry in git('ls-tree', '--full-tree', '-z', base, '--', *places(CENSUS_INPUTS)).split('\0')[:-1]:
+        metadata, _, path = entry.partition('\t')
+        if metadata.split()[0] not in ('100644', '100755'):
+            sys.exit(f'Expected a regular file at {path}')
+        lines = git('show', f'{base}:{path}').splitlines()
+        packages |= {table_name(line.strip()) for line in lines if line.strip() and not line.startswith('#')}
+    return packages
 
 
 def changes_api(changed):
@@ -778,7 +784,7 @@ def public_test(label):
 
 
 # The selector asks for these tests, or looks for them in the graph, by this label alone.
-EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, NOTE_CHECK, GO_MOD_TIDY, *WORKSPACE_GUARDS, *GRAPH_TESTS,
+EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, *label_places(NOTE_CHECK), GO_MOD_TIDY, *WORKSPACE_GUARDS, *GRAPH_TESTS,
                *ALWAYS_REQUIRED, *BUILD_SERVICE_REQUIRED,
                *(f'//{module}:{vet}' for module, vets in VETS.items() for vet in vets),
                *(f'//{DISPATCH_WEB}:{name}' for names in DISPATCH_TEST_INPUTS.values() for name in names)}
