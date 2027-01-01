@@ -162,9 +162,6 @@ func (startup *startupState) openDatabase() {
 			index   int
 			failure string
 		}{
-			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
-			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
-			{personAnswersReleasePass, "dispatch: fill person_answers for the answers and replies stored before this release"},
 			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
 			{workflowTaskAttemptKeysReleasePass, "dispatch: fill workflow task attempt keys for the attempts stored before this release"},
 		} {

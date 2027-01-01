@@ -1263,7 +1263,6 @@ go_test(
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/deliverytest",
-        "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
@@ -1351,7 +1350,6 @@ go_test(
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
-        "//packages/envoy/internal/dispatch/textversions/filltest",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
@@ -1921,18 +1919,6 @@ go_binary(
     race = "off",
 )
 
-_RANK_CUTOVER_STAMP = "6648664866486648664866486648664866486648"
-
-# keep
-go_binary(
-    name = "dispatch_test_rank_cutover",
-    basename = "dispatch",
-    embed = [":dispatch_lib"],
-    gotags = [SERVER_TAG],
-    race = "off",
-    x_defs = {"main.buildCommit": _RANK_CUTOVER_STAMP},
-)
-
 dispatch_tree_build(
     name = "dispatch_current_build",
     blocks = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
@@ -1966,18 +1952,6 @@ _CURRENT_BINARIES = [
         ],
         "command": "envoy-dispatch",
     },
-    {
-        "binaries": [{
-            "flags": [
-                "-tags",
-                SERVER_TAG,
-                "-ldflags",
-                "-X main.buildCommit=" + _RANK_CUTOVER_STAMP,
-            ],
-            "path": "$(rlocationpath :dispatch_test_rank_cutover)",
-        }],
-        "command": "envoy-dispatch-rank-cutover",
-    },
 ]
 
 _CURRENT_ENV = {
@@ -1987,7 +1961,6 @@ _CURRENT_ENV = {
 
 _CURRENT_DATA = [
     ":dispatch_test_current",
-    ":dispatch_test_rank_cutover",
     ":dispatch_twobuild_plain",
 ]
 
