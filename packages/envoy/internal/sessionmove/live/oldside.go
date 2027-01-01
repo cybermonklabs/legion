@@ -270,7 +270,7 @@ func (o oldSide) firstSince(ctx context.Context, topic string, since time.Time) 
 		return 0, err
 	case first.Error != nil:
 		return 0, fmt.Errorf("read the log's first message on a topic since a time: %w", first.Error)
-	case first.Message == nil || first.Message.Seq == 0 || first.Message.StoredAt.Before(since) || !bus.SubjectContains(topic, first.Message.Topic):
+	case first.Message == nil || first.Message.Seq == 0 || first.Message.StoredAt.Before(since) || bus.RefuseOutside(topic, first.Message.Topic) != nil:
 		return 0, errors.New("the answer about the log's first message on a topic since a time names another message")
 	}
 	return first.Message.Seq, nil
