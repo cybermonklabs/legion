@@ -203,6 +203,8 @@ func TestTheMoveSaysWhoIsServed(t *testing.T) {
 		return native.SessionListRequest{Start: true, PathChange: change}
 	}
 	change, end := native.SessionListRequest{}, native.SessionListRequest{End: "list-a"}
+	known := start(seventh)
+	known.PathChangeSaved = "7.log-a.v1"
 	none, came := listentry.List{}, listentry.List{CameBy: seventh}
 	for _, row := range []struct {
 		name    string
@@ -229,7 +231,7 @@ func TestTheMoveSaysWhoIsServed(t *testing.T) {
 		{"the record is gone, and the sign-in names a move", moveRecord{state: moveMissing}, start(seventh), none, false, true},
 		{"the record is gone, and the list names a move", moveRecord{state: moveMissing}, change, came, false, true},
 		{"unread, before the first list", moveRecord{state: moveUnread, err: unread}, start(seventh), none, false, false},
-		{"unread, at a later sign-in", moveRecord{state: moveUnread, err: unread}, start(seventh), came, true, false},
+		{"unread, at a later sign-in with the word of the move", moveRecord{state: moveUnread, err: unread}, known, came, true, false},
 		{"unread, at a change", moveRecord{state: moveUnread, err: unread}, change, came, true, false},
 		{"unread, after an end by a move", moveRecord{state: moveUnread, err: unread}, change, listentry.List{CameBy: seventh, LeftBy: eighth}, false, false},
 	} {

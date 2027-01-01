@@ -1118,6 +1118,9 @@ func (rig *relayRig) registerInTheMiddleOfADelivery(t *testing.T, session string
 	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+info.Name, conn.NewRespInbox(), []byte(`{"batch":1,"expires":600000000000}`)); err != nil {
 		t.Fatal(err)
 	}
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	return info
 }
 

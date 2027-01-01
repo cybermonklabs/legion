@@ -10,7 +10,7 @@ import (
 type fullScanMail struct{ *Mail[fullText] }
 
 func newFullScanMail(most int, ahead, within uint64, alert func(sid, what string)) fullScanMail {
-	return fullScanMail{New[fullText](most, ahead, within, playWait, alert)}
+	return fullScanMail{New[fullText](most, 1, ahead, within, playWait, alert)}
 }
 
 func (m fullScanMail) tick(now time.Time) {

@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -118,6 +120,34 @@ func TestAFormerReaderGetsTheMailBack(t *testing.T) {
 	require.Equal(t, another, s.leadsTo("ses_s1"))
 	s.hearsWentTo(former, "ses_s1", another)
 	require.Empty(t, s.wayGaps(another))
+}
+
+func TestASessionThatWakesDuringItsTakeoverKeepsItsFormerReader(t *testing.T) {
+	s := startHandovers(t)
+	const replaced, former, another = "ses_s", "ses_e", "ses_x"
+	s.starts(replaced, former, another)
+	s.hearsLater(former, replaced)
+	s.leaves(replaced)
+	awake := startOn(s.base(replaced))
+	network := testnats.StartProxy(t, s.cluster.URLs()[0])
+	p := s.equips(s.startReplica(network.URL()))
+	held := network.Withhold(recordsBucket+"session."+former, "")
+	ended := make(chan error, 1)
+	go func() { ended <- p.goesThrough(replaced) }()
+	testwait.Receive(t, "the takeover to stand still before it ends the look", held.Held())
+	require.Equal(t, former, s.leadsTo(replaced))
+	s.runs(replaced)
+	s.ask(replaced, native.SessionListStatusStored, awake)
+	require.True(t, s.isLookedFor(replaced, former).Former)
+	held.Release()
+	require.NoError(t, testwait.Receive(t, "the takeover", ended))
+
+	s.leaves(replaced)
+	s.takes(another, replaced)
+	s.isGoneThrough(replaced)
+	s.isNotLookedFor(replaced)
+	require.Equal(t, another, s.leadsTo(replaced))
+	s.hearsWentTo(former, replaced, another)
 }
 
 func TestASignInThatStopsBeforeItsList(t *testing.T) {

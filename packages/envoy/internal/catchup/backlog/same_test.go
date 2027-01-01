@@ -181,7 +181,7 @@ func runFullReaderSameDecisions(t *testing.T, row *fixedDecisions) {
 			sessions, most, ahead, within, w = row.sessions, 0, 100, row.within, &row.world
 		}
 		var alerts, oldAlerts []string
-		m := New[fullText](most, ahead, within, playWait, func(sid, what string) { alerts = append(alerts, sid+what) })
+		m := New[fullText](most, 1, ahead, within, playWait, func(sid, what string) { alerts = append(alerts, sid+what) })
 		scan := newFullScanMail(most, ahead, within, func(sid, what string) { oldAlerts = append(oldAlerts, sid+what) })
 		got, want := map[int][]Answer[fullText]{}, map[int][]Answer[fullText]{}
 		place := map[int]uint64{}
