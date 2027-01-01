@@ -1135,6 +1135,12 @@ func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload
 		return nil
 	}
 	target := runtime.GatewayClassTarget(payload)
+	if target.Issue != "" {
+		if _, err := r.pool.Exec(ctx, `update claims set last_turn_end = clock_timestamp()
+			where issue = $1 and state = 'working'`, target.Issue); err != nil {
+			return fmt.Errorf("record the turn end before the gateway-class mark: %w", err)
+		}
+	}
 	write, err := r.marks.WriteGatewayClass(ctx, target)
 	if err != nil {
 		return fmt.Errorf("outbox row %d: write the gateway-class mark of %+v: %w", row.ID, target, err)
