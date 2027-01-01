@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -230,9 +231,17 @@ func TestACutWithoutTheCoveredFilesIsTheSame(t *testing.T) {
 		t.Fatal(err)
 	}
 	newest, _ := pgmigrate.NewestBaseline(head.migrations)
-	p := &proof{log: &testLog{t: t}, server: server, repo: repo.dir, head: head, lists: lists, scratch: t.TempDir()}
+	p := &proof{log: &testLog{t: t}, server: server, repo: repo.dir, head: head, lists: lists, scratch: t.TempDir(), sources: &sourceBuilds{dir: t.TempDir()}}
 	if findings, err := p.prove(context.Background(), []pgmigrate.Migration{newest}); err != nil || len(findings) > 0 {
 		t.Errorf("the proof of the cut without the covered files ends with %v and the findings:%s", err, findingsOf(findings))
+	}
+
+	p.scratch = t.TempDir()
+	ofAGoneFile := lineOf(t, text, "REVOKE", "later", "public", roles[1])
+	damaged := lacking.with(crafted{baselineName(cutVersion): strings.Replace(text, ofAGoneFile, "", 1)})
+	findings, err := p.history(context.Background(), migration(t, damaged.load(t), baselineName(cutVersion)))
+	if err != nil || len(findings) != 2 || !hasFinding(findings, "rights", everyRole, "public.later") || !hasFinding(findings, "rights", roles[1], "public.later") {
+		t.Errorf("without the revoke on public.later, the proof ends with %v and the findings:%s\nwant two, on the rights of PUBLIC and of %s on that table", err, findingsOf(findings), roles[1])
 	}
 }
 
@@ -276,11 +285,11 @@ func TestACutRunsInEachStateOfMain(t *testing.T) {
 		{name: "the source commit holds the covered files, and main lacks them", main: mainLacksThem, source: withAll},
 		{name: "main and the source commit lack the covered files", main: sourceLacksThem, source: without},
 	}
-	t.Run("states", func(t *testing.T) {
-		for i := range states {
-			state := &states[i]
+	var cuts sync.WaitGroup
+	for i := range states {
+		state := &states[i]
+		cuts.Go(func() {
 			t.Run(state.name, func(t *testing.T) {
-				t.Parallel()
 				c := &cutCheckout{scratchRepo: first.withMainAt(t, state.main), server: first.server}
 				const replays = "the replays and the proof start now"
 				if state.main == mainLacksThem {
@@ -309,8 +318,9 @@ func TestACutRunsInEachStateOfMain(t *testing.T) {
 				}
 				state.got = outcome{source: state.source, text: string(text)}
 			})
-		}
-	})
+		})
+	}
+	cuts.Wait()
 	for _, state := range states[1:] {
 		sameButForTheSource(t, state.got.text, state.got.source, states[0].got.text, states[0].got.source)
 	}
