@@ -36,15 +36,17 @@ const (
 )
 
 // DispatchRedeliveryRequest is a sweep's request to Dispatch. For a hold, Until is when the App's
-// GitHub limit ends on the sweep's clock, and Wait is how long that limit has left on the same clock
-// when the sweep sent it. Dispatch holds the App for Wait on its own clock, so the two clocks need
-// not agree; a hold with no Wait left holds nothing, and Dispatch refuses a hold with no Until. End
-// is the end GitHub named for the limit, in seconds since the epoch, where it named one (a
-// Retry-After date, or X-RateLimit-Reset): Dispatch then holds the App at least until the end on
-// its own clock, as main's Dispatch did, and Wait is the wait until the end by GitHub's Date header
-// where GitHub sent one, if that is the later. Start is when the sweep met the limit, on the
-// sweep's clock as Until is; zero from an earlier build. Dispatch reports a hold that has run out
-// as the limit from Start to Until, as main's Dispatch reported the limit it met at the refusal.
+// GitHub limit ends on the sweep's clock, which names the limit, and Stated is the end GitHub
+// stated for it on GitHub's own clock (githubapp.RateLimitError.Stated): Dispatch holds the App
+// until Stated plus a second (redeliver.AppHoldEnd) on the database's clock, so no clock of the
+// sweep's enters the hold. Where GitHub stated no end (no Date, and a wait in seconds), Wait is how
+// long the limit has left on the sweep's clock when the sweep sent it, and Dispatch holds the App
+// for Wait from when it records it, once: Recorded is the end a Dispatch process recorded for the
+// limit before, on the database's clock, which Dispatch then holds the App until, so no later
+// record moves the end. Dispatch refuses a hold with no Until. Start is when the sweep
+// met the limit, on the sweep's clock as Until is; zero from an earlier build. Dispatch reports a
+// hold that has run out as the limit from Start to Until, as main's Dispatch reported the limit it
+// met at the refusal.
 // For an attempt, Failed is whether the sweep's read of GitHub failed, Kind is the
 // githubreads.Kind of that failure and Cause its words, which Dispatch logs and does not store (githubreads.Failure.Public).
 // For calls, Calls are GitHub calls the sweep sent, which Dispatch counts on its GitHub rate counter
@@ -57,7 +59,8 @@ type DispatchRedeliveryRequest struct {
 	Until     time.Time            `json:"until,omitempty"`
 	Start     time.Time            `json:"start,omitzero"`
 	Wait      time.Duration        `json:"wait,omitempty"`
-	End       int64                `json:"end,omitempty"`
+	Stated    time.Time            `json:"stated,omitzero"`
+	Recorded  time.Time            `json:"recorded,omitzero"`
 	Primary   bool                 `json:"primary,omitempty"`
 	Failed    bool                 `json:"failed,omitempty"`
 	Kind      string               `json:"kind,omitempty"`
@@ -104,11 +107,14 @@ type RedeliveryCallHold struct {
 // Dispatch's decision that a GitHub limit it keeps holds the hook's App calls, Wait is how long that
 // limit has left on Dispatch's database clock when it answered, and Until is when it ends on that
 // clock, for logs. A sweep that reads Held waits Wait on its own clock, so the two clocks need not agree.
+// For a hold with no Stated end, Recorded is the end Dispatch recorded for it on the database's
+// clock, which a sweep that leaves the limit owed keeps for every later record of it.
 type DispatchRedeliveryAnswer struct {
-	OK    bool          `json:"ok"`
-	Held  bool          `json:"held,omitempty"`
-	Wait  time.Duration `json:"wait,omitempty"`
-	Until time.Time     `json:"until,omitempty"`
+	OK       bool          `json:"ok"`
+	Held     bool          `json:"held,omitempty"`
+	Wait     time.Duration `json:"wait,omitempty"`
+	Until    time.Time     `json:"until,omitempty"`
+	Recorded time.Time     `json:"recorded,omitzero"`
 }
 
 // RequestDispatchRedelivery asks Dispatch on a reply subject that is private to the cluster.

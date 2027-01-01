@@ -6,7 +6,8 @@ body: |-
   `envoy-dispatch ci-backfill`) read an App limit the listener's sweep met and still owes Dispatch in
   the redelivery bucket, record it as the sweep's forward records it, and then read the database and
   hold the call: one bucket read and one database read per such call. Where Dispatch cannot read the
-  bucket, a process's App calls go out one at a time, so GitHub refuses at most one of them. The
+  bucket, a process's App calls go out one at a time, so GitHub refuses at most one of them for
+  each wait that GitHub states. The
   listener keeps the answer to each page of the delivery listing a sweep reads, with its ETag,
   compressed, in the bucket keys `validator` (an index), `validator.index.<gen>.<part>` and
   `validator.<page>[.<gen>.<part>]`, the pages used most recently within 1 GiB charged as

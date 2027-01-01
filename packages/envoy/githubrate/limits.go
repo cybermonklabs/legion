@@ -211,6 +211,20 @@ func EndByDate(header http.Header) (time.Duration, bool) {
 	return UntilEnd(end, date), true
 }
 
+// StatedEnd is the end of the wait GitHub asks for, on GitHub's own clock: its Date header plus the
+// wait LimitWait reads at that Date, which for an end GitHub names (LimitEnd) is that end; or,
+// with no Date it can read, the end GitHub names. So no reader's clock enters it. false where
+// GitHub sent no Date and named no end (a Retry-After in seconds, or no Retry-After at all).
+func StatedEnd(header http.Header) (time.Time, bool) {
+	if date, err := http.ParseTime(header.Get("Date")); err == nil {
+		return date.Add(LimitWait(header, date)), true
+	}
+	if end, ok := LimitEnd(header); ok {
+		return time.Unix(end, 0), true
+	}
+	return time.Time{}, false
+}
+
 // UntilEnd is the wait from now until end, in seconds since the epoch; zero once it passed.
 func UntilEnd(end int64, now time.Time) time.Duration {
 	nowSeconds := now.Unix()

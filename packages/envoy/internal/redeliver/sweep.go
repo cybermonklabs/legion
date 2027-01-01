@@ -261,9 +261,9 @@ type Sweeper struct {
 	leaseSaid         string
 	dispatchHeldUntil time.Time
 	unstoredAppHolds  map[githubrate.Cause]time.Time
-	// unstoredAppEnds is the end GitHub named, in seconds since the epoch, of each App limit in
-	// unstoredAppHolds that GitHub named one for (a Retry-After date, or X-RateLimit-Reset).
-	unstoredAppEnds map[githubrate.Cause]int64
+	// unstoredAppStated is the end GitHub stated, on its own clock, of each App limit in
+	// unstoredAppHolds; zero for a limit GitHub stated no end for.
+	unstoredAppStated map[githubrate.Cause]time.Time
 	// unstoredAppStarts is when the sweep met each App limit in unstoredAppHolds, on its clock.
 	unstoredAppStarts map[githubrate.Cause]time.Time
 }

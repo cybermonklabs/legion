@@ -56,6 +56,9 @@ type restCall struct {
 
 	// slot is the call's slot of the App holds (AppHolds), nil where it holds none (holdSlot).
 	slot *appSlot
+	// appRefused hands the App holds a refusal GitHub answers the call with, as it comes
+	// (AppAdmission.Refused); nil where they take none.
+	appRefused func(time.Duration)
 }
 
 type restAnswer struct {
@@ -154,12 +157,13 @@ func (c *Client) buildREST() error {
 		// trip, and answers the refusal of a call they hold or abort; nil where the call may go.
 		admit := func() (*http.Response, error) {
 			known := c.holdInLedger(call.view())
-			held, read, release, abort := c.heldLimit(call.caller, call.scope, call.pastHold)
+			held, read, admitted, abort := c.heldLimit(call.caller, call.scope, call.pastHold)
 			// The call keeps its slot of the App holds (AppHolds) until it ends (close), redirects
 			// included, so the next App call that waits on it goes once GitHub's answer to every
 			// trip of this one is recorded below (recordRESTLimit); a call that hangs frees it by
 			// its own deadline and the record's (appSlot).
-			call.holdSlot(release, c.appSlotBound)
+			call.holdSlot(admitted.Release, c.appSlotBound)
+			call.appRefused = admitted.Refused
 			if abort != nil {
 				if req.Body != nil {
 					_ = req.Body.Close()
@@ -179,11 +183,6 @@ func (c *Client) buildREST() error {
 			if response, err := admit(); err != nil {
 				return response, err
 			}
-		}
-		if call != nil {
-			// Each trip counts as unanswered until GitHub answers it, so only the call's last
-			// trip's answer, not an earlier redirect's, lets the App holds go freely (appSlot).
-			call.slot.begin()
 		}
 		permitCtx := req.Context()
 		if call != nil && call.bounded != nil {
@@ -212,13 +211,24 @@ func (c *Client) buildREST() error {
 		// A call whose slot its bound freed while it waited (a permit that answered late) does not
 		// go out on that stale slot: another App call of the process may hold the slot now, or have
 		// met a limit. It is admitted again, as a new call is: held by a limit read since, or it
-		// takes the slot, or it goes at its admission deadline (readAppHolds), as main's call went
-		// after its permit. That one read of the App holds and the shared limits more comes only
+		// takes the slot and waits for the call ahead, as any App call does while the App holds
+		// cannot be read. That one read of the App holds and the shared limits more comes only
 		// where the permit took longer than the call's deadline and LimitRecordTimeout.
 		if call.bounded == nil && !call.slot.renew() {
 			call.slot = nil
 			if response, err := admit(); err != nil {
 				return response, err
+			}
+		}
+		if call.bounded == nil {
+			// A caller that ended while the call was admitted, or while its permit answered, gets
+			// its call unsent, with no budget spent and no send noted; main's transport sent
+			// nothing on an ended context either.
+			if err := call.caller.Err(); err != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, context.Cause(call.caller)
 			}
 		}
 		if err := githubreads.Spend(call.caller); err != nil {
@@ -237,14 +247,10 @@ func (c *Client) buildREST() error {
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
 		response, err := c.conditionalRoundTrip(call, counted, req.WithContext(bounded))
-		var limited *RateLimitError
 		if call.answer != nil && call.answer.limited != nil {
-			limited = call.answer.limited
-			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), limited))
-			c.recordRESTLimit(call.caller, call.scope, limited, call.answer.primary)
+			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
+			c.recordRESTLimit(call.caller, call.scope, call.answer.limited, call.answer.primary)
 		}
-		// Any refusal was noted as it came (readRESTAnswer).
-		call.slot.note(response != nil || call.answer != nil, nil)
 		return response, err
 	})
 	httpClient.Transport = restTransport(func(req *http.Request) (*http.Response, error) {
@@ -342,9 +348,11 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 		answer.primary = kind == githubrate.PrimaryLimit
 		if answer.limited != nil {
 			answer.limited.Incomplete = !answer.complete || bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && !json.Valid(data)
-			// The call's slot takes the refusal as it comes, before the shared limits' record of it,
-			// which may be slow or fail (appSlot.note).
-			call.slot.note(true, answer.limited)
+			// The App holds take the refusal as it comes, before the shared limits' record of it,
+			// which may be slow or fail, so every other App call of the process holds at once.
+			if call.appRefused != nil && answer.limited.Wait > 0 {
+				call.appRefused(answer.limited.Wait)
+			}
 		}
 	}
 	if err != nil && answer.limited == nil {
@@ -497,17 +505,16 @@ func (c *Client) heldSince(view holdView, known *rememberedHold) *RateLimitError
 	return &RateLimitError{Wait: wait, Scope: view.scope, Held: true, Recorded: hold.recorded}
 }
 
-// heldLimit reads the shared limit on scope, and answers the release of the call's slot of the App
-// holds (AppHolds), nil where it took none, which the caller calls once GitHub's answer to the
-// call is recorded. It answers abort, and no release, where the call's caller ended while it waited
-// for the slot (ErrAppCallNotAdmitted): the call then sends nothing. A hold the App holds answer
-// holds the call as one in the shared limits does, and it hands the App holds each App hold it
-// reads in the shared limits (AppAdmission.LedgerHold), also one that ended within AppEndHorizon,
-// where the shared limits name its end (LimitEnds). A call that the shared limits let go, or could
-// not hold, with no slot is admitted once more (sendingApp).
-func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) (*RateLimitError, bool, func(AppCallEnd), error) {
+// heldLimit reads the shared limit on scope, after the App holds for an App call (AppHolds), and
+// answers the call's admission (AppAdmission): the release of its slot of the App holds, where it
+// took one, which the caller calls once GitHub's answer to the call is recorded, and where to hand
+// a refusal GitHub answers the call with. It answers abort, and no admission, where the call's
+// caller ended while it waited for the slot (ErrAppCallNotAdmitted): the call then sends nothing.
+// A hold the App holds answer holds the call as one in the shared limits does. The read of the
+// shared limits is main's one read.
+func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) (*RateLimitError, bool, AppAdmission, error) {
 	if c.limits == nil || scope == "" {
-		return nil, false, nil, nil
+		return nil, false, AppAdmission{}, nil
 	}
 	// The App holds come before the shared limits: a carry commits a limit to the shared limits
 	// before it clears it from the listener's bucket, so a limit another process carries after
@@ -516,79 +523,41 @@ func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) 
 	if scope == AppScope && c.appHolds != nil {
 		var held *RateLimitError
 		var abort error
-		if admitted, held, abort = c.readAppHolds(ctx, scope, c.appHolds); abort != nil || held != nil {
-			return held, false, nil, abort
+		if admitted, held, abort = c.readAppHolds(ctx, scope); abort != nil || held != nil {
+			return held, false, AppAdmission{}, abort
 		}
 	}
 	read := Limits.Wait
 	if pastPrimary {
 		read = Limits.SharedWait
 	}
-	began := time.Now()
-	var wait time.Duration
-	var recorded, end time.Time
-	var err error
-	if ends, named := c.limits.(LimitEnds); named && admitted.LedgerHold != nil && !pastPrimary {
-		// One read, in place of Limits.Wait's, that also names a hold that has ended.
-		wait, recorded, end, err = c.limitEnd(ctx, scope, ends)
-	} else {
-		wait, recorded, err = c.limitWait(ctx, scope, read)
-	}
+	wait, recorded, err := c.limitWait(ctx, scope, read)
 	if err != nil {
 		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; a permitted request still checks the client's known holds", "scope", scope, "error", err)
-		return c.sendingApp(ctx, scope, admitted, false)
-	}
-	if admitted.LedgerHold != nil && (wait > 0 || !end.IsZero()) {
-		// Its end may come early, where another process carried it, so the App holds let the
-		// process's App calls past it go one at a time (AppAdmission), also where the hold has
-		// ended before any call of the process read it. The shared limits measured the wait on
-		// their own clock while the read was under way, so it counts from when the read began:
-		// that end comes no later than theirs, however long the answer took.
-		admitted.LedgerHold(end, wait-time.Since(began))
+		return nil, false, admitted, nil
 	}
 	if wait > 0 {
 		c.rememberHold(scope, rememberedHold{until: c.limitNow().Add(wait), recorded: recorded, inLedger: true}, !pastPrimary)
-		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, true, admitted.Release, nil
+		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, true, admitted, nil
 	}
-	return c.sendingApp(ctx, scope, admitted, true)
+	return nil, true, admitted, nil
 }
 
-// sendingApp answers heldLimit's answer for an App call that its read of the shared limits let go
-// (read) or could not hold: where the call took no slot of the App holds, it admits the call once
-// more (AppAdmission.Sending), after that last read of a hold and just before the call goes out, so
-// that no App call goes out without the App holds' word after its last read of a hold.
-func (c *Client) sendingApp(ctx context.Context, scope string, admitted AppAdmission, read bool) (*RateLimitError, bool, func(AppCallEnd), error) {
-	if admitted.Release == nil && admitted.Sending != nil {
-		var held *RateLimitError
-		var abort error
-		if admitted, held, abort = c.readAppHolds(ctx, scope, admitted.Sending); abort != nil || held != nil {
-			return held, read, nil, abort
-		}
+// readAppHolds reads the client's App holds and answers the admission they gave. They may wait for
+// the slot of the App call ahead for as long as ctx allows; a cached lookup's shared fetch spends
+// none of its budget on that wait, nor on the read (fetchBudget). A wait that the call's caller
+// ended (ErrAppCallNotAdmitted) it answers as the call's abort: the call is not sent and spends
+// nothing, and ends with its caller as main's did. A hold they answer (a *RateLimitError that is
+// Held) it answers as held, and the call sends nothing. Any other failed read is logged, and the
+// call goes out as the shared limits allow.
+func (c *Client) readAppHolds(ctx context.Context, scope string) (AppAdmission, *RateLimitError, error) {
+	if budget, _ := ctx.Value(fetchBudgetKey{}).(*fetchBudget); budget != nil {
+		budget.pause()
+		defer budget.resume()
 	}
-	return nil, read, admitted.Release, nil
-}
-
-// readAppHolds reads holds (the client's AppHolds, or an admission's Sending) and answers the
-// admission they gave. They may wait for another App call's slot until the call's admission
-// deadline (appSlotWait). A wait that ends first answers ErrAppCallNotAdmitted: where the
-// admission deadline ended it, the call goes out without the slot, as main's call went at once,
-// so no call that main sent fails for the wait; where the call's caller ended it, readAppHolds
-// answers it as the call's abort: a call whose caller cancels while it waits for the slot, at most
-// half its deadline, is not sent and spends nothing, and ends with its caller as main's did. A hold
-// they answer (a *RateLimitError that is Held) it answers as held, and the call sends nothing. Any
-// other failed read is logged, and the call goes out as the shared limits allow.
-func (c *Client) readAppHolds(ctx context.Context, scope string, holds AppHolds) (AppAdmission, *RateLimitError, error) {
-	wait, cancel := c.appSlotWait(ctx)
-	defer cancel()
-	admitted, err := holds(wait)
+	admitted, err := c.appHolds(ctx)
 	var held *RateLimitError
 	switch {
-	case errors.Is(err, ErrAppCallNotAdmitted) && ctx.Err() == nil:
-		slog.Info("dispatch githubapp: an App call reached its admission deadline while it waited for the App call in flight; it goes out without the slot", "scope", scope)
-		if admitted.Release != nil {
-			admitted.Release(AppCallEnd{})
-		}
-		return AppAdmission{}, nil, nil
 	case errors.Is(err, ErrAppCallNotAdmitted):
 	case errors.As(err, &held) && held.Held && held.Wait > 0:
 		err = nil
@@ -599,32 +568,12 @@ func (c *Client) readAppHolds(ctx context.Context, scope string, holds AppHolds)
 		return admitted, nil, nil
 	}
 	if admitted.Release != nil {
-		admitted.Release(AppCallEnd{})
+		admitted.Release()
 	}
 	if held != nil {
 		return AppAdmission{}, &RateLimitError{Wait: held.Wait, Scope: scope, Held: true, Recorded: held.Recorded}, nil
 	}
 	return AppAdmission{}, nil, err
-}
-
-// appSlotWait answers the context of an App call's wait for another App call's slot of the App
-// holds (AppHolds), which ends at the call's admission deadline: half the time the call's own
-// deadline (RequestDeadline, callTimeout) and its caller leave it, so a call that waits that long
-// still has the other half to send, as main's call was sent at once; not bounded where neither
-// is. A call that reaches it while the call in flight has no answer goes out beside it
-// (readAppHolds), and GitHub may refuse it too: at most 1 refused App-JWT request per early end per
-// process, plus 1 for each queued App-JWT call that reaches half its deadline while the first call
-// has no answer; on Dispatch's App JWT. With default timeouts, that needs GitHub to take more than
-// about 10 s to answer the first call.
-func (c *Client) appSlotWait(ctx context.Context) (context.Context, context.CancelFunc) {
-	span, bounded := c.RequestDeadline.Within(clock.Real(), c.callTimeout())
-	if end, set := ctx.Deadline(); set && (!bounded || time.Until(end) < span) {
-		span, bounded = time.Until(end), true
-	}
-	if !bounded {
-		return context.WithCancel(ctx)
-	}
-	return context.WithTimeout(ctx, max(span/2, 0))
 }
 
 // appSlotBound answers how long an App call keeps its slot of the App holds (AppHolds) from now:
@@ -639,20 +588,19 @@ func (c *Client) appSlotBound() (time.Duration, bool) {
 // of the process takes it. The call keeps it until it ends (close), and at most its bound from when
 // it took it, renewed once as its request goes out (renew), so a call that hangs frees the slot by
 // then. A call whose slot its bound freed before it went out never goes out on it: it is admitted
-// again first (renew). end is how the call's last trip ended so far, for the release (begin, note).
+// again first (renew).
 type appSlot struct {
 	mu      sync.Mutex
-	release func(AppCallEnd)
+	release func()
 	bound   func() (time.Duration, bool)
 	timer   *time.Timer
 	expiry  time.Time
 	freed   bool
-	end     AppCallEnd
 }
 
 // holdSlot keeps release, the call's slot of the App holds (AppHolds), until the call ends
 // (close), and at most bound from now. A nil release holds nothing.
-func (call *restCall) holdSlot(release func(AppCallEnd), bound func() (time.Duration, bool)) {
+func (call *restCall) holdSlot(release func(), bound func() (time.Duration, bool)) {
 	if release == nil {
 		return
 	}
@@ -667,7 +615,8 @@ func (call *restCall) holdSlot(release func(AppCallEnd), bound func() (time.Dura
 }
 
 // expire frees the slot once its bound has passed, unless the call renewed the bound meanwhile
-// (renew), whose timer then fires again.
+// (renew), whose timer then fires again. A refusal GitHub answered the call with reached the App
+// holds as it came (AppAdmission.Refused), so the bound hands nothing on.
 func (s *appSlot) expire() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -675,7 +624,7 @@ func (s *appSlot) expire() {
 		return
 	}
 	s.freed = true
-	s.release(s.end)
+	s.release()
 }
 
 // renew renews the slot's bound as the first trip of the call goes out, so it lasts through the
@@ -701,42 +650,9 @@ func (s *appSlot) renew() bool {
 	return true
 }
 
-// begin notes that a trip of the call begins: until GitHub answers it (note), the call counts as
-// unanswered, whatever an earlier trip of it (a redirect) met, so the release tells the App holds
-// of an answer only where the call's last trip had one.
-func (s *appSlot) begin() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.end.Answered = false
-}
-
-// note records how a trip of the call ended, for the slot's release: answered where GitHub
-// answered it, and limited where GitHub refused it. The client notes a refusal as GitHub's answer
-// comes (readRESTAnswer), before it records it in the shared limits, and the wait counts from then
-// (AppCallEnd.RefusedAt): so the release holds the process's App calls until GitHub's end, however
-// long that record takes, and a bound that frees the slot during it still hands the refusal on.
-// The bound cannot free it before: the answer comes within the request's deadline, and the bound
-// lasts LimitRecordTimeout longer (renew). Of several refusals, the one that ends last counts.
-func (s *appSlot) note(answered bool, limited *RateLimitError) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.end.Answered = s.end.Answered || answered
-	if limited == nil || limited.Wait <= 0 {
-		return
-	}
-	now := time.Now()
-	if s.end.Refused == 0 || now.Add(limited.Wait).After(s.end.RefusedAt.Add(s.end.Refused)) {
-		s.end.Refused, s.end.RefusedAt = limited.Wait, now
-	}
-}
-
-// close frees the slot as the call ends, with how it ended, unless its bound freed it already.
+// close frees the slot as the call ends. It releases the slot even where its bound freed it
+// already: the App holds free a slot only for the call that took it, so a late release frees
+// nothing another call has taken since.
 func (s *appSlot) close() {
 	if s == nil {
 		return
@@ -746,10 +662,8 @@ func (s *appSlot) close() {
 	if s.timer != nil {
 		s.timer.Stop()
 	}
-	if !s.freed {
-		s.freed = true
-		s.release(s.end)
-	}
+	s.freed = true
+	s.release()
 }
 
 func (c *Client) countRefused(ctx context.Context, scope, authorization, resource string) {

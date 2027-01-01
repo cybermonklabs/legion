@@ -118,14 +118,6 @@ func (c *Client) limitWait(ctx context.Context, scope string, read limitRead) (t
 	return read(c.limits, bounded, scope)
 }
 
-// limitEnd is limitWait for shared limits that name the hold's end (LimitEnds), within
-// AppEndHorizon, under the same bound.
-func (c *Client) limitEnd(ctx context.Context, scope string, ends LimitEnds) (time.Duration, time.Time, time.Time, error) {
-	bounded, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
-	defer cancel()
-	return ends.WaitEnd(bounded, scope, AppEndHorizon)
-}
-
 type limitRead func(Limits, context.Context, string) (time.Duration, time.Time, error)
 
 // ResponseTooLargeError reports a response that did not fit inside a caller's configured limit.
@@ -518,102 +510,52 @@ func WithAppIDScope(id int64) Option {
 // A carry commits a limit to the shared limits before it clears it where it waited, so a limit
 // another process carries after this read is in the shared limits the client reads next.
 //
-// It answers the call's admission (AppAdmission): the release of a slot, or none where the call
-// took none, and where to hand an App hold the call then reads in the shared limits. The client
-// calls the release once, with how the call ended (AppCallEnd), once the call has ended, every trip
-// of it (redirects included) answered and any limit GitHub gave recorded in the shared limits, or
-// once it was refused before it went out. Where the holds cannot be read, or after a hold whose end
-// could be early, AppHolds takes the slot, and waits for the release of another call's slot before
-// it answers (one App call of the process at a time), so that a limit GitHub answers that call with
-// holds the next one. It bounds its own reads by AppHoldsTimeout; its wait for a slot lasts as long
-// as ctx allows, which the client bounds by the call's admission deadline (appSlotWait): half the
-// time the call's own deadline and its caller leave it. The client frees a slot by that deadline
-// and the record's even while its call hangs. A wait that ends first answers an error that wraps
-// ErrAppCallNotAdmitted: where the admission deadline ended it, the call goes out without the
-// slot, as main's call went at once; where the call's caller ended it, the call sends nothing. An
-// error that wraps a *RateLimitError that is Held holds the call as a limit in the shared limits
-// does. Any other error is logged, and the call goes out as the shared limits allow.
+// It answers the call's admission (AppAdmission). Where the holds cannot be read, AppHolds takes
+// the process's one slot, and waits until the App call ahead of it releases it before it answers,
+// so that a limit GitHub answers that call with holds the next one. The wait lasts as long as ctx
+// allows, with no deadline of its own, and a wait that ctx ends answers an error that wraps
+// ErrAppCallNotAdmitted. An error that wraps a *RateLimitError that is Held holds the call as a
+// limit in the shared limits does. Any other error is logged, and the call goes out as the shared
+// limits allow. It bounds its own reads by AppHoldsTimeout. The client frees a slot by the call's
+// own deadline and the record's, even while the call hangs (appSlot).
+//
+// The limit this leaves (A1): while Dispatch cannot read the bucket, its App-JWT calls go one at a
+// time per process; a call waits at most until the call ahead of it is answered, and a caller whose
+// remaining deadline is shorter than that wait plus GitHub's answer time can fail where main's
+// would succeed; at most 1 refused App-JWT request per process per GitHub-stated wait. A cached
+// lookup's shared fetch spends none of its own budget on the wait (fetchBudget), so its network
+// time is main's.
 type AppHolds func(ctx context.Context) (AppAdmission, error)
 
-// AppAdmission is how AppHolds admits one App call. Release frees the call's slot, with how the
-// call ended; nil where the call took no slot. LedgerHold takes an App hold the client then reads
-// in the shared limits, as the hold's end on their clock (end, which names it; zero where they
-// name no end, LimitEnds) and the wait until that end from when the read began, once for each such
-// read; nil takes none. The wait is not positive where the hold has ended: shared limits that name
-// an end (LimitEnds) answer it after it has passed too, within AppEndHorizon, with how long ago it
-// ended, so a process that never read the hold while it held learns that it ended, and when. The
-// App holds keep each such end for AppEndHorizon past it, no longer. The end of a hold in the shared
-// limits may come early
-// (another process carried it, and measured GitHub's wait on another host's clock), so the App
-// holds let the process's App calls past it go one at a time until GitHub answers one without a
-// refusal, once for each end. Sending admits a call that took no slot once more, after the client's
-// last read of the shared limits let it go and just before it goes out, and answers as AppHolds
-// does, but reads no holds: since the call's read of them, another call of the process may have
-// read a hold in the shared limits whose end has come by now, and the call must then take the slot.
-// Nil admits it as it is.
+// AppAdmission is how AppHolds admitted one App call. Release frees the slot the call took; nil
+// where it took none. The client calls it once every trip of the call (redirects included) has
+// ended and any limit GitHub gave is recorded in the shared limits, or once the call was refused
+// before it went out, or once the call's bound has passed (appSlot). It may be called more than
+// once, and frees only the slot its own call took, never one a later call has taken since. Refused
+// takes the wait of a refusal GitHub answered the call with, as the answer comes and before the
+// client records it in the shared limits, which may be slow or fail, so that every other App call
+// of the process holds at once; nil takes none.
 type AppAdmission struct {
-	Release    func(AppCallEnd)
-	LedgerHold func(end time.Time, wait time.Duration)
-	Sending    AppHolds
-}
-
-// LimitEnds is shared limits (Limits) that also answer, with Limits.Wait's wait and recorded from
-// the same read, the end of scope's hold on their clock: while it holds, and after it has passed
-// while it ended less than within ago, with wait then negative, how long ago it ended on their
-// clock; zero otherwise (ratelimit.Store.WaitEnd). A client whose App holds take the holds it reads
-// (AppAdmission.LedgerHold) reads it in place of Limits.Wait before an App call, within
-// AppEndHorizon: one read, as before, which also tells the App holds of a hold that ended lately
-// before any call of the process read it, and when it ended.
-type LimitEnds interface {
-	WaitEnd(ctx context.Context, scope string, within time.Duration) (wait time.Duration, recorded, end time.Time, err error)
-}
-
-// AppEndHorizon is how long after a hold in the shared limits ended, on their clock, the client
-// still hands the App holds its end (LimitEnds, AppAdmission.LedgerHold), and how long past an end
-// the App holds keep a process's App calls one at a time: so a process's first App call past an end
-// that may have come early goes alone, and no call waits for an end that has long passed. A process
-// whose first App call comes later goes as main's did, with no wait for a slot. The limit this
-// leaves, past an end that came early by more than the horizon: each App-JWT call a process has in
-// flight before GitHub's first refusal is recorded in the shared limits may be refused; on
-// Dispatch's App JWT. Every later call reads that record and is held. No code bounds how many App
-// calls a process has in flight: each request to the API's App installation route makes one
-// (Installed, which shares no lookup between callers), and callers that miss the token cache each
-// mint (token). Main's Dispatch held the App for GitHub's whole wait and sent none of them.
-// Dispatch's App JWT signs every call the App holds admit (the installation lookups and the mints
-// of installation tokens); no installation token does.
-const AppEndHorizon = time.Hour
-
-// AppCallEnd is how an App call that held a slot of the App holds ended, which the client hands
-// the slot's release: Answered where GitHub answered a trip of it, and Refused, the wait GitHub's
-// refusal of it asked for, where GitHub refused it. The wait counts from RefusedAt, when that
-// answer came, on the real clock, as GitHub's does, and not from the release, which comes only
-// once the client has recorded the refusal in the shared limits. A call that went out and met no
-// answer, or never went out, is neither.
-type AppCallEnd struct {
-	Answered  bool
-	Refused   time.Duration
-	RefusedAt time.Time
+	Release func()
+	Refused func(wait time.Duration)
 }
 
 // AppHoldsTimeout bounds one read of the holds AppHolds carries; the wait for another call's
-// slot lasts as long as the context the client gives allows (readAppHolds, appSlotWait).
+// slot lasts as long as the context the client gives allows (readAppHolds).
 const AppHoldsTimeout = 2 * time.Second
 
-// ErrAppCallNotAdmitted is the error of an App call that waited for another App call's slot of the
-// App holds until its wait ended: AppHolds wraps it where the wait's context ended first. The client
-// answers it only where the call's caller ended that wait: a call whose caller cancels while it
-// waits for the slot, at most half its deadline, is not sent. It spends no budget and answers the
-// error, as main's call ended with its caller. Where the call's admission deadline ended the wait
-// (appSlotWait), the client sends the call without the slot.
+// ErrAppCallNotAdmitted is the error of an App call whose caller ended while it waited for the slot
+// of the App call ahead of it (AppHolds): the call is not sent, spends no budget, and answers the
+// error, as main's call ended with its caller.
 var ErrAppCallNotAdmitted = errors.New("the App call's caller ended while it waited for the slot of the App call in flight")
 
 // WithAppHolds makes the client read holds before each call its App's JWT signs under AppScope,
 // and the shared limits (WithLimits) after them: one read of each for each such call, so the call
 // is held as under a limit recorded there, also one another process carried between the two reads.
 // When the read of holds fails, the call goes out as the shared limits allow, as after a failed
-// read of those limits; a call whose wait for a slot reaches its admission deadline goes out
-// without the slot, and one whose caller ends the wait first sends nothing (ErrAppCallNotAdmitted).
-// AppAdmission.Sending reads neither again. A nil holds changes nothing.
+// read of those limits, one App call of the process at a time where the holds say so; a call whose
+// caller ends its wait for the slot sends nothing (ErrAppCallNotAdmitted). A nil holds changes
+// nothing.
 func WithAppHolds(holds AppHolds) Option {
 	return func(c *Client) {
 		if holds != nil {
@@ -726,8 +668,117 @@ func (c *Client) sharedFetchTimeout(calls int) time.Duration {
 	return time.Duration(calls)*(LimitRecordTimeout+c.callTimeout()) + LimitRecordTimeout
 }
 
+// sharedFetchContext bounds a cached lookup's shared fetch (ttlCache.get): by RequestDeadline where
+// it is set, else by sharedFetchTimeout for the fetch's calls, not counting the time an App call of
+// the fetch waits at the App holds (fetchBudget).
 func (c *Client) sharedFetchContext(ctx context.Context, calls int) (context.Context, context.CancelFunc) {
+	if c.RequestDeadline.IsZero() {
+		return newFetchBudget(ctx, c.sharedFetchTimeout(calls))
+	}
 	return c.RequestDeadline.WithTimeout(clock.Real(), ctx, c.sharedFetchTimeout(calls))
+}
+
+type fetchBudgetKey struct{}
+
+// fetchBudget is the context of a cached lookup's shared fetch with no RequestDeadline. It ends
+// with context.DeadlineExceeded once the fetch has run for its budget, or as its parent ends, but
+// the time an App call of the fetch waits at the App holds (AppHolds; pause, resume) does not
+// count. Main had no such wait and gave the fetch's calls the whole budget; here a read of the
+// listener's bucket, or a wait for the slot of the App call ahead, spends none of it, so the
+// fetch's network time is main's, and a wait cannot end a lookup that main's would have finished
+// and make a later caller send it again. Deadline is the parent's, as the end moves with each wait.
+type fetchBudget struct {
+	parent context.Context
+	done   chan struct{}
+	stop   func() bool
+
+	mu     sync.Mutex
+	err    error
+	left   time.Duration
+	since  time.Time
+	paused int
+	timer  *time.Timer
+}
+
+func newFetchBudget(parent context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
+	b := &fetchBudget{parent: parent, done: make(chan struct{}), left: budget, since: time.Now()}
+	b.mu.Lock()
+	b.timer = time.AfterFunc(budget, b.expire)
+	b.mu.Unlock()
+	b.stop = context.AfterFunc(parent, func() { b.end(parent.Err()) })
+	return b, func() {
+		b.stop()
+		b.end(context.Canceled)
+	}
+}
+
+func (b *fetchBudget) Deadline() (time.Time, bool) { return b.parent.Deadline() }
+
+func (b *fetchBudget) Done() <-chan struct{} { return b.done }
+
+func (b *fetchBudget) Err() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.err
+}
+
+func (b *fetchBudget) Value(key any) any {
+	if key == (fetchBudgetKey{}) {
+		return b
+	}
+	return b.parent.Value(key)
+}
+
+// expire ends the fetch once its budget has run out with no wait at the App holds under way; a
+// timer that fires after a pause or a resume moved the end does nothing.
+func (b *fetchBudget) expire() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.paused == 0 && time.Since(b.since) >= b.left {
+		b.endLocked(context.DeadlineExceeded)
+	}
+}
+
+func (b *fetchBudget) end(err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.endLocked(err)
+}
+
+func (b *fetchBudget) endLocked(err error) {
+	if b.err != nil || err == nil {
+		return
+	}
+	b.err = err
+	b.timer.Stop()
+	close(b.done)
+}
+
+// pause stops the fetch's budget while an App call of it waits at the App holds, and resume runs it
+// again. Waits may overlap, so the budget runs again once the last of them has ended.
+func (b *fetchBudget) pause() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.paused++
+	if b.paused == 1 && b.err == nil {
+		b.left -= time.Since(b.since)
+		b.timer.Stop()
+	}
+}
+
+func (b *fetchBudget) resume() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.paused--
+	if b.paused > 0 || b.err != nil {
+		return
+	}
+	b.since = time.Now()
+	if b.left <= 0 {
+		b.endLocked(context.DeadlineExceeded)
+		return
+	}
+	b.timer.Reset(b.left)
 }
 
 const installationsCacheKey = "installations"
@@ -1836,9 +1887,9 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 }
 
 func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
-	held, _, release, abort := c.heldLimit(ctx, scope, true)
-	if release != nil {
-		defer release(AppCallEnd{})
+	held, _, admitted, abort := c.heldLimit(ctx, scope, true)
+	if admitted.Release != nil {
+		defer admitted.Release()
 	}
 	if abort != nil {
 		return nil, 0, nil, abort

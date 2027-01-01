@@ -104,7 +104,7 @@ func TestARefusalWithAnEmptyRetryAfterIsNoLimit(t *testing.T) {
 // read the reset on its own clock; here a reader 30 s ahead of GitHub's clock waits as long as
 // GitHub's Date gives, and one 30 s behind as long as its own clock gives. With no Date the wait is
 // the reset from now, as before. Fails at fc878f95, whose wait read only the reader's clock, and
-// with the control that drops the Date (controls/round4/2b-date.patch).
+// with the control that drops the Date (controls/fb10/fb10-21-date.patch).
 func TestAWaitUntilTheResetIsNeverShorterThanGitHubsDateGives(t *testing.T) {
 	github := time.Date(2027, time.January, 1, 12, 0, 0, 0, time.UTC)
 	reset := github.Add(10 * time.Minute)
@@ -166,5 +166,43 @@ func TestARetryAfterDateNamesTheEndAndItsWaitIsNeverShorterThanGitHubsDateGives(
 	}
 	if named, ok := LimitEnd(http.Header{"Retry-After": {"120"}, "X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {"1875"}}); ok {
 		t.Errorf("LimitEnd = %d, true for a Retry-After in seconds, want no end", named)
+	}
+}
+
+// GitHub's stated end is its Date plus its wait, or the end it names, on GitHub's own clock, so a
+// reader hands on an end no clock of its own enters: Retry-After in seconds, a Retry-After date,
+// X-RateLimit-Reset with no requests left, and a secondary limit with no Retry-After (a minute),
+// each from GitHub's Date; an end GitHub names with no Date; and none for a wait in seconds with no
+// Date. Fails with the control that reads the stated end from the reader's clock
+// (controls/fb10/fb10-1-stated-now.patch), and with the control that drops the end GitHub names
+// where it sends no Date (controls/fb10/fb10-15-no-named-end.patch).
+func TestTheStatedEndIsGitHubsDatePlusItsWaitOrTheEndItNames(t *testing.T) {
+	github := time.Date(2027, time.January, 1, 12, 0, 0, 0, time.UTC)
+	named := github.Add(10 * time.Minute)
+	for _, row := range []struct {
+		name   string
+		header http.Header
+		want   time.Time
+		stated bool
+	}{
+		{"Retry-After in seconds", http.Header{"Retry-After": {"120"}}, github.Add(2 * time.Minute), true},
+		{"a Retry-After date", http.Header{"Retry-After": {named.Format(http.TimeFormat)}}, named, true},
+		{"X-RateLimit-Reset", http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(named.Unix(), 10)}}, named, true},
+		{"a reset GitHub's Date has passed", http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(github.Add(-time.Minute).Unix(), 10)}}, github, true},
+		{"no Retry-After", http.Header{}, github.Add(time.Minute), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			header := row.header.Clone()
+			header.Set("Date", github.Format(http.TimeFormat))
+			if got, ok := StatedEnd(header); !ok || !got.Equal(row.want) {
+				t.Errorf("StatedEnd = %s, %t, want %s, true: GitHub's Date plus its wait", got, ok, row.want)
+			}
+		})
+	}
+	if got, ok := StatedEnd(http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(named.Unix(), 10)}}); !ok || !got.Equal(named) {
+		t.Errorf("StatedEnd = %s, %t for a reset with no Date, want the reset %s, true", got, ok, named)
+	}
+	if got, ok := StatedEnd(http.Header{"Retry-After": {"120"}}); ok {
+		t.Errorf("StatedEnd = %s, true for a Retry-After in seconds with no Date, want none", got)
 	}
 }

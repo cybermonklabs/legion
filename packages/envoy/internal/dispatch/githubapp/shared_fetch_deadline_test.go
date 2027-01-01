@@ -329,3 +329,50 @@ func TestAPaginatedLookupHasAnEntryCapDistinctFromItsDeadline(t *testing.T) {
 		})
 	}
 }
+
+// A1 (astra's fb8 finding 1): a cached lookup's shared fetch spends none of its own budget while its
+// App call waits at the App holds (fetchBudget). Main had no such wait: its installation lookup had
+// its whole budget, sharedFetchTimeout for its one call (30 s), and GitHub got 1 request and the
+// lookup its answer. Here the App holds keep the lookup's App call for 40 s, as the slot of a call
+// ahead of it does while the bucket cannot be read, and answer the call's abort
+// (ErrAppCallNotAdmitted) where its context ends first. The lookup must still send its call and get
+// the installation: 1 request, not a lookup that fails and is sent again. The row runs in a synctest
+// bubble, so the wait is exact. Fails with the control that counts the wait against the budget
+// (controls/fb10/fb10-8-no-pause.patch): the lookup's context ends during the wait, and it fails.
+func TestASharedLookupSpendsNoBudgetWhileItsAppCallWaitsAtTheAppHolds(t *testing.T) {
+	t.Parallel()
+	_, pemText := githubtest.Key(t)
+	synctest.Test(t, func(t *testing.T) {
+		fake := &limitGitHub{installationID: 7}
+		const wait = 40 * time.Second
+		var reads atomic.Int64
+		holds := func(ctx context.Context) (AppAdmission, error) {
+			reads.Add(1)
+			select {
+			case <-time.After(wait):
+				return AppAdmission{}, nil
+			case <-ctx.Done():
+				return AppAdmission{}, fmt.Errorf("%w: %w", ErrAppCallNotAdmitted, context.Cause(ctx))
+			}
+		}
+		client, err := New(&auth.AppConfig{ClientID: "Iv1.heldfetch", PEM: pemText}, "https://github.test",
+			WithHTTPClient(&http.Client{Transport: memoryGitHub{fake: fake}}), WithLimits(&stalledLimits{scope: "none"}), WithAppHolds(holds))
+		if err != nil || client == nil {
+			t.Fatalf("new client: %v", err)
+		}
+		if budget := client.sharedFetchTimeout(installationLookupCalls); budget >= wait {
+			t.Fatalf("UNKNOWN: the lookup's budget is %s, want less than the App holds' %s wait", budget, wait)
+		}
+		began := time.Now()
+		id, err := client.installationID(context.Background(), "acme", "web")
+		if err != nil || id != 7 {
+			t.Fatalf("the lookup whose App call waited %s at the App holds answered (%d, %v), want the installation 7", wait, id, err)
+		}
+		if got := fake.count("GET /repos/acme/web/installation "); got != 1 || reads.Load() != 1 {
+			t.Fatalf("GitHub was sent the lookup %d times after %d reads of the App holds, want 1 and 1", got, reads.Load())
+		}
+		if took := time.Since(began); took < wait {
+			t.Fatalf("UNKNOWN: the lookup ended %s after it began, before the App holds' %s wait", took, wait)
+		}
+	})
+}

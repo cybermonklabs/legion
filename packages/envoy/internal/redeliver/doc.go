@@ -42,7 +42,10 @@
 // sweep that reaches the floor of the App's budget (20% of the limit)
 // pauses until GitHub resets it. Before a GitHub request, Dispatch can hold the listener and
 // continuous operator for a duration measured on the sweep's clock. A refused admission stops the
-// pass. App limits reported by GitHub are sent to Dispatch and kept owed until acknowledged.
+// pass. App limits reported by GitHub are sent to Dispatch with the end GitHub stated on its own
+// clock, which Dispatch holds the App until, plus a second, on the database's clock (AppHoldEnd),
+// or, where GitHub stated none, with the wait left, whose end Dispatch computes once, at its first
+// record; and kept owed until acknowledged.
 // A hand-back carries the bucket hold between the sweep and Dispatch's PostgreSQL hold record.
 //
 // The running sweep reads the mixed listing to the previous sweep's start less cursorOverlap.
@@ -204,9 +207,11 @@
 //   - hold (holdKey): the sweep's rate-limit hold (hold): until, the time before which no sweep
 //     sends GitHub a request; strikes, the limits met in the current run of them; struck_at,
 //     the last of those; and dispatch, any App limit deadlines Dispatch has yet to acknowledge,
-//     with dispatch_at, when the sweep met each, and dispatch_end, the end GitHub named for each
-//     that GitHub named one for (a Retry-After date, or X-RateLimit-Reset). A sweep that finishes
-//     clear of the hold deletes it.
+//     with dispatch_at, when the sweep met each, and dispatch_stated, the end GitHub stated for
+//     each on its own clock (its Date plus its wait, or the end it named), where it stated one;
+//     where it stated none, dispatch_recorded, the end a Dispatch process that left the limit
+//     owed recorded for it on the database's clock, which every later record holds until. A
+//     sweep that finishes clear of the hold deletes it.
 //   - since (sinceProgressKey): the listing progress of an operator's sweep over a fixed window.
 //   - gate (gateKey): the gate (GateState) that Dispatch, not a sweep, writes while it holds the earlier Dispatch sweep's lease (cmd/dispatch, redelivery_gate.go): until, zero once closed, and holder; a sweep with Sweeper.Gate sends GitHub a request only while until is more than gateSendBound ahead.
 //   - lease (leaseKey): the hook's lease among its sweepers (lease): holder, the Sweeper.Holder of

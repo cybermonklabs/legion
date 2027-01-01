@@ -144,7 +144,7 @@ func TestAForwardedAppLimitHoldsDispatchAsLongAsMainsSweepRecordedIt(t *testing.
 		t.Fatalf("UNKNOWN: the bucket still owes Dispatch the App limits %v: Dispatch did not acknowledge the forward", owed)
 	}
 	held, found, err := h.limits.InForce(ctx, githubapp.AppScope)
-	if err != nil || !found || held.Cause != mainHeld.Cause || held.Wait <= mainHeld.Wait-time.Minute || held.Wait > retryAfter {
+	if err != nil || !found || held.Cause != mainHeld.Cause || held.Wait <= mainHeld.Wait-time.Minute || held.Wait > retryAfter+redeliver.StatedEndMargin {
 		t.Fatalf("after the acknowledged forward the App's ledger holds %+v (present %t, %v), want what main's sweep recorded, %s of %s",
 			held, found, err, mainHeld.Wait.Round(time.Second), mainHeld.Cause)
 	}
@@ -215,7 +215,7 @@ func TestTheCarryStoresAnAppLimitTheSweepCouldNotForward(t *testing.T) {
 	}
 	h.carryOnce()
 	held, found, err := h.limits.InForce(ctx, githubapp.AppScope)
-	if err != nil || !found || held.Cause != githubrate.CauseSecondaryLimit || held.Wait <= 9*time.Minute || held.Wait > 10*time.Minute {
+	if err != nil || !found || held.Cause != githubrate.CauseSecondaryLimit || held.Wait <= 9*time.Minute || held.Wait > 10*time.Minute+redeliver.StatedEndMargin {
 		t.Fatalf("after the carry the App's ledger holds %+v (present %t, err %v), want GitHub's ten-minute secondary limit", held, found, err)
 	}
 	if owed := h.owedAppLimits(); len(owed) != 0 {
@@ -752,6 +752,13 @@ func (h *handoff) listenerHoldAwaitingForwarding() {
 // Retry-After is retryAfter, in seconds.
 func (h *handoff) listenerLimitAwaitingForwarding(retryAfter string) {
 	h.t.Helper()
+	h.listenerLimitAwaitingForwardingWith(http.Header{"Retry-After": {retryAfter}})
+}
+
+// listenerLimitAwaitingForwardingWith is listenerLimitAwaitingForwarding for a refusal with header:
+// a Date set there is GitHub's, in place of the one the test's server writes.
+func (h *handoff) listenerLimitAwaitingForwardingWith(header http.Header) {
+	h.t.Helper()
 	stop, err := bus.ServeDispatchRedelivery(h.t.Context(), connectSettingsBus(h.t, h.natsURL), func(_ context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
 		if request.Operation == bus.RedeliveryHold {
 			return bus.DispatchRedeliveryAnswer{}, errors.New("Dispatch's hold service is down")
@@ -763,7 +770,7 @@ func (h *handoff) listenerLimitAwaitingForwarding(retryAfter string) {
 	}
 	h.t.Cleanup(stop)
 	h.listener.Dispatch = connectSettingsBus(h.t, h.natsURL)
-	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {retryAfter}})
+	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, header)
 	report, listings, _ := h.sweep()
 	h.webhook.Limit(http.MethodGet, 0, nil)
 	if report.RateLimitedUntil.IsZero() || listings != 1 {
@@ -840,7 +847,7 @@ func TestADispatchAppCallSendsNothingWhileAListenerHoldAwaitsForwarding(t *testi
 		t.Fatalf("Dispatch's repository token answered %v after %d App calls, want the listener's held limit and none", err, github.requests.Load())
 	}
 	held, found, err := h.limits.InForce(ctx, githubapp.AppScope)
-	if err != nil || !found || held.Cause != githubrate.CauseSecondaryLimit || held.Wait <= 9*time.Minute || held.Wait > 10*time.Minute {
+	if err != nil || !found || held.Cause != githubrate.CauseSecondaryLimit || held.Wait <= 9*time.Minute || held.Wait > 10*time.Minute+redeliver.StatedEndMargin {
 		t.Errorf("the App's ledger holds %+v (present %t, err %v), want the listener's ten-minute secondary limit, recorded as main recorded it", held, found, err)
 	}
 	if owed := h.owedAppLimits(); len(owed) != 0 {
@@ -1322,7 +1329,7 @@ func TestRedeliverWebhooksSinceRunsWithNoDispatchServer(t *testing.T) {
 // (main's line 312) is the listener's, kept in its bucket, and reaches Dispatch's counter with the
 // sweep's calls (TestTheListenersSweepCallsCountOnDispatchsGitHubCounter). Fails at a0e4c3ad, whose
 // recordAppHold drops the limit it recorded, and with the control that drops it again
-// (controls/round5/fb8-c18-report.patch).
+// (controls/fb10/fb10-26-forward-report.patch).
 func TestAForwardedAppHoldIsInTheAppsGitHubRateMessage(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
