@@ -35,20 +35,27 @@ type RouteRoster struct {
 	sent       time.Time
 }
 
-// SessionIDsIn answers the ids of every listed session, by session_id where order names it and else
-// newest heartbeat first, in a slice of the caller's own: every read until the next fetch shares the roster.
+// SessionIDsIn answers the ids of every listed session in order, in a slice of the caller's own: every
+// read until the next fetch shares the roster.
 func (r RouteRoster) SessionIDsIn(order QuerySort) []string {
+	ids, reversed := r.newest, !order.Descending
 	if order.Field == "session_id" {
-		return slices.Clone(r.byID)
+		ids, reversed = r.byID, order.Descending
 	}
-	return slices.Clone(r.newest)
+	ids = slices.Clone(ids)
+	if reversed {
+		slices.Reverse(ids)
+	}
+	return ids
 }
 
-// SessionsOf answers the sessions of ids, each of which the roster lists, in the order of ids.
+// SessionsOf answers the sessions of those ids that the roster lists, in the order of ids.
 func (r RouteRoster) SessionsOf(ids []string) []envoy.Session {
-	sessions := make([]envoy.Session, len(ids))
-	for index, id := range ids {
-		sessions[index] = r.Sessions[r.entries[id]]
+	sessions := make([]envoy.Session, 0, len(ids))
+	for _, id := range ids {
+		if index, held := r.entries[id]; held {
+			sessions = append(sessions, r.Sessions[index])
+		}
 	}
 	return sessions
 }

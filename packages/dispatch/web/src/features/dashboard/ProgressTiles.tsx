@@ -11,9 +11,9 @@ import {
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
 import { controlOrRow, useFirstNewRow } from "../issue-page/first-new-row";
-import { PageButton } from "../issue-page/PageButton";
-import { authorText, pageChrome, pressLine } from "../issue-page/page-structure";
+import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
+import { ShowNext } from "../issue-page/ShowNext";
 import { citesPost } from "../refs/post-citation";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
@@ -147,11 +147,12 @@ function TileList({
   const [pages, setPages] = useState(1);
   const { names, pointers } = useKnownReferences();
   const { left, shown } = tileList(tile.entries, pages);
-  const { list, moreLeft } = useFirstNewRow<HTMLUListElement>(
-    shown.map((entry) => entry.ref),
-    controlOrRow,
-    () => toggle.current
-  );
+  const { control, list } = useFirstNewRow<HTMLUListElement>({
+    onShow: () => setPages((count) => count + 1),
+    rows: shown.map((entry) => entry.ref),
+    stays: () => toggle.current,
+    stopOf: controlOrRow,
+  });
   return (
     <div className="mt-2 space-y-2">
       <ul aria-label={name} className="space-y-1 text-sm" id={id} ref={list}>
@@ -179,18 +180,12 @@ function TileList({
           );
         })}
       </ul>
-      {left > 0 ? (
-        <div className={`flex ${pressLine}`}>
-          <PageButton
-            count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: `${left}` }}
-            onClick={() => setPages((count) => count + 1)}
-            ref={moreLeft}
-            wrap
-          >
-            {DASHBOARD_WORDS.next_twenty}
-          </PageButton>
-        </div>
-      ) : null}
+      <ShowNext
+        {...control}
+        label={DASHBOARD_WORDS.next_twenty}
+        left={left}
+        variant="secondary-small"
+      />
     </div>
   );
 }
