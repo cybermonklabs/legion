@@ -176,6 +176,10 @@ embedding_window_states duty | the state of its blocks at which an item's text w
 embeddings observation | the numbers by which the model compares the meaning of a text, with the state of asking for them
 embeddings_rate_limit duty | how much more may be asked at this moment of the model that makes the meaning numbers
 embeddings_write_counts event | how many rows each write of meaning numbers added, changed, left as they were or deleted, for a measurement
+event_delivery_publications view | when each event with a person's words went out, in the order by which a session goes on reading its answers | from events, event_delivery_state | nearest event_delivery_state: it has neither the type of an event nor its author, so an index there would hold every event
+event_delivery_queue view | the events still to be sent, in the order of sending | from events, event_delivery_state | nearest event_delivery_state: it has neither the owner of an event nor its time, and with an index on the next try PostgreSQL could not update its rows in place
+event_delivery_rollout duty | how far the older events have their row in event_delivery_state, and whether the old columns of events are still written | until those columns are dropped, then INFRA-7177 deletes it | nearest release_pass_receipts: it holds only that a pass is done, not how far it is
+event_delivery_state delivery | how far the outbox is with each event: where it was sent, where it is still owed, and when the next try is | nearest events: each try changes these values, and a change there writes the whole event again
 event_horizon duty | the newest event up to which no earlier one can still appear
 event_recipients link | the addressees of each event, and why each gets it
 event_recipients_catch_up duty | how far the addressees of older events are filled in | until that filling is done in every database, then INFRA-10507 deletes it
@@ -380,6 +384,7 @@ request_key_steps duty | the status changes that one request with a repeat key h
 request_keys event | each request that carried a repeat key, and the answer that a repeat gets
 route_roster observation | the listener's last answer about which sessions are live
 route_roster_session_projects view | the projects of the sessions in the listener's last answer | from route_roster
+row_security_switch setting | since when the rules on each row judge what a request may see | nearest key_fill_control: it steers the filling of the keys, and this says whether the rules ask for them
 schema_migrations event | the migrations that ran on this database
 search_coverage_counts view | how many items of each kind there are, with and without meaning numbers, by the first count | from embeddings, search_coverage_issues, artifact_versions, check_results, handoffs, components | until every reader uses search_upkeep_counts, then INFRA-7301 deletes it | into search_upkeep_counts
 search_coverage_deltas duty | the changes that the first count of items with meaning numbers has not added yet | until every reader uses search_upkeep_counts, then INFRA-7301 deletes it | into search_upkeep_marks
