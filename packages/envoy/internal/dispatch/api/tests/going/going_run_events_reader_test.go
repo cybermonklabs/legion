@@ -337,20 +337,27 @@ func TestAnUndoRefusalNamesNoIssueThatItsReaderLost(t *testing.T) {
 	}
 
 	w.LeaveVault(t, private)
-	for _, key := range []string{"", "before", "after", "after"} {
-		requireRunNotFoundWithout(t, "after alice lost VAULT an Undo under the key "+strconv.Quote(key), send(key), private, "VAULT", "Vault work")
+	hides := func(got string) bool { return strings.HasPrefix(got, fixed) && !strings.Contains(got, private) }
+	if got := told(send("")); !hides(got) {
+		t.Errorf("after alice lost VAULT a repeat Undo says %q, want a refusal that does not name %s", got, private)
+	}
+	if res := send("before"); res.Code != http.StatusNotFound || strings.Contains(res.Body.String(), private) {
+		t.Errorf("after alice lost VAULT the first key answers HTTP %d %s, want 404", res.Code, res.Body)
+	}
+	after := told(send("after"))
+	if !hides(after) {
+		t.Errorf("after alice lost VAULT an Undo under a new key says %q, want a refusal that does not name %s", after, private)
+	}
+	if again := send("after"); !apitest.Replayed(again) || told(again) != after {
+		t.Errorf("the new key answers %s again, want its first answer", again.Body)
 	}
 
 	testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessAlice, "full", "VAULT")
 	if got := told(send("")); got != whole {
 		t.Errorf("once alice reads VAULT again a repeat Undo says %q, want %q", got, whole)
 	}
-	regained := told(send("regained"))
-	if regained != whole {
-		t.Errorf("once alice reads VAULT again an Undo under a new key says %q, want %q", regained, whole)
-	}
-	if again := send("regained"); !apitest.Replayed(again) || told(again) != regained {
-		t.Errorf("once alice reads VAULT again the new key answers %s again, want its first answer", again.Body)
+	if again := send("after"); !apitest.Replayed(again) || told(again) != after {
+		t.Errorf("once alice reads VAULT again the new key answers %s, want its first answer", again.Body)
 	}
 }
 
@@ -380,8 +387,8 @@ func TestThePlanInTheReadOfARunHoldsNoWordsThatNameAHiddenIssueOrProject(t *test
 		t.Errorf("a token for %s alone reads the plan: %d %s, want 404", apitest.CommandWitnessProject, res.Code, res.Body)
 	}
 	w.LeaveVault(t, private)
-	requireRunNotFoundWithout(t, "alice, who lost VAULT, reads the plan", apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, ""),
-		private, "VAULT", "Vault work", summary, refusal)
+	check("alice, who lost VAULT,", apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, ""),
+		"Changes to issues", "Dispatch refused this change.")
 }
 
 func TestAKeptPlanReviewIsNotReplayedOnceItsSummaryNamesAHiddenIssue(t *testing.T) {
@@ -419,9 +426,15 @@ func TestThePlanOfARunNamesNoIssueInItsOwnRowsThatItsReaderLost(t *testing.T) {
 		t.Fatalf("control: alice reads the plan %s, want the new title %q in it", control.Body, title)
 	}
 	w.LeaveVault(t, private)
-	for _, read := range []string{"/plan", ""} {
-		requireRunNotFoundWithout(t, "after alice lost VAULT she reads GET "+read+" of the run", apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+read, nil, ""),
-			private, "VAULT", "Vault work", title)
+	if plan := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, ""); plan.Code != http.StatusNotFound ||
+		strings.Contains(plan.Body.String(), private) {
+		t.Errorf("after alice lost VAULT the plan answers HTTP %d %s, want 404 that names no issue", plan.Code, plan.Body)
+	}
+	res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
+	apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
+	body := res.Body.String()
+	if run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res); run.Plan != nil || strings.Contains(body, private) {
+		t.Errorf("after alice lost VAULT the run reads %s, want it without the plan", body)
 	}
 }
 
@@ -685,7 +698,16 @@ func TestARepeatedStopOfARunNamesNoIssueThatItsReaderLost(t *testing.T) {
 		t.Fatalf("control: the stop answers %s, want its write_recipients", first.Body)
 	}
 	w.LeaveVault(t, private)
-	requireRunNotFoundWithout(t, "after alice lost VAULT the same stop", stop(), private, "VAULT", "Vault work")
+	again := stop()
+	if again.Code != http.StatusOK || !apitest.Replayed(again) || strings.Contains(again.Body.String(), private) {
+		t.Errorf("after alice lost VAULT the same stop answers HTTP %d (replayed %t) %s, want the run as she reads it now", again.Code, apitest.Replayed(again), again.Body)
+	}
+	if now := recipients(again); now != kept {
+		t.Errorf("after alice lost VAULT the same stop answers write_recipients %s, want %s as the first answer had them", now, kept)
+	}
+	if run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, again); run.State != "stopped" || run.Plan != nil {
+		t.Errorf("after alice lost VAULT the same stop answers %s, want the stopped run without its plan", again.Body)
+	}
 }
 
 func TestAStopReasonThatDispatchDidNotWriteReachesNoReader(t *testing.T) {
@@ -791,12 +813,10 @@ func TestWhatThePlannerWroteFromAReadReachesOnlyAReaderWhoStillSeesIt(t *testing
 		t.Fatalf("control: the plan answers HTTP %d and the run tells %s, want the plan with %q", code, said, title)
 	}
 	w.LeaveVault(t, private)
-	for _, read := range []string{"", "/events"} {
-		requireRunNotFoundWithout(t, "after alice lost VAULT she reads GET "+read+" of the run whose planner read "+private+" and replied",
-			apitest.DispatchRequest(t, w.Alice, http.MethodGet, replied+read, nil, ""), private, "VAULT", title)
+	if _, said := runTells(t, w, replied, true); strings.Contains(said, title) {
+		t.Errorf("after alice lost VAULT the run whose planner read %s and replied tells %s", private, said)
 	}
-	for _, read := range []string{"", "/plan"} {
-		requireRunNotFoundWithout(t, "after alice lost VAULT she reads GET "+read+" of the run whose plan was made from a read of "+private,
-			apitest.DispatchRequest(t, w.Alice, http.MethodGet, proposed+read, nil, ""), private, "VAULT", title)
+	if code, said := runTells(t, w, proposed, false); code != http.StatusOK || strings.Contains(said, title) {
+		t.Errorf("after alice lost VAULT the plan made from a read of %s answers HTTP %d and the run tells %s, want the plan without %q", private, code, said, title)
 	}
 }

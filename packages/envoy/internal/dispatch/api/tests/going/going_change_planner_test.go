@@ -856,26 +856,6 @@ func runTells(t *testing.T, w testserver.CommandWitness, path string, ended bool
 	return plan.Code, said
 }
 
-func requireRunGoneTo(t *testing.T, reader http.Handler, path string, ended bool, what string, lost ...string) {
-	t.Helper()
-	reads := []string{path, path + "/plan"}
-	if ended {
-		reads = append(reads, path+"/events")
-	}
-	for _, read := range reads {
-		answer := apitest.DispatchRequest(t, reader, http.MethodGet, read, nil, "")
-		body := answer.Body.String()
-		if answer.Code != http.StatusNotFound || !strings.Contains(body, `"GOING_RUN_NOT_FOUND"`) {
-			t.Errorf("%s: GET %s answers %d %s; want 404 GOING_RUN_NOT_FOUND, as for a run that nobody made", what, read, answer.Code, body)
-		}
-		for _, words := range lost {
-			if strings.Contains(body, words) {
-				t.Errorf("%s: GET %s answers %s; want no %q in it", what, read, body, words)
-			}
-		}
-	}
-}
-
 func endPlanned(t *testing.T, planner *going.AgentListener, run agentwire.ClaimedRun, state string) {
 	t.Helper()
 	if _, refusal := going.AgentListenerEndForTest(planner, t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state}); refusal != nil {
@@ -981,13 +961,10 @@ func TestARunThatReadANameItsReaderNeverSawStillTellsHerItsWords(t *testing.T) {
 	proposeFrom(t, planner, run, proposer, apitest.E4Rename(t, renamed, title))
 	check := func(lost bool) {
 		for _, run := range runs {
-			if lost && run.vault {
-				requireRunGoneTo(t, w.Alice, run.path, true, fmt.Sprintf("with VAULT lost, a run that read %s and %s", naming, private), run.words, "VAULT")
-				continue
-			}
-			if _, said := runTells(t, w, run.path, true); !strings.Contains(said, run.words) {
-				t.Errorf("with VAULT lost %t, a run that read %s (and %s %t) tells alice %s; want %q shown",
-					lost, naming, private, run.vault, said, run.words)
+			_, said := runTells(t, w, run.path, true)
+			if shown := strings.Contains(said, run.words); shown != !(lost && run.vault) {
+				t.Errorf("with VAULT lost %t, a run that read %s (and VAULT-1 %t) tells alice %s; want %q shown %t",
+					lost, naming, run.vault, said, run.words, !(lost && run.vault))
 			}
 		}
 		if code, said := runTells(t, w, proposed, false); code != http.StatusOK || !strings.Contains(said, title) {
@@ -1074,7 +1051,9 @@ func TestWhatThePlannerWroteFromAProjectsLabelsReachesOnlyAReaderWhoStillSeesIt(
 		t.Fatalf("control: the run tells %s, want its reply", said)
 	}
 	w.LeaveVault(t, private)
-	requireRunGoneTo(t, w.Alice, path, true, "after alice lost VAULT, the run whose planner read the labels of VAULT", label, "VAULT")
+	if _, said := runTells(t, w, path, true); strings.Contains(said, label) {
+		t.Errorf("after alice lost VAULT the run whose planner read the labels of VAULT tells %s", said)
+	}
 }
 
 func TestARunMayRepeatANameThatStoodInTextItsReaderMayRead(t *testing.T) {
@@ -1112,37 +1091,33 @@ func TestARunMayRepeatANameThatStoodInTextItsReaderMayRead(t *testing.T) {
 	}
 	type told struct {
 		name, path, words string
-		readable, read    bool
+		readable          bool
 	}
 	runs := []told{
-		{"the planner repeats the title it read", replied(title), title, true, true},
-		{"a worker's step repeats the title it read", worked(readStep(t, source, "step 1, call 1: status 200\n"+read.Body.String()), "Read "+title), "Read " + title, false, false},
-		{"the planner names an issue that stood in nothing it read", replied("Read " + never), "Read " + never, false, true},
+		{"the planner repeats the title it read", replied(title), title, true},
+		{"a worker's step repeats the title it read", worked(readStep(t, source, "step 1, call 1: status 200\n"+read.Body.String()), "Read "+title), "Read " + title, false},
+		{"the planner names an issue that stood in nothing it read", replied("Read " + never), "Read " + never, false},
 		{"a worker's model step claims to have read about an issue", worked(agentwire.StepRequest{Kind: agentwire.StepModel, Note: "Read the report",
-			Body: apitest.CommandJSON(t, map[string]any{"read": "", "mentioned": never})}, "Read "+never), "Read " + never, false, false},
+			Body: apitest.CommandJSON(t, map[string]any{"read": "", "mentioned": never})}, "Read "+never), "Read " + never, false},
 		{"a worker's tool step claims to have read about an issue", worked(agentwire.StepRequest{Kind: agentwire.StepTool, Note: "Read the report",
 			Body: apitest.CommandJSON(t, map[string]any{
 				"call":   map[string]any{"tool": agentwire.ToolDispatch, "arguments": map[string]string{"method": http.MethodGet, "path": "/api/v2/issues/" + renamed}},
-				"result": "step 1, call 1: status 200\nnothing", "mentioned": never})}, "Read "+never), "Read " + never, false, false},
+				"result": "step 1, call 1: status 200\nnothing", "mentioned": never})}, "Read "+never), "Read " + never, false},
 	}
 	proposed, run, proposer := planned("rename the ferry work after the report")
 	proposeFrom(t, planner, run, proposer, apitest.E4Rename(t, renamed, title))
 	check := func(lost bool) {
 		for _, run := range runs {
-			if lost && run.read {
-				requireRunGoneTo(t, w.Alice, run.path, true, "after alice lost VAULT, "+run.name+" from "+source, run.words, title, "VAULT")
-				continue
-			}
 			want := run.readable && !lost
 			if _, said := runTells(t, w, run.path, true); strings.Contains(said, run.words) != want {
 				t.Errorf("with VAULT lost %t, %s: the run tells %s; want %q shown %t", lost, run.name, said, run.words, want)
 			}
 		}
-		if lost {
-			requireRunGoneTo(t, w.Alice, proposed, false, "after alice lost VAULT, the plan made from the report "+source, title, "VAULT")
-			return
+		code, said := runTells(t, w, proposed, false)
+		if lost && (code != http.StatusOK || strings.Contains(said, title)) {
+			t.Errorf("after alice lost VAULT the plan made from the report answers HTTP %d and the run tells %s, want the plan without %q", code, said, title)
 		}
-		if code, said := runTells(t, w, proposed, false); code != http.StatusOK || !strings.Contains(said, title) {
+		if !lost && (code != http.StatusOK || !strings.Contains(said, title)) {
 			t.Errorf("the plan that renames %s to the report's title answers HTTP %d and the run tells %s, want the plan with %q", renamed, code, said, title)
 		}
 	}

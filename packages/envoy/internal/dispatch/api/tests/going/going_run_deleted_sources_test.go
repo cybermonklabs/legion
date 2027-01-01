@@ -141,14 +141,13 @@ func TestWhatAPersonLosesDuringAReadStaysASourceOfIt(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, held string
 		lose             func(*testing.T, testserver.CommandWitness)
-		project          bool
 	}{
 		{"the list of people, as its reader is restricted", "/api/v2/users", carol, func(t *testing.T, w testserver.CommandWitness) {
 			testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessBob, "restricted", apitest.CommandWitnessProject)
-		}, false},
+		}},
 		{"a count of every project's issues, as one turns private", "/api/v2/issues?limit=1&offset=2", `"total":2`, func(t *testing.T, w testserver.CommandWitness) {
 			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-		}, true},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -161,9 +160,7 @@ func TestWhatAPersonLosesDuringAReadStaysASourceOfIt(t *testing.T) {
 			w.DuringEachReadOf(path, func() { tc.lose(t, w) })
 			run.Reads(t, tc.path, tc.held)
 			run.Finishes(t, "It holds "+tc.held+".")
-			if tc.project {
-				requireRunNotFoundWithout(t, "after bob lost VAULT while the run read it, his read of the run", readRunAs(t, w.Bob, run.RunField.ID)(""), tc.held, "It holds")
-			} else if reply := barRunReply(t, w.Bob, run.RunField.ID); reply != apiMoveGoing.GoingWordsHiddenForTest {
+			if reply := barRunReply(t, w.Bob, run.RunField.ID); reply != apiMoveGoing.GoingWordsHiddenForTest {
 				t.Errorf("an answer from what bob lost while it was read is shown to him: %q", reply)
 			}
 		})
@@ -191,6 +188,7 @@ func TestAnAnswerThatNamesAProjectOfTheListIsWithheldOnceItsReaderLosesTheProjec
 		before  func(*testing.T, testserver.ClaimedQuestion) error
 		reply   string
 		streams bool
+		kept    bool
 	}{
 		"by its key":  {reply: "It holds VAULT."},
 		"by its name": {reply: "One is called Harbour code " + apitest.HarbourCode + "."},
@@ -199,8 +197,8 @@ func TestAnAnswerThatNamesAProjectOfTheListIsWithheldOnceItsReaderLosesTheProjec
 		}},
 		"in what the writer was given":            {reply: "It has no issues.", before: writesOfTheVault},
 		"in what a writer that streams was given": {reply: "It has no issues.", before: writesOfTheVault, streams: true},
-		"not at all":                      {reply: "Only " + apitest.CommandWitnessProject + " moves goods."},
-		"only as a part of a longer word": {reply: "The thief vaulted the gate."},
+		"not at all":                      {reply: "Only " + apitest.CommandWitnessProject + " moves goods.", kept: true},
+		"only as a part of a longer word": {reply: "The thief vaulted the gate.", kept: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -224,8 +222,13 @@ func TestAnAnswerThatNamesAProjectOfTheListIsWithheldOnceItsReaderLosesTheProjec
 				t.Fatalf("while bob sees VAULT he reads %q", reply)
 			}
 			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-			requireRunNotFoundWithout(t, "after bob lost VAULT, in every case whatever its reply names, the read of the run that read the list naming VAULT",
-				readRunAs(t, w.Bob, run.RunField.ID)(""), "VAULT", "Harbour", apitest.HarbourCode, tc.reply)
+			want := apiMoveGoing.GoingWordsHiddenForTest
+			if tc.kept {
+				want = tc.reply
+			}
+			if reply := barRunReply(t, w.Bob, run.RunField.ID); reply != want {
+				t.Errorf("after bob lost VAULT he reads %q, want %q", reply, want)
+			}
 		})
 	}
 }
@@ -247,8 +250,9 @@ func TestAShownTableNamedAfterAListedProjectIsWithheldThoughNoReplyFollows(t *te
 		t.Fatalf("while bob sees VAULT the run's events do not show its table:\n%s", says)
 	}
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	requireRunNotFoundWithout(t, "after bob lost VAULT, the events of a run that showed a table named after it and ended with no reply",
-		readRunAs(t, w.Bob, run.RunField.ID)("/events"), "Issues in VAULT")
+	if says := barRunSays(t, w.Bob, run.RunField.ID); strings.Contains(says, "Issues in VAULT") || !strings.Contains(says, apiMoveGoing.GoingWordsHiddenForTest) {
+		t.Errorf("after bob lost VAULT the events of a run that showed a table named after it and ended with no reply are:\n%s", says)
+	}
 }
 
 func TestAListedProjectThatItsReaderNeverSawStopsNoRunOfTheirs(t *testing.T) {
@@ -456,7 +460,11 @@ func TestAPlansSummaryIsWithheldWithTheWordsItWasMadeFrom(t *testing.T) {
 		t.Fatalf("the plan does not show its summary: %s", before.Body)
 	}
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	requireRunNotFoundWithout(t, "after bob lost VAULT, the plan made from an issue of it", apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, ""), apitest.HarbourCode)
+	after := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
+	apitest.RequireCommandStatus(t, "read the plan", after, http.StatusOK)
+	if strings.Contains(after.Body.String(), apitest.HarbourCode) || !strings.Contains(after.Body.String(), apiMoveGoing.GoingPlanSummaryWordsForTest) {
+		t.Errorf("a plan made from an issue its person no longer sees reads %s", after.Body)
+	}
 }
 
 func TestAChangeIsNotWrittenWhenItsWordsAreLostBetweenItsCheckAndItsWrite(t *testing.T) {
@@ -487,12 +495,8 @@ func TestAChangeIsNotWrittenWhenItsWordsAreLostBetweenItsCheckAndItsWrite(t *tes
 			if !called || strings.Contains(title, apitest.HarbourCode) == lost {
 				t.Fatalf("the write was reached: %v, and the title is %q", called, title)
 			}
-			if lost {
-				requireRunNotFoundWithout(t, "after bob lost VAULT between the check and the write, his read of the plan", apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, ""), apitest.HarbourCode)
-				w.SetVisibility(t, "VAULT", model.ProjectPublic, apitest.CommandWitnessAlice)
-			}
 			done := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
-			apitest.RequireCommandStatus(t, "read the plan once bob sees VAULT", done, http.StatusOK)
+			apitest.RequireCommandStatus(t, "read the plan again", done, http.StatusOK)
 			if state, want := apitest.DecodeBody[goingplan.Plan](t, done).Rows[0].State, map[bool]string{false: "done", true: "skipped"}[lost]; state != want {
 				t.Errorf("the change is %s, want %s", state, want)
 			}

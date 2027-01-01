@@ -47,19 +47,6 @@ func requireRunWithheld(t *testing.T, what string, read func(path string) *httpt
 	}
 }
 
-func requireRunNotFoundWithout(t *testing.T, what string, res *httptest.ResponseRecorder, lost ...string) {
-	t.Helper()
-	body := res.Body.String()
-	if res.Code != http.StatusNotFound || !strings.Contains(body, `"code":"`+apicode.GoingRunNotFound.Name()+`"`) {
-		t.Errorf("%s: %d %s, want 404 %s, as for a run that nobody made", what, res.Code, body, apicode.GoingRunNotFound.Name())
-	}
-	for _, word := range lost {
-		if strings.Contains(body, word) {
-			t.Errorf("%s: the answer says %q: %s", what, word, body)
-		}
-	}
-}
-
 func readRunAs(t *testing.T, as http.Handler, run string) func(path string) *httptest.ResponseRecorder {
 	return func(path string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, as, http.MethodGet, apitest.CommandBarRuns+"/"+run+path, nil, "")
@@ -158,15 +145,25 @@ func TestARunsWordsAreShownOnlyWhileTheirReaderMaySeeAllTheyWereMadeFrom(t *test
 			}
 
 			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-			lost := []string{apitest.HarbourCode, "VAULT", "Harbour", tc.says}
-			for _, path := range []string{"", "/events"} {
-				requireRunNotFoundWithout(t, "after bob lost VAULT, every case answers GET "+path+" of his run", readRunAs(t, w.Bob, run)(path), lost...)
+			lost := barRunSays(t, w.Bob, run)
+			for _, word := range []string{apitest.HarbourCode, "VAULT", "Harbour", tc.says} {
+				if strings.Contains(lost, word) {
+					t.Errorf("after bob lost VAULT its run still says %q:\n%s", word, lost)
+				}
 			}
-			resumed := readRunAs(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-				r.Header.Set("Last-Event-ID", "1")
-				w.Bob.ServeHTTP(rw, r)
-			}), run)("/events")
-			requireRunNotFoundWithout(t, "after bob lost VAULT, a stream that goes on after its first event", resumed, lost...)
+			if strings.Count(lost, apiMoveGoing.GoingWordsHiddenForTest) != 1 || strings.Count(lost, "event: end\n") != 1 {
+				t.Errorf("after bob lost VAULT its run says:\n%s\nwant the one fixed line and its end", lost)
+			}
+			hidden := apiMoveGoing.GoingWordsHiddenForTest
+			if reply == "" {
+				hidden = ""
+			}
+			if got := barRunReply(t, w.Bob, run); got != hidden {
+				t.Errorf("after bob lost VAULT the read of its run holds the reply %q, want %q", got, hidden)
+			}
+			if resumed := barRunSaysAfter(t, w.Bob, run, 1); strings.Contains(resumed, "VAULT") || strings.Contains(resumed, apitest.HarbourCode) {
+				t.Errorf("a stream that goes on after its first event says:\n%s", resumed)
+			}
 
 			w.SetVisibility(t, "VAULT", model.ProjectPublic, apitest.CommandWitnessAlice)
 			if again := barRunSays(t, w.Bob, run); again != whole {

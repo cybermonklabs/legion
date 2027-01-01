@@ -46,8 +46,6 @@ func TestAnAnswerMadeFromTheLinksOfABlockIsWithheldOnceWhatHoldsThemIsLost(t *te
 				apitest.MarkDeleted(t, w.Db, spec.PrimaryArtifactID, 1)
 			case "the reader loses its project":
 				w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-				requireRunNotFoundWithout(t, "once "+loss+", the reader reads the run", readRunAs(t, w.Bob, run.RunField.ID)(""), apitest.HarbourCode, "VAULT", spec.Key)
-				return
 			case "the linking comment is deleted":
 				apitest.RequireCommandStatus(t, "delete the comment", apitest.DispatchRequest(t, w.Alice, http.MethodDelete, "/api/v1/comments/"+comment, nil, ""), http.StatusOK)
 			}

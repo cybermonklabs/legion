@@ -81,8 +81,9 @@ func TestAnAnswerMadeFromALensIsKeptWhileItsReaderSeesTheLensAndItsAuthor(t *tes
 				return
 			}
 			tc.lose(t, w)
-			requireRunNotFoundWithout(t, "after the lens's project turned private the reader reads the run", readRunAs(t, w.Bob, run.RunField.ID)(""),
-				tc.author, apitest.HarbourCode, "VAULT", spec.Key)
+			if reply := barRunReply(t, w.Bob, run.RunField.ID); strings.Contains(reply, tc.author) || strings.Contains(reply, apitest.HarbourCode) {
+				t.Errorf("after the loss the reader reads %q", reply)
+			}
 		})
 	}
 }

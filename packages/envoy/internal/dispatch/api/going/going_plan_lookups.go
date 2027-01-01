@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -15,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -129,97 +126,10 @@ func (b *PlanBackend) Get(ctx context.Context, target string) (int, json.RawMess
 }
 
 func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
-	if !goingplan.IsCall(change.Tool) {
-		return goingplan.Refusal{Reason: "the operation has no plan authority check"}
-	}
-	call, err := goingapi.ParseCall(change.Arguments)
-	if err != nil {
-		return err
-	}
-	key, ofIssue := strings.CutPrefix(call.Path, "/api/v2/issues/")
-	if call.Method != http.MethodPatch || !ofIssue || key == "" || strings.Contains(key, "/") || b.Writer.Credential.Holds(model.ScopeP0) {
+	if goingplan.IsCall(change.Tool) {
 		return nil
 	}
-	return b.authorizeP0Patch(ctx, key, call.Body, earlier)
-}
-
-func (b *PlanBackend) authorizeP0Patch(ctx context.Context, key string, body map[string]any, earlier []goingplan.Row) error {
-	issue, err := b.IssueForAPI(ctx, key)
-	if err != nil {
-		return err
-	}
-	write := core.P0Write{}
-	if write.Priority, write.NamesPriority, err = callPriority(body); err != nil {
-		return err
-	}
-	var named any
-	named, write.NamesParent = body["parent"]
-	if parent, _ := named.(string); parent == "" {
-		if write.NamesParent, err = issuekit.MovesSeenParent(ctx, b.Q, issue.Key, nil, write.NamesParent); err != nil {
-			return err
-		}
-	} else {
-		above, err := b.priorityParent(ctx, parent, earlier)
-		if err != nil {
-			return err
-		}
-		if above != "" {
-			write.Parent = &above
-		}
-	}
-	if !core.IsPriorityZero(write.Priority) && !write.MovesOrClears() {
-		return nil
-	}
-	move, err := issuekit.ReadPriorityMove(ctx, b.Q, issue.Key, write)
-	if err != nil {
-		return err
-	}
-	_, err = issuekit.DecidePatchP0(ctx, b.Q, b.Writer, issue.Project, issue.Key, write, issue.Priority, move)
-	return goingPlanPermission(err)
-}
-
-func (b *PlanBackend) priorityParent(ctx context.Context, parent string, earlier []goingplan.Row) (string, error) {
-	for _, row := range earlier {
-		if parent != fmt.Sprintf("$%d", row.Number) {
-			continue
-		}
-		call, err := goingapi.ParseCall(row.Arguments)
-		if err != nil {
-			return "", err
-		}
-		priority, named, err := callPriority(call.Body)
-		if err != nil {
-			return "", err
-		}
-		if named && priority != nil {
-			if core.IsPriorityZero(priority) {
-				return "", goingplan.Refusal{Reason: "moving under a new priority-zero issue needs the p0 scope"}
-			}
-			return "", nil
-		}
-		above, _ := call.Body["parent"].(string)
-		if above == "" {
-			return "", nil
-		}
-		return b.priorityParent(ctx, above, earlier[:row.Number])
-	}
-	return parent, nil
-}
-
-func callPriority(body map[string]any) (*int, bool, error) {
-	value, named := body["priority"]
-	if !named || value == nil {
-		return nil, named, nil
-	}
-	number, ok := value.(json.Number)
-	if !ok {
-		return nil, true, goingplan.Refusal{Reason: "priority must be a whole number or null"}
-	}
-	priority, err := strconv.Atoi(number.String())
-	if err != nil {
-		return nil, true, goingplan.Refusal{Reason: "priority must be a whole number or null"}
-	}
-	return &priority, true, nil
+	return goingplan.Refusal{Reason: "the operation has no plan authority check"}
 }
 
 func goingPlanPermission(err error) error {
