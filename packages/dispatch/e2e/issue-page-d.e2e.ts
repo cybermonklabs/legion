@@ -1217,7 +1217,7 @@ async function seedLoadingFrame(): Promise<{ key: string }> {
   return { key: issue.key };
 }
 
-// SLOW(>=2s): three loads of the page, each with its script and then its issue held back.
+// SLOW(>=2s): four loads of the page, each with its script and then its issue held back.
 // If this test fails because it is brittle, delete it.
 test("the loading frame stands where the issue page comes, through both of its waits", async ({
   browser,
@@ -1234,7 +1234,7 @@ test("the loading frame stands where the issue page comes, through both of its w
           return { bottom, left, right };
         })
       );
-    for (const width of [1440, 768, 390]) {
+    for (const width of [1440, 1024, 768, 390]) {
       await page.setViewportSize(viewportAt(width));
       const script = Promise.withResolvers<void>();
       const read = Promise.withResolvers<void>();

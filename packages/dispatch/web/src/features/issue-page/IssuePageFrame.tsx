@@ -1,4 +1,4 @@
-import { Skeleton } from "@legion/design/ui";
+import { PaletteScope, Skeleton } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 
@@ -27,7 +27,9 @@ export function IssuePageFrame(): ReactNode {
       <p className="sr-only" role="status">
         {shown ? "Loading issue…" : null}
       </p>
-      <div aria-busy="true">{shown ? <FrameBars /> : null}</div>
+      <PaletteScope name="page">
+        <div aria-busy="true">{shown ? <FrameBars /> : null}</div>
+      </PaletteScope>
     </>
   );
 }
@@ -48,16 +50,18 @@ function FrameBars(): ReactNode {
           <Skeleton className="mt-1 w-1/2 md:hidden" line="title" />
         </div>
       </div>
-      <div className={`flex h-12 items-center gap-3 border-b md:h-9 ${INSET} ${pageLineBorder}`}>
+      <div
+        className={`flex h-9 items-center gap-3 border-b max-md:any-pointer-coarse:h-12 ${INSET} ${pageLineBorder}`}
+      >
         <Skeleton className="w-24" />
         <Skeleton className="w-8" />
         <Skeleton className="w-16" />
       </div>
       <div
-        className={`flex h-13 items-center justify-between gap-2 border-b md:h-11 lg:h-8.5 ${INSET} ${pageLineBorder}`}
+        className={`flex h-13 items-center justify-between gap-2 border-b md:h-11 xl:h-8.5 ${INSET} ${pageLineBorder}`}
       >
-        <Skeleton className="flex-1 md:max-w-36 lg:hidden" line="title" />
-        <div className="flex min-w-0 gap-6 overflow-hidden pl-3 max-lg:hidden">
+        <Skeleton className="flex-1 md:max-w-36 xl:hidden" line="title" />
+        <div className="flex min-w-0 gap-6 overflow-hidden pl-3 max-xl:hidden">
           {TABS.map((tab) => (
             <Skeleton className="w-20 shrink-0" key={tab} />
           ))}
