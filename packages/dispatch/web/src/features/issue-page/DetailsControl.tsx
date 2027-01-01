@@ -17,7 +17,7 @@ export function DetailsControl({
   variant: "secondary" | "secondary-small";
 }): ReactNode {
   const details = useMarginDrawer();
-  if (details === undefined) return null;
+  if (details === undefined || details.open !== undefined) return null;
   return (
     <PaletteScope name="page">
       <Button
