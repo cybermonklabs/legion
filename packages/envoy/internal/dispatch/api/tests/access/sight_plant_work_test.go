@@ -102,7 +102,7 @@ func (p sightPlanter) plantDefinitions() {
 		}); err != nil {
 			p.t.Errorf("seed %s's Define use: %v", login, err)
 		}
-		if read := p.as(login, http.MethodGet, "/api/v2/me/definitions", nil); !strings.Contains(read.Body.String(), word) {
+		if read := p.as(login, http.MethodGet, "/api/v2/definitions", nil); !strings.Contains(read.Body.String(), word) {
 			p.t.Errorf("seed %s's definition: while HIDDEN is public it shows them no %s: %d %.300s", login, word, read.Code, read.Body.String())
 		}
 		if login == apitest.SightControl {
