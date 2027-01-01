@@ -128,13 +128,17 @@ LEGIOND_TEST = '//packages/daemon/cmd/legiond:legiond_test'
 # census's package. #15158 turned the first two red at its head 0c6cf6fa through changes in other packages, and main
 # went red in the first once it landed. The graph selects each that a change reaches, small or medium: the required
 # job runs both sizes. A change must keep each a test that the required job runs (check_graph_tests). The parts of
-# api/tests/routes that walk the routes against a database are not here: their 41 targets ran for 851 s in all, and
-# no timed required run shows yet what they would add to it.
+# api/tests/routes that walk the routes against a database follow its parts.bzl, and a new part needs a row here. On
+# the same change, the required job took 837 s with their 41 targets and 750 s without (#21188 and #21187).
 ROUTE_CENSUSES = {
     f'//{DISPATCH_API}/tests/issues:no_database_test',  # TestEachTextOfAReadHasATreeOrAReason
     f'//{DISPATCH_API}/tests/access:hidden_targets_test',  # TestEvery*V2*AnswersAHiddenTargetAsOneThatNobodyHas*
     f'//{DISPATCH_API}/tests/access:no_database_test',  # TestEachStepIsARowOfOneWalkOverHiddenTargets
     f'//{DISPATCH_API}/tests/routes:no_database_test',  # TestTheServedV2RoutesAreTheListedOnes and 17 more
+    *(f'//{DISPATCH_API}/tests/routes:{walk}_test' for walk in (
+        *(f'caller_reads_{part}' for part in range(1, 11)), *(f'caller_writes_{part}' for part in range(1, 19)),
+        *(f'second_addresses_{part}' for part in range(1, 7)), *(f'other_project_walk_{part}' for part in range(1, 5)),
+        'route_inventory_1', 'route_inventory_2', 'route_tour')),
 }
 GRAPH_TESTS = {LEGIOND_TEST, *ROUTE_CENSUSES}
 # Files that the graph must show as inputs of these tests, as it must hold each row of DISPATCH_TEST_INPUTS.
