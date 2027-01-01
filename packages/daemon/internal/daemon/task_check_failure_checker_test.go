@@ -140,11 +140,12 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 		unbound    bool
 	}
 	type task struct {
-		definition dispatch.WorkflowTask
-		commit     string
-		onPull     int
-		replaced   bool
-		fixing     *fix
+		definition  dispatch.WorkflowTask
+		heldAttests *[]string
+		commit      string
+		onPull      int
+		replaced    bool
+		fixing      *fix
 	}
 	merges := func(merges bool) *bool { return &merges }
 	for _, row := range []struct {
@@ -157,6 +158,18 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "check", Role: "tester", Attests: []string{"work"}, Merges: merges(false)}},
 			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Attests: []string{"work"}, Merges: merges(true)}}}},
+		{name: "only_work_when_the_attester_reported_the_same_head", role: "implementer", slots: []string{"work"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(true)}, commit: reloadFailureHead},
+			{definition: dispatch.WorkflowTask{ID: "check", Role: "implementer", Needs: []string{"work"}, Attests: []string{"work"}}, commit: reloadFailureHead}}},
+		{name: "only_work_when_the_running_attester_changed_in_the_plan", role: "implementer", slots: []string{"work"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "check", Role: "implementer", Needs: []string{"work"}}, heldAttests: new([]string{"work"}), onPull: reloadFailurePull},
+			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(true)}, onPull: reloadFailurePull}}},
+		{name: "only_work_when_the_attester_is_untaken", role: "implementer", slots: []string{"work"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(true)}, onPull: reloadFailurePull},
+			{definition: dispatch.WorkflowTask{ID: "check", Role: "implementer", Needs: []string{"work"}, Attests: []string{"work"}}}}},
+		{name: "a_held_writer_keeps_its_failure_after_the_plan_assigns_attestation", role: "implementer", slots: []string{"work"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Attests: []string{"other"}}, heldAttests: new([]string(nil)), onPull: reloadFailurePull},
+			{definition: dispatch.WorkflowTask{ID: "other", Role: "tester"}}}},
 		{name: "a running implementer of another pull request", role: "tester", slots: []string{"deliver"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "elsewhere", Role: "implementer", Merges: merges(true)}, onPull: reloadFailurePull + 1},
 			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureOtherHead},
@@ -232,6 +245,9 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 					attempt := dispatch.WorkflowAttempt{ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1), Task: slot.ID, TaskKey: slot.Key,
 						Current: true, Definition: spec.definition, Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "session-" + slot.ID,
 							Placement: &report.Placement{Repository: liveRepo, PullRequest: cmp.Or(spec.onPull, reloadFailurePull)}}}}
+					if spec.heldAttests != nil {
+						attempt.Definition.Attests = *spec.heldAttests
+					}
 					if spec.commit != "" {
 						attempt.Report = &report.Receipt{Facts: report.Facts{Summary: "Reported " + slot.ID, Commit: spec.commit}}
 					}
