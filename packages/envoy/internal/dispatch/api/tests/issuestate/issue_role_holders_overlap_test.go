@@ -101,36 +101,15 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 		t.Fatalf("the second write: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	for _, table := range []string{"issue_role_holders", "issue_role_session_holders"} {
-		recorded := recordedAtBySession(t, database, table, issue)
-		firstAt, firstStored := recorded[first.Session]
-		secondAt, secondStored := recorded[second.Session]
-		if len(recorded) != 2 || !firstStored || !secondStored || !secondAt.After(firstAt) {
-			t.Errorf("%s records %s at %s and %s at %s (%d rows), want %s, whose write waited for the owner lock, after %s, whose write held it",
-				table, first.Session, firstAt.Format(time.RFC3339Nano), second.Session, secondAt.Format(time.RFC3339Nano), len(recorded),
-				second.Session, first.Session)
-		}
-	}
-}
-
-func recordedAtBySession(t *testing.T, database *store.Store, table, issue string) map[string]time.Time {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select session, recorded_at from `+table+` where issue_key = $1`, issue)
-	if err != nil {
-		t.Fatalf("read %s of %s: %v", table, issue, err)
-	}
-	defer rows.Close()
 	recorded := map[string]time.Time{}
-	for rows.Next() {
-		var session string
-		var at time.Time
-		if err := rows.Scan(&session, &at); err != nil {
-			t.Fatalf("scan %s of %s: %v", table, issue, err)
-		}
-		recorded[session] = at
+	for _, holder := range apitest.ReadStoredRoleHolders(t, database, issue) {
+		recorded[holder.Session] = holder.RecordedAt
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read %s of %s: %v", table, issue, err)
+	firstAt, firstStored := recorded[first.Session]
+	secondAt, secondStored := recorded[second.Session]
+	if len(recorded) != 2 || !firstStored || !secondStored || !secondAt.After(firstAt) {
+		t.Errorf("the set records %s at %s and %s at %s (%d rows), want %s, whose write waited for the owner lock, after %s, whose write held it",
+			first.Session, firstAt.Format(time.RFC3339Nano), second.Session, secondAt.Format(time.RFC3339Nano), len(recorded),
+			second.Session, first.Session)
 	}
-	return recorded
 }

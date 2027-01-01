@@ -133,7 +133,16 @@ type StatementCapture struct {
 // (take.go). A lock that only the SQL of a migration's function or trigger takes, such as
 // meaning-vectors-owner, is a row with no Statements that names in ReachedBy the statement which
 // reaches it: it has no Go take and no timer. A row with a Go take lists in SQLModes each mode of
-// Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both.
+// Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both. A
+// row's Tried statement is its try, shared where its SQL takes the key shared (a shared try, as the
+// owner rows list for store's turn queue), and a statement over its keys (TryKeys) tries them in
+// each mode in which the row lists a try. A row says in a field of its own that its own statement
+// takes several keys in the order of their text rather than their numbers, which a wait over its
+// keys (WaitKeys) would not keep; so does a row of which a wait over its keys takes at most one key
+// exclusive, as its transactions take at most one of its keys exclusive; a row of which a wait
+// takes one key at most, and one of which a wait over two or more keys takes them all shared, as
+// the transactions that take its keys could meet any other wait over two of them in 40P01, which
+// the row's Guards explain.
 type Row struct {
 	Name              string
 	Key               Key
@@ -150,6 +159,10 @@ type Row struct {
 	SQLModes          []SQLMode
 	unlockSQL         string
 	sharedUnlock      bool
+	takesKeysByText   bool
+	oneExclusiveKey   bool
+	waitsForOneKey    bool
+	severalOnlyShared bool
 }
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.

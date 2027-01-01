@@ -208,8 +208,8 @@ const (
 	repositoryDefaultBranchSharedTry = `select pg_try_advisory_xact_lock_shared(` + repositoryDefaultBranchKey + `)
 		from (values ($1::text)) named(repo)`
 	repositoryHeadWritesShared = `
-		select pg_advisory_xact_lock_shared(` + repositoryDefaultBranchKey + `)
-		from (select distinct lower(repo) as repo from unnest($1::text[]) named(repo) order by 1) locked`
+		select pg_advisory_xact_lock_shared(key)
+		from (select distinct ` + repositoryDefaultBranchKey + ` as key from unnest($1::text[]) named(repo) order by key offset 0) locked`
 	keyFillBatchTurnTry    = `select pg_try_advisory_xact_lock($1)`
 	migrationSharedTry     = `select pg_try_advisory_xact_lock_shared($1)`
 	sessionFirstUseSQL     = `select pg_advisory_xact_lock($1, hashtext($2::text))`

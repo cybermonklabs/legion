@@ -33,6 +33,9 @@ const (
 // of a project move, in either direction, a reader of meaning_vectors finds only those that stand in one of its
 // partitions at that moment.
 //
+// Before all that it closes each partition of every partitioned table that a server of the release before made
+// (protectPartitions), so that a partition is closed when it leaves its table.
+//
 // meaningVectorReturn is the way back of a project's vectors into its partition.
 // On the way back look for the project's vectors in the default partition with a range of
 // project_key, not with project_key = $1, and order by project_key, kind, id, which only the
@@ -46,6 +49,9 @@ const (
 // estimates that comparison by project_key alone, so its choice hangs on the sizes of the other
 // projects: in a small partition it collected and sorted all vectors of the project for each batch.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
+	if err := s.protectPartitions(ctx); err != nil {
+		return err
+	}
 	if err := (&meaningVectorPass{store: s, batch: meaningVectorMoveBatch, slice: meaningVectorMoveSlice}).run(ctx); err != nil {
 		return err
 	}
@@ -326,6 +332,9 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 			return attachMeaningVectors, err
 		}
 	}
+	if err := protectPartition(ctx, tx, "meaning_vectors", part.table); err != nil {
+		return attachMeaningVectors, err
+	}
 	if more {
 		return fillMeaningVectors, nil
 	}
@@ -358,6 +367,9 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 			return attachMeaningVectors, err
 		}
 		if _, err := tx.Exec(ctx, `create table `+part.uncheckedSQL()+` as select ''::text as kind, ''::text as id`); err != nil {
+			return attachMeaningVectors, err
+		}
+		if _, err := tx.Exec(ctx, `alter table `+part.uncheckedSQL()+` enable row level security; `+closedToRequestsPolicy.createSQL(part.uncheckedSQL())); err != nil {
 			return attachMeaningVectors, err
 		}
 	}
