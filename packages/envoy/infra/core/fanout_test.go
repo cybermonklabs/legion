@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/fanout/service"
+	fanoutservice "github.com/sjawhar/envoy/internal/fanout/service"
 )
 
 const (
@@ -50,17 +50,17 @@ func TestFanoutSetups(t *testing.T) {
 		native      []string
 		replicas    int
 		cpu, memory string
-		settings    service.Values
+		settings    fanoutservice.Values
 	}{
 		{
 			name: "nothing named but the image and the servers", config: core.FanoutConfig{Name: "example", Image: fanoutImage},
 			replicas: 2, cpu: "2", memory: "8Gi",
-			settings: service.Values{LogURLs: []string{fanoutLogURL}, TokenFile: token, HealthPort: 8080, QuietCopies: 1},
+			settings: fanoutservice.Values{LogURLs: []string{fanoutLogURL}, TokenFile: token, HealthPort: 8080, QuietCopies: 1},
 		},
 		{
 			name: "everything named", config: wholeFanout(), native: []string{fanoutNativeURL},
 			replicas: 1, cpu: "1", memory: "2Gi",
-			settings: service.Values{
+			settings: fanoutservice.Values{
 				LogURLs: []string{fanoutLogURL}, NativeURLs: []string{fanoutNativeURL}, TokenFile: token, HealthPort: 8080,
 				InstructionsFrom: from, QuietCopies: 64,
 			},
@@ -75,11 +75,11 @@ func TestFanoutSetups(t *testing.T) {
 			require.Equal(t, []string{setup.cpu, setup.memory}, []string{w.CPU, w.Memory}, "the request and the limit of a replica")
 			require.Equal(t, []int{0, 1}, []int{w.MaxUnavailable, w.MaxSurge}, "how many replicas a rollout may take away and add")
 			require.Equal(t, 35, w.GraceSeconds, "the grace of a pod")
-			require.Greater(t, time.Duration(w.GraceSeconds)*time.Second, service.DrainLimit, "the grace against the program's own stop")
+			require.Greater(t, time.Duration(w.GraceSeconds)*time.Second, fanoutservice.DrainLimit, "the grace against the program's own stop")
 			require.Equal(t, 30, w.SettleSeconds, "how long a new replica is ready before it counts")
 			env, err := w.Env([]string{fanoutLogURL}, setup.native, token)
 			require.NoError(t, err)
-			read, err := service.ReadSettings(env)
+			read, err := fanoutservice.ReadSettings(env)
 			require.NoError(t, err)
 			require.Equal(t, setup.settings, read, "the settings that the program reads")
 			require.Equal(t, w.HealthPort, int(read.HealthPort), "the port of the probes and of the scrape")
@@ -98,7 +98,7 @@ func TestAFanoutSetupCanGiveEverySettingOfTheProgram(t *testing.T) {
 		name, _, _ := strings.Cut(entry, "=")
 		given = append(given, name)
 	}
-	for _, setting := range service.Settings() {
+	for _, setting := range fanoutservice.Settings() {
 		known = append(known, setting.Name)
 	}
 	slices.Sort(given)
