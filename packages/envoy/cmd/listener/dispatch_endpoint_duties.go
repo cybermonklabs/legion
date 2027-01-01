@@ -301,10 +301,6 @@ func successorsForDispatch(ctx context.Context, d *listenerDeps, logger *logging
 	return outcome, listenerwire.SessionsSuccessorsAnswer{RequestID: request.RequestID, Outcome: outcome, Successors: &successors}, err
 }
 
-// sessionRoles answers the sessions that the session list shows, each with its roles, also where it holds none:
-// the presence record of a registered one may not have been written, and that of one with no entry is gone. A
-// role whose holder neither is registered nor runs is left out. A store of records that never opened is an error
-// here, and not on the routes: Dispatch has no other word of a session that runs with no entry.
 func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.SessionsRolesRequest) (string, any, error) {
 	if d.known == nil || d.known.Unreadable() {
 		return "", nil, session.ErrKnownSessionsUnavailable

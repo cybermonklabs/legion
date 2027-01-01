@@ -390,7 +390,6 @@ func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, s
 func (d *listenerDeps) recordOf(sessionID string) (session.KnownSession, bool, error) {
 	record, recorded, err := d.known.Lookup(sessionID)
 	if !errors.Is(err, kvwatch.ErrRefilling) {
-		// A route takes a store that never opened for one that holds no record, as the WARN of its open says.
 		err = nil
 	}
 	return record, recorded, err

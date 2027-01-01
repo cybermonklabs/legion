@@ -115,7 +115,6 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 		found.Roles = row.Roles
 		sessions[row.SessionID] = found
 	}
-	// The presence record of a registered session can be missing: its write failed, or it came after this read.
 	if err := d.addUnrecorded(ctx, sessions, held.Registered); err != nil {
 		return nil, d.listFailure("the list of sessions", err)
 	}

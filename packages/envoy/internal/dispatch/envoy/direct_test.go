@@ -46,7 +46,6 @@ func (s *standInSessions) Read(context.Context, listenerwire.SendsResolveReadReq
 	return listenerwire.SendsResolveAnswer{}, s.err
 }
 
-// refusedReads ends each Read with err, from several goroutines at once.
 type refusedReads struct {
 	*standInSessions
 	err error
@@ -300,7 +299,6 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 			if known := row.err == nil && row.listed != ""; (plugin == "pi-envoy" && version == "9.1.0") != known {
 				t.Errorf("SessionPlugin = %q %q, want it known: %t", plugin, version, known)
 			}
-			// Sessions asks about a registered session that the records leave out, and fails where that gets no answer.
 			every, everyErr := row.listed, error(nil)
 			if row.listed == "" {
 				every = row.state
