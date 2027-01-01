@@ -150,9 +150,9 @@ func TestTheRunsOfAnIssueTellWhatTheReadsTheyReplaceTell(t *testing.T) {
 		"actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue)),
 		"step":  uuid.NewString(), "entry": 1, "attempt": 0, "source_head": apitest.HeadX, "read_head": apitest.HeadX, "verdict": "pass",
 	}), http.StatusOK)
-	apitest.WantStatus(t, "report the native run", mixed.Submit(t, mixed.native, mixed.binding, mixed.worker, report.Facts{
+	reported := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report the native run", mixed.Submit(t, mixed.native, mixed.binding, mixed.worker, report.Facts{
 		Summary: "The summary of the run", Commit: apitest.TaskWorkflowHead, Body: "{}",
-	}), http.StatusOK)
+	}), http.StatusOK))
 	apitest.SeedExec(t, mixed.Database, "rate the report of the native run, as the report of a retro is",
 		`update workflow_run_reports set rating = 4, rating_reason = 'The plan fit the work.' where run_id = $1`, mixed.native)
 
@@ -178,9 +178,9 @@ func TestTheRunsOfAnIssueTellWhatTheReadsTheyReplaceTell(t *testing.T) {
 		}
 	}
 	for _, run := range now.Runs {
-		if run["id"] == mixed.native && (run["report"] != "The summary of the run" || run["end_commit"] != apitest.TaskWorkflowHead ||
+		if run["id"] == mixed.native && (run["report"] != reported.HandoffID || run["end_commit"] != apitest.TaskWorkflowHead ||
 			run["rating"] != float64(4) || run["rating_reason"] != "The plan fit the work.") {
-			t.Errorf("the reported run is %s, want its summary, its commit and its rating", apitest.AsJSON(t, run))
+			t.Errorf("the reported run is %s, want its handoff %s, its commit and its rating", apitest.AsJSON(t, run), reported.HandoffID)
 		}
 	}
 	byID := func(runs records) map[string]map[string]any {
@@ -460,6 +460,54 @@ func requireRunsOfThen(t *testing.T, then, read []any, absent map[string][]strin
 		}
 		if slices.Sort(missing); !slices.Equal(missing, absent[held["id"].(string)]) {
 			t.Errorf("the run %v at the cut leaves out %v, want %v", held["id"], missing, absent[held["id"].(string)])
+		}
+	}
+}
+
+func TestTheReportOfARunIsTheHandoffThatItMade(t *testing.T) {
+	t.Parallel()
+	rig := newRunsRig(t, testserver.NewRouteTour(t))
+	_, cutNow := runsAndCutsOf(t, rig.RouteTour)
+	rig.SetPlan(t, apitest.GraphTask("handed"), map[string]any{"id": "silent", "role": "retro", "needs": []string{"handed"}})
+	team := uuid.NewString()
+	reported := func(task, body string) (run, handoff string) {
+		t.Helper()
+		run = rig.Take(t, task, team)
+		worker := rig.Worker(t, "issue-runs-"+task)
+		return run, apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report the run of "+task, rig.Submit(t, run, rig.Confirm(t, run, team, worker), worker,
+			report.Facts{Summary: "The summary of " + task, Commit: apitest.TaskWorkflowHead, Body: body}), http.StatusOK)).HandoffID
+	}
+	handed, made := reported("handed", "{}")
+	silent, none := reported("silent", "")
+	if made == "" || none != "" {
+		t.Fatalf("the reports made the handoffs %q and %q, want one and none", made, none)
+	}
+	recorded, filed := uuid.NewString(), uuid.NewString()
+	mixedRuns{TaskWorkflowRig: rig}.write(t, recorded, "aside", 1, map[string]any{
+		"started_at": apitest.At(0), "ended_at": apitest.At(25), "result": "passed", "report": filed})
+
+	key := rig.Issue.Key
+	want := map[string]any{handed: made, silent: nil, recorded: filed}
+	for path, member := range map[string]string{
+		"/api/v2/issues/" + key + "/runs":            "runs",
+		"/api/v2/issues/" + key + "/runs" + cutNow(): "runs",
+		"/api/v2/issues/" + key + "/steps":           "items",
+		"/api/v2/issues/" + key + "/step-tasks":      "items",
+		"/api/v1/issues/" + key + "/steps":           "tasks",
+		"/api/v2/issues?include=steps&key=" + key:    "items",
+	} {
+		got := map[string]any{}
+		for _, item := range readAs[map[string]any](t, rig.Handler, path, "alice")[member].([]any) {
+			runs, nested := item.(map[string]any)["steps"].([]any)
+			if !nested {
+				runs = []any{item}
+			}
+			for _, run := range runs {
+				got[run.(map[string]any)["id"].(string)] = run.(map[string]any)["report"]
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("GET %s gives the runs the reports %v, want %v", path, got, want)
 		}
 	}
 }

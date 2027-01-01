@@ -167,11 +167,11 @@ func (facts *nativeRunFacts) readReports(ctx context.Context, q store.Queryer, c
 	var reports []standing
 	receipts := map[string]nativeStepReceipt{}
 	if err := readTaskRows(ctx, q, w.Issue, `
-		select id::text, run_id::text, launch, summary, commit_id, result_pull_request, rating, rating_reason, coalesce(task_decision, ''), received_at
+		select id::text, run_id::text, launch, coalesce(handoff_id::text, ''), commit_id, result_pull_request, rating, rating_reason, coalesce(task_decision, ''), received_at
 		from public.workflow_run_reports where issue_key = $1 and state in ('accepted', 'applied')`, func(row pgx.Rows) error {
 		var held standing
 		var launch int64
-		if err := row.Scan(&held.ID, &held.Run, &launch, &held.Summary, &held.Commit, &held.PullRequest, &held.Rating, &held.RatingReason,
+		if err := row.Scan(&held.ID, &held.Run, &launch, &held.HandoffID, &held.Commit, &held.PullRequest, &held.Rating, &held.RatingReason,
 			&held.decision, &held.received); err != nil {
 			return err
 		}
