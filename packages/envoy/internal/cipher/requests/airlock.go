@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -152,12 +152,6 @@ func placeholdersOf(ctx context.Context, q querier, grantID string) (map[string]
 	return held, rows.Err()
 }
 
-// placeholderStore is a pool or a transaction.
-type placeholderStore interface {
-	querier
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
-
 // mintPlaceholders answers the placeholder of every (name, slot) pair want names for grantID: the
 // one the grant already holds, or a freshly minted one written with the grant's own expiry. A
 // second release of one grant therefore hands back the placeholders the first one did and writes
@@ -169,7 +163,7 @@ type placeholderStore interface {
 // is the placeholder prefix of each name whose kind sets one (proxyrules.Kind.PlaceholderPrefix),
 // for a client that checks a key's shape; every other name's placeholder opens with
 // placeholder.Prefix.
-func mintPlaceholders(ctx context.Context, db placeholderStore, grantID string, expires *time.Time, want map[string][]string, prefixes map[string]string) (map[string]map[string]string, error) {
+func mintPlaceholders(ctx context.Context, db oauthstore.Querier, grantID string, expires *time.Time, want map[string][]string, prefixes map[string]string) (map[string]map[string]string, error) {
 	held, err := placeholdersOf(ctx, db, grantID)
 	if err != nil {
 		return nil, err

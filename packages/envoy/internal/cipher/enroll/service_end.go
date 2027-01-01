@@ -96,8 +96,8 @@ type Ended struct {
 // EndService stores end in tx and ends what it takes: the machine logins with their own tokens, and enrollments.
 // Those that run in a pod end for ever, with their grants and requests. Those of the sessions that an account's
 // logins enrolled end as if their leases had run out, so that the same session, enrolled under a newer login,
-// gets back what it held. It leaves the commit to its caller, and tx, which is READ COMMITTED by name, begins
-// with it.
+// gets back what it held. The end of an account also deletes the airlock passwords of its sessions' grants. It
+// leaves the commit to its caller, and tx, which is READ COMMITTED by name, begins with it.
 func (s *Service) EndService(ctx context.Context, tx pgx.Tx, end serviceends.End) (Ended, error) {
 	at, err := serviceends.StoreEnd(ctx, tx, end)
 	if err != nil {
