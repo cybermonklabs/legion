@@ -56,7 +56,6 @@
 ["TestAskWritesNameChangedTargets"]	300
 ["TestBlockLinksListALinkWithinOneDocument"]	300
 ["TestBlockLinksListLinksFromBlocksOfOneDocumentToBlocksOfAnother"]	300
-["TestBlockLinksRefuseAnEndThatIsNotADocument"]	300
 ["TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts"]	300
 ["TestCitationsOfAnIDDecodingToNULDoNotFailTheWrite"]	300
 ["TestDocumentVersionsNameChangedTargets"]	300
