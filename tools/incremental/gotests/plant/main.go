@@ -34,16 +34,17 @@ import (
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
 )
 
-// The rules that are asked about every change. The last three are blind on purpose.
+// The rules that are asked about every change. The last four are blind on purpose.
 const (
 	today     = "every start-up variable counts for all"
 	byUse     = "a start-up variable that does nothing else counts for its users"
 	noRan     = "blind to what ran"
 	noMention = "blind to types, constants and variables"
-	noStart   = "blind to what runs before the first test"
+	noNew     = "blind to what runs before the first test"
+	noStart   = "blind to init functions and first values too"
 )
 
-var rules = []string{today, byUse, noRan, noMention, noStart}
+var rules = []string{today, byUse, noRan, noMention, noNew, noStart}
 
 // report is one change and what came of it. Kept and Wrong are by rule. Groups is how many processes were recorded, Depend in how
 // many of them something ran that depends on the changed declaration, KeptRan how many processes that byUse keeps were run with the
@@ -87,6 +88,7 @@ type bench struct {
 	program     *groups.Program
 	base        string
 	processes   []*process
+	users       users
 }
 
 func main() {
@@ -98,7 +100,7 @@ func main() {
 
 func run() error {
 	b := &bench{}
-	var trees, tags, out, maker, only string
+	var trees, tags, out, maker, only, chosen string
 	var seed uint64
 	var n, size, many, skip, each int
 	flag.StringVar(&trees, "trees", "", "checkouts of one commit, with commas between them; the program changes them and puts them back")
@@ -108,6 +110,7 @@ func run() error {
 	flag.StringVar(&tags, "tags", "", "build tags, with commas between them")
 	flag.StringVar(&maker, "maker", "", "a test that runs first and alone; what it ran counts for every process, as where it makes a database that they copy")
 	flag.StringVar(&only, "kinds", "", "make only changes whose kind holds this text")
+	flag.StringVar(&chosen, "picks", "", "a file of changes that somebody chose, one in a line of JSON, which come before the n others")
 	flag.BoolVar(&b.race, "race", false, "build with the race detector")
 	flag.Uint64Var(&seed, "seed", 1, "what chooses the changes")
 	flag.IntVar(&n, "n", 100, "how many changes to make")
@@ -167,9 +170,29 @@ func run() error {
 	if err := b.recordAll(ctx, tables, size, many, skip, maker); err != nil {
 		return err
 	}
-	picked, err := b.choose(rand.New(rand.NewPCG(seed, 9656)), n, each, only)
-	if err != nil {
-		return err
+	b.users = b.usersOf()
+	var picked []change
+	if chosen != "" {
+		if picked, err = picks(b.was, chosen, b.pkg); err != nil {
+			return err
+		}
+		for i := range picked {
+			c := &picked[i]
+			c.groups = len(b.users.of(c.reads, false))
+			fmt.Printf("chosen: %s, %s: something that depends on %s ran in %d of %d processes\n", c.kind, c.decl, c.reads, c.groups, len(b.processes))
+		}
+	}
+	if n > 0 {
+		others, err := b.choose(rand.New(rand.NewPCG(seed, 9656)), n, each, only)
+		if err != nil {
+			return err
+		}
+		n, picked = n+len(picked), append(picked, others...)
+	} else {
+		n = len(picked)
+	}
+	if n == 0 {
+		return errors.New("no change is to be made, so nothing can be compared")
 	}
 	log, err := os.Create(out)
 	if err != nil {
@@ -421,23 +444,72 @@ func (b *bench) each(n, beside int, f func(int)) {
 	wg.Wait()
 }
 
+// users says in which of the recorded processes something ran that depends on a declaration.
+type users struct {
+	uses []analysis.Use
+	at   map[string]int
+	back [][]int
+	ran  map[string][]int
+	all  int
+}
+
+func (b *bench) usersOf() users {
+	u := users{uses: b.was.Uses, at: map[string]int{}, back: make([][]int, len(b.was.Uses)), ran: map[string][]int{}, all: len(b.processes)}
+	for i, use := range u.uses {
+		u.at[use.ID] = i
+		for _, j := range use.Refs {
+			u.back[j] = append(u.back[j], i)
+		}
+	}
+	for i, p := range b.processes {
+		for id := range p.record.Ran {
+			u.ran[id] = append(u.ran[id], i)
+		}
+	}
+	return u
+}
+
+func isCode(u analysis.Use) bool { return u.Kind == "func" || u.Kind == "method" || u.Kind == "init" }
+
+// of are the processes in which something ran that is, or shows, this declaration. With itself a function counts only where it ran.
+func (u users) of(id string, itself bool) map[int]bool {
+	i, ok := u.at[id]
+	if !ok {
+		return nil
+	}
+	in := map[int]bool{}
+	for _, p := range u.ran[id] {
+		in[p] = true
+	}
+	if isCode(u.uses[i]) && itself {
+		return in
+	}
+	seen, todo := map[int]bool{i: true}, []int{i}
+	for len(todo) > 0 && len(in) < u.all {
+		j := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		for _, k := range u.back[j] {
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			for _, p := range u.ran[u.uses[k].ID] {
+				in[p] = true
+			}
+			if !isCode(u.uses[k]) {
+				todo = append(todo, k)
+			}
+		}
+	}
+	return in
+}
+
 // choose puts the changes into an order in which the kinds take turns, and in each kind those that few processes depend on, some and
 // many. One on which every process depends tells nothing where it is no start-up code, and one that no test can reach does not either.
 func (b *bench) choose(random *rand.Rand, n, each int, only string) ([]change, error) {
-	at := map[string]int{}
-	back := make([][]int, len(b.was.Uses))
-	for i, u := range b.was.Uses {
-		at[u.ID] = i
-		for _, j := range u.Refs {
-			back[j] = append(back[j], i)
-		}
-	}
-	ran := map[string][]int{}
+	at := b.users.at
 	var roots []int32
-	for i, p := range b.processes {
-		for id := range p.record.Ran {
-			ran[id] = append(ran[id], i)
-		}
+	for _, p := range b.processes {
 		for _, ids := range p.record.Tests {
 			for _, id := range ids {
 				roots = append(roots, int32(at[id]))
@@ -448,39 +520,7 @@ func (b *bench) choose(random *rand.Rand, n, each int, only string) ([]change, e
 	for _, i := range analysis.Closure(b.was.Uses, roots...) {
 		reached[int(i)] = true
 	}
-	// dependants is in how many processes something ran that is, or shows, this declaration.
-	code := func(i int) bool { k := b.was.Uses[i].Kind; return k == "func" || k == "method" || k == "init" }
-	dependants := func(id string, itself bool) int {
-		i, ok := at[id]
-		if !ok {
-			return 0
-		}
-		in := map[int]bool{}
-		for _, p := range ran[id] {
-			in[p] = true
-		}
-		if code(i) && itself {
-			return len(in)
-		}
-		seen, todo := map[int]bool{i: true}, []int{i}
-		for len(todo) > 0 && len(in) < len(b.processes) {
-			j := todo[len(todo)-1]
-			todo = todo[:len(todo)-1]
-			for _, k := range back[j] {
-				if seen[k] {
-					continue
-				}
-				seen[k] = true
-				for _, p := range ran[b.was.Uses[k].ID] {
-					in[p] = true
-				}
-				if !code(k) {
-					todo = append(todo, k)
-				}
-			}
-		}
-		return len(in)
-	}
+	dependants := func(id string, itself bool) int { return len(b.users.of(id, itself)) }
 	all, err := changes(b.was)
 	if err != nil {
 		return nil, err
@@ -565,7 +605,36 @@ func (b *bench) choose(random *rand.Rand, n, each int, only string) ([]change, e
 }
 
 // keeps asks every rule which processes it would leave out.
-func (b *bench) keeps(now *groups.Program, local map[string]string) map[string][]bool {
+func (b *bench) keeps(now *groups.Program, uses []analysis.Use, local map[string]string) map[string][]bool {
+	at := make(map[string]int, len(uses))
+	for i, u := range uses {
+		at[u.ID] = i
+	}
+	// shows says whether the source of a declaration, or of a type or a constant that it mentions, is not what it was.
+	known := map[string]bool{}
+	shows := func(id string) bool {
+		if changed, ok := known[id]; ok {
+			return changed
+		}
+		i, there := at[id]
+		changed := !there
+		if there {
+			seen, todo := map[int]bool{i: true}, []int{i}
+			for len(todo) > 0 && !changed {
+				j := todo[len(todo)-1]
+				todo = todo[:len(todo)-1]
+				was, held := b.users.at[uses[j].ID]
+				changed = !held || b.was.Uses[was].Local != uses[j].Local
+				for _, k := range uses[j].Refs {
+					if k := int(k); !seen[k] && !isCode(uses[k]) && !uses[k].Var {
+						seen[k], todo = true, append(todo, k)
+					}
+				}
+			}
+		}
+		known[id] = changed
+		return changed
+	}
 	out := map[string][]bool{}
 	for _, rule := range rules {
 		out[rule] = make([]bool, len(b.processes))
@@ -582,7 +651,16 @@ func (b *bench) keeps(now *groups.Program, local map[string]string) map[string][
 		}
 		blind = *p.record
 		blind.Start, blind.StartByUse = now.Start, now.StartByUse
-		out[noStart][i], _ = blind.Holds(now, groups.Rule{StartByUse: true})
+		out[noNew][i], _ = blind.Holds(now, groups.Rule{StartByUse: true})
+		out[noStart][i] = p.record.Build == now.Build
+		for id, was := range p.record.Ran {
+			if !out[noStart][i] {
+				break
+			}
+			if j, ok := b.users.at[id]; ok && b.was.Uses[j].Kind != "init" && now.Code[id] != was {
+				out[noStart][i] = !shows(id)
+			}
+		}
 	}
 	return out
 }
@@ -623,7 +701,7 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 	for _, u := range now.Uses {
 		local[u.ID] = u.Local
 	}
-	kept := b.keeps(program, local)
+	kept := b.keeps(program, now.Uses, local)
 	r.Kept = map[string]int{}
 	for rule, list := range kept {
 		for _, k := range list {
@@ -655,6 +733,17 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 	}
 	random.Shuffle(len(keep), func(i, j int) { keep[i], keep[j] = keep[j], keep[i] })
 	random.Shuffle(len(rest), func(i, j int) { rest[i], rest[j] = rest[j], rest[i] })
+	// Those that depend on what changed come first: another one cannot show that the change matters.
+	first := b.users.of(cmp.Or(c.reads, c.decl), c.kind == panics || c.kind == returns)
+	slices.SortStableFunc(rest, func(i, j int) int {
+		switch {
+		case first[i] == first[j]:
+			return 0
+		case first[i]:
+			return -1
+		}
+		return 1
+	})
 	keep, rest = keep[:min(len(keep), b.most)], rest[:min(len(rest), b.other)]
 	results := make([]result, len(b.processes))
 	both := slices.Concat(rest, keep)

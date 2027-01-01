@@ -1,6 +1,9 @@
 package main
 
 import (
+	"cmp"
+	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -35,6 +38,12 @@ const (
 	initCut = "an init function that returns at once"
 	blank   = "a new variable without a name that has a side effect"
 	mainNew = "a new TestMain"
+
+	pickedValue   = "picked: another first value of a variable"
+	pickedInit    = "picked: another init function"
+	pickedNewInit = "picked: a new init function"
+	pickedBlank   = "picked: a new variable without a name that has a side effect"
+	pickedEffect  = "picked: a first value that now has a side effect"
 )
 
 // startKinds change what runs before the first test, so no process may be kept after them.
@@ -47,8 +56,146 @@ type change struct {
 	at, until        int
 	text, add        string
 	more             map[string]string
-	// groups is in how many of the recorded processes something ran that depends on decl.
+	// groups is in how many of the recorded processes something ran that depends on decl, and reads the declaration whose users
+	// run first, where that is another one.
 	groups int
+	reads  string
+}
+
+// pick is a change of what runs before the first test that somebody chose by what the tests read, and gave a reason for, before it
+// was made. Chance seldom takes such a value from a test that looks at it.
+type pick struct {
+	// For is the package under test.
+	For string `json:"for"`
+	// How is text, where Old in the first value of the variable Decl, or in the init function Decl, becomes New. Or it is init,
+	// blank or effect, where new code takes the value of the variable Decl away: an init function, a variable without a name, or
+	// the first value of another variable.
+	How  string `json:"how"`
+	Decl string `json:"decl"`
+	Old  string `json:"old"`
+	New  string `json:"new"`
+	// Reads is the variable that the tests read, where Decl is an init function.
+	Reads string `json:"reads"`
+	Why   string `json:"why"`
+}
+
+// picks reads the chosen changes for the package under test, one in a line.
+func picks(b *analysis.Binary, name, pkg string) ([]change, error) {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	uses := map[string]analysis.Use{}
+	for _, u := range b.Uses {
+		uses[u.ID] = u
+	}
+	var out []change
+	for line := range strings.Lines(string(data)) {
+		var p pick
+		if err := json.Unmarshal([]byte(line), &p); err != nil {
+			return nil, fmt.Errorf("%s: %w", line, err)
+		}
+		if p.For != pkg {
+			continue
+		}
+		if p.Why == "" {
+			return nil, fmt.Errorf("%s: no reason is given", line)
+		}
+		c, err := p.change(b, uses)
+		if err != nil {
+			return nil, err
+		}
+		c.reads = cmp.Or(p.Reads, p.Decl)
+		if _, known := uses[c.reads]; !known {
+			return nil, fmt.Errorf("the program has no %s", c.reads)
+		}
+		out = append(out, c)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s holds no change for %s", name, pkg)
+	}
+	return out, nil
+}
+
+func (p pick) change(b *analysis.Binary, uses map[string]analysis.Use) (change, error) {
+	for _, pkg := range b.Packages {
+		if !pkg.Own || !strings.HasPrefix(p.Decl, pkg.Path+".") {
+			continue
+		}
+		for _, name := range pkg.GoFiles {
+			src, err := os.ReadFile(name)
+			if err != nil {
+				return change{}, err
+			}
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
+			if err != nil {
+				return change{}, err
+			}
+			offset := func(pos token.Pos) int { return fset.Position(pos).Offset }
+			inits, from, until, kind := 0, 0, 0, pickedValue
+			var other *ast.ValueSpec
+			for _, d := range file.Decls {
+				switch d := d.(type) {
+				case *ast.FuncDecl:
+					if d.Name.Name != "init" || d.Recv != nil || d.Body == nil {
+						continue
+					}
+					if pkg.Path+".init#"+filepath.Base(name)+"#"+strconv.Itoa(inits) == p.Decl {
+						from, until, kind = offset(d.Body.Pos()), offset(d.Body.End()), pickedInit
+					}
+					inits++
+				case *ast.GenDecl:
+					if d.Tok != token.VAR {
+						continue
+					}
+					for _, spec := range d.Specs {
+						s := spec.(*ast.ValueSpec)
+						if slices.ContainsFunc(s.Names, func(n *ast.Ident) bool { return pkg.Path+"."+n.Name == p.Decl }) {
+							from, until = offset(s.Pos()), offset(s.End())
+						} else if s.Type == nil && len(s.Names) == 1 && len(s.Values) == 1 && s.Names[0].Name != "_" && uses[pkg.Path+"."+s.Names[0].Name].Var {
+							other = s
+						}
+					}
+				}
+			}
+			if until == 0 {
+				continue
+			}
+			if p.How == "text" {
+				within := string(src[from:until])
+				if p.Old == "" || strings.Count(within, p.Old) != 1 {
+					return change{}, fmt.Errorf("%s holds %q %d times and not once", p.Decl, p.Old, strings.Count(within, p.Old))
+				}
+				from += strings.Index(within, p.Old)
+				return change{kind: kind, decl: p.Decl, file: name, at: from, until: from + len(p.Old), text: p.New}, nil
+			}
+			victim := strings.TrimPrefix(p.Decl, pkg.Path+".")
+			c := change{decl: p.Decl, file: name}
+			code := "import \"reflect\"\n\nfunc plantedReset() { reflect.ValueOf(&" + victim + ").Elem().SetZero() }\n\n"
+			switch p.How {
+			case "init":
+				c.kind, code = pickedNewInit, code+"func init() { plantedReset() }\n"
+			case "blank":
+				c.kind, code = pickedBlank, code+"var _ = func() int { plantedReset(); return 0 }()\n"
+			case "effect":
+				if other == nil {
+					return change{}, fmt.Errorf("%s holds no other variable whose first value could have the side effect", name)
+				}
+				c.kind, c.at, c.until = pickedEffect, offset(other.Values[0].Pos()), offset(other.Values[0].End())
+				c.text, code = "planted("+string(src[c.at:c.until])+")", code+"func planted[T any](v T) T { plantedReset(); return v }\n"
+			default:
+				return change{}, fmt.Errorf("nobody knows how to make the change %q", p.How)
+			}
+			at := filepath.Join(filepath.Dir(name), "zz_planted.go")
+			if strings.HasSuffix(name, "_test.go") {
+				at = filepath.Join(filepath.Dir(name), "zz_planted_test.go")
+			}
+			c.more = map[string]string{at: "package " + file.Name.Name + "\n\n" + code}
+			return c, nil
+		}
+	}
+	return change{}, fmt.Errorf("the program has no variable and no init function %s", p.Decl)
 }
 
 // write makes the change in the tree and gives what puts everything back.
