@@ -3476,36 +3476,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   What cannot be given back now, also while the role moves, waits for the session's next registration.
   A session is marked as clean before it is judged, so that a claim which lands meanwhile ends the mark.
   All marks end together, since each session without one costs a list of the held roles, and marks that end one by one would have the service list them without a pause.
-  A look or a release that uses its five seconds up is the last of its kind in that round, because a silent service would cost as much for each of the others.
+  A release that uses its five seconds up is the last one in that round, because a silent service would cost as much for each of the others.
 
-- Such a release can take a role from a newer registration of its session: the holder's epoch does not prove that nothing has changed since the registration was judged, because a session that claims again keeps it.
-  The service can also carry a release out as late as `roleservice.ActLimit` after it was asked.
-  So the worker reads the lease and then the session's entry, both at their leaders, before the release: a process that claims the role in between has a later epoch than the one that is released.
-  It looks at the role again from the moment when the release goes out, for that long, and until a look gets an answer.
+- The worker reads the lease and then the session's entry, both at their leaders, just before the release: a process that claims the role in between has a later epoch than the one that is released.
+  Where the entry names the project by then, it releases nothing.
   It asks as the session, with no right to a project: the service tells each session of its own hold, and takes its release, whatever projects its sign-in names.
-  Where the entry names the project and nobody holds the role, it claims the role for the session again.
-  It claims with the rights that the entry has, of the projects that the listener serves, since the service refuses a caller who names another.
-  The recorded principal counts only where the entry's own registration made it: a registration that changes it clears the record before it stores the entry, so in between the session stands for itself alone.
-  That claim is a soft one, so a newer process of the session or another session that took the role meanwhile keeps it, and a role that the session releases itself is looked at no more.
-  Only the process whose claim was released, or the one for which the worker would claim the role, can end its looks that way, since an older process of the session knows of neither; the end of the session ends them too.
-  A claim of the worker can also land between the read that finds the role free and the end of the looks, so a release by the session reads the lease once more then.
-  A session can end through another listener, so the worker reads the entry once more after its claim, and gives the claim back where the entry no longer names the project.
-  A release through another listener shows in the lease, because each grant raises the epoch and a release keeps it: a free role with a later epoch than the worker released was given up since, and is looked at no more either.
-  A role that its session released through another listener can still come back to it in four ways.
-  In the first three no new epoch was granted in between, so the service does not tell that release from the worker's own.
+  Such a release can still take the role from a newer registration, because a session that claims again keeps its epoch, and because the service can carry a release out as late as `roleservice.ActLimit` after it was asked.
+  The listener does not claim the role back: only the session knows whether it gave the role up meanwhile, and its client claims its role again at each heartbeat.
 
-  - The worker's first look failed, and the session released the role before anybody claimed it again.
+  A role can be free until its session's next heartbeat, at most about 90 seconds, where a newer registration that names the project lands between the last read and the end of the release.
+  Another session that claims the role in that time keeps it, and the first one is told.
+  Messages of sessions and of Dispatch are kept for the role.
+  A Legion daemon asks for its messages not to be kept, hears that nobody holds the role, and gives the message up.
+  A session of the fallback server of `claude-envoy` gets such a role back only when its agent claims it again.
 
-  - The first look was good, but the session's token named the project only after it, and the session released the role before anybody claimed it again.
-
-  - The worker's own release got no answer, and the session released the same claim itself.
-
-  - A claim of the role and its release both fell inside one look: the worker's soft claim states no epoch, so it does not see them.
-
-  Once the worker has claimed a role back, the session holds a later epoch than its client knows.
-  A client that then gives the role back with the epoch that it knows hears `superseded` in a `200`, and the session keeps the role until another session claims it outright or the session ends.
-
-  It takes the roles from the joined list below, at most once in ten seconds for all sessions together, and only to know which leases to read.
+  The worker takes the roles from the joined list below, at most once in ten seconds for all sessions together, and only to know which leases to read.
   It has that list read anew, because a session that an old one clears would not be judged again for minutes.
 
 - For a Dispatch a listener passes nothing on, since it may speak for no Dispatch.

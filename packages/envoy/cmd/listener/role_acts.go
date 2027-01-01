@@ -211,7 +211,6 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 		if err != nil {
 			return nil, err
 		}
-		by := releaser{process: process, force: force || handsBack}
 		read, err := d.leaseAtService(ctx, &caller, role)
 		if errors.Is(err, errRoleNotAllowed) && !d.sides.service.serves(name.Project) {
 			if force {
@@ -219,31 +218,26 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 			}
 			return leaves(true), nil
 		}
-		isFree := func() bool {
-			return errors.Is(err, errRoleNotAllowed) || err == nil && (read.Holder == nil || read.Holder.Session != sessionID)
-		}
-		if isFree() && d.roleCleanup.leave(sessionID, by, role) {
-			read, err = d.leaseAtService(ctx, &caller, role)
-		}
 		switch {
-		case isFree():
+		case errors.Is(err, errRoleNotAllowed):
 			return leaves(false), nil
 		case err != nil:
 			return nil, err
-		case !by.frees(read.Holder.ClientInstanceID):
+		case read.Holder == nil || read.Holder.Session != sessionID:
+			return leaves(false), nil
+		case !force && !handsBack && (process == "" || read.Holder.ClientInstanceID != process):
 			return leaves(true), nil
 		}
 		return func(ctx context.Context) (bool, error) {
-			if epoch != 0 && epoch < read.HolderEpoch {
-				return true, store.ErrReleaseSuperseded
-			}
-			d.roleCleanup.leave(sessionID, releaser{force: true}, role)
 			return d.releaseAtService(ctx, caller, role, read.HolderEpoch, epoch, handsBack)
 		}, nil
 	}
 }
 
 func (d *listenerDeps) releaseAtService(ctx context.Context, caller roleCaller, role string, held, stated uint64, handsBack bool) (bool, error) {
+	if stated != 0 && stated < held {
+		return true, store.ErrReleaseSuperseded
+	}
 	name, err := contracts.RoleClaimOf(role)
 	if err != nil {
 		return false, err

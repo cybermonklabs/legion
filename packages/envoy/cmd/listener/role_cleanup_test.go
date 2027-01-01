@@ -23,10 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -66,31 +64,6 @@ func (r *sidesRig) noted() []string {
 	r.deps.roleCleanup.mu.Lock()
 	defer r.deps.roleCleanup.mu.Unlock()
 	return slices.Sorted(maps.Keys(r.deps.roleCleanup.noted))
-}
-
-func (r *sidesRig) watched() int { return len(r.deps.roleCleanup.watched()) }
-
-func (r *sidesRig) storedAuthority(entry session.SessionEntry) native.RoleRequestAuthority {
-	caller := r.deps.storedCaller(context.Background(), entry)
-	return r.deps.sides.service.authority(&caller)
-}
-
-func (r *sidesRig) nextPass(t *testing.T) {
-	t.Helper()
-	if r.watched() > 0 {
-		r.passAfter(t, func() { r.endPause(t, roleCleanupPause) })
-	}
-}
-
-func (r *sidesRig) watchEnds(t *testing.T) {
-	t.Helper()
-	for range 5 {
-		if r.watched() == 0 {
-			return
-		}
-		r.nextPass(t)
-	}
-	t.Errorf("the clean-up still looks at %d roles after five passes", r.watched())
 }
 
 type cleanupStep struct {
@@ -328,95 +301,6 @@ func TestARoleThatCannotBeGivenBackNowWaitsForItsSessionsNextRegistration(t *tes
 	}
 }
 
-func TestANewerRegistrationThatNamesTheProjectKeepsTheRole(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name     string
-		at       int32
-		released bool
-		underWay bool
-		lost     bool
-		projects []string
-	}{
-		{"it comes before the listener looks at the session again", 1, false, false, false, []string{"INFRA", "PRIV"}},
-		{"it comes between that look and the release", 3, true, false, false, []string{"INFRA", "PRIV"}},
-		{"it comes between the two with a token of that project alone", 3, true, false, false, []string{"PRIV"}},
-		{"it comes between the two, and the answer of the release is lost", 3, true, false, true, []string{"INFRA", "PRIV"}},
-		{"it is stored between the two and answered after the release", 3, true, true, false, []string{"INFRA", "PRIV"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := onlyService(t)
-			rig.cleansUp(t)
-			older := rig.register(t, sidesHolder, "epoch-1", "INFRA")
-			held := rig.takes(t, older, sidesHolder, sidesPrivate)
-			rig.makePrivate(t, "PRIV")
-			newer := rig.signedIn(t, sidesHolder, row.projects...)
-
-			reached, resume := make(chan struct{}), make(chan struct{})
-			goOn := sync.OnceFunc(func() { close(resume) })
-			t.Cleanup(goOn)
-			isDeaf := &atomic.Bool{}
-			deaf := rig.connectOver(t, deafDialer{isDeaf})
-			isDeaf.Store(true)
-			var calls atomic.Int32
-			service := rig.deps.sides.service
-			inner := service.conn
-			service.conn = func() *natsgo.Conn {
-				if calls.Add(1) != row.at {
-					return inner()
-				}
-				close(reached)
-				<-resume
-				if row.lost {
-					return deaf
-				}
-				return inner()
-			}
-			answered, answer := make(chan *httptest.ResponseRecorder, 1), func() {}
-			rig.passAfter(t, func() {
-				rig.heartbeat(t, older, sidesHolder, "epoch-1")
-				testwait.Receive(t, fmt.Sprintf("call %d of the clean-up", row.at), reached)
-				if row.underWay {
-					answer = rig.storesAndWaits(t, newer, answered)
-				} else {
-					rig.heartbeat(t, newer, sidesHolder, "epoch-1")
-					if again := rig.takes(t, newer, sidesHolder, sidesPrivate); again != held {
-						t.Errorf("UNKNOWN: the newer registration's claim got epoch %d, want the session's own %d", again, held)
-					}
-				}
-				goOn()
-				if row.lost {
-					testwait.Eventually(t, "the service to release the role", func() bool { return rig.lease(t, sidesPrivate).Holder == nil })
-					rig.harness.sessionClock.Advance(roleCleanupWait)
-				}
-			})
-
-			lease := rig.lease(t, sidesPrivate)
-			if lease.Holder == nil || lease.Holder.Session != sidesHolder || lease.Holder.ClientInstanceID != "epoch-1" {
-				t.Fatalf("the lease is %+v (holder %+v), want %s, whose newer registration names the project", lease, lease.Holder, sidesHolder)
-			}
-			if released := lease.HolderEpoch != held; released != row.released {
-				t.Errorf("the session holds epoch %d after %d: released in between %t, want %t", lease.HolderEpoch, held, released, row.released)
-			}
-
-			next := rig.register(t, sidesOther, "epoch-1", row.projects...)
-			succeeds := func() *httptest.ResponseRecorder {
-				return rig.claimRole(t, next, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": sidesPrivate, "soft": true, "previous_session_id": sidesHolder})
-			}
-			if row.underWay {
-				requireStatus(t, succeeds(), http.StatusConflict, "the same person's next session, while nobody can say who is behind the holder")
-				answer()
-				requireStatus(t, testwait.Receive(t, "the newer registration's answer", answered), http.StatusOK, "the newer registration")
-				if again := rig.takes(t, newer, sidesHolder, sidesPrivate); again != lease.HolderEpoch {
-					t.Errorf("the session's own claim got epoch %d, want the %d that it holds", again, lease.HolderEpoch)
-				}
-			}
-			requireStatus(t, succeeds(), http.StatusOK, "the same person's next session")
-		})
-	}
-}
-
 func newPrivatelyHeldRig(t *testing.T) (rig *sidesRig, older, newer string, held uint64) {
 	t.Helper()
 	rig = onlyService(t)
@@ -427,99 +311,34 @@ func newPrivatelyHeldRig(t *testing.T) (rig *sidesRig, older, newer string, held
 	return rig, older, rig.signedIn(t, sidesHolder, "INFRA", "PRIV"), held
 }
 
-func serviceAway() *natsgo.Conn { return nil }
-
-func TestARoleReleasedUnderANewerRegistrationIsClaimedBackOnceTheServiceAnswers(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		call int32
-	}{{"the look at the lease fails", 4}, {"the claim's own look fails", 5}, {"the claim fails", 6}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig, older, newer, held := newPrivatelyHeldRig(t)
-			rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") },
-				cleanupStep{call: 3, then: func() {
-					rig.heartbeat(t, newer, sidesHolder, "epoch-1")
-					rig.takes(t, newer, sidesHolder, sidesPrivate)
-				}},
-				cleanupStep{call: row.call, over: serviceAway})
-			rig.requireFree(t, "UNKNOWN: after the claim back that failed", sidesPrivate)
-			for _, named := range [][]string{{sidesPrivate}, nil} {
-				requireStatus(t, rig.release(t, newer, sidesHolder, "epoch-0", named...), http.StatusOK, "a release by an older process of the session, which never held the role")
-			}
-
-			rig.nextPass(t)
-			again := rig.requireHolder(t, "once the service answers again", sidesPrivate, sidesHolder, "epoch-1")
-			if again == held {
-				t.Errorf("UNKNOWN: the session still holds epoch %d, so nothing released the role", held)
-			}
-			rig.watchEnds(t)
-			rig.requireLease(t, "after the last look", sidesPrivate, sidesHolder, again)
-		})
-	}
-}
-
-func TestAReleaseThatLandsLateLeavesTheRoleWithTheNewerRegistration(t *testing.T) {
+func TestANewerRegistrationThatNamesTheProjectBeforeTheReleaseKeepsTheRole(t *testing.T) {
 	t.Parallel()
 	rig, older, newer, held := newPrivatelyHeldRig(t)
-	late := &lateWrites{}
-	conn := rig.connectOver(t, late)
-	late.mu.Lock()
-	late.holds = true
-	late.mu.Unlock()
-	rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") }, cleanupStep{
-		call: 3,
-		then: func() {
-			rig.heartbeat(t, newer, sidesHolder, "epoch-1")
-			rig.takes(t, newer, sidesHolder, sidesPrivate)
-		},
-		over:  func() *natsgo.Conn { return conn },
-		after: func() { rig.endCallOver(t, conn) },
-	})
-	rig.nextPass(t)
-	rig.nextPass(t)
-	rig.requireLease(t, "UNKNOWN: before the release lands", sidesPrivate, sidesHolder, held)
-
-	late.letGo()
-	testwait.Eventually(t, "the late release to land", func() bool { return rig.lease(t, sidesPrivate).Holder == nil })
-	rig.nextPass(t)
-	again := rig.requireHolder(t, "after the late release", sidesPrivate, sidesHolder, "epoch-1")
-	rig.watchEnds(t)
-	rig.requireLease(t, "after the last look", sidesPrivate, sidesHolder, again)
+	rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") }, cleanupStep{call: 2, then: func() {
+		rig.heartbeat(t, newer, sidesHolder, "epoch-1")
+	}})
+	rig.requireLease(t, "after the clean-up", sidesPrivate, sidesHolder, held)
 }
 
-func TestANewerProcessThatTakesTheRoleInBetweenKeepsIt(t *testing.T) {
+func TestASessionWhoseNewerRegistrationCrossedTheReleaseClaimsItsRoleAgainAtItsHeartbeat(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name string
-		call int32
-	}{{"before the look at the lease", 4}, {"before the claim's own look", 5}, {"before the claim", 6}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig, older, newer, _ := newPrivatelyHeldRig(t)
-			var taken roleSetResponse
-			rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") },
-				cleanupStep{call: 3, then: func() { rig.heartbeat(t, newer, sidesHolder, "epoch-1") }},
-				cleanupStep{call: row.call, then: func() {
-					rig.heartbeat(t, newer, sidesHolder, "epoch-2")
-					answer := rig.claimRole(t, newer, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesPrivate, "client_instance_id": "epoch-2"})
-					requireStatus(t, answer, http.StatusOK, "the claim of the newer process")
-					if err := json.Unmarshal(answer.Body.Bytes(), &taken); err != nil {
-						t.Fatal(err)
-					}
-				}})
-			keeps := func(when string) {
-				t.Helper()
-				if epoch := rig.requireHolder(t, when, sidesPrivate, sidesHolder, "epoch-2"); epoch != taken.HolderEpoch {
-					t.Errorf("%s the newer process holds epoch %d, want the %d that its claim got", when, epoch, taken.HolderEpoch)
-				}
-			}
-			keeps("after the clean-up")
-			rig.watchEnds(t)
-			keeps("after the last look")
-		})
+	rig, older, newer, held := newPrivatelyHeldRig(t)
+	rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") }, cleanupStep{call: 3, then: func() {
+		rig.heartbeat(t, newer, sidesHolder, "epoch-1")
+	}})
+	rig.requireFree(t, "after the release", sidesPrivate)
+
+	requireStatus(t, rig.call(t, http.MethodGet, newer, "/v1/roles/"+sidesPrivate, ""), http.StatusNotFound, "the session's lookup of the role that it lost")
+	answer := rig.claimRole(t, newer, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesPrivate, "client_instance_id": "epoch-1", "soft": true})
+	requireStatus(t, answer, http.StatusOK, "the soft claim after that lookup")
+	var again roleSetResponse
+	if err := json.Unmarshal(answer.Body.Bytes(), &again); err != nil {
+		t.Fatal(err)
 	}
+	if again.HolderEpoch <= held {
+		t.Errorf("the claim is answered with epoch %d, want a later one than %d", again.HolderEpoch, held)
+	}
+	rig.requireLease(t, "after the claim", sidesPrivate, sidesHolder, again.HolderEpoch)
 }
 
 func TestANewerProcessThatClaimsTheRoleJustBeforeItsReleaseKeepsIt(t *testing.T) {
@@ -534,133 +353,6 @@ func TestANewerProcessThatClaimsTheRoleJustBeforeItsReleaseKeepsIt(t *testing.T)
 	}})
 	if epoch := rig.requireHolder(t, "after the clean-up", sidesPrivate, sidesHolder, "epoch-2"); epoch != taken {
 		t.Errorf("the newer process holds epoch %d, want the %d that its claim got", epoch, taken)
-	}
-}
-
-func TestARoleThatItsSessionGivesUpDuringTheListenersOwnReleaseStaysFree(t *testing.T) {
-	t.Parallel()
-	rig, older, newer, _ := newPrivatelyHeldRig(t)
-	isDeaf := &atomic.Bool{}
-	deaf := rig.connectOver(t, deafDialer{isDeaf})
-	isDeaf.Store(true)
-	rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") }, cleanupStep{
-		call: 3,
-		over: func() *natsgo.Conn { return deaf },
-		after: func() {
-			testwait.Eventually(t, "the service to release the role", func() bool { return rig.lease(t, sidesPrivate).Holder == nil })
-			rig.heartbeat(t, newer, sidesHolder, "epoch-1")
-			requireStatus(t, rig.release(t, newer, sidesHolder, "epoch-1", sidesPrivate), http.StatusOK, "the session's own release")
-			rig.harness.sessionClock.Advance(roleCleanupWait)
-		},
-	})
-	rig.requireFree(t, "after the session's own release", sidesPrivate)
-}
-
-func TestASessionThatIsDeletedDuringTheClaimBackGetsNoRole(t *testing.T) {
-	t.Parallel()
-	for name, deletes := range map[string]func(rig *sidesRig, t *testing.T, token string){
-		"through this listener": func(rig *sidesRig, t *testing.T, token string) {
-			requireStatus(t, rig.call(t, http.MethodDelete, token, "/v1/sessions/"+sidesHolder+"?client_instance_id=epoch-1", ""), http.StatusOK, "the deletion of the session")
-		},
-		"through another listener": func(rig *sidesRig, t *testing.T, _ string) {
-			rolestoretest.Drop(t, rig.admin, bus.SessionBucket, sidesHolder)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig, older, newer, _ := newPrivatelyHeldRig(t)
-			rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") },
-				cleanupStep{call: 3, then: func() { rig.heartbeat(t, newer, sidesHolder, "epoch-1") }},
-				cleanupStep{call: 4, then: func() { deletes(rig, t, newer) }})
-			rig.requireGivenBack(t, "after the deletion", sidesPrivate, rig.register(t, sidesOther, "epoch-1", "INFRA", "PRIV"))
-		})
-	}
-}
-
-func TestARoleThatItsSessionReleasesItselfIsNotClaimedBack(t *testing.T) {
-	t.Parallel()
-	for _, way := range []struct {
-		name     string
-		releases func(rig *sidesRig, t *testing.T, token string)
-	}{
-		{"by name", func(rig *sidesRig, t *testing.T, token string) {
-			requireStatus(t, rig.release(t, token, sidesHolder, "epoch-1", sidesPrivate), http.StatusOK, "the release by name")
-		}},
-		{"with all that it follows", func(rig *sidesRig, t *testing.T, token string) {
-			requireStatus(t, rig.release(t, token, sidesHolder, "epoch-1"), http.StatusOK, "the release of all")
-		}},
-		{"with its interest record", func(rig *sidesRig, t *testing.T, token string) {
-			requireStatus(t, rig.call(t, http.MethodDelete, token, "/v1/interests/"+sidesHolder, ""), http.StatusNoContent, "the deletion of the interest record")
-		}},
-	} {
-		for _, underWay := range []bool{false, true} {
-			t.Run(way.name+map[bool]string{false: ", before the next look", true: ", while the claim back is on its way"}[underWay], func(t *testing.T) {
-				t.Parallel()
-				rig, older, newer, _ := newPrivatelyHeldRig(t)
-				claims := cleanupStep{call: 6, over: serviceAway}
-				if underWay {
-					claims = cleanupStep{call: 6, then: func() { way.releases(rig, t, newer) }}
-				}
-				rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") },
-					cleanupStep{call: 3, then: func() { rig.heartbeat(t, newer, sidesHolder, "epoch-1") }}, claims)
-				if !underWay {
-					rig.requireFree(t, "UNKNOWN: after the claim back that failed", sidesPrivate)
-					way.releases(rig, t, newer)
-					rig.nextPass(t)
-				}
-				rig.requireFree(t, "after the session's own release", sidesPrivate)
-			})
-		}
-	}
-}
-
-func (r *sidesRig) releasesPastTheListener(t *testing.T, session, role string, epoch uint64) {
-	t.Helper()
-	name, err := contracts.RoleClaimOf(role)
-	if err != nil {
-		t.Fatal(err)
-	}
-	direct := *r.deps.sides.service
-	direct.conn = func() *natsgo.Conn { return r.admin }
-	answer, err := direct.release(testwait.Context(t), roleCaller{
-		Kind: native.RoleCallerSession, Identity: session, Session: session, Process: "epoch-1",
-		Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{name.Project}, OnBehalfOf: "person:outside@example.com"},
-	}, native.RoleReleaseRequest{HeldRole: native.HeldRole{Role: name.Role, Project: name.Project, HolderEpoch: epoch}, Mode: native.RoleReleaseModeRelease})
-	if err != nil || answer.Result != native.RoleEndResultDone {
-		t.Fatalf("the release of %s by %s past the listener answered %+v: %v", role, session, answer, err)
-	}
-}
-
-func TestARoleThatItsSessionReleasesThroughAnotherListenerIsNotClaimedBack(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		away bool
-	}{{"after this listener claimed it back", false}, {"after the session claimed it again", true}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig, older, newer, held := newPrivatelyHeldRig(t)
-			steps := []cleanupStep{{call: 3, then: func() { rig.heartbeat(t, newer, sidesHolder, "epoch-1") }}}
-			if row.away {
-				steps = append(steps, cleanupStep{call: 4, over: serviceAway})
-			}
-			rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") }, steps...)
-			if row.away {
-				rig.requireFree(t, "UNKNOWN: after the look that failed", sidesPrivate)
-				rig.claimsDirectly(t, sidesHolder, sidesPrivate)
-			}
-			again := rig.requireHolder(t, "UNKNOWN: before the session's own release", sidesPrivate, sidesHolder, "epoch-1")
-			if again <= held {
-				t.Fatalf("UNKNOWN: the session holds epoch %d after %d, so nothing was granted in between", again, held)
-			}
-			rig.releasesPastTheListener(t, sidesHolder, sidesPrivate, again)
-
-			rig.nextPass(t)
-			rig.requireFree(t, "after the release through another listener", sidesPrivate)
-			if looks := rig.watched(); looks != 0 {
-				t.Errorf("the clean-up still looks at %d roles, want the session's own release to end that", looks)
-			}
-		})
 	}
 }
 
@@ -704,95 +396,27 @@ func TestASessionThatTakesARoleIsJudgedAgainAtItsNextRegistration(t *testing.T) 
 	}
 }
 
-func TestACleanUpLeavesTheOtherLooksOutAfterALostAnswerAndStillJudgesTheNextSession(t *testing.T) {
+func TestACleanUpThatGetsNoAnswerAsksNothingMoreAndTheNextRegistrationEndsIt(t *testing.T) {
 	t.Parallel()
-	const second, others = "PRIV.reviewer", "PRIV.architect"
+	const second = "PRIV.reviewer"
 	rig := onlyService(t)
 	rig.cleansUp(t)
 	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
 	rig.takes(t, token, sidesHolder, sidesPrivate)
 	rig.takes(t, token, sidesHolder, second)
-	other := rig.register(t, sidesOther, "epoch-1", "INFRA")
-	rig.takes(t, other, sidesOther, others)
 	rig.makePrivate(t, "PRIV")
-	losesAnswer := func(call int32) cleanupStep {
-		isDeaf := &atomic.Bool{}
-		deaf := rig.connectOver(t, deafDialer{isDeaf})
-		isDeaf.Store(true)
-		return cleanupStep{call: call, over: func() *natsgo.Conn { return deaf }, after: func() { rig.endCallOver(t, deaf) }}
-	}
+	isDeaf := &atomic.Bool{}
+	deaf := rig.connectOver(t, deafDialer{isDeaf})
+	isDeaf.Store(true)
 
 	registers := func() { rig.heartbeat(t, token, sidesHolder, "epoch-1") }
-	if calls := rig.passWith(t, registers, losesAnswer(2)); calls != 2 {
+	if calls := rig.passWith(t, registers, cleanupStep{call: 2, over: func() *natsgo.Conn { return deaf }, after: func() { rig.endCallOver(t, deaf) }}); calls != 2 {
 		t.Errorf("the clean-up made %d calls, want the list and the one that got no answer", calls)
 	}
 	rig.endPause(t, roleCleanupPause)
 	rig.passAfter(t, registers)
 	rig.requireFree(t, "after the next registration", sidesPrivate)
 	rig.requireFree(t, "after the next registration", second)
-
-	rig.register(t, sidesHolder, "epoch-1", "INFRA", "PRIV")
-	rig.heartbeat(t, other, sidesOther, "epoch-1")
-	if calls := rig.passWith(t, func() { rig.endPause(t, roleCleanupPause) }, losesAnswer(1)); calls != 4 {
-		t.Errorf("the clean-up made %d calls, want one look at two released roles, which got no answer, and then the list, the lease and the release of the next session", calls)
-	}
-	rig.requireFree(t, "after the clean-up that lost an answer", others)
-	rig.nextPass(t)
-	rig.requireHolder(t, "once the service answers again", sidesPrivate, sidesHolder, "epoch-1")
-	rig.requireHolder(t, "once the service answers again", second, sidesHolder, "epoch-1")
-}
-
-func TestAClaimBackNamesNobodyWhomTheEntrysOwnRegistrationDoesNotProve(t *testing.T) {
-	t.Parallel()
-	rig := onlyService(t)
-	body, err := json.Marshal(registrationOf(sidesHolder))
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireStatus(t, rig.callShared(t, http.MethodPost, cleanupRegister, string(body)), http.StatusOK, "the registration with the shared token")
-	entry, found, err := rig.deps.sessions.ReadEntry(testwait.Context(t), sidesHolder)
-	if err != nil || !found {
-		t.Fatalf("read the session's entry: found %t, %v", found, err)
-	}
-	entry.Projects = []string{"PRIV"}
-	standsForItself := func(when string) {
-		t.Helper()
-		authority := rig.storedAuthority(entry)
-		if name, want := authority.Delegated.Scope.OnBehalfOf, native.RoleServiceOnBehalfOf(native.RoleCallerSession, sidesHolder); name != want {
-			t.Errorf("%s the claim back is made for %q, want %q", when, name, want)
-		}
-		if _, err := native.EncodeRoleRequestAuthority(authority); err != nil {
-			t.Errorf("%s the service cannot read whom the claim back is for: %v", when, err)
-		}
-	}
-	standsForItself("while no name is recorded")
-	rig.register(t, sidesHolder, "epoch-1", "INFRA")
-	standsForItself("where a person registered the session after the entry was read")
-}
-
-func (r *sidesRig) storesAndWaits(t *testing.T, token string, answered chan<- *httptest.ResponseRecorder) (answer func()) {
-	t.Helper()
-	body, err := json.Marshal(registrationOf(sidesHolder))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stored, resume := make(chan struct{}), make(chan struct{})
-	r.deps.afterRegistrationUnlock = func(sessionID string) {
-		if sessionID == sidesHolder {
-			close(stored)
-			<-resume
-		}
-	}
-	answer = sync.OnceFunc(func() { close(resume) })
-	t.Cleanup(answer)
-	request := brokerTokenRequest(t, r.caller, http.MethodPost, cleanupRegister, token, string(body))
-	go func() {
-		recorder := httptest.NewRecorder()
-		r.handler.ServeHTTP(recorder, request)
-		answered <- recorder
-	}()
-	testwait.Receive(t, "the newer registration to store its entry", stored)
-	return answer
 }
 
 func TestARegistrationLeavesEachRoleThatItsSessionMayHold(t *testing.T) {
@@ -814,7 +438,6 @@ func TestARegistrationLeavesEachRoleThatItsSessionMayHold(t *testing.T) {
 	rig.makePrivate(t, "SECRET")
 
 	rig.passAfter(t, func() { rig.heartbeat(t, outsider, sidesHolder, "epoch-1") })
-	rig.watchEnds(t)
 	rig.endPause(t, roleCleanupPause)
 	rig.passAfter(t, func() { rig.heartbeat(t, owner, sidesOther, "epoch-1") })
 	if lease := rig.lease(t, sidesPrivate); lease.Holder != nil {
@@ -869,11 +492,6 @@ func TestAnEdgeListenerGivesARoleOfTheServiceBackWhoseProjectTheTokenDoesNotList
 	rig.requireLease(t, "after the registration with the shorter list", sidesRole, sidesHolder, kept)
 	requireStatus(t, rig.claimRole(t, owner, cleanupRegister, registrationOf(sidesOther)), http.StatusOK, "the registration of the project's own session")
 	rig.requireGivenBack(t, "after the registration with the shorter list", sidesPrivate, owner)
-
-	elsewhere := session.SessionEntry{SessionID: sidesHolder, Projects: []string{"INFRA", "OTHER", "PRIV"}}
-	if named := rig.storedAuthority(elsewhere).Delegated.Scope.Projects; !slices.Equal(named, []string{"INFRA", "PRIV"}) {
-		t.Errorf("for a session that registered at another listener with OTHER too, the claim back names the projects %v, want the two that this edge listener serves", named)
-	}
 }
 
 func (h *sidesHub) holder(t *testing.T, role string) string {
