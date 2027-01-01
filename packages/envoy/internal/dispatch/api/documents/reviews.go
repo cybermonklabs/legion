@@ -212,7 +212,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		return
 	}
 	dismissed.Note(r.Context())
-	s.Publish(r.Context(), core.AppendedEvents(appended...)...)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(appended...)...)
 	if reason != nil {
 		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
@@ -339,7 +339,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 	}
 	ask := *requesting.Ask
 	ask.WaitingOnPerson = waitingOnPerson
-	s.Publish(r.Context(), requesting.Events...)
+	s.PublishAt(r.Context(), requesting.CommittedAt, requesting.Events...)
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), ask.ID, ask.Question)
 	status = http.StatusOK
 	if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
@@ -568,7 +568,7 @@ func (s *Server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), *reviewEvent)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), *reviewEvent)
 	routing.WriteJSON(w, http.StatusCreated, review)
 }
 

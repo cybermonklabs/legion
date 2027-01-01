@@ -116,6 +116,7 @@ type IssueWriteRead struct {
 	Waits                         IssueWaitsInput  `json:"-" dispatch:"private"`
 	BlockerAdds, BlockerRemoves   []string         `json:"-" dispatch:"private"`
 	Advances                      []string         `json:"-" dispatch:"private"`
+	AdvancesProvided              bool             `json:"-" dispatch:"private"`
 	Status                        string           `json:"-" dispatch:"private"`
 	Labels, LabelsAdd             []string         `json:"-" dispatch:"private"`
 	Priority                      *int             `json:"-" dispatch:"private"`
@@ -151,8 +152,8 @@ func (read IssueWriteRead) WritesGraph(input UpdateIssueInput) bool {
 	return read.Waits.Provided || read.ChangesBlockers || read.ParentProvided || read.PriorityProvided || input.RefuseOpenForeignChildren
 }
 
-func (read IssueWriteRead) SetsTreeFields(input UpdateIssueInput) bool {
-	return input.Advances != nil || read.ComponentsProvided || read.RepoProvided
+func (read IssueWriteRead) SetsTreeFields() bool {
+	return read.AdvancesProvided || read.ComponentsProvided || read.RepoProvided
 }
 
 func (read IssueWriteRead) DropsLegion(input UpdateIssueInput) bool {

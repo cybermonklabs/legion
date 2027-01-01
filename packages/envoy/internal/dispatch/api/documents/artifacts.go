@@ -1123,7 +1123,7 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), *event)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
 	routing.WriteJSON(w, http.StatusCreated, core.VisibleArtifactVersion(r.Context(), artifact.Project, version))
 }
 
