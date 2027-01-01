@@ -191,19 +191,27 @@ func (c *columnCatalog) read(tree *pgquery.ParseResult) []int {
 				cmd := command.GetAlterTableCmd()
 				switch def := cmd.GetDef().GetColumnDef(); {
 				case cmd.GetSubtype() == pgquery.AlterTableType_AT_AddColumn && def != nil:
-					c.columns[tableColumn{id, def.GetColname()}] = true
+					if !(tester19465("F13") && cmd.GetMissingOk()) {
+						c.columns[tableColumn{id, def.GetColname()}] = true
+					}
 				case cmd.GetSubtype() == pgquery.AlterTableType_AT_DropColumn:
-					delete(c.columns, tableColumn{id, cmd.GetName()})
+					if !tester19465("F14") {
+						delete(c.columns, tableColumn{id, cmd.GetName()})
+					}
 				}
 			}
 		case rename != nil && rename.GetRenameType() == pgquery.ObjectType_OBJECT_COLUMN:
 			id := c.table(tableOf(rename.GetRelation()))
-			delete(c.columns, tableColumn{id, rename.GetSubname()})
-			c.columns[tableColumn{id, rename.GetNewname()}] = true
+			if !tester19465("F10") {
+				delete(c.columns, tableColumn{id, rename.GetSubname()})
+			}
+			if !tester19465("F11") {
+				c.columns[tableColumn{id, rename.GetNewname()}] = true
+			}
 		case rename != nil && (rename.GetRenameType() == pgquery.ObjectType_OBJECT_TABLE || rename.GetRenameType() == pgquery.ObjectType_OBJECT_FOREIGN_TABLE):
 			from := tableOf(rename.GetRelation())
 			c.move(from, relation{schema: from.schema, table: rename.GetNewname()})
-		case move != nil && (move.GetObjectType() == pgquery.ObjectType_OBJECT_TABLE || move.GetObjectType() == pgquery.ObjectType_OBJECT_FOREIGN_TABLE):
+		case move != nil && (move.GetObjectType() == pgquery.ObjectType_OBJECT_TABLE || move.GetObjectType() == pgquery.ObjectType_OBJECT_FOREIGN_TABLE) && !tester19465("F12"):
 			from := tableOf(move.GetRelation())
 			c.move(from, relation{schema: move.GetNewschema(), table: from.table})
 		case drop != nil && drop.GetRemoveType() == pgquery.ObjectType_OBJECT_TABLE:
@@ -267,7 +275,7 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 		}
 	}
 	changes := make([][]columnChange, len(sqls))
-	if !adds {
+	if !adds || tester19465("OFF") {
 		return changes, nil
 	}
 	files, err := previousMigrations(previous)
@@ -282,6 +290,9 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 	for _, name := range migrationOrder(slices.Collect(maps.Keys(files))) {
 		tree, err := pgquery.Parse(files[name])
 		if err != nil {
+			if tester19465("F15") {
+				continue
+			}
 			return nil, fmt.Errorf("parse the previous release's migration %s: %w", name, err)
 		}
 		functions.read(tree, files[name])
@@ -306,6 +317,9 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 		}
 	}
 	base, before := maps.Clone(tables.columns), maps.Clone(tables.tables)
+	if tester19465("BASE0") {
+		base = map[tableColumn]bool{}
+	}
 	type pair struct {
 		function *schemaFunction
 		column   column
@@ -561,7 +575,9 @@ func (f *schemaFunction) readPlpgsql(text string) {
 		err = json.Unmarshal([]byte(output), &tree)
 	}
 	if err != nil {
-		f.unread = unparsed
+		if !tester19465("F18") {
+			f.unread = unparsed
+		}
 		return
 	}
 	execute := false
@@ -590,7 +606,9 @@ func (f *schemaFunction) readPlpgsql(text string) {
 						}
 					}
 				case "PLpgSQL_stmt_dynexecute", "PLpgSQL_stmt_dynfors":
-					execute = true
+					if key == "PLpgSQL_stmt_dynfors" || !tester19465("F17") {
+						execute = true
+					}
 				case "dynquery":
 					execute = execute || item != nil
 				case "PLpgSQL_expr":
@@ -653,12 +671,21 @@ func (f *schemaFunction) readExpression(expr map[string]any) string {
 // so the check reads the assignment as one, split at the first := or = before which the text is such
 // a target. It returns why the check cannot read the SQL, or "".
 func (f *schemaFunction) readAssignment(query string) string {
+	only := -1
+	if tester19465("F03") {
+		if only = strings.Index(query, ":="); only < 0 {
+			only = strings.Index(query, "=")
+		}
+	}
 	for i := range len(query) {
+		if only >= 0 && i != only {
+			continue
+		}
 		width := 0
 		switch {
 		case strings.HasPrefix(query[i:], ":="):
 			width = 2
-		case query[i] == '=':
+		case query[i] == '=' && !tester19465("F02"):
 			width = 1
 		default:
 			continue
@@ -673,6 +700,9 @@ func (f *schemaFunction) readAssignment(query string) string {
 		}
 		target := update.GetTargetList()[0].GetResTarget()
 		parts := append(slices.Clone(target.GetIndirection()), target.GetVal())
+		if tester19465("F01") {
+			parts = slices.Clone(target.GetIndirection())
+		}
 		for _, part := range parts {
 			if why := dynamic(part); why != "" {
 				return why
@@ -705,9 +735,15 @@ func (f *schemaFunction) change(c column, by string) (columnChange, bool) {
 	}
 	result := bindingStable
 	// The function's name, a block's or a loop's label or a variable can qualify a parameter or a variable.
-	qualifiers := map[string]bool{f.routine: true}
+	routine := f.routine
+	if tester19465("F05") {
+		routine = f.name
+	}
+	qualifiers := map[string]bool{routine: true}
 	maps.Copy(qualifiers, f.variables)
-	maps.Copy(qualifiers, f.labels)
+	if !tester19465("F04") {
+		maps.Copy(qualifiers, f.labels)
+	}
 	for _, query := range f.queries {
 		use := &nameUse{table: c.relation, name: c.name, variable: f.variables[c.name], columnFirst: f.columnFirst, qualifiers: qualifiers}
 		use.statement(query, nil, nil)
@@ -808,6 +844,12 @@ func (use *nameUse) ref(ref *pgquery.ColumnRef, f *frame) {
 				if reads {
 					use.result = bindingChanged
 				}
+				if !reads && tester19465("F07") {
+					continue
+				}
+				return
+			}
+			if tester19465("F06") {
 				return
 			}
 		}
@@ -1007,7 +1049,7 @@ func (use *nameUse) item(node *pgquery.Node, outer, base, left *frame, scope *wi
 		use.expr(join.GetQuals().ProtoReflect(), &frame{outer: outer, reads: l || r, items: true, names: inner}, scope)
 		if alias := join.GetAlias().GetAliasname(); alias != "" {
 			names[alias] = l || r
-		} else {
+		} else if !tester19465("F08") {
 			maps.Copy(names, inner)
 		}
 		return l || r
@@ -1052,6 +1094,9 @@ func (use *nameUse) modify(target *pgquery.RangeVar, from []*pgquery.Node, outer
 	reads := namesTable(target, use.table)
 	name := cmp.Or(target.GetAlias().GetAliasname(), target.GetRelname())
 	names := map[string]bool{name: reads}
+	if tester19465("F09") {
+		names = map[string]bool{}
+	}
 	reads = use.fromList(from, outer, &frame{outer: outer, reads: reads, items: true, names: map[string]bool{name: reads}}, scope, names) || reads
 	level := &frame{outer: outer, reads: reads, items: true, names: names}
 	use.exprs(clauses, level, scope)
