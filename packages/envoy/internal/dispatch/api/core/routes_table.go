@@ -43,7 +43,9 @@ type RouteDecl struct {
 	Read routing.Read
 
 	ResultsScope bool
-	Judge        *routing.JudgeAdmission
+
+	FullMembersOnly bool
+	Judge           *routing.JudgeAdmission
 
 	DeploysScope bool
 

@@ -101,7 +101,7 @@ func composedReaders(t *testing.T) {
 	if !board.stop() {
 		t.Fatal("previous Dispatch did not stop before starting current Dispatch")
 	}
-	migrateCoveredVersions(t, board)
+	runCoveredRelease(t, board)
 	board.binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
 	board.dir = filepath.Join(root, "packages", "envoy")
 	board.webDist = filepath.Join(root, "packages", "dispatch", "web", "dist")
