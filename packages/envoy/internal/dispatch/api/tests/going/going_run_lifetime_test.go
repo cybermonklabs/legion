@@ -131,6 +131,23 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 	if refusal := decide(runB, 7); refusal == nil || refusal.Code != apicode.AgentCallBudget.FrameName() {
 		t.Fatalf("B's seventh model call is answered %v, want %s", refusal, apicode.AgentCallBudget.FrameName())
 	}
+	if _, refusal := core.AgentListenerEndForTest(planner, ctx, agentwire.EndRequest{Run: b, LeaseToken: runB.LeaseToken, State: agentwire.StateStopped,
+		Reason: apicode.AgentCallBudget.FrameName(), Used: agentwire.Budget{Calls: 6}}); refusal != nil {
+		t.Fatalf("B's end at its bound, after A was stopped: %v", refusal)
+	}
+	bound, _ := core.GoingEndReason(apicode.AgentCallBudget.FrameName(), "fast")
+	for _, want := range []struct{ id, name, reason string }{{a, "A", ""}, {b, "B", bound}} {
+		read := apitest.DispatchRequest(t, mux, http.MethodGet, apitest.CommandBarRuns+"/"+want.id, nil, "alice")
+		apitest.RequireCommandStatus(t, "read "+want.name, read, http.StatusOK)
+		run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read).Run
+		reason := ""
+		if run.StopReason != nil {
+			reason = *run.StopReason
+		}
+		if run.State != "stopped" || (want.reason != "" && (reason != want.reason || run.FinishedAt == nil)) {
+			t.Errorf("%s reads %s %q, finished at %v; want it stopped, with its own end %q", want.name, run.State, reason, run.FinishedAt, want.reason)
+		}
+	}
 
 	follow := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "And on the quay?", Level: "fast", Continues: a}, "alice")
 	apitest.RequireCommandStatus(t, "continue A's conversation after the stop", follow, http.StatusCreated)
