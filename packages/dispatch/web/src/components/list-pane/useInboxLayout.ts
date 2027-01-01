@@ -292,7 +292,9 @@ export function useReadingViewPlace({
     }
     const stepped = back !== undefined && back.row !== was;
     if (row === null || !(covered || stepped)) return;
+    let done = false;
     const look = () => {
+      if (done) return;
       const now = rowIn(scroller, was) ?? row;
       if (showTheRow(scroller, now, footNow.current)) return;
       showing.current = now;
@@ -305,11 +307,17 @@ export function useReadingViewPlace({
       rows === null || typeof ResizeObserver !== "function" ? null : new ResizeObserver(look);
     if (rows !== null) grown?.observe(rows);
     const settled = () => {
+      done = true;
+      cancelAnimationFrame(frame);
       grown?.disconnect();
       settling.abort();
     };
+    const readerActed = () => {
+      showing.current = undefined;
+      settled();
+    };
     for (const type of READER_ACTS) {
-      document.addEventListener(type, settled, {
+      document.addEventListener(type, readerActed, {
         capture: true,
         passive: true,
         signal: settling.signal,
@@ -317,7 +325,6 @@ export function useReadingViewPlace({
     }
     const timer = window.setTimeout(settled, SETTLE_MS);
     return () => {
-      cancelAnimationFrame(frame);
       window.clearTimeout(timer);
       settled();
     };
