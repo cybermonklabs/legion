@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  Four lists leave out what belongs to a private project that the caller doesn't see: the projects' default assignees
+  (`GET /api/v1/settings/project-default-assignees`), the architecture sources
+  (`GET /api/v1/settings/architecture-sources`, its `Link` header too), what a person wrote
+  (`GET /api/v2/nodes`, `GET /api/v1/people/{login}/nodes`), and the words that a person asked about (`GET
+  /api/v2/words`), where the question or the document belongs to such a project.
+  While every project is public, each answers as before.
+time: 2026-12-31T02:10:00Z

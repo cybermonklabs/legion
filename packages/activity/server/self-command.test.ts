@@ -1,12 +1,19 @@
 import { expect, spyOn, test } from "bun:test";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { processRow } from "./process-row";
 import * as self from "./self-command";
 import { startService } from "./service.fixture";
 
-const temp = temporaryDirectories("activity-self-command");
+// A busy shared disk must not set the time of a row that writes SQLite files.
+const temp = temporaryDirectories("activity-self-command", {
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
+});
+// The compiled executable is about the size of the Bun binary, too large for memory.
+const compiled = temporaryDirectories("activity-self-command-compiled", { root: tmpdir() });
 
 test("a compiled entry runs itself with the arguments only; a script entry passes its path", () => {
   expect(self.selfCommand("/$bunfs/root/activity-server", "--read", "model")).toEqual([
@@ -24,7 +31,7 @@ test("a compiled entry runs itself with the arguments only; a script entry passe
 processRow(
   "a compiled executable that starts itself through selfCommand gives the child its own mode",
   async () => {
-    const directory = await temp();
+    const directory = await compiled();
     const entry = join(directory, "entry.ts");
     // The child prints the arguments after its own path; the parent starts one child only.
     await Bun.write(

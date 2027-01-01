@@ -55,6 +55,27 @@ func TestRegisterIssuesASecretWhoseHashIsStoredBeforeTheResponse(t *testing.T) {
 	}
 }
 
+func TestAnAgentRunRegistersItsConversationWithoutATranscript(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps: config.DesignGateRootIssues.Steps(), Supervisor: h.supervisor, BootTokens: h.tokens,
+		Project: testProject, Controller: h.store,
+		AgentRun: func(got claim.Token, generation uint64) bool { return got == token && generation == 1 },
+	}).Handler
+	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: boot, SessionID: "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f", AgentID: "agent-1",
+		PluginContract: DaemonAPIVersion(),
+	}, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("register = %d, body %s; want the conversation saved without a transcript", recorder.Code, recorder.Body)
+	}
+	if got := h.stored(token); got.Session != "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f" || got.SessionFile != "" {
+		t.Fatalf("stored session = %q, transcript = %q", got.Session, got.SessionFile)
+	}
+}
+
 func TestRegisterRecordsThePluginContractAndTheOperatorViewShowsIt(t *testing.T) {
 	t.Parallel()
 	h := newHarnessUnrelaunchable(t)

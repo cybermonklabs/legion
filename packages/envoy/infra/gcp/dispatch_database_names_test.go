@@ -123,6 +123,16 @@ func TestDispatchDatabaseNameAloneLeavesTheLoginDispatch(t *testing.T) {
 	require.Equal(t, "postgres://dispatch:"+generatedPassword+"@127.0.0.1:5432/"+exampleDatabaseName+"?sslmode=disable", databaseURL(t, m))
 }
 
+func TestDispatchResolverRefusesALoginNamedAsADatabaseRole(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"dispatch_app", "dispatch_open", "dispatch_row_limited", "dispatch_reader"} {
+		args := existingDatabaseInstanceArgs()
+		args.DatabaseUser = pulumi.StringRef(role)
+		_, err := gcp.ResolveDispatch(args)
+		requireInputError(t, err, "databaseUser")
+	}
+}
+
 func TestDispatchResolverRefusesADatabaseNameThatIsNoPostgresIdentifier(t *testing.T) {
 	t.Parallel()
 	const rule = " must be a Postgres identifier: a lowercase letter, then lowercase letters, digits and underscores, at most 63 characters"

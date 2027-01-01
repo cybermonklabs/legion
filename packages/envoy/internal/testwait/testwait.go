@@ -106,13 +106,26 @@ func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan
 
 func Receive[T any](t testing.TB, what string, ch <-chan T) T {
 	t.Helper()
+	return receive(t, what, ch, nil)
+}
+
+// ReceiveReading is Receive whose give-up reports a last reading, as Until's does: it calls read
+// once, at the give-up, and describes what read returns as Until describes its own reading. The
+// wait begins when ReceiveReading is called, so the give-up is the wait's own and not collateral.
+func ReceiveReading[T, R any](t testing.TB, what string, ch <-chan T, read func() R) T {
+	t.Helper()
+	return receive(t, what, ch, func() string { return shared.Describe(read()) })
+}
+
+func receive[T any](t testing.TB, what string, ch <-chan T, reading func() string) T {
+	t.Helper()
 	end, bounded := GiveUpAt(t)
 	began := beganAt(bounded)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	value, ok := received(ch, expired)
 	if !ok {
-		gaveUp(t, what, began, end, nil)
+		gaveUp(t, what, began, end, reading)
 	}
 	return value
 }

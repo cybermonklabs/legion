@@ -31,10 +31,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -366,7 +367,8 @@ func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
-		legion.QueueLockObservations(batch)
+		var locks advisorystore.Batch
+		legion.QueueLockObservations(batch, &locks)
 		store.QueueExec(batch, "write the tree of the later roots the sampler saw", `
 			insert into legion_observations (project, issue_key, field, value, observed_at)
 			select project_key, key, $1, to_jsonb($2::text), created_at
@@ -374,7 +376,7 @@ func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
 			where key = any($3)
 				and exists (select from legion_observations seen where seen.issue_key = issues.key)`,
 			legion.FieldTree, root, later)
-		return tx.SendBatch(ctx, batch).Close()
+		return locks.Send(ctx, tx, batch).Close()
 	})
 }
 
@@ -507,7 +509,7 @@ func writeOneTreeCases(ctx context.Context, pool *store.Pool, fixture Fixture) (
 	// (legion.DaemonSession), which carries no title and moved it to `in_progress` half an hour
 	// after its implementer's first event: Spec.CheckedTree's open child.
 	issues, at = tree(oneTreeChecked)
-	daemon, daemonSession := issues[open], ciphertoken.LegionDaemonSessionPrefix+fixture.Project
+	daemon, daemonSession := issues[open], cipheroauth.LegionDaemonSessionPrefix+fixture.Project
 	s.event(daemon, "issue.updated", fmt.Sprintf(`{"kind":"session","id":%q}`, daemonSession),
 		`{"status":"in_progress"}`, at(12.5))
 
@@ -1317,7 +1319,7 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	// Spec.CheckedTree's checker as the daemon writes it: its start at the moment it started, and
 	// its end, failed and returned to the implementer's step, at the moment it ended.
 	if len(s.rows.planIssues) > 0 {
-		daemon := model.Actor{Kind: "session", ID: ciphertoken.LegionDaemonSessionPrefix + s.spec.Project}
+		daemon := model.Actor{Kind: "session", ID: cipheroauth.LegionDaemonSessionPrefix + s.spec.Project}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			for index, issue := range s.rows.planIssues {
 				if _, _, err := workflowstore.PutPlan(ctx, tx, s.planWrite(issue, s.rows.planSteps[index]), daemon, s.rows.planAt[index]); err != nil {
@@ -1347,7 +1349,8 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	// facts consumer pages the table by id.
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
-		legion.QueueLockObservations(batch)
+		var locks advisorystore.Batch
+		legion.QueueLockObservations(batch, &locks)
 		store.QueueExec(batch, "write the observations of "+s.spec.Project, `
 			insert into legion_observations (project, issue_key, field, value, observed_at)
 			select $1, issue, field, value::jsonb, at
@@ -1355,15 +1358,14 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 				as seeded(issue, field, value, at)`,
 			s.spec.Project, s.rows.observeIssues, s.rows.observeFields, s.rows.observeValues,
 			s.rows.observeAt)
-		return tx.SendBatch(ctx, batch).Close()
+		return locks.Send(ctx, tx, batch).Close()
 	})
 }
 
 // insertEvents writes events in one statement, which takes their columns as arrays and unnests
-// them. It is the one insert into events this package holds, which the code-rule analyzer
-// eventinsert counts (eventinsert.Writers): Write's history and WriteOneTreeCases' cases both go in
-// through it. Each event carries the seq its caller gave it, and the caller keeps the issue's
-// last_seq at the seq of its last event.
+// them. It is the one insert into events this package holds: Write's history and
+// WriteOneTreeCases' cases both go in through it. Each event carries the seq its caller gave it,
+// and the caller keeps the issue's last_seq at the seq of its last event.
 //
 // Its keyword-fill read takes writer's transaction id before the insert draws any event id,
 // as events.Broker.Append does, so the horizon can date the writer.

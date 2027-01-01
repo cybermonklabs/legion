@@ -10,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -316,4 +317,74 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			row.run(t, newCILossRig(t))
 		})
 	}
+}
+
+func TestACIWriteWhoseLookupFailedSaysSoAndALaterCallDoesIt(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "45", "8888888888888888888888888888888888888888"}
+	ciHead := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()
+	failing := func(t *testing.T, subject string) (*Store, *Writer, *testnats.FailedLookups) {
+		t.Helper()
+		direct, closeDirect := connectNATS(t)
+		t.Cleanup(closeDirect)
+		store := openStore(t, direct)
+		lookups := testnats.StartFailedLookups(t, testnats.URL(t), subject)
+		conn := bustest.Connect(t, lookups.URL())
+		t.Cleanup(conn.Close)
+		return store, dispatchWriter(t, conn), lookups
+	}
+	t.Run("the listener's delete of its verify request, which Dispatch then deletes", func(t *testing.T) {
+		t.Parallel()
+		key := verifyKey(h.owner, h.repo, h.number, h.sha)
+		_, w, lookups := failing(t, ciWrites+key)
+		ctx := testwait.Context(t)
+		revision, err := w.store.requestVerify(ctx, ciHead, 1, "")
+		if err != nil {
+			t.Fatalf("write the verify request: %v", err)
+		}
+		request := listedRequest(t, w, revision)
+		logs := &logtest.Buffer{}
+		w.store.logger = logging.NewWithWriter("test", logs)
+
+		lookups.Fail()
+		w.store.dropRequest(ctx, h.key(), revision)
+		lookups.Mend(t)
+
+		if lines := logs.Lines("checks verify request not deleted"); !strings.Contains(lines, `"level":"WARN"`) || !strings.Contains(lines, h.key()) || !strings.Contains(lines, testnats.LookupFailed) {
+			t.Fatalf("a verify request delete whose lookup failed logged %q, want a WARN naming the head and %q", logs.String(), testnats.LookupFailed)
+		}
+		if entry, err := w.store.kv().Get(key); err != nil || entry.Revision() != revision {
+			t.Fatalf("after the delete whose lookup failed the bucket holds %v (%v), want the request at revision %d", entry, err, revision)
+		}
+		if err := w.DoneVerifying(ctx, request); err != nil {
+			t.Fatalf("Dispatch's delete of the request the listener left: %v", err)
+		}
+		if _, err := w.store.kv().Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) {
+			t.Fatalf("a read of the verify request after Dispatch's delete answered %v, want nats.ErrKeyNotFound", err)
+		}
+	})
+	t.Run("Dispatch's clear of a verify stop", func(t *testing.T) {
+		t.Parallel()
+		store, w, lookups := failing(t, ciWrites+h.key())
+		ctx := testwait.Context(t)
+		putRecord(t, store, h, func(st *State) { st.VerifyStopped, st.VerifyStops = "a failed lookup", 1 })
+		read, err := w.ReadHead(h.owner, h.repo, h.number, h.sha)
+		if err != nil || !read.Carriage.Stopped {
+			t.Fatalf("read the stopped record: %+v (%v)", read.Carriage, err)
+		}
+
+		lookups.Fail()
+		cleared, err := w.ClearVerifyStop(ctx, ciHead, read.Carriage.Stop, read.Carriage.Stream)
+		lookups.Mend(t)
+
+		if cleared || err == nil || !strings.Contains(err.Error(), testnats.LookupFailed) {
+			t.Fatalf("a clear whose lookup failed answered %v (%v), want an error naming %q", cleared, err, testnats.LookupFailed)
+		}
+		if record, err := w.ReadHead(h.owner, h.repo, h.number, h.sha); err != nil || !record.Carriage.Stopped {
+			t.Fatalf("the record after the clear whose lookup failed reads %+v (%v), want its stop kept", record.Carriage, err)
+		}
+		if cleared, err := w.ClearVerifyStop(ctx, ciHead, read.Carriage.Stop, read.Carriage.Stream); err != nil || !cleared {
+			t.Fatalf("the clear made again answered %v (%v), want the stop cleared", cleared, err)
+		}
+	})
 }

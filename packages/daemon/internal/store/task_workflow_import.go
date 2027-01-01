@@ -704,7 +704,9 @@ func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id stri
 		for _, p := range processes {
 			if _, err := tx.Exec(ctx, `insert into task_agent_launches
 				(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
-				values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7, $8, $9::uuid,
+				values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7,
+					coalesce((select generation from claims where token = $6 and issue = $1 and session = $7 and generation = $8
+						and locator is not null), 0), $9::uuid,
 					(select locator from claims where token = $6 and issue = $1 and session = $7 and generation = $8))
 				on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, p.Launch, p.BindingID,
 				p.Claim, p.Session, int64(p.Generation), p.TeamRun); err != nil {
@@ -852,6 +854,106 @@ func (s LegacyTaskSource) uncountedPhase(task string, place int, role string) (L
 		return LegacyTaskPhaseReport{}, false
 	}
 	return s.Phases[fallback], true
+}
+
+// WithFinishedUncountedSteps adds a passed run for each step before a running task's position that
+// the earlier release finished with no counted start: the place has no row of its own, and the phase
+// row of the step's role at that task and place records the step's completion. The import gives that
+// run a finished attempt, so the task workflow does not run the step again. The run is not open, so
+// no step_starts row is written for it.
+func (s LegacyTaskSource) WithFinishedUncountedSteps(issue string, generation int64, tasks json.RawMessage) (LegacyTaskSource, error) {
+	var steps []legacyImportStep
+	if err := json.Unmarshal(tasks, &steps); err != nil {
+		return s, fmt.Errorf("decode the staged steps of %s: %w", issue, err)
+	}
+	var finished []LegacyTaskRun
+	for _, task := range s.Tasks {
+		if task.Generation != generation || task.State != "running" || task.RunningKind != "step" {
+			continue
+		}
+		for place := 1; place < task.Position; place++ {
+			if slices.ContainsFunc(s.Runs, func(run LegacyTaskRun) bool {
+				return run.Kind == "step" && run.Generation == generation && run.Task == task.Task && run.Place == place
+			}) {
+				continue
+			}
+			i := slices.IndexFunc(steps, func(step legacyImportStep) bool {
+				return step.Generation == generation && step.LegacyTask == task.Task && step.Place == place
+			})
+			if i < 0 || steps[i].Stopped {
+				continue
+			}
+			role := steps[i].Role
+			if steps[i].Agent == "owner" {
+				role = "architect"
+			}
+			row, found := s.finishedPhase(task.Task, place, role)
+			if !found {
+				continue
+			}
+			run := LegacyTaskRun{Generation: generation, Task: task.Task, BlockID: task.BlockID, Kind: "step", Place: place,
+				Entry: row.Entry, PlanVersion: task.PlanVersion, Claim: row.Claim, Role: role, Branch: task.Branch,
+				State: "closed", StartedAt: cmp.Or(row.EntryRaisedAt, row.CompletedAt), EndCommit: row.Commit}
+			run.Record.Type = steps[i].Type
+			run.Record.Session = row.Session
+			run.Record.EndedAt = row.CompletedAt
+			run.Record.EndCommit = row.Commit
+			run.Record.Result = "passed"
+			run.Record.Report = row.Handoff
+			run.Record.ID = run.ID(issue)
+			finished = append(finished, run)
+		}
+	}
+	if len(finished) > 0 {
+		s.Runs = append(slices.Clone(s.Runs), finished...)
+	}
+	return s, nil
+}
+
+func (s LegacyTaskSource) finishedPhase(task string, place int, role string) (LegacyTaskPhaseReport, bool) {
+	for _, row := range s.Phases {
+		if row.Role == role && row.Task == task && row.Place == place && row.Claim != "" && row.Verdict != "fail" &&
+			(row.Decision == nil || row.Decision.State != "changes_requested") &&
+			row.CompletedAt != nil && !row.CompletedAt.IsZero() && (row.EntryRaisedAt == nil || !row.CompletedAt.Before(*row.EntryRaisedAt)) {
+			return row, true
+		}
+	}
+	return LegacyTaskPhaseReport{}, false
+}
+
+// WithUncountedRunStarts gives each run the earlier release left running uncounted, and that names no
+// commit it started at, the commit at which the latest earlier step of its task ended: the head the
+// earlier release gave that step. A review then names the commit it reviews, and a step that attests
+// the work before it finds that work as its input.
+func (s LegacyTaskSource) WithUncountedRunStarts() LegacyTaskSource {
+	var runs []LegacyTaskRun
+	for i, run := range s.Runs {
+		if !run.Uncounted || run.Kind != "step" || run.StartCommit != "" {
+			continue
+		}
+		var before *LegacyTaskRun
+		for j := range s.Runs {
+			earlier := &s.Runs[j]
+			if earlier.Kind != "step" || earlier.Generation != run.Generation || earlier.Task != run.Task || earlier.Place >= run.Place ||
+				cmp.Or(earlier.EndCommit, earlier.Record.EndCommit) == "" || earlier.StartedAt == nil {
+				continue
+			}
+			if before == nil || earlier.StartedAt.After(*before.StartedAt) {
+				before = earlier
+			}
+		}
+		if before == nil {
+			continue
+		}
+		if runs == nil {
+			runs = slices.Clone(s.Runs)
+		}
+		runs[i].StartCommit = cmp.Or(before.EndCommit, before.Record.EndCommit)
+	}
+	if runs != nil {
+		s.Runs = runs
+	}
+	return s
 }
 
 // openImportedUncountedRun writes the step_starts row of a run that WithUncountedRuns opened, as the

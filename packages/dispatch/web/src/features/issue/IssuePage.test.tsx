@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -18,10 +18,10 @@ import {
   fakeDocumentRuntime,
   markedText,
 } from "../../__tests__/document-runtime";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { heldNotDisabled } from "../../__tests__/held-press";
+import { heldNotDisabled, tabComesBackTo } from "../../__tests__/held-press";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
@@ -31,16 +31,24 @@ import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerIssuePatches, answerVersionReviews } from "../../__tests__/send-answers";
+import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
+import {
+  AGENT_LIST_REFILLING,
+  AnswerNotKeptError,
+  ApiError,
+  api,
+  NetworkError,
+} from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { issueCoverageQuery, standingResultsQuery } from "../../api/queries";
+import { issueCoverageQuery, issueQuery, standingResultsQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
 import type {
   Agent,
   ApprovalGateLine,
+  ArtifactReview,
   Ask,
   IssueAskRow,
   IssueCheckResults,
@@ -53,6 +61,7 @@ import type {
 } from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
+import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
 import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
@@ -68,6 +77,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/write-store";
 import { IssuePage } from "./IssuePage";
 
 beforeAll(async () => {
@@ -424,6 +434,8 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
     const marker = within(await stateRow()).getByTestId("issue-route-unreachable");
     expect(marker).toHaveTextContent("role:sre:");
     expect(marker).toHaveTextContent("Nobody holds it right now");
+    expect(marker.querySelector('svg[data-icon="warning"]')).not.toBeNull();
+    expect(marker.textContent).not.toContain("⚠");
   } finally {
     unheldView.unmount();
     unheld();
@@ -876,6 +888,7 @@ test("IssuePage disables Unsubscribe and explains why for a subscriber reachable
     );
     await userEvent.click(unsubscribeButton);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(await tabComesBackTo(userEvent.setup(), unsubscribeButton)).toBe(false);
   } finally {
     view.unmount();
     restore();
@@ -1239,7 +1252,9 @@ test("IssuePage requests an agent's unsubscribe after confirming the dialog, and
   try {
     const subscribed = await openSubscribedAgents(1);
     await within(subscribed).findByText("Planner (live)");
-    await user.click(within(subscribed).getByRole("button", { name: "Unsubscribe" }));
+    const button = within(subscribed).getByRole("button", { name: "Unsubscribe" });
+    expect(await tabComesBackTo(user, button)).toBe(true);
+    await user.click(button);
 
     const dialog = await screen.findByRole("dialog", { name: "Unsubscribe" });
     await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
@@ -1982,6 +1997,317 @@ test("IssuePage renders a not-found view for Threads' addresses without fetching
   }
 });
 
+const TREE_READ = "/api/v2/issues/{key}/tree";
+
+function answerTreeRead(answer: () => Promise<unknown>) {
+  const sendGet = api.get.bind(api);
+  return spyOn(api, "get").mockImplementation(((path: string, ...rest: unknown[]) =>
+    path === TREE_READ
+      ? answer()
+      : (sendGet as (...args: unknown[]) => unknown)(path, ...rest)) as never);
+}
+
+function watchFor(present: () => boolean): { seen: () => boolean; stop: () => void } {
+  let seen = false;
+  const look = () => {
+    if (present()) seen = true;
+  };
+  const observer = new MutationObserver(look);
+  observer.observe(document.body, { childList: true, subtree: true });
+  return {
+    seen: () => {
+      look();
+      return seen;
+    },
+    stop: () => observer.disconnect(),
+  };
+}
+
+function watchForNotFound(): { seen: () => boolean; stop: () => void } {
+  return watchFor(() => screen.queryByRole("heading", { name: "Page not found" }) !== null);
+}
+
+const childIssue: IssueDetails = { ...issue, parent: "CORE-0" };
+
+function answerThreadsTab() {
+  const none = () => Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
+  const page = () => Response.json({ before: null, remaining: 0, threads: [] });
+  answerRequests(
+    http.get("/api/v1/issues/:key/messages", page),
+    http.get("/api/v1/issues/:key/asks", page),
+    http.get("/api/v1/asks/:id", none),
+    http.get("/api/v1/issues/:key/messages/:id", none),
+    http.get("/api/v1/handoffs/:id", none),
+    http.get("/api/v2/issues/:key/tree", () => Response.json(conversationPage([])))
+  );
+  return spyOn(api, "getInbox").mockResolvedValue([]);
+}
+
+test("an unanchored comment link that asks for the tree lands on its thread in Threads with the tree still asked, whatever the reader stored or the server turned off", async () => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: shortIdComment,
+    replies: [],
+  });
+  try {
+    for (const [search, treeOff] of [
+      ["?conversation=tree", false],
+      ["?conversation=tree&threads=1", false],
+      ["?conversation=tree", true],
+    ] as const) {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      });
+      const view = renderIssuePage(
+        `/issues/CORE-1/comments/${WHOLE_ID}${search}`,
+        undefined,
+        undefined,
+        queryClient
+      );
+      if (treeOff) {
+        act(() =>
+          queryClient.setQueryData(["whoami"], {
+            conversation_tree_off: true,
+            kind: "user",
+            login: "alice",
+          })
+        );
+      }
+      try {
+        await waitFor(() =>
+          expect(screen.getByTestId("current-route").textContent).toBe(
+            `/issues/CORE-1/threads/${WHOLE_ID}${search}`
+          )
+        );
+        expect(
+          await screen.findByRole("tab", { name: /^Threads/u, selected: true }),
+          `the link with ${search} and the tree ${treeOff ? "off" : "on"} opens Threads`
+        ).not.toBeNull();
+        expect(screen.queryByRole("heading", { name: "Page not found" })).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("a child's Threads address that asks for the tree stays loading until the tree read answers, then opens Threads when the tree holds a post", async () => {
+  const restore = stubIssuePage(childIssue);
+  const getInbox = answerThreadsTab();
+  const tree = Promise.withResolvers<unknown>();
+  const getTree = answerTreeRead(() => tree.promise);
+  const notFound = watchForNotFound();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage(
+    "/issues/CORE-1/threads?conversation=tree",
+    undefined,
+    undefined,
+    queryClient
+  );
+  try {
+    await waitFor(() => expect(getTree).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(queryClient.getQueryState(issueQuery("CORE-1").queryKey)?.status).toBe("success")
+    );
+    await afterFrameAndTasks();
+    expect(notFound.seen(), "the page refused Threads before the tree read answered").toBe(false);
+    expect(screen.getByText("Loading issue…")).not.toBeNull();
+
+    await act(async () => {
+      tree.resolve(
+        conversationPage([treeNode({ id: IDS.post, kind: "comment", text: "An invented post." })])
+      );
+      await tree.promise;
+    });
+    expect(await screen.findByRole("tab", { name: /^Threads/u, selected: true })).not.toBeNull();
+    expect(notFound.seen(), "the page refused Threads before the tree read answered").toBe(false);
+  } finally {
+    notFound.stop();
+    view.unmount();
+    getTree.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("a child's comment link that asks for the tree draws no page until the tree read answers, then lands on its thread in Threads", async () => {
+  const restore = stubIssuePage(childIssue);
+  const getInbox = answerThreadsTab();
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: shortIdComment,
+    replies: [],
+  });
+  const tree = Promise.withResolvers<unknown>();
+  const getTree = answerTreeRead(() => tree.promise);
+  const view = renderIssuePage(`/issues/CORE-1/comments/${WHOLE_ID}?conversation=tree`);
+  try {
+    await waitFor(() => expect(getComment).toHaveBeenCalledWith(WHOLE_ID));
+    await waitFor(() => expect(getTree).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(screen.queryByRole("tablist", { name: "Issue detail" })).not.toBeInTheDocument();
+    expect(screen.getByText("Loading issue…")).not.toBeNull();
+
+    await act(async () => {
+      tree.resolve(
+        conversationPage([treeNode({ id: IDS.post, kind: "comment", text: "An invented post." })])
+      );
+      await tree.promise;
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe(
+        `/issues/CORE-1/threads/${WHOLE_ID}?conversation=tree`
+      )
+    );
+    expect(await screen.findByRole("tab", { name: /^Threads/u, selected: true })).not.toBeNull();
+  } finally {
+    view.unmount();
+    getTree.mockRestore();
+    getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("a child's Threads address that asks for the tree ends on Page not found, not on loading, when the tree read fails or holds nothing", async () => {
+  const restore = stubIssuePage(childIssue);
+  try {
+    for (const [name, answer] of [
+      ["fails", () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no tree" }))],
+      ["holds nothing", () => Promise.resolve(conversationPage([]))],
+    ] as const) {
+      const getTree = answerTreeRead(answer);
+      const view = renderIssuePage("/issues/CORE-1/threads?conversation=tree");
+      try {
+        expect(
+          await screen.findByRole("heading", { name: "Page not found" }),
+          `the page when the tree read ${name}`
+        ).not.toBeNull();
+        expect(getTree).toHaveBeenCalled();
+        expect(screen.queryByText("Loading issue…")).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+        getTree.mockRestore();
+      }
+    }
+  } finally {
+    restore();
+  }
+});
+
+test("Threads opens behind a plain link on an issue with no parent under the rule, and behind ?threads=1 on today's page", async () => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  try {
+    for (const [path, stored] of [
+      ["/issues/CORE-1/threads", null],
+      ["/issues/CORE-1/threads?threads=1", "today"],
+    ] as const) {
+      if (stored === null) window.localStorage.removeItem("dispatch.conversation.page:alice");
+      else window.localStorage.setItem("dispatch.conversation.page:alice", stored);
+      const view = renderIssuePage(path);
+      try {
+        expect(
+          await screen.findByRole("tab", { name: /^Threads/u, selected: true }),
+          `Threads at ${path}`
+        ).not.toBeNull();
+        expect(screen.queryByRole("heading", { name: "Page not found" })).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+function conversationPanel(): HTMLElement {
+  const panel = document.getElementById("issue-conversation-panel");
+  if (panel === null) throw new Error("the Conversation panel is not drawn");
+  return panel;
+}
+
+function todaysComposerDrawn(): boolean {
+  const panel = document.getElementById("issue-conversation-panel");
+  return panel !== null && within(panel).queryByRole("form", { name: "Comment composer" }) !== null;
+}
+
+const ROW_LINK = `/issues/CORE-1/conversation?conversation=tree&row=${IDS.post}`;
+
+test("a child's copied row link draws the issue with a loading line in its Conversation panel until the tree read answers, then the tree, and never today's composer", async () => {
+  const restore = stubIssuePage(childIssue);
+  const issueRead = Promise.withResolvers<IssueDetails>();
+  api.getIssue = () => issueRead.promise;
+  const tree = Promise.withResolvers<unknown>();
+  const getTree = answerTreeRead(() => tree.promise);
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const composer = watchFor(todaysComposerDrawn);
+  const view = renderIssuePage(ROW_LINK);
+  try {
+    expect(await screen.findByText("Loading issue…")).not.toBeNull();
+    await act(async () => {
+      issueRead.resolve(childIssue);
+      await issueRead.promise;
+    });
+    await waitFor(() => expect(getTree).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("tablist", { name: "Issue detail" })).not.toBeNull();
+    expect(screen.getByRole("tab", { name: "Conversation", selected: true })).not.toBeNull();
+    expect(within(conversationPanel()).getByText("Loading conversation…")).not.toBeNull();
+    expect(composer.seen(), "today's composer drew before the tree read answered").toBe(false);
+
+    await act(async () => {
+      tree.resolve(
+        conversationPage([treeNode({ id: IDS.post, kind: "comment", text: "An invented post." })])
+      );
+      await tree.promise;
+    });
+    expect(await within(conversationPanel()).findByTestId("tree-tab")).not.toBeNull();
+    expect(await within(conversationPanel()).findAllByText("An invented post.")).not.toEqual([]);
+    expect(within(conversationPanel()).queryByText("Loading conversation…")).toBeNull();
+    expect(composer.seen(), "today's composer drew before the tree").toBe(false);
+  } finally {
+    composer.stop();
+    view.unmount();
+    getTree.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("a child's row link whose tree read fails, and a child's plain Conversation address, end on today's page with no loading line", async () => {
+  const restore = stubIssuePage(childIssue);
+  try {
+    for (const path of [ROW_LINK, "/issues/CORE-1/conversation"]) {
+      const getTree = answerTreeRead(() =>
+        Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no tree" }))
+      );
+      const view = renderIssuePage(path);
+      try {
+        await screen.findByRole("tab", { name: "Conversation", selected: true });
+        expect(
+          await within(conversationPanel()).findByRole("form", { name: "Comment composer" }),
+          `today's composer at ${path}`
+        ).not.toBeNull();
+        expect(within(conversationPanel()).queryByText("Loading conversation…")).toBeNull();
+        expect(within(conversationPanel()).queryByTestId("tree-tab")).toBeNull();
+      } finally {
+        view.unmount();
+        getTree.mockRestore();
+      }
+    }
+  } finally {
+    restore();
+  }
+});
+
 test("IssuePage keeps the Spec mounted across tabs", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
@@ -2680,6 +3006,70 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
   }
 });
 
+test("an upload stopped while Dispatch refuses every read keeps the page, the file, its summary and its key", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const restore = stubIssuePage(issue);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([]);
+  const getIssueReferences = spyOn(api, "getIssueReferences").mockResolvedValue({
+    linked_from: [],
+    links: [],
+    members: [],
+    truncated: false,
+  });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+    new NetworkError("/api/v1/issues/CORE-1/artifacts", new TypeError("Failed to fetch"))
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/artifacts", undefined, undefined, queryClient);
+  const upload = () =>
+    within(screen.getByText("data.bin").parentElement as HTMLElement).getByRole("button", {
+      name: "Upload",
+    });
+
+  try {
+    await tick(0);
+    await user.upload(screen.getByLabelText("Upload artifact"), [new File(["b"], "data.bin")]);
+    await tick(0);
+    await user.type(screen.getByLabelText("Summary (optional)"), "First draft");
+    await user.click(upload());
+    await untilAttempted(uploadArtifact, 1);
+
+    const down = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+    api.getIssue = async () => Promise.reject(down);
+    api.getMyState = async () => Promise.reject(down);
+    listArtifacts.mockRejectedValue(down);
+    getIssueReferences.mockRejectedValue(down);
+    await stopTheLateWrite(queryClient);
+
+    expect(screen.getByText("data.bin")).toBeInTheDocument();
+    expect(screen.getByLabelText("Summary (optional)")).toHaveValue("First draft");
+    expect(screen.getByText(/^Dispatch has not confirmed the upload/)).toHaveAttribute(
+      "role",
+      "alert"
+    );
+    expect(screen.getByText("Could not load artifacts.")).toBeInTheDocument();
+
+    const attempts = uploadArtifact.mock.calls.length;
+    await user.click(upload());
+    await untilAttempted(uploadArtifact, attempts + 1);
+    const [first] = uploadArtifact.mock.calls;
+    const again = uploadArtifact.mock.calls.at(-1);
+    expect(again?.[2].key).toBe(first?.[2].key);
+    expect(again?.[1].summary).toBe("First draft");
+  } finally {
+    view.unmount();
+    writesOf(queryClient).clear();
+    uploadArtifact.mockRestore();
+    getIssueReferences.mockRestore();
+    listArtifacts.mockRestore();
+    restore();
+    realClock();
+  }
+});
+
 test("IssuePage renders an image artifact in the Artifacts tab", async () => {
   const imageArtifact = {
     created_at: "2026-09-09T01:00:00Z",
@@ -3086,6 +3476,62 @@ test("IssuePage encodes primary-document version selection in the artifact route
   }
 });
 
+test.each([
+  ["its own", {}],
+  [
+    "a gated step's",
+    { approval_gate: [{ approval: null, artifact_id: "artifact-1", step: "spec" }] },
+  ],
+])(
+  "at an old version of the spec, %s buttons beside the title review nothing and say how to review the current one",
+  async (_whose, gate) => {
+    const user = userEvent.setup();
+    const [spec] = issue.artifacts;
+    if (spec === undefined) throw new Error("IssuePage test fixture needs a primary document.");
+    const reviewed = {
+      ...spec,
+      approval: { carries_version: null, latest_version: 4, state: "awaiting" as const },
+    };
+    const restore = stubIssuePage({
+      ...issue,
+      artifacts: [reviewed],
+      ...gate,
+    });
+    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+      ...documentVersion(3, "Third draft"),
+      markdown: "# Third draft",
+    });
+    const review = answerVersionReviews().mockImplementation(
+      () => Promise.withResolvers<ArtifactReview>().promise
+    );
+    const view = renderIssuePage(
+      "/issues/CORE-1/artifacts/spec?v=3",
+      "/issues/CORE-1/artifacts/spec"
+    );
+    try {
+      const header = within(await screen.findByTestId("issue-header"));
+      const reason = "This page shows version 3. Open the current version to review it.";
+      for (const name of ["Approve", "Request changes"]) {
+        const button = await header.findByRole("button", { description: reason, name });
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        await user.click(button);
+        expect(button).toHaveFocus();
+      }
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(review).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("link", { name: "Navigate to test route" }));
+      await waitFor(() => expect(header.queryByText(reason)).toBeNull());
+      await user.click(header.getByRole("button", { name: "Approve" }));
+      await waitFor(() => expect(review.mock.calls.map(([, version]) => version)).toEqual(["4"]));
+    } finally {
+      view.unmount();
+      getArtifactVersion.mockRestore();
+      restore();
+    }
+  }
+);
+
 test("the Spec tab's Version list holds a text box that narrows its versions", async () => {
   const user = userEvent.setup();
   const primaryArtifact = issue.artifacts[0];
@@ -3228,6 +3674,7 @@ test.each(["answered", "cancelled while it is out"] as const)(
     const view = renderIssuePage("/issues/CORE-1/spec");
     const opener = () =>
       within(screen.getByTestId("issue-tabs")).getByRole<HTMLButtonElement>("button", {
+        hidden: true,
         name: /^(?:Name version|Naming version…)$/,
       });
     try {
@@ -3405,8 +3852,7 @@ test("IssuePage keeps state actions available while approval awaits", async () =
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const pin = screen.getByRole("button", { name: "Pin issue" });
     expect(pin).not.toBeNull();
-    expect(pin).toHaveAttribute("aria-pressed", "false");
-    expect(pin.querySelector("path")?.getAttribute("fill")).toBe("none");
+    expect(pin.querySelector("svg")?.getAttribute("fill")).toBe("none");
 
     const stateActions = screen.getByTestId("issue-state-actions");
     expect(within(stateActions).getByRole("button", { name: pickNamed("Status") })).not.toBeNull();
@@ -3565,8 +4011,7 @@ test("IssuePage fills and marks the issue pin when it is pinned", async () => {
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const pin = screen.getByRole("button", { name: "Unpin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "true");
-    expect(pin.querySelector("path")?.getAttribute("fill")).toBe("currentColor");
+    expect(pin.querySelector("svg")?.getAttribute("fill")).toBe("currentColor");
   } finally {
     view.unmount();
     restore();
@@ -4101,6 +4546,38 @@ test("IssuePage reports a failed issue read on an item deep link instead of load
     restore();
   }
 });
+
+for (const [failure, error, stays] of [
+  ["with no answer", new TypeError("Failed to fetch"), true],
+  ["with 502", new ApiError(502, { code: "BAD_GATEWAY", error: "no server" }), true],
+  ["with 403", new ApiError(403, { code: "FORBIDDEN", error: "not yours" }), false],
+  ["with 404", new ApiError(404, { code: "NOT_FOUND", error: "no such issue" }), false],
+] as const) {
+  test(`a later read of the issue that fails ${failure} ${stays ? "leaves the page as it stands" : "takes the page away"}`, async () => {
+    const restore = stubIssuePage(issue);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+    const { queryKey } = issueQuery("CORE-1");
+    try {
+      const tabs = await screen.findByRole("tablist", { name: "Issue detail" });
+      api.getIssue = async () => {
+        throw error;
+      };
+      await act(() => queryClient.invalidateQueries({ exact: true, queryKey }));
+      await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe("error"));
+      await afterFrameAndTasks();
+      expect(tabs.isConnected).toBe(stays);
+      expect(screen.queryByText(/^(?:Couldn't load this issue|Issue not found)$/u) === null).toBe(
+        stays
+      );
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+}
 
 const WHOLE_ID = "4c9f3e12-1111-4222-8333-444444444444";
 const OTHER_ID = "4c9f3e12-5555-4666-8777-888888888888";

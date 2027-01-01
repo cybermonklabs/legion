@@ -50,8 +50,8 @@ func (task PlanTask) TaskKey() string {
 	return "default/" + task.ID
 }
 
-// CarryTaskSlotKeys preserves the slot of an authored block and the equivalent default
-// work an architect is putting into the same issue run's plan.
+// CarryTaskSlotKeys preserves the slot of an authored block and the equivalent unmarked work,
+// default or converted, that an architect is putting into the same issue run's plan.
 func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int64, tasks []PlanTask) {
 	for i := range tasks {
 		tasks[i].SlotKey = ""
@@ -59,8 +59,7 @@ func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int6
 	if !p.TaskForm() || source == nil {
 		return
 	}
-	continuesDefault := *source == PlanSourceOwner && p.Source == PlanSourceDefault && generation != nil &&
-		planID == p.ID && *generation == p.Generation
+	continuesUnmarked := *source == PlanSourceOwner && generation != nil && planID == p.ID && *generation == p.Generation
 	for i := range tasks {
 		task := &tasks[i]
 		prior := p.taskByID(task.ID)
@@ -77,7 +76,7 @@ func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int6
 			task.SlotKey = prior.SlotKey
 			continue
 		}
-		if continuesDefault && prior.BlockID == "" &&
+		if continuesUnmarked && prior.BlockID == "" &&
 			reflect.DeepEqual(taskExecutionDefinition(*prior), taskExecutionDefinition(*task)) {
 			task.SlotKey = prior.TaskKey()
 		}
@@ -151,6 +150,45 @@ func taskExecutionDefinition(task PlanTask) PlanTask {
 	task.BlockID, task.SlotKey, task.Text = "", "", ""
 	task.Guidance, task.RolePrompt = model.PlanTaskGuidance{}, nil
 	task.QualifiedNeeds, task.DependencyInputs = nil, nil
+	return task
+}
+
+// TasksChangedBy answers, in the plan's order, the ids of its tasks that the version tasks removes
+// or whose execution definition the version changes.
+func (p *Plan) TasksChangedBy(tasks []PlanTask) []string {
+	if !p.TaskForm() {
+		return nil
+	}
+	next := make(map[string]PlanTask, len(tasks))
+	for _, task := range tasks {
+		next[task.ID] = task
+	}
+	var changed []string
+	for _, held := range p.Tasks {
+		task, kept := next[held.ID]
+		if !kept || !reflect.DeepEqual(comparedExecutionDefinition(held), comparedExecutionDefinition(task)) {
+			changed = append(changed, held.ID)
+		}
+	}
+	return changed
+}
+
+// comparedExecutionDefinition is the execution definition with each empty list in one form, as
+// storage omits an empty list.
+func comparedExecutionDefinition(task PlanTask) PlanTask {
+	task = taskExecutionDefinition(task)
+	if len(taskNeeds(task)) == 0 {
+		task.Needs = nil
+	}
+	if task.Attesters != nil && len(*task.Attesters) == 0 {
+		task.Attesters = nil
+	}
+	if len(task.Steps) == 0 {
+		task.Steps = nil
+	}
+	if len(task.Attests) == 0 {
+		task.Attests = nil
+	}
 	return task
 }
 

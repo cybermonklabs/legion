@@ -96,7 +96,6 @@
 ["TestAnOutlivedSearchIndexBuildThatBuiltItsIndexAndThenFailedSaysSo"]	1800
 ["TestAnUnlinkDefeatsAHeldRefresh"]	1800
 ["TestAnUnlockThatDoesNotLandLogsAtErrorAndEndsItsConnection"]	1800
-["TestArtifactRemovalReadsOnlyTheAsksThatNameIt"]	1800
 ["TestAskReplyBackfillsMoveOnlyTheRepliesTheyOwn"]	1800
 ["TestAskReplyBackfillsTerminateOnACyclicReplyChain"]	1800
 ["TestBM25CountsFillShrinksAfterABatchThatHeldTheLockLong"]	1800
@@ -115,8 +114,6 @@
 ["TestConcurrentReadsEachHoldOneConnection"]	1800
 ["TestConcurrentRepairsOfOnePendingPartitionFinalizeItOnce"]	1800
 ["TestCoveringIndexMigrationDoesNotRetryAStatementError"]	1800
-["TestCoveringIndexMigrationKeepsItsBuildWhileItReportsAnOldSnapshot"]	1800
-["TestDeferredIndexesBuildTheSecondIndexAfterTheFirstFails"]	1800
 ["TestDeliveryRankMigrationsKeepOldWriters"]	1800
 ["TestDocumentEditNotices"]	1800
 ["TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall"]	1800
@@ -145,7 +142,6 @@
 ["TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection"]	1800
 ["TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration"]	1800
 ["TestGitHubLinkFlowIsTakenOnceByItsOwnPrincipalWithinItsBound"]	1800
-["TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues"]	1800
 ["TestGithubTokenSealBindsTheOwnerAndTheKind"]	1800
 ["TestGithubTokenSealDrawsAFreshNonce"]	1800
 ["TestGithubTokenSealHasAPurposeOfItsOwn"]	1800
@@ -186,10 +182,7 @@
 ["TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused"]	1800
 ["TestMeaningVectorFixedSnapshotWriteOfNoVectorIsAllowed"]	1800
 ["TestMeaningVectorIgnoresIssueUpdatedAt"]	1800
-["TestMeaningVectorIndexBuildLeavesNoOtherOpenTransaction"]	1800
-["TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish"]	1800
 ["TestMeaningVectorIndexPassWithNothingToBuildDialsNoConnection"]	1800
-["TestMeaningVectorIndexPrunesOtherProjects"]	1800
 ["TestMeaningVectorIndexesWaitForFillAndRepairLeftovers"]	1800
 ["TestMeaningVectorInitialBuildOutlivesShutdownAndSuccessorSeesValidIndex"]	1800
 ["TestMeaningVectorInitialBuildPausesBetweenPartitions"]	1800
@@ -270,7 +263,6 @@
 ["TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny"]	1800
 ["TestMigrateReportsAUniqueConcurrentBuildOverADuplicateKey"]	1800
 ["TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection"]	1800
-["TestMigrateSkipsVersionRecordedOutsideTheRunner"]	1800
 ["TestMigrateTransactionalFailureStillRollsBackTheWholeMigration"]	1800
 ["TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits"]	1800
 ["TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords"]	1800
@@ -325,12 +317,10 @@
 ["TestPriorityMembersFieldsMigrationsLockOneTableEach"]	1800
 ["TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables"]	1800
 ["TestProjectControllerStatusBackfillPreservesBindingsAndManualClears"]	1800
-["TestReadCancellationTellsATimeoutFromACallerThatLeft"]	1800
 ["TestReadSQLStateReadsWhatPostgresAnswers"]	1800
 ["TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads"]	1800
 ["TestReadSideBySideGivesEachReadAMarkOfItsOwn"]	1800
 ["TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead"]	1800
-["TestRecordingAGitHubReadAttemptNotifiesItsChannel"]	1800
 ["TestRequestKeyWireMigrationPreservesLegacyAndNormalizesEnvelopes"]	1800
 ["TestRequestKeyWireMigrationRefusesAnEnvelopeWithoutItsValue"]	1800
 ["TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem"]	1800
@@ -350,8 +340,6 @@
 ["TestRunnerBuildsAndRepeatsAConcurrentGraphIndex"]	1800
 ["TestRunnerPinsStringSyntaxAfterAnEarlierMigrationChangesIt"]	1800
 ["TestRunnerResolvesNamesAfterStoredCodeChangesTheSession"]	1800
-["TestSQLStateIsComparesTheNamedCode"]	1800
-["TestSQLStateReadsEachClassAsThePrefixDid"]	1800
 ["TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum"]	1800
 ["TestScannedTimestampsCarryUTCWhateverTheHostZone"]	1800
 ["TestSearchIndexesAPathologicalBodyInBoundedTime"]	1800
@@ -367,12 +355,10 @@
 ["TestSearchVectorRunsInAQueryPostgresWouldRunInParallel"]	1800
 ["TestStatementTimeoutSettingWritesWholeMilliseconds"]	1800
 ["TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor"]	1800
-["TestTextNamesSQLStateFindsTheCodeAPrintedErrorNames"]	1800
 ["TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening"]	1800
 ["TestTextTreePartitionBoundsParse"]	1800
 ["TestTextVersionsAtRefusesACutPastTheReach"]	1800
 ["TestTextVersionsUnwrittenQueryMatchesMain"]	1800
-["TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey"]	1800
 ["TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar"]	1800
 ["TestTheAskBlockMigrationsOweEveryStoredAsk"]	1800
 ["TestTheBlockEmbeddingMigrationsLockOneTableEach"]	1800
@@ -413,12 +399,10 @@
 ["TestTheGateRetirementAndARetiredBuildReadBothFinish"]	1800
 ["TestTheGateRetirementKeepsTheLastReleasesFleetObjects"]	1800
 ["TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack"]	1800
-["TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer"]	1800
 ["TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues"]	1800
 ["TestTheIssueCreateMigrationKeepsStoredScopesAndAdmitsIssueCreate"]	1800
 ["TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders"]	1800
 ["TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables"]	1800
-["TestTheIssuesSearchTriggerIndexesAVersionWrittenAfterIt"]	1800
 ["TestTheItemBlockMigrationsOweEveryStoredItem"]	1800
 ["TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt"]	1800
 ["TestTheKeywordRelationAnswersTheContractColumns"]	1800

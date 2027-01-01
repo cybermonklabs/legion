@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/expiry_access.go
++++ b/packages/envoy/cmd/listener/expiry_access.go
+@@ -136,9 +136,6 @@
+ 		}
+ 		return m.privateRecordAccess(held, refused, facts.Projects, recordedAsks(facts))
+ 	}
+-	if verdict := privateListVerdict(facts.OriginFamily, m.private.present); verdict.action != framePass {
+-		return verdict
+-	}
+ 	return privateAccessVerdict(held, m.private.current, facts.Projects, facts.Unread, recordedAsks(facts))
+ }
+ 

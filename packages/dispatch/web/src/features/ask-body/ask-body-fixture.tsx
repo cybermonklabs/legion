@@ -6,6 +6,7 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { answeredAsk } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { AskBody } from "./AskBody";
+import type { AskFrame } from "./AskCompletionCard";
 import { type AskTextRenderer, markdownText } from "./ask-text";
 
 export const refuse = (): Promise<never> =>
@@ -21,13 +22,15 @@ export function Body({
   agentNames = "live",
   ask,
   frame = "card",
+  framed = false,
   kindWords = false,
   renderText = markdownText,
   rewrite = refuse,
 }: {
   agentNames?: AgentNames;
   ask: Ask;
-  frame?: "block" | "card";
+  frame?: AskFrame;
+  framed?: boolean;
   kindWords?: boolean;
   renderText?: AskTextRenderer;
   rewrite?: Parameters<typeof AskBody>[0]["rewrite"];
@@ -44,6 +47,7 @@ export function Body({
       documentLink
       form={form}
       frame={frame}
+      framed={framed}
       kindWords={kindWords}
       renderText={renderText}
       rewrite={rewrite}

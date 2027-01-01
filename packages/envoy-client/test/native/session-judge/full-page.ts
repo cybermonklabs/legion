@@ -1,0 +1,70 @@
+import type { SessionMailPage, SessionReceiptRequest } from "@legion/contracts/envoy-native";
+import { isToldByList } from "./answer-gaps";
+import { SESSION } from "./context";
+import type { Facts } from "./facts";
+import { gapName, type Host } from "./host";
+import { NO_REFUSED_READS } from "./nothing";
+import { crossesGaps } from "./page-gaps";
+import { namedWait } from "./waits";
+
+export const isOwnLoss = ({ kind, session }: SessionMailPage["gaps"][number]): boolean =>
+  kind === "lost" && session === SESSION;
+
+/** @internal A page of a full record brings its gaps alone. It moves no number and no place, and is no first page. One that is `isLate`
+ * comes after its read has ended, and says nothing of what the reads owe. */
+export function fullPageFacts(
+  facts: Facts,
+  call: number,
+  page: SessionMailPage,
+  {
+    host: { isAsked },
+    isLate,
+    now,
+  }: {
+    readonly host: Pick<Host, "isAsked">;
+    readonly isLate: boolean;
+    readonly now: number;
+  }
+): Facts {
+  const names = page.gaps.map(gapName);
+  const next = crossesGaps(facts, page);
+  const { slept } = next;
+  const isOpen = (slept.isLost || slept.from !== undefined) && call > facts.invalidatedThrough;
+  const words = page.gaps
+    .filter((gap) => isOwnLoss(gap) && (isOpen || isAsked || slept.isLost))
+    .map(gapName)
+    .filter((name) => !facts.gaps.has(name) && !isToldByList(facts, name))
+    .map((name) => [name, isOpen && !facts.broughtGaps.has(name) ? "has to" : "may"] as const);
+  return {
+    ...next,
+    ...namedWait(next, call, page, now),
+    ...(isLate
+      ? {}
+      : {
+          hasGapWord: false,
+          fullOn: facts.link,
+          refusedReads: { ...NO_REFUSED_READS, link: facts.link },
+        }),
+    broughtGaps: new Set([...next.broughtGaps, ...names]),
+    fullGaps: new Set([...next.fullGaps, ...names]),
+    slept: { ...slept, gaps: new Map([...words, ...slept.gaps]) },
+  };
+}
+
+/** @internal Before the first page of a connection a receipt can name only such gaps, and nothing beside them. */
+export const isForFull = (
+  { fullGaps }: Pick<Facts, "fullGaps">,
+  { gaps, handled, places }: Pick<SessionReceiptRequest, "gaps" | "handled" | "places">
+): boolean =>
+  gaps.length > 0 &&
+  handled === null &&
+  places.size === 0 &&
+  gaps.every((gap) => fullGaps.has(gapName(gap)));
+
+/** @internal The receipt names the mailbox of that page, and is owed on its connection. On a later one, or in another mailbox, these gaps go
+ * with the first page, as others do. */
+export const fullDemands = (facts: Facts): readonly string[] =>
+  facts.fullOn === facts.link &&
+  [...facts.fullGaps].some((name) => facts.gaps.get(name) === false && !isToldByList(facts, name))
+    ? ["receipts: a saved gap of a full record waits for the first page"]
+    : [];

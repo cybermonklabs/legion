@@ -22,7 +22,7 @@ import { TimelineRead } from "./surfaces/timeline/read";
 // Each row migrates and publishes a SQLite file, so a busy shared disk would set its time;
 // one row holds about 200 KB.
 const temp = temporaryDirectories("activity-selection", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
 const selection: Selection = {
   scope: { kind: "roots", roots: ["DEMO-1"] },

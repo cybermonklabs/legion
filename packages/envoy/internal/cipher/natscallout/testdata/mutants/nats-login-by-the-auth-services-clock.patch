@@ -19,12 +19,12 @@
 # must fail: TestTheServerEndsALoginOnTheOldPathInTime/the_clocks_of_the_auth_service_and_of_the_client_5_minutes_ahead
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -492,7 +492,7 @@
- 	if issued.IsZero() {
- 		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
+@@ -509,7 +509,7 @@
+ 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
+ 		left = shortest + time.Duration(draw()*float64(left-shortest))
  	}
 -	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
-+	return now.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
++	return received.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
  }
  
  func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {

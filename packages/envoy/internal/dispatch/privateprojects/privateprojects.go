@@ -3,6 +3,8 @@
 // are private (Writer). Only a person's switch in the database takes a key out of the bucket. Where
 // the bucket names a private project and no switch says why the database does not, as after a
 // restore of the database from an older backup, the project is made private in the database again.
+// An entry that Dispatch did not write (envoybus.ForeignEntry) names no project: what the database
+// says takes its place.
 package privateprojects
 
 import (
@@ -11,15 +13,19 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pace"
 )
@@ -41,7 +47,15 @@ const (
 	tryWait       = 10 * time.Millisecond
 )
 
+const (
+	listWait      = 10 * time.Second
+	readAgain     = time.Second
+	listenersRead = 3 * time.Second
+)
+
 var errLocked = errors.New("another transaction holds a lock that the repair needs")
+
+var errNotListed = errors.New("the private-projects bucket does not hold the project's newest switch in time")
 
 // Writer compares the private-projects bucket with the database: every Dispatch process runs one,
 // with no lease, since each pass is cheap, writes a key only where nothing was written or deleted
@@ -50,7 +64,8 @@ var errLocked = errors.New("another transaction holds a lock that the repair nee
 // may own one. A pass first repairs each project that no other transaction holds. Then it tries each
 // other one again, with an equal share of two seconds as the longest wait for any one lock, and the
 // next pass follows at once while one is still held: a project that somebody holds must not keep
-// another one open.
+// another one open. It also follows at once where another process wrote a key first, so that the
+// list this one knows holds that key.
 //
 // Compared, where it is set, has room for one value and is sent one: nil once a pass has read both
 // stores and stored its repairs, or the error of the first pass that NATS refused the bucket or
@@ -58,7 +73,8 @@ var errLocked = errors.New("another transaction holds a lock that the repair nee
 //
 // A refusal of the bucket by the NATS hub's grant is a state the deployment can be in, an auth
 // service whose build does not yet grant it, and not a failure: the Writer logs it once and runs
-// on. A Dispatch that connects as a static user runs no Writer (cmd/dispatch, startPrivateProjects).
+// on. A Dispatch that runs without NATS (DISPATCH_NATS_DISABLED=1), or that connects as a static
+// user, runs no Writer (cmd/dispatch, startPrivateProjects).
 type Writer struct {
 	Bucket   *envoybus.PrivateProjects
 	DB       *store.Pool
@@ -73,7 +89,14 @@ type Writer struct {
 	state       outcome
 	unowned     map[string]bool
 	locked      bool
+	overtaken   bool
 	lockWait    time.Duration
+
+	mu            sync.Mutex
+	listed        map[string]int64
+	passed        chan struct{}
+	listWait      time.Duration
+	listenersRead time.Duration
 }
 
 type outcome int
@@ -97,7 +120,7 @@ func (w *Writer) Run(ctx context.Context) {
 		MinGap: min(MinGap, interval),
 		Pass: func(ctx context.Context) time.Time {
 			w.pass(ctx)
-			if !w.Bucket.Connected() || w.locked {
+			if !w.Bucket.Connected() || w.locked || w.overtaken {
 				return time.Now()
 			}
 			return time.Now().Add(interval)
@@ -106,7 +129,7 @@ func (w *Writer) Run(ctx context.Context) {
 }
 
 func (w *Writer) pass(ctx context.Context) {
-	w.locked = false
+	w.locked, w.overtaken = false, false
 	if !w.Bucket.Connected() {
 		w.report(waitingForNATS, nil)
 		if !w.Bucket.AwaitConnected(ctx) {
@@ -140,24 +163,105 @@ func (w *Writer) pass(ctx context.Context) {
 func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error) {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
+	var listed map[string]int64
+	var projects map[string]envoybus.ProjectPrivacy
 	result, err := w.Bucket.Sync(ctx, func(ctx context.Context, named map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
 		read, err := access.ReadPrivacy(ctx, w.DB, named)
 		if err != nil {
 			return nil, err
 		}
-		projects := make(map[string]envoybus.ProjectPrivacy, len(read))
+		listed, projects = maps.Clone(named), make(map[string]envoybus.ProjectPrivacy, len(read))
 		for project, privacy := range read {
 			projects[project] = envoybus.ProjectPrivacy{Explained: privacy.Explained(), Newest: privacy.Newest, NewestState: privacy.NewestState}
 		}
 		return projects, nil
 	})
+	w.overtaken = result.Overtaken
+	for _, entry := range result.Foreign {
+		w.logger().Warn("dispatch: the private-projects bucket held an entry that Dispatch did not write, and what the database says took its place", "key", entry.Key, "found", entry.Found)
+	}
 	for _, key := range result.Put {
+		listed[key] = projects[key].Newest
 		w.logger().Info("dispatch: marked a private project in the private-projects bucket", "project", key)
 	}
 	for _, key := range result.Deleted {
 		w.logger().Info("dispatch: removed a project from the private-projects bucket, since a person made it public or cancelled its switch to private", "project", key)
 	}
+	if err == nil && result.Marked {
+		w.tellListed(listed)
+	}
 	return result, err
+}
+
+// AwaitListed waits until every listener has had 3 seconds to read project's newest switch to
+// private from the bucket (cmd/listener reads it again every 2 seconds), and says what the project is
+// then: model.ProjectPrivate, or model.ProjectPublic at once where the database says so. Its error is
+// that of a project that is still private and whose newest switch the bucket does not hold: 10
+// seconds have passed, or the database does not answer. It reads the database again each second and
+// after each pass, also through those 3 seconds, so that a switch by somebody else ends the wait or
+// starts the 3 seconds again. The passes alone would not do: none ends while NATS is out of reach.
+// The wait takes 14 seconds at most.
+func (w *Writer) AwaitListed(ctx context.Context, project string) (visibility string, err error) {
+	wait, read := cmp.Or(w.listWait, listWait), cmp.Or(w.listenersRead, listenersRead)
+	ctx, cancel := context.WithTimeout(ctx, wait+read+readAgain)
+	defer cancel()
+	giveUp := time.Now().Add(wait)
+	var held int64
+	var readBy time.Time
+	for {
+		listed, passed := w.lastListed()
+		privacy, err := access.ReadPrivacy(ctx, w.DB, map[string]int64{project: 0})
+		if err != nil {
+			return model.ProjectPrivate, err
+		}
+		says, now := privacy[project], time.Now()
+		if !says.Private {
+			return model.ProjectPublic, nil
+		}
+		revision, ok := listed[project]
+		stands, end := ok && revision == says.Newest, giveUp
+		switch {
+		case !stands:
+			held = 0
+		case held != says.Newest:
+			held, readBy = says.Newest, now.Add(read)
+		}
+		if stands {
+			end = readBy
+		}
+		switch {
+		case now.Before(end):
+		case stands:
+			return model.ProjectPrivate, nil
+		default:
+			return model.ProjectPrivate, errNotListed
+		}
+		select {
+		case <-passed:
+		case <-clock.Real().After(min(readAgain, end.Sub(now))):
+		case <-ctx.Done():
+			return model.ProjectPrivate, ctx.Err()
+		}
+	}
+}
+
+func (w *Writer) lastListed() (listed map[string]int64, passed <-chan struct{}) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.passed == nil {
+		w.passed = make(chan struct{})
+	}
+	return w.listed, w.passed
+}
+
+func (w *Writer) tellListed(listed map[string]int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.listed = listed
+	if w.passed != nil {
+		close(w.passed)
+		w.passed = nil
+	}
 }
 
 func (w *Writer) repair(ctx context.Context, unexplained []envoybus.UnexplainedProject) (bool, error) {

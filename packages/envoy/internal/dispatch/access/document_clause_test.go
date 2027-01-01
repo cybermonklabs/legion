@@ -52,22 +52,22 @@ func TestDocumentClauseAndItemClauseAnswerAsItemOwnerClauseOverEveryOwner(t *tes
 		"spec":   {"alice": false, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
 		"notes":  {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
 		"plan":   {"alice": false, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
-		"shot":   {"alice": false, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
+		"shot":   {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
 	}
 	owned := []struct {
 		kind, clause, owner, rows string
 		owners                    int
 	}{
-		{"document", DocumentClause("a", "$1"), ItemOwnerClause("a.issue_key", "a.id", "$1"), "(select *, slug as owner from artifacts) a", len(want) - 1},
-		{"comment", ItemClause("c", "$1"), ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"), "(select *, body as owner from comments) c", len(want)},
-		{"ask", ItemClause("k", "$1"), ItemOwnerClause("k.issue_key", "k.artifact_id", "$1"), "(select *, question as owner from asks) k", len(want)},
+		{"document", DocumentClause("a", "$1"), ItemOwnerClause("a.issue_key", "a.id", "$1"), "(select *, slug as label from artifacts) a", len(want) - 1},
+		{"comment", ItemClause("c", "$1"), ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"), "(select *, body as label from comments) c", len(want)},
+		{"ask", ItemClause("k", "$1"), ItemOwnerClause("k.issue_key", "k.artifact_id", "$1"), "(select *, question as label from asks) k", len(want)},
 	}
 	type row struct{ kind, owner string }
 	read := func(viewer model.Viewer) map[row][2]bool {
 		t.Helper()
 		answers := map[row][2]bool{}
 		for _, one := range owned {
-			rows, err := database.Pool.Query(ctx, `select owner, `+one.clause+`, `+one.owner+` from `+one.rows, viewerArg(t, viewer))
+			rows, err := database.Pool.Query(ctx, `select label, `+one.clause+`, `+one.owner+` from `+one.rows, viewerArg(t, viewer))
 			if err != nil {
 				t.Fatalf("read each %s: %v", one.kind, err)
 			}

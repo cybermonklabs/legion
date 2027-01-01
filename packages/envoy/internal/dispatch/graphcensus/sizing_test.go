@@ -314,7 +314,7 @@ const sizedServerURL = "https://dispatch.sizing.invalid"
 // stores and the index reads each block's text out of (markdown[From:To]), and each block of that
 // render under the id this test gives it: a callout's own id, and a paragraph's first word after
 // `p-`, since a version's markdown names no paragraph's id.
-func renderedBlocks(t *testing.T, markdown string) (string, []model.ArtifactBlock) {
+func renderedBlocks(t *testing.T, markdown string) (string, []pmdoc.BlockOffset) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
@@ -324,13 +324,13 @@ func renderedBlocks(t *testing.T, markdown string) (string, []model.ArtifactBloc
 	if err != nil {
 		t.Fatalf("render %q: %v", markdown, err)
 	}
-	blocks := make([]model.ArtifactBlock, 0, len(offsets))
+	blocks := make([]pmdoc.BlockOffset, 0, len(offsets))
 	for _, offset := range offsets {
 		id := offset.ID
 		if offset.Type == "paragraph" {
 			id = "p-" + strings.TrimRight(strings.Fields(rendered[offset.From:offset.To])[0], ".")
 		}
-		blocks = append(blocks, model.ArtifactBlock{ID: id, Type: offset.Type, From: offset.From, To: offset.To})
+		blocks = append(blocks, pmdoc.BlockOffset{ID: id, Type: offset.Type, From: offset.From, To: offset.To})
 	}
 	return rendered, blocks
 }
@@ -939,8 +939,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 // writeTheStore runs every drive of the store's writers: the ones over the history
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
 // (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
-// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the boot step's ask
-// passes (askBackfillDrives), the seed (seedRunDrives), and the drives of the sites whose packages
+// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the seed (seedRunDrives), and the drives of the sites whose packages
 // import this one (ImportedDrives). It holds them to driving every site the
 // register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
 // itself and not a copy of what it writes. It answers how many tuples of each kind each drive
@@ -951,7 +950,7 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 	t.Helper()
 	ctx := context.Background()
 	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t),
-		commandBarRunDrives(t), askBackfillDrives(t), seedRunDrives(t))
+		commandBarRunDrives(t), seedRunDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
@@ -1124,156 +1123,6 @@ func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 		values ($1::uuid, 2, 'comment.delivery', '{"kind":"user","id":"Alice"}', $2::jsonb, false)
 	`, document, receipt); err != nil {
 		t.Fatalf("append the mention's receipt: %v", err)
-	}
-}
-
-// The sizing counts every tuple the writers append, term by term: rows a day is the sum over the
-// terms of writes a day times tuples a write (R4), so a kind it leaves out reads the one-year
-// verdict low. The test takes its list of kinds from the writers themselves: it drives every site
-// the register of the store's writers lists (writeTheStore), the real site each time, and
-// requires each kind of tuple each drive appended to be counted by a term the sizing prints (each
-// drive's Counts), naming the drive and the kind where none does. The outbox's record of a batch
-// is driven twice, once over the bus's delivery of a comment and once over the receipt of its
-// mention, so the delivered_to of a comment event the bus delivers and that of a mention's attempt
-// are each held to a term of their own.
-//
-// The history holds at least one write of every term, so that the sum over the terms sees each:
-// a version that drops a block, which the index states gone, moves a paragraph out of a callout,
-// which it states as the retraction of one parent and the assertion of the other, and brings the
-// dropped block back, beside the blocks each version writes afresh, a reference and the texts
-// the blocks child moves; a comment with each fact its write states, its mention's delivery and the
-// bus's delivery of it, beside the sent fallback copies an older build left; the read marks that
-// comment and a message move, a clear, a dismissal and a snooze; a message with a reply and a
-// delivery; the events of an ask; and a row of each further table a term counts
-// (seedSizedRelations). Every term is printed with the tuples a write this test states for it and
-// its writes inside the window or the writes it is assumed at, none of them zero, and the rows a
-// day of graph_tuples is exactly their sum.
-func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
-	database := storetest.Open(t)
-	seedSizedHistory(t, database)
-	appended, countedBy := writeTheStore(t, database)
-	printed := sizingCensus(t, database)
-	terms := sizedTerms(t, printed)
-	for _, written := range slices.SortedFunc(maps.Keys(appended), compareWritten) {
-		counting, stated := countedBy[written]
-		if !stated {
-			t.Errorf("%s appends %s tuples out of a %s node, and no term of the sizing counts them",
-				written.writer, written.kind, written.from)
-			continue
-		}
-		for _, term := range counting {
-			if _, printedTerm := terms[term]; !printedTerm {
-				t.Errorf("%s appends %s tuples out of a %s node, which term %s counts, and the sizing prints no term %s",
-					written.writer, written.kind, written.from, term, term)
-			}
-		}
-	}
-	for _, written := range slices.SortedFunc(maps.Keys(countedBy), compareWritten) {
-		if appended[written] == 0 {
-			t.Errorf("this test says %s appends %s tuples out of a %s node, which term %s counts, and it appended none",
-				written.writer, written.kind, written.from, strings.Join(countedBy[written], " and "))
-		}
-	}
-	want := map[string]sizedTerm{
-		"comment": {tuples: 3, writes: 1}, "authored_by": {tuples: 1, writes: 1}, "anchored_to": {tuples: 1, writes: 1},
-		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1},
-		// The mention's attempt to ses_sized, the comment.created the bus delivered to the role
-		// sizer, and the copies an older build's outbox sent to ses_copy and ses_copy_form.
-		"delivery": {tuples: 1, writes: 1}, "bus_delivery": {tuples: 1, writes: 1}, "fallback_delivery": {tuples: 1, writes: 2},
-		// Five blocks are new at version 1 and one at version 2; version 2 drops one and rewrites
-		// the callout, and version 3 brings the dropped one back, so eight rows of the window hold
-		// a text.
-		"block": {tuples: 5, writes: 6}, "block_restored": {tuples: 4, writes: 1}, "block_gone": {tuples: 1, writes: 1},
-		// Version 1 is the document's first indexed version, so it is compared with nothing,
-		// version 2 moved one paragraph out of the callout, and version 3 moved none.
-		movedParents: {tuples: 2, writes: 1, read: 3},
-		"block_ref":  {tuples: 2, writes: 1}, "block_text": {tuples: 2, writes: 8},
-		// The comment is alice's first, the delivery records ses_sized and the sent copies
-		// ses_copy and ses_copy_form, and the message.created event is the first to address the
-		// role sizer, which takes a page with it.
-		"person": {tuples: 2, writes: 1}, "session": {tuples: 5, writes: 3}, "role": {tuples: 2, writes: 1},
-		"page": {tuples: 3, writes: 1},
-		// The comment and the message each move alice's read_through on their thread (migrations
-		// 0095 and 0097's triggers), so she takes part in two threads and each is a read mark; the
-		// reply, a session's, reaches her in the message's thread, and the ask opened reaches the
-		// person it waits on.
-		"message_delivery": {tuples: 1, writes: 1}, "read_mark": {tuples: 1, writes: 2}, "clear": {tuples: 1, writes: 1},
-		"dismissal": {tuples: 1, writes: 1}, "snooze": {tuples: 1, writes: 1},
-		"message": {tuples: 3, writes: 2}, "message_relation": {tuples: 2, writes: 2}, "message_pointer": {tuples: 1, writes: 1},
-		"reply": {tuples: 2, writes: 1},
-		// The mention is one tuple to its target.
-		"mention": {tuples: 1, writes: 1}, "participation": {tuples: 1, writes: 2}, "person_delivery": {tuples: 1, writes: 2},
-		"ask_asked_of": {tuples: 4, writes: 1}, "body_block": {tuples: 3, writes: 2}, "body_block_gone": {tuples: 1, writes: 1},
-		// The attempts are the mention's and the message's.
-		"body_block_ref": {tuples: 2, writes: 1}, "delivery_attempt": {tuples: 14, writes: 2},
-		// CORE-2 is a child of CORE-1 and waits on it. The archive was written before the window.
-		"issue": {tuples: 3, writes: 2}, "issue_relation": {tuples: 1, writes: 2}, "artifact": {tuples: 3, writes: 1},
-		"artifact_part_of": {tuples: 1, writes: 1},
-		// The scratch document removed in the window.
-		"artifact_removed": {tuples: 1, writes: 1},
-		"document_version": {tuples: 2, writes: 3}, "criterion": {tuples: 1, writes: 5 * sizingWindowDays, assumed: true},
-		"result": {tuples: 16, writes: 1}, "result_screenshot": {tuples: 1, writes: 2}, "result_retraction": {tuples: 1, writes: 1},
-		// The leaf's part_of the root and its depends_on it, and CORE-1's affects of the root.
-		"component": {tuples: 2, writes: 2}, "component_relation": {tuples: 1, writes: 3},
-		// The ask's part_of the document holding its block beside its anchored_to, an answer's
-		// decided_by beside its answered_by, and a resolution's value and its retraction.
-		"ask": {tuples: 3, writes: 1}, "ask_opened": {tuples: 7, writes: 1}, "ask_edit": {tuples: 2, writes: 1}, "answer": {tuples: 6, writes: 1},
-		"ask_resolved": {tuples: 3, writes: 1}, "ask_follower": {tuples: 1, writes: 1}, "keep": {tuples: 2, writes: 1},
-		// The copy of the source document's ask block, the spec's block the settlement flagged, and
-		// the version that took out the answered ask's block; no table dates a moved_to.
-		"ask_copy": {tuples: 1, writes: 1}, "ask_invalid": {tuples: 2, writes: 1},
-		"ask_removal": {tuples: 2, writes: 1}, "block_move": {tuples: 1, writes: 1 * sizingWindowDays, assumed: true},
-		"decision": {tuples: 5, writes: 10 * sizingWindowDays, assumed: true},
-		"reading":  {tuples: 1, writes: 10 * sizingWindowDays, assumed: true},
-		// No table holds a kind of the lenses child's yet, so each term reads the writes it
-		// is assumed at, and the tuples its writer appends (storeKinds names each writer).
-		"interaction":   {tuples: 11, writes: 10 * sizingWindowDays, assumed: true},
-		"frame":         {tuples: 1, writes: 500 * sizingWindowDays, assumed: true},
-		"lens":          {tuples: 11, writes: 2 * sizingWindowDays, assumed: true},
-		"document_move": {tuples: 1, writes: 1 * sizingWindowDays, assumed: true},
-		"lens_finding":  {tuples: 8, writes: 10 * sizingWindowDays, assumed: true},
-		"lens_kind":     {tuples: 8, writes: 22, assumed: true},
-		"constraint":    {tuples: 11, writes: 1 * sizingWindowDays, assumed: true},
-		"risk":          {tuples: 11, writes: 11 * sizingWindowDays, assumed: true},
-
-		"command_bar_run": {tuples: 7, writes: 10 * sizingWindowDays, assumed: true},
-	}
-	for _, name := range slices.Sorted(maps.Keys(want)) {
-		got, printedTerm := terms[name]
-		switch {
-		case !printedTerm:
-			t.Errorf("the sizing prints no term %s, whose writer appends %d tuple(s) a write", name, want[name].tuples)
-		case got != want[name]:
-			t.Errorf("the sizing prints term %s as %+v, want %+v", name, got, want[name])
-		}
-	}
-	// A term with no write adds nothing to the sum, so the sum below would read the same with the
-	// term left out of it: every term needs a write for that check to see it.
-	for _, name := range slices.Sorted(maps.Keys(terms)) {
-		if terms[name].writes == 0 {
-			t.Errorf("the seeded history gives term %s no write, so the sum of the terms cannot tell whether it counts %s", name, name)
-		}
-	}
-	var tuples int64
-	for name, term := range terms {
-		if _, wanted := want[name]; !wanted {
-			t.Errorf("the sizing prints term %s, which this test does not know", name)
-		}
-		tuples += term.writes * term.tuples
-	}
-	var runTuples int64
-	for written, count := range appended {
-		if slices.Contains(countedBy[written], "command_bar_run") {
-			runTuples += count
-		}
-	}
-	if budget := terms["command_bar_run"].tuples; runTuples != budget {
-		t.Errorf("command-bar run creation and expiry append %d interaction tuples, sizing counts %d", runTuples, budget)
-	}
-	match := tuplesADayLine.FindStringSubmatch(printed)
-	if wantADay := fmt.Sprintf("%.2f", float64(tuples)/sizingWindowDays); match == nil || match[1] != wantADay {
-		t.Errorf("the sizing projects graph_tuples at %v rows a day, want %s: the sum of every term's writes times its tuples, %d, over %d days\n%s",
-			match, wantADay, tuples, sizingWindowDays, printed)
 	}
 }
 

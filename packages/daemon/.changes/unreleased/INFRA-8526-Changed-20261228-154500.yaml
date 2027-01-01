@@ -6,10 +6,11 @@ body: |-
   none. A message that is refused for what it holds is logged as `outbox row's message is refused
   for what it holds and dropped; it is not sent again, since it is refused however often it is
   sent`.
-  The store gains the table `role_epochs` and the column `outbox.send_fault`, for the answers of
-  Envoy's role service. The daemon sends its role messages to the listener and asks the listener who
-  holds a role, as before, so both stay empty. `outbox_send_fault` carries a way back, and
-  `role_epochs` needs none.
+  The store gains the table `role_epochs`, for the answers of Envoy's role service, and the column
+  `outbox.send_fault`, for what a role message waits for and whether an attempt of it got no
+  decision. Without `role_service`, the daemon sends its role messages to the listener and asks the
+  listener who holds a role, as before, so `role_epochs` stays empty. `outbox_send_fault` carries a
+  way back, and `role_epochs` needs none.
 time: 2026-12-28T15:45:00Z
 custom:
   Issue: INFRA-8526

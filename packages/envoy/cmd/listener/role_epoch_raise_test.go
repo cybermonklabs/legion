@@ -162,6 +162,30 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		requireRaised(t, registry, map[string]store.RoleClaim{raised: before[raised]})
 	})
 
+	t.Run("a claim whose lookup failed: counted as failed, named, exit 1, and raised by the next run", func(t *testing.T) {
+		t.Parallel()
+		const failed, raised = "raise-lookup-a", "raise-lookup-b"
+		lookups := testnats.StartFailedLookups(t, testnats.URL(t), "$KV."+bus.RoleClaimBucket+"."+failed)
+		registry := openEpochListenerStore(t, setupPublishTestClientOn(t, lookups.URL()))
+		before := grantRaiseRoles(t, registry, failed, raised)
+		var out, errOut, nextOut, nextErrOut bytes.Buffer
+
+		lookups.Fail()
+		code := raiseHolderEpochs(testwait.Context(t), registry, &out, &errOut)
+		lookups.Mend(t)
+
+		requireRaiseAnswer(t, &out, code, raiseLine(1, 0, 0, 1), 1)
+		if named := errOut.String(); !strings.Contains(named, "raise role "+failed+"'s holder epoch") || !strings.Contains(named, testnats.LookupFailed) {
+			t.Fatalf("the raise wrote %q to standard error, want %s and %q", named, failed, testnats.LookupFailed)
+		}
+
+		code = raiseHolderEpochs(testwait.Context(t), registry, &nextOut, &nextErrOut)
+
+		requireRaiseAnswer(t, &nextOut, code, raiseLine(2, 0, 0, 0), 0)
+		requireNothingOnStderr(t, &nextErrOut)
+		requireRaised(t, registry, before)
+	})
+
 	t.Run("an unreadable record: counted, left, exit 1", func(t *testing.T) {
 		t.Parallel()
 		const unreadable = "raise-unreadable-c"

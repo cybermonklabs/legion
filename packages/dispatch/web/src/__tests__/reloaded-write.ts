@@ -52,11 +52,12 @@ export async function keptBeforeReload({
 
 export function reloadWith(
   key: string,
-  kept: Record<string, unknown>
+  kept: Record<string, unknown>,
+  pressedAgo = KEPT_SEND_RESUME_MS + 1_000
 ): { readonly client: QueryClient; readonly writes: Writes } {
   window.sessionStorage.setItem(
     `dispatch.write:${key}`,
-    JSON.stringify({ ...kept, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000 })
+    JSON.stringify({ ...kept, pressedAt: Date.now() - pressedAgo })
   );
   const client = signedInClient();
   const writes = writesOf(client);

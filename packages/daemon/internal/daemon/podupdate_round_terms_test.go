@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,12 +60,12 @@ func TestTheUnreadPodNoticeStatesTheRestatedTerms(t *testing.T) {
 	rig.rt.FailPodDrift(errors.New("the runtime did not answer for this pod"))
 	rig.clockAt(podUpdateBound.Add(time.Minute))
 	rig.sweepsSettled(2)
-	notices := rig.notices()
-	if len(notices) != 1 || notices[0].Update == nil {
-		t.Fatalf("past the bound the controller was told %+v, want one update-stalled notice", notices)
+	notices := rig.stallNotices()
+	if len(notices) != 1 {
+		t.Fatalf("past the bound the issue's architect was told %q, want one notice of the stalled round", notices)
 	}
-	if got := notices[0].Update.Reasons; got != termsRestated {
-		t.Errorf("the notice names reasons %q, want the restated terms %q", got, termsRestated)
+	if want := "The round's reasons are: " + termsRestated + ". It waits on "; !strings.Contains(notices[0], want) {
+		t.Errorf("the notice says %q, want the restated terms %q", notices[0], want)
 	}
 }
 

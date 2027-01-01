@@ -733,7 +733,7 @@ test.each(["project hold", "legacy singleton hold"] as const)(
 );
 
 const visibilityFiles = temporaryDirectories("activity-visibility", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
 
 test.each(["core.034", "core.035"] as const)(

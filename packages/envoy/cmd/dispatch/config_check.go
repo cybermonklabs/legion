@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -60,7 +61,9 @@ func (p *settingProblems) group(class string, err error, names ...string) {
 }
 
 func (p *settingProblems) file(err *settingFileError) {
-	p.add(err.name, err.class, err)
+	if err != nil {
+		p.add(err.name, err.class, err)
+	}
 }
 
 func (p *settingProblems) has(names ...string) bool {
@@ -138,16 +141,18 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		if row.Name == "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD" && strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" {
 			continue
 		}
-		if row.Name == "DISPATCH_CLICKHOUSE_READ_USER" {
+		if row.Name == "DISPATCH_CLICKHOUSE_READ_USER" && strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" {
 			continue
 		}
 		if row.Name == "DISPATCH_CLICKHOUSE_READ_PASSWORD" && clickHouseReadPasswordRead(env, &problems) {
 			continue
 		}
+		if row.Name == natscred.NkeySeedEnvVar && boot.NATSSeedRead {
+			continue
+		}
 		if _, set := env.lookup(row.fileVariable()); set {
-			if _, err := fileSetting(env, row.Name); err != nil {
-				problems.file(err)
-			}
+			_, _, err := fileSetting(env, row.Name)
+			problems.file(err)
 		}
 	}
 	if !problems.has("DATABASE_URL") {
@@ -163,7 +168,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		problems.invalid("DISPATCH_FILE_STORE_BUCKET", files.CheckGCSBucket(bucket))
 	}
 	if boot.SpecRoots != "" {
-		_, err := api.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
+		_, err := documents.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
 		problems.invalid("DISPATCH_SPEC_ROOTS", err)
 	}
 	cfg := collectEnvoyConfig(env, &problems)
@@ -184,7 +189,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 	}
 	collectAppCredentials(boot, env, &problems)
 	if !boot.NATSDisabled {
-		collectNATSSettings(env, cfg, &problems)
+		collectNATSSettings(env, cfg, boot.NATSCredential, &problems)
 	}
 	return boot, cfg, problems.found
 }
@@ -209,7 +214,7 @@ func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.En
 		return env.lookup(name)
 	}
 	for {
-		cfg, err := loadEnvoyConfigLogged(lookup, options, problems.logger, io.Discard)
+		cfg, err := loadEnvoyConfigLogged(lookup, options, problems.logger)
 		if err == nil {
 			return cfg
 		}
@@ -234,7 +239,7 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 		problems.invalid("HOME", err)
 		return
 	}
-	for originalLoad := true; ; originalLoad = false {
+	for {
 		app, source, err := loadAppCredentials(env, dataDir)
 		if err == nil {
 			if boot.DevSignIn && !problems.has("DISPATCH_APP_PEM_B64") {
@@ -246,8 +251,8 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 					problems.add(name, "conflict", devSignInAppFence(boot, app, source))
 				}
 			}
-			if originalLoad {
-				problems.add(gitHubReadProfileSetting, "conflict", api.RefuseMixedGitHubCredentials(app, boot.ResultsGitHubTokenSource))
+			if app != nil && app.PEM != "" && strings.TrimSpace(env.get(gitHubReadProfileSetting)) != "" {
+				problems.add(gitHubReadProfileSetting, "conflict", api.ErrMixedGitHubCredentials)
 			}
 			return
 		}
@@ -274,7 +279,7 @@ func settingErrorPrefix(err error, lead string, names ...string) string {
 	return ""
 }
 
-func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *settingProblems) {
+func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, credential natscred.Credential, problems *settingProblems) {
 	proxy, proxySet := env.lookup(natscred.SOCKS5ProxyEnvVar)
 	allowRemote := env.get(natsurl.AllowRemoteEnvVar) == "1"
 	if proxySet {
@@ -314,7 +319,9 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *s
 		return
 	}
 	name := credentials[0]
-	if !problems.has(name) && strings.HasPrefix(natscred.CredentialName(env.lookup), "an unusable credential (") {
-		problems.invalid(name, fmt.Errorf("unusable NATS credential"))
+	if !problems.has(name) {
+		if _, _, err := credential.Option(); err != nil {
+			problems.invalid(name, fmt.Errorf("unusable NATS credential"))
+		}
 	}
 }

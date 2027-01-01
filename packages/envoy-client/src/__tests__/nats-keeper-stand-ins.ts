@@ -2,6 +2,7 @@ import type { BrokerToken, BrokerTokenClient } from "@legion/cipher-client/token
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import type { Status } from "@nats-io/nats-core";
 import { ProtocolHandler } from "@nats-io/nats-core/internal";
+import { hasErrnoCode } from "../errors";
 import {
   type BrokerNatsCredential,
   brokerTokenRefusals,
@@ -124,6 +125,15 @@ export function tokenFunctionsOf(client: BrokerTokenClient, session: string): Na
   };
 }
 
+export function endsBeforeConnect(dial: () => unknown): boolean {
+  try {
+    dial();
+  } catch (error) {
+    return hasErrnoCode(error, "NATS_TOKEN_FILE_UNAVAILABLE");
+  }
+  return false;
+}
+
 export function askedOf(credential: BrokerNatsCredential): {
   readonly credential: BrokerNatsCredential;
   readonly asked: number[];
@@ -150,22 +160,32 @@ export function askedOf(credential: BrokerNatsCredential): {
 }
 
 export function standIn(
-  parts: Omit<
-    BrokerNatsCredential,
-    "refused" | "admitted" | "admissions" | "asksAgain" | "awaitsAdmission"
-  > &
-    Omit<RefusalCountedToken, "asksAgain">
+  parts: Partial<BrokerNatsCredential & Pick<RefusalCountedToken, "drop">> = {}
 ): BrokerNatsCredential {
-  const token = { ...parts, asksAgain: () => false, awaitsAdmission: () => false };
+  const token = {
+    ready: async () => {},
+    renew: async () => {},
+    authenticator: () => ({ auth_token: "token" }),
+    expiresAt: () => new Date(Date.now() + 3_600_000),
+    needsReconnect: () => false,
+    tokenGeneration: () => 1,
+    tokenSession: () => "ses_a",
+    refusedNow: () => false,
+    asksAgain: () => false,
+    listDiffers: () => undefined,
+    awaitsAdmission: () => false,
+    drop: () => {},
+    ...parts,
+  };
   const count = brokerTokenRefusals(token);
   let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
   return {
-    ...token,
     refused: count.refused,
     admitted: (dialedAt) => {
       admissions = { count: admissions.count + 1, dialedAt };
       count.reset();
     },
     admissions: () => admissions,
+    ...token,
   };
 }

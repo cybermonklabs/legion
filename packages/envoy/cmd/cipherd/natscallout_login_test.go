@@ -163,20 +163,26 @@ func requireNeverHealthy(t *testing.T, stack loginStack, hub *loginHub) {
 	requireStaysRefused(t, broker)
 }
 
-func requireStaysRefused(t *testing.T, broker *brokerProcess) {
+var neverAccepted = loginView{health: "503 LOGIN_LEVEL_REFUSED", livez: http.StatusOK, level: -1, refused: 1, refusals: 1}
+
+func awaitRefused(t *testing.T, broker *brokerProcess) {
 	t.Helper()
-	refused := loginView{health: "503 LOGIN_LEVEL_REFUSED", livez: http.StatusOK, level: -1, refused: 1, refusals: 1}
 	testwait.Until(t, "the hub to refuse the broker", func() (loginView, bool) {
 		got := viewLogin(t, broker)
 		if got.health == "200" {
 			t.Fatalf("a broker that the hub refuses was healthy, with %+v:\n%s", got, broker.Log())
 		}
-		return got, got == refused
+		return got, got == neverAccepted
 	})
+}
+
+func requireStaysRefused(t *testing.T, broker *brokerProcess) {
+	t.Helper()
+	awaitRefused(t, broker)
 	began := loginBegan(t, broker)
 	testwait.Until(t, "a broker that the hub refuses to run past the end of the first answer's wait", func() (time.Duration, bool) {
 		ran := testwait.Now().Sub(began)
-		requireLogin(t, broker, fmt.Sprintf("%s after its start", ran), refused)
+		requireLogin(t, broker, fmt.Sprintf("%s after its start", ran), neverAccepted)
 		return ran, ran > loginPending+3*time.Second
 	})
 }
@@ -205,23 +211,36 @@ func TestLoginLevelHealthOfABrokerThatTheHubAcceptedBefore(t *testing.T) {
 			if lines := strings.Count(broker.Log(), loginAnswering); lines != 1 {
 				t.Fatalf("the broker logged %q %d times, want once, before the refusal:\n%s", loginAnswering, lines, broker.Log())
 			}
-			requireNeverHealthy(t, stack, hub)
+			awaitRefused(t, stack.start(t))
 			requireLogin(t, broker, "while its next container is refused", later)
 		})
 	}
 }
 
-// TestLoginLevelHealthOfABrokerWhoseKeyEachServerRefuses gives the broker as many addresses as a
+// TestLoginLevelHealthOfABrokerWhoseKeyEachServerRefuses gives the broker one address, and as many as a
 // clustered hub has servers. Each refuses the key only at the end of its own sign-in timeout.
 func TestLoginLevelHealthOfABrokerWhoseKeyEachServerRefuses(t *testing.T) {
 	t.Parallel()
-	hub := startLoginHub(t)
-	hub.server.Restart(t, hub.refusingKey(t))
-	urls := make([]string, 3)
-	for index := range urls {
-		urls[index] = testnats.StartGate(t, hub.server).URL()
+	refusing := func(t *testing.T) (*loginHub, loginStack) {
+		t.Helper()
+		hub := startLoginHub(t)
+		hub.server.Restart(t, hub.refusingKey(t))
+		return hub, newLoginStack(t, hub)
 	}
-	requireStaysRefused(t, newLoginStack(t, hub).start(t, "BROKER_NATS_URLS="+strings.Join(urls, ",")))
+	t.Run("one server", func(t *testing.T) {
+		t.Parallel()
+		hub, stack := refusing(t)
+		requireNeverHealthy(t, stack, hub)
+	})
+	t.Run("three servers", func(t *testing.T) {
+		t.Parallel()
+		hub, stack := refusing(t)
+		urls := make([]string, 3)
+		for index := range urls {
+			urls[index] = testnats.StartGate(t, hub.server).URL()
+		}
+		requireStaysRefused(t, stack.start(t, "BROKER_NATS_URLS="+strings.Join(urls, ",")))
+	})
 }
 
 // TestLoginLevelHealthOfABrokerWhoseKeyOneServerRefuses lists silent addresses beside the refusing one. A

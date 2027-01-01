@@ -1,11 +1,12 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import { type ReactNode, type Ref, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import type { BarActionProps } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
-import { barActionOrMoreIn, controlPadding } from "../../components/control-names";
+import { barActionOrMoreIn } from "../../components/control-names";
 import { ACTION_BOUND_MS, landWhole } from "../../components/focus-place";
-import { borderDefault, surfaceBg, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { refusedFor } from "../../components/held-press";
+import { pressClearance } from "../../theme/shell-classes";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { usePriorityWrites } from "./priority-writes";
 
@@ -23,23 +24,25 @@ export function newPriorityActionIn(root: Element | null): HTMLElement | null {
   return barActionOrMoreIn(root, NEW_PRIORITY_LABEL);
 }
 
-function NewPriorityForm({
+interface NewPriorityFormProps {
+  readonly formRef?: Ref<HTMLFormElement>;
+  readonly keptTitle: RefObject<string>;
+  readonly onAdd: (title: string) => void;
+  readonly onClose: () => void;
+}
+
+export function NewPriorityForm({
   formRef,
   keptTitle,
   onAdd,
   onClose,
-}: {
-  formRef?: Ref<HTMLFormElement>;
-  keptTitle: RefObject<string>;
-  onAdd: (title: string) => void;
-  onClose: () => void;
-}): ReactNode {
+}: NewPriorityFormProps): ReactNode {
   const [title, setTitle] = useState(() => keptTitle.current);
   const refusal = title.trim() === "" ? UNTITLED_REFUSAL : undefined;
   return (
     <form
       aria-label={NEW_PRIORITY_LABEL}
-      className="flex basis-full flex-wrap items-center gap-2"
+      className={`flex basis-full flex-wrap items-center gap-2 ${pressClearance}`}
       onSubmit={(event) => {
         event.preventDefault();
         const named = title.trim();
@@ -48,19 +51,21 @@ function NewPriorityForm({
       }}
       ref={formRef}
     >
-      <input
-        aria-label="Title of the new priority"
-        className={`w-full min-w-0 flex-none rounded-lg border text-sm sm:w-auto sm:min-w-64 sm:flex-1 ${controlPadding.toolbar} ${borderDefault} ${surfaceBg} ${textPrimaryOnCanvas}`}
-        maxLength={ISSUE_TITLE_MAX}
-        onChange={(event) => {
-          const typed = event.target.value;
-          keptTitle.current = typed;
-          setTitle(typed);
-        }}
-        placeholder="What the new priority is"
-        value={title}
-      />
-      <Button refused={refusal} title={refusal} type="submit">
+      <div className="w-full min-w-0 flex-none sm:w-auto sm:min-w-64 sm:flex-1">
+        <Field label="Title of the new priority" labelHidden>
+          <Input
+            maxLength={ISSUE_TITLE_MAX}
+            onChange={(event) => {
+              const typed = event.target.value;
+              keptTitle.current = typed;
+              setTitle(typed);
+            }}
+            placeholder="What the new priority is"
+            value={title}
+          />
+        </Field>
+      </div>
+      <Button {...refusedFor(refusal)} title={refusal} type="submit">
         Add priority
       </Button>
       <Button onClick={onClose}>Cancel</Button>
@@ -76,11 +81,11 @@ export function useNewPriority({
   opener: () => HTMLElement | null;
   formRef?: Ref<HTMLFormElement>;
   onAdd?: (landed: Promise<boolean>) => void;
-}): { action?: BarActionProps; form: ReactNode } {
+}): { action?: BarActionProps; form?: NewPriorityFormProps } {
   const { add, canWrite } = usePriorityWrites();
   const [adding, setAdding] = useState(false);
   const keptTitle = useRef("");
-  if (!canWrite) return { form: null };
+  if (!canWrite) return {};
   const close = () => {
     keptTitle.current = "";
     setAdding(false);
@@ -93,21 +98,21 @@ export function useNewPriority({
       label: NEW_PRIORITY_LABEL,
       onPress: () => setAdding((was) => !was),
     },
-    form: adding ? (
-      <NewPriorityForm
-        formRef={formRef}
-        keptTitle={keptTitle}
-        onAdd={(named) => {
-          const landed = add.mutateAsync({ title: named }).then(
-            () => true,
-            (refusal: unknown) => (endedWithoutVerdict(refusal) ? noLandingPastBound() : false)
-          );
-          close();
-          onAdd?.(landed);
-        }}
-        onClose={close}
-      />
-    ) : null,
+    form: adding
+      ? {
+          formRef,
+          keptTitle,
+          onAdd: (named) => {
+            const landed = add.mutateAsync({ title: named }).then(
+              () => true,
+              (refusal: unknown) => (endedWithoutVerdict(refusal) ? noLandingPastBound() : false)
+            );
+            close();
+            onAdd?.(landed);
+          },
+          onClose: close,
+        }
+      : undefined,
   };
 }
 
@@ -139,7 +144,7 @@ export function NewPriority({
       <Button onClick={(event) => action.onPress(event.currentTarget)} ref={opener}>
         {action.label}
       </Button>
-      {form}
+      {form === undefined ? null : <NewPriorityForm {...form} />}
     </>
   );
 }

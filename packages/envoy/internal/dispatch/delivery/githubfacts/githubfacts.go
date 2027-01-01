@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,13 +30,14 @@ var _ githubapi.Facts = Store{}
 // pullRequestHead reads a pull request's head row where the write that last carried its facts
 // also made its last read time (facts_at = checked_at). A row whose read time is null holds facts no
 // complete write stamped, among them an envelope that did not state the pull request's state, two
-// copies of one second that disagree on its head or state, and a push that says the pull request may
-// have closed (delivery.UpsertPullRequestHead lists them all). A row whose read time is later than
-// its facts was last stamped by a read that brought no facts: the repository unreadable, or the pull
-// request gone (delivery.MarkPullRequestHeadChecked), or a write of a release before facts_at.
+// copies of one second that disagree on its head, its state or its issue, and a push that says the
+// pull request may have closed (delivery.UpsertPullRequestHead lists them all). A row whose read time
+// is later than its facts was last stamped by a read that brought no facts: the repository
+// unreadable, the pull request gone (delivery.MarkPullRequestHeadChecked) or its name taken by
+// another repository (delivery.ListStalePullRequestHeads), or a write of a release before facts_at.
 // Neither is an answer: the proxy asks GitHub until a head write stamps the row again. Two copies of
-// one second that differ in the title alone keep the title written last until the next event, as
-// the row does for every other reader.
+// one second that name one issue and differ in the title alone keep the title written last until the
+// next event, as the row does for every other reader.
 const pullRequestHead = `select head_sha, state, title from pull_request_heads
 	where lower(repo) = lower($1) and number = $2 and facts_at = checked_at
 	order by repo limit 1`
@@ -75,7 +77,8 @@ func (s Store) PullRequest(ctx context.Context, repository string, number int) (
 // running, a delivery the lane may have lost) is no answer, and nor is a commit named by an
 // abbreviated SHA, since the record keys a head by its full SHA.
 func (s Store) Head(ctx context.Context, repository, sha string) (githubapi.Head, bool, error) {
-	if len(sha) != 40 && len(sha) != 64 {
+	sha = strings.ToLower(sha)
+	if !commitid.Valid(sha) {
 		return githubapi.Head{}, false, nil
 	}
 	serving, err := cievents.Serving(ctx, s.DB)
@@ -85,7 +88,7 @@ func (s Store) Head(ctx context.Context, repository, sha string) (githubapi.Head
 	if !serving {
 		return githubapi.Head{}, false, nil
 	}
-	record, err := cievents.Read(ctx, s.DB, repository, strings.ToLower(sha))
+	record, err := cievents.Read(ctx, s.DB, repository, sha)
 	if err != nil {
 		return githubapi.Head{}, false, err
 	}

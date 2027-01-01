@@ -18,7 +18,7 @@ export const ISSUE_LIST_MARKS: ListMarks = {
 };
 const AGENT_FOLD_ATTRIBUTE = "data-agent-fold";
 const AGENT_FOLD_SELECTOR = `[${AGENT_FOLD_ATTRIBUTE}]`;
-const AGENT_LIST_SELECTOR = "[data-agents-list]";
+export const AGENT_LIST_SELECTOR = "[data-agents-list]";
 
 export function issuePanelOf(toggle: Element): HTMLElement | null {
   return document.getElementById(toggle.getAttribute("aria-controls") ?? "");

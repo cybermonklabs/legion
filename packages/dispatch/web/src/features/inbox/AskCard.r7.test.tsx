@@ -1,14 +1,16 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { signedInHolding } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { inboxQuery } from "../../api/queries";
 import type {
   AnswerAskInput,
   Ask,
@@ -23,6 +25,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { quotableSelection } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import {
   agentWording,
   answeredAsk,
@@ -945,5 +948,58 @@ test("Ctrl+Enter or Cmd+Enter in the reply box sends neither the reply nor the c
     uploadArtifact.mockRestore();
     answerAsk.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+test("the framed card gives a failed rewrite's reason from its badge, and draws no row of its own", async () => {
+  const user = userEvent.setup();
+  const reason = "A rewrite keeps each option's label.";
+  const ask = openAsk({
+    rewrite: {
+      at: rewrittenAt,
+      by: "person",
+      instructions: "Rename the option Ship to Go.",
+      original: agentWording,
+      reason,
+      state: "failed",
+    },
+  });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const unframed = renderCard(keyedCard(ask));
+  try {
+    await card().findByRole("button", { name: "Rewrite failed" });
+    expect(
+      unframed.view.container.querySelector("[data-ask-rewrite-rule]")?.textContent,
+      "main's unframed card draws the reason as a row of its own"
+    ).toBe(reason);
+  } finally {
+    unframed.view.unmount();
+  }
+  const framed = renderCard(
+    <KeymapProvider>
+      <AskCard
+        ask={ask}
+        headFrame={AskCardHeadFrame}
+        head={{
+          issue: { status: "todo", title: "Flag rollout" },
+          priority: { priority: 1, priority_from: null, resolved_priority: null },
+        }}
+        initialThread={thread(ask)}
+      />
+    </KeymapProvider>,
+    signedInHolding([inboxQuery().queryKey, []])
+  );
+  try {
+    const badge = await card().findByRole("button", { name: "Rewrite failed" });
+    expect(framed.view.container.querySelector("[data-ask-rewrite-rule]")).toBeNull();
+    expect(document.body.textContent).not.toContain(reason);
+
+    await user.click(badge);
+    const panel = await screen.findByRole("dialog", { name: "Rewrite failed" });
+    expect(within(panel).getByText(reason)).toBeTruthy();
+  } finally {
+    disarm();
+    framed.view.unmount();
+    getAsk.mockRestore();
   }
 });

@@ -1,0 +1,12 @@
+kind: Changed
+body: >-
+  A move of an issue to backlog, icebox or triage that Dispatch accepted from a session now stops
+  work as a person's or the controller's move does: it holds the issue and ends the work of each
+  open issue beneath it. The stop keeps who made it. A session's todo clears only the stop that
+  session made on a child itself, never one a person, the controller, Dispatch's read or an
+  ancestor's stop holds; a listing that missed that todo clears the stop the same way. A
+  controller's park that also removes the legion label, and a person's park of a verification park
+  an older release recorded with no stop, are stops of their own.
+time: 2026-12-31T08:17:20Z
+custom:
+    Issue: session-park-holds

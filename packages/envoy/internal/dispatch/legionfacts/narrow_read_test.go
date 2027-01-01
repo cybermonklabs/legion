@@ -71,7 +71,7 @@ func TestANarrowPassReadsTheEventLogOnlyByIssueOrByItsPage(t *testing.T) {
 	run.writeEvent(t, open, "implementer", "issue.updated", `{"status":"in_progress"}`, run.at.Add(-time.Minute))
 
 	recorder := &timedTracer{}
-	run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
+	run.usePool(storetest.Traced(t, run.database.Pool, recorder, nil))
 	changed := run.pass(t)
 	if !slices.Contains(changed, open) {
 		t.Fatalf("the pass after an event on %s changed %v, which does not hold it, so it computed nothing this test can judge", open, changed)

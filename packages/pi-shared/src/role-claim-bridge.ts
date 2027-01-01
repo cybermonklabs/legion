@@ -42,6 +42,24 @@ export class RoleNotHeldError extends Error {
   }
 }
 
+export class RoleHeldError extends Error {
+  override readonly name = "RoleHeldError";
+
+  constructor(
+    role: string,
+    readonly holder: string
+  ) {
+    super(`role ${role} is held by session ${holder}; the claim was refused`);
+  }
+}
+
+export function refusedForHolder(error: unknown): string | undefined {
+  if (!(error instanceof Error) || error.name !== "RoleHeldError" || !("holder" in error)) {
+    return undefined;
+  }
+  return typeof error.holder === "string" ? error.holder : undefined;
+}
+
 export function legionRoleClaimBridge(): LegionRoleClaimBridge {
   return envoyPluginInterface().roleClaim;
 }

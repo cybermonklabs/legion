@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { defineRoute } from "./http";
-import { isServiceEntry, runService, type ServiceEntry, start } from "./index";
+import { runService, type ServiceEntry, start } from "./index";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 
@@ -238,6 +238,6 @@ export async function startService(
   }
 }
 
-if (isServiceEntry(import.meta)) {
+if (import.meta.main) {
   await runService(serviceEntry);
 }

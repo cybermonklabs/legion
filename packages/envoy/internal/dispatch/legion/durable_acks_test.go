@@ -1,6 +1,9 @@
+//go:build testhooks
+
 package legion
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -58,7 +61,7 @@ func TestAMessageLetGoAfterItsHoldsWritesAGiveUpLine(t *testing.T) {
 	if !rig.runUntil(func() bool {
 		info = rig.consumerInfo()
 		return info.AckFloor.Stream >= holder && info.NumAckPending == 0 && info.NumPending == 0
-	}, stateMaxHolds*holdAtLeast, time.Minute) {
+	}, stateMaxHolds*holdAtLeast) {
 		t.Fatalf("the message that holds INFRA's read is not acknowledged after %d hand-backs: %+v", len(rig.logRecords(heldLine)), info)
 	}
 
@@ -88,7 +91,7 @@ func TestAMessageAWriteOfTheSettingReleasedWritesAnAckLine(t *testing.T) {
 	daemon.stalls(func() { rig.clock.advance(RequestTimeout) })
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
 	holder := rig.lastStreamSeq()
-	rig.waitFor(time.Minute, func() bool { return rig.handBacksOf()[holder] >= 1 }, func() string {
+	rig.waitFor(func() bool { return rig.handBacksOf()[holder] >= 1 }, func() string {
 		return fmt.Sprintf("the gap's message never went back to the stream holding INFRA's read: %v", rig.logRecords(heldLine))
 	})
 
@@ -97,11 +100,57 @@ func TestAMessageAWriteOfTheSettingReleasedWritesAnAckLine(t *testing.T) {
 		t.Fatalf("point INFRA at the URL its daemon moved to: %v", err)
 	}
 	rig.wakeUp()
-	if !rig.runUntil(rig.finishedThrough(holder), holdAtLeast, time.Minute) {
-		t.Fatalf("the held message is not finished a minute after the write: %+v", rig.consumerInfo())
+	if !rig.runUntil(rig.finishedThrough(holder), holdAtLeast) {
+		t.Fatalf("the held message is not finished after the write: %+v", rig.consumerInfo())
 	}
 	if released := rig.awaitLogRecords(writeReleasedLine, 1); len(released) != 1 || released[0]["streamSeq"] != float64(holder) {
 		t.Fatalf("the releases logged = %v, want one naming the held message at %d", released, holder)
 	}
 	awaitStateAckLines(t, lines, holder, []string{"legion nak 1", "legion ack 2"})
+}
+
+// A message that the database refuses for good calls for a whole read of its project. Where the
+// database refuses for good what that read needs too, nothing of the message is taken and no read is
+// owed for it, so its acknowledgement gives the message up: it writes a give_up line and no ack line.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAMessageWhoseReadTheDatabaseRefusesTooWritesAGiveUpLine(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		readDue bool
+		refuses string
+	}{
+		{"the project's position", true, `
+			alter table legion_settings rename to legion_settings_kept;
+			create view legion_settings as
+				select project, (1 / (length(project) - length(project)))::text as state_url, created_by, updated_at
+				from legion_settings_kept`},
+		{"the record of the owed read", false, `
+			alter table legion_event_cursors add constraint owes_no_read check (cardinality(read_reasons) = 0) not valid`},
+		{"the record of the read", true, `
+			alter table legion_reads add constraint no_more_reads check (false) not valid`},
+	} {
+		//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
+			rig := newIntakeRig(t)
+			daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+			seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+			rig.start()
+			rig.awaitWholeReads(1)
+
+			if _, err := rig.database.Pool.Exec(t.Context(), row.refuses); err != nil {
+				t.Fatalf("make the database refuse %s: %v", row.name, err)
+			}
+			if row.readDue {
+				rig.clock.advance(ReadRetryAfter + time.Second)
+			}
+			rig.publish("INFRA", change(11, "INFRA-1", moved("waitingOn", json.RawMessage(`{"kind":"ask","detail":"\ud800"}`))))
+			awaitStateAckLines(t, lines, rig.lastStreamSeq(), []string{"legion give_up 1"})
+			rig.awaitLogRecords(refusedLine, 1)
+			if reasons := rig.wholeReadReasons("INFRA"); !slices.Equal(reasons, []string{ReadReasonStart}) {
+				t.Errorf("INFRA's recorded whole reads are %v, want the starting read alone", reasons)
+			}
+		})
+	}
 }

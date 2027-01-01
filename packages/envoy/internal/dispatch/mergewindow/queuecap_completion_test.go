@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -471,14 +472,16 @@ func TestReplayCostAtTwoHundredHeads(t *testing.T) {
 	}
 	s := window(prs...)
 	a := answer(s, edges...)
+	// The limit is CPU time on the thread that runs Evaluate, which runs on one goroutine. Other
+	// work on the runner's CPUs makes the wall clock slower, but it does not add to this time.
 	const limit = 500 * time.Millisecond
 	best := time.Duration(1<<63 - 1)
 	for range 3 {
-		start := time.Now()
-		heads := mergewindow.Evaluate(s, a).Heads
-		best = min(best, time.Since(start))
-		if len(heads) != count {
-			t.Fatalf("judged %d heads, want %d", len(heads), count)
+		heads := 0
+		took := cputest.OnThread(func() { heads = len(mergewindow.Evaluate(s, a).Heads) })
+		best = min(best, took)
+		if heads != count {
+			t.Fatalf("judged %d heads, want %d", heads, count)
 		}
 		if best < limit {
 			break
@@ -487,8 +490,8 @@ func TestReplayCostAtTwoHundredHeads(t *testing.T) {
 			break
 		}
 	}
-	t.Logf("%d heads: Evaluate took %s (limit %s)", count, best, limit)
+	t.Logf("%d heads: Evaluate used %s of CPU time on its thread (limit %s)", count, best, limit)
 	if best >= limit {
-		t.Errorf("evaluating %d heads exceeds %s", count, limit)
+		t.Errorf("evaluating %d heads uses %s or more of CPU time", count, limit)
 	}
 }

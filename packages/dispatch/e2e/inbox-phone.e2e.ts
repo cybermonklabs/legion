@@ -12,6 +12,7 @@ import {
   resolveAsk,
   withOpenedAsk,
 } from "./api";
+import { designFindings } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { control } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
@@ -22,6 +23,7 @@ import {
   headControls,
   inboxPane,
   inboxRow,
+  openCardMore,
   paneScroller,
   readingView,
   selectRow,
@@ -30,6 +32,7 @@ import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { inboxRead } from "./pick-writes";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -44,7 +47,10 @@ const session = {
 };
 
 const PHONE_SCREEN = { height: 844, width: 390 };
-const INBOX_READ = /\/api\/v1\/inbox(\?|$)/;
+const SCROLLING_NOTES = 28;
+const LONG_NOTE =
+  "the replay reads the ledger, then the mirror, and each keeps a clock of its own that drifts.";
+const SHORT_NOTE = "the ledger drifts.";
 
 function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
   return locator.evaluate((element) => {
@@ -60,9 +66,7 @@ async function phonePage(user: BrowserContext): Promise<Page> {
 }
 
 function moreControl(page: Page): Locator {
-  return readingView(page)
-    .locator("[data-inbox-reading-bar]")
-    .getByRole("button", { exact: true, name: "More" });
+  return readingView(page).locator("[data-ask-card-head] [data-ask-more]");
 }
 
 async function openPhoneInbox(user: BrowserContext, path = "/", rows = 3): Promise<Page> {
@@ -72,7 +76,10 @@ async function openPhoneInbox(user: BrowserContext, path = "/", rows = 3): Promi
   return page;
 }
 
-async function seedPhoneInbox(): Promise<{
+async function seedPhoneInbox(
+  notes = 9,
+  note = LONG_NOTE
+): Promise<{
   longFirstLine: string;
   longId: string;
   shortId: string;
@@ -85,14 +92,10 @@ async function seedPhoneInbox(): Promise<{
   const short = await createAsk(lease.key, { question: shortQuestion }, session);
   const replay = await createIssue({ project: "CORE", title: "Replay budget" });
   const longFirstLine = "How far back does a replay go, and what does it read first?";
-  const notes = Array.from(
-    { length: 9 },
-    (_, index) =>
-      `Note ${index + 1}: the replay reads the ledger, then the mirror, and each keeps a clock of its own that drifts.`
-  );
+  const noteLines = Array.from({ length: notes }, (_, index) => `Note ${index + 1}: ${note}`);
   const long = await createAsk(
     replay.key,
-    { question: [longFirstLine, ...notes].join("\n\n"), urgency: "high" },
+    { question: [longFirstLine, ...noteLines].join("\n\n"), urgency: "high" },
     session
   );
   const thread = replyRowId(
@@ -103,6 +106,26 @@ async function seedPhoneInbox(): Promise<{
     )
   );
   return { longFirstLine, longId: long.id, shortId: short.id, shortQuestion, thread };
+}
+
+async function expectOwnCheckBoxPresses(page: Page): Promise<void> {
+  const { bottom } = await edges(page.locator("[data-inbox-phone-bar]"));
+  const { top } = await edges(page.locator("[data-inbox-row]").first());
+  expect(top, "the first row begins where the bar ends").toBe(bottom);
+  const checkBoxes = page.locator("[data-inbox-row-head] label");
+  await expect(checkBoxes).toHaveCount(2);
+  const heights = await checkBoxes.evaluateAll((labels) =>
+    labels.map((label) => {
+      const { left, width } = label.getBoundingClientRect();
+      return Array.from({ length: window.innerHeight }, (_, y) =>
+        label.contains(document.elementFromPoint(left + width / 2, y + 0.5))
+      ).filter(Boolean).length;
+    })
+  );
+  expect(
+    Math.min(...heights),
+    `the least height that takes a tap for a row's check box, of ${heights.join(" and ")} px`
+  ).toBeGreaterThanOrEqual(44);
 }
 
 // If this test fails because it is brittle, delete it.
@@ -152,11 +175,81 @@ test("on a phone the Inbox lists its first row and returns focus when Search clo
   }
 });
 
+// SLOW(>=2s): two questions and a thread seeded, then four taps, each after the press audit.
+test("the phone Inbox bar's Open navigation, Search, Close search and Options are 36 px, and each takes a tap in 44 px of its own, as does the check box of each row under it @phone @phone-only", async ({
+  browser,
+}) => {
+  await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice, "/?type=question", 2);
+    const bar = page.locator("[data-inbox-phone-bar]");
+    await expectOwnCheckBoxPresses(page);
+    const tapAboveFace = async (name: string) => {
+      const button = bar.getByRole("button", { exact: true, name });
+      const face = await button.boundingBox();
+      if (face === null) throw new Error(`${name} is not drawn`);
+      expect({ height: face.height, width: face.width }, name).toEqual({ height: 36, width: 36 });
+      expect(await designFindings(page, "[data-inbox-phone-bar]", "presses")).toEqual([]);
+      await page.touchscreen.tap(face.x + face.width / 2, face.y - 3);
+    };
+    await tapAboveFace("Open navigation");
+    await expect(page.getByRole("dialog", { name: "Navigation" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(bar.getByRole("button", { exact: true, name: "Open navigation" })).toBeFocused();
+    await tapAboveFace("Inbox search");
+    await expect(inboxSearchBox(page)).toBeFocused();
+    await tapAboveFace("Close search");
+    await expect(bar.getByRole("button", { exact: true, name: "Inbox search" })).toBeFocused();
+    await tapAboveFace("Inbox options");
+    await expect(page.getByRole("dialog", { name: "Inbox options" })).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two questions and a thread seeded, then the bar read with the search closed and open, and a list without groups.
+test("by touch at 820 px the Inbox bar's Open navigation, Search, Close search and Options are 28 px, and no press area covers another, nor the check box of a row right under the bar", async ({
+  browser,
+}) => {
+  await seedPhoneInbox();
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 1000, width: 820 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto("/?type=question");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
+    const bar = page.locator("[data-inbox-phone-bar]");
+    const expectOwnPresses = async (names: readonly string[]) => {
+      for (const name of names) {
+        const face = await bar.getByRole("button", { exact: true, name }).boundingBox();
+        expect({ height: face?.height, width: face?.width }, name).toEqual({
+          height: 28,
+          width: 28,
+        });
+      }
+      expect(await designFindings(page, "[data-inbox-phone-bar]", "presses")).toEqual([]);
+    };
+    await expectOwnPresses(["Open navigation", "Inbox search", "Inbox options"]);
+    await bar.getByRole("button", { exact: true, name: "Inbox search" }).tap();
+    await expect(inboxSearchBox(page)).toBeFocused();
+    await expectOwnPresses(["Open navigation", "Close search", "Inbox options"]);
+
+    await page.goto("/?type=question&group=none");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
+    await expectOwnCheckBoxPresses(page);
+  } finally {
+    await alice.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("on a phone an opened item's strip hides on scroll and steps through the list @phone @phone-only", async ({
   browser,
 }) => {
-  const seed = await seedPhoneInbox();
+  const seed = await seedPhoneInbox(SCROLLING_NOTES, SHORT_NOTE);
   const alice = await asUser(browser, "alice");
   try {
     const page = await openPhoneInbox(alice);
@@ -244,7 +337,7 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
   try {
     const page = await phonePage(alice);
     const failing = Promise.withResolvers<void>();
-    await page.route(INBOX_READ, async (route) => {
+    await page.route(inboxRead, async (route) => {
       await failing.promise;
       await route.fulfill({
         body: JSON.stringify({ code: "INTERNAL", error: "The Inbox is down." }),
@@ -350,17 +443,18 @@ test("on a phone emptying a search the address brought keeps the search box open
 test("on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only", async ({
   browser,
 }) => {
-  const seed = await seedPhoneInbox();
+  const seed = await seedPhoneInbox(SCROLLING_NOTES, SHORT_NOTE);
   const alice = await asUser(browser, "alice");
   try {
     const page = await openPhoneInbox(alice);
     await selectRow(page, seed.longId);
     const view = readingView(page);
     const strip = view.locator("[data-inbox-reading-bar]");
-    const more = strip.getByRole("button", { exact: true, name: "More" });
+    const more = moreControl(page);
+    const next = strip.getByRole("button", { exact: true, name: "Next item" });
     await expect(paneScroller(page)).toBeFocused();
     await page.keyboard.press("Shift+Tab");
-    await expect(more).toBeFocused();
+    await expect(next, "the strip's last control does not come before the item").toBeFocused();
 
     await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
     await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
@@ -369,7 +463,7 @@ test("on a phone an opened item's strip comes first in the focus order and stays
     await expect(more).toHaveAttribute("aria-expanded", "true");
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     await page.keyboard.press("Tab");
-    await expect(view.locator("[data-inbox-more-menu]")).toBeVisible();
+    await expect(view.locator("[data-ask-more-menu]")).toBeVisible();
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
   } finally {
     await alice.close();
@@ -378,7 +472,7 @@ test("on a phone an opened item's strip comes first in the focus order and stays
 
 // SLOW(>=2s): two questions and a thread seeded, then the keys from the list and the item.
 // If this test fails because it is brittle, delete it.
-test("on a phone f opens the search and h opens More at the question's Snooze @phone @phone-only", async ({
+test("on a phone f opens the search and h focuses the question's Snooze without opening More @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedPhoneInbox();
@@ -402,7 +496,7 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
     await backToList(page);
     await selectRow(page, seed.longId);
     await expect(paneScroller(page)).toBeFocused();
-    await expect(view.locator("[data-inbox-more-menu]")).toBeHidden();
+    await expect(view.locator("[data-ask-more-menu]")).toBeHidden();
     await page.keyboard.press("h");
     await expect(snooze).toBeFocused();
     await expect(snooze).toBeVisible();
@@ -413,7 +507,7 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
 
 // SLOW(>=2s): a question seeded, then its More opened twice under the bar's key.
 // If this test fails because it is brittle, delete it.
-test("on a phone the search bar's key over an open More closes More first, and a Snooze's list in it, and the bar's Escape closes the bar alone with the focus on More @phone @phone-only", async ({
+test("on a phone the search bar's key over an open More closes More first, and a Snooze's list beside it, and the bar's Escape closes the bar alone with the focus back on what it closed @phone @phone-only", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -424,15 +518,18 @@ test("on a phone the search bar's key over an open More closes More first, and a
     const page = await openPhoneInbox(alice, "/", 1);
     await selectRow(page, ask.id);
     const more = moreControl(page);
+    const menu = readingView(page).locator("[data-ask-more-menu]");
     const snooze = readingView(page).locator("[data-inbox-snooze]");
     const list = page.getByRole("listbox", { name: /^Snooze .* options$/ });
     const bar = page.getByRole("dialog", { name: "Search" });
     const mod = await modKey(page);
-    for (const from of ["More", "a Snooze's list in More"] as const) {
-      await more.click();
-      await expect(more).toHaveAttribute("aria-expanded", "true");
+    for (const from of ["More", "a Snooze's list beside More"] as const) {
+      const held = from === "More" ? more : snooze;
       if (from === "More") {
-        await snooze.focus();
+        await more.click();
+        await expect(more).toHaveAttribute("aria-expanded", "true");
+        await expect(menu).toBeVisible();
+        await page.keyboard.press("Tab");
       } else {
         await snooze.click();
         await expect(list).toBeVisible();
@@ -448,76 +545,100 @@ test("on a phone the search bar's key over an open More closes More first, and a
       await page.keyboard.press("Escape");
       await expect(bar, `from ${from}: the bar's Escape left the bar open`).toHaveCount(0);
       await expect(more).toHaveAttribute("aria-expanded", "false");
-      await expect(more, `from ${from}: the bar's Escape left the focus off More`).toBeFocused();
-    }
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): a document's approval requested, then its item's Request changes opened in More.
-// If this test fails because it is brittle, delete it.
-test("on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
-  const requested = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, session));
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await openPhoneInbox(alice, "/", 1);
-    await selectRow(page, requested.ask.id);
-    const head = await headControls(page);
-    const more = moreControl(page);
-    const request = head.getByRole("button", { exact: true, name: "Request changes" });
-    await request.click();
-    const dialog = page.getByRole("dialog", { name: "Request changes" });
-    await expect(dialog.getByLabel("Reason")).toBeFocused();
-
-    await page.keyboard.press("Escape");
-    await expect(dialog, "Escape in Request changes left the dialog open").toHaveCount(0);
-    await expect(more, "Escape in Request changes closed More").toHaveAttribute(
-      "aria-expanded",
-      "true"
-    );
-    await expect(readingView(page).locator("[data-inbox-more-menu]")).toBeVisible();
-    await expect(request, "the dialog's Escape left the focus off Request changes").toBeFocused();
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): a document's approval requested, then two dialogs opened from More and closed.
-// If this test fails because it is brittle, delete it.
-test("on a phone the approval chip and Request changes, pressed in More as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
-  const requested = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, session));
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await openPhoneInbox(alice, "/", 1);
-    await selectRow(page, requested.ask.id);
-    const head = await headControls(page);
-    const openers = [
-      [head.getByRole("button", { name: /^Awaiting approval/ }), "Reviews"],
-      [head.getByRole("button", { exact: true, name: "Request changes" }), "Request changes"],
-    ] as const;
-    for (const [opener, name] of openers) {
-      await opener.evaluate((button) =>
-        button.addEventListener("mousedown", (event) => event.preventDefault())
-      );
-      await opener.click();
-      const dialog = page.getByRole("dialog", { name });
-      await expect(dialog).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(dialog).toHaveCount(0);
       await expect(
-        opener,
-        `${name}'s Escape left the focus off the control that opened it`
+        held,
+        `from ${from}: the bar's Escape left the focus off the control it closed`
       ).toBeFocused();
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a document's approval requested, then its item's Request changes opened in the foot.
+// If this test fails because it is brittle, delete it.
+test("on a phone Escape in the reason box Request changes opens keeps it with the reader, and its Cancel closes it alone with the focus on Request changes @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+  const requested = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, session));
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice, "/", 1);
+    await selectRow(page, requested.ask.id);
+    const foot = readingView(page).locator("[data-held-foot]");
+    const request = foot.getByRole("button", { exact: true, name: "Request changes" });
+    await request.click();
+    const reason = foot.getByRole("textbox", { name: "Reason (required)" });
+    await expect(reason).toBeFocused();
+
+    await page.keyboard.press("Escape");
+    await expect(reason, "Escape in the reason box took the box away").toBeVisible();
+    await expect(reason, "Escape in the reason box took the focus off it").toBeFocused();
+    await expect(
+      readingView(page),
+      "Escape in the reason box took the reader off the item"
+    ).toHaveAttribute("data-inbox-reading-row", requested.ask.id);
+
+    await foot.getByRole("button", { exact: true, name: "Cancel" }).click();
+    await expect(reason, "the reason box's Cancel left the box open").toHaveCount(0);
+    await expect(
+      readingView(page),
+      "the reason box's Cancel took the reader off the item"
+    ).toHaveAttribute("data-inbox-reading-row", requested.ask.id);
+    await expect(
+      request,
+      "the reason box's Cancel left the focus off Request changes"
+    ).toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a document's approval requested, then two of its card's controls pressed and closed.
+// If this test fails because it is brittle, delete it.
+test("on a phone Reviews in More and Request changes in the foot, pressed as Safari presses them, get the focus back when what they open closes @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+  const requested = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, session));
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice, "/", 1);
+    await selectRow(page, requested.ask.id);
+    const more = moreControl(page);
+    const foot = readingView(page).locator("[data-held-foot]");
+
+    await more.click();
+    const reviews = readingView(page).locator("[data-ask-more-menu] [data-ask-reviews]");
+    await reviews.evaluate((button) =>
+      button.addEventListener("mousedown", (event) => event.preventDefault())
+    );
+    await reviews.click();
+    const dialog = page.getByRole("dialog", { name: "Reviews" });
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(
+      more,
+      "Reviews' Escape left the focus off the control that opened it"
+    ).toBeFocused();
+
+    const request = foot.getByRole("button", { exact: true, name: "Request changes" });
+    await request.evaluate((button) =>
+      button.addEventListener("mousedown", (event) => event.preventDefault())
+    );
+    await request.click();
+    const reason = foot.getByRole("textbox", { name: "Reason (required)" });
+    await expect(reason).toBeVisible();
+    await foot.getByRole("button", { exact: true, name: "Cancel" }).click();
+    await expect(reason).toHaveCount(0);
+    await expect(
+      request,
+      "the reason box's Cancel left the focus off the control that opened it"
+    ).toBeFocused();
   } finally {
     await alice.close();
   }
@@ -538,10 +659,10 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
 
     await selectRow(page, last);
     const view = readingView(page);
-    const card = view.getByTestId(`ask-${last}`);
+    const card = view.locator(`[data-ask-card="${last}"]`);
     await card.locator("[data-ask-answer]").fill("Only on a cold start.");
     await resolveAsk(last, { kind: "retracted", reason: "Answered on another issue." }, session);
-    await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
+    await expect(card.locator("[data-ask-head-status] [data-ask-state]")).toHaveText("Retracted");
     await expect(view).toHaveAttribute("data-inbox-reading-row", last);
 
     const strip = view.locator("[data-inbox-reading-bar]");
@@ -569,13 +690,25 @@ test("the phone Inbox More menu taller than its box makes no unnamed Tab stop @f
     await page.setViewportSize(SHORT_PHONE_SCREEN);
     await selectRow(page, seed.shortId);
     const controls = await headControls(page);
-    const menu = readingView(page).locator("[data-inbox-more-menu]");
+    const menu = await openCardMore(controls);
     await expect(menu, "More's panel is not drawn").toBeVisible();
     await expect(
-      controls.getByRole("link", { exact: true, name: "Open page" }),
+      menu.getByRole("menuitem", { exact: true, name: "Open page" }),
       "More's panel does not hold the question's controls"
     ).toHaveCount(1);
-    await expectRunsPast(menu, "More's panel at 320 by 180", { axis: "y" });
+    expect(
+      await menu.evaluate((panel) => {
+        const column = panel.closest('[data-testid="inbox-pane-scroller"]');
+        return (
+          column !== null &&
+          panel.getBoundingClientRect().bottom > column.getBoundingClientRect().bottom
+        );
+      }),
+      "More's panel at 320 by 180 is not taller than the room the reading column gives it"
+    ).toBe(true);
+    await expectRunsPast(paneScroller(page), "the reading column with More open at 320 by 180", {
+      axis: "y",
+    });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "phone Inbox More at 320 by 180": stops });
@@ -597,8 +730,9 @@ test("on a phone a marked question another session withdraws takes the selection
     await inboxRow(page, seed.shortId).getByRole("checkbox").check();
     await expect(bar).toContainText("1 selected");
     await selectRow(page, seed.longId);
-    await expect(readingView(page).locator("[data-inbox-reading-bar]")).toHaveCount(0);
-    const more = bar.getByRole("button", { exact: true, name: "More" });
+    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+    await expect(strip).toHaveCount(0);
+    const more = bar.getByRole("button", { exact: true, name: "More selection actions" });
     await more.focus();
     await expect(more).toBeFocused();
     const offsets = await scrollOffsets(page);
@@ -612,7 +746,11 @@ test("on a phone a marked question another session withdraws takes the selection
     await expect(inboxRow(page, seed.shortId)).toHaveCount(0);
     await expect(bar).toHaveCount(0);
     await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", seed.longId);
-    await expect(moreControl(page), "the bar's going drew no strip with its More").toBeVisible();
+    await expect(strip, "the bar's going drew no strip").toBeVisible();
+    await expect(
+      strip.getByRole("button", { exact: true, name: "Next item" }),
+      "the strip came back without the item's controls"
+    ).toBeVisible();
     await expectStillOnBody(page, offsets, before, "the selection bar went with the withdrawn row");
   } finally {
     await alice.close();
@@ -655,7 +793,7 @@ test("on a phone a marked question another session withdraws while the reader's 
     try {
       expect(committed.ok(), "SETUP: the server committed the held Reply").toBe(true);
       await expect(send, "SETUP: the Reply is out").toHaveText("Sending…");
-      const more = bar.getByRole("button", { exact: true, name: "More" });
+      const more = bar.getByRole("button", { exact: true, name: "More selection actions" });
       for (let pressed = 0; pressed < 80 && !(await holdsFocus(more)); pressed += 1) {
         await page.keyboard.press("Shift+Tab");
       }
@@ -674,9 +812,11 @@ test("on a phone a marked question another session withdraws while the reader's 
       await expect(inboxRow(page, question.id)).toHaveCount(0);
       await expect(bar, "SETUP: the withdrawal took the selection bar away").toHaveCount(0);
       await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", thread);
+      const strip = readingView(page).locator("[data-inbox-reading-bar]");
+      await expect(strip, "SETUP: the bar's going drew no strip").toBeVisible();
       await expect(
-        moreControl(page),
-        "SETUP: the bar's going drew no strip with its More"
+        strip.getByRole("button", { exact: true, name: "Next item" }),
+        "SETUP: the strip came back without the item's controls"
       ).toBeVisible();
       await expect(send, "SETUP: the Reply is still out as the bar goes").toHaveText("Sending…");
       await frameAndTask(page);

@@ -616,7 +616,7 @@ if (settings.phase !== "patches") {
     const written = changed.filter(({ label }) => (verdicts.get(label)?.write ?? "") === "");
     console.log(`  pmdoc.Parse refuses ${changed.length - stored.length} of ${changed.length}`);
     console.log(
-      `  pmdoc.ParseForWrite refuses ${changed.length - written.length} of ${changed.length}`
+      `  pmdoc.ParseWritten refuses ${changed.length - written.length} of ${changed.length}`
     );
     const first = changed[0];
     console.log(`  the first of them, ${first.label}: ${verdicts.get(first.label)?.parse}`);

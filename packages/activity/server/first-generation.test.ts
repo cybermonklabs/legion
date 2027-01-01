@@ -16,7 +16,7 @@ import type { Sources } from "./sources/types";
 import { superviseWriter } from "./writer-process";
 
 const temp = temporaryDirectories("activity-first-generation", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
 
 const caller = { "Tailscale-User-Login": "reader@example.invalid" };

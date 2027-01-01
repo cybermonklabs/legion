@@ -59,7 +59,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 			claimed <- rig.claimUnder(keepHandoverRole, keepHandoverHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 		})
 		deps.Publisher = row.keeps
-	}, row.probes.setOutboxWithHoldClock, envoybustest.WithWindowClock(row.probes))
+	}, row.probes.setOutboxWithHoldClock(t), envoybustest.WithWindowClock(row.probes))
 	waitFor(t, "the first process taking the publisher hold", row.held.outbox.Publishing)
 	row.working = startProcess(t, "working", storetest.SecondProcess(t, rig.database), url, counter)
 

@@ -429,7 +429,7 @@ export function Inspector({
         </span>
       </header>
       <Tabs defaultValue={initialTab}>
-        <TabList aria-label="Inspector view" activateOnFocus={false} className="ins-tabs">
+        <TabList aria-label="Inspector view" className="ins-tabs">
           <Tab value="summary">Summary</Tab>
           <Tab value="time">Time split</Tab>
           {group.kind === "issue" && <Tab value="events">Events</Tab>}

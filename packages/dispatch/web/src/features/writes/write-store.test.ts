@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_LOGIN_CHANGED,
+  IDEMPOTENCY_KEY_TTL_MS,
+} from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -164,7 +167,10 @@ const spec = new File(["spec body"], "spec.md", { type: "text/markdown" });
 const once = new File(["spec body"], "once.bin", { type: "application/octet-stream" });
 
 const unavailable = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
-const verdict = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
+const verdict = new ApiError(409, {
+  code: "STATUS_REFUSED",
+  error: "the status cannot change now",
+});
 
 function storeOf(tab = keptTab(), login = "alice", files = memoryFiles()) {
   return {
@@ -453,9 +459,9 @@ test("a write survives a reload and resumes once, PUT included, and an old one c
     const tab = keptTab();
     const send = spyOn(api, "send").mockResolvedValue({ key: "CORE-1" } as never);
     const put: WriteRequest = {
-      body: { until: "2026-11-01T00:00:00Z" },
+      body: { restricted: true },
       method: "PUT",
-      path: "/api/v1/asks/ask-1/snooze",
+      path: "/api/v2/projects/CORE/access",
     };
     const before = new Writes(signedIn(), tab.page(), memoryFiles());
     try {
@@ -465,7 +471,7 @@ test("a write survives a reload and resumes once, PUT included, and an old one c
         .run({
           detail: null,
           kind: plainWrite,
-          label: "Ask snoozed",
+          label: "CORE restricted to its members",
           method: "PUT",
           presentation: "indicator",
           write: attemptOf(put, hang),
@@ -774,6 +780,92 @@ test("an upload's file survives a reload and the upload resumes with it", async 
   });
 });
 
+test.each([
+  { during: "another person's sign-in", steps: (writes: Writes) => writes.signedIn("bob") },
+  {
+    during: "another person's sign-in and a lapse",
+    steps: (writes: Writes) => {
+      writes.signedIn("bob");
+      writes.signedIn(undefined);
+    },
+  },
+  {
+    during: "another person's sign-in and the return of its own",
+    steps: (writes: Writes) => {
+      writes.signedIn("bob");
+      writes.signedIn("alice");
+    },
+  },
+  { during: "this page's sign-out", steps: (writes: Writes) => writes.signedOut("alice") },
+  { during: "another tab's sign-out", steps: (writes: Writes) => writes.dropLogin("alice") },
+  {
+    during: "a refusal that says another person is signed in",
+    steps: (writes: Writes) =>
+      statusWrite(writes, () =>
+        Promise.reject(new ApiError(409, { code: DISPATCH_LOGIN_CHANGED, error: "bob is here" }))
+      ).catch(() => undefined),
+  },
+])(
+  "a kept upload whose file is read during $during is dropped, and its person's next sign-in does not send it",
+  async ({ steps }) => {
+    await onFakeClock(async () => {
+      const { after, files, key, read, send, tab } = await uploadBeingRead();
+      try {
+        await steps(after);
+        read.resolve(spec);
+        await settle();
+        expect(after.rows()).toEqual([]);
+        expect(tab.kept(key)).toBeUndefined();
+        expect(files.rows.has(key)).toBe(false);
+        after.signedIn("alice");
+        await settle();
+        expect(send).not.toHaveBeenCalled();
+      } finally {
+        send.mockRestore();
+        tab.close();
+      }
+    });
+  }
+);
+
+test("a kept upload whose file is read during a lapse waits, and its person's next sign-in sends it", async () => {
+  await onFakeClock(async () => {
+    const { after, key, read, send, tab } = await uploadBeingRead();
+    try {
+      after.signedIn(undefined);
+      read.resolve(spec);
+      await settle();
+      expect(after.rows().map((write) => [write.login, write.status])).toEqual([
+        ["alice", "queued"],
+      ]);
+      expect(tab.kept(key)).toBeDefined();
+      expect(send).not.toHaveBeenCalled();
+      after.signedIn("alice");
+      await settle();
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+async function uploadBeingRead() {
+  const send = spyOn(api, "send").mockResolvedValue({ artifact: {}, version: {} } as never);
+  const tab = keptTab();
+  const files = memoryFiles();
+  const read = Promise.withResolvers<File | undefined>();
+  const before = new Writes(signedIn(), tab.page(), files);
+  void uploadWrite(before, spec, () => Promise.withResolvers<never>().promise).catch(() => {});
+  await settle();
+  const key = row(before)?.key ?? "";
+  expect(tab.kept(key)).toBeDefined();
+  const after = new Writes(signedIn(), tab.page(), { ...files, get: () => read.promise });
+  after.signedIn("alice");
+  after.resume("alice");
+  return { after, files, key, read, send, tab };
+}
+
 function sentDeleteCount(body: unknown): unknown {
   if (body instanceof FormData) return body.get("delete_count");
   return typeof body === "object" && body !== null && "delete_count" in body
@@ -1056,6 +1148,130 @@ test("a retried upload whose file is not kept moves its key and is kept nowhere"
       expect(tab.kept(next)).toBeUndefined();
       expect(files.rows.has(old)).toBe(false);
       expect(files.rows.has(next)).toBe(false);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
+test("a row says whether the tab stores it, which is whether a reload brings it back", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const files = heldFiles();
+    const before = new Writes(signedIn(), tab.page(), files);
+    const send = spyOn(api, "send").mockImplementation(
+      () => Promise.withResolvers<never>().promise
+    );
+    const setItem = tab.storage.setItem;
+    tab.storage.setItem = (name, value) => {
+      if (value.includes("Too large to store")) throw new Error("QuotaExceededError");
+      setItem(name, value);
+    };
+    const out = (label: string, stored?: false) =>
+      void before
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label,
+          presentation: "indicator",
+          request: { ...patch },
+          stored,
+        })
+        .catch(() => {});
+    const stored = () =>
+      before
+        .rows()
+        .filter((write) => write.stored)
+        .map((write) => write.label);
+    try {
+      out("Stored");
+      out("Never stored", false);
+      out("Too large to store");
+      for (const name of ["stored.md", "refused.md"]) {
+        const file = new File(["body"], name);
+        void uploadWrite(before, file, () => Promise.reject(verdict)).catch(() => {});
+      }
+      await settle();
+      expect(before.rows()).toHaveLength(5);
+      expect(stored()).toEqual(["Stored"]);
+
+      const [first = "", second = ""] = files.pending();
+      await files.release(first);
+      await files.release(second, false);
+      await settle();
+      expect(before.rows()).toHaveLength(5);
+      expect(stored()).toEqual(["Stored", "Upload of stored.md"]);
+
+      const after = new Writes(signedIn(), tab.page(), files);
+      after.resume("alice");
+      await settle();
+      expect(after.rows().map((write) => write.label)).toEqual(stored());
+      expect(after.rows().map((write) => write.stored)).toEqual([true, true]);
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+test("an upload whose file is stored after the session ended does not say that the tab stores it, as a new page cannot send it", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const files = heldFiles();
+    const writes = new Writes(signedIn(), tab.page(), files);
+    const marks = () => writes.rows().map(({ label, stored }) => ({ label, stored }));
+    try {
+      const file = new File(["body"], "late.md");
+      void uploadWrite(writes, file, () => Promise.withResolvers<never>().promise).catch(() => {});
+      await settle();
+      writes.signedIn(undefined);
+      const [key = ""] = files.pending();
+      await files.release(key);
+      await settle();
+      expect(marks()).toEqual([{ label: "Upload of late.md", stored: false }]);
+
+      const after = new Writes(signedIn(), tab.page(), files);
+      after.resume("alice");
+      await settle();
+      expect(after.rows()).toEqual([]);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
+test("a change that a later one replaced no longer says that the tab stores it", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const writes = new Writes(signedIn(), tab.page(), heldFiles());
+    const numbered = defineWriteKind<number>({
+      kept: (value): value is number => typeof value === "number",
+      name: "numbered",
+      outdates: ({ detail: later }, { detail: earlier }) => earlier < later,
+    });
+    const change = (detail: number, write: () => Promise<unknown>) =>
+      void writes
+        .run({
+          detail,
+          kind: numbered,
+          label: `Change ${detail}`,
+          request: { ...patch },
+          presentation: "indicator",
+          write,
+        })
+        .catch(() => {});
+    const marks = () => writes.rows().map(({ label, stored }) => ({ label, stored }));
+    try {
+      change(1, () => Promise.reject(new SendStoppedError()));
+      await settle();
+      expect(marks()).toEqual([{ label: "Change 1", stored: true }]);
+      const [key = ""] = writes.rows().map((write) => write.key);
+      expect(tab.kept(key)).toBeDefined();
+
+      change(2, () => Promise.resolve({}));
+      await settle();
+      expect(tab.kept(key)).toBeUndefined();
+      expect(marks()).toEqual([{ label: "Change 1", stored: false }]);
     } finally {
       tab.close();
     }
@@ -1778,7 +1994,7 @@ test("a resent DELETE answered 404 lands", async () => {
     const { writes } = storeOf();
     const remove: WriteRequest = {
       method: "DELETE",
-      path: "/api/v1/projects/CORE/architecture-sources/legion/arch",
+      path: "/api/v2/projects/CORE/architecture-sources/legion/arch",
     };
     const landed = resentToNothing(writes, remove);
     await tick(1_500);
@@ -1807,17 +2023,21 @@ test("a resent DELETE that goes under its key is refused by a 404, since its key
 const forbidden = (beforeKey: boolean) =>
   new ApiError(403, { code: "FORBIDDEN", error: "not yours" }, undefined, undefined, beforeKey);
 
-test("only a send that got no answer leaves a write open, and only a refusal from before its key was looked up keeps it open", async () => {
+test("a write stays open after a send that got no answer, until a handler refuses it under its key, and after an answer that its key is another write's", async () => {
   await onFakeClock(async () => {
     const slowDown = new ApiError(429, { code: "RATE_LIMITED", error: "slow down" });
+    const keyReused = () =>
+      new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
     const cases = [
-      { answers: [dropped(), forbidden(true)], open: true },
-      { answers: [dropped(), forbidden(false)], open: false },
-      { answers: [unavailable, forbidden(true)], open: true },
-      { answers: [slowDown, forbidden(true)], open: false },
-      { answers: [slowDown, dropped(), forbidden(true)], open: true },
-    ];
-    for (const { answers, open } of cases) {
+      { answers: [dropped(), forbidden(true)], unseen: "under-key" },
+      { answers: [dropped(), forbidden(false)], unseen: undefined },
+      { answers: [unavailable, forbidden(true)], unseen: "under-key" },
+      { answers: [slowDown, forbidden(true)], unseen: undefined },
+      { answers: [slowDown, dropped(), forbidden(true)], unseen: "under-key" },
+      { answers: [keyReused()], unseen: "elsewhere" },
+      { answers: [dropped(), keyReused()], unseen: "elsewhere" },
+    ] as const;
+    for (const { answers, unseen } of cases) {
       const { writes } = storeOf();
       const left = [...answers];
       const ended = statusWrite(writes, () => Promise.reject(left.shift())).catch(
@@ -1825,8 +2045,9 @@ test("only a send that got no answer leaves a write open, and only a refusal fro
       );
       await tick(10_000);
       expect(left).toEqual([]);
-      expect(refusedByDispatch(await ended), JSON.stringify(answers)).toBe(!open);
-      expect(row(writes)?.unseen).toBe(open ? "under-key" : undefined);
+      const refused = refusedByDispatch(await ended);
+      expect(refused, JSON.stringify(answers)).toBe(unseen === undefined);
+      expect(row(writes)?.unseen).toBe(unseen);
     }
   });
 });

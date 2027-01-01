@@ -81,7 +81,7 @@ func newGitHub(t *testing.T) (*githubapp.Client, *gitHub) {
 func poll(t *testing.T, client *githubapp.Client, pool *store.Pool, path string) string {
 	t.Helper()
 	response := httptest.NewRecorder()
-	githubapi.ProxyREST(response, httptest.NewRequest(http.MethodGet, githubapi.Prefix+path, nil), client, githubfacts.Store{DB: pool})
+	githubapi.ProxyREST(response, httptest.NewRequest(http.MethodGet, githubapi.Prefix+path, nil), client, githubfacts.Store{DB: pool}, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status %d body %s, want 200", path, response.Code, response.Body.String())
 	}
@@ -201,6 +201,23 @@ func TestAPollOfAHeadWholeInTheCIRecordMakesNoGitHubCall(t *testing.T) {
 	}
 	wantAnswer(t, "the second page of check runs", poll(t, client, database.Pool, "repos/acme/web/commits/"+headSHA+"/check-runs?per_page=2&page=2"), `{"check_runs":[`+scanRun+`]}`)
 	wantGitHubReads(t, fake, 0, "the CI record holds the head whole")
+}
+
+func TestAHeadNamedInUppercaseIsAnsweredFromTheCIRecord(t *testing.T) {
+	t.Parallel()
+	for format, sha := range map[string]string{"SHA-1": headSHA, "SHA-256": strings.Repeat("0123abcd", 8)} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			cieventstest.New(t, database.Pool).Head(cieventstest.Run{Repo: "acme/web", SHA: sha, Name: "build", ID: 3, SuiteID: 6, Conclusion: "success"})
+			cieventstest.ServeForTest(t, database.Pool)
+			client, fake := newGitHub(t)
+			upper := strings.ToUpper(sha)
+			wantAnswer(t, "the check runs", poll(t, client, database.Pool, "repos/acme/web/commits/"+upper+"/check-runs"), `{"check_runs":[`+buildRun+`]}`)
+			wantAnswer(t, "the workflow runs", poll(t, client, database.Pool, "repos/acme/web/actions/runs?head_sha="+upper), `{"total_count":1,"workflow_runs":[`+ciWorkflow+`]}`)
+			wantGitHubReads(t, fake, 0, "the CI record holds the head whole")
+		})
+	}
 }
 
 func TestACIEventChangesTheNextPollsAnswer(t *testing.T) {
