@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -128,7 +127,6 @@ type EventStreamRelay struct {
 	deps     RelayDeps
 	lifetime context.Context
 
-	dial                  func(ctx context.Context) (*pgx.Conn, error)
 	coalesce, gapFallback time.Duration
 	clock                 clock.Clock
 	lagEvery              time.Duration
@@ -240,7 +238,7 @@ func (r *EventStreamRelay) join(ctx context.Context, subscribeLocked func(g *rel
 		if err != nil {
 			return fmt.Errorf("read the event stream relay's cursor: %w", err)
 		}
-		if !r.running.Begin(2) {
+		if !r.running.Begin(1) {
 			return r.deps.ShuttingDown
 		}
 		subscribeLocked(r.startLocked(log, cursor, cursorAt))
@@ -274,22 +272,9 @@ func (r *EventStreamRelay) startLocked(log string, cursor int64, cursorAt time.T
 		cursor:    cursor,
 		cursorAt:  cursorAt,
 	}
-	dial := r.dial
-	if dial == nil {
-		dial = func(ctx context.Context) (*pgx.Conn, error) {
-			return r.deps.Pool.Dedicated(ctx, store.RelayListenerApplicationName)
-		}
-	}
-	listener := &pglisten.Listener{
-		Owner:       "dispatch",
-		Dial:        dial,
-		Channels:    []string{EventsChannel},
-		Clock:       r.clock,
-		OnConnected: g.onConnected,
-		OnNotify:    g.onNotify,
-	}
-	go func() { defer r.running.Done(); listener.Run(runCtx) }()
+	signal(g.wake)
 	go func() { defer r.running.Done(); r.run(runCtx, g) }()
+	r.hooks.runWakes(runCtx, &r.running)
 	r.generation = g
 	return g
 }
@@ -317,7 +302,8 @@ func (r *EventStreamRelay) endLocked(g *relayGeneration) {
 	g.committed.CloseAll()
 }
 
-// Wake has the relay read the log now, where a subscriber is open.
+// Wake has the relay read the log now, where a subscriber is open. The relay listens for no
+// notification, so its process calls Wake after each commit (LogWaker).
 func (r *EventStreamRelay) Wake() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -325,10 +311,6 @@ func (r *EventStreamRelay) Wake() {
 		signal(r.generation.wake)
 	}
 }
-
-func (g *relayGeneration) onNotify(_, _ string) { signal(g.wake) }
-
-func (g *relayGeneration) onConnected() { signal(g.wake) }
 
 func (r *EventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 	timers := cmp.Or[clock.Clock](r.clock, clock.Real())
