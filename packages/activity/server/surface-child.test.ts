@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -148,13 +148,6 @@ if (process.argv[2] === "--surface") {
     );
     const files = await buildServer(join(directory, "bundle"), entry);
     const [service = "", launcher = ""] = files;
-    const executable = join(directory, "service");
-    const compile = Bun.spawnSync({
-      cmd: [process.execPath, "build", ...files, "--compile", "--outfile", executable],
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect([compile.exitCode, compile.stderr.toString()]).toEqual([0, ""]);
     async function run(cmd: string[]) {
       const child = Bun.spawn({ cmd, cwd: "/", stdout: "pipe", stderr: "pipe" });
       const [printed, errors, code] = await Promise.all([
@@ -164,8 +157,50 @@ if (process.argv[2] === "--surface") {
       ]);
       return { printed, errors, code };
     }
-    for (const cmd of [[process.execPath, service], [executable]]) {
-      const { printed, errors, code } = await run(cmd);
+    const executable = join(directory, "service");
+    async function compileAndRun() {
+      const compile = Bun.spawn({
+        cmd: [process.execPath, "build", ...files, "--compile", "--outfile", executable],
+        stdout: "ignore",
+        stderr: "pipe",
+      });
+      const [errors, code] = await Promise.all([
+        new Response(compile.stderr).text(),
+        compile.exited,
+      ]);
+      expect([code, errors]).toEqual([0, ""]);
+      return run([executable]);
+    }
+    // Each fault gets its own copy of the build, so that the four runs go at once.
+    async function copyBuild(name: string, launcherScript?: string) {
+      const copy = {
+        service: join(directory, name, basename(service)),
+        launcher: join(directory, name, basename(launcher)),
+      };
+      await Bun.write(copy.service, Bun.file(service));
+      if (launcherScript !== undefined) await Bun.write(copy.launcher, launcherScript);
+      return copy;
+    }
+    const gone = await copyBuild("gone");
+    const throwing = await copyBuild(
+      "throwing",
+      `import { parentPort } from "node:worker_threads";
+parentPort.on("message", () => {
+  parentPort.postMessage({ type: "started", pid: process.pid });
+  throw new Error("planted launcher fault");
+});
+`
+    );
+    const [script, compiled, unchecked, thrown] = await Promise.all([
+      run([process.execPath, service]),
+      compileAndRun(),
+      run([process.execPath, gone.service, "--unchecked"]),
+      run([process.execPath, throwing.service, "--unchecked"]),
+    ]);
+    for (const [cmd, { printed, errors, code }] of [
+      [[process.execPath, service], script],
+      [[executable], compiled],
+    ] as const) {
       expect([cmd, code, errors]).toEqual([cmd, 0, ""]);
       expect(
         printed
@@ -174,25 +209,13 @@ if (process.argv[2] === "--surface") {
           .map((line) => JSON.parse(line))
       ).toEqual([{ mode: ["--surface", "probe"] }, { exited: expect.any(Number) }]);
     }
-    await rm(launcher);
-    const unchecked = await run([process.execPath, service, "--unchecked"]);
     expect([unchecked.code, JSON.parse(unchecked.printed)]).toEqual([
       0,
       { rejected: true, exited: 1 },
     ]);
-    expect(unchecked.errors).toContain(`The surface launcher's worker failed ${launcher}`);
-    await Bun.write(
-      launcher,
-      `import { parentPort } from "node:worker_threads";
-parentPort.on("message", () => {
-  parentPort.postMessage({ type: "started", pid: process.pid });
-  throw new Error("planted launcher fault");
-});
-`
-    );
-    const thrown = await run([process.execPath, service, "--unchecked"]);
+    expect(unchecked.errors).toContain(`The surface launcher's worker failed ${gone.launcher}`);
     expect([thrown.code, JSON.parse(thrown.printed)]).toEqual([0, { rejected: false, exited: 1 }]);
-    expect(thrown.errors).toContain(`The surface launcher's worker failed ${launcher}`);
+    expect(thrown.errors).toContain(`The surface launcher's worker failed ${throwing.launcher}`);
     expect(thrown.errors).toContain("planted launcher fault");
     expect(thrown.errors).not.toContain("could not run");
   }
