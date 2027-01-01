@@ -21,7 +21,7 @@ var (
 	taskTextBodyLimit = core.BodyLimitOf(taskTextRequestBytes, core.Errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", taskTextRequestBytes))
 
 	errTaskTextMissing = core.Errorf(apicode.TaskTextMissing, "the launch has no saved task text: its daemon sends the worker the text itself")
-	errTaskTextStale   = core.Errorf(apicode.RunReportConflict, "the task text was written from a plan or from review inputs that this launch does not have now")
+	errTaskTextStale   = core.Errorf(apicode.RunReportConflict, report.TaskTextStale)
 )
 
 func bindTaskText(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt string, number int64,

@@ -188,7 +188,7 @@ func (w *workflowRuntime) bindTaskText(ctx context.Context, client dispatch.Task
 	if err != nil {
 		var refused *dispatch.Error
 		if errors.As(err, &refused) && refused.Status == http.StatusConflict && refused.Code == "RUN_REPORT_CONFLICT" &&
-			refused.Message == "the task text was written from a plan or from review inputs that this launch does not have now" {
+			refused.Message == report.TaskTextStale {
 			clearErr := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, `update task_agent_launches set prepared_task_brief = null
 					where binding_id = $1::uuid and prepared_task_brief = $2::jsonb`, launch.BindingID, binding.TaskText)
