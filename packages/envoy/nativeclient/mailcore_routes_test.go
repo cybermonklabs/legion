@@ -361,7 +361,7 @@ func TestMailCore_FO24_NoConnectionEndsAPauseAfterChanged(t *testing.T) {
 			}
 			w.list = nil
 			w.c.disconnect()
-			w.c.connect(run.context, []string{"P", "Q"}, run.isRenewed, w.now)
+			w.c.connect(run.context, holding([]string{"P", "Q"}), run.isRenewed, w.now)
 			w.pump()
 			if waits := w.list == nil; waits != run.waits {
 				t.Fatalf("on the new connection %+v goes, want the list to wait %t", w.list, run.waits)
@@ -375,7 +375,7 @@ func TestMailCore_RI1_ATokenThatNobodyAskedForBringsNoList(t *testing.T) {
 	w := signedCore(t)
 	w.list = nil
 	w.c.disconnect()
-	w.c.connect("ours", []string{"P", "Q"}, true, w.now)
+	w.c.connect("ours", holding([]string{"P", "Q"}), true, w.now)
 	w.pump()
 	if w.list != nil {
 		t.Fatalf("under the same rights %+v goes for a token that nobody asked for", w.list)
