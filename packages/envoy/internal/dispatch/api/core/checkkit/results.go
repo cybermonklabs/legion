@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -206,6 +207,7 @@ func (s *Server) DiscoverIssueChecks(
 		if gate != nil {
 			live.gateHeads = gate.Heads
 		}
+		ctx = store.WithBackgroundPass(ctx)
 		reader.learn(ctx, checks)
 		if finishLearning != nil {
 			finishLearning()

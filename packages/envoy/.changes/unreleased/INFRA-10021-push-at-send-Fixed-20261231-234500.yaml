@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The title, question, count and waiting list of a push notification come from one read, made just before it is sent.
+  A question that was answered in the meantime, or that the person may no longer see, is not in it.
+time: 2026-12-31T23:45:00Z
+custom:
+  Issue: INFRA-10021

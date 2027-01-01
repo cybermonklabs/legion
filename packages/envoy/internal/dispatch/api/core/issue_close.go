@@ -208,11 +208,35 @@ func (c *IssueCloseRequest) NeedsManagingParent() bool {
 	return c != nil && c.parentOnly
 }
 
+// Admit reads the close stored under the request's ID, checks that writer may make the close, and
+// refuses a request_id reused for another close. It returns the stored close when there is one; the
+// caller decides whether it answers the request or is judged again (RefusedForChecks).
+func (c *IssueCloseRequest) Admit(ctx context.Context, q Queryer, writer IssueWriter, key, project string, parent *string) (IssueCloseRecord, bool, error) {
+	held, found, err := c.ReadHeld(ctx, q, key)
+	if err != nil {
+		return IssueCloseRecord{}, false, err
+	}
+	if err := c.Authorize(ctx, q, writer, key, project, parent, held, found); err != nil {
+		return IssueCloseRecord{}, false, err
+	}
+	if !found {
+		return IssueCloseRecord{}, false, nil
+	}
+	if err := c.RefuseChangedRequest(held); err != nil {
+		return IssueCloseRecord{}, false, err
+	}
+	return held, true, nil
+}
+
+func (c *IssueCloseRequest) AlreadyClosed(before model.Issue) bool {
+	return before.Status == "done" && (c.Reason == "" || c.Expected == int64(before.LastSeq))
+}
+
 func (c *IssueCloseRequest) Authorize(ctx context.Context, q Queryer, writer IssueWriter, key, project string, parent *string, held IssueCloseRecord, found bool) error {
 	if !c.parentOnly || found && held.Actor == c.Actor && provesManagingCloseSession(writer, project) {
 		return nil
 	}
-	return authorizeManagingParentClose(ctx, q, writer, key, project, parent)
+	return authorizeManagingParentClose(ctx, q, writer, key, project, parent, c.Reason != "")
 }
 
 var ErrCloseRequestAnswered = errors.New("another copy of the close request already answered it")
@@ -225,23 +249,11 @@ func (c *IssueCloseRequest) AuthorizeAgain(ctx context.Context, q Queryer, write
 	} else if err != nil {
 		return err
 	}
-	held, found, err := c.ReadHeld(ctx, q, key)
+	held, found, err := c.Admit(ctx, q, writer, key, project, parent)
 	if err != nil {
 		return err
 	}
-	if !found {
-		if c.parentOnly {
-			return authorizeManagingParentClose(ctx, q, writer, key, project, parent)
-		}
-		return ordinary(ctx)
-	}
-	if err := c.Authorize(ctx, q, writer, key, project, parent, held, true); err != nil {
-		return err
-	}
-	if err := c.RefuseChangedRequest(held); err != nil {
-		return err
-	}
-	if !held.RefusedForChecks() {
+	if found && !held.RefusedForChecks() {
 		c.Record = &held
 		return ErrCloseRequestAnswered
 	}
@@ -272,6 +284,15 @@ func (record *IssueCloseRecord) RefusedForChecks() bool {
 func (record *IssueCloseRecord) Refuse(code apicode.Code, reason string) {
 	name := code.Name()
 	record.Outcome, record.Code, record.Reason = closeOutcomeRefused, &name, reason
+}
+
+func CloseRevisionStaleReason(before model.Issue, expected int64) string {
+	result := "stays open"
+	if before.Status == "done" {
+		result = "is already closed"
+	}
+	return fmt.Sprintf("%s %s: its revision is %d, not the %d this close expected. "+
+		"Read the issue again and close it at its current revision under a new request_id.", before.Key, result, before.LastSeq, expected)
 }
 
 func (c *IssueCloseRequest) QueueClosed(b *store.WriteBatch, key string) {

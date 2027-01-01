@@ -137,6 +137,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		reading:  run.change.Status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]requestkit.IssueStateCheck),
 	}
+	reads := store.WithBackgroundPass(ctx)
 	rounds, contentions, lookups := 0, 0, 0
 	var stale error
 	for {
@@ -199,7 +200,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			if preparation.checks[key].Read != nil {
 				checkkit.ForgetCloseLookupsOf(ctx, key)
 			}
-			read, err := issuekit.Of(run.server).ReadProjectedCloseChecks(ctx, key, nil, (&Server{Server: run.server}).StepCloseAuthority(run.writer, key, run.change.DryRun), projection)
+			read, err := issuekit.Of(run.server).ReadProjectedCloseChecks(reads, key, nil, (&Server{Server: run.server}).StepCloseAuthority(run.writer, key, run.change.DryRun), projection)
 			if err != nil {
 				return core.StatusChangeAnswer{}, err
 			}
