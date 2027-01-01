@@ -353,7 +353,11 @@ async function pressOInInbox(page: Page, rowId: string): Promise<void> {
   const reading = page.locator(
     `[data-testid='inbox-reading-view'][data-inbox-reading-row="${rowId}"]`
   );
-  await expect(selected.or(reading).first(), `the Inbox opened the row ${rowId}`).toBeVisible();
+  await expect
+    .poll(async () => (await selected.isVisible()) || (await reading.isVisible()), {
+      message: `the Inbox opened the row ${rowId}`,
+    })
+    .toBe(true);
   await page.locator("body").focus();
   await page.keyboard.press("o");
 }
