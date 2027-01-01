@@ -36,11 +36,12 @@ func TestMergeWindowReadyFromFacts(t *testing.T) {
 		if !readiness.Ready || readiness.Basis != "GitHub approved" {
 			t.Fatalf("the window's readiness of #1 is %+v; want ready as GitHub approved", readiness)
 		}
-		if kind := r.kind(t); kind != mergewindow.Free {
-			t.Fatalf("the window judged #1 %v; want Free", kind)
+		if kind := r.kind(t); kind != mergewindow.Free || !r.freed() {
+			t.Fatalf("the window judged #1 %v, freed %t; want Free", kind, r.freed())
 		}
 	})
-	// GitHub requires a review of #1, whose every other fact holds: the window does not free it.
+	// GitHub requires a review of #1, whose every other fact holds: the window does not free it, in
+	// a verdict or an admission. every_fact_holds is the control: there freed sees #1 freed.
 	t.Run("review_required", func(t *testing.T) {
 		t.Parallel()
 		r := newReadyFacts(t, map[string]string{"m.txt": "main\n"})
@@ -53,8 +54,8 @@ func TestMergeWindowReadyFromFacts(t *testing.T) {
 		if readiness.Ready || readiness.Reason != "GitHub requires a review" {
 			t.Fatalf("the window's readiness of #1 is %+v; want refused as GitHub requires a review", readiness)
 		}
-		if kind := r.kind(t); kind == mergewindow.Free {
-			t.Fatalf("the window judged #1 %v; want it not freed", kind)
+		if r.freed() {
+			t.Fatalf("the window freed #1 under GitHub's REVIEW_REQUIRED: heads %+v", r.heads())
 		}
 	})
 	// GitHub keeps its answer on the main that a sibling's squash merge replaced: CONFLICTING, or
@@ -217,6 +218,29 @@ func (r *readyFacts) pass(t *testing.T) (mergewindow.PullRequest, mergewindow.Re
 }
 
 // kind is the window's verdict of #1 in the last pass.
+// freed is whether the last pass frees #1 at its head, in a verdict or an admission. A pull request
+// that the window judges at no head is not freed.
+func (r *readyFacts) freed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, h := range r.evaluation.Heads {
+		for _, v := range h.PullRequests {
+			if v.Number == 1 && h.Head == r.head && v.Kind == mergewindow.Free {
+				return true
+			}
+		}
+	}
+	return slices.ContainsFunc(r.evaluation.Admissions, func(a mergewindow.Admission) bool {
+		return a.Number == 1 && a.Head == r.head && a.Kind == mergewindow.Free
+	})
+}
+
+func (r *readyFacts) heads() []mergewindow.HeadVerdict {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.evaluation.Heads
+}
+
 func (r *readyFacts) kind(t *testing.T) mergewindow.VerdictKind {
 	t.Helper()
 	r.mu.Lock()

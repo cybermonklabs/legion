@@ -67,7 +67,8 @@ type Readiness struct {
 // head of its target branch. The first fact that does not hold is the answer's code: the default
 // branch was read (LeftOutFactDefaultBranch); the head branch is not in a fork (LeftOutFromFork);
 // it is not a draft (LeftOutDraft); its Dispatch claim names a known issue; the window frees it at
-// this pass (LeftOutHeld, LeftOutWaitsForCap, LeftOutWaitsForLayer, LeftOutNotJudged otherwise);
+// this pass (LeftOutHeld, LeftOutWaitsForCap, LeftOutWaitsForLayer, LeftOutNotMergeable where the
+// window judged that it conflicts with the default branch, LeftOutNotJudged otherwise);
 // its rank and queue place were read; Dispatch's git worker answers that the head merges with the
 // head of the default branch without a conflict, where GitHub's own conflict result counts for
 // nothing; GitHub's review decision holds; and the effective required checks, except the bot's and
@@ -108,6 +109,8 @@ func readyBeforeIssue(pr mergewindow.PullRequest, admission *mergewindow.Admissi
 			return Readiness{Reason: LeftOutWaitsForCap}
 		case mergewindow.WaitsForLayer:
 			return Readiness{Reason: LeftOutWaitsForLayer}
+		case mergewindow.ConflictsWithBase:
+			return Readiness{Reason: LeftOutNotMergeable}
 		default:
 			return Readiness{Reason: LeftOutNotJudged}
 		}

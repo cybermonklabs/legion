@@ -247,6 +247,16 @@ func TestReadinessAsksGitHubForNoConflictResult(t *testing.T) {
 			if err := r.Pass(ctx); err != nil {
 				t.Fatal(err)
 			}
+			readAt := func() string {
+				var at string
+				if err := r.pool.QueryRow(ctx, `select coalesce((select github_readiness->>'read_at' from pull_request_window_facts
+					where repo = 'acme/widgets' and number = 7), '')`).Scan(&at); err != nil {
+					t.Fatal(err)
+				}
+				return at
+			}
+			before := readAt()
+			clk.Advance(time.Second)
 			conn := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
 			if err := r.sweepGitHubReadiness(ctx); err != nil {
 				t.Fatalf("GitHub's conflict result %q kept the sweep incomplete: %v", tc.answer, err)
@@ -254,10 +264,10 @@ func TestReadinessAsksGitHubForNoConflictResult(t *testing.T) {
 			if got := notifiedBeforeMarker(t, ctx, r.pool, conn, MergeWindowRefreshChannel); got != nil {
 				t.Fatalf("a sweep that got GitHub's conflict result %q woke the repair: %+v", tc.answer, got)
 			}
-			reads := readinessReadsOfSeven(fake)
-			if reads == 0 {
-				t.Fatal("UNKNOWN: the sweep read #7 no time, so no read was checked")
+			if after := readAt(); after == "" || after == before {
+				t.Fatalf("UNKNOWN: the sweep stored no read of #7 (read at %q, before %q), so no read was checked", after, before)
 			}
+			reads := readinessReadsOfSeven(fake)
 			if wait := readinessConflictAsked(t, r, clk); wait != 0 || readinessReadsOfSeven(fake) != reads {
 				t.Fatalf("after GitHub's conflict result %q the repair asks again in %v, with %d reads at once; want no question",
 					tc.answer, wait, readinessReadsOfSeven(fake)-reads)

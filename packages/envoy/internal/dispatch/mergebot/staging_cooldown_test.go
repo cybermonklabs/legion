@@ -160,6 +160,7 @@ func deliverStagingPass(t *testing.T, r *stagingRig) {
 	r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
 	r.readiness.Evaluation.Judgement = storetest.Judgement(t, r.p, now)
 	r.readiness.Evaluation.PassAt = now
+	r.recordWindowRow(t, stagingRepo, r.readiness.Snapshot)
 	r.recordWindowDecision(t, stagingRepo, r.readiness.Evaluation.InputFingerprint, now, r.readiness.Evaluation.Judgement)
 	r.b.OnEvaluation(t.Context(), stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 }
