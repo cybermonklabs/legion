@@ -2497,6 +2497,52 @@ func TestARepositoryWatchedLongAgoGivesWay15MinutesAfterItsReadinessCompletionIs
 	requireReadGapWrites(t, x.w, "15 minutes after the completion was first found missing", http.MethodPost, gate, x.p, x.q)
 }
 
+func TestACompleteReadEndsNotReadSinceAndTheNextGapGetsItsOwn15Minutes(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newPair(t)
+	x.h.Approve(2, x.q)
+	start := time.Now().UTC().Truncate(time.Second)
+	x.h.Clock = clocktest.New(start)
+	x.h.Evaluator.Clock = x.h.Clock
+	requireNotReadSince := func(step string, want *time.Time) {
+		t.Helper()
+		var got *time.Time
+		if err := x.h.Store.Pool.QueryRow(t.Context(), `select not_read_since from merge_window_passes where repo = $1`, mergewindowtest.Repo).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if (got == nil) != (want == nil) || got != nil && !got.Equal(*want) {
+			t.Fatalf("%s stored not_read_since %v, want %v", step, got, want)
+		}
+	}
+	x.h.Pass()
+	x.w.since()
+	requireNotReadSince("the pass of the read repository", nil)
+	for n := range 2 {
+		gap := fmt.Sprintf("gap %d: ", n+1)
+		gate := start.Add(time.Duration(n)*time.Hour + time.Minute)
+		x.h.Exec(`update merge_window_repositories set read_at = $2, github_readiness_complete_at = null where repo = $1`, mergewindowtest.Repo, gate)
+		x.h.Clock.Set(gate)
+		x.h.Pass()
+		x.w.require(t, gap+"the first pass that finds the readiness completion missing")
+		requireNotReadSince(gap+"the first pass that finds the readiness completion missing", &gate)
+		x.h.Clock.Set(gate.Add(14 * time.Minute))
+		x.h.Pass()
+		x.w.require(t, gap+"14 minutes after that pass")
+		x.h.Clock.Set(gate.Add(mergewindow.GitHubReadBound + time.Second))
+		x.h.Pass()
+		requireReadGapWrites(t, x.w, gap+"15 minutes after that pass", http.MethodPost, gate, x.p, x.q)
+		read := gate.Add(20 * time.Minute)
+		x.h.Exec(`update merge_window_repositories set read_at = $2, github_readiness_complete_at = $2 where repo = $1`, mergewindowtest.Repo, read)
+		x.h.Clock.Set(read)
+		x.h.Pass()
+		if len(x.w.since()) != 2 {
+			t.Fatalf("%sthe pass after the complete read did not judge both heads again", gap)
+		}
+		requireNotReadSince(gap+"the pass after the complete read", nil)
+	}
+}
+
 func TestStatusNamesItsHolderAndItsPullRequest(t *testing.T) {
 	t.Parallel()
 	const shared = "shared"
