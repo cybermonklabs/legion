@@ -41,6 +41,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
+import { CreateProjectDocument } from "../artifacts/CreateDocument";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
@@ -362,6 +363,9 @@ function ProjectPageContent({
             ) : null}
           </div>
         ) : null}
+        {activeTab === "documents" ? (
+          <CreateProjectDocument key={route.project} project={route.project} />
+        ) : null}
       </header>
       {hasSource ? (
         <div
@@ -402,6 +406,7 @@ function ProjectPageContent({
       <div
         aria-hidden={activeTab !== "documents"}
         aria-labelledby="project-documents-tab"
+        className="mt-3"
         hidden={activeTab !== "documents"}
         id="project-documents-panel"
         role="tabpanel"

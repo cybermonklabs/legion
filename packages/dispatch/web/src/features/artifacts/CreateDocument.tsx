@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
+import { projectDocumentHolding } from "../../api/project-documents";
 import type { Artifact } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
@@ -185,30 +186,27 @@ export function useNewDocument({
   };
 }
 
-export function CreateDocument({
-  check,
-  owner,
-}: {
-  readonly check: TitleCheck;
-  readonly owner: DocumentOwner;
-}): ReactNode {
+export function CreateProjectDocument({ project }: { readonly project: string }): ReactNode {
   const { form, start } = useDocumentCreate({
-    check,
-    owner,
+    check: (title) => projectDocumentHolding(project, title),
+    owner: { project },
     refusal: null,
     refusalShownBy: undefined,
   });
+  const fillsRow = form.open || form.unanswered !== undefined;
   return (
-    <DocumentForm {...form}>
-      <Button
-        onClick={(event) => {
-          armHeldClick(event);
-          start();
-        }}
-        variant="secondary-compact"
-      >
-        {NEW_DOCUMENT_LABEL}
-      </Button>
-    </DocumentForm>
+    <div className={fillsRow ? "w-full md:order-last" : "w-full md:ml-auto md:w-auto"}>
+      <DocumentForm {...form}>
+        <Button
+          onClick={(event) => {
+            armHeldClick(event);
+            start();
+          }}
+          variant="secondary-compact"
+        >
+          {NEW_DOCUMENT_LABEL}
+        </Button>
+      </DocumentForm>
+    </div>
   );
 }

@@ -16,6 +16,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
 import type { Artifact, ArtifactUploadResponse, ArtifactV2, DispatchEvent } from "../../api/types";
+import { CreateProjectDocument } from "../artifacts/CreateDocument";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { DocumentList } from "./DocumentList";
@@ -104,6 +105,7 @@ function renderList(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <main>
+          <CreateProjectDocument project="CORE" />
           <DocumentList project="CORE" />
         </main>
         <Location />

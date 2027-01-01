@@ -1,5 +1,12 @@
 /** @stack real a file reaches the server from the upload area, the server answers the private switch, and it orders the priorities */
-import { createPriority, createProject } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createPriority,
+  createProject,
+  createProjectDocument,
+} from "./api";
+import { paintedBox } from "./frames";
 import { readPresses } from "./press-areas";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
@@ -16,7 +23,95 @@ async function expectOneClearPress(control: Locator, width: number) {
   expect(faults, `what the press of ${size} lies over`).toEqual([]);
 }
 
+async function drawnBox(target: Locator) {
+  const box = await paintedBox(target);
+  if (box === null) throw new Error(`${target} is not drawn`);
+  return {
+    ...box,
+    bottom: box.y + box.height,
+    middle: box.y + box.height / 2,
+    right: box.x + box.width,
+  };
+}
+
 for (const width of WIDTHS) {
+  // SLOW(>=2s): a project with a waiting question and a document, its page opened by touch.
+  test(`at ${width} px New document stands ${width < 768 ? "in a row of its own under the tabs" : "at the right of the tabs' row"}, its form opens in a row under the head, and one line parts the upload area from the documents`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const waiting = await createIssue({ project: "CORE", title: "Needs an answer" });
+    await createAsk(
+      waiting.key,
+      { question: "Does this need review?" },
+      { actor: { id: "e2e-project-controls", kind: "session" }, as: "agent" }
+    );
+    await createProjectDocument("CORE", { content: "# Runbook\n", name: "Runbook" });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto("/projects/CORE/documents");
+      const create = page.getByRole("button", { exact: true, name: "New document" });
+      const blocked = page.getByRole("link", { exact: true, name: "Blocked on you · 1" });
+      const document = page.getByRole("link", { exact: true, name: "Runbook" });
+      const documents = page.getByRole("region", { exact: true, name: "Project documents" });
+      await expect(create).toBeVisible();
+      await expect(blocked).toBeVisible();
+      await expect(document).toBeVisible();
+      await expectOneClearPress(create, width);
+
+      const button = await drawnBox(create);
+      const pill = await drawnBox(blocked);
+      const tabs = await drawnBox(page.getByRole("tablist", { exact: true, name: "Project" }));
+      const panel = await drawnBox(documents);
+      if (width < 768) {
+        expect(button.y, "New document under the tabs").toBeGreaterThanOrEqual(tabs.bottom);
+        expect(button.x, "New document at the start of its row").toBeCloseTo(panel.x, 0);
+      } else {
+        expect(button.middle, "New document in the tabs' row").toBeCloseTo(pill.middle, 0);
+        expect(pill.x - button.right, "New document beside Blocked on you").toBeCloseTo(8, 0);
+        expect(pill.right, "the end of the row").toBeCloseTo(panel.right, 0);
+      }
+      expect(button.bottom, "New document over the panel").toBeLessThanOrEqual(panel.y);
+
+      const area = await drawnBox(
+        page.getByText("Drop a file here, or choose one to upload.").locator("..")
+      );
+      const row = await drawnBox(document);
+      const lines = await documents.evaluate(
+        (region, [from, to]) =>
+          [...region.querySelectorAll("*")]
+            .flatMap((element) => {
+              const { bottom, top } = element.getBoundingClientRect();
+              const { borderBottomWidth, borderTopWidth } = getComputedStyle(element);
+              return [
+                ...(Number.parseFloat(borderTopWidth) > 0 ? [top] : []),
+                ...(Number.parseFloat(borderBottomWidth) > 0 ? [bottom] : []),
+              ];
+            })
+            .filter((y) => y > from + 1 && y < to),
+        [area.bottom, row.y] as const
+      );
+      expect(lines, "the lines between the upload area and the first document").toHaveLength(1);
+
+      await create.tap();
+      const form = page.getByRole("form", { exact: true, name: "New document" });
+      await expect(form.getByRole("textbox", { name: "Title" })).toBeFocused();
+      const opened = await drawnBox(form);
+      expect(opened.width, "the form fills its row").toBeCloseTo(panel.width, 0);
+      expect(opened.y, "the form under the tabs").toBeGreaterThanOrEqual(tabs.bottom);
+      expect(await drawnBox(blocked), "Blocked on you, the form open").toEqual(pill);
+      await form.getByRole("button", { exact: true, name: "Cancel" }).tap();
+      await expect(create).toBeFocused();
+      expect(await drawnBox(create), "New document, the form closed").toEqual(button);
+    } finally {
+      await context.close();
+    }
+  });
+
   // SLOW(>=2s): three uploads, each listed once the server has it.
   test(`by touch at ${width} px, Choose file and the area around it each open one file chooser, the area leaves the focus on Choose file, and a dropped file uploads`, async ({
     browser,
