@@ -55,7 +55,7 @@ var scopeSourcesOneSeedQuery = `
 
 var scopeSourcesSeedArms = []struct{ name, index string }{
 	{"the comments anchored to the document", "comments_anchor_artifact"},
-	{"the comments the document owns", "comments_artifact_id"},
+	{"the comments the document owns", "comments_artifact_created"},
 	{"the replies to the document's asks", "comments_ask_id"},
 	{"the comments of the issue the document is the spec of", "comments_issue_created"},
 }
@@ -277,6 +277,9 @@ func TestScopeSourcesSeedReadsCommentsThroughItsIndexes(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "drop index public.comments_artifact_id"); err != nil {
+		t.Fatalf("drop the index that the store retires: %v", err)
+	}
 	spec := buildScopeSeedScale(t, tx)
 
 	plan, text := scopeSeedPlan(t, tx, scopeSourcesQuery, spec)
