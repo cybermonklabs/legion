@@ -42,7 +42,8 @@ func OverRelay(dial Dial, sessions Sessions) Dial {
 // OnEachSet dials the relay on each set of NATS servers at once, one dial for each set, as the plugins' stream
 // asks each set: an agent serves its relay on the set that its own connection reaches. The first agent that
 // answers is kept, and one that answers later on another set is closed. The dial says that nobody serves the
-// session only when each set says so; else its error is that of the first set that said something else.
+// session only when each set says so; else its error is that of the first set that said something else. When
+// ctx ends first, it answers ctx's error at once, and closes the agent of each dial that answers after that.
 func OnEachSet(dials ...Dial) Dial {
 	if len(dials) == 1 {
 		return dials[0]
@@ -59,7 +60,13 @@ func OnEachSet(dials ...Dial) Dial {
 		}
 		errs := make([]error, len(dials))
 		for asked := range dials {
-			got := <-answers
+			var got setAnswer
+			select {
+			case got = <-answers:
+			case <-ctx.Done():
+				go closeLater(answers, len(dials)-asked)
+				return nil, ctx.Err()
+			}
 			if got.err == nil {
 				go closeLater(answers, len(dials)-asked-1)
 				return got.agent, nil
@@ -72,6 +79,19 @@ func OnEachSet(dials ...Dial) Dial {
 			}
 		}
 		return nil, errs[0]
+	}
+}
+
+// WhileUp dials with dial while up says that the plugins' stream reaches the servers of the set. While it does
+// not, the set is down: WhileUp answers nats.ErrDisconnected at once, as the plugins' stream does, and does not
+// dial. A dial on a set that is down waits until its time ends, and OnEachSet would wait for it where no other
+// set has the agent.
+func WhileUp(up func() bool, dial Dial) Dial {
+	return func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+		if !up() {
+			return nil, nats.ErrDisconnected
+		}
+		return dial(ctx, sessionID)
 	}
 }
 
