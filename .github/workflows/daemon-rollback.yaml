@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The checkout of the whole history takes up to 4 minutes, and the Go closure of the template replay
     # up to 5 (CLOSURE_SECONDS in ci-daemon-rollback.py). Keep this and the replay's 75 within ci's wait:
-    # 84 minutes, from the end of Build and test, which takes 4 minutes or more.
+    # 84 minutes, from the end of its own closure listing after Build and test, which takes 4 minutes or more.
     timeout-minutes: 13
     outputs:
       migrations: ${{ steps.plan.outputs.migrations }}
