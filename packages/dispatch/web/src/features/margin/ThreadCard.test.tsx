@@ -3,7 +3,7 @@ import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { type ComponentProps, type ReactNode, useState } from "react";
+import { type ComponentProps, type ComponentType, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -34,6 +34,7 @@ import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
@@ -131,7 +132,8 @@ function renderCard(
   overrides: Partial<ComponentProps<typeof ThreadCard>> = {},
   queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  })
+  }),
+  wrapper?: ComponentType<{ children: ReactNode }>
 ) {
   return render(
     <MemoryRouter>
@@ -153,7 +155,8 @@ function renderCard(
           {...overrides}
         />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper }
   );
 }
 
@@ -305,6 +308,35 @@ test("a folded card names an agent's comment by the name the comment carries, wi
     listAgents.mockRestore();
   }
 });
+
+for (const [where, wrapper, unnamed] of [
+  ["today's page", undefined, "session:01234567…"],
+  ["the new issue page", NoTooltips, "An agent"],
+] as const) {
+  for (const [whom, account, shown] of [
+    ["a person", { owner: "alice" }, " (for alice)"],
+    ["a service", { service: "system:serviceaccount:legion:dispatch" }, " (as legion/dispatch)"],
+  ] as const) {
+    test(`on ${where} a folded card says for whom an agent without a name wrote, for ${whom}`, async () => {
+      const agentRoot = comment("root-1", "Root comment", root.created_at, {
+        author: { id: "0123456789abcdef", kind: "session", ...account },
+      });
+      const view = renderCard(
+        thread({ root: { comment: agentRoot, kind: "comment" } }),
+        { expanded: false },
+        undefined,
+        wrapper
+      );
+      try {
+        const card = screen.getByTestId("margin-comment-root-1");
+        const byline = card.querySelector(`time[datetime="${root.created_at}"]`)?.closest("p");
+        expect(byline?.textContent).toStartWith(`${unnamed}${shown} · `);
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+}
 
 test("a resolved comment thread names its resolver and exposes Reopen", async () => {
   const user = userEvent.setup();

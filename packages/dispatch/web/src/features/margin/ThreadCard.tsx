@@ -920,7 +920,7 @@ export function ThreadCard({
                   deleted={rootDeleted}
                   edited={!showProsePreview}
                   elementTiming={proseHasWords || showSuggestionDiff ? undefined : elementtiming}
-                  name={root.author.kind === "session" ? authorText.author(root.author) : undefined}
+                  name={root.author.kind === "session" ? authorText.byline(root.author) : undefined}
                   staticActor
                 />
                 {showSuggestionDiff ? (
