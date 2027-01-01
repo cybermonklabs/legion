@@ -182,35 +182,48 @@ for setting in "${npm_config_offline:-}" "${NPM_CONFIG_OFFLINE:-}" "${npm_config
   [ -z "$setting" ] || unmodeled "$@" '(npm told to answer from its cache)'
 done
 name='(@[a-z0-9._-]+/)?[a-z0-9._-]+'
+# The scenario's registry, NPM_REGISTRY: for each package name it holds, the one version the
+# scenario asks about, that version's state, and the text npm gives for the package's dist-tags.
+# A read or a publication of any other package or version is refused.
+holds() { jq -e --arg package "$1" --arg version "$2" 'has($package) and ($version == "" or .[$package].version == $version)' "$NPM_REGISTRY" > /dev/null; }
+field() { jq -r --arg package "$1" --arg field "$2" '.[$package][$field]' "$NPM_REGISTRY"; }
 if [[ $# == 5 && $1 == view && $2 == --json && $3 == --prefer-online ]]; then
   case $5 in
-    dist.integrity) [[ $4 =~ ^$name@[0-9][^@]*$ ]] || unmodeled "$@" ;;
-    name | dist-tags) [[ $4 =~ ^$name$ ]] || unmodeled "$@" ;;
+    dist.integrity) [[ $4 =~ ^$name@[0-9][^@]*$ ]] || unmodeled "$@"; package=${4%@*} version=${4##*@} ;;
+    name | dist-tags) [[ $4 =~ ^$name$ ]] || unmodeled "$@"; package=$4 version= ;;
     *) unmodeled "$@" ;;
   esac
+  holds "$package" "$version" || unmodeled "$@" "(the scenario's registry holds no $package${version:+@$version})"
   if [ "$5" = dist-tags ]; then
     reads=$(($(<"$NPM_READS") + 1))
     printf '%s\n' "$reads" > "$NPM_READS"
+    tags=$(field "$package" dist-tags) published=
     if [ -s "$NPM_PUBLISHED" ] && [ "$reads" -gt "$STALE_READS" ]; then
-      read -r tag version < "$NPM_PUBLISHED"
-      printf '%s\n' "${TAGS:-null}" | jq -c --arg tag "$tag" --arg version "$version" '(. // {}) + {($tag): $version}'
+      read -r published tag version < "$NPM_PUBLISHED"
+    fi
+    if [ "$published" = "$package" ]; then
+      printf '%s\n' "${tags:-null}" | jq -c --arg tag "$tag" --arg version "$version" '(. // {}) + {($tag): $version}'
     else
-      printf '%s\n' "$TAGS"
+      printf '%s\n' "$tags"
     fi
     exit 0
   fi
-  case "$STATE" in
+  state=$(field "$package" state)
+  case "$state" in
     published) if [ "$5" = name ]; then printf '"%s"\n' "$4"; else printf '"%s"\n' "$INTEGRITY"; fi ;;
     different) echo '"sha512-different"' ;;
     missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
     offline) echo '{"error":{"code":"E503"}}'; exit 1 ;;
     crashed) echo 'npm error a failure with no JSON answer' >&2; exit 1 ;;
-    *) unmodeled "$@" "(STATE=$STATE)" ;;
+    *) unmodeled "$@" "(state $state)" ;;
   esac
   exit 0
 fi
 if [[ $# == 8 && "$1 $2 $3 $4 $5 $6" == 'publish --ignore-scripts --access public --provenance --tag' && $7 =~ ^[a-z][a-z0-9-]*$ && -f $8 ]]; then
-  printf '%s %s\n' "$7" "$(tar -xOf "$8" package/package.json | jq -r .version)" > "$NPM_PUBLISHED"
+  manifest=$(tar -xOf "$8" package/package.json)
+  package=$(jq -r .name <<< "$manifest") version=$(jq -r .version <<< "$manifest")
+  holds "$package" "$version" || unmodeled "$@" "(the scenario's registry holds no $package@$version)"
+  printf '%s %s %s\n' "$package" "$7" "$version" > "$NPM_PUBLISHED"
   printf 'npm %s\n' "$8" >> "$EFFECTS"
   exit 0
 fi
@@ -238,11 +251,13 @@ attempt() {
   : > "$work/unmodeled"
   : > "$work/npm-published"
   echo 0 > "$work/npm-reads"
+  # The registry holds example 1.2.3, in the scenario's STATE, with the scenario's dist-tags (TAGS).
+  jq -cn --arg state "${STATE-}" --arg tags "${TAGS-}" '{example: {version: "1.2.3", state: $state, "dist-tags": $tags}}' > "$work/npm-registry"
   rc=0
-  out=$(trap - ERR; cd "$checkout" && env PATH="$work/bin:$PATH" GH_TOKEN="${token-fixture}" GITHUB_REPOSITORY=example/project \
+  out=$(trap - ERR; cd "$checkout" && env -u STATE -u TAGS PATH="$work/bin:$PATH" GH_TOKEN="${token-fixture}" GITHUB_REPOSITORY=example/project \
     GITHUB_EVENT_NAME="${event_name-push}" GITHUB_REF="${ref_name-refs/heads/main}" \
     GITHUB_SHA="$sha" INTEGRITY="$integrity" OTHER="$other" \
-    TAGS="${TAGS-}" STALE_READS="${STALE_READS-0}" RELEASE_NPM_TAG_WAIT=0 \
+    STALE_READS="${STALE_READS-0}" RELEASE_NPM_TAG_WAIT=0 NPM_REGISTRY="$work/npm-registry" \
     NPM_PUBLISHED="$work/npm-published" NPM_READS="$work/npm-reads" UNMODELED="$work/unmodeled" \
     ORIGIN="$origin" RELEASES="$work/releases" CALLS="$work/calls" EFFECTS="$work/effects" \
     GITHUB_STEP_SUMMARY="$work/summary" bash "$script_dir/$script" "$@" 2> "$work/err") || rc=$?
@@ -463,7 +478,7 @@ if [[ $part =~ ^(all|publication)$ ]]; then
   succeeded
   effects "npm $work/example.tgz"
   calls 2
-  [ "$(<"$work/npm-published")" = 'latest 1.2.3' ]
+  [ "$(<"$work/npm-published")" = 'example latest 1.2.3' ]
   STATE=published publish_npm
   succeeded
   effects ''
@@ -477,8 +492,8 @@ if [[ $part =~ ^(all|publication)$ ]]; then
   STATE=missing TAGS='{"latest":"1.2.2","held":"1.2.1"}' publish_npm example-held
   succeeded
   effects "npm $work/example-held.tgz"
-  [ "$(<"$work/npm-published")" = 'held 1.2.3' ]
-  [ "$(grep -c dist-tags "$work/calls")" = 1 ]
+  [ "$(<"$work/npm-published")" = 'example held 1.2.3' ]
+  [ "$(grep dist-tags "$work/calls")" = 'view --json --prefer-online example dist-tags' ]
   [ "$out" = 'example@1.2.3 is under the npm dist-tag held; latest is 1.2.2.' ]
   STATE=missing STALE_READS=3 TAGS='{"latest":"1.2.2","held":"1.2.1"}' publish_npm example-held
   succeeded
