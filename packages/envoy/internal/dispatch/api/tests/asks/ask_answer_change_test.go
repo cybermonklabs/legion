@@ -383,7 +383,7 @@ func TestWithdrawAnswerMarksHistoryAndLedgersAndReturnsTheAskToInbox(t *testing.
 	body := map[string]any{"state": "open", "expected_answer_at": apiform.Timestamp(answer.At)}
 	apitest.RequireTaken(t, "withdraw the answer", apitest.DispatchRequest(t, f.Handler, http.MethodPut, path, body, "alice"), http.StatusOK)
 
-	for _, path := range []string{"/api/v1/asks/" + askID, "/api/v2/asks/" + askID + "?include=thread", "/api/v2/issues/" + f.Issue + "/ask-threads"} {
+	for _, path := range []string{"/api/v1/asks/" + askID, "/api/v2/asks/" + askID + "?include=thread", "/api/v2/issues/" + f.Issue + "/ask-threads?include=thread"} {
 		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, "alice")
 		apitest.RequireTaken(t, path, response, http.StatusOK)
 		var got []model.AskAnswer
