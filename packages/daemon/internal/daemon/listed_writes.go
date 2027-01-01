@@ -125,10 +125,6 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 			return nil, todoProof{}, err
 		}
 		if len(replay) > 0 {
-			todo, err := w.listedTodoAfterParentStop(ctx, *recorded, listed, change, events)
-			if err != nil || todo.move != 0 {
-				return change, todo, err
-			}
 			return nil, todoProof{replay: replay, orderedReplay: true}, nil
 		}
 	}
