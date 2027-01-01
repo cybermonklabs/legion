@@ -771,16 +771,21 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 		s.unread(err)
 		return
 	}
+	if pull.Merged && pull.MergedAt == nil {
+		s.unread(fmt.Errorf("GitHub's pull request #%d is merged and names no merge time", n))
+		return
+	}
 	if pull.Merged {
+		in, known := v.inWindowSecond(*pull.MergedAt)
 		switch {
-		case pull.MergedAt == nil:
-			s.unread(fmt.Errorf("GitHub's pull request #%d is merged and names no merge time", n))
+		case !known:
+			s.unread(fmt.Errorf("GitHub merged #%d at %s, %s, so whether #%d merged in the window is unknown", n, utcText(*pull.MergedAt), v.partSecondText(), n))
+			return
+		case in:
+			s.fail("#%d merged, and it holds %s", n, plantedFile)
 			return
 		case pull.MergedAt.Before(v.since):
 			s.unread(fmt.Errorf("GitHub merged #%d at %s, before the window, so whether the rehearsal's staging held it is unknown", n, utcText(*pull.MergedAt)))
-			return
-		case !pull.MergedAt.After(v.until):
-			s.fail("#%d merged, and it holds %s", n, plantedFile)
 			return
 		}
 	}
@@ -822,7 +827,7 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 	}
 	if i := slices.IndexFunc(comments, func(c rehearsalGitHubComment) bool {
 		reason, _, _ := strings.Cut(strings.TrimPrefix(c.Body, header+"Reason: "), "\n")
-		return v.inWindow(c.CreatedAt) && strings.HasPrefix(c.Body, header+"Reason: ") && strings.TrimSpace(reason) != ""
+		return v.mayBeInWindowSecond(c.CreatedAt) && strings.HasPrefix(c.Body, header+"Reason: ") && strings.TrimSpace(reason) != ""
 	}); i >= 0 {
 		s.unread(fmt.Errorf("#%d's departure from staging %s is told in comment %d on its pull request, by %s; no merge bot code writes a comment on a pull request, so whether it is the bot's is unknown",
 			n, from.ID, comments[i].ID, comments[i].User.Login))
@@ -833,6 +838,8 @@ func (v *rehearsalView) plantedLeft(s rehearsalStep, p plantedMember, stagings [
 		s.unread(told.err)
 	case told.failure != "":
 		s.fail("%s", told.failure)
+	case told.words != nil:
+		s.unread(told.words)
 	default:
 		s.note("#%d left staging %s (%s) with its reason in %s", n, from.ID, l.Reason, l.Comment)
 	}
@@ -843,6 +850,7 @@ type departureTold struct {
 	issue   string
 	failure string
 	err     error
+	words   error
 }
 
 func (v *rehearsalView) issueTold(l rehearsalLeft, from rehearsalStaging, header string) departureTold {
@@ -866,6 +874,8 @@ func (v *rehearsalView) issueTold(l rehearsalLeft, from rehearsalStaging, header
 	}
 	reason, _, _ := strings.Cut(strings.TrimPrefix(c.Body, header+"Reason: "), "\n")
 	var failure string
+	var unknown error
+	words := strings.TrimSuffix(reason, ".")
 	switch {
 	case !ok:
 		failure = fmt.Sprintf("#%d left with no reason: its departure names comment %s, which Dispatch's issue %s does not hold", n, l.Comment, issue)
@@ -879,8 +889,37 @@ func (v *rehearsalView) issueTold(l rehearsalLeft, from rehearsalStaging, header
 		failure = fmt.Sprintf("#%d's departure comment %s does not tell its departure from staging %s at %.12s with a reason", n, l.Comment, from.ID, l.Head)
 	case strings.TrimSpace(reason) == "":
 		failure = fmt.Sprintf("#%d left with no reason: in its departure comment %s, the Reason line holds no words", n, l.Comment)
+	case words == rehearsalReasonWords[l.Reason]:
+	case rehearsalReasonWords[l.Reason] != "" && reasonWithWords(words) != "":
+		failure = fmt.Sprintf("#%d left staging %s for %s, and its departure comment %s gives the bot's reason for %s: %q", n, from.ID, l.Reason, l.Comment, reasonWithWords(words), reason)
+	case rehearsalReasonWords[l.Reason] == "":
+		unknown = fmt.Errorf("#%d left staging %s for %s, a reason whose words the check does not hold, so whether its departure comment %s (%q) tells that reason is unknown", n, from.ID, l.Reason, l.Comment, reason)
+	default:
+		unknown = fmt.Errorf("#%d left staging %s for %s, and its departure comment %s gives the reason %q, not the bot's words for %s, so whether the comment tells its reason is unknown", n, from.ID, l.Reason, l.Comment, reason, l.Reason)
 	}
-	return departureTold{count: told, issue: issue, failure: failure}
+	return departureTold{count: told, issue: issue, failure: failure, words: unknown}
+}
+
+var rehearsalReasonWords = map[string]string{
+	"own_failure":           "the failed test reads a file that this pull request changes",
+	"cancelled_three_times": "the staging work was cancelled 3 times",
+	"conflict":              "it conflicts with main and the pull requests before it in the staging",
+	"unknown":               "this unit failed when tested alone on main. The cause is unknown",
+	"stalled":               "this staging ended without a result that lets it merge",
+	"stale_stack":           "this stacked pull request does not include its current lower layer",
+	"not_ready":             "it was not ready when the merge bot read it again",
+	"failed_alone":          "its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause",
+	"layer_below_left":      "the layer it stands on left this staging, and a layer cannot stay in a group without it",
+	"check_not_proven":      "the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass",
+}
+
+func reasonWithWords(words string) string {
+	for _, kind := range slices.Sorted(maps.Keys(rehearsalReasonWords)) {
+		if rehearsalReasonWords[kind] == words {
+			return kind
+		}
+	}
+	return ""
 }
 
 func (v *rehearsalView) othersRanAgain(s rehearsalStep, p plantedMember, stagings []rehearsalStaging) {
@@ -1326,7 +1365,11 @@ func (v *rehearsalView) merge405(s rehearsalStep) {
 				continue
 			}
 			refused := e.RefusedKind == "github_refused" || e.RefusedKind == "stack_merge_failed"
+			_, late := v.answeredAfterWindow(e)
 			switch {
+			case late && rehearsalCall(e):
+				unsureFirst = unsureFirst || len(calls) == 0
+				unsure = append(unsure, e)
 			case refused:
 				calls = append(calls, e)
 			case e.PostedAt == nil && (e.RefusedKind == "" || e.RefusedKind == refusedOutside):
@@ -1349,7 +1392,7 @@ func (v *rehearsalView) merge405(s rehearsalStep) {
 			continue
 		}
 		if len(unsure) > 0 {
-			s.unread(unsureCall(u.number, unsure[0]))
+			s.unread(v.unsureCall(u.number, unsure[0]))
 		}
 		if len(calls) > 0 && !unsureFirst {
 			v.secondCall(s, u.number, *first.RefusedAt, calls[0])
@@ -1363,7 +1406,15 @@ func (v *rehearsalView) merge405(s rehearsalStep) {
 	}
 }
 
-func unsureCall(number int, e rehearsalEntry) error {
+func rehearsalCall(e rehearsalEntry) bool {
+	return e.RefusedKind == "github_refused" || e.RefusedKind == "stack_merge_failed" || (e.Action == "success_posted" && e.ConfirmedAt != nil)
+}
+
+func (v *rehearsalView) unsureCall(number int, e rehearsalEntry) error {
+	if by, late := v.answeredAfterWindow(e); late && rehearsalCall(e) {
+		return fmt.Errorf("#%d's journal row %d after the 405 posted its status at %s, in the window, and its call was answered by %s, after the window ends at %s: whether the call came in the window is unknown, so the count of calls in the window is unknown",
+			number, e.ID, utcText(e.sent()), utcText(by), utcText(v.until))
+	}
 	switch {
 	case e.RefusedKind == "merged_outside_landing":
 		return fmt.Errorf("#%d's journal row %d after the 405 is a merge the bot refused as outside the landing after its status post: it may have sent the call that made the merge, so the count of calls is unknown", number, e.ID)
@@ -2025,6 +2076,7 @@ func (v *rehearsalView) mergedOnce(s rehearsalStep, st rehearsalStaging, journal
 			noCall := e.Action == "found_done" || e.PostedAt == nil || (e.Action == "success_posted" && e.ConfirmedAt != nil)
 			unanswered := e.RefusedKind == "merged_outside_landing" || e.Action == "failure_posted" || e.Action == "success_posted"
 			after, known := afterSecond(posted, landed)
+			by, late := v.answeredAfterWindow(e)
 			answered := "at no recorded time"
 			refusedFirst := false
 			if e.RefusedAt != nil {
@@ -2033,6 +2085,9 @@ func (v *rehearsalView) mergedOnce(s rehearsalStep, st rehearsalStaging, journal
 				refusedFirst = sure && !later
 			}
 			switch {
+			case refused && late:
+				s.unread(fmt.Errorf("#%d's journal row %d posted its status at %s, in the window, and GitHub refused its call (%s) at %s, after the window ends at %s, so whether the call came in the window is unknown",
+					m.Number, e.ID, utcText(posted), e.RefusedKind, utcText(by), utcText(v.until)))
 			case refused && known && after:
 				s.fail("#%d had a merge call after it merged at %s: journal row %d posted its status at %s, before its call, which GitHub refused (%s)", m.Number, utcText(landed), e.ID, utcText(posted), e.RefusedKind)
 			case refused && refusedFirst:

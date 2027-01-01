@@ -84,6 +84,25 @@ func (e rehearsalEntry) sent() time.Time {
 	return e.IntendedAt
 }
 
+func (e rehearsalEntry) callBy() (time.Time, bool) {
+	switch {
+	case e.RefusedAt != nil:
+		return *e.RefusedAt, true
+	case e.ConfirmedAt != nil:
+		by := *e.ConfirmedAt
+		if n := len(e.Layers); n > 0 && e.Layers[n-1].LandedAt != nil && e.Layers[n-1].LandedAt.Add(time.Second).Before(by) {
+			by = e.Layers[n-1].LandedAt.Add(time.Second)
+		}
+		return by, true
+	}
+	return time.Time{}, false
+}
+
+func (v *rehearsalView) answeredAfterWindow(e rehearsalEntry) (time.Time, bool) {
+	by, ok := e.callBy()
+	return by, ok && by.After(v.until)
+}
+
 type rehearsalLayer struct {
 	openObject
 	Number   int        `json:"number"`
@@ -450,14 +469,19 @@ func (v *rehearsalView) inWindowSecond(github time.Time) (in, known bool) {
 	return true, true
 }
 
+func (v *rehearsalView) mayBeInWindowSecond(github time.Time) bool {
+	in, known := v.inWindowSecond(github)
+	return in || !known
+}
+
 func (v *rehearsalView) partSecondText() string {
 	return fmt.Sprintf("a time GitHub gives in whole seconds, and the window from %s to %s holds only part of that second", utcText(v.since), utcText(v.until))
 }
 
-func dayRows[T any, R any](v *rehearsalView, route string, days []string, rows func(T) []R, id func(R) string) ([]R, map[string]bool, error) {
+func dayRows[T any, R any](v *rehearsalView, route string, days []string, rows func(T) []R, id func(R) string) ([]R, map[string][]R, error) {
 	var out []R
 	byID := map[string]R{}
-	disputed := map[string]bool{}
+	disputed := map[string][]R{}
 	var first error
 	for _, day := range days {
 		answer, err := readAs[T](v.reads, rehearsalDispatchKey(route, day))
@@ -469,7 +493,10 @@ func dayRows[T any, R any](v *rehearsalView, route string, days []string, rows f
 			key := id(row)
 			if seen, ok := byID[key]; ok {
 				if !reflect.DeepEqual(seen, row) {
-					disputed[key] = true
+					if _, ok := disputed[key]; !ok {
+						disputed[key] = []R{seen}
+					}
+					disputed[key] = append(disputed[key], row)
 					first = cmp.Or(first, fmt.Errorf("dispatch %s: %s differs between two days", route, key))
 				}
 				continue
@@ -478,7 +505,10 @@ func dayRows[T any, R any](v *rehearsalView, route string, days []string, rows f
 			out = append(out, row)
 		}
 	}
-	return slices.DeleteFunc(out, func(row R) bool { return disputed[id(row)] }), disputed, first
+	return slices.DeleteFunc(out, func(row R) bool {
+		_, ok := disputed[id(row)]
+		return ok
+	}), disputed, first
 }
 
 func (v *rehearsalView) stagings() ([]rehearsalStaging, error) {
@@ -488,8 +518,12 @@ func (v *rehearsalView) stagings() ([]rehearsalStaging, error) {
 	ended, endedDisputed, endedErr := dayRows(v, rehearsalStagingEnded, v.days, rows, id)
 	byID := map[string]rehearsalStaging{}
 	disputed := map[string]bool{}
-	maps.Copy(disputed, startedDisputed)
-	maps.Copy(disputed, endedDisputed)
+	for id := range startedDisputed {
+		disputed[id] = true
+	}
+	for id := range endedDisputed {
+		disputed[id] = true
+	}
 	var differs error
 	var out []rehearsalStaging
 	for _, s := range slices.Concat(started, ended) {
@@ -515,21 +549,27 @@ func (v *rehearsalView) journal() ([]rehearsalEntry, error) {
 	return rows, err
 }
 
-func (v *rehearsalView) journalRows() ([]rehearsalEntry, map[string]bool, error) {
+func (v *rehearsalView) journalRows() ([]rehearsalEntry, map[string][]rehearsalEntry, error) {
 	rows, disputed, err := dayRows(v, "journal", v.days, func(a rehearsalJournal) []rehearsalEntry { return a.Entries }, func(e rehearsalEntry) string { return strconv.FormatInt(e.ID, 10) })
 	slices.SortFunc(rows, func(a, b rehearsalEntry) int { return cmp.Compare(a.ID, b.ID) })
 	return rows, disputed, err
 }
 
 func (v *rehearsalView) journalGap(st rehearsalStaging) error {
-	if _, disputed, _ := v.journalRows(); len(disputed) > 0 {
-		return fmt.Errorf("two days of Dispatch's journal give row %s differently", slices.Sorted(maps.Keys(disputed))[0])
+	_, disputed, _ := v.journalRows()
+	for _, id := range slices.Sorted(maps.Keys(disputed)) {
+		if slices.ContainsFunc(disputed[id], func(e rehearsalEntry) bool { return e.Staging == st.ID }) {
+			return fmt.Errorf("two days of Dispatch's journal give row %s of staging %s differently", id, st.ID)
+		}
 	}
 	end := v.until
 	if st.EndedAt != nil && st.EndedAt.Before(end) {
 		end = *st.EndedAt
 	}
 	from, to := st.StartedAt.UTC().Format(time.DateOnly), end.UTC().Format(time.DateOnly)
+	if len(v.days) > 0 && from < v.days[0] {
+		return fmt.Errorf("staging %s started on %s, before %s, the first day of the journal the check reads, so its journal rows of the days before are unread", st.ID, from, v.days[0])
+	}
 	for _, day := range v.days {
 		if day < from || day > to {
 			continue

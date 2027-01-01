@@ -34,7 +34,9 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               other, and a path one side added in a directory the other removed whole read UNKNOWN; the
               step judges each merge whose staging and journal rows it read, where other reads failed
   planted     the member whose staging commit adds fail-on-test-branch at the root left with its reason
-              in one comment of the bot's on its Dispatch issue, and the others ran again at their heads
+              in one comment of the bot's on its Dispatch issue, in the bot's words for the reason its
+              staging records (the words of another reason FAIL, and words the bot writes for no reason
+              read UNKNOWN), and the others ran again at their heads
               and merged after their run at its staging commit passed; a comment in the window on the pull
               request that tells the departure with a reason reads UNKNOWN, as no merge bot code writes one
   second-run  the failed job ran once more at the same staging commit and its rerun ended before the split,
@@ -43,8 +45,9 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               the failed staging's end bounds the split for attempt 2; each attempt read is judged where
               others are unread; the bot's record of both runs is t-second-run's, so that part reads UNKNOWN
   merge-405   a merge call refused with 405 was made once more, 1 minute or more later, and merged, and
-              the bot made no third call; a call is in the window where its status post is; where a
-              journal day of the staging is unread, only a third call is judged
+              the bot made no third call; a call is in the window where its status post is, and a call
+              posted in the window and answered after it reads UNKNOWN; where a journal day of the
+              staging is unread, only a third call is judged
   silent      the member whose read GitHub left unanswered left after 10 minutes with the layers above it,
               with a WARN line for which Cloud Monitoring opened an alert of the production policy from
               the line's pod in 5 minutes, and the others merged from the same staging after it left; an
@@ -75,8 +78,9 @@ staging in the window that Dispatch's staging routes do not list. A journal row 
 differently, or a staging that two of its lists give differently (two start days, two end days, or
 its start day and its end day), is left out, and the steps read UNKNOWN for it. A staging's receipts
 and calls are judged where the journal of each day from its start to its end was read and no journal
-row is left out. GitHub gives merge times in whole seconds: a merge in the second where the window
-starts or ends reads UNKNOWN.
+row of the staging is left out; a staging that started before the window's first day reads UNKNOWN,
+as the check does not read the journal of that day. GitHub gives merge times in whole seconds: a
+merge in the second where the window starts or ends reads UNKNOWN.
 Four facts read UNKNOWN in a good rehearsal, as the check text does not name their source:
 t-second-run's record of the runs; GitHub's unknown answer before the 405, and how long GitHub left
 the silent member unanswered while it answered the others (the fault proxy's log); and whether a
