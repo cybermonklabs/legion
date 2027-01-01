@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -43,6 +44,8 @@ import (
 
 const memoryTestToken = "memory-test-token"
 const memoryTestSigningKey = "memory-test-signing-key"
+
+const productionMemoryLimit = 24 << 30
 
 func init() { testHooksOff = os.Getenv(memoryTestServeEnv) == "1" }
 
@@ -171,6 +174,7 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		"DISPATCH_SERVER_URL=http://127.0.0.1:" + port,
 		"GOGC=25",
 		memoryTestCollectEnv + "=1",
+		memorybudget.LimitEnv + "=" + strconv.FormatInt(productionMemoryLimit, 10),
 	}
 	command.Env = append(command.Env, h.env...)
 	command.Env = append(command.Env, env...)
