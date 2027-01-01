@@ -201,7 +201,7 @@ go_binary(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-_WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds"
+_WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinTenSeconds"
 
 _HOLDER_BOUND = "TestARevocationStopsEveryHolderWithinTenSeconds"
 
@@ -262,6 +262,7 @@ _DEPENDENCY_OUTAGE_TESTS = [
 _LONG_WAIT_TESTS = [
     "TestACopyWithoutItsHubTakesTheOperatorsRequests",
     "TestAMoveEndsTheOldLoginInTimeAndLabelsThePathAnew",
+    "TestAPersonWhoBecomesLimitedComesBackLimited",
     "TestASessionsListOutlivesItsLoginsAndItsMoves",
     "TestAfterARestoreNoSessionIsInBeforeTheOperatorSetItsPath",
     "TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing",

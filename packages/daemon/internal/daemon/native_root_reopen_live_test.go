@@ -78,15 +78,16 @@ func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
 			r.cfg.LaunchFailureLimit = 2
 		}
 		if checkQuiet {
+			issueKey := r.key
 			r.tune = func(o *overrides) {
 				o.taskQueue = func(queue *taskIssueQueue) {
 					queue.dropConsumedHint = func(hint intake.IssueHint) bool {
-						return hint.Issue == r.key && quietProbe.Load()
+						return hint.Issue == issueKey && quietProbe.Load()
 					}
 					queues <- queue
 				}
 				o.beforeTaskSnapshot = func(_ context.Context, issue string) {
-					if issue == r.key {
+					if issue == issueKey {
 						workflowReads.Add(1)
 					}
 				}
