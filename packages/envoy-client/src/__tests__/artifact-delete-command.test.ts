@@ -157,9 +157,7 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
     return Response.json(served(document));
   }
   const byId = (
-    request.method === "GET"
-      ? /^\/api\/v1\/artifacts\/([^/]+)$/
-      : /^\/api\/v2\/artifacts\/([^/]+)$/
+    request.method === "GET" ? /^\/api\/v1\/artifacts\/([^/]+)$/ : /^\/api\/v2\/artifacts\/([^/]+)$/
   ).exec(pathname);
   const document = documents.find((candidate) => candidate.id === byId?.[1]);
   if (byId !== null && document === undefined) return notFound();
