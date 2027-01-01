@@ -523,6 +523,10 @@ export function isReadRefusal(error: unknown): boolean {
   );
 }
 
+export function errorWorthRetry(errors: readonly unknown[]): unknown {
+  return errors.find((error) => !isReadRefusal(error)) ?? errors[0];
+}
+
 export function isMissingOrForbidden(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 403 || error.status === 404);
 }

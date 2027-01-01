@@ -22,7 +22,7 @@ function assembledOnce(nodes: readonly ConversationNode[]): AssembledTree {
 interface DrawnProps extends Omit<TreeViewProps, "children"> {
   readonly titles: ReadonlyMap<string, string>;
   readonly visible: boolean;
-  readonly refreshFailed: boolean;
+  readonly refreshError: Error | undefined;
   readonly retrying: boolean;
   readonly onRetry: () => void;
 }
@@ -40,7 +40,7 @@ const DrawnView = memo(function DrawnView({
   onOpen,
   onRetry,
   plan,
-  refreshFailed,
+  refreshError,
   retrying,
   titles,
   tree,
@@ -57,7 +57,7 @@ const DrawnView = memo(function DrawnView({
         tree={tree}
         view={view}
       >
-        <TreeRefreshLine failed={refreshFailed} onRetry={onRetry} retrying={retrying} />
+        <TreeRefreshLine error={refreshError} onRetry={onRetry} retrying={retrying} />
       </TreeView>
     </TreeTitlesProvider>
   );
@@ -111,8 +111,8 @@ export default function TreeViewTab({
       onOpen={onOpen}
       onRetry={read.retry}
       plan={plan}
-      refreshFailed={read.refreshFailed}
-      retrying={read.refreshFailed && read.retrying}
+      refreshError={read.refreshError}
+      retrying={read.refreshError !== undefined && read.retrying}
       titles={titles}
       tree={tree}
       view={view}

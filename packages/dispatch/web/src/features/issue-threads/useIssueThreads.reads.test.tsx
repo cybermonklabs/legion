@@ -340,6 +340,28 @@ test("Waiting on me draws every row at once while a thread's own record is still
   }
 });
 
+test.each([
+  ["are all refused", { "detail-ask": 404, "other-ask": 403 }, 404],
+  ["are refused and lost", { "detail-ask": 404, "other-ask": 503 }, 503],
+] as const)(
+  "where the records of threads %s, one that a second try can help names the failure",
+  async (_what, answers: Readonly<Record<string, number>>, named) => {
+    const asks = spyOn(api, "getAsk").mockImplementation(async (id) => {
+      throw new ApiError(answers[id] ?? 500, { error: "no" });
+    });
+    try {
+      const list = hookOf(
+        "waiting",
+        seededClient({ replies: [...UNREAD, unread("ask", "other-ask")] })
+      );
+      await waitFor(() => expect(asks).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(list.current.failure).toHaveProperty("status", named));
+    } finally {
+      asks.mockRestore();
+    }
+  }
+);
+
 test("a thread whose own record fails to load keeps every row of Waiting on me and says so in one line", async () => {
   const failed = spyOn(api, "getAsk").mockRejectedValue(new Error("server unavailable"));
   try {

@@ -14,6 +14,7 @@ export interface MarginAsksRead {
 }
 
 export interface PinnedAsksStatus {
+  readonly error: Error | undefined;
   readonly pending: boolean;
   readonly retry: (() => void) | undefined;
   readonly retrying: boolean;
@@ -76,8 +77,8 @@ export function useAnsweredAsks(
     ...freshness,
     notifyOnChangeProps: "all",
   });
-  const scopedFailed = useFailedRead(scopedKey) !== undefined;
-  const everyFailed = useFailedRead(everyKey) !== undefined;
+  const scopedFailed = useFailedRead(scopedKey);
+  const everyFailed = useFailedRead(everyKey);
   const scopedAsks = query.data ?? NO_ASKS;
   const everyAsk = pinnedRead === undefined ? undefined : every.data;
   const readTime = (read: AsksRead | undefined) =>
@@ -168,15 +169,19 @@ export function useAnsweredAsks(
     pinnedQuery === undefined
       ? undefined
       : {
+          error: pinnedFailed?.error,
           pending: pinnedQuery.isPending,
-          retry: pinnedFailed ? () => void pinnedQuery.refetch() : undefined,
+          retry: pinnedFailed !== undefined ? () => void pinnedQuery.refetch() : undefined,
           retrying: pinnedQuery.fetchStatus !== "idle",
         };
 
   return {
     all,
     asks,
-    error: scopedFailed ? query : undefined,
+    failure:
+      scopedFailed === undefined
+        ? undefined
+        : { error: scopedFailed.error, retry: () => query.refetch() },
     listed,
     listedAnswered,
     listedReadAt,

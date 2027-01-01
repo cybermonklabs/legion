@@ -30,6 +30,7 @@ import {
   isAnchorMissing,
   isCapExceeded,
   isDecisionBlockInBody,
+  isReadRefusal,
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -1527,11 +1528,16 @@ function ComposerSendStateSection({
       : `${readFailure.words} ${apiErrorMessage(readFailure.error, COMPOSER_WORDS.refused.unanswered)}`;
   const conflictReadRefusal =
     readFailureText === undefined ? null : outline === undefined ? (
-      <QueryError message={readFailureText} onRetry={rereadComment} retrying={false} />
+      <QueryError
+        error={readFailure?.error}
+        message={readFailureText}
+        onRetry={rereadComment}
+        retrying={false}
+      />
     ) : (
       <OutlineRefusal
         message={readFailureText}
-        onRetry={rereadComment}
+        onRetry={isReadRefusal(readFailure?.error) ? undefined : rereadComment}
         retryLabel={outline.retry}
         retrying={false}
       />
