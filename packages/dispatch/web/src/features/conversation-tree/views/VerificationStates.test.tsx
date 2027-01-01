@@ -1,0 +1,424 @@
+import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import type { CheckBlock, CheckResult } from "../../../api/types";
+import { shortCommit } from "../../../lib/commits";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import type { CheckState } from "../../verification/check-state";
+import { assembleTree, rowIdOf } from "../assemble";
+import type { ConversationNode } from "../conversation-wire";
+import { KEY, treeNode } from "../tree-fixtures";
+import { TreeView, type TreeViewName } from "./TreeView";
+import { type VerificationHands, VerificationProvider } from "./verification-hands";
+import { refuseReads, wordsOf } from "./view-fixtures";
+import { VIEW_WORDS } from "./view-words";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+let restore = (): void => {};
+beforeEach(() => {
+  restore = refuseReads();
+});
+afterEach(() => restore());
+
+const COMMIT = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+const OTHER = "ffeeddccbbaa99887766554433221100ffeeddcc";
+
+const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+const address = (kind: string, id: string): string => `dispatch://${kind}/${id}`;
+
+function statement(n: number, words: string): ConversationNode {
+  return treeNode({
+    id: uuid(n),
+    kind: "requirement",
+    made_at: `2026-12-20T1${n % 10}:00:00Z`,
+    state: "settled",
+    text: words,
+  });
+}
+
+function checkNode(n: number, serves: readonly string[], words: string): ConversationNode {
+  return treeNode({
+    attributes: { negative_control: "the rows stand in the wrong order.", when: "before_merge" },
+    id: uuid(n),
+    kind: "check",
+    made_at: `2026-12-21T1${n % 10}:00:00Z`,
+    serves: [...serves],
+    state: "settled",
+    text: words,
+  });
+}
+
+function result(
+  id: string,
+  verdict: "pass" | "fail",
+  commit: string,
+  at: string,
+  more: Partial<CheckResult> = {}
+): CheckResult {
+  return {
+    actor: { id: "tester-1", kind: "agent" },
+    commit_sha: commit,
+    commit_stands: { answer: commit === COMMIT ? "at_basis" : "other_commit" },
+    created_at: at,
+    id,
+    observed: `Observed for ${id}.`,
+    verdict,
+    ...more,
+  } as CheckResult;
+}
+
+function block(
+  n: number,
+  results: readonly CheckResult[],
+  passStands: CheckBlock["pass_stands"],
+  more: Partial<CheckBlock> = {}
+): CheckBlock {
+  const ref = address("check", uuid(n));
+  return {
+    artifact_id: "",
+    block_id: ref,
+    pass_stands: passStands,
+    ref,
+    result_count: results.length,
+    results: [...results],
+    when: "before_merge",
+    ...more,
+  } as CheckBlock;
+}
+
+const STATE_BLOCKS: readonly [CheckState, (n: number) => CheckBlock | undefined][] = [
+  [
+    "passed",
+    (n) => block(n, [result(`r${n}`, "pass", COMMIT, "2026-12-22T10:00:00Z")], { answer: "yes" }),
+  ],
+  [
+    "failed",
+    (n) => block(n, [result(`r${n}`, "fail", COMMIT, "2026-12-22T09:00:00Z")], { answer: "no" }),
+  ],
+  ["no-result", () => undefined],
+  [
+    "older",
+    (n) => block(n, [result(`r${n}`, "fail", OTHER, "2026-12-21T09:00:00Z")], { answer: "no" }),
+  ],
+  [
+    "retracted",
+    (n) =>
+      block(
+        n,
+        [
+          result(`r${n}`, "pass", COMMIT, "2026-12-21T08:00:00Z", {
+            retracted: {
+              actor: { id: "tester-1", kind: "agent" },
+              created_at: "2026-12-21T08:30:00Z",
+              reason: "wrong run",
+            },
+          } as Partial<CheckResult>),
+        ],
+        { answer: "no" }
+      ),
+  ],
+  [
+    "unmarked",
+    (n) =>
+      block(n, [result(`r${n}`, "pass", OTHER, "2026-12-21T07:00:00Z")], {
+        answer: "unknown",
+        reason: "pass_and_fail",
+      } as CheckBlock["pass_stands"]),
+  ],
+  [
+    "unreadable",
+    (n) =>
+      block(
+        n,
+        [result(`r${n}`, "pass", OTHER, "2026-12-21T06:00:00Z")],
+        {
+          answer: "unknown",
+          reason: "read_failed",
+        } as CheckBlock["pass_stands"],
+        { ci_unread: true }
+      ),
+  ],
+];
+
+function draw(view: TreeViewName, nodes: readonly ConversationNode[], hands: VerificationHands) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const opened: string[] = [];
+  const page = render(
+    <QueryClientProvider client={client}>
+      <VerificationProvider value={hands}>
+        <TreeView
+          issueKey={KEY}
+          maySettle
+          onOpen={(id) => opened.push(id)}
+          tree={assembleTree([...nodes])}
+          view={view}
+        />
+      </VerificationProvider>
+    </QueryClientProvider>
+  );
+  const part = (selector: string): HTMLElement => {
+    const found = page.container.querySelector<HTMLElement>(selector);
+    if (found === null) throw new Error(`the ${view} view draws no ${selector}`);
+    return found;
+  };
+  return { opened, page, part };
+}
+
+const rowOf = (kind: string, n: number): string => rowIdOf(kind, uuid(n));
+
+const inRow = (kind: string, n: number): string =>
+  `[data-view-${kind === "requirement" ? "requirement" : "check"}="${rowOf(kind, n)}"]`;
+
+function sevenChecks(): { nodes: ConversationNode[]; checks: CheckBlock[] } {
+  const served = statement(1, "Every check of the page reads one of seven states.");
+  const nodes: ConversationNode[] = [served];
+  const checks: CheckBlock[] = [];
+  for (const [at, [state, make]] of STATE_BLOCKS.entries()) {
+    const n = 10 + at;
+    nodes.push(checkNode(n, [address("requirement", uuid(1))], `The check that reads ${state}.`));
+    const made = make(n);
+    if (made !== undefined) checks.push(made);
+  }
+  return { checks, nodes };
+}
+
+test("each of the seven states of a check is drawn as its word and its shape", () => {
+  const { checks, nodes } = sevenChecks();
+  const view = draw("verification", nodes, { checks });
+  try {
+    for (const [at, [state]] of STATE_BLOCKS.entries()) {
+      const mark = view
+        .part(inRow("check", 10 + at))
+        .querySelector<HTMLElement>("[data-view-check-state]");
+      expect([mark?.getAttribute("data-view-check-state"), mark?.textContent]).toEqual([
+        state,
+        VIEW_WORDS.checkStates[state],
+      ]);
+      expect(mark?.querySelector("svg")?.getAttribute("data-glyph")).toBe(`check-${state}`);
+    }
+  } finally {
+    view.page.unmount();
+  }
+});
+
+test("a statement reads Met when every check passed at the named commit, Not met when one failed there, and Unknown otherwise or with no check", () => {
+  const nodes = [
+    statement(1, "Met here."),
+    statement(2, "Not met here."),
+    statement(3, "Unknown here."),
+    statement(4, "No check here."),
+    checkNode(11, [address("requirement", uuid(1))], "Passes."),
+    checkNode(12, [address("requirement", uuid(2))], "Fails."),
+    checkNode(
+      13,
+      [address("requirement", uuid(2)), address("requirement", uuid(3))],
+      "Passed at an older commit."
+    ),
+  ];
+  const checks = [
+    block(11, [result("a", "pass", COMMIT, "2026-12-22T10:00:00Z")], { answer: "yes" }),
+    block(12, [result("b", "fail", COMMIT, "2026-12-22T09:00:00Z")], { answer: "no" }),
+    block(13, [result("c", "pass", OTHER, "2026-12-21T09:00:00Z")], { answer: "no" }),
+  ];
+  const view = draw("verification", nodes, { checks });
+  try {
+    const read = (n: number) => {
+      const mark = view.part(inRow("requirement", n)).querySelector("[data-view-state]");
+      return [mark?.textContent, mark?.querySelector("svg")?.getAttribute("data-glyph")];
+    };
+    expect(read(1)).toEqual([VIEW_WORDS.statementStates.met, "statement-met"]);
+    expect(read(2)).toEqual([VIEW_WORDS.statementStates.not_met, "statement-not-met"]);
+    expect(read(3)).toEqual([VIEW_WORDS.statementStates.unknown, "statement-unknown"]);
+    expect(read(4)).toEqual([VIEW_WORDS.statementStates.unknown, "statement-no-check"]);
+    expect(
+      view.part(inRow("requirement", 4)).querySelector("[data-view-no-check]")?.textContent
+    ).toBe(VIEW_WORDS.noCheck);
+    expect(view.part("[data-view-covered]").textContent).toBe(VIEW_WORDS.covered(3, 4));
+    expect(view.part("[data-view-commit]").textContent).toBe(
+      VIEW_WORDS.resultsAt(shortCommit(COMMIT))
+    );
+    expect(view.page.container.querySelectorAll("[data-view-commit]").length).toBe(1);
+  } finally {
+    view.page.unmount();
+  }
+});
+
+test("the filter shows only the statements in the chosen state, says when none is, and All brings back every statement and the checks that serve none", async () => {
+  const nodes = [
+    statement(1, "Met here."),
+    statement(2, "Unknown here."),
+    checkNode(11, [address("requirement", uuid(1))], "Passes."),
+    checkNode(12, [], "Serves no statement."),
+    checkNode(
+      13,
+      ["dispatch://requirement/00000000-0000-4000-8000-999999999999"],
+      "Serves a statement above."
+    ),
+  ];
+  const checks = [
+    block(11, [result("a", "pass", COMMIT, "2026-12-22T10:00:00Z")], { answer: "yes" }),
+  ];
+  const view = draw("verification", nodes, { checks });
+  const user = userEvent.setup();
+  const shown = () =>
+    [...view.page.container.querySelectorAll("[data-view-requirement]")].map((each) =>
+      each.getAttribute("data-view-requirement")
+    );
+  try {
+    const loose = view.part("[data-view-loose]");
+    expect(wordsOf(loose)).toContain(VIEW_WORDS.loose);
+    expect(
+      [...loose.querySelectorAll("[data-view-check]")].map((each) =>
+        each.getAttribute("data-view-check")
+      )
+    ).toEqual([rowOf("check", 12), rowOf("check", 13)]);
+    expect(view.part(`${inRow("check", 13)} [data-view-serves-above]`).textContent).toContain(
+      "dispatch://requirement/00000000-0000-4000-8000-999999999999"
+    );
+    expect(
+      view.page.container.querySelector(`${inRow("check", 12)} [data-view-serves-above]`)
+    ).toBeNull();
+    expect(view.part('[data-view-filter="met"]').textContent).toBe(
+      `${VIEW_WORDS.statementStates.met} 1`
+    );
+    await user.click(view.part('[data-view-filter="met"]'));
+    expect(shown()).toEqual([rowOf("requirement", 1)]);
+    expect(view.page.container.querySelector("[data-view-loose]")).toBeNull();
+    expect(view.part('[data-view-filter="met"]').getAttribute("aria-pressed")).toBe("true");
+    await user.click(view.part('[data-view-filter="not_met"]'));
+    expect(shown()).toEqual([]);
+    expect(wordsOf(view.page.container)).toContain(
+      VIEW_WORDS.noneReads(VIEW_WORDS.statementStates.not_met)
+    );
+    await user.click(view.part('[data-view-filter="all"]'));
+    expect(shown()).toEqual([rowOf("requirement", 1), rowOf("requirement", 2)]);
+    expect(view.page.container.querySelector("[data-view-loose]")).not.toBeNull();
+  } finally {
+    view.page.unmount();
+  }
+});
+
+test("a check shows its newest result with no author or time, and one press opens the earlier results with both", async () => {
+  const nodes = [
+    statement(1, "Tested twice."),
+    checkNode(11, [address("requirement", uuid(1))], "Runs twice."),
+  ];
+  const checks = [
+    block(
+      11,
+      [
+        result("old", "fail", OTHER, "2026-12-21T10:00:00Z"),
+        result("new", "pass", COMMIT, "2026-12-22T10:00:00Z"),
+      ],
+      { answer: "yes" }
+    ),
+  ];
+  const view = draw("verification", nodes, { checks });
+  try {
+    const results = view.part(`${inRow("check", 11)} [data-view-results]`);
+    const lines = () => [...results.querySelectorAll("[data-view-result]")];
+    expect(lines().map((line) => line.getAttribute("data-view-result"))).toEqual(["new"]);
+    expect(wordsOf(lines()[0] as HTMLElement)).toContain(shortCommit(COMMIT));
+    expect(wordsOf(lines()[0] as HTMLElement)).toContain("Observed for new.");
+    expect(results.querySelector("[data-view-result-told]")).toBeNull();
+    const press = view.part("[data-view-earlier]");
+    expect(press.textContent).toBe(VIEW_WORDS.earlier(1));
+    expect(press.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.setup().click(press);
+    expect(lines().map((line) => line.getAttribute("data-view-result"))).toEqual(["new", "old"]);
+    expect(lines()[1]?.querySelector("[data-view-result-told]")).not.toBeNull();
+    expect(lines()[0]?.querySelector("[data-view-result-told]")).toBeNull();
+  } finally {
+    view.page.unmount();
+  }
+});
+
+test("a target statement is focused and put at the top once, with the filter back to All", async () => {
+  const nodes = [
+    statement(1, "Met here."),
+    statement(2, "Unknown here."),
+    checkNode(11, [address("requirement", uuid(1))], "Passes."),
+  ];
+  const checks = [
+    block(11, [result("a", "pass", COMMIT, "2026-12-22T10:00:00Z")], { answer: "yes" }),
+  ];
+  const scrolled: Element[] = [];
+  const scroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this);
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const tree = assembleTree(nodes);
+  const drawn = (hands: VerificationHands) => (
+    <QueryClientProvider client={client}>
+      <VerificationProvider value={hands}>
+        <TreeView issueKey={KEY} maySettle onOpen={() => {}} tree={tree} view="verification" />
+      </VerificationProvider>
+    </QueryClientProvider>
+  );
+  const page = render(drawn({ checks }));
+  try {
+    await userEvent
+      .setup()
+      .click(page.container.querySelector<HTMLElement>('[data-view-filter="met"]') as HTMLElement);
+    await act(async () => {
+      page.rerender(drawn({ checks, target: { key: "k1", statement: uuid(2) } }));
+    });
+    const target = page.container.querySelector(inRow("requirement", 2));
+    expect(target, "the filter hid the target statement").not.toBeNull();
+    expect(scrolled).toEqual([target as Element]);
+    expect(document.activeElement).toBe(target?.querySelector("[data-view-open]") ?? null);
+    await act(async () => {
+      page.rerender(drawn({ checks: [...checks], target: { key: "k1", statement: uuid(2) } }));
+    });
+    expect(scrolled.length, "the same landing scrolled twice").toBe(1);
+  } finally {
+    page.unmount();
+    Element.prototype.scrollIntoView = scroll;
+  }
+});
+
+test("in Spec a statement carries the count of its checks with its state, and the count opens Verification at it", async () => {
+  const nodes = [
+    statement(1, "Met here."),
+    statement(2, "No check here."),
+    checkNode(11, [address("requirement", uuid(1))], "Passes."),
+    checkNode(12, [address("requirement", uuid(1))], "Passes too."),
+  ];
+  const checks = [
+    block(11, [result("a", "pass", COMMIT, "2026-12-22T10:00:00Z")], { answer: "yes" }),
+    block(12, [result("b", "pass", COMMIT, "2026-12-22T09:00:00Z")], { answer: "yes" }),
+  ];
+  const verified: string[] = [];
+  const view = draw("spec", nodes, {
+    checks,
+    onVerify: (id) => verified.push(id),
+    verifyHrefOf: (id) => `/issues/${KEY}/verification?statement=${id}`,
+  });
+  try {
+    const count = view.part(
+      `[data-view-requirement="${rowOf("requirement", 1)}"] [data-view-check-count]`
+    );
+    expect(wordsOf(count).replace(/\s+/gu, " ").trim()).toBe(
+      `${VIEW_WORDS.checkCount(2)} · ${VIEW_WORDS.statementStates.met}`
+    );
+    const link = count.querySelector<HTMLAnchorElement>("[data-view-verify]");
+    expect(link?.getAttribute("href")).toBe(`/issues/${KEY}/verification?statement=${uuid(1)}`);
+    await userEvent.setup().click(link as HTMLElement);
+    expect(verified).toEqual([uuid(1)]);
+    const none = view.part(
+      `[data-view-requirement="${rowOf("requirement", 2)}"] [data-view-check-count]`
+    );
+    expect(wordsOf(none).replace(/\s+/gu, " ").trim()).toBe(
+      `${VIEW_WORDS.checkCount(0)} · ${VIEW_WORDS.statementStates.unknown}`
+    );
+  } finally {
+    view.page.unmount();
+  }
+});

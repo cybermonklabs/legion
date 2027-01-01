@@ -113,7 +113,7 @@ function ResultLine({
         </span>
       ) : null}
       {result.observed.trim() === "" ? null : (
-        <div className="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{result.observed}</div>
+        <div className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{result.observed}</div>
       )}
     </div>
   );
