@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -157,7 +158,8 @@ func TestAMergeTheDriverPublishesIsOneTheServersIntakeCompletes(t *testing.T) {
 // (merges.json's settings_given), the delivery views are each answered their snapshot, and a merge
 // the driver tells the fake of, by an author of the settings' population, is one the server's
 // intake completes. Before delivery-settings the copy holds no delivery settings, and the driver is
-// refused, naming them.
+// refused, naming them. The phase's start publishes nothing, and the measured run's start publishes
+// the two envelopes of the merge before the warm-up.
 //
 //nolint:paralleltest // it sends on http.DefaultTransport (shortClient, through the tell startMerges gives the driver), whose idle connections another test's httptest.Server.Close closes.
 func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
@@ -235,9 +237,28 @@ func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	js, err := testnats.Connect(t, natsURL).JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const stream = "MERGES_START"
+	if _, err := js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{contracts.GithubTopicPrefix + ">"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatal(err)
+	}
+	published := func() uint64 {
+		t.Helper()
+		info, err := js.StreamInfo(stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.State.Msgs
+	}
 	run, err := st.startMerges(ctx, a)
 	if err != nil {
 		t.Fatalf("the merges driver did not start on the seed's copy: %v", err)
+	}
+	if n := published(); n != 0 {
+		t.Errorf("the start of the phase's merges published %d messages, want none", n)
 	}
 	t.Cleanup(run.stop)
 	if !run.driver.settingsGiven {
@@ -280,5 +301,15 @@ func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 			t.Errorf("the server's population rule read %s#%d by %q as a member %t, %v; want a member of the seed's copy's population %v",
 				m.head.Repo, m.head.Number, fetched.Author, member, err, settings.PopulationAuthors)
 		}
+	}
+
+	st.mix = nil
+	measured, err := st.startMerges(ctx, a)
+	if err != nil {
+		t.Fatalf("the measured run's merges did not start on the seed's copy: %v", err)
+	}
+	t.Cleanup(measured.stop)
+	if n := published(); n != 2 {
+		t.Errorf("the start of the measured run's merges published %d messages, want the two envelopes of one merge", n)
 	}
 }

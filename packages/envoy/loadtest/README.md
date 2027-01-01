@@ -1008,7 +1008,8 @@ At ten times, the same parts run in `tenfold` with `--github-fake`, `--github-fa
 `results-load.sh --help` gives both.
 
 The merges driver is four `loadgen run` flags, beside `-github-fake`: `-merges-per-day N` publishes N merges a day as an open-loop Poisson process (1,450 is ten times the live hub's window), each told to the fake first; `-merge-heads` names *seeded-heads.json*, whose open heads of the deploy repository it merges; `-merge-settings` names *delivery-settings.json*; `-merge-views N` holds N views on `/ws/live`.
-The run writes *merges.json*; `loadgen run -h` gives the rest.
+One merge more goes out before the warm-up, so that Dispatch has had a pull request event and keeps GitHub's answers about commits as long as production does.
+The run writes *merges.json*, which leaves that merge out; `loadgen run -h` gives the rest.
 
 ## The limits the judge holds
 
