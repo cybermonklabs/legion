@@ -190,6 +190,7 @@ func TestEnvoyLinksOnlyTheListedModules(t *testing.T) {
 
 var newPackages = []string{
 	"packages/envoy/cmd/envoy",
+	"packages/envoy/cmd/envoy/internal/refpages",
 	"packages/envoy/clikit",
 	"packages/envoy/clikit/compat",
 	"packages/envoy/clikit/problem",
