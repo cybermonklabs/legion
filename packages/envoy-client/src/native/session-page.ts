@@ -1,5 +1,6 @@
 import type { SessionMailCopy, SessionMailPage } from "@legion/contracts/envoy-native";
 import { isRecoveryOpen } from "./follows";
+import { bringsNew, takeGiven } from "./given-again";
 import { pastGaps } from "./list-save";
 import { hasMoreToRead, isBelowRead, leavePassedNumbers, type ReadCall, takePage } from "./mailbox";
 import {
@@ -10,11 +11,20 @@ import {
   storeOf,
   takeOthersPage,
 } from "./other-mailboxes";
-import type { Entry } from "./row";
+import { type Entry, isInMemory, leaveOut } from "./row";
 import { countAtHost, ingestPage, queueGaps } from "./session-delivery";
+import { fullPageAnswered } from "./session-full-record";
+import { hearEarly, hearRemovals } from "./session-lost";
 import { forgetOwnMail, leaveMailboxes, movedStore } from "./session-moves";
 import { defer, fit, hearHere, settleRead } from "./session-settle";
-import { type Attempt, type Queued, type Session, type Turn, update } from "./session-state";
+import {
+  type Attempt,
+  type Queued,
+  type Session,
+  type Turn,
+  update,
+  withoutFullPage,
+} from "./session-state";
 
 const MOST_STORES = 16;
 
@@ -37,13 +47,20 @@ export function pageAnswered(
   attempt: Extract<Attempt, { kind: "mail" }>,
   page: SessionMailPage
 ): void {
+  if (page.gaps_full) {
+    fullPageAnswered(turn, attempt, page);
+    return;
+  }
   const { call, read, words } = attempt;
   const { follows, lanes, mailbox, name } = turn.state;
   const old = mailbox.store;
   const isMoved = old !== page.mailbox_id;
+  const isShown = (id: string): boolean => page.copies.some(({ message_id }) => message_id === id);
+  const isKept = (entry: Entry<Queued>): boolean =>
+    isInMemory(entry) && !(entry.place.kind === "gone" && isShown(entry.key));
   const keep = new Set([
     ...turn.state.row.entries
-      .filter(({ place }) => (isMoved ? place.kind === "open" : place.kind !== "gone"))
+      .filter((entry) => (isMoved ? entry.place.kind === "open" : isKept(entry)))
       .flatMap(({ item }) => ("mail" in item ? [item.mail.message_id] : [])),
     ...(isMoved ? [] : turn.state.refusals.pending.keys()),
     ...turn.state.row.entries.flatMap(({ item }) => ("gap" in item ? [item.gap.gap_id] : [])),
@@ -56,17 +73,16 @@ export function pageAnswered(
     defer(turn, attempt, lanes.mail);
     return;
   }
-  const isNormal = next.kind === "page" && !page.gaps_full;
   const isMoving = old !== next.state.store;
   const before = { mailbox: next.state, others: turn.state.others };
   const named = nowRead(isMoving ? beginAnew(before, read.moment - 1) : before, {
     sessions: page.through.keys(),
-    words: isNormal ? words : -1,
+    words: next.kind === "page" ? words : -1,
     isWhole: (page.more_mailboxes ?? 0n) === 0n,
     readsFrom: read.moment - 1,
   });
   const taken =
-    next.state.store === page.mailbox_id && !page.gaps_full
+    next.state.store === page.mailbox_id
       ? takeOthersPage(named, read, page, { ...turn, keep, tries: mailbox.tries })
       : { state: named, copies: [] };
   const copies = firstOfEach(page.copies, [...taken.copies, ...next.copies]);
@@ -77,13 +93,18 @@ export function pageAnswered(
   const isUnasked = ({ message_id: id }: SessionMailCopy): boolean =>
     !putAside.has(id) && !asked.entries.some(({ key, since }) => key === id && since !== undefined);
   const isWaitNamed = page.retry_after_ms !== undefined;
+  const isRead = (session: string): boolean => session === name || named.others.read.has(session);
+  const givenAgain = page.given_again.filter((one) => isRead(one.session));
   const furthest = turn.state.furthest.get(page.mailbox_id) ?? new Map<string, bigint>();
   const further = [...page.through].flatMap(([of, { seq }]) =>
     seq > (furthest.get(of) ?? 0n) ? [[of, seq] as const] : []
   );
   const isFurther = further.some(([of, seq]) => seq > (read.after.get(of) ?? seq));
   const isProgress =
-    isFurther || copies.some(isUnasked) || (isWaitNamed && !hasMoreToRead(next.state));
+    isFurther ||
+    copies.some(isUnasked) ||
+    bringsNew(turn.state.again, givenAgain) ||
+    (isWaitNamed && !hasMoreToRead(next.state));
   settleRead(turn, attempt, next.kind === "page" && isProgress);
   const attempts = turn.state.attempts.map((open) =>
     open.kind === "receipt"
@@ -95,6 +116,7 @@ export function pageAnswered(
   leaveMailboxes(turn, named.gone);
   if (next.kind !== "page") {
     if (next.kind === "doubted" || copies.length > 0) ingestPage(turn, page, copies);
+    hearRemovals(turn, page.copies, false);
     return;
   }
   const others = [...turn.state.furthest].filter(([store]) => store !== page.mailbox_id);
@@ -105,17 +127,17 @@ export function pageAnswered(
       next.gaps.length > 0 || call > (turn.state.gapDemand ?? Infinity)
         ? undefined
         : turn.state.gapDemand,
+    full: withoutFullPage(turn.state.full),
     hostPause: undefined,
   });
   if (isMoving) movedStore(turn);
+  update(turn, { again: takeGiven(turn.state.again, call, givenAgain) });
   countAtHost(turn, page.copies);
   const isNamed = page.through.size > 0;
   if (isNamed && !page.through.has(name)) forgetOwnMail(turn);
   if (isNamed && read.after.size === 0)
     update(turn, { handledAnswered: page.host_handled ?? null });
-  const { row } = turn.state;
-  const entries = row.entries.filter((entry) => !isForgotten(entry, page));
-  update(turn, { row: { ...row, entries } });
+  update(turn, { row: leaveOut(turn.state.row, (entry) => isGoneOver(entry, page)) });
   fit(turn, "mail");
   if (isNamed && !turn.state.lastHandledTold) {
     update(turn, { lastHandledTold: true });
@@ -127,6 +149,7 @@ export function pageAnswered(
   }
   if (next.isPastGaps) update(turn, { follows: pastGaps(turn.state.follows) });
   ingestPage(turn, page, copies);
+  hearEarly(turn);
   queueGaps(
     turn,
     next.gaps.map((gap) => ({
@@ -150,8 +173,8 @@ function firstOfEach(
   return all.filter((copy) => taken.includes(copy) && rest.delete(copy.message_id));
 }
 
-function isForgotten({ item, place }: Entry<Queued>, page: SessionMailPage): boolean {
-  if (place.kind !== "gone" || !("mail" in item)) return false;
+function isGoneOver({ item }: Entry<Queued>, page: SessionMailPage): boolean {
+  if (!("mail" in item)) return false;
   if (page.copies.some(({ message_id }) => message_id === item.mail.message_id)) return false;
   if (storeOf(item.store) !== page.mailbox_id) return true;
   const through = page.through.get(item.mail.session)?.seq;

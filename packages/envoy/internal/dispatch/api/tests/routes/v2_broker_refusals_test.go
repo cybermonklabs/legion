@@ -218,6 +218,11 @@ func brokerRouteOf(patterns []string, called string) bool {
 	})
 }
 
+const (
+	v1StandInForAnEndedList   = "/api/v1/credential-grants?approver=me"
+	v1StandInForAnEndedRevoke = "/api/v1/credential-grants/grant1/revoke"
+)
+
 func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T) {
 	t.Parallel()
 	broker := apitest.NewRefusingBroker(t)
@@ -308,21 +313,21 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		},
 		{
 			name: "a machine-login list the broker fails, a 5xx carrying no answer_id", v2Route: "GET /api/v2/machine-logins",
-			v2Path: "/api/v2/machine-logins", v1Method: http.MethodGet, v1Path: "/api/v1/machine-logins",
+			v2Path: "/api/v2/machine-logins", v1Method: http.MethodGet, v1Path: v1StandInForAnEndedList,
 			call: access.BrokerMachineLoginsCallForTest, status: http.StatusInternalServerError,
 			body: `{"code":"INTERNAL","error":"list launcher credentials failed"}`,
 			want: apicode.InternalError, message: "the secrets broker failed while it answered this call",
 		},
 		{
 			name: "a machine login the caller did not approve", v2Route: "DELETE /api/v2/machine-logins/{id}",
-			v2Path: "/api/v2/machine-logins/cred1", v1Method: http.MethodPost, v1Path: "/api/v1/machine-logins/cred1/revoke",
+			v2Path: "/api/v2/machine-logins/cred1", v1Method: http.MethodPost, v1Path: v1StandInForAnEndedRevoke,
 			call: access.BrokerRevokeMachineLoginCallForTest, status: http.StatusForbidden,
 			body: `{"code":"NOT_APPROVER","error":"not the approver of this machine login","answer_id":"answer-9"}`,
 			want: apicode.NotApprover, message: "you may not decide or manage this credential record", members: map[string]any{"answer_id": "answer-9"},
 		},
 		{
 			name: "Dispatch's own account, past the broker's rate", v2Route: "GET /api/v2/me/signins",
-			v2Path: "/api/v2/me/signins", v1Method: http.MethodGet, v1Path: "/api/v1/signins",
+			v2Path: "/api/v2/me/signins", v1Method: http.MethodGet, v1Path: v1StandInForAnEndedList,
 			call: access.BrokerSignInsCallForTest, status: http.StatusTooManyRequests, retryAfter: "7",
 			body: `{"code":"RATE_LIMITED","error":"too many requests","answer_id":"answer-10"}`,
 			want: apicode.RateLimited, message: "the secrets broker is limiting the calls Dispatch makes; try again in a minute",
@@ -330,7 +335,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		},
 		{
 			name: "a sign-in of anyone else's", v2Route: "DELETE /api/v2/me/signins/{id}",
-			v2Path: "/api/v2/me/signins/signin1", v1Method: http.MethodPost, v1Path: "/api/v1/signins/signin1/revoke",
+			v2Path: "/api/v2/me/signins/signin1", v1Method: http.MethodPost, v1Path: v1StandInForAnEndedRevoke,
 			call: access.BrokerRevokeSignInCallForTest, status: http.StatusNotFound,
 			body: `{"code":"NOT_FOUND","error":"no sign-in of that person has that id","answer_id":"answer-11"}`,
 			want: apicode.SigninNotFound, message: "the secrets broker holds no sign-in with this id", members: map[string]any{"answer_id": "answer-11"},
@@ -347,7 +352,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		},
 		{
 			name: "a declared code at a status the call does not declare", v2Route: "DELETE /api/v2/machine-logins/{id}",
-			v2Path: "/api/v2/machine-logins/cred1", v1Method: http.MethodPost, v1Path: "/api/v1/machine-logins/cred1/revoke",
+			v2Path: "/api/v2/machine-logins/cred1", v1Method: http.MethodPost, v1Path: v1StandInForAnEndedRevoke,
 			call: access.BrokerRevokeMachineLoginCallForTest, status: http.StatusConflict,
 			body: `{"code":"NOT_APPROVER","error":"not the approver","answer_id":"answer-13"}`,
 			want: apicode.AgentSecretsRefusalUndeclared, message: "the secrets broker answered 409 NOT_APPROVER",
@@ -365,7 +370,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		},
 		{
 			name: "an answer that names no code", v2Route: "GET /api/v2/me/signins",
-			v2Path: "/api/v2/me/signins", v1Method: http.MethodGet, v1Path: "/api/v1/signins",
+			v2Path: "/api/v2/me/signins", v1Method: http.MethodGet, v1Path: v1StandInForAnEndedList,
 			call: access.BrokerSignInsCallForTest, status: http.StatusBadGateway,
 			body: `<html>502 Bad Gateway</html>`,
 			want: apicode.AgentSecretsRefusalUndeclared, message: "the secrets broker answered 502 naming no code",

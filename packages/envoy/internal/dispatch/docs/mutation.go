@@ -117,7 +117,7 @@ func (op *liveOperation) abandon() {
 		return
 	}
 	op.write.releaseFork()
-	op.write.addedAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil
+	op.write.addedAskBlockIDs, op.write.newAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil, nil
 }
 
 func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
@@ -249,6 +249,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 			return excluded
 		})
 		mergeInto(&op.write.addedAskBlockIDs, added)
+		mergeInto(&op.write.newAskBlockIDs, made.newAsks)
 	}
 	return nil
 }
@@ -283,8 +284,6 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	before := read.tree
 	var readTree *pmdoc.Node
 	var places *settledPlaces
-	// An unchanged write drops the fork, and the places put on it with it, so what it answers as
-	// saved is the document as it was before them.
 	var stored *crdt.Snapshot
 	if opts.readSaved != nil {
 		stored = crdt.CaptureSnapshot(fork)
@@ -360,9 +359,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if err == nil {
 		contentChanged, weighedFrom = !unchanged, before.Node()
 	}
-	var added map[string]struct{}
+	var added, newAsks map[string]struct{}
 	if contentChanged {
-		added = addedAskBlockIDs(before.Node(), tree.Node())
+		added, newAsks = addedAskBlockIDs(before.Node(), tree.Node())
 	}
 	if was := anchoredMarkSplits(before.Node()); len(was) > 0 {
 		removed, err := recordRemovedMarkBlocks(nil, before.Node(), was, anchoredMarkSplits(tree.Node()))
@@ -412,7 +411,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.stamp != nil {
 		*opts.stamp = renderStampOf(s.logger, write.artifactID, written, schema)
 	}
-	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree, places: places}
+	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, newAsks: newAsks, excused: excused, readTree: readTree, places: places}
 	if op.read.warm() {
 		made.rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
 	}
@@ -425,6 +424,7 @@ type writtenOperation struct {
 	contentChanged bool
 	unchanged      bool
 	added          map[string]struct{}
+	newAsks        map[string]struct{}
 	excused        []pmdoc.StoredMisread
 	rendering      publishedRendering
 	readTree       *pmdoc.Node
@@ -1045,10 +1045,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			if precondition.ChecksContent() {
 				return ErrPreconditionUnavailable
 			}
-		} else if precondition.ChecksContent() {
-			if err := checkEditPrecondition(current, *precondition); err != nil {
-				return err
-			}
+		} else if !precondition.ChecksContent() {
+			return ErrPreconditionRequired
+		} else if err := checkEditPrecondition(current, *precondition); err != nil {
+			return err
 		}
 		working := s.stillWorkingIn(ctx)
 		if err := working(); err != nil {
@@ -2048,93 +2048,6 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	return write.prepared.tree.Node(), nil
 }
 
-var (
-	tableAskAnchorsQuery = `
-		select id::text, anchor->>'mark_id', row_open
-		from ` + asksAnchorTarget.from + `
-		where ` + asksAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
-	`
-	tableCommentAnchorsQuery = `
-		select id::text, anchor->>'mark_id', resolved
-		from comments
-		where ` + commentsAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
-	`
-)
-
-func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, snapshots []tableAnchorSnapshot) error {
-	byMark := make(map[string]tableAnchorSnapshot)
-	for _, snapshot := range snapshots {
-		for _, markID := range snapshot.markIDs {
-			byMark[markID] = snapshot
-		}
-	}
-	if len(byMark) == 0 {
-		return nil
-	}
-	markIDs := make([]string, 0, len(byMark))
-	for markID := range byMark {
-		markIDs = append(markIDs, markID)
-	}
-	sort.Strings(markIDs)
-	seen := make(map[string]struct{}, len(markIDs))
-	var active []string
-	rows, err := tx.Query(ctx, tableAskAnchorsQuery, artifactID, markIDs)
-	if err != nil {
-		return fmt.Errorf("read table ask anchors: %w", err)
-	}
-	for rows.Next() {
-		var id, markID string
-		var open bool
-		if err := rows.Scan(&id, &markID, &open); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan table ask anchor: %w", err)
-		}
-		seen[markID] = struct{}{}
-		if open {
-			active = append(active, "ask "+id+" (anchor "+markID+")")
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return fmt.Errorf("iterate table ask anchors: %w", err)
-	}
-	rows.Close()
-
-	rows, err = tx.Query(ctx, tableCommentAnchorsQuery, artifactID, markIDs)
-	if err != nil {
-		return fmt.Errorf("read table comment anchors: %w", err)
-	}
-	for rows.Next() {
-		var id, markID string
-		var resolved bool
-		if err := rows.Scan(&id, &markID, &resolved); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan table comment anchor: %w", err)
-		}
-		seen[markID] = struct{}{}
-		if !resolved {
-			active = append(active, "comment "+id+" (anchor "+markID+")")
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return fmt.Errorf("iterate table comment anchors: %w", err)
-	}
-	rows.Close()
-	for _, markID := range markIDs {
-		if _, found := seen[markID]; !found {
-			snapshot := byMark[markID]
-			return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d has unindexed anchor mark: %s", snapshot.axis, snapshot.index, markID)}
-		}
-	}
-	if len(active) == 0 {
-		return nil
-	}
-	sort.Strings(active)
-	first := byMark[markIDs[0]]
-	return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d would remove active anchors: %s", first.axis, first.index, strings.Join(active, ", "))}
-}
-
 func (s *Service) warmLiveDocument(ctx context.Context, artifactID string) error {
 	err := s.whileRoomLoads(ctx, artifactID, func() error {
 		return s.srv.Apply(ctx, artifactID, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
@@ -2186,9 +2099,6 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		if err != nil {
 			return EditOutcome{}, fmt.Errorf("prevalidate live document operations: %w", err)
 		}
-		if err := checkTableAnchorRows(ctx, tx, artifactID, prevalidated.snapshots); err != nil {
-			return EditOutcome{}, err
-		}
 		write.prevalidated = prevalidated
 		s.releasePassedFork(ctx, joinedLiveWrite(ctx, artifactID))
 	}
@@ -2229,8 +2139,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				if err := pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
 					return err
 				}
-				s.registerStampedAskBlocks(ctx, artifactID, stamped)
-				return nil
+				return s.registerStampedAskBlocks(ctx, artifactID, stamped)
 			})
 		})
 		if mutationErr != nil {
@@ -2434,7 +2343,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 				if updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
 					return
 				}
-				s.registerStampedAskBlocks(ctx, artifactID, stamped)
+				updateErr = s.registerStampedAskBlocks(ctx, artifactID, stamped)
 			})
 			return updateErr
 		})
@@ -2578,19 +2487,24 @@ func (s *Service) serviceTransact(transact func(func(*crdt.Transaction))) (wrapp
 	return wrapped, release
 }
 
-func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, stamped []stampedAsk) {
+func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, stamped []stampedAsk) error {
 	if len(stamped) == 0 {
-		return
+		return nil
 	}
-	write := joinedLiveWrite(ctx, room)
+	write, ledger := joinedLiveWrite(ctx, room), ledgerFrom(ctx)
 	renamed := make(map[string]struct{}, len(stamped))
 	for _, ask := range stamped {
 		renamed[ask.minted] = struct{}{}
 	}
 	state := s.lockState(room)
-	carried := state.carriedAskAuthors(stamped)
+	unstored := state.unstoredAskAuthors()
 	s.unlockState(room, state)
-	ledgerFrom(ctx).stageRenamedAsks(write, renamed, carried)
+	carried, err := carriedAskAuthors(ctx, ledger.tx, room, stamped, unstored)
+	if err != nil {
+		return err
+	}
+	ledger.stageRenamedAsks(write, renamed, carried)
+	return nil
 }
 
 func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, actor *model.Actor) (renderedTree, authorCapture, error) {
