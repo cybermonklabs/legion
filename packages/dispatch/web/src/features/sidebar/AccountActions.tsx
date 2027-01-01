@@ -1,5 +1,5 @@
 import { Icon, Menu, MenuItem, MenuPopup, MenuTrigger } from "@legion/design/ui";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { heldPress } from "../../components/held-press";
 import { buildPersonPath } from "../refs/page-routes";
@@ -29,10 +29,12 @@ export default function AccountActions({
   const [open, setOpen] = useState(replay === undefined);
   useRefusal(refusal, () => setOpen(false));
   const replayed = useRef(replay === undefined);
+  useLayoutEffect(() => {
+    trigger.current?.focus({ preventScroll: true });
+  }, [trigger]);
   useEffect(() => {
     if (replayed.current) return;
     replayed.current = true;
-    trigger.current?.focus({ preventScroll: true });
     if (replay === "ArrowUp") {
       trigger.current?.dispatchEvent(
         new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: replay })

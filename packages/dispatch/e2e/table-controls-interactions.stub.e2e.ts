@@ -130,7 +130,9 @@ test("the selection bar stands centred on the column of the list it marks, clear
         : document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
       return (
         hit !== null &&
-        (overlaps ? navigation.contains(hit) : hit === navigation.previousElementSibling)
+        (overlaps
+          ? navigation.contains(hit)
+          : !selection.contains(hit) && hit.closest("#main-content") === null)
       );
     }, NAVIGATION_DRAWER);
     if (!covered)

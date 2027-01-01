@@ -13,6 +13,7 @@ async function open(page: Page) {
     await expect(page.getByRole("navigation", { name: "Navigation" })).toHaveCount(0);
     await page.getByRole("button", { name: "Open navigation" }).click();
     await expect(page.getByRole("dialog", { name: "Navigation" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Navigation" }).locator(":focus")).toHaveCount(1);
   }
   const nav = page.getByRole("navigation", { name: "Navigation" });
   await expect(nav).toBeVisible();
@@ -238,6 +239,30 @@ function navigationCases() {
       await page.keyboard.press("Escape");
       await expect(trigger).toBeFocused();
       await expect(page.getByRole("menu")).toHaveCount(0);
+    }
+  });
+
+  // SLOW(>=2s): the seeded column opened twice, and the account menu with each frame 400 ms late.
+  test("the account menu stays open on a slow screen, by keyboard and by a press", async ({
+    page,
+  }) => {
+    await seedNavColumn(api);
+    for (const how of ["by keyboard", "by a press"] as const) {
+      await open(page);
+      await page.evaluate(() => {
+        const frame = window.requestAnimationFrame.bind(window);
+        window.requestAnimationFrame = (run) =>
+          frame(() => {
+            setTimeout(() => run(performance.now()), 400);
+          });
+      });
+      const trigger = page.getByRole("button", { name: "Dispatch", exact: true });
+      if (how === "by keyboard") await trigger.press("Enter");
+      else await trigger.click();
+      await expect(
+        page.locator('[role="menu"]:focus, [role="menu"] :focus'),
+        `${how}: the focus is in the account menu`
+      ).toHaveCount(1);
     }
   });
 
