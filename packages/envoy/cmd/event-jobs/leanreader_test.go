@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -64,7 +63,6 @@ type leanOracleCase struct {
 	CustomCommandTheorems []string                `json:"custom_command_theorems"`
 }
 
-// The build checks the duration of top-level tests, including their subtests.
 const leanFixtureGroups = 24
 
 func TestLeanReaderMatchesLean1(t *testing.T)  { testLeanFixtures(t, 0) }
@@ -175,24 +173,12 @@ func assertLeanOracleAnswer(t *testing.T, got readerAnswer, want leanOracleCase)
 	}
 }
 
-// r26HelpersOlean is ImportedSorryAxTerm's Helpers.olean, built by r26 in a build action
-// (BUILD.bazel's leanreader_r26_helpers_olean). Each toolchain import test reads one Lean
-// toolchain: a test that also read the other one, or built the import with it, read two
-// toolchains from a cold page cache within one deadline and ran out of time.
 const r26HelpersOlean = "leanreader/r26/Helpers.olean"
 
 var r26ImportAnswer = leanOracleCase{Declarations: []leanOracleDeclaration{{Name: "t", Kind: "theorem", Const: "thm", Count: new(uint32(1))}}}
 
-// stageR26Import stages ImportedSorryAxTerm pinned to r26, with its r26-built Helpers.olean where
-// Lake puts it, and returns the project and that directory. Outside Bazel, which builds the
-// olean, it compiles Helpers.lean with LEAN_READER_R26 instead.
 func stageR26Import(t *testing.T) (project, leanPath string) {
 	t.Helper()
-	olean, err := os.ReadFile(r26HelpersOlean)
-	compile := errors.Is(err, fs.ErrNotExist) && os.Getenv("TEST_SRCDIR") == ""
-	if err != nil && !compile {
-		t.Fatal(err)
-	}
 	project = stageLeanFixture(t, "ImportedSorryAxTerm")
 	const r26Pin = "theorem-labs/lean4:v4.36-r26-507b0038b9\n"
 	if err := os.WriteFile(filepath.Join(project, "lean-toolchain"), []byte(r26Pin), 0o600); err != nil {
@@ -203,13 +189,17 @@ func stageR26Import(t *testing.T) (project, leanPath string) {
 		t.Fatal(err)
 	}
 	helpers := filepath.Join(leanPath, "Helpers.olean")
-	if compile {
+	if os.Getenv("TEST_SRCDIR") == "" {
 		r26 := readerToolchain(t, "LEAN_READER_R26")
 		build := fixtureLeanCommand(t, r26, project, r26, "-o", helpers, "Helpers.lean")
 		if output, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("compile the r26 import: %v\n%s", err, output)
 		}
 		return project, leanPath
+	}
+	olean, err := os.ReadFile(r26HelpersOlean)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(helpers, olean, 0o600); err != nil {
 		t.Fatal(err)

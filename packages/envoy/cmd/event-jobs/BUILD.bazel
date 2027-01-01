@@ -86,7 +86,6 @@ LEAN_TEST_PARTS = {
     "leanreader_fixtures_23_test": ["TestLeanReaderMatchesLean23"],
     "leanreader_fixtures_24_test": ["TestLeanReaderMatchesLean24"],
     "leanreader_toolchain_import_matching_test": ["TestLeanReaderToolchainImportMatching"],
-    # The r24 half of the old two-toolchain test keeps its label.
     "leanreader_toolchain_import_test": ["TestLeanReaderToolchainImportDifferent"],
     "mergeproofs_cli_changes_test": [
         "TestRenameAndReplacementGiveSameTuple",
@@ -227,7 +226,6 @@ go_test_part(
 )
 
 # keep
-# The toolchain import parts take Helpers.olean built by r26 here, so each reads one toolchain.
 LEAN_PART_TOOLCHAIN = {
     "leanreader_toolchain_import_matching_test": "lean_machcsl_r26",
 }
@@ -258,8 +256,6 @@ genrule(
     testonly = True,
     srcs = ["leanreader/testdata/ImportedSorryAxTerm/Helpers.lean"],
     outs = ["leanreader/r26/Helpers.olean"],
-    # Lean refuses a source file whose real path lies outside its working directory, as a
-    # sandbox's symlinked input does, so the action compiles a copy, as the test staged one.
     cmd = """
         set -euo pipefail
         out="$$PWD/$@"
@@ -270,7 +266,6 @@ genrule(
         cd "$$project"
         "$$lean" -o "$$out" Helpers.lean
     """,
-    # The action runs the x86_64 Linux r26 binary.
     exec_compatible_with = [
         "@platforms//cpu:x86_64",
         "@platforms//os:linux",
