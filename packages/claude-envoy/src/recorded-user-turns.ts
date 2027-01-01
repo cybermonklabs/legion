@@ -9,7 +9,7 @@ import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
 import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { deliveryTarget } from "@legion/envoy-client/host/frame-identity"
-import { attemptKey, wordsKey } from "@legion/envoy-client/host/identity"
+import { attemptKey, sayingRepeat, wordsKey } from "@legion/envoy-client/host/identity"
 import { decideCommand, queuedCommand } from "@legion/envoy-client/host/legacy-takeover"
 import {
   COMMAND_LATE_REPLY,
@@ -33,8 +33,16 @@ import {
 } from "@legion/pi-shared/stop-told"
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import { ChangedWordsError } from "./claude-record-delivery"
-import { ModRequestUnansweredError } from "./mod-link"
-import { type DeliveredMessage, MessageWithdrawn, NoteRefused, PromptDropped } from "./mod-session"
+import type { ModHolder } from "./mod-holder"
+import { ModRequestGoneError, ModRequestUnansweredError } from "./mod-link"
+import {
+  ComposerSendUnsure,
+  type DeliveredMessage,
+  MessageStopped,
+  MessageWithdrawn,
+  NoteRefused,
+  PromptDropped,
+} from "./mod-session"
 import { StartupDeferral } from "./startup-deferral"
 import type {
   PersonWriteOutcome,
@@ -183,10 +191,17 @@ export function createRecordedUserTurns<Effort>(
       const key = attemptKey(identity)
       const words = wordsKey(identity)
       const takenAt = key === undefined ? undefined : view.attempts.get(key)?.payload.acceptedAt
-      const waitedMs = takenAt === undefined ? 0 : runtime.now() - takenAt
-      const silentBefore = runtime.silentMs()
+      const hasRow = words !== undefined && view.personAttributions.has(words)
+      const sinceTakenMs = takenAt === undefined ? 0 : runtime.now() - takenAt
+      const waitsOnlyForTurn =
+        sinceTakenMs >= COMMAND_START_LIMIT_MS &&
+        !inPane &&
+        !hasRow &&
+        (await mod.isUnread(delivery.id))
+      const waitedMs = waitsOnlyForTurn ? 0 : sinceTakenMs
+      const silentSince = runtime.now()
       const isLate = (): boolean =>
-        waitedMs + runtime.silentMs() - silentBefore >= COMMAND_START_LIMIT_MS
+        waitedMs + runtime.silentMs(silentSince) >= COMMAND_START_LIMIT_MS
       const recoverCommand = (): PreparedRecordedTurn | undefined => {
         const decision = decideCommand(view, identity, authoritativeCreatedAt)
         if (decision.kind === "launch") return undefined
@@ -243,7 +258,7 @@ export function createRecordedUserTurns<Effort>(
           if (!shown.body.startsWith("/") && (inPane || isLate())) return undefined
           turn = { messageId: delivery.id, body: shown.body, mode: delivery.mode }
           body = turn.body
-          losesRow = words !== undefined && view.personAttributions.has(words)
+          losesRow = hasRow
         }
       }
       if (turn === undefined) {
@@ -344,6 +359,9 @@ export function createRecordedUserTurns<Effort>(
         }
       }
       const acceptedTurn = turn
+      const said = runtime.mayBeRepeat(identity)
+        ? sayingRepeat(acceptedTurn.body)
+        : acceptedTurn.body
       const inTime = (): void => {
         checked()
         if (isLate()) throw new StartupDeferral("the store kept the message for a minute")
@@ -353,7 +371,7 @@ export function createRecordedUserTurns<Effort>(
         work: () =>
           work(async (admit) => {
             const pictures = await withDeliveredPictures(
-              acceptedTurn.body,
+              said,
               pictureAddresses(acceptedTurn.body),
               () => options.dispatch(PICTURES_TIMEOUT_MS),
               false,
@@ -364,18 +382,36 @@ export function createRecordedUserTurns<Effort>(
             const blocks = claudeContentBlocks(pictures.content)
             const uuid = personInputUuid(identity)
             let end: DeliveredMessage["end"]
+            let named: string | undefined
+            let taker: ModHolder | undefined
+            let late: AbortSignal | undefined
+            const stillTaken = (): void => {
+              checked()
+              if (taker?.isGivenUp !== true) return
+              late ??= AbortSignal.timeout(options.lateRowMs ?? LATE_ROW_MS)
+              if (late.aborted) {
+                throw new ModRequestGoneError(
+                  "the mod that took this message is gone, and the line is not there",
+                )
+              }
+            }
+            let attempted = false
             const unsaved = Promise.withResolvers<never>()
             unsaved.promise.catch(() => undefined)
+            let isStopped = false
+            void stopped.then(() => {
+              isStopped = true
+            })
             if (options.inbox !== undefined) {
-              await runtime.attribute(identity, uuid, acceptedTurn.body)
-            } else if (losesRow && !isHeld) await runtime.attempt(identity, acceptedTurn.body)
+              await runtime.attribute(identity, uuid, said)
+            } else if (losesRow && !isHeld) await runtime.attempt(identity, said)
             const sent = await guard(async (): Promise<PersonWriteOutcome> => {
               if (isHeld) checked()
               else inTime()
               if (options.inbox !== undefined) {
                 start()
                 const sending = options.inbox({
-                  content: acceptedTurn.body,
+                  content: said,
                   eventId: rendered.envelope?.event_id ?? delivery.id,
                   messageId: delivery.id,
                   inputUuid: uuid,
@@ -389,20 +425,26 @@ export function createRecordedUserTurns<Effort>(
                 admit()
                 return "taken"
               }
-              let attempted = false
+              const mayWrite = async (): Promise<void> => {
+                checked()
+                if (isStopped) throw new MessageStopped()
+              }
               try {
                 const delivered = await mod.deliver({
-                  text: acceptedTurn.body,
+                  text: said,
                   messageId: delivery.id,
                   attempt: delivery.attempt,
                   content: blocks,
                   eventId: rendered.envelope?.event_id ?? delivery.id,
+                  mayWrite,
                   saveAttempt: async () => {
                     attempted = false
                     try {
+                      await mayWrite()
                       inTime()
-                      await runtime.attempt(identity, acceptedTurn.body)
+                      await runtime.attempt(identity, said)
                       attempted = true
+                      await mayWrite()
                       inTime()
                     } catch (error) {
                       if (attempted) await runtime.attemptRefused(identity)
@@ -413,10 +455,14 @@ export function createRecordedUserTurns<Effort>(
                   },
                   attribute: async (row) => {
                     checked()
-                    await runtime.attribute(identity, row, acceptedTurn.body)
+                    await runtime.attribute(identity, row, said)
+                    named = row
                     checked()
                   },
-                  recordRecovered: (row) => runtime.attribute(identity, row, acceptedTurn.body),
+                  recordRecovered: (row) => runtime.attribute(identity, row, said),
+                  takenBy: (holder) => {
+                    taker = holder
+                  },
                 })
                 end = delivered.end
                 if (end === undefined) runtime.carried(identity)
@@ -429,12 +475,20 @@ export function createRecordedUserTurns<Effort>(
                   admit()
                   return "taken"
                 }
+                if (error instanceof ComposerSendUnsure) {
+                  admit()
+                  return { outcome: "not-known", reason: error.message }
+                }
                 if (mod.turnRefused(error) || error instanceof PromptDropped) {
                   admit()
                   await postFinal({ error: error.message })
                   return "refused"
                 }
                 if (error instanceof StartupDeferral) throw error
+                if (isStopped) {
+                  admit()
+                  return "taken"
+                }
                 if (!attempted) throw error
                 if (error instanceof NoteRefused) {
                   await runtime.attemptRefused(identity)
@@ -473,7 +527,7 @@ export function createRecordedUserTurns<Effort>(
                   end && (await runtime.carriedEnd(identity, end, checked, polling.signal))
                 if (ended === "withdrawn") return ended
                 if (ended === "let go") return "not-known"
-                return await runtime.row(identity, checked, polling.signal, isHeld)
+                return await runtime.row(identity, stillTaken, polling.signal, isHeld)
               })()
               const inDoubt = options.inbox === undefined || unsure !== undefined
               try {
@@ -484,6 +538,13 @@ export function createRecordedUserTurns<Effort>(
                 }
                 stop = result
               } catch (error) {
+                if (error instanceof NoteRefused && attempted) {
+                  await runtime.attemptRefused(identity)
+                }
+                const mayBeWritten = attempted || named !== undefined
+                if (mayBeWritten && error instanceof ModRequestGoneError) {
+                  runtime.mayHaveShown(identity)
+                }
                 if (!(error instanceof ChangedWordsError)) throw error
                 await postFinal({ error: error.message })
                 return { kind: "refused", shown: false, reason: error.message }
@@ -492,12 +553,14 @@ export function createRecordedUserTurns<Effort>(
                 row.catch(() => undefined)
               }
             }
-            const isUnread = end !== undefined && !runtime.wasCarried(identity)
-            if (stop === "withdrawn" && isUnread) return withdrawn()
+            const isTakenBack =
+              stop === "withdrawn" && end !== undefined && !runtime.wasCarried(identity)
+            const isOnDisk = named === undefined || (await runtime.names(identity, named))
+            if (isTakenBack && isOnDisk) return withdrawn()
             const isLetGo = (await Promise.race([end, undefined])) === "let go"
-            const effect = isLetGo ? undefined : await runtime.find(identity)
+            const effect = isTakenBack || isLetGo ? undefined : await runtime.find(identity)
             if (effect !== undefined) return { kind: "conversation", shown: true, effect }
-            if (stop === "withdrawn") return withdrawn()
+            if (stop === "withdrawn" && isOnDisk) return withdrawn()
             const answer = await postFinal({ error: CLAUDE_STOP_NOT_KNOWN })
             return "refused" in answer
               ? { kind: "failed", shown: false, reason: answer.refused }

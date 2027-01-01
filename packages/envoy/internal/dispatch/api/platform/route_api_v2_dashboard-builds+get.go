@@ -18,9 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"to 200 (default 50) and offset; {items, total, limit, offset}.",
 		Handler:  (&Server{Server: s}).listDashboardBuildsV2,
 		Resource: "dashboard-builds", Kind: core.KindCollectionForAPI,
-		Query:       dashboardBuildsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[dashboardBuildV2]{}},
-		Refusals:    core.ListRefusals(),
-		RefusalForm: core.RefusalProblem,
+		Query:    dashboardBuildsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[dashboardBuildV2]{}},
+		Refusals: core.ListRefusals(),
 	}
 })

@@ -2,6 +2,7 @@ package issues
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 func issueAdmissionReplay(s *core.Server) core.KeyedReplay {
@@ -13,13 +14,13 @@ func statusChangeReplay(s *core.Server) core.KeyedReplay {
 }
 
 func (s *Server) StatusChangeKeyedRoute() core.KeyedRoute {
-	return core.V1Route(s.Server, core.PackageRegistries().Declaration(RoutePostV1IssuesKeyStatusChange)).Keyed()
+	return requestkit.V1Route(s.Server, core.PackageRegistries().Declaration(RoutePostV1IssuesKeyStatusChange)).Keyed()
 }
 
-const RecoveryPointRead = `recovery || coalesce((
+const RecoveryPointRead = `case when recovery ? '` + core.PointOutside + `' then null else recovery || coalesce((
 		select jsonb_build_object(
 			'` + pointChanged + `', jsonb_agg(s.entry order by s.id),
 			'` + pointMoved + `', coalesce(jsonb_agg(s.moved order by s.id) filter (where s.moved is not null), '[]'))
 		from request_key_steps s
 		where s.login = request_keys.login and s.idempotency_key = request_keys.idempotency_key
-		having count(*) > 0), '{}')`
+		having count(*) > 0), '{}') end`

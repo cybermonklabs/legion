@@ -1,0 +1,15 @@
+# nats-lists-found-entry-keeps-the-count: an entry that is found leaves the count as it was
+# package: ./internal/catchup/lists/
+# must fail: TestANumberIsLostTenMinutesAfterTheFirstEmptyLook
+--- a/packages/envoy/internal/catchup/lists/missing.go
++++ b/packages/envoy/internal/catchup/lists/missing.go
+@@ -40,8 +40,7 @@
+ 	switch {
+ 	case err == nil:
+ 		if counted {
+-			delete(m.since, at)
+-			m.order = slices.DeleteFunc(m.order, func(each mailrules.LogPosition) bool { return each == at })
++			return false
+ 		}
+ 		return false
+ 	case !errors.Is(err, bus.ErrNoMessage):

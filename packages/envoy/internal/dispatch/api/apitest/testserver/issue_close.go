@@ -14,10 +14,13 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -30,13 +33,37 @@ type CloseRig struct {
 
 func NewCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	broker := ciphertokentest.NewStubBroker(t)
-	options := ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+	return newCloseRig(t, project, closeRigOptions(t))
+}
+
+// NewRuledCloseRig is NewCloseRig with the parent-status rule on in the rig's project.
+func NewRuledCloseRig(t *testing.T, project string) CloseRig {
+	t.Helper()
+	options := closeRigOptions(t)
+	options.ParentStatusRuleProjects = []string{project}
+	return newCloseRig(t, project, options)
+}
+
+func closeRigOptions(t *testing.T) TestServerOptions {
+	t.Helper()
+	return ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
 			return http.StatusOK, "behind"
 		}
 		return http.StatusOK, "diverged"
 	})
+}
+
+// NewCloseRigWithNoGitHubReader is NewCloseRig on a server that holds no GitHub reader: neither an
+// App key nor a broker-backed repository reader.
+func NewCloseRigWithNoGitHubReader(t *testing.T, project string) CloseRig {
+	t.Helper()
+	return newCloseRig(t, project, TestServerOptions{})
+}
+
+func newCloseRig(t *testing.T, project string, options TestServerOptions) CloseRig {
+	t.Helper()
+	broker := ciphertokentest.NewStubBroker(t)
 	options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
 	handler, database, _, served := NewRegisteredTestServer(t, options)
 	tour := &RouteTour{Handler: handler, Database: database, Served: served, BrokerTokens: broker}
@@ -59,6 +86,39 @@ func (rig CloseRig) CloseWith(t *testing.T, caller TourCaller, body map[string]a
 	t.Helper()
 	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
 	return rig.Serve(rig.Request(t, route, TourRequest{As: caller, Body: body}, ""))
+}
+
+// CloseAcrossGatedStepsWrite sends a close while a write of the project's gated steps holds the
+// project's owner lock, as the gated-steps route takes it. The write commits steps once the close
+// waits for that lock: after the close compared its check inputs under the issue's lock and before
+// it writes.
+func (rig CloseRig) CloseAcrossGatedStepsWrite(t *testing.T, caller TourCaller, request string, revision int, steps []string) *httptest.ResponseRecorder {
+	t.Helper()
+	hold, err := rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the write of the gated steps of %s: %v", rig.Project, err)
+	}
+	defer func() { _ = hold.Rollback(t.Context()) }()
+	if err := store.LockOwner(t.Context(), hold, store.ProjectOwner(rig.Project)); err != nil {
+		t.Fatalf("take the owner lock of %s: %v", rig.Project, err)
+	}
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
+	sent := rig.Request(t, route, TourRequest{As: caller, Body: map[string]any{"request_id": request, "expected_revision": revision}}, "")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.Serve(sent) }()
+	testwait.UntilBeforeAnswer(t, "the close waits for the owner lock of "+rig.Project, "the close", answered, func() (bool, bool) {
+		var waits bool
+		err := hold.QueryRow(t.Context(), `select exists (select from pg_locks
+			where locktype = 'advisory' and not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))`).Scan(&waits)
+		return waits, err == nil && waits
+	})
+	if _, err := hold.Exec(t.Context(), `update projects set gated_steps = $2 where key = $1`, rig.Project, steps); err != nil {
+		t.Fatalf("write the gated steps %v of %s: %v", steps, rig.Project, err)
+	}
+	if err := hold.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the gated steps %v of %s: %v", steps, rig.Project, err)
+	}
+	return testwait.Receive(t, "the close's answer", answered)
 }
 
 func (rig CloseRig) Revision(t *testing.T) int {
@@ -125,7 +185,7 @@ func WantClosed(t *testing.T, response *httptest.ResponseRecorder, outcome strin
 func WantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code, names ...string) issues.IssueCloseRefusalBodyForTest {
 	t.Helper()
 	body := apitest.DecodeBody[issues.IssueCloseRefusalBodyForTest](t, response)
-	if response.Code != code.Status() || body.Code == nil || *body.Code != code.Name() || body.Outcome != core.CloseOutcomeRefusedForTest ||
+	if response.Code != code.Status() || body.Code != code.Name() || body.Outcome != core.CloseOutcomeRefusedForTest ||
 		body.Reason == "" || body.Error != body.Reason {
 		t.Fatalf("the close answered %d %s, want %d %s, outcome refused, with a reason", response.Code, response.Body.String(), code.Status(), code.Name())
 	}
@@ -139,7 +199,7 @@ func WantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code ap
 
 func WantCloseError(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code) {
 	t.Helper()
-	body := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+	body := apitest.DecodeBody[apirefusal.ErrorBody](t, response)
 	if response.Code != code.Status() || body.Code != code.Name() {
 		t.Fatalf("the close answered %d %s, want %d %s", response.Code, response.Body.String(), code.Status(), code.Name())
 	}
@@ -168,9 +228,7 @@ func (rig CloseRig) ClosedMark(t *testing.T) *model.IssueCloseMark {
 
 func (rig CloseRig) PatchDone(t *testing.T, key string) {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("close %s: %d %s", key, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, rig.Handler, key, map[string]any{"status": "done"}, "alice")
 }
 
 func (rig CloseRig) RecordPositionalPass(t *testing.T, task, role string, place, number int, head string) {

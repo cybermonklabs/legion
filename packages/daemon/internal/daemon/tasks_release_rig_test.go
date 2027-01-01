@@ -33,6 +33,8 @@ const releaseBeforeMigration = "_merged_new_work.up.sql"
 
 const releaseBeforeEntry = 20261130235917
 
+const leftIssueWait = 40 * time.Second
+
 const releaseTitle = "Task left mid-walk at the upgrade"
 
 type leftIssue struct {
@@ -40,7 +42,9 @@ type leftIssue struct {
 	task   string
 	steps  []string
 	place  int
-	held   bool
+	// failed has the working step's worker fail its launches up to the launch_failure_limit. The release
+	// before stopped restarting it and kept the task running at its step and the issue at the step's phase.
+	failed bool
 }
 
 var stepPhases = map[string]phase.Phase{"implementer": phase.Implementing, "tester": phase.Testing, "reviewer": phase.Reviewing}
@@ -77,14 +81,14 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 		t.Fatal(err)
 	}
 	tr.ownerStepsRig = &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch,
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
+		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16), waitBound: leftIssueWait}, specs: map[string]string{}}
 	r := &leftIssueRig{tasksRig: tr, left: left, sessions: map[claim.Role]string{}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	r.cfg.DispatchURL = r.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	r.person(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
+	r.person(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": liveRepo}, http.StatusOK, nil)
 	created, spec := r.approvedIssue(releaseTitle)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": workflow.PhaseStatus(left.stands()), "labels": []string{"legion"}},
 		http.StatusOK, &created)
@@ -166,16 +170,12 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 		t.Fatalf("a read of plan_tasks.branch before the migration = %v, want the column unknown: the store is not the release before's", err)
 	}
 	left, key := r.left, r.key
-	at, issuePhase := left.stands(), left.stands()
-	var heldFrom any
-	if left.held {
-		issuePhase, heldFrom = phase.Held, string(at)
-	}
+	at := left.stands()
 	status := workflow.PhaseStatus(at)
 	exec("the root "+key, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
-		handed_over, dispatch_status, repo, default_branch, github_repo, held_from)
-		values ($1, $1, $2, $3, $4, 1, $5, $6, $7, true, $5, $8, 'main', $8, $9)`,
-		key, r.cfg.Project, releaseTitle, string(issuePhase), status, created.Rank, created.LastSeq, liveRepo, heldFrom)
+		handed_over, dispatch_status, repo, default_branch, github_repo)
+		values ($1, $1, $2, $3, $4, 1, $5, $6, $7, true, $5, $8, 'main', $8)`,
+		key, r.cfg.Project, releaseTitle, string(at), status, created.Rank, created.LastSeq, liveRepo)
 	exec("the tree of "+key, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, r.project, key)
 	exec("the design gate of "+key, `insert into design_gates (issue, artifact_id, latest_version, approved_version, ever_opened, step)
 		values ($1, $2, 1, 1, true, 'spec')`, key, spec)
@@ -237,21 +237,36 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 
 	contract := releaseBeforeContract(t)
 	for _, role := range []claim.Role{claim.RoleArchitect, working} {
-		state, failures, failure := supervise.StateLaunching, 0, ""
-		if role == working && left.held {
-			state, failures, failure = supervise.StateFailed, 3, "the "+string(role)+"'s launch failed at each try"
+		state, failures, failure, cause, failedAt := supervise.StateLaunching, 0, "", "", any(nil)
+		if role == working && left.failed {
+			// The release before's fail: its relaunch charge's sentence, the cause of the launch that never
+			// came up, and the moment.
+			state, failures, failure, cause, failedAt = supervise.StateFailed, 3, "launch failures ran out", "never_registered", time.Now().Add(-30*time.Minute)
 		}
 		token := r.token(role)
 		session := "ses_" + string(role) + "_" + strings.ToLower(key)
 		r.sessions[role] = session
 		exec("the "+string(role)+"'s claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
 			session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, serving_generation,
-			tree_epoch, plugin_contract, failure) values ($1, $2, $3, $3, $4, 1, $5, $6, $7, $8, 0, 0, 0, $9, 1, 1, $10, $11)`,
+			tree_epoch, plugin_contract, failure, failure_cause, failed_at)
+			values ($1, $2, $3, $3, $4, 1, $5, $6, $7, $8, 0, 0, 0, $9, 1, 1, $10, $11, $12, $13)`,
 			string(token), r.project, key, string(role), session, sessionFile(session), string(state), failures,
-			supervise.HashBootToken("interrupted-"+string(token)), contract, failure)
+			supervise.HashBootToken("interrupted-"+string(token)), contract, failure, cause, failedAt)
 		writePrompt(t, r.cfg, token)
 		r.keepSessionFile(key, session)
 	}
+}
+
+// token is the claim the release before recorded for a role. It shadows the task rig's token for every
+// caller of this rig: the release before named the worker of each step these fixtures seed by its role
+// (record.StepRunClaim gives the role's token for a step that names no agent of its own).
+func (r *leftIssueRig) token(role claim.Role) claim.Token {
+	r.t.Helper()
+	token, err := claim.NewToken(r.project, r.key, role)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return token
 }
 
 func (r *leftIssueRig) releaseBeforeTask() string {
@@ -310,11 +325,12 @@ func (r *leftIssueRig) queued() []string {
 func (r *leftIssueRig) meet(role claim.Role) *stepClaimant {
 	r.t.Helper()
 	token := r.token(role)
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+	bound := r.stepWait()
+	if !testwait.Holds(bound, 50*time.Millisecond, func() bool {
 		r.attach()
 		return r.claims[token] != nil
 	}) {
-		r.t.Fatalf("the rig met no pane of %s's launch within %s", token, stepRecordsWait)
+		r.t.Fatalf("the rig met no pane of %s's launch within %s", token, bound)
 	}
 	return r.claims[token]
 }

@@ -119,7 +119,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 			expiry := KnownExpiry{
 				StreamID: "stream-a", RegisteredAfter: 7,
 				Follows:   []ExpiryFollow{{Topic: layout.topics[0], AfterSequence: 41}},
-				Owed:      []ExpiryCandidate{{StreamID: "stream-a", Sequence: 57, AccessFacts: private}},
+				Owed:      []ExpiryCandidate{{StreamID: "stream-a", Sequence: 57, AccessFacts: private, Noted: true, Behind: []ExpiryBehind{{Sequence: 58, StoredAt: 6}}}},
 				Lost:      []ExpiryCandidate{lost},
 				Open:      []ExpiryOpenSet{{StreamID: "stream-a", Sequence: 44, StoredAt: 5, AccessFacts: private}},
 				Settled:   []ExpirySettled{{StreamID: "stream-a", FirstSequence: 3, Sequence: 40}},
@@ -135,7 +135,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 					Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"INFRA"}})}
 			}
 			claim := ClaimRegistration{AdmissionToken: "admission-a", UpdatedAt: 7}
-			entry := SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, Projects: []string{"PRIV"}, BrokerToken: true}
+			entry := SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, ClaimedAt: claim.UpdatedAt, Projects: []string{"PRIV"}, BrokerToken: true}
 			for _, writer := range []struct {
 				name, sessionID string
 				write           func(sessionID string) error
@@ -757,5 +757,74 @@ func TestARegistrationRetriesOnlyAcrossExpiryWritesOfItsAdmittedRecord(t *testin
 				}
 			})
 		}
+	}
+}
+
+func TestTheOldestOwedMessageIsTheFirstOneOfTheStreamThatIsStillStored(t *testing.T) {
+	t.Parallel()
+	const stream, another = "stream-a", "stream-b"
+	record := &KnownExpiry{Owed: []ExpiryCandidate{
+		{StreamID: stream, Sequence: 40, AccessFacts: ExpiryAccessFacts{Projects: []string{"A"}}},
+		{StreamID: another, Sequence: 5, AccessFacts: ExpiryAccessFacts{Projects: []string{"A"}}},
+		{StreamID: stream, Sequence: 10, AccessFacts: ExpiryAccessFacts{Projects: []string{"B"}}, Behind: []ExpiryBehind{{Sequence: 20}, {Sequence: 60}}},
+	}}
+	for _, tc := range []struct {
+		name   string
+		record *KnownExpiry
+		stream string
+		from   uint64
+		want   uint64
+	}{
+		{name: "from the start of the stream", record: record, stream: stream, from: 1, want: 10},
+		{name: "from the message itself", record: record, stream: stream, from: 10, want: 10},
+		{name: "after the first one, which another one is behind", record: record, stream: stream, from: 11, want: 20},
+		{name: "after the first of those behind", record: record, stream: stream, from: 21, want: 40},
+		{name: "after all but the last of those behind", record: record, stream: stream, from: 41, want: 60},
+		{name: "after all of them", record: record, stream: stream, from: 61},
+		{name: "in another stream", record: record, stream: another, from: 1, want: 5},
+		{name: "in a stream that the record does not name", record: record, stream: "stream-c", from: 1},
+		{name: "in no record", stream: stream, from: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.record.OldestOwed(tc.stream, tc.from); got != tc.want {
+				t.Errorf("the oldest owed message of %s from %d on is %d, want %d", tc.stream, tc.from, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheExpiryPartOfARecordInChunksIsRead(t *testing.T) {
+	t.Parallel()
+	const stream, sessionID, damaged = "stream-a", "ses_owed_in_chunks", "ses_owed_damaged"
+	conn := kvchunktest.SmallPayloadNATS(t)
+	known := openKnownOn(t, conn, stillNow())
+	raw := rawKnown(t, conn)
+	for _, id := range []string{sessionID, damaged} {
+		if err := register(t, known, KnownSession{SessionID: id, Topics: kvchunktest.Topics("owed", 400)}); err != nil {
+			t.Fatalf("record %s: %v", id, err)
+		}
+		if err := known.UpdateExpiry(testwait.Context(t), id, func(record *KnownSession, _ uint64) error {
+			record.Expiry = &KnownExpiry{Owed: []ExpiryCandidate{{StreamID: stream, Sequence: 7}}}
+			return nil
+		}); err != nil {
+			t.Fatalf("record what %s is owed: %v", id, err)
+		}
+	}
+	if err := raw.Delete(kvchunktest.HeadLayout(t, raw, damaged).Keys()[0]); err != nil {
+		t.Fatalf("delete a chunk of the record of %s: %v", damaged, err)
+	}
+	expiry, err := known.ReadExpiry(testwait.Context(t), sessionID)
+	if err != nil || expiry.OldestOwed(stream, 1) != 7 {
+		t.Errorf("the record in chunks answers %+v, %v, want the owed message 7", expiry, err)
+	}
+	if expiry, err := known.ReadExpiry(testwait.Context(t), damaged); !errors.Is(err, kvchunk.ErrDamaged) {
+		t.Errorf("the record with a lost chunk answers %+v, %v, want kvchunk.ErrDamaged", expiry, err)
+	}
+	if expiry, err := known.ReadExpiry(testwait.Context(t), "ses_owed_no_record"); err != nil || expiry != nil {
+		t.Errorf("a session with no record answers %+v, %v, want nothing", expiry, err)
+	}
+	var unopened *KnownSessions
+	if _, err := unopened.ReadExpiry(testwait.Context(t), sessionID); !errors.Is(err, ErrKnownSessionsUnavailable) {
+		t.Errorf("a store that is not open answers %v, want ErrKnownSessionsUnavailable", err)
 	}
 }

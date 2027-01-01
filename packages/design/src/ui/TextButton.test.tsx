@@ -86,6 +86,27 @@ test("a text button of the inherited tone takes the type and colour of the line 
   ).toEqual([]);
 });
 
+test("a text button has no corner of its own and takes the one it is given", () => {
+  const corners = () =>
+    [...screen.getByRole("button", { name: NAME }).classList].filter((name) =>
+      name.startsWith("rounded")
+    );
+  const { rerender } = render(<TextButton>{NAME}</TextButton>);
+  expect(corners()).toEqual([]);
+  rerender(
+    <TextButton corner="lg" wrap>
+      {NAME}
+    </TextButton>
+  );
+  expect(corners()).toEqual(["rounded-lg"]);
+  rerender(
+    <TextButton corner="full" wrap>
+      {NAME}
+    </TextButton>
+  );
+  expect(corners()).toEqual(["rounded-full"]);
+});
+
 test("a text button carries the palette of the scope around it", () => {
   const mark = () => screen.getByRole("button", { name: NAME }).getAttribute("data-palette");
   const { rerender } = render(<TextButton>{NAME}</TextButton>);

@@ -13,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -33,7 +34,7 @@ func NewDependencyPlanIssue(t *testing.T, tour *RouteTour, tasks ...string) Depe
 		spec.WriteString(":::plan_task{#" + task + "}\nCarry out " + task + ".\n:::\n\n")
 		planTasks = append(planTasks, apitest.GraphTask(task))
 	}
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": project, "title": "Dependency plan", "spec": spec.String(),
 	}, "alice")
 	issue := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create issue with task blocks", created, http.StatusCreated))
@@ -94,9 +95,9 @@ func MakeDependencyNoticeProjectPrivate(t *testing.T, tour *RouteTour, project s
 	}
 }
 
-func ReadDependencyWorkflow(t *testing.T, rig TaskWorkflowRig) core.IssueWorkflowSnapshotForTest {
+func ReadDependencyWorkflow(t *testing.T, rig TaskWorkflowRig) legionkit.IssueWorkflowSnapshotForTest {
 	t.Helper()
-	return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read current task dependency evidence",
+	return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read current task dependency evidence",
 		rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK))
 }
 

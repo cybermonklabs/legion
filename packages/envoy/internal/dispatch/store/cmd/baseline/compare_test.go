@@ -316,7 +316,7 @@ func TestTheProofReadsAVaryingFactAtItsPlaceInItsHistory(t *testing.T) {
 		execOn(t, fresh.URL(), versions+graphFacts+stamped+", "+dated+stamp)
 	}
 	execOn(t, c.URL(), versions+graphFacts+dated+", "+stamped+stamp)
-	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL(), readPlacedTables)
+	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL(), atPlace)
 	if err != nil || problem != "" {
 		t.Fatalf("read the varying cells of the fresh databases: %v %s", err, problem)
 	}
@@ -395,7 +395,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 			t.Errorf("report prints %q; want %q", got, want)
 		}
 
-		varying, _, err := varyingColumns(ctx, a1.URL(), a2.URL(), readPlacedTables)
+		varying, _, err := varyingColumns(ctx, a1.URL(), a2.URL(), atPlace)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -437,7 +437,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 				return headSet{}, err
 			}
 			return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error {
-				if err := opened.MigrateSet(ctx, files); err != nil {
+				if err := migrateSet(ctx, opened, files, nil); err != nil {
 					return err
 				}
 				_, err := opened.Pool.Exec(ctx, "drop table schema_migrations")

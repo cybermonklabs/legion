@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -37,7 +38,7 @@ func newSettleRigOn(t *testing.T, options TestServerOptions) SettleRig {
 	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.BrokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 	}
-	created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	created := rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.BrokerTestProject, "title": "Settled by whom", "spec": "An opening paragraph.\n",
 	})
 	if created.Code != http.StatusCreated {
@@ -87,7 +88,7 @@ func (r SettleRig) Risk(t *testing.T, name string, as apitest.Sender, lens strin
 
 func StoredNodeOf(t *testing.T, database *store.Store, address string) graphstore.Node {
 	t.Helper()
-	kind, id, ok := core.DecodeNodeAddressForTest(address)
+	kind, id, ok := graphkit.DecodeNodeAddressForTest(address)
 	if !ok {
 		t.Fatalf("decode the node address %s", address)
 	}

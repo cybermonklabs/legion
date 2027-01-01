@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  In `CheckResultEventPayloadSchema` and `CheckResultRetractedEventPayloadSchema`, `verdict`, `role`, `commit_sha` and `reason` are optional, as `issue` was, and so is `commit_sha` of a `result.superseded`. Dispatch leaves them all out for a reader who sees the check and not the issue that recorded the result.
+time: 2026-12-31T04:05:00Z
+custom:
+  Issue: INFRA-7344

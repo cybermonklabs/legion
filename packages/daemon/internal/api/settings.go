@@ -136,12 +136,13 @@ type SandboxSettings struct {
 }
 
 type MicroVMSettings struct {
-	ComputeClass  string            `json:"compute_class,omitempty"`
-	RuntimeClass  string            `json:"runtime_class"`
-	DefaultMemory int               `json:"default_memory"`
-	StorageClass  string            `json:"storage_class"`
-	KeepVolume    bool              `json:"keep_volume"`
-	Metadata      *MetadataSettings `json:"metadata,omitempty"`
+	ComputeClass    string            `json:"compute_class,omitempty"`
+	RuntimeClass    string            `json:"runtime_class"`
+	DefaultMemory   int               `json:"default_memory"`
+	StorageClass    string            `json:"storage_class"`
+	KeepVolume      bool              `json:"keep_volume"`
+	KeepVolumeLimit *int              `json:"keep_volume_limit,omitempty"`
+	Metadata        *MetadataSettings `json:"metadata,omitempty"`
 }
 
 type MetadataSettings struct {
@@ -353,7 +354,7 @@ func SettingsOf(cfg config.Config) Settings {
 		PodUpdateRoundsPerMinute:                cfg.PodUpdateRoundsPerMinute,
 		Controller:                              cfg.ControllerLaunch,
 		ControllerSessionMaxAgeHours:            cfg.ControllerSessionMaxAge.Hours(),
-		ConsumerNames:                           cfg.ConsumerNames,
+		ConsumerNames:                           consumernames.ModeFixed,
 		Capabilities:                            CapabilitiesSettings{Decided: make(map[string]string, len(cfg.Capabilities.Decided))},
 		WorkerBackends:                          make(map[string]string, len(cfg.WorkerBackends)),
 		RoleConfigFiles:                         make(map[string][]string, len(cfg.RoleConfigFiles)),
@@ -499,7 +500,7 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 	if microVM := block.Sandbox.MicroVM; microVM != nil {
 		settings.Sandbox.MicroVM = &MicroVMSettings{
 			ComputeClass: microVM.ComputeClass, RuntimeClass: microVM.RuntimeClass, DefaultMemory: microVM.DefaultMemory,
-			StorageClass: microVM.StorageClass, KeepVolume: microVM.KeepVolume,
+			StorageClass: microVM.StorageClass, KeepVolume: microVM.KeepVolume, KeepVolumeLimit: microVM.KeepVolumeLimit,
 		}
 		if metadata := microVM.Metadata; metadata != nil {
 			settings.Sandbox.MicroVM.Metadata = &MetadataSettings{WorkloadPool: metadata.WorkloadPool, IdentityProvider: metadata.IdentityProvider}

@@ -79,6 +79,43 @@ func documentNameExtension(name string) (stem, extension string) {
 	return name[:dot], strings.ToLower(candidate)
 }
 
+// SearchDocumentNameWords reads a search's words as SearchNameOfDocument stores a document's name,
+// for the ending that nearly every document has: each word, between white space and quotes and
+// without the punctuation at its end, loses an ending `.md` or `.markdown`. Every other ending
+// stays, so `go.mod` and `package.json` keep their meaning.
+func SearchDocumentNameWords(text string) string {
+	words := strings.FieldsFunc(text, func(r rune) bool { return r == '"' || unicode.IsSpace(r) })
+	for i, word := range words {
+		word = strings.TrimRightFunc(word, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+		for _, ending := range []string{".md", ".markdown"} {
+			cut := len(word) - len(ending)
+			if cut > 0 && strings.EqualFold(word[cut:], ending) && SearchNameWords(word[:cut]) != "" {
+				words[i] = word[:cut]
+			}
+		}
+	}
+	return SearchNameWords(strings.Join(words, " "))
+}
+
+func searchDocumentText(body string) string {
+	return "search_text(a.name) || ' ' || search_text(a.slug) || E'\\n' || " + body
+}
+
+// SearchDocumentHeadIn is the SQL expression that cuts the head, a document's name and slug, out of
+// the text that searchDocumentText wrote. text and nodeID are the expressions of the row's columns.
+// The `search` column holds the words of the body alone, so the words of the head are counted apart.
+// A name can hold line breaks, so the head ends at a line break behind the slug and not at the first
+// one. The answer is null where the text has none or more than one of those, since it then does not
+// tell where the head ends.
+//
+// Without the two `offset 0`, PostgreSQL writes the slug and the parts out at each place that names
+// them, and works them out again there.
+func SearchDocumentHeadIn(text, nodeID string) string {
+	return `(select case when cardinality(cut.parts) = 2 then cut.parts[1] || ' ' || cut.slug end
+	          from (select string_to_array(` + text + `, ' ' || named.slug || E'\n') as parts, named.slug
+	                  from (select search_text(split_part(` + nodeID + `, '/', -1)) as slug offset 0) named offset 0) cut)`
+}
+
 type searchItemSource struct {
 	// selected is the select list and the from clause, with no where.
 	// filter is the predicate every row of the source meets, "" where the joins alone decide.
@@ -115,7 +152,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 			selected: `
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(` + form.TextOf("v") + `, '')),
+		       ` + searchDocumentText("search_document_text(coalesce("+form.TextOf("v")+", ''))") + `,
 		       search_vector('', search_document_text(coalesce(` + form.TextOf("v") + `, '')))::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
@@ -130,7 +167,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 			selected: `
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, v.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || t.text,
+		       ` + searchDocumentText("t.text") + `,
 		       search_vector('', t.text)::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
@@ -352,7 +389,7 @@ type bm25CountsFillBatchResult struct {
 // search_items_bm25_terms_of, and the fingerprint again, and their errors do not pass through it: a
 // missing search_items_bm25_min_bytes or search_items_bm25_terms_of, or a function dropped after
 // the reopen, fails the batch, which the fill logs and tries again at its next look, about a
-// minute later (api.RunSearchCounts). A fingerprint already missing at the reopen fails the reopen,
+// minute later (search.RunSearchCounts). A fingerprint already missing at the reopen fails the reopen,
 // which stops the fill.
 var ErrBM25CountsFillGone = errors.New("the BM25 counts fill cannot read its progress row, or a table or function it uses is missing")
 
@@ -372,6 +409,16 @@ func (s *Store) BM25CountsFillDone(ctx context.Context) (bool, error) {
 	return done, nil
 }
 
+// KeywordListReady reads whether the one keyword list has what it reads: the finished fill of the
+// BM25 counts, and search_items_unwritten, which no boot makes again once its down file has run.
+func (s *Store) KeywordListReady(ctx context.Context) (bool, error) {
+	var ready bool
+	if err := s.Pool.QueryRow(ctx, `select done and to_regclass('public.search_items_unwritten') is not null from search_items_bm25_terms_fill`).Scan(&ready); err != nil {
+		return false, fmt.Errorf("read whether the one keyword list has its tables: %w", err)
+	}
+	return ready, nil
+}
+
 const reopenStaleBM25CountsFillQuery = `
 	with current_stamp as (select search_items_bm25_fingerprint(search_items_bm25_config()) as stamp)
 	update search_items_bm25_terms_fill f
@@ -384,7 +431,7 @@ const reopenStaleBM25CountsFillQuery = `
 // ReopenStaleBM25CountsFill reopens a finished fill when the stored counts were computed under
 // another fingerprint: a server major version, a pg_textsearch version, a collation version or a
 // text-search configuration that changed since they were written. The boot of a process that runs the
-// BM25 counts fill calls it before it reads whether the fill is done (api.RunSearchCounts), so a
+// BM25 counts fill calls it before it reads whether the fill is done (search.RunSearchCounts), so a
 // fingerprint change repairs itself on the next such boot rather than waiting for an operator to reset
 // the record. The ordinary fill
 // then rewrites each long row whose stamp differs (fillBM25CountsBatch); force stays as it was. A
@@ -459,11 +506,10 @@ func nextBM25CountsFillBatch(size int, batch bm25CountsFillBatchResult) int {
 const bm25CountsFillScanQuery = `
 	select s.kind, s.id,
 	       case when octet_length(s.text) > search_items_bm25_min_bytes()
-	            then $3 or c.kind is null
-	              or c.stamp is distinct from (select search_items_bm25_fingerprint(search_items_bm25_config()))
-	            else c.kind is not null end
+	            then $3 or counted.stamp is distinct from (select search_items_bm25_fingerprint(search_items_bm25_config()))
+	            else counted.stamp is not null end
 	  from search_items s
-	  left join search_items_bm25_terms c on (c.kind, c.id) = (s.kind, s.id)
+	 cross join lateral (select (select c.stamp from search_items_bm25_terms c where (c.kind, c.id) = (s.kind, s.id)) as stamp) counted
 	 where (s.kind, s.id) > ($1, $2)
 	 order by s.kind, s.id
 	 limit $4`

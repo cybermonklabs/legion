@@ -140,12 +140,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
 		return workflow.State{}, err
 	}
-	if slices.ContainsFunc(s.Tasks, func(task workflow.Task) bool { return task.Wait == workflow.WaitJoin }) {
-		if err := tx.QueryRow(ctx, `select exists (select 1 from task_workflow_imports where issue = $1 and project = $2)`,
-			issue.Key, issue.Project).Scan(&s.DispatchOwnsJoinStarts); err != nil {
-			return workflow.State{}, fmt.Errorf("read task import ownership of %s: %w", issue.Key, err)
-		}
-	}
 	switch e.Kind {
 	case workflow.EventReport:
 		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
@@ -245,6 +239,28 @@ func completionFindings(ctx context.Context, tx pgx.Tx, issue string, row workfl
 		findings[entry] = append(findings[entry], task)
 	}
 	return findings, rows.Err()
+}
+
+// CompletedStepSince reports whether the claim completed a run of a step of the issue that started at or after since.
+// The step's row does not say so once the step has started again with a new entry, which clears it. The event that ended
+// the step names the entry and not the run, so it says nothing where a run of that entry started before since: the
+// completion can be that run's. A run that was stopped after its report, before its step ended, has no such event.
+func CompletedStepSince(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, since time.Time) (bool, error) {
+	var completed bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from core_events e
+		cross join lateral jsonb_array_elements(nullif(e.effects, 'null'::jsonb)) ended(effect)
+		join retained_runs r on r.issue = e.subject and r.kind = $5
+			and ended.effect #> '{Workflow,Step}' @> jsonb_build_object('Task', r.task, 'Place', r.place, 'Claim', r.claim, 'Entry', r.entry)
+		where e.core = $1 and e.subject = $2 and r.claim = $3 and r.started_at >= $4
+		and not exists (select 1 from retained_runs b where (b.issue, b.generation, b.task, b.kind, b.place, b.claim, b.entry)
+			= (r.issue, r.generation, r.task, r.kind, r.place, r.claim, r.entry) and coalesce(b.started_at, '-infinity') < $4)
+		and e.at >= floor(extract(epoch from r.started_at) * 1000)
+		and ended.effect #>> '{Workflow,Kind}' = any($6) and ended.effect #>> '{Workflow,Step,Record}' <> '')`,
+		Name, issue, string(token), since, record.PlaceStep,
+		[]string{string(workflow.EffectEndStep), string(workflow.EffectReportStep)}).Scan(&completed); err != nil {
+		return false, fmt.Errorf("read whether %s completed a step of %s that started since %s: %w", token, issue, since.UTC().Format(time.RFC3339), err)
+	}
+	return completed, nil
 }
 
 func mergeContract(tasks []workflow.Task) error {
