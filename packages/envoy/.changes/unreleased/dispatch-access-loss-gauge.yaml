@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch reports the age of the oldest access-loss note known to wait for the broker.
+  An empty queue reports zero even when reads fail, and acknowledged notes stop contributing to the age.
+time: 2027-01-01T18:57:56Z
+custom:
+  Issue: INFRA-4143
