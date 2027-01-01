@@ -545,9 +545,17 @@ func (s *SessionConsumers) HoldEarlierRefusalForTest(ctx context.Context, subjec
 
 // BeforePublishForTest runs before as each send of the consumers' client begins, before its publish
 // goes out: as a confirmed publish on the client's connection begins, once its send is open, and
-// before the dial of a connection for a definite answer.
+// before the dial of a connection for a definite answer. After before, a confirmed publish waits up to
+// a second for its send's context to end, so a send that the client ends for what before did ends
+// before its publish goes out.
 func (s *SessionConsumers) BeforePublishForTest(before func()) (restore func()) {
-	hook := func(context.Context) { before() }
+	hook := func(requestCtx context.Context) {
+		before()
+		select {
+		case <-requestCtx.Done():
+		case <-time.After(time.Second):
+		}
+	}
 	s.client.beforeConfirmedPublish.Store(&hook)
 	s.client.beforeDefiniteDial.Store(&before)
 	return func() {
