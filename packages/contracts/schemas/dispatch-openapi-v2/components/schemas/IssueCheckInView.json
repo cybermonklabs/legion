@@ -11,17 +11,10 @@
         }
       ],
       "description": "The issue's check-in that is not removed; null where it has none."
-    },
-    "reminders": {
-      "items": {
-        "$ref": "#/components/schemas/CheckInReminderView"
-      },
-      "type": "array"
     }
   },
   "required": [
-    "check_in",
-    "reminders"
+    "check_in"
   ],
   "type": "object"
 }

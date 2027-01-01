@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the issue's check-in and its reminders, both from one snapshot: check_in, the issue's one check-in that is not removed, null where it has none, whose next_due_at and mark are judged at now, Dispatch's check-in clock; and reminders, the newest 200 reminders that Dispatch recorded for the issue, removed check-ins and former threads included, oldest first, each with the thread it is in. Any reader of the issue may call it. 404 ISSUE_NOT_FOUND for an issue that does not exist or that the caller may not read.",
+    "description": "Read the issue's one check-in that is not removed, null where it has none. Its next_due_at and mark are judged at now, Dispatch's check-in clock. Any reader of the issue may call it. 404 ISSUE_NOT_FOUND for an issue that does not exist or that the caller may not read.",
     "operationId": "getApiV2IssuesByKeyCheckIn",
     "parameters": [
       {

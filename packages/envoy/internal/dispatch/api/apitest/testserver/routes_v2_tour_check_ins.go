@@ -97,7 +97,7 @@ func checkInsTourSteps() []TourStep {
 		issue, session, id := tourDueCheckIn(t, tour)
 		return TourRequest{
 			Path: map[string]string{"key": issue.Key},
-			Body: map[string]string{"check_in_id": id},
+			Body: map[string]any{"check_in_id": id},
 			As:   tourRecipientCaller(t, tour, issue, session),
 		}
 	}

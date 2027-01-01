@@ -39,7 +39,8 @@ const (
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
 // and whose sight class lets it answer one. KeptQuestion names the project that a question was asked of, or none.
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
-// member reads. keptBroadcast is one of these whose refusal names sessions by their titles. keptMarks is one whose request
+// member reads. A reminder receipt also uses this writer check after the issue's path visibility check.
+// keptBroadcast is one of these whose refusal names sessions by their titles. keptMarks is one whose request
 // names targets that its caller can lose sight of, so each kept answer, a refusal too, goes only to a caller who still
 // sees them. keptRun is the caller's own command run, which can be about a project that they no longer see. The path of a
 // result names the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that
@@ -55,6 +56,7 @@ var keptAnswers = map[string]keptAnswer{
 	"POST /issues/{key}/results/dry-run":        keptDryRun,
 	"POST /issues/{key}/result-carries":         KeptCheck,
 	"POST /issues/{key}/result-carries/dry-run": keptDryRun,
+	"POST /issues/{key}/check-in/reminders":     keptNoProject,
 
 	"POST /agents/{session_id}/interrupts":     keptAgent,
 	"POST /agents/{session_id}/messages":       keptNoProject,
@@ -123,7 +125,7 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	case notThere, route.JudgesStoredSuccess(held):
 	case ofResult && (refused || names == keptDryRun):
 		err = s.refuseUnplacedCheck(r)
-	case requestkit.SightReadsPathRow(mounted.Sight) && (refused || names == KeptUnstated):
+	case requestkit.SightReadsPathRow(mounted.Sight) && (names == KeptUnstated || refused && names != keptNoProject):
 	default:
 		err = s.refuseKept(r, names, held)
 	}
