@@ -18,7 +18,7 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { referencedByRowKey } from "../web/src/features/refs/referenced-by-keys";
-import { createMessage, putProjectAccessPerson } from "./api";
+import { createMessage } from "./api";
 import { holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { issueRead, viewportAt } from "./issue-page";
 import {
@@ -26,13 +26,16 @@ import {
   LIST_PANEL,
   LIST_SHOW_MORE,
   type ListSurface,
+  linkOfRow,
   listControl,
   PAGE_ROUTE,
   PAGE_ROWS,
   READERS,
   type Reader,
   type ReferencedBySeed,
+  readAgainForAnAccessChange,
   readerRows,
+  readsAPage,
   seedReferencedBy,
   type WholeEdge,
   widthOf,
@@ -276,10 +279,6 @@ function readsPageAt(offset: number): (request: Request) => boolean {
       url.pathname === PAGE_ROUTE && (url.searchParams.get("offset") ?? "0") === String(offset)
     );
   };
-}
-
-function readsAPage(request: Request): boolean {
-  return new URL(request.url()).pathname === PAGE_ROUTE;
 }
 
 function watchPageReads(page: Page): string[] {
@@ -641,17 +640,6 @@ test("the new page's Show more under a count one row above every page held reads
     expect(reads.slice(readsBefore), "the press read a page more than once").toEqual(pagesHeld);
   });
 });
-
-function linkOfRow(row: Locator): Locator {
-  return row.locator("xpath=ancestor::*[@data-reference-card]").getByRole("link").first();
-}
-
-async function readAgainForAnAccessChange(page: Page, drawn: Locator): Promise<void> {
-  const pages = await holdRequests(page, "GET", /reference-rows/u, readsAPage);
-  await putProjectAccessPerson("PRIV", "bob@example.com", { login: "alice" });
-  await expect(drawn, "the change of access dropped no row").toHaveCount(0);
-  await pages.release();
-}
 
 // SLOW(>=2s): fifty links seeded, a list read again after a change of access.
 test("the row of the new page's Referenced by that holds the keyboard focus has it again, where it stood on the screen, once the list is read again after a change of access @phone", async ({

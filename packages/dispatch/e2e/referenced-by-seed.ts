@@ -15,13 +15,15 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
+  putProjectAccessPerson,
   userHeaders,
 } from "./api";
+import { holdRequests } from "./held-press";
 import { issueFootReferences } from "./issue-details";
 import { gotoIssue } from "./issue-page";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
-import { expect, type Locator, type Page, type TestInfo } from "./test";
+import { expect, type Locator, type Page, type Request, type TestInfo } from "./test";
 
 export type WholeEdge = NonNullable<GraphReferences["edges"]>[number];
 
@@ -41,6 +43,8 @@ const PRIVATE_PROJECT = "PRIV";
 
 export const LIST_PANEL =
   '[data-testid="issue-foot-references"] section[aria-label="Referenced by"]';
+
+export const LIST_ROWS = ":scope > ul > li > ul > li";
 
 export const LIST_SHOW_MORE = ":scope > div > button";
 
@@ -72,6 +76,21 @@ export async function openList(
   const panel = page.locator(LIST_PANEL);
   await expect(panel, `${surface} opened no Referenced by`).toBeVisible();
   return panel;
+}
+
+export function readsAPage(request: Request): boolean {
+  return new URL(request.url()).pathname === PAGE_ROUTE;
+}
+
+export function linkOfRow(row: Locator): Locator {
+  return row.locator("xpath=ancestor::*[@data-reference-card]").getByRole("link").first();
+}
+
+export async function readAgainForAnAccessChange(page: Page, drawn: Locator): Promise<void> {
+  const pages = await holdRequests(page, "GET", /reference-rows/u, readsAPage);
+  await putProjectAccessPerson(PRIVATE_PROJECT, "bob@example.com", { login: "alice" });
+  await expect(drawn, "the change of access dropped no row").toHaveCount(0);
+  await pages.release();
 }
 
 const WIDE_BLOCKS = 16;

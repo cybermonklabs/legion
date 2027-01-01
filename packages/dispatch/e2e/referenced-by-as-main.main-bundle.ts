@@ -24,6 +24,7 @@ import { conversationTurn } from "./reference-surfaces";
 import {
   COUNT_ROUTE,
   LIST_PANEL,
+  LIST_ROWS,
   LIST_SHOW_MORE,
   type ListSurface,
   openList,
@@ -219,7 +220,7 @@ async function settledState(panel: Locator, more: string | undefined, what: stri
 }
 
 function drawnRows(panel: Locator): Locator {
-  return panel.locator(":scope > ul > li > ul > li");
+  return panel.locator(LIST_ROWS);
 }
 
 function rowsOf(cards: readonly DrawnCard[]): number {
