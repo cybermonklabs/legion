@@ -38,10 +38,9 @@ func TestBuildShadowPasses(t *testing.T) {
 			"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave failed (outcome failed, verdict leaves)",
 			"the train's full run gives failed: new failures //a:a_test",
 		}},
-		{"c-two-runs-of-main-at-the-base-give-no-base-records", newShadowWorldC, []string{
-			"staging 01a2a77e-4500-7000-8000-000000000001: Dispatch lists 2 accepted runs of main at the base " + sha("b0b0") +
-				"; like the bot, which takes exactly one, the check reads no failure records at the base",
+		{"c-a-passed-run-of-main-at-the-base-makes-each-train-failure-new", newShadowWorldC, []string{
 			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test, //b:b_test",
+			"//b:b_test: first run failed, second run failed, train failed, base match no",
 			"the train's full run gives failed: new failures //a:a_test, //b:b_test",
 		}},
 		{"d-a-first-run-that-fails-on-the-base-alone-lands", newShadowWorldD, []string{

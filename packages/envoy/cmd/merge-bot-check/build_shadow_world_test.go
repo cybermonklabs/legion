@@ -201,7 +201,8 @@ func (w *shadowWorld) secondRunB(n, namedOf int) {
 func newShadowWorldC(t *testing.T) *shadowWorld {
 	t.Helper()
 	w := newShadowWorldB(t)
-	w.mainRun(2, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
+	w.resetMainRuns()
+	w.mainRun(1, nil, nil)
 	w.resetPushes(shadowGroupStaging)
 	w.firstRunB(1)
 	w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})

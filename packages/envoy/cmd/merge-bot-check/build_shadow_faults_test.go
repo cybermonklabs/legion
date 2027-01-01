@@ -113,6 +113,26 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			stubObjects + "rk-mbm-0000-1-p1/bep.json#",
 		"staging-holds-a-member-twice": "FAIL: group " + shadowGroupID + " holds 1 member, fewer than its size 2, while #102 was ready",
 	}
+	unusedBase := "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
+		", so the train's new failures are unknown: part "
+	noGraph := unusedBase + "mbm-0000-1-p1 has a failed-targets.json that names no packages or no global files, so a removed or global file could reach a target unseen"
+	for name, line := range map[string]string{
+		"set-omits-a-target-whose-base-file-lists-targets-only":    unusedBase + "mbm-0000-1-p1 has a failed-targets.json that lists targets only",
+		"set-omits-a-target-whose-base-run-has-a-lost-part":        unusedBase + "Job mbm-0000-1-p2 ended lost",
+		"set-omits-a-target-whose-base-run-lost-every-part":        unusedBase + "Job mbm-0000-1-p1 ended lost",
+		"set-omits-a-target-whose-base-file-has-no-graph":          noGraph,
+		"set-omits-a-target-whose-base-file-names-no-global-files": noGraph,
+		"set-omits-a-target-whose-base-run-lacks-a-test-output":    unusedBase + "mbm-0000-1-p1 holds no whole test.xml output of //b:b_test",
+		"set-omits-a-target-whose-record-is-at-another-commit":     "UNKNOWN: Dispatch lists no accepted run of main at base " + shadowBaseCommit + " that ended before the bot decided on staging " + g + ", so the train's new failures are unknown",
+		"set-omits-a-target-whose-base-run-was-accepted-after-the-second-run": "UNKNOWN: Dispatch lists no accepted run of main at base " + shadowBaseCommit +
+			" that ended before the bot decided on staging " + g + " at 2026-12-24T10:02:00Z: its accepted run with Job mbm-0000-1-p1 ended at 2026-12-24T10:05:00Z, so the train's new failures are unknown",
+	} {
+		several[name] = struct {
+			lines int
+			why   string
+		}{2, "the set rule FAILs, and with no base the bot used, the train's new failures read UNKNOWN"}
+		also[name] = line
+	}
 	for _, tc := range []struct {
 		name  string
 		world func(*testing.T) *shadowWorld
@@ -946,6 +966,55 @@ func TestBuildShadowReplayEditsAreJudged(t *testing.T) {
 			checkResult(t, fc, code, text)
 			if tc.one {
 				checkVerdictLines(t, fc, text, nil)
+			}
+		})
+	}
+}
+
+// With no base the bot used, the train's new failures are unknown. The set rule still judges the
+// bot's set, which omits nothing, and the summary keeps each label's row.
+func TestBuildShadowTrainNeedsTheBotsBase(t *testing.T) {
+	t.Parallel()
+	g := shadowGroupStaging
+	noRun := "UNKNOWN: Dispatch lists no accepted run of main at base " + shadowBaseCommit + " that ended before the bot decided on staging " + g
+	for _, tc := range []struct {
+		name string
+		edit func(*shadowWorld)
+		want string
+	}{
+		{"no-run-of-main-at-the-base", func(w *shadowWorld) { w.resetMainRuns() }, noRun + ", so the train's new failures are unknown"},
+		{"a-run-of-main-that-ended-after-the-decision", func(w *shadowWorld) {
+			w.staging(shadowLandStaging).MainRuns[0].Build.Result.RecordedAt = new(shadowTime("2026-12-24T10:05:00Z"))
+		}, noRun + " at 2026-12-24T10:02:00Z: its accepted run with Job mbm-0000-1-p1 ended at 2026-12-24T10:05:00Z, so the train's new failures are unknown"},
+		{"two-runs-of-main-before-the-decision", func(w *shadowWorld) {
+			w.mainRun(2, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
+		}, "UNKNOWN: Dispatch lists 2 accepted runs of main at base " + shadowBaseCommit + " that ended before the bot decided on staging " + g +
+			", and the bot uses none, so the train's new failures are unknown"},
+		{"a-failed-run-of-main-whose-records-the-bot-cannot-use", func(w *shadowWorld) {
+			w.resetMainRuns()
+			w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
+			part := w.parts["mbm-0000-1-p1"]
+			part.read.TestXML = maps.Clone(part.read.TestXML)
+			delete(part.read.TestXML, shadowB)
+			w.parts["mbm-0000-1-p1"] = part
+		}, "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
+			", so the train's new failures are unknown: part mbm-0000-1-p1 holds no whole test.xml output of //b:b_test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newShadowWorldC(t)
+			tc.edit(w)
+			text := checkShadowWorld(t, w, fixtureCase{tc.name, 3, tc.want}, nil)
+			for _, line := range []string{
+				"staging " + g + ": the second run runs exactly its target set //a:a_test, //b:b_test",
+				"//b:b_test: first run failed, second run failed, train failed, base match no",
+			} {
+				if !strings.Contains(text, line) {
+					t.Errorf("output does not name %q:\n%s", line, text)
+				}
+			}
+			if strings.Contains(text, "the train's full run gives") {
+				t.Errorf("output counts the train's new failures with no base the bot used:\n%s", text)
 			}
 		})
 	}
