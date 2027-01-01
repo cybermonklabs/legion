@@ -175,7 +175,7 @@ func TestStateOnlyAnEventWhoseSinglePublishWentUnansweredGoesAlone(t *testing.T)
 
 func TestStateOnlyABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	t.Parallel()
-	scene := newStateOnlyLane(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newStateOnlyLane(t)
 	allow := scene.refuseMarks(t)
 	held := scene.proxy.Withhold(laneSubjects()[1], "lane-event-005-only")
 	defer held.Drop()

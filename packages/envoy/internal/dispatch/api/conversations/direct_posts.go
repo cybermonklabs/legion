@@ -209,19 +209,19 @@ func (s *Server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 	return "", true
 }
 
-func (s *Server) admitsStoredTake(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+func (s *Server) admitsStoredTake(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
-		return false
+		return nil, false
 	}
 	var attempt struct {
 		SessionID string `json:"session_id"`
 	}
 	if !core.CredentialProvesSession(caller) || json.Unmarshal(stored, &attempt) == nil && attempt.SessionID == caller.ID {
-		return true
+		return stored, true
 	}
 	core.WriteError(w, r, apicode.AcceptForbidden, acceptForbiddenSession)
-	return false
+	return nil, false
 }
 
 func (s *Server) DirectReader(w http.ResponseWriter, r *http.Request, caller model.Actor) (string, bool) {

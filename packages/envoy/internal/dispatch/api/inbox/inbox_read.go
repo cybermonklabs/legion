@@ -237,7 +237,7 @@ func (s *Server) markInboxReadUnder(
 // project its events name.
 // Mark all read takes neither step 2 nor step 4 because it writes no dismissal.
 // An own Agent reply takes the person's marks lock, then its root in the write phase, then
-// writes the individual reply read marks and no dismissal (conversationkit's WriteComment, api/apitest/own_dismiss.go).
+// writes the individual reply read marks and no dismissal (conversationkit's WriteComment, api/core/own_dismiss.go).
 // An Agent thread has no issue or document owner to lock.
 //
 //  0. the advisory lock of the caller's marks

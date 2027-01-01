@@ -247,8 +247,7 @@ func WithoutListenerFields(data []byte) (shown []byte, err error) {
 	if event == nil {
 		return data, nil
 	}
-	protected, err := protectedProjects(event)
-	if err != nil {
+	if _, err = protectedProjects(event); err != nil {
 		return nil, err
 	}
 	if _, err = roleframe.JSONObject(event["payload"]); err != nil {
@@ -258,7 +257,7 @@ func WithoutListenerFields(data []byte) (shown []byte, err error) {
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
-	if protected == nil && bytes.Equal(payload, event["payload"]) {
+	if _, listed := event[contracts.ProtectedProjectsField]; !listed && bytes.Equal(payload, event["payload"]) {
 		return data, nil
 	}
 	delete(event, contracts.ProtectedProjectsField)
@@ -327,6 +326,8 @@ func (r Reader) hideActor(event map[string]json.RawMessage, source string) (bool
 const approvalFollowers = "approval_followers"
 
 var sessionMembers = map[string][]string{
+	"check_in.changed":           {"session_id", "previous_session_id"},
+	"check_in.reminded":          {"session_id"},
 	"issue.role_failed":          {"session"},
 	"project.controller_changed": {"session", "previous_session"},
 	stepRecorded:                 {"session"},

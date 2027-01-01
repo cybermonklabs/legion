@@ -283,13 +283,15 @@ export type {
 } from "@legion/contracts/dispatch-api-v2";
 
 import type {
+  Artifact,
   CommentWithTrees,
   IssueCollaboratorAgent,
   IssueCollaboratorLegion,
 } from "@legion/contracts";
-import type { SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactV2, SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
 
 export type DispatchUser = Pick<SignedInUserV2, "login">;
+export type ShownArtifact = Artifact | ArtifactV2;
 
 /** A post of an agent's conversation, which the routes of either API version answer. */
 export type AgentComment = CommentWithTrees & { send_request_key?: string };

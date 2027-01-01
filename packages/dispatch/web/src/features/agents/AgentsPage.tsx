@@ -22,7 +22,7 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
-import { agentCommentsQuery, userAgentStateQuery } from "../../api/queries";
+import { agentCommentsQuery, artifactRowQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type {
@@ -419,13 +419,12 @@ function AgentTargetedMessage({
 }
 
 /** A conversation of the row whose root is a document's comment: it reads the document, which a
- *  reply is posted under and whose link it names, under the document page's own key. */
+ *  reply is posted under and whose link it names. */
 function AgentConversation(props: Omit<AgentExchangeProps, "document">): ReactNode {
   const artifactId = props.read.artifact_id;
   const artifact = useQuery({
+    ...artifactRowQuery(artifactId ?? ""),
     enabled: artifactId !== null,
-    queryFn: () => api.getArtifact(artifactId ?? ""),
-    queryKey: ["artifact", artifactId ?? ""],
   });
   const data = artifact.data;
   const document = useMemo(

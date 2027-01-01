@@ -110,6 +110,9 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 	require("for a member of the private project", held)
 	rig.revoke(t)
 	require("for a person outside the private project", held/2)
+
+	storetest.LetThreadRowsLackAPart(t, rig.database)
+	require("where a row may have no part", held/2)
 }
 
 func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {

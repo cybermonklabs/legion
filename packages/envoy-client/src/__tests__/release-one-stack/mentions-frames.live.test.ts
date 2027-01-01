@@ -131,8 +131,8 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
 
       expect(
         framesOf(running(frames, "the frame capture"), t.sid, id).map((frame) => [
-          frame.delivery?.attempt,
-          frame.delivery?.mode,
+          frame.delivery?.["attempt"],
+          frame.delivery?.["mode"],
         ])
       ).toEqual([
         [1, "steer"],
@@ -194,7 +194,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
       expect(
         framesOf(capture, t.sid, definition.id).map((frame) => [
           frame.event?.type,
-          frame.delivery?.comment_id,
+          frame.delivery?.["comment_id"],
         ])
       ).toEqual([["comment.created", definition.id]]);
       const left = await database(

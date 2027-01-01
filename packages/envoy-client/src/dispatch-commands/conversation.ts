@@ -6,6 +6,7 @@ import {
   type CreateCommentInput,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type Message,
+  type MessageDelivery,
   type MessageDeliveryMode,
   type WithWriteRecipients,
   writeUnder,

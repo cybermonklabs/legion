@@ -108,7 +108,7 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
       const s = session("S");
       const dispatch = running(stack, "the Dispatch stack");
       const before = new Set(await directPosts(s.sid));
-      const work = process.env.TEST_UNDECLARED_OUTPUTS_DIR || TEST_TMPDIR || scratch;
+      const work = process.env["TEST_UNDECLARED_OUTPUTS_DIR"] || TEST_TMPDIR || scratch;
       const report = path.join(work, "playwright.json");
       const output = path.join(work, "playwright");
       await mkdir(output, { recursive: true });
@@ -217,7 +217,7 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
         running(model, "the stand-in model").turns.some(
           (turn) =>
             turn.label === "S" &&
-            JSON.stringify(turn.request.body.messages ?? null).includes(
+            JSON.stringify(turn.request.body["messages"] ?? null).includes(
               JSON.stringify(stored).slice(1, -1)
             )
         ),

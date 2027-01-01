@@ -783,7 +783,7 @@ export async function documentTransport(
 
 export async function holdFirstRequest(
   page: Page,
-  url: RegExp,
+  url: RegExp | ((url: URL) => boolean),
   options: { method?: string } = {}
 ): Promise<{ held: Promise<Route> }> {
   const first = Promise.withResolvers<Route>();
