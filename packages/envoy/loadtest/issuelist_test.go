@@ -33,7 +33,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1534,7 +1535,7 @@ func TestTheIssueListFormsCommandRendersEachFormAsTheLoadClientSendsIt(t *testin
 // as that one person in the identity header, with no bearer; each reads its body to the last byte,
 // as the bytes came over the wire, and keeps none of a 2xx listing; a body that ends early is
 // counted apart from a transport error and from a status, each of which the route's summary counts
-// on its own; the forms' client waits above the stream's bound (api.DefaultIssueStreamBound, read
+// on its own; the forms' client waits above the stream's bound (issues.DefaultIssueStreamBound, read
 // from its source), while every other route is sent as it always was: Go's own Accept-Encoding and
 // User-Agent, its answer decoded, under 30 s.
 func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
@@ -1684,7 +1685,7 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 		t.Errorf("%d answers are counted 2xx, want the two whole listings of the forms and the route's: an early end is none", summary.OK2xx)
 	}
 
-	if bound := apiMoveIssues.DefaultIssueStreamBound; a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
+	if bound := apiissues.DefaultIssueStreamBound; a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
 		t.Fatalf("the forms' client waits %v (issueListTimeout %v) and every other route's %v, want above the stream's %v bound (api.DefaultIssueStreamBound), and 30 s", a.forms.Timeout, issueListTimeout, a.client.Timeout, bound)
 	}
 }
@@ -1740,12 +1741,6 @@ func (s *pageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(page.status)
 	_, _ = w.Write(page.body)
-}
-
-func (s *pageServer) RoundTrip(r *http.Request) (*http.Response, error) {
-	answer := httptest.NewRecorder()
-	s.ServeHTTP(answer, r)
-	return answer.Result(), nil
 }
 
 func (s *pageServer) sent() ([]string, []time.Time) {
@@ -1853,7 +1848,7 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 			p := st.pops[0]
 			st.openWindow(time.Now())
 			var done <-chan struct{}
-			client := &http.Client{Transport: server}
+			client := &http.Client{Transport: roundtrip.Handler(server)}
 			p.reqs, done = st.runRequests(ctx, &api{base: "http://dispatch.example", client: client, forms: client}, p)
 			<-done
 
@@ -1883,7 +1878,7 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 
 const issueListAgentToken = "issue-list-agent-token-not-a-secret"
 
-func startIssueListDispatch(t *testing.T, databaseURL string) string {
+func startIssueListDispatch(t *testing.T, databaseURL string, env ...string) string {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Target: "../cmd/dispatch"})
 	home := t.TempDir()
@@ -1904,6 +1899,7 @@ func startIssueListDispatch(t *testing.T, databaseURL string) string {
 		"DISPATCH_WEB_DIST=" + home,
 		"DISPATCH_NATS_DISABLED=1",
 	}
+	cmd.Env = append(cmd.Env, env...)
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	process := cmdtest.Start(t, "Dispatch", cmd)
 	base := "http://127.0.0.1:" + strconv.Itoa(held.Port)
@@ -2632,6 +2628,7 @@ func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
 		{"set aside", "probe: PASS\nIS SET ASIDE\nstep issue-lists done in 1s", 0, "", "the step was set aside"},
 		{"step command failed", "probe: PASS\nruntime failed", 1, "", "run-step.sh failed (step.log)"},
 		{"step command failed and the bucket refused its log", "probe: PASS\nruntime failed", 1, "dispatch.log.gz", "run-step.sh failed (step.log)"},
+		{"step command failed and its start state did not copy", "probe: PASS\nruntime failed", 1, "start-state.json", "run-step.sh failed (step.log)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
@@ -2651,6 +2648,7 @@ gcloud() {
   mkdir -p "$work/upload/$(dirname "$destination")"
   cp "$source" "$work/upload/$destination"
 }
+cp() { [[ " $* " != *"/$TEST_REFUSED "* ]] && command cp "$@"; }
 disk_watch_start() { :; }
 disk_watch_stop() { :; }
 cgroup_reading() { echo fixture; }
@@ -2683,9 +2681,6 @@ load_step
 			if !strings.Contains(string(output), "\nissue-list-run: v2-tenfold fail: "+tc.why) {
 				t.Errorf("a load that is %s does not end with %q:\n%s", tc.name, tc.why, output)
 			}
-			if _, err := os.Stat(filepath.Join(work, "upload", "start-state.json")); err != nil {
-				t.Fatalf("start state was lost on %s: %v\n%s", tc.name, err, output)
-			}
 			for _, name := range []string{"dispatch.log.gz", "step.tgz"} {
 				if name == tc.refused {
 					continue
@@ -2693,6 +2688,9 @@ load_step
 				if _, err := os.Stat(filepath.Join(work, "upload", name)); err != nil {
 					t.Errorf("a load that is %s lost its %s: %v\n%s", tc.name, name, err, output)
 				}
+			}
+			if _, err := os.Stat(filepath.Join(work, "upload", "start-state.json")); err != nil && tc.refused != "start-state.json" {
+				t.Fatalf("start state was lost on %s: %v\n%s", tc.name, err, output)
 			}
 			var rep issueListReport
 			if err := rep.withVisibility(filepath.Join(work, "upload", "visibility", "readings.jsonl")); err != nil {

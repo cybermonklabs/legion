@@ -11,8 +11,7 @@ const (
 	GroupGood
 	// GroupSpoiled is a store with values of the key of which none is a record.
 	GroupSpoiled
-	// GroupUnread is a store that gave no answer, that failed after it gave one, or whose newest record has a lower
-	// number than one that the same read gave.
+	// GroupUnread is a store that gave no answer, or that failed after it gave one.
 	GroupUnread
 	// GroupOlder is a store whose answer is ErrOlderGroup.
 	GroupOlder
@@ -20,11 +19,12 @@ const (
 	GroupNewer
 )
 
-// GroupAnswer is what one store says of a group. Group is its record, for GroupGood and GroupOlder. For any other it is
-// the one with the highest number that the same read gave, and nobody follows it.
+// GroupAnswer is what one store says of a group. Group is its record, for GroupGood and GroupOlder, and empty for any
+// other. Read is the record with the highest number that the same read gave, whatever the store said at its end.
 type GroupAnswer struct {
 	Said  GroupSaid
 	Group Group
+	Read  Group
 }
 
 // GroupStop is why nobody serves a group now, and empty if somebody does or its record says GroupMoving. Whoever asks

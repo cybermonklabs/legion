@@ -16,12 +16,11 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// stepFPastReceiptWindow is an age an hour past the receipt window, so a position or recovery that
-// old can no longer be proved from receipts.
 const stepFPastReceiptWindow = contracts.GitHubCIReceiptTTL + time.Hour
 
 type stepFRig struct {
@@ -124,7 +123,53 @@ func (r *stepFRig) coverageAlarms() int {
 
 func (r *stepFRig) missedRun(id int64, guid string) contracts.Envelope {
 	r.t.Helper()
-	run := runSeed{id: id, suite: 70001, sha: r.sha, status: "completed", conclusion: "success", at: r.origin}
+	return r.missedRunAt(r.sha, id, guid)
+}
+
+func (r *stepFRig) answers() []string {
+	r.t.Helper()
+	var objects []string
+	for _, message := range r.repairMessages() {
+		data, err := json.Marshal(message)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		var answer contracts.CIRepair
+		if err := json.Unmarshal(data, &answer); err != nil {
+			r.t.Fatal(err)
+		}
+		objects = append(objects, answerOf(answer.Kind, answer.ObjectID, answer.Attempt, answer.ObjectName))
+	}
+	slices.Sort(objects)
+	return objects
+}
+
+func answerOf(kind string, id int64, attempt int, name string) string {
+	switch kind {
+	case contracts.GithubStatusKind:
+		return kind + " " + name
+	case contracts.GithubWorkflowRun:
+		return fmt.Sprintf("%s %d attempt %d", kind, id, attempt)
+	default:
+		return fmt.Sprintf("%s %d", kind, id)
+	}
+}
+
+func checkRunAnswers(ids ...int64) []string {
+	var objects []string
+	for _, id := range ids {
+		objects = append(objects, answerOf(contracts.GithubCheckRun, id, 0, ""))
+	}
+	return objects
+}
+
+func (r *stepFRig) checkRunList() string {
+	return fmt.Sprintf("GET /repos/%s/commits/%s/check-runs?filter=all&page=1&per_page=100", repairRepo, r.sha)
+}
+
+func (r *stepFRig) missedRunAt(sha string, id int64, guid string) contracts.Envelope {
+	r.t.Helper()
+	run := runSeed{id: id, suite: 70001, sha: sha, status: "completed", conclusion: "success", at: r.origin}
 	r.set(runRead(id), http.StatusOK, run.json())
 	return r.miss(contracts.GithubCheckRun, guid, run.delivery("completed"))
 }
@@ -214,19 +259,19 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 	lateDup := r.missedRun(71001, "step-f-late-duplicate-receipt")
 	var receipts []contracts.Envelope
 	receipts = append(receipts, a, dup)
-	var want []string
-	want = append(want, runRead(71001))
+	want, wantAnswers := []string{runRead(71001), "POST /graphql"}, checkRunAnswers(71001)
 	for _, attempt := range []int{1, 2} {
 		w := attemptSeed{run: 71002, suite: 70002, attempt: attempt, sha: r.sha, status: "completed",
 			conclusion: "success", started: r.origin, updated: r.origin}
 		path := fmt.Sprintf("GET /repos/%s/actions/runs/71002/attempts/%d", repairRepo, attempt)
 		r.set(path, http.StatusOK, w.json())
 		want = append(want, path)
+		wantAnswers = append(wantAnswers, answerOf(contracts.GithubWorkflowRun, 71002, attempt, ""))
 		receipts = append(receipts, r.miss(contracts.GithubWorkflowRun, fmt.Sprintf("step-f-attempt-%d", attempt), w.delivery("completed")))
 	}
 	for _, name := range []string{"ci/step-f-first", "ci/step-f-second"} {
 		r.set("graphql "+name, http.StatusOK, fmt.Sprintf(`{"data":{"repository":{"object":{"status":{"context":{"context":%q,"state":"FAILURE","createdAt":%q,"creator":null}}}}}}`, name, githubTime(r.origin)))
-		want = append(want, "POST /graphql")
+		wantAnswers = append(wantAnswers, answerOf(contracts.GithubStatusKind, 0, 0, name))
 		receipts = append(receipts, r.miss(contracts.GithubStatusKind, "step-f-missing-"+name, receiptStatusBody(r.sha, name, "failure", r.origin)))
 	}
 	late := r.missedRun(71003, "step-f-late-new-receipt")
@@ -252,7 +297,11 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
-		t.Errorf("proved prefix reads each canonical object, attempt and context exactly once: got %v, want %v", got, want)
+		t.Errorf("proved prefix reads each canonical object and attempt once and both contexts with one query: got %v, want %v", got, want)
+	}
+	slices.Sort(wantAnswers)
+	if got := r.answers(); !slices.Equal(got, wantAnswers) {
+		t.Errorf("proved prefix answers each canonical object, attempt and context exactly once: got %v, want %v", got, wantAnswers)
 	}
 	var contexts []string
 	for _, call := range r.readStatuses() {
@@ -289,6 +338,11 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Errorf("late receipts: recover the new object, never repeat the earlier send across restart: got %v, want %v", got, want)
+	}
+	wantAnswers = append(wantAnswers, checkRunAnswers(71003)...)
+	slices.Sort(wantAnswers)
+	if got := r.answers(); !slices.Equal(got, wantAnswers) {
+		t.Errorf("late receipts: answer the new object once and no earlier one again: got %v, want %v", got, wantAnswers)
 	}
 }
 
@@ -472,16 +526,22 @@ func TestStepFReceiptCoverageLostWhileWaitingPagesOnce(t *testing.T) {
 func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 	t.Parallel()
 	r := newStepFRig(t)
-	const distinct, duplicates, budget = 44, 90, 6
+	const distinct, together, duplicates, budget = 44, 8, 90, 6
 	var receipts []contracts.Envelope
-	var want []string
+	var ids []int64
+	want := []string{r.checkRunList()}
 	for i := range duplicates {
 		receipts = append(receipts, r.missedRun(74000, fmt.Sprintf("step-f-large-dup-%d", i)))
 	}
 	for i := range distinct {
 		id := int64(74000 + i)
-		receipts = append(receipts, r.missedRun(id, fmt.Sprintf("step-f-large-%d", i)))
-		want = append(want, runRead(id))
+		ids = append(ids, id)
+		sha := r.sha
+		if i >= together {
+			sha = repairSHA(200 + i)
+			want = append(want, runRead(id))
+		}
+		receipts = append(receipts, r.missedRunAt(sha, id, fmt.Sprintf("step-f-large-%d", i)))
 	}
 	var tail uint64
 	for _, receipt := range receipts {
@@ -490,8 +550,9 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 	r.expire()
 	stop := r.startDedicated()
 	r.awaitReceipts(tail)
-	if held, _ := r.debts(); held != len(receipts) {
-		t.Fatalf("large receipt intake checkpoint: got %d debts, want %d", held, len(receipts))
+	var held int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where repo = $1`, repairRepo).Scan(&held); err != nil || held != len(receipts) {
+		t.Fatalf("large receipt intake checkpoint: got %d debts, want %d: %v", held, len(receipts), err)
 	}
 	if _, err := r.publisher.GitHub.RepositoryToken(t.Context(), "octo-org", "octo-repo"); err != nil {
 		t.Fatal(err)
@@ -526,7 +587,7 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 		if after-before > budget {
 			t.Errorf("restarted pass sent %d reads, above budget %d", after-before, budget)
 		}
-		if after >= distinct {
+		if after >= len(want) {
 			break
 		}
 	}
@@ -534,10 +595,15 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 	got := r.paths()
 	slices.Sort(want)
 	slices.Sort(got)
-	if !slices.Equal(got, want) || peak.Load() != 1 {
-		t.Errorf("bounded recovery must resume durably and send each identity once, one at a time: reads %v, peak %d", got, peak.Load())
+	if !slices.Equal(got, want) || peak.Load() < 1 || peak.Load() > min(budget, cievents.CIRepairReadsAtOnce) {
+		t.Errorf("bounded recovery must resume durably and send each request once, at most %d at a time: reads %v, peak %d",
+			min(budget, cievents.CIRepairReadsAtOnce), got, peak.Load())
 	}
-	var nonemptyBoundedScan bool
+	if got := r.answers(); !slices.Equal(got, checkRunAnswers(ids...)) {
+		t.Errorf("bounded recovery must answer each lost check run once: got %v", got)
+	}
+	const listed = duplicates + together
+	var nonemptyBoundedScan, scannedTheList bool
 	for _, line := range strings.Split(r.stepLogs.String(), "\n") {
 		var entry struct {
 			Message string `json:"msg"`
@@ -546,8 +612,12 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 		if json.Unmarshal([]byte(line), &entry) != nil || entry.Message != "dispatch ci loss recovery: scan" {
 			continue
 		}
-		if entry.Scanned > 128 {
-			t.Errorf("receipt scan exceeded the 128-row cap: %d", entry.Scanned)
+		if entry.Scanned > 4*budget {
+			if scannedTheList || entry.Scanned > 4*budget+listed {
+				t.Errorf("receipt scan exceeded its cap of 4 rows a read of the %d-read budget, and once the %d rows that the list stands for: %d",
+					budget, listed, entry.Scanned)
+			}
+			scannedTheList = true
 		}
 		nonemptyBoundedScan = nonemptyBoundedScan || entry.Scanned > 0 && entry.Scanned < len(receipts)
 	}
@@ -556,15 +626,20 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 	}
 }
 
+// An answer that does not carry the object leaves its receipt unread and explicitly owed. A denied
+// read and an answer whose body is not the object asked for are read once and not read again: the
+// read reached GitHub, so repeating it would ask the same question. A rate-limited read never
+// reached its object, so its claim is released and the next pass asks again.
 func TestStepFUnusableObjectAnswersRemainUnread(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
 		body   string
+		sends  int
 	}{
-		{"denied", http.StatusForbidden, `{"message":"not authorized"}`},
-		{"rate_limited", http.StatusTooManyRequests, `{"message":"rate limit exceeded"}`},
-		{"ambiguous_200", http.StatusOK, `{"id":99999,"status":"completed"}`},
+		{"denied", http.StatusForbidden, `{"message":"not authorized"}`, 1},
+		{"rate_limited", http.StatusTooManyRequests, `{"message":"rate limit exceeded"}`, 2},
+		{"ambiguous_200", http.StatusOK, `{"id":99999,"status":"completed"}`, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -577,8 +652,9 @@ func TestStepFUnusableObjectAnswersRemainUnread(t *testing.T) {
 			r.pass(r.stream().Now)
 			r.step = r.newStep()
 			r.pass(r.stream().Now)
-			if got := r.paths(); !slices.Equal(got, []string{runRead(75001)}) {
-				t.Errorf("unusable %s answer needs exactly one actual object send, without replay on ambiguity: got %v", tc.name, got)
+			want := slices.Repeat([]string{runRead(75001)}, tc.sends)
+			if got := r.paths(); !slices.Equal(got, want) {
+				t.Errorf("unusable %s answer needs %d actual object sends, without replay on ambiguity: got %v", tc.name, tc.sends, got)
 			}
 			if held, answered := r.debts(); held != 1 || answered != 0 || !hasReceiptGap(r.head(r.sha), "") {
 				t.Errorf("unusable %s must stay explicitly unread: held=%d answered=%d", tc.name, held, answered)

@@ -53,33 +53,41 @@ func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error 
 	return nil
 }
 
-func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID string, version model.Version, rendered renderedTree, steps decisionStepCases, sink func(model.Event)) error {
+func storedReview(ctx context.Context, tx pgx.Tx, artifactID string) (*model.ArtifactReview, error) {
+	newest, err := NewestReview(ctx, tx, artifactID)
+	if err == nil {
+		queueFor(ctx, tx).keepStoredReview(artifactID, newest)
+	}
+	return newest, err
+}
+
+func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID string, version model.Version, rendered renderedTree, sink func(model.Event)) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
 	}
-	newest, err := NewestReview(ctx, tx, artifactID)
+	newest, err := storedReview(ctx, tx, artifactID)
 	if err != nil || newest == nil || newest.State != "approved" {
 		return err
 	}
-	return s.carryStandingApproval(ctx, tx, artifactID, version.Number, rendered, *newest, steps, sink)
+	return s.carryStandingApproval(ctx, tx, artifactID, version.Number, rendered, *newest, sink)
 }
 
-func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
-	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered, newest, steps, sink)
+func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, sink func(model.Event)) error {
+	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered, newest, sink)
 }
 
 func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
 	}
-	newest, err := NewestReview(ctx, tx, artifactID)
+	newest, err := storedReview(ctx, tx, artifactID)
 	if err != nil || newest == nil || newest.State != "approved" {
 		return err
 	}
-	return carryNewestApproval(ctx, ledgerFrom(ctx).logger(), tx, broker, gate, artifactID, number, renderedTree{markdown: markdown, tree: tree}, *newest, decisionStepCases{}, eventSink(ctx))
+	return carryNewestApproval(ctx, ledgerFrom(ctx).logger(), tx, broker, gate, artifactID, number, renderedTree{markdown: markdown, tree: tree}, *newest, eventSink(ctx))
 }
 
-func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
+func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, sink func(model.Event)) error {
 	decision, err := repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (carryDecision, error) {
 		judged := rendered
 		if judged.tree == nil {
@@ -89,7 +97,7 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 			}
 			judged.tree, overtaken = parsed, false
 		}
-		return decideCarry(ctx, logger, tx, artifactID, judged, overtaken, newest, steps)
+		return decideCarry(ctx, logger, tx, artifactID, judged, overtaken, newest)
 	})
 	switch {
 	case err != nil:
@@ -112,7 +120,7 @@ type carryDecision struct {
 	unreadable error
 }
 
-func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, rendered renderedTree, overtaken bool, newest model.ArtifactReview, steps decisionStepCases) (carryDecision, error) {
+func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, rendered renderedTree, overtaken bool, newest model.ArtifactReview) (carryDecision, error) {
 	// The parent's decision names the child's exact versions, even after an equivalent edit: it carries
 	// over an edit of how the child's work runs alone, never over a restore, an answer or a mark.
 	parent := newest.Kind == ReviewKindParentOwner
@@ -149,12 +157,6 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 	input := carryInput{
 		approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree,
 		approverAnswered: approverAnswers(shown, newest), answered: answered,
-		// kept for one release: decisions-step
-		decided: decidedAskBlocks(shown), steps: steps,
-	}
-	// kept for one release: decisions-step
-	if steps.restore {
-		input.restored = restoredAskBlocks(approved, tree, steps.restored, steps.restoredShaped)
 	}
 	origin := approvalOrigin(newest)
 	if origin != newest.Version {
@@ -364,7 +366,6 @@ func showsItsAsksState(node *pmdoc.Node, ask, onNode asks.Ask, copied string) bo
 		// kept for one release: stored-ask-state
 		!keptAskState(onNode, copied)(attributesOf(node)) ||
 		// kept for one release: stored-ask-state
-		// kept for one release: catch-up
 		!keptAskState(ask, copied)(attributesOf(node))
 }
 

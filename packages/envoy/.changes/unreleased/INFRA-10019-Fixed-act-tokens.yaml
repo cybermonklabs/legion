@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Where an agent that the reader may not see acted for a person, the `act` holds no `token_id`, no `token_name` and no
+  `scopes`, in an answer and in an event. While every project is public, nothing changes for a full member.
+time: 2027-01-01T00:00:02Z
+custom:
+  Issue: INFRA-10019

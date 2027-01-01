@@ -90,7 +90,11 @@ func TestAPodRejectsOverridesOfItsReviewEvidenceInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewBaseRefEnv, workspace.ReviewCheckoutOnlyEnv, workspace.ReviewGitExecEnv, "LEGION_REVIEW_COMPARISON"} {
+	for _, name := range []string{
+		workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewBaseRefEnv, workspace.ReviewCheckoutOnlyEnv,
+		workspace.ReviewGitExecEnv, "LEGION_REVIEW_COMPARISON",
+		workspace.TaskWorktreeNameVariable, workspace.TaskWorktreeHeadVariable,
+	} {
 		spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 		spec.Env[name] = "x"
 		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {

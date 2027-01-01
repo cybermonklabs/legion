@@ -1035,7 +1035,7 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 	if !qmap.HasPendingCopies() {
 		t.Fatalf("QuestionMap left no copy to read (%v), want the copied block's ask", qmap.Questions)
 	}
-	if qmap, err = refs.QuestionMapCopies(ctx, watched.Pool, who, qmap); err != nil {
+	if qmap, err = refs.QuestionMapCopies(ctx, watched.Pool, *model.ServerViewer, who, qmap); err != nil {
 		t.Fatalf("QuestionMapCopies: %v", err)
 	}
 	if len(qmap.Questions) != 2 {

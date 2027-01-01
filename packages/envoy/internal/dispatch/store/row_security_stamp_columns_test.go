@@ -59,8 +59,7 @@ end $$;
 alter table comment_list_marks disable trigger comment_list_marks_guard;
 alter table comment_watermarks disable trigger comment_watermarks_guard`)
 	for _, statement := range []string{
-		`insert into session_history_complete (complete_from) values ('2026-01-01')`,
-		`update agent_sessions set first_at = '2026-02-01', seen_before = false`,
+		`update agent_sessions set seen_before = false`,
 		`update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by ctid limit 1)`,
 		`update request_key_steps set entry = '{"key":"KEYCASE-1"}'`,
 		`update request_keys set recovery = jsonb_build_object('message_id', (select id from messages order by ctid limit 1))`,
@@ -125,12 +124,17 @@ func cloneStoredRow(t *testing.T, database *Store, table string, patch map[strin
 		where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped and attgenerated = ''`, table).Scan(&columns); err != nil {
 		return err
 	}
-	tag, err := database.Pool.Exec(t.Context(), `insert into public.`+table+` (`+columns+`) overriding system value select `+columns+
-		` from jsonb_populate_record(null::public.`+table+`, (select to_jsonb(held) from public.`+table+` held order by held.ctid limit 1) || $1::jsonb) patched`, encoded)
-	if err == nil && tag.RowsAffected() != 1 {
-		return fmt.Errorf("copied %d rows", tag.RowsAffected())
-	}
-	return err
+	return pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(t.Context(), `insert into public.`+table+` (`+columns+`) overriding system value select `+columns+
+			` from jsonb_populate_record(null::public.`+table+`, (select to_jsonb(held) from public.`+table+` held order by held.ctid limit 1) || $1::jsonb) patched`, encoded)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("copied %d rows", tag.RowsAffected())
+		}
+		return facts.Follow(t.Context(), tx)
+	})
 }
 
 const fileOfASession = `project_key = null, issue_key = null, session_id = 'catalog-session'`
@@ -211,6 +215,7 @@ var stampValues = map[string][]string{
 const copiedOnce = "the row keeps the protection that it copied when it was written, and no later write of this column copies again"
 
 var stampUnmoved = map[string]string{
+	"agent_sessions.first_at":               "the stamp passes it to dispatch_session_reader_person, which no longer reads it",
 	"check_results.carried_from":            copiedOnce,
 	"check_results.check_block_id":          copiedOnce,
 	"check_results.created_at":              copiedOnce,

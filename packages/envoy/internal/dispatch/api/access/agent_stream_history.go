@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type agentStreamHistoryQuery struct {
@@ -91,7 +92,7 @@ func (s *Server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 	if before == contracts.AgentStreamHistoryProbe && optsInToUnsupportedProbe(r) {
 		supported := false
 		w.Header().Set("Cache-Control", "private, no-store")
-		core.WriteJSON(w, http.StatusOK, agentStreamHistoryResponse{
+		routing.WriteJSON(w, http.StatusOK, agentStreamHistoryResponse{
 			Version: contracts.AgentStreamProtocol, Kind: "history", SessionID: sessionID,
 			Frames: []any{}, Supported: &supported,
 		})

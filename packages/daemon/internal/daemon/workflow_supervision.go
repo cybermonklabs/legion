@@ -48,12 +48,13 @@ func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Cla
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
+	if w.taskIssues != nil && state == supervise.StateIdle && c.ServedEntry > 0 &&
+		claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+		w.readAdmittedTask(c.Issue)
+	}
 	if w.agentRuns != nil && (supervise.ClaimOver(&c) || !c.ProcessEndedAt().IsZero() ||
 		c.Locator == nil && c.State == supervise.StateQueued) {
 		w.agentRuns.Forgot(c.Token, !supervise.ClaimOver(&c) && c.Locator != nil && !supervise.IsGone(state))
-	}
-	if w.agentRuns != nil {
-		w.agentRuns.registered(c)
 	}
 	if stopsChildArchitect(c) {
 		w.terminal(c, architectStopped)

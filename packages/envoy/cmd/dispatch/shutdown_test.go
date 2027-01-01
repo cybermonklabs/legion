@@ -118,7 +118,7 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 	deadline, err := serveUntilStopped(ctx, stop, startServing(t.Context(), stop, server, listener), nil, arm, shutdownPlan{
 		progress: stopProgressOn(t, clock.Real()),
 		server:   server, documents: service, pool: database.Pool, stopAdmission: func() {},
-		running: noneRunning, deregister: func() {}, grace: shutdownGrace(bootConfig{StopGrace: grace}), probes: shutdownProbes(0),
+		running: noneRunning, deregister: func() {}, grace: grace, probes: shutdownProbes(0),
 	})
 	ended := time.Now()
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
@@ -402,6 +402,9 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('HUB', 'Hub', 'alice')`); err != nil {
+		t.Fatalf("create the project whose board the page asks for: %v", err)
+	}
 	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	server := httptest.NewServer(handler)
 	defer server.Close()
@@ -412,7 +415,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 		t.Fatalf("open the live socket: %v (%v)", err, response)
 	}
 	defer conn.Close()
-	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "pipeline", "view": map[string]string{"kind": "pipeline"}}); err != nil {
+	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "board", "view": map[string]string{"kind": "legion", "project": "HUB"}}); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
 	deadline, _ := testwait.GiveUpAt(t)
@@ -425,8 +428,8 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 			t.Fatalf("read the delivery hub's answer: %v", err)
 		}
 	}
-	if refusal.Sub != "pipeline" || refusal.Code != "DELIVERY_NOT_CONFIGURED" {
-		t.Fatalf("delivery hub answer = %+v, want DELIVERY_NOT_CONFIGURED for pipeline", refusal)
+	if refusal.Sub != "board" || refusal.Code != "LEGION_NOT_CONFIGURED" {
+		t.Fatalf("delivery hub answer = %+v, want LEGION_NOT_CONFIGURED for board", refusal)
 	}
 
 	stop()
@@ -541,15 +544,17 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the event's transaction: %v", err)
 	}
-	if _, err := broker.Append(ctx, tx, model.Event{
+	event, err := broker.Append(ctx, tx, model.Event{
 		IssueKey: new("TT-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("TT-1"), Body: "sent at shutdown"}},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("append the event: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the event: %v", err)
 	}
+	broker.Publish(event)
 	testwait.Receive(t, "the outbox to send the event", publisher.entered)
 
 	stop()
@@ -706,9 +711,10 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	app := testGitHubApp(t, githubServer.URL)
 
+	intakeLog := envoybustest.Logger(t)
 	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),
@@ -806,7 +812,8 @@ func connectEventPublisher(t *testing.T, natsURL string) *envoybustest.Client {
 	t.Helper()
 	publisher, err := envoybustest.Connect([]string{natsURL},
 		envoybustest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
-		envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+		envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the event publisher: %v", err)
 	}
@@ -819,7 +826,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := envoybustest.Connect([]string{natsURL})
+	publisher, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -828,9 +835,10 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	intakeLog := envoybustest.Logger(t)
 	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),
@@ -1569,7 +1577,7 @@ func TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 		"DISPATCH_LISTEN_FD":               "3",
 	})
 	cmd.ExtraFiles = []*os.File{notASocket}
-	process := &dispatchProcess{Process: startCommand(t, "Dispatch", cmd)}
+	process := &dispatchProcess{Process: cmdtest.Start(t, "Dispatch", cmd)}
 	process.WaitExit(t, "its start")
 	output := process.Output.String()
 	if code := cmd.ProcessState.ExitCode(); code != 1 {
@@ -1699,14 +1707,6 @@ func dispatchCommand(t *testing.T, binary string, env map[string]string, args ..
 	return cmd
 }
 
-// startCommand takes the deadline off cmd: it is the moment at which WaitExit gives up and asks the
-// process for its stacks, and a kill at that moment loses them. The end of the test ends the process.
-func startCommand(t *testing.T, name string, cmd *exec.Cmd) *cmdtest.Process {
-	t.Helper()
-	cmd.Cancel = func() error { return os.ErrProcessDone }
-	return cmdtest.Start(t, name, cmd)
-}
-
 func homeEnvironment(home string) map[string]string {
 	return map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
 }
@@ -1720,13 +1720,22 @@ func environmentList(environment map[string]string) []string {
 	return list
 }
 
+func environmentMap(list []string) map[string]string {
+	environment := make(map[string]string, len(list))
+	for _, entry := range list {
+		name, value, _ := strings.Cut(entry, "=")
+		environment[name] = value
+	}
+	return environment
+}
+
 var defaultHookSettings = map[string]string{
 	"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
 	"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),
 }
 
 func hookSettingNames() []string {
-	return append(slices.Sorted(maps.Keys(defaultHookSettings)), "DISPATCH_TEST_POOL_BUDGET")
+	return append(slices.Sorted(maps.Keys(defaultHookSettings)), "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET")
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -2547,14 +2556,15 @@ func TestHealthyReadsListeningLineInEveryFormWithoutEarlierBuildMark(t *testing.
 	}
 }
 
-// A deployment sets no stop grace, so its shutdown fits the runtime's 30 s grace (shutdownGrace)
+// A deployment sets no stop grace, so its shutdown fits the runtime's 30 s grace
 // and leaves the HTTP drain what the document service's budget and the exit reserve leave of it.
 func TestADeploymentsShutdownFitsTheRuntimesThirtySecondGrace(t *testing.T) {
 	t.Parallel()
-	if got := shutdownGrace(bootConfig{}); got != 30*time.Second {
+	plan := shutdownPlan{}.withTimingDefaults()
+	if got := plan.grace; got != 30*time.Second {
 		t.Errorf("with no stop grace set, the stop grace = %s, want a deployment's 30s", got)
 	}
-	if got := httpDrainWithin(30 * time.Second); got != 11*time.Second {
+	if got := plan.httpDrain; got != 11*time.Second {
 		t.Errorf("a deployment's HTTP drain = %s, want 11s: 30s less the document service's 14s and the 5s reserve", got)
 	}
 }

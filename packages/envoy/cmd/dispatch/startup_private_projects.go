@@ -48,7 +48,7 @@ func (state *startupState) awaitPrivateListed(ctx context.Context, project strin
 }
 
 func (state *startupState) connectPrivateProjects() (*envoybus.PrivateProjects, error) {
-	return envoybus.ConnectPrivateProjects(privateProjectsConnectionName, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsTries.After(state.natsClient))
+	return envoybus.ConnectPrivateProjects(privateProjectsConnectionName, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsLogger(), state.natsTries.After(state.natsClient))
 }
 
 func (state *startupState) awaitPrivateProjects() {

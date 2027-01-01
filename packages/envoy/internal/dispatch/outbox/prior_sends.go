@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
 type priorSends struct {
@@ -55,8 +57,8 @@ func (p *priorSends) recorded(event int64) {
 func (o *Outbox) readPriorSends(ctx context.Context) holdEnd {
 	read, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
-	var last int64
-	if err := o.deps.Store.Pool.QueryRow(read, `select coalesce(max(id), 0) from events`).Scan(&last); err != nil {
+	last, err := events.HighestID(read, o.deps.Store.Pool)
+	if err != nil {
 		if ctx.Err() != nil {
 			return stopping
 		}
