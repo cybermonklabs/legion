@@ -3290,7 +3290,7 @@ async function unsavedOnItsLine(
     const isDoneByItself = doneAt(scenarios, host, words) !== undefined;
     const next = await typedOn(scenarios, host, "the-session-goes-on", words);
     await Bun.sleep(QUIET_MS);
-    if (isStopped) {
+    if (isStopped || comesAgain) {
       await comesOnceMore(scenarios, sent);
     }
     const last = model.requests.filter(({ input }) => (input.tools ?? []).length > 0).at(-1)!;
@@ -5085,9 +5085,8 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
 
   const isTheSecond = winner !== "the-first-plugin";
   const refusals: string[] = [];
-  let lastMessage = null as string | null;
   const sendsAsAPerson = (to: string, body: string, isRead: () => boolean | Promise<boolean>, end: number): Promise<number | null> =>
-    sentByAPerson(relay, { to, body, end }, isRead, { refused: (reason) => refusals.push(reason), taken: (id) => (lastMessage = id) });
+    sentByAPerson(relay, { to, body, end }, isRead, { refused: (reason) => refusals.push(reason) });
   const isSettled = (each: string): boolean =>
     relay.deliveries.filter(({ data }) => String(data).includes(each)).some((copy) => relay.answers(copy).some(({ data }) => data === "done"));
   const stopped = new Set<number>();
