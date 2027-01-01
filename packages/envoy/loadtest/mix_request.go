@@ -51,6 +51,7 @@ type mixDrawer struct {
 	marker     func() int64
 	pinPool    *mixTargetPool
 	pinFamily  mixTargetIdentity
+	pinStandIn *editStandIn
 	pinReady   bool
 	pinArrival bool
 	plannedIDs []string
