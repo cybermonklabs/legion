@@ -17,7 +17,7 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -108,6 +108,9 @@ var subcommands = []subcommand{
 	}},
 	{name: "delivery-audit", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return deliveryAudit(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "deploy-pointer", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return deployPointerCommand(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "project-owner", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
@@ -365,7 +368,7 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 
 func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins, label string, out io.Writer) (*docs.Service, bool) {
 	service := docs.New(docs.Deps{Store: database, Rooms: roombus.Unreachable(), Events: events.NewBroker(), Origins: origins})
-	if _, err := apiMoveDocuments.NewSpecForm(specRoots, origins, service); err != nil {
+	if _, err := documents.NewSpecForm(specRoots, origins, service); err != nil {
 		fmt.Fprintf(out, "%s: %v\n", label, err)
 		_ = service.Shutdown(context.Background())
 		return nil, false

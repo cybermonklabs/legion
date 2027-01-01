@@ -1,10 +1,10 @@
 diff --git a/packages/dispatch/web/src/features/agents/AgentsPage.tsx b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
-index 8c4c5c998977f17d2f4de4adcea39eb93be99457..0082ce6d2c2083b091710075f8a3048d3bf72e6d 100644
+index 724cf189fbcee21ba47dcae4787595ed348f2f4d..d687db623241448ac347b0ca1e715b7320b9af51 100644
 --- a/packages/dispatch/web/src/features/agents/AgentsPage.tsx
 +++ b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
-@@ -1040,6 +1040,11 @@
-       chips={chosen}
-       className="mb-3"
+@@ -1092,6 +1092,11 @@
+         ],
+       }}
        keyScope="agents"
 +      main={{
 +        icon: "close",

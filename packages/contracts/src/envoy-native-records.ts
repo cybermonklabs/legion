@@ -516,9 +516,8 @@ export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
         (made) => made.side === "native" && (!open || deletes || !isOwn(made))
       )
     : undefined;
-  if (deletes && !(change?.side === "native" && isOwn(change))) {
-    reader.fail("delete without this move's own change to native");
-  }
+  const changedToNative = change?.side === "native" && isOwn(change);
+  if (deletes && !changedToNative) reader.fail("delete without this move's own change to native");
   if (deletes && base.to !== "native") reader.fail("delete in a move to the old side");
   if (kept && change?.start !== undefined) reader.fail("kept beside a start place");
   const last = {
@@ -527,6 +526,9 @@ export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
   };
   if (!open) return { ...base, state, ...last };
   const step = reader.oneOf("step", ENVOY_TRANSFER_STEPS);
+  if ((step === "logins" || step === "read") && !changedToNative) {
+    reader.fail(`the step ${step} without this move's own change to native`);
+  }
   const request = reader.has("request") ? decodeRequest(reader.object("request")) : undefined;
   if (deletes !== (step === "delete")) reader.fail("delete and the step delete come together");
   if (deletes && request?.to === "legacy") reader.fail("delete beside a request to the old side");
