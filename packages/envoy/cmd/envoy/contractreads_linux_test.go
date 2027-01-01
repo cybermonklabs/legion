@@ -27,7 +27,8 @@ import (
 
 // TestContractReads runs parts (3) and (4) of c-contract-reads from testdata/script/help_reads.txtar.
 // Each call of envoy runs in a network namespace with no route, under strace -f -e
-// trace=%file,%network. The trace splits at the stat of /dev/null/clikit-parsed that a testhooks
+// trace=%file,%network,read,close. A read counts only as a read of the file whose open returned its
+// descriptor, before the close of that descriptor. The trace splits at the stat of /dev/null/clikit-parsed that a testhooks
 // build of clikit makes when parsing ends. The baseline is the empty main of testdata/emptymain,
 // built with the same flags and traced the same way. strace or a namespace that is missing is
 // UNKNOWN, and the test fails.
@@ -73,7 +74,10 @@ const (
 )
 
 var (
-	traceLine = regexp.MustCompile(`^(?:\d+\s+)?([a-z_0-9]+)\((.*)$`)
+	traceLine = regexp.MustCompile(`^(?:(\d+)\s+)?([a-z_0-9]+)\((.*)$`)
+	resumed   = regexp.MustCompile(`^(?:(\d+)\s+)?<\.\.\. ([a-z_0-9]+) resumed>`)
+	returned  = regexp.MustCompile(` = (-?\d+)(?: .*)?$`)
+	leadingFD = regexp.MustCompile(`^(\d+)[,)]`)
 	quoted    = regexp.MustCompile(`"([^"]*)"`)
 	loopback  = regexp.MustCompile(`^https?://(127\.0\.0\.1:\d+)`)
 	panicLine = regexp.MustCompile(`(?m)^panic: .*$`)
@@ -313,7 +317,7 @@ func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 		}
 	}
 	out := filepath.Join(t.TempDir(), "trace")
-	runner = append(runner, "--", s.strace, "-f", "-qq", "-e", "trace=%file,%network", "-o", out, "--", bin)
+	runner = append(runner, "--", s.strace, "-f", "-qq", "-e", "trace=%file,%network,read,close", "-o", out, "--", bin)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.netnsrun, append(runner, args...)...)
@@ -350,30 +354,72 @@ func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 }
 
 func parseTrace(run *traceRun, data, bin string) {
+	files, opening := map[string]string{}, map[string]string{}
 	for line := range strings.Lines(data) {
-		match := traceLine.FindStringSubmatch(strings.TrimSpace(line))
-		if match == nil {
-			continue
-		}
-		subject := strings.SplitN(match[2], ",", 2)[0]
-		if path := quoted.FindStringSubmatch(match[2]); path != nil {
-			subject = path[1]
-		}
-		if match[1] == "execve" {
-			if subject == bin {
-				run.execs++
+		line = strings.TrimSpace(line)
+		if match := resumed.FindStringSubmatch(line); match != nil {
+			if path, ok := opening[match[1]]; ok && isOpen(match[2]) {
+				delete(opening, match[1])
+				noteOpen(files, path, line)
 			}
 			continue
 		}
-		call := traced{match[1], subject}
+		match := traceLine.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		pid, name, args := match[1], match[2], match[3]
+		var call traced
+		switch name {
+		case "close", "read":
+			fd := leadingFD.FindStringSubmatch(args)
+			if fd == nil {
+				continue
+			}
+			path, ok := files[fd[1]]
+			if name == "close" {
+				delete(files, fd[1])
+			}
+			if name == "close" || !ok {
+				continue
+			}
+			call = traced{"read", path}
+		default:
+			subject := strings.SplitN(args, ",", 2)[0]
+			if path := quoted.FindStringSubmatch(args); path != nil {
+				subject = path[1]
+			}
+			if name == "execve" {
+				if subject == bin {
+					run.execs++
+				}
+				continue
+			}
+			if isOpen(name) {
+				if strings.HasSuffix(line, "<unfinished ...>") {
+					opening[pid] = subject
+				} else {
+					noteOpen(files, subject, line)
+				}
+			}
+			call = traced{name, subject}
+		}
 		switch {
-		case !run.marked && subject == parseMarker:
+		case !run.marked && call.subject == parseMarker:
 			run.marked = true
 		case run.marked:
 			run.after = append(run.after, call)
 		default:
 			run.before = append(run.before, call)
 		}
+	}
+}
+
+func isOpen(name string) bool { return name == "open" || name == "openat" || name == "openat2" }
+
+func noteOpen(files map[string]string, path, line string) {
+	if fd := returned.FindStringSubmatch(line); fd != nil && fd[1] != "-1" {
+		files[fd[1]] = path
 	}
 }
 
