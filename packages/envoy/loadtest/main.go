@@ -24,6 +24,7 @@ var loadgenCommands = []struct {
 }{
 	{"proxy", "Add latency to TCP connections to Postgres or the listener", runProxy},
 	{"restore", "Restore a dump of production's dispatch database and record it as the copy's source", runRestore},
+	{"dump", "Write a dump of a seeded database or a scrubbed copy, in the form restore loads", runDump},
 	{"copy", "Guard, multiply, scrub or inspect a scratch database copy", runCopy},
 	{"copy-fills", "Fill and count the scratch copy's search table before a server starts", runCopyFills},
 	{"server-step", "Write a server's copy ledger, fixtures and open compatibility decisions", runServerStep},
@@ -234,7 +235,7 @@ func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 		}
 		status, message := 1, withoutRowText(err).Error()
 		switch cmd.name {
-		case "copy", "copy-fills", "restore":
+		case "copy", "copy-fills", "restore", "dump":
 			message = onOneLine(message)
 		}
 		var badFlags commandFlagError

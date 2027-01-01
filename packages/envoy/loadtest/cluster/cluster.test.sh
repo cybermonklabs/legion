@@ -5959,7 +5959,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     fail "the safe-to-evict census read fewer pods than the manifests make: $(pod_field metadata/annotations/cluster-autoscaler.kubernetes.io/safe-to-evict "$MANIFESTS"/*.yaml "$MANIFESTS"/*.tmpl | tr '\n' ' ')"
   [ -z "$evictable" ] || fail "a pod the manifests make does not carry cluster-autoscaler.kubernetes.io/safe-to-evict: \"false\": $(tr '\n' ' ' <<<"$evictable")"
   out=$(render_manifest "$MANIFESTS/restore.yaml" RESTORE_SERVICE_ACCOUNT=dispatch-copy-restore RESTORE_DEADLINE=86400 RESTORE_WORK=3Gi RESTORE_EPHEMERAL=4Gi \
-    DUMP_BUCKET=example-dump-bucket DUMP_PREFIX=dumps/2026-12-19T03:00:00Z "${values[@]}") || fail "restore.yaml did not render"
+    DUMP_BUCKET=example-dump-bucket DUMP_CLAIM= DUMP_PREFIX=dumps/2026-12-19T03:00:00Z "${values[@]}") || fail "restore.yaml did not render"
   ! grep -qE '__[A-Z][A-Z0-9_]*__' <<<"$out" || fail "restore.yaml keeps a placeholder once rendered"
   [ "$(grep -cx '              ephemeral-storage: 4Gi' <<<"$out")" = 2 ] && grep -qx '            sizeLimit: 3Gi' <<<"$out" ||
     fail "restore.yaml does not size /work and the pod's storage as given: $(grep -n 'sizeLimit\|ephemeral-storage' <<<"$out")"
@@ -5976,8 +5976,13 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   ! grep -q 'hostAliases' <<<"$out" || fail "restore.yaml moves the names of Google's APIs for a mounted dump"
   [ "$(grep -cx '        dispatch-loadtest/role: restore' <<<"$out")" = 1 ] || fail "the restore Job's pod template carries no role label restore"
   ! (render_manifest "$MANIFESTS/restore.yaml" RESTORE_SERVICE_ACCOUNT=dispatch-copy-restore RESTORE_DEADLINE=86400 RESTORE_WORK=1Gi RESTORE_EPHEMERAL=2Gi \
-    DUMP_BUCKET=example-dump-bucket DUMP_PREFIX=dumps/a,uid=0 "${values[@]}") >/dev/null 2>&1 ||
+    DUMP_BUCKET=example-dump-bucket DUMP_CLAIM= DUMP_PREFIX=dumps/a,uid=0 "${values[@]}") >/dev/null 2>&1 ||
     fail "restore.yaml took a DUMP_PREFIX holding a comma, which would add a mount option"
+  ! grep -qF 'persistentVolumeClaim:' <<<"$out" || fail "restore.yaml of a dump in the bucket mounts a claim"
+  out=$(render_manifest "$MANIFESTS/restore.yaml" RESTORE_SERVICE_ACCOUNT=dispatch-copy-restore RESTORE_DEADLINE=86400 RESTORE_WORK=1Gi RESTORE_EPHEMERAL=2Gi \
+    DUMP_BUCKET= DUMP_CLAIM=small-dump DUMP_PREFIX=dumps/2026-12-19T03:00:00Z "${values[@]}") || fail "restore.yaml did not render for a dump in a claim"
+  { grep -qxF '          persistentVolumeClaim: {claimName: small-dump, readOnly: true}' <<<"$out" && ! grep -qE 'csi:|__[A-Z][A-Z0-9_]*__' <<<"$out"; } ||
+    fail "restore.yaml of a dump in a claim does not mount the claim alone, read-only: $(sed -n '/^      volumes:/,$p' <<<"$out")"
   render_all() {
     local m
     for m in "${manifests[@]}"; do
@@ -7498,6 +7503,10 @@ grep -qF 'cloud.google.com/compute-class: "dispatch-scratch-db"' "$fake/applied.
 mark=$(own_calls_mark)
 run_cluster restore --namespace "$ns" --dump-prefix "$restore_prefix"
 { ((RC != 0)) && grep -qF -- '--dump-bucket <bucket> is required' "$tmp/out"; } || fail "restore took no --dump-bucket: $(cat "$tmp/out")"
+run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-claim small-dump --dump-prefix "$restore_prefix"
+{ ((RC != 0)) && grep -qF -- '--dump-bucket and --dump-claim are two places of one dump' "$tmp/out"; } || fail "restore took both --dump-bucket and --dump-claim: $(cat "$tmp/out")"
+run_cluster restore --namespace "$ns" --dump-claim 'Small_Dump' --dump-prefix "$restore_prefix"
+{ ((RC != 0)) && grep -qF -- "--dump-claim 'Small_Dump' is no name of a PersistentVolumeClaim" "$tmp/out"; } || fail "restore took a claim name Kubernetes refuses: $(cat "$tmp/out")"
 run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix 'dumps/a,uid=0/'
 { ((RC != 0)) && grep -qF -- "--dump-prefix 'dumps/a,uid=0/' is not a path of the bucket" "$tmp/out"; } || fail "restore took a prefix with a comma: $(cat "$tmp/out")"
 run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --run-start "$restore_start"
@@ -7562,8 +7571,16 @@ grep -qF 'masked-post-data.sql' "$run_dir/logs/restore.log" || fail "restore.log
 run_cluster copy --namespace "$ns" --private-projects none --multiple 1
 { ((RC != 0)) && grep -qF 'holds a restore that did not finish' "$tmp/out"; } || fail "copy took a database whose restore did not finish: $(cat "$tmp/out")"
 ! grep -q '^copy-' "$fake/runner-starts" 2>/dev/null || fail "copy started a step on an unfinished restore"
+run_cluster restore --namespace "$ns" --dump-claim small-dump --dump-prefix "$restore_prefix"
+((RC == 0)) || fail "restore of a dump in a claim exited $RC: $(cat "$tmp/out")"
+{ [ "$(grep -cxF '          persistentVolumeClaim: {claimName: small-dump, readOnly: true}' "$fake/created.yaml")" = 1 ] &&
+  [ "$(grep -c 'gcsfuse.csi.storage.gke.io' "$fake/created.yaml")" = 1 ]; } ||
+  fail "the restore Job of a dump in a claim does not mount the claim in place of the bucket: $(grep -n 'csi:\|persistentVolumeClaim:' "$fake/created.yaml")"
+grep -qF " sh /dump $restore_prefix 4" "$fake/restore-runs" || fail "restore did not load the claim's dump: $(cat "$fake/restore-runs")"
+[ "$(jq -c '.restore | [.claim, .bucket, .dump_prefix, .snapshot]' "$run_dir/state.json")" = "[\"small-dump\",null,\"$restore_prefix\",\"$restore_snapshot\"]" ] ||
+  fail "state.json does not record the claim the restore read: $(jq -c .restore "$run_dir/state.json")"
 run_cluster down --namespace "$ns"
-pass "restore stops Dispatch, empties database dispatch, runs loadgen restore in a Job of the restore identity with the dump's prefix mounted alone and the DSN on standard input, deletes the Job, records the snapshot and size and prints both times, refuses a claim too small for the restored database, a refused dump and a malformed flag before any change, and copy refuses an unfinished restore"
+pass "restore stops Dispatch, empties database dispatch, runs loadgen restore in a Job of the restore identity with the dump's prefix mounted alone and the DSN on standard input, deletes the Job, records the snapshot and size and prints both times, mounts a claim of the namespace in place of the bucket, refuses a claim too small for the restored database, a refused dump and a malformed flag before any change, and copy refuses an unfinished restore"
 }
 
 part_restore_sealed() {
@@ -9342,6 +9359,7 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${dump_args[
   fail "tenfold on production's data without --github-fake reached Kubernetes, GitHub or created its run directory"
 for bad in "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects none --github-fake sample --github-fake-image $fimg|tenfold: --public-projects FILE is required" \
   "--private-projects none|--dump-bucket <bucket> is required" \
+  "--dump-bucket $restore_bucket --dump-claim small-dump --dump-prefix $restore_prefix --private-projects none|--dump-bucket and --dump-claim are two places of one dump" \
   "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects none --public-projects $public_projects --recovery-point $copy_recovery|--recovery-point is for a source no restore loaded" \
   "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects none --public-projects $public_projects --build-start $copy_build_start|--build-start is for a source no restore loaded" \
   "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --reuse-copy $replay_mix_file|--reuse-copy reuses a finished copy on a database outside the pod" \
@@ -9389,6 +9407,11 @@ local before=0 from
 run_cluster_override 'up_run() { note "the run starts"; exit 0; }' tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${dump_args[@]}" "${fake_args[@]}" "${mix_args[@]}"
 { ((RC == 0)) && [ "$(grep -nE 'will hold no value of DISPATCH_VERSION_PASS|the run starts' "$tmp/out" | sed -E 's/.*(will hold no value|the run starts).*/\1/' | paste -sd'|')" = "will hold no value|the run starts" ]; } ||
   fail "tenfold with no value of the version pass does not say so once before it makes anything (exit $RC): $(tail -n 5 "$tmp/out")"
+# shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
+run_cluster_override 'up_run() { :; }; restore_run() { note "the restore takes bucket [$1] and claim [${5:-}]"; exit 0; }' tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" \
+  --dump-claim small-dump --dump-prefix "$restore_prefix" --private-projects none --public-projects "$public_projects" "${fake_args[@]}" "${mix_args[@]}"
+{ ((RC == 0)) && grep -qF 'the restore takes bucket [] and claim [small-dump]' "$tmp/out"; } ||
+  fail "tenfold does not give its restore the claim of --dump-claim (exit $RC): $(tail -n 5 "$tmp/out")"
 tenfold_case "$tmp/root-tenfold"
 [ ! -f "$fake/kubectl.log" ] || before=$(wc -l <"$fake/kubectl.log")
 FAKE_BUILD_SETTINGS=DISPATCH_VERSION_PASS run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
@@ -10478,6 +10501,7 @@ reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-refusals
 for bad in "--seed --dump-bucket $restore_bucket --dump-prefix $restore_prefix|are two sources of the copy's data" \
   "--seed --dump-key-secret $sealed_key|are two sources of the copy's data" \
+  "--seed --dump-claim small-dump|are two sources of the copy's data" \
   "--seed ${cloudsql_args[*]}|not into --database cloudsql" \
   "--seed --multiple 2|it takes no --multiple" \
   "--seed --private-projects ACME|it takes no --multiple" \

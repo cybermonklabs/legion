@@ -327,13 +327,22 @@
 #       --rollout-at arm). Its record, <run>/rollout-SHA.json, is replay-mix's rollout.json (Output
 #       files, below). With LOADTEST_CLUSTER_CHECKER set, that file becomes the run's stored-order
 #       checker for SHA (Prebuilt binaries, below).
-#   cluster.sh restore --namespace NS --dump-bucket BUCKET --dump-prefix dumps/<snapshot>/
+#   cluster.sh restore --namespace NS (--dump-bucket BUCKET | --dump-claim CLAIM) --dump-prefix dumps/<snapshot>/
 #                      [--dump-key-secret projects/P/secrets/S/versions/N --dump-manifest-sha256 HEX]
 #                      [--restore-service-account dispatch-copy-restore] [--jobs 4]
 #                      [--accept-private-projects FILE --accept-private-reason TEXT]
 #       Loads a dump of production's dispatch database (agent-infra's dump Job writes one prefix of
-#       the bucket per snapshot) into the run's database. For the copy's Postgres pod it stops
-#       Dispatch and both listeners, makes database dispatch empty, creates the restore Job
+#       the bucket per snapshot) into the run's database, or one that loadgen dump wrote: of a
+#       seeded database, which the copy's source then records as a seed, or, with -of-copy, of a
+#       scrubbed copy, whose restore keeps the snapshot and the dump of production that the copy's
+#       source names and takes its own start as the build's, so that loadgen copy finds the scrub
+#       done and only multiplies. Before the load it refuses a copy that other scrub rules than this
+#       loadgen's made; its last log line names the copy's id and the flags that loadgen copy must be
+#       given again.
+#       --dump-claim takes the dump from a PersistentVolumeClaim of the namespace instead of the
+#       bucket: the claim's root holds the dump's manifest.json and parts, and --dump-prefix is then
+#       only the name that the copy's source records. For the copy's Postgres pod it stops Dispatch
+#       and both listeners, makes database dispatch empty, creates the restore Job
 #       (manifests/restore.yaml: one pod of the Postgres image, as the restore identity's
 #       ServiceAccount, the one account of the namespace that may read the bucket, with the dump's
 #       prefix alone mounted read-only through the Cloud Storage FUSE CSI driver), copies the run's
@@ -877,13 +886,13 @@
 #       replay-mix: the search items fill among them, until which Dispatch refuses every search
 #       (503 SEARCH_ITEMS_NOT_FILLED).
 #   cluster.sh tenfold --namespace NS <up's flags except the checker and browser-typing flags>
-#                  (--dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ [restore's flags]
+#                  ((--dump-bucket BUCKET | --dump-claim CLAIM) --dump-prefix dumps/<snapshot>/ [restore's flags]
 #                   --private-projects none --public-projects FILE [copy's --multiple, --baseline-*, --title-check-accept]
 #                   | --seed [--seed-multiple 1] [--seed-image REF@sha256:DIGEST]
 #                   | --database cloudsql ... (--recovery-point RFC3339 --build-start RFC3339
 #                     --private-projects none --public-projects FILE [copy's flags]
 #                     | --reuse-copy copy.json --private-projects none --public-projects FILE
-#                     | --dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ [restore's flags]
+#                     | (--dump-bucket BUCKET | --dump-claim CLAIM) --dump-prefix dumps/<snapshot>/ [restore's flags]
 #                     --private-projects none --public-projects FILE [copy's flags]))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  [--share S] --duration D [--warmup 30s] [--probe both|one] [--hot-set-relations FILE] [--mix-change C] [--name tenfold]
@@ -3072,7 +3081,7 @@ declare -A PLACEHOLDER_KIND=(
   [DSN_HOST]=dsn_host [DSN_PORT]=port [DSN_LOGIN_SECRET]=pod [DSN_SSLMODE]=sslmode [DSN_INSTANCE]=pod
   [DSN_DBNAME]=dbname [DATABASE_URL_KEY]=secret_key [PG_COMPUTE_CLASS]=label_value
   [RUNNER_CPU]=cpu [RUNNER_MEMORY]=memory [RUNNER_COMPUTE_CLASS]=label_value
-  [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_PREFIX]=dump_prefix
+  [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_CLAIM]=pod [DUMP_PREFIX]=dump_prefix
   [GOOGLE_API_ADDRESS]=ip
   [RESTORE_WORK]=volume [RESTORE_EPHEMERAL]=volume
   [SCRATCH_SQL_JOB]=pod [SCRATCH_SQL_RUN]=label_value [SCRATCH_SQL_IMAGE]=image [SCRATCH_SQL_ARGS]=scratch_args
@@ -3107,7 +3116,7 @@ unset setting
 
 LABEL_PLACEHOLDERS=" DISPATCH_BUILD PG_COMPUTE_CLASS RUNNER_COMPUTE_CLASS SCRATCH_SQL_RUN "
 OPTIONAL_PLACEHOLDERS=" DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
-OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS RECALL_STORAGE_CLASS "
+OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS RECALL_STORAGE_CLASS DUMP_BUCKET DUMP_CLAIM "
 NATS_IMAGE_LINE='^\([[:blank:]]*image: \)[^ ]*/library/nats@sha256:[0-9a-f]\{64\}$'
 
 manifest_markers_ok() {
@@ -5315,8 +5324,10 @@ RESTORE_WORK=1Gi RESTORE_EPHEMERAL=2Gi
 RESTORE_READ_SCRIPT=$RESTORE_PSQL$'\n'"pq -d dispatch -c 'select record::text from loadtest_restore.source' && pq -d dispatch -c \"select pg_database_size('dispatch')\""
 
 restore_run() {
-  local bucket=$1 prefix=$2 sa=$3 jobs=$4 values=() text job pod log rc=0 record size gib need claim volume cloudsql=false accept
-  local load=$RESTORE_DUMP_LOAD args=("$RESTORE_DUMP_MOUNT" "$prefix" "$jobs") source=("DUMP_BUCKET=$bucket" "DUMP_PREFIX=${prefix%/}") reads="at $RESTORE_DUMP_MOUNT"
+  local bucket=$1 prefix=$2 sa=$3 jobs=$4 dump_claim=${5:-} from values=() text job pod log rc=0 record size gib need claim volume cloudsql=false accept
+  local load=$RESTORE_DUMP_LOAD args=("$RESTORE_DUMP_MOUNT" "$prefix" "$jobs") source=("DUMP_BUCKET=$bucket" "DUMP_CLAIM=$dump_claim" "DUMP_PREFIX=${prefix%/}") reads="at $RESTORE_DUMP_MOUNT"
+  from=gs://$bucket/$prefix
+  [ -z "$dump_claim" ] || from="the claim $dump_claim ($prefix)"
   log=$RUN_DIR/logs/restore.log accept=$(accept_private_flags)
   if [ -n "$DUMP_KEY_SECRET" ]; then
     load=$RESTORE_SEALED_LOAD args=("$bucket" "$prefix" "$jobs" "$DUMP_KEY_SECRET" "$DUMP_MANIFEST_SHA256")
@@ -5349,7 +5360,7 @@ restore_run() {
     restore_delete
     die "restore: the restore Job's pod did not run (above)"
   }
-  note "restore: the restore Job runs pod $pod as $sa, with gs://$bucket/$prefix $reads"
+  note "restore: the restore Job runs pod $pod as $sa, with $from $reads"
   if ! copy_is_ours "the restore's pod $pod" || ! kube cp "$LOADGEN" "$pod:/work/loadgen" -c restore >/dev/null || ! accept_private_restore_put "$pod"; then
     restore_delete
     die "restore: copying loadgen${accept:+ and the file of --accept-private-projects} into the restore's pod $pod failed"
@@ -5360,11 +5371,11 @@ restore_run() {
   fi
 
   if "$cloudsql"; then
-    note "restore: in the restore's pod, the target guard on database postgres of instance $(state .cloudsql.instance) (loadgen copy -check-target -restore-create), create database dispatch, the guard on dispatch, loadgen restore of gs://$bucket/$prefix (-jobs $jobs) and pg_stat_statements; log $log"
+    note "restore: in the restore's pod, the target guard on database postgres of instance $(state .cloudsql.instance) (loadgen copy -check-target -restore-create), create database dispatch, the guard on dispatch, loadgen restore of $from (-jobs $jobs) and pg_stat_statements; log $log"
     restore_cloudsql_load "$pod" "$load$accept" "${args[@]}"
     record=$RESTORE_RECORD size=$RESTORE_SIZE
   else
-    note "restore: loadgen restore of gs://$bucket/$prefix into database dispatch (-jobs $jobs); log $log"
+    note "restore: loadgen restore of $from into database dispatch (-jobs $jobs); log $log"
     # shellcheck disable=SC2016 # expanded by the restore pod's sh
     copy_exec "$pod" restore "the restore's pod $pod" -t "$RESTORE_SECONDS" -i sh -c '
 f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
@@ -5384,10 +5395,10 @@ cat >"$f" || exit 1
   fi
   [[ $size =~ ^[0-9]+$ ]] || die "restore: database dispatch's size reads '$size', not a number of bytes"
   gib=$(awk -v b="$size" 'BEGIN { printf "%.1f", b / 1073741824 }')
-  # shellcheck disable=SC2016 # $r, $b, $p, $t and $z are jq variables
-  state_set '.restore = {bucket: $b, dump_prefix: $p, snapshot: ($r | fromjson | .snapshot_time),
+  # shellcheck disable=SC2016 # $r, $b, $c, $p, $t and $z are jq variables
+  state_set '.restore = (if $c != "" then {claim: $c} else {bucket: $b} end) + {dump_prefix: $p, snapshot: ($r | fromjson | .snapshot_time),
       build_started_at: ($r | fromjson | .build_started_at), restored_at: $t, size_bytes: ($z | tonumber)}' \
-    --arg r "$record" --arg b "$bucket" --arg p "$prefix" --arg t "$(utc_now)" --arg z "$size"
+    --arg r "$record" --arg b "$bucket" --arg c "$dump_claim" --arg p "$prefix" --arg t "$(utc_now)" --arg z "$size"
   note "restore done: the dump's snapshot $(state .restore.snapshot), the restore's start $(state .restore.build_started_at); database dispatch is $gib GiB"
 
   claim=$(state '.postgres.claim_multiple // empty')
@@ -8993,12 +9004,22 @@ copy_snapshot() {
   printf '%s\n' "$snapshot"
 }
 
+dump_place_check() {
+  local cmd=$1 bucket=$2 claim=$3
+  if [ -n "$claim" ]; then
+    [ -z "$bucket" ] || die "$cmd: --dump-bucket and --dump-claim are two places of one dump; give one"
+    valid pod "$claim" || die "$cmd: --dump-claim '$claim' is no name of a PersistentVolumeClaim"
+    return 0
+  fi
+  [ -n "$bucket" ] || die "$cmd: --dump-bucket <bucket> is required: the bucket the dump Job writes"
+  valid bucket "$bucket" || die "$cmd: --dump-bucket '$bucket' is not a bucket name"
+}
+
 dump_check_opts() {
   local cmd=$1
-  DUMP_BUCKET=${OPT[dump-bucket]:-} DUMP_PREFIX=${OPT[dump-prefix]:-}
+  DUMP_BUCKET=${OPT[dump-bucket]:-} DUMP_CLAIM=${OPT[dump-claim]:-} DUMP_PREFIX=${OPT[dump-prefix]:-}
   DUMP_SA=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT} DUMP_JOBS=${OPT[jobs]:-4}
-  [ -n "$DUMP_BUCKET" ] || die "$cmd: --dump-bucket <bucket> is required: the bucket the dump Job writes"
-  valid bucket "$DUMP_BUCKET" || die "$cmd: --dump-bucket '$DUMP_BUCKET' is not a bucket name"
+  dump_place_check "$cmd" "$DUMP_BUCKET" "$DUMP_CLAIM"
   [ -n "$DUMP_PREFIX" ] || die "$cmd: --dump-prefix dumps/<snapshot time>/ is required: the dump's prefix in the bucket"
   valid dump_prefix "$DUMP_PREFIX" || die "$cmd: --dump-prefix '$DUMP_PREFIX' is not a path of the bucket (for example dumps/2026-12-19T03:00:00Z/)"
   valid pod "$DUMP_SA" || die "$cmd: --restore-service-account '$DUMP_SA' is not a ServiceAccount name"
@@ -9030,12 +9051,12 @@ copy_build_start() {
 }
 
 cmd_restore() {
-  parse "namespace run dump-bucket dump-prefix dump-key-secret dump-manifest-sha256 restore-service-account jobs accept-private-projects accept-private-reason" "" "$@"
+  parse "namespace run dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 restore-service-account jobs accept-private-projects accept-private-reason" "" "$@"
   positional 0 "no positional arguments"
   dump_check_opts restore
   use_run
   require_own_issuer
-  restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS"
+  restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS" "$DUMP_CLAIM"
 }
 
 cmd_copy() {
@@ -10769,11 +10790,11 @@ production_copy_check() {
 cmd_tenfold() {
   dispatch_env_split "$@"
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix dump-key-secret dump-manifest-sha256 restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start title-check-accept reuse-copy seed-multiple seed-image name $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed search-replace-missing" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start title-check-accept reuse-copy seed-multiple seed-image name $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed search-replace-missing" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
   local private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} build=${OPT[build-start]:-} snapshot build_start=""
-  local bucket=${OPT[dump-bucket]:-}
+  local dump=${OPT[dump-bucket]:-}${OPT[dump-claim]:-}
   local seed=${OPT[seed]:-}
   local seed_multiple=${OPT[seed-multiple]:-} seed_image=${OPT[seed-image]:-}
   local mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
@@ -10788,8 +10809,8 @@ cmd_tenfold() {
   if [ -n "$seed" ]; then
     [ "$database" = incluster ] ||
       die "tenfold: --seed writes the seed into the copy's Postgres pod (--database incluster, the default), not into --database $database"
-    [ -z "$bucket${OPT[dump-prefix]:-}${OPT[dump-key-secret]:-}${OPT[dump-manifest-sha256]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}" ] ||
-      die "tenfold: --seed and --dump-bucket, --dump-prefix, --dump-key-secret, --dump-manifest-sha256, --restore-service-account and --jobs are two sources of the copy's data; give one"
+    [ -z "$dump${OPT[dump-prefix]:-}${OPT[dump-key-secret]:-}${OPT[dump-manifest-sha256]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}" ] ||
+      die "tenfold: --seed and --dump-bucket, --dump-claim, --dump-prefix, --dump-key-secret, --dump-manifest-sha256, --restore-service-account and --jobs are two sources of the copy's data; give one"
     [ -z "$reuse" ] || die "tenfold: --seed makes a new copy, and --reuse-copy reuses a finished one; give one"
     [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery$build${OPT[title-check-accept]:-}${OPT[accept-private-projects]:-}" ] ||
       die "tenfold: --seed copies the seed at --seed-multiple (default 1), with no private project, from the seed's own snapshot time; it takes no --multiple, --baseline-*, --private-projects, --recovery-point, --build-start, --title-check-accept or --accept-private-projects"
@@ -10820,12 +10841,11 @@ cmd_tenfold() {
         fi
         ;;
       cloudsql)
-        if [ -n "$bucket${OPT[dump-prefix]:-}${OPT[dump-key-secret]:-}${OPT[dump-manifest-sha256]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}" ]; then
+        if [ -n "$dump${OPT[dump-prefix]:-}${OPT[dump-key-secret]:-}${OPT[dump-manifest-sha256]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}" ]; then
           [ -z "$reuse" ] || die "tenfold: --reuse-copy reuses a finished copy, and the dump's flags restore a new one; give one"
           [ -z "$recovery" ] || die "tenfold: --recovery-point is for a source no restore loaded; the copy reads the restored dump's snapshot"
           [ -z "$build" ] || die "tenfold: --build-start is for a source no restore loaded; the restore's start is the start of the copy's build"
           dump_check_opts tenfold
-          bucket=$DUMP_BUCKET
           OPT[db-empty]=1
         fi
         ;;
@@ -10844,7 +10864,7 @@ cmd_tenfold() {
     copy_check_opts tenfold true
     [ -n "$seed" ] || public_projects_check tenfold "${OPT[public-projects]:-}"
     private=${OPT[private-projects]}
-    if [ "$database" = cloudsql ] && [ -z "$bucket" ]; then
+    if [ "$database" = cloudsql ] && [ -z "$dump" ]; then
       [ -n "$recovery" ] || die "tenfold: --recovery-point <RFC3339 UTC> is required: a database outside the pod that no dump is restored into holds a source whose snapshot time the run gives"
       valid rfc3339 "$recovery" || die "tenfold: --recovery-point '$recovery' is not an RFC3339 UTC timestamp (for example 2026-12-01T04:00:00Z)"
       [ -n "$build" ] || die "tenfold: --build-start <RFC3339 UTC> is required: a database outside the pod was restored from no dump, so the run gives its creation, the start of the copy's build"
@@ -10892,8 +10912,8 @@ cmd_tenfold() {
       write_from=1970-01-01T00:00:00Z write_to=$(hold_at $((seed_at + seed_seconds + 1)))
       note "tenfold: the copy's write targets are the seed's own events before $write_to, the seed's end, since the seed wrote none on the mix's day ($(jq -r .source.from "$mix"))"
     else
-      [ -z "$bucket" ] || restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS"
-      if [ -n "$bucket" ]; then
+      if [ -n "$dump" ]; then
+        restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS" "$DUMP_CLAIM"
         prepare_migrate
       fi
       snapshot=$(copy_snapshot tenfold)

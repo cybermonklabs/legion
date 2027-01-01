@@ -120,6 +120,7 @@ type copySource struct {
 	UnindexedDocuments   *int64        `json:"unindexed_documents,omitempty"`
 	RestoredAt           *time.Time    `json:"restored_at,omitempty"`
 	AcceptedDump         *acceptedDump `json:"accepted_dump,omitempty"`
+	ScrubbedDump         *scrubbedDump `json:"scrubbed_dump,omitempty"`
 
 	AcceptedPrivateProjects *acceptedPrivateProjects `json:"accepted_private_projects,omitempty"`
 }

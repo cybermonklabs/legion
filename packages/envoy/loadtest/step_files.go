@@ -36,6 +36,7 @@ var stepFilesKeptBack = []stepFilesHeld{
 	{"ids of what the copy holds", []string{conditionalPrimeFile, openDocsListsDocs, openDocsListsFallback, "phase-rooms", effectsInputFile, lostPairsName,
 		prSubscribersFile, prewindowRoomsFile, "relay-frames.csv", "roster-sessions.json", routeSeedIDsFile, seedReadersFile, windowRequestsFile}},
 	{"the words of an error or of a refusal", []string{"accept-backlog.json", "cgroup.json", "cgroup.jsonl", githubFakeFile, mergesFile, "phase-probes", "samples.json", "step-failed.json"}},
+	{"a dump's private projects and its places", []string{restoreManifestFile}},
 	{"a process's profile", []string{cpuProfileFileName, "goroutines*.txt", "heap*.pprof", "heap*.txt"}},
 	{"an input of the run", []string{"graph-kinds.json", "hot-set-relations.txt", "mix-*.json", "mix-hour-*", "MIX-WEEK-*.md", "mix-top-up-*", "phase-mix", "production-answers.json", "schedule", "schedule-*", "search-profile-*", "webhook-rates.json"}},
 	{"readings that a failed run's diagnosis does not need", []string{judgeProcessesFile, pgSizeFileName, probeFile, copyVectorsBeforeFile, copyVectorsAfterFile}},
