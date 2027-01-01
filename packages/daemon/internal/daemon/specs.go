@@ -112,6 +112,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
 	spec.KeepIssueVolume = kept
+	c.SessionRun.ServesAs = spec.ServesAs
 	if spec.Backend == runtime.BackendClaude && s.modelKeyCommand != "" {
 		if spec.Secrets == nil {
 			spec.Secrets = make(map[string]string)
@@ -153,7 +154,7 @@ func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrep
 }
 
 func (s specs) runsAgentProgram(c supervise.Claim, backend runtime.Backend) bool {
-	configured := c.Role != claim.RoleController && s.agentRole != nil && s.agentRole(c.Role) && backend == runtime.BackendClaude
+	configured := c.Role != claim.RoleController && s.agentRole != nil && s.agentRole(c.ServedRole()) && backend == runtime.BackendClaude
 	ordered := s.agentRun != nil && s.agentRun(c.Token, c.Generation)
 	return supervise.TaskByCommand(c, configured, ordered)
 }
@@ -189,6 +190,8 @@ func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, e
 	if err != nil {
 		return claimRole{}, fmt.Errorf("the role of %s: %w", c.Token, err)
 	}
+	// A start that carries no task keeps the program that the last start of this role had.
+	s.serveByCommand(c, c.SessionRun.ServesAs, &resolved)
 	return resolved, nil
 }
 
@@ -265,6 +268,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			spec.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: string(resolved.app), Profile: profile}
 		}
 	}
+	spec.ServesAs, c.SessionRun.ServesAs = resolved.servesAs, resolved.servesAs
 	commits := resolved.commits
 	reviews := stepplan.ReviewWorker(c.Role, commits)
 	spec.Model, spec.Backend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
