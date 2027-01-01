@@ -229,7 +229,7 @@ export interface FullRecord {
   };
 }
 
-/** @internal The gaps of a flagged page go alone until an ordinary page comes, or another mailbox than that of the page is `present`. */
+/** @internal A flagged page counts until an ordinary page comes, or another mailbox than its own is `present`. */
 export const withoutFullPage = ({ page, ...full }: FullRecord, present?: string): FullRecord =>
   page !== undefined && page.mailbox_id === present ? { ...full, page } : full;
 
