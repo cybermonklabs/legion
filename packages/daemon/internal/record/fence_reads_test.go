@@ -403,6 +403,7 @@ var silentRefusals = []string{
 	"record Postgres.KeepLateCount",
 	"record Postgres.KeepLaunch",
 	"record Postgres.KeepRead",
+	"record Postgres.KeepPendingStartTotals",
 	"record Postgres.KeepStartTotals",
 	"record Postgres.LandOwnWriteAsker",
 	"record Postgres.LatestRunPullRequest",
