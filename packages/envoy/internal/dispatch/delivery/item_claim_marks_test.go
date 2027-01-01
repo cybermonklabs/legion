@@ -356,7 +356,7 @@ func TestItemClaimMarksBulkDefaultRepositoryUsesNoItemLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	claimMarkExec(t, tx, `update projects set default_repo = 'Acme/Marks' where key = $1`, deliveryProject)
+	claimMarkExec(t, tx, `update projects set default_repo = 'acme/marks' where key = $1`, deliveryProject)
 	var locks, marks int
 	if err := tx.QueryRow(ctx, `select (select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory'),
 		(select count(*) from pull_request_item_claim_marks)`).Scan(&locks, &marks); err != nil {
