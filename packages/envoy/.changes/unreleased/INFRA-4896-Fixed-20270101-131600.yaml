@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A search with `updated_since` and only words to leave out, such as `-ferry`, reads no item from before that time, and neither does the count of a search by an author with `updated_since`. On a database of 1.4 million items, such a search by an author of 279,000 took up to 11 seconds for the last 90 minutes.
+time: 2027-01-01T13:16:00Z
+custom:
+    Issue: INFRA-4896

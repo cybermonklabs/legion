@@ -647,21 +647,9 @@ function drawnIcons(): DrawnIcon[] {
     .getAllByRole("option")
     .map((option) => {
       const kind = option.getAttribute("data-ref-kind") as RefPickerKind;
-      const icon = Array.from(option.children).find(
-        (child) => child.tagName.toLowerCase() === "svg"
-      );
-      const parts = Array.from(icon?.children ?? []);
-      const label = parts.find((part) => part.tagName.toLowerCase() === "title")?.textContent ?? "";
-      const glyph = parts
-        .filter((part) => part.tagName.toLowerCase() !== "title")
-        .map((shape) => {
-          const attributes = shape
-            .getAttributeNames()
-            .sort()
-            .map((name) => `${name}=${shape.getAttribute(name)}`);
-          return `${shape.tagName.toLowerCase()}(${attributes.join(" ")})`;
-        })
-        .join(" ");
+      const icon = option.querySelector("svg");
+      const glyph = icon?.querySelector("path")?.getAttribute("d") ?? "";
+      const label = icon?.parentElement?.getAttribute("title") ?? "";
       return { glyph, kind, label };
     });
 }
