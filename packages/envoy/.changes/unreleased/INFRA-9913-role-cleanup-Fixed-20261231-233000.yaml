@@ -28,6 +28,11 @@ body: |-
 
   Where a store of the role service is missing, the listener's log no longer advises to restart the hub's session
   listener, which does not make it. It points to the role service's guide.
+
+  A send with `keep: false` to a role that the role service serves is answered `200`, without `kept`, once its message
+  is stored. Before, the listener answered `202` where no session was known to have the message, as it can be for a
+  repeat after a lost answer. A Legion daemon does not know that answer to such a send: it repeated the message and
+  held back each later one to the same role.
 time: 2026-12-31T23:30:00Z
 custom:
   Issue: INFRA-9913

@@ -206,9 +206,13 @@ func (s *roleSend) answerPassed(answer native.RoleSendAnswer) {
 		s.delivered(sendDelivered, held, held.Holder)
 	case native.RoleSendOutcomeStored:
 		s.record.charge.stored()
-		s.record.acceptWith(s.w, http.StatusAccepted, listenerwire.PublishResponse{
+		status := http.StatusOK
+		if s.keep {
+			status = http.StatusAccepted
+		}
+		s.record.acceptWith(s.w, status, listenerwire.PublishResponse{
 			Envelope: s.sender.authorization.envelope(s.item), ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply),
-			Kept: true, Warnings: s.warnings,
+			Kept: s.keep, Warnings: s.warnings,
 		})
 		s.settle(sendKept)
 	case native.RoleSendOutcomeEnded:

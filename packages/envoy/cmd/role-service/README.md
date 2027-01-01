@@ -322,6 +322,9 @@ A record serves for 10 seconds from the moment its read was sent.
 
 - `keep: false`, `keep_for` and a claim's `if_claim_revision` have no meaning here: for a role of this service the listener refuses them with `400` and names the field.
   It takes `keep: false` from a Legion daemon that signs in as itself and from a caller that names no session, since this service keeps no message of either for a role without a live holder.
+  To such a send it answers `200` without a holder, and never `202`, where the message is stored and no session is known to have it.
+  That answer does not tell a repeat from a first send.
+  A daemon without its own sign-in does not hear that such a message ended unread, and does not tell the decisions in it again.
 
 - The list of a session's roles at a listener holds the roles of both sides.
   It hears "try again" while this service does not answer or states no `number` for a group, so run no replica of an earlier release beside a group on `service`.

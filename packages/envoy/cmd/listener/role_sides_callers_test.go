@@ -618,6 +618,50 @@ func TestASendThatNamesNoSessionAndIsNotKeptHearsWhoHoldsTheRole(t *testing.T) {
 	}
 }
 
+func TestASendThatIsNotKeptIsAnsweredAsSentOnceTheServiceHasStoredIt(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	rig.takes(t, rig.registerAs(t, sidesHolder, sidesPerson, native.TokenMemberFull, "PRIV"), sidesHolder, sidesRole)
+	rig.takes(t, rig.register(t, sidesOther, "epoch-1", "INFRA"), sidesOther, sidesFree)
+	rig.makePrivate(t, "INFRA")
+	later := rig.serviceOnAClock(t)
+	sends := func(role, key string, keep bool) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.daemonSends(t, role, map[string]any{"dedupe_key": key, "keep": keep})
+	}
+	requireStored := func(what, role string, answer *httptest.ResponseRecorder, status, copies int) {
+		t.Helper()
+		requireStatus(t, answer, status, what)
+		var sent listenerwire.PublishResponse
+		if err := json.Unmarshal(answer.Body.Bytes(), &sent); err != nil {
+			t.Fatal(err)
+		}
+		said := answer.Body.String()
+		if sent.EventID == "" || sent.Kept != (status == http.StatusAccepted) || sent.Duplicate || strings.Contains(said, sidesHolder) || strings.Contains(said, sidesOther) {
+			t.Errorf("%s answered %s, want the stored message's id, kept with a 202 alone, no duplicate and no holder", what, said)
+		}
+		if held := rig.mailOf(t, role); held != copies {
+			t.Errorf("after %s the mailbox holds %d copies, want %d", what, held, copies)
+		}
+	}
+	requireStored("a first send that the live holder may not see", sidesRole, sends(sidesRole, "hidden", false), http.StatusOK, 1)
+	requireStored("such a send that may be kept", sidesRole, sends(sidesRole, "hidden-kept", true), http.StatusAccepted, 2)
+
+	first := sends(sidesFree, "answer-lost", false)
+	requireStatus(t, first, http.StatusOK, "a send to a live holder")
+	if !strings.Contains(first.Body.String(), fmt.Sprintf(`"holder":%q`, sidesOther)) {
+		t.Errorf("a send to a live holder answered %s, want the holder %s", first.Body, sidesOther)
+	}
+	if err := rig.harness.client.JS().PurgeStream("KV_" + bus.RoleOutcomesBucket); err != nil {
+		t.Fatal(err)
+	}
+	later(6 * time.Minute)
+	requireStored("the repeat of that send, once its holder is silent", sidesFree, sends(sidesFree, "answer-lost", false), http.StatusOK, 1)
+	if t.Failed() {
+		t.Logf("the role service: %s", rig.serviceLogs)
+	}
+}
+
 func TestAnAnswerWhoseReadOfTheServicesHolderFailedNamesTheRoleAlone(t *testing.T) {
 	t.Parallel()
 	rig := onlyService(t)
