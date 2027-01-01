@@ -86,7 +86,8 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.T
 //   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
-//     body to its own tag, and a row that names NoETag carries no ETag.
+//     body to its own tag, and a row that names NoETag carries no ETag. A list read with
+//     continuation=true answers 200 again: its next holds the token of the list that the read keeps.
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
 	t.Run("contract", func(t *testing.T) {
@@ -104,7 +105,7 @@ func TestV2RouteTour(t *testing.T) {
 					response := tour.Send(t, route, request, "")
 					visits.Add(route)
 					for sender, sql := range gates.UntimedQuestions(t, tour.Database) {
-						t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (core.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
+						t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (sightkit.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
 					}
 					if response.Code != step.Status {
 						t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
@@ -346,6 +347,14 @@ func TestV2RouteTour(t *testing.T) {
 						sending.Header.Set("If-None-Match", ifNoneMatch)
 					}
 					return tour.Serve(sending)
+				}
+				if request.Query.Get("continuation") == "true" {
+					first := read(false, "")
+					if again := read(false, first.Header().Get("ETag")); again.Code != http.StatusOK || again.Body.String() == first.Body.String() {
+						t.Errorf("%s: read 2, naming read 1's tag, answered %d %s, want 200 and the next address of the list that it keeps, which is not read 1's",
+							step.NameMethod(), again.Code, again.Body.String())
+					}
+					return
 				}
 				if requireConditionalReads(t, route, read) {
 					held++
