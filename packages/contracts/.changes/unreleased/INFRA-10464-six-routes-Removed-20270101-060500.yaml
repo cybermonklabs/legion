@@ -1,0 +1,13 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI document of `/api/v1` no longer has these six routes, which answer `410 API_V1_ENDED`:
+
+  - `GET /api/v1/artifacts/{id}/blocks/{block_id}`
+  - `POST /api/v1/issues/{key}/artifacts/{slug}/edits` and `POST /api/v1/projects/{key}/artifacts/{slug}/edits`
+  - `POST /api/v1/issues/{key}/artifacts/{slug}/versions` and `POST /api/v1/projects/{key}/artifacts/{slug}/versions`
+  - `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert`
+
+  The tool spec `dispatch_premortem_convert` is gone, and so are the schemas that only the last route used: `PremortemConvertInput`, `PremortemDocument`, `PremortemEntry`, `PremortemLens`, `PremortemReport` and `PremortemRisk`.
+time: 2027-01-01T06:05:00Z
+custom:
+  Issue: INFRA-10464
