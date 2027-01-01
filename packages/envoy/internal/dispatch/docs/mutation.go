@@ -136,6 +136,13 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 	return margin, err
 }
 
+func (s *Service) treeAfterWrite(op *liveOperation, edited *pmdoc.ValidDocument, updates int) (pmdoc.ValidDocument, error) {
+	if edited != nil && edited.Node() != nil && updates == 1 {
+		return *edited, nil
+	}
+	return s.readForkTree(op.fork)
+}
+
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered *pmdoc.RenderedDocument, contentChanged bool, rendering publishedRendering) error {
 	var update []byte
 	var version persistence.Version
@@ -214,6 +221,7 @@ type liveWriteOptions struct {
 	refuse         *batchWrite
 	decidedComment string
 	asRead         **pmdoc.Node
+	edited         *pmdoc.ValidDocument
 	marksAlone     *bool
 }
 
@@ -283,6 +291,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.asRead != nil {
 		*opts.asRead = nil
 	}
+	if opts.edited != nil {
+		*opts.edited = pmdoc.ValidDocument{}
+	}
 	read := write.prepared
 	var startErr error
 	if read.tree.Node() == nil {
@@ -340,7 +351,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	}
 	s.serviceSeams.runAfterLiveChange()
 	schema := pmdoc.ServedSchema()
-	tree, err := s.readForkTree(fork)
+	tree, err := s.treeAfterWrite(op, opts.edited, len(op.updates)-placed)
 	var markdown string
 	var offsets []pmdoc.BlockOffset
 	var layout *pmdoc.Layout
@@ -428,7 +439,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	}
 	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree, places: places}
 	if op.read.warm() {
-		made.rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
+		made.rendering = publishedRendering{forkReadMark: op.read, tree: written.tree, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
 	}
 	return made, nil
 }
@@ -2244,7 +2255,8 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				if err := working(); err != nil {
 					return err
 				}
-				if err := pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
+				var err error
+				if write.edited, err = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
 					return err
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -2270,6 +2282,7 @@ type batchWrite struct {
 	prevalidated *prevalidatedBatch
 	working      stillWorking
 	asRead       *pmdoc.Node
+	edited       pmdoc.ValidDocument
 }
 
 func (w *batchWrite) run(start *batchTree) (editBatch, []model.EditBlockPrecondition, error) {
@@ -2285,7 +2298,7 @@ func (w *batchWrite) run(start *batchTree) (editBatch, []model.EditBlockPrecondi
 }
 
 func (w *batchWrite) options() liveWriteOptions {
-	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit, asRead: &w.asRead}
+	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit, asRead: &w.asRead, edited: &w.edited}
 }
 
 func (w *batchWrite) measure(written renderedTree) pmdoc.DocumentSize {
@@ -2450,7 +2463,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			}
 			var updateErr error
 			transact(func(transaction *crdt.Transaction) {
-				if updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
+				if write.edited, updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
 					return
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -2470,7 +2483,9 @@ func startTree(current pmdoc.ValidDocument, doc *crdt.Doc) (pmdoc.ValidDocument,
 
 func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*batchTree, error) {
 	if current.Node() != nil && pmdoc.BlockIDRepairCount(current.Node()) == 0 {
-		return validatedBatchTree(current), nil
+		start := validatedBatchTree(current)
+		start.distinctIDs = true
+		return start, nil
 	}
 	tree, err := read()
 	if err != nil {
