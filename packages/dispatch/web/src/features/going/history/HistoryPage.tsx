@@ -36,6 +36,7 @@ import { preloadSidePanel } from "../panel/side-panel-loader";
 import { loadRunView, useRunView } from "../plan-card/run-view-store";
 import { restingModel } from "../plan-card/usePlanBar";
 import { useRun } from "../plan-card/useRun";
+import { levelWords } from "../run-states";
 import {
   type ConversationState,
   conversationLine,
@@ -45,7 +46,6 @@ import {
   conversationsQuery,
   type DayGroup,
   dayGroup,
-  levelWords,
   STATE_WORDS,
 } from "./conversations";
 import {
@@ -108,7 +108,7 @@ function ConversationRow({
             <span className={`shrink-0 text-xs ${textMutedOnSurface}`}>{place}</span>
           )}
           <span className={`shrink-0 text-xs ${textMutedOnSurface}`}>
-            {levelWords(conversation.level)}
+            {levelWords(conversation.level) ?? conversation.level}
           </span>
           <span className={`shrink-0 text-xs ${textMutedOnSurface}`}>
             <Timestamp at={conversation.at} />

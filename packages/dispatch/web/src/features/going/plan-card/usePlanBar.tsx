@@ -23,7 +23,13 @@ import {
   subscribeOpenAsk,
 } from "../open-ask";
 import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
-import { type EndAction, reasonCode, signInEnded } from "../run-states";
+import {
+  type EndAction,
+  errorWords,
+  PLAN_MOVED_WORDS,
+  reasonCode,
+  signInEnded,
+} from "../run-states";
 import { valueName } from "./call-values";
 import { closeOpenMarks } from "./open-marks";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
@@ -79,7 +85,6 @@ import {
 import { loadRunView, runViewLoaded, useRunView } from "./run-view-store";
 import {
   BOUND_CODES,
-  errorWords,
   failureKept,
   RECONNECTING_WORDS,
   type Run,
@@ -286,8 +291,6 @@ const NO_RUNS: readonly StoredRun[] = [];
 
 const NO_ITEMS: readonly string[] = [];
 
-const PLAN_MOVED = "The plan changed before your approval, and nothing was approved";
-
 const PLAN_GONE_WITH_THE_STOP =
   "Stopped · nothing was changed. The plan you were reading is gone: Continue asks for it again.";
 
@@ -344,7 +347,7 @@ function statusOf(
     case "working":
       return "Working";
     case "review":
-      return [moved ? PLAN_MOVED : "", `Plan: ${planCount(plan?.rows ?? [])}`, notKept]
+      return [moved ? PLAN_MOVED_WORDS : "", `Plan: ${planCount(plan?.rows ?? [])}`, notKept]
         .filter(Boolean)
         .join(". ");
     case "landing":

@@ -6,10 +6,9 @@ import type {
 import { queryOptions } from "@tanstack/react-query";
 
 import { api } from "../../../api/client";
-import { CHIP_WORDS } from "../page/going-words";
+import { planSizeWords } from "../../inbox/waiting-plans";
 import { BOUND_CODES } from "../plan-card/useRun";
-import { LEVEL_BOUNDS } from "../RunControls";
-import { endWords, failureWords, reasonCode } from "../run-states";
+import { endWords, failureWords, RUN_STATE_WORDS, reasonCode } from "../run-states";
 
 export const HISTORY_PAGE = 50;
 
@@ -44,12 +43,12 @@ export type ConversationState =
   | "failed";
 
 export const STATE_WORDS: Readonly<Record<ConversationState, string>> = {
-  done: CHIP_WORDS.done,
-  failed: CHIP_WORDS.failed,
-  running: CHIP_WORDS.working,
-  stopped: CHIP_WORDS.stopped,
-  stopped_bound: CHIP_WORDS.stopped,
-  waits: CHIP_WORDS.approval,
+  done: RUN_STATE_WORDS.done,
+  failed: RUN_STATE_WORDS.failed,
+  running: RUN_STATE_WORDS.working,
+  stopped: RUN_STATE_WORDS.stopped,
+  stopped_bound: RUN_STATE_WORDS.stopped,
+  waits: RUN_STATE_WORDS.approval,
 };
 
 export type DayGroup = "Today" | "Yesterday" | "This week" | "Earlier";
@@ -81,17 +80,10 @@ export function conversationState(conversation: GoingConversation): Conversation
   }
 }
 
-export function levelWords(level: string): string {
-  return LEVEL_BOUNDS.find((bound) => bound.level === level)?.label ?? level;
-}
-
 function planWords(conversation: GoingConversation): string | undefined {
   const plan = conversation.plan;
   if (plan === null || plan === undefined || plan.state !== "waiting") return undefined;
-  const changes = `${plan.changes} ${plan.changes === 1 ? "change" : "changes"}`;
-  const issues = `${plan.issues} ${plan.issues === 1 ? "issue" : "issues"}`;
-  const size = plan.issues > 0 ? `${changes} on ${issues}` : changes;
-  return `A plan of ${size} waits for your approval.`;
+  return `A plan of ${planSizeWords(plan)} waits for your approval.`;
 }
 
 export function conversationLine(conversation: GoingConversation): string | undefined {

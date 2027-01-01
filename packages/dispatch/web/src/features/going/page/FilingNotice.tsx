@@ -11,11 +11,13 @@ import {
   filedTitle,
   fileNewIssue,
   leftOut,
+  notFiledYetWords,
   unfiledReason,
 } from "../../search/new-issue";
 import { keepAtSide } from "../panel/panel-store";
 import { Spinner } from "../plan-card/plan-parts";
 import { useRun } from "../plan-card/useRun";
+import { errorWords } from "../run-states";
 import { type Filing, forgetFiling, keepFiling, keptFiling, subscribeFiling } from "./filing-store";
 
 export const FILED_SHOWN_MS = 10_000;
@@ -57,7 +59,7 @@ function Notice({
   useShownFor(filed, held, undone, forget);
   const reason = refused ?? unfiledReason(run);
   const said = waiting
-    ? "Nothing is filed yet: a plan waits for your approval."
+    ? notFiledYetWords((run.plan?.rows ?? []).length)
     : !ended
       ? ""
       : !filed
@@ -125,10 +127,7 @@ function Notice({
               words: filing.words,
             }).then(
               (started) => keepFiling({ ...filing, run: started.id }),
-              (error: unknown) =>
-                setRefused(
-                  error instanceof Error && error.message !== "" ? error.message : undefined
-                )
+              (error: unknown) => setRefused(errorWords(error, "") || undefined)
             );
           }}
           variant="secondary-compact"
