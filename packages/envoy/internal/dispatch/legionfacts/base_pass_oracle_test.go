@@ -169,9 +169,9 @@ func TestAPassWritesTheBasesFactsAndFilings(t *testing.T) {
 	checker.ID = "79a28612-5958-4302-b75a-3e8a9bed9228"
 	checker.StartedAt = new(run.at.Add(-time.Minute))
 	writeRun(t, run, checker, *checker.StartedAt)
-	held := delivered(t, run, feed)
-	if !held[cases.plan.Issue] || !held[cases.runIssue] {
-		t.Fatalf("the workflow feed holds %v, want both %s and %s", held, cases.plan.Issue, cases.runIssue)
+	held, issues := signalledIssues(t, run, feed)
+	if !slices.Contains(issues, cases.plan.Issue) || !slices.Contains(issues, cases.runIssue) {
+		t.Fatalf("the workflow feed holds %v, which stand for %v, want both %s and %s", held, issues, cases.plan.Issue, cases.runIssue)
 	}
 	narrow("plan and deployment role", cases.plan.Issue, cases.runIssue)
 	after := run.rows(t)

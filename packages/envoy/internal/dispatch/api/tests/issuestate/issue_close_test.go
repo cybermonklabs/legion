@@ -2712,7 +2712,7 @@ func TestAVerifiedCloseReadsADefaultBranchWithoutMovingItsRevision(t *testing.T)
 	tour.BrokerSays(token, testserver.LiveDaemonTokenOf(caller.Jkt, project))
 	rig := testserver.CloseRig{RouteTour: tour, Project: project, Issue: issue.Key, Daemon: testserver.TourCaller{Token: token, Broker: caller}}
 	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
-	rig.ApproveVerification(t, strings.Replace(apitest.CloseDocumentCheck, "default_branch", "after_merge", 1))
+	rig.ApproveVerification(t, apitest.CloseDocumentCheck+"\n:::check{#d2 when=\"default_branch\"}\nNo result is recorded for this check.\n:::\n")
 	for _, merged := range []struct {
 		number            int
 		head, merge, base string

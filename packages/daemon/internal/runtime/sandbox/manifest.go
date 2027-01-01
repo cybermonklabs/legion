@@ -256,6 +256,8 @@ type launch struct {
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
+	keptLimited      bool
+	keptRefusal      *keptRefusal
 	workDiskNonce    string
 }
 
@@ -753,7 +755,7 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 	templates, _ := l.kind.disk(r, l)
 	return sandbox{
 		TypeMeta:   metav1.TypeMeta{APIVersion: sandboxGVR.GroupVersion().String(), Kind: "Sandbox"},
-		ObjectMeta: metav1.ObjectMeta{Name: l.name, Namespace: r.namespace, Labels: r.labels(l)},
+		ObjectMeta: metav1.ObjectMeta{Name: l.name, Namespace: r.namespace, Labels: r.labels(l), Annotations: l.keptRecord()},
 		Spec: sandboxSpec{
 			PodTemplate: r.podTemplate(l), OperatingMode: modeSuspended,
 			VolumeClaimTemplates: templates,
