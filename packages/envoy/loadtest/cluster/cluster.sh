@@ -698,7 +698,8 @@
 #       -phase-copies M), into <step>/phase/, while the Legion stand-in publishes the day at
 #       multiple 1 for T, each message M times (mode=phase&copies=M&for=T);
 #       T counts from the start of the phase's load, for whose lists the run waits as it does for the
-#       window's;
+#       window's. state.json's phase_writes gives that start by NAME, from which the copy holds the
+#       phase's writes; a run that ends before the phase's load does stops that load and says so;
 #       step 4 scales every other Dispatch Deployment to 0 at once, recording, to the nanosecond,
 #       the scale and each pod's first poll (each second) that finds it gone, then back to its
 #       replicas, and stops the run unless the drive still holds its documents and ends on its
@@ -9334,7 +9335,7 @@ cmd_replay_mix() {
   use_run
   require_own_issuer
   ci_lane_builds_check replay-mix "$(state .dispatch_commit)"
-  trap replay_deleted_watch_cancel EXIT
+  trap 'replay_writers_cancel; replay_deleted_watch_cancel' EXIT
   exit_on_signal
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
 }
@@ -11311,6 +11312,7 @@ tenfold_seed() {
 tenfold_exit() {
   local rc=$?
   trap - EXIT
+  replay_writers_cancel
   replay_deleted_watch_cancel
   checker_tmp_remove
   if [ -n "${RUN_TAKEN:-}" ]; then
