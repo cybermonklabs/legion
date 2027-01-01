@@ -30,14 +30,25 @@ func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
 			r := newRig(t, rigOptions{lease: 2 * time.Second})
 			r.agent("coder", "You code.")
 			parent := r.session(sessionlog.SessionSpec{Agent: "coder"})
-			bad := r.session(sessionlog.SessionSpec{Agent: "coder", Parent: &parent})
+			ctx := testwait.Context(t)
+			epoch, err := r.log.Acquire(ctx, parent, "fixture")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bad, err := r.log.CreateWithOpts(ctx, testOwner, sessionlog.SessionSpec{Agent: "coder", Parent: &parent}, sessionlog.CreateOpts{ParentEpoch: &epoch})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.made = append(r.made, bad)
+			if err := r.log.Release(ctx, parent, epoch); err != nil {
+				t.Fatal(err)
+			}
 			seq := r.send(bad, "poison", "trigger the bad session")
 			pool, err := pgxpool.New(testwait.Context(t), r.dsn)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer pool.Close()
-			ctx := testwait.Context(t)
 			future := kind == "future kind" || kind == "future version"
 			var original []byte
 			if err := pool.QueryRow(ctx, `select body from events where session_id = $1 and seq = $2`, bad, seq).Scan(&original); err != nil {
