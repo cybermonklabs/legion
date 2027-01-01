@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1822,5 +1823,79 @@ func TestTheReplayOpensDocumentSocketsInTheWindow(t *testing.T) {
 	}
 	if e := rec.Entries[i]; e.Offered != scheduled || e.Sent != scheduled || e.Answered != scheduled || e.OK != scheduled || e.PerSecond != s.docOpens.total {
 		t.Errorf("GET %s's entry %+v, want its %d scheduled opens offered, sent, answered and 101 at %g/s", mixDocSocketRoute, e, scheduled, s.docOpens.total)
+	}
+}
+
+//nolint:paralleltest // its window is one second, which the load of tests running beside it would take from the opens
+func TestARunOfTheMixOpensDocumentSocketsInItsWindow(t *testing.T) {
+	database := storetest.Open(t)
+	for _, sql := range []string{commitTriggerSQL, `insert into artifacts (session_id, created_by, kind, name, slug)
+		select 'session', '{}', 'doc', 'Room ' || n, 'room-' || n from generate_series(1, 4) n`} {
+		if _, err := database.Pool.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !websocket.IsWebSocketUpgrade(r) {
+			_, _ = io.WriteString(w, `{}`)
+			return
+		}
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		for err == nil {
+			_, _, err = conn.ReadMessage()
+		}
+	}))
+	t.Cleanup(dispatch.Close)
+	const listenerToken = "listener-token-of-the-opens-test"
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+listenerToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"sessions":[]}`)
+	}))
+	t.Cleanup(listener.Close)
+	hub, natsURL := testnats.Start(t)
+	const standing, opensPerSecond = 3, 20
+	route := readRoute(http.MethodGet, mixDocSocketRoute, opensPerSecond*mixDay.Seconds())
+	for hour := range route.RequestsPerHour {
+		route.RequestsPerHour[hour] = opensPerSecond * time.Hour.Seconds()
+	}
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{route},
+		Sockets: []mixSocket{{Route: mixDocSocketRoute, MeanConcurrent: standing}}, Sessions: mixSessions{Day: mixSessionStat{Mean: 2, Peak: 2}}}
+	plan, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 1}, doc, "", copyRecord{Multiple: 1}, "", mixPools{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := runConfig{name: "opens", out: t.TempDir(), allowForeign: true, natsConns: 1, rngSeed: 1, mixReplay: plan,
+		warmup: 500 * time.Millisecond, duration: time.Second, grace: time.Second, receiptDeadline: time.Second,
+		ep: endpoints{dispatch: dispatch.URL, token: mixAgentToken, listener: listener.URL, listenerToken: listenerToken,
+			nats: natsURL, natsMon: hub.MonitorURL(), pg: isolatedTestDatabaseURL(t, t.Context(), database)}}
+	if err := execute(cfg, seedFile{}); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(filepath.Join(cfg.out, "summary.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sum struct {
+		Mix mixRecord `json:"mix"`
+	}
+	if err := json.Unmarshal(text, &sum); err != nil {
+		t.Fatal(err)
+	}
+	if d := sum.Mix.DocSockets; d.Registered != standing || d.WindowOpened == 0 {
+		t.Errorf("the run's record holds %+v, want its %d standing document sockets and some opened in the window, at %d a second", d, standing, opensPerSecond)
+	}
+	i := slices.IndexFunc(sum.Mix.Entries, func(e mixEntryRecord) bool { return e.Route == mixDocSocketRoute })
+	if i < 0 {
+		t.Fatalf("the run's record has no entry of GET %s", mixDocSocketRoute)
+	}
+	if e := sum.Mix.Entries[i]; e.OK == 0 {
+		t.Errorf("the run's record of GET %s is %+v, want opens answered 101 in the window", mixDocSocketRoute, e)
 	}
 }
