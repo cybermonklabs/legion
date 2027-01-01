@@ -21211,13 +21211,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestTheStoreHoldsNodesAndAppendedTuples"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestTheStoreHoldsNodesAndAppendedTuples"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify"]]
-//packages/envoy/internal/dispatch/platform/routing:routing_test	go	["TestADeclaredRowLeftUnmountedIsNamed"]	300	-
-//packages/envoy/internal/dispatch/platform/routing:routing_test	go	["TestAMountDeclaredAfterTheFirstReadPanicsNamingThePath"]	300	-
-//packages/envoy/internal/dispatch/platform/routing:routing_test	go	["TestAMountDeclaredTwiceOnOneMuxPanics"]	300	-
-//packages/envoy/internal/dispatch/platform/routing:routing_test	go	["TestAMountRecordsItsModuleAndItsCallersPackage"]	300	["//packages/envoy/internal/dispatch/platform/routing:routing_test","go",["TestAMountRecordsItsCallersPackage"]]
-//packages/envoy/internal/dispatch/platform/routing:routing_test	go	["TestARowMountedByAnotherPackageIsNamed"]	300	-
-//packages/envoy/internal/dispatch/platform/routing:routing_test	go	["TestARowMountedTwiceIsNamed"]	300	-
-//packages/envoy/internal/dispatch/platform/routing:routing_test	go	["TestOnePatternMayStandOnTwoMuxes"]	300	-
 //packages/envoy/internal/dispatch/pmdoc/genviews:genviews_test	go	["TestTheBlockViewsAreTheGeneratorsOutput"]	300	-
 //packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test	go	["TestAMigrationCommittingDuringAReadIsReadWholeOrNotAtAll"]	300	-
 //packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test	go	["TestANewerSchemaStoreInstallsAtTheBuiltVersion"]	300	-
