@@ -673,7 +673,7 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	launch, err := readReportSubmissionLaunch(ctx, pool, target, int64(input.Launch))
 	stop()
 	if errors.Is(err, legionkit.ErrReportMissing) {
-		err = missingReport(ctx, writer, project)
+		err = missingReport(ctx, writer, project, legionkit.ErrReportMissing)
 	}
 	if err != nil {
 		return err
@@ -687,9 +687,9 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	return nil
 }
 
-func missingReport(ctx context.Context, writer core.IssueWriter, project string) error {
+func missingReport(ctx context.Context, writer core.IssueWriter, project string, missing error) error {
 	if core.ProjectSeen(ctx)(project) || writer.ProvesProjectDaemon(project) {
-		return legionkit.ErrReportMissing
+		return missing
 	}
 	return core.ErrReportSession
 }
@@ -1200,12 +1200,16 @@ func (s *Server) replayRunReport(w http.ResponseWriter, r *http.Request, point c
 }
 
 func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point core.RunReportRecovery) {
+	s.readRunReportNaming(w, r, r.PathValue("receipt"), legionkit.ErrReportMissing, point)
+}
+
+func (s *Server) readRunReportNaming(w http.ResponseWriter, r *http.Request, named string, missing error, point core.RunReportRecovery) {
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	target, err := core.RunReportTargetOf(r)
+	target, err := core.RunReportTargetNaming(r, named)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1236,7 +1240,7 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		receipt, err = workflowstore.ReadRunReport(ctx, pool, target.Issue, target.Run, target.Receipt)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = missingReport(ctx, writer, project)
+		err = missingReport(ctx, writer, project, missing)
 	}
 	if err == nil {
 		if replay {
