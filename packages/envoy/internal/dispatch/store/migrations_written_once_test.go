@@ -135,6 +135,7 @@ var writtenAgain = map[string]string{
 	"function events_controller_feed":                                  "both write the same events, and the later one only asks first whether a controller can receive one",
 	"function events_controller_feed_lock":                             "the later one only locks fewer projects, and no row keeps a lock",
 	"function events_row_security_stamp":                               "the releases before knew no node.changed or no issue.role_failed, and left such an event to the readers of every project",
+	"function issue_blocker_deliveries":                                "the first one misses what a renamed repository merged, and it only answers reads: no trigger calls it, so it gave no row a key",
 	"function issue_facts_row_security_stamp":                          "the release that made it stores a name that is no issue without a mark, and a later one marks it",
 	"function issue_filings_row_security_stamp":                        "the release that made it stores a name that is no issue without a mark, and a later one marks it",
 	"function check_results_row_security_propagate":                    "the first one knows check_result_supersessions without its key columns, and would refuse every change of a result's keys if it wrote them",
