@@ -178,8 +178,8 @@ func TestAReadOfAgentsIsAnErrorWhereItsCallerCannotBeReadAfterTheWait(t *testing
 
 func TestTheBindingsAreReadOnlyWhereAPodCanAddASession(t *testing.T) {
 	t.Parallel()
-	const own, ofAnother, used, ended, never = "session-in-own-pod", "session-of-another", "session-that-used-HIDDEN", "session-of-HIDDEN-ended", "session-never"
-	listed := []string{apitest.SightHiddenSession, own, ofAnother, used}
+	const own, used, ended, never = "session-in-own-pod", "session-that-used-HIDDEN", "session-of-HIDDEN-ended", "session-never"
+	listed := []string{apitest.SightHiddenSession, own, used}
 	rows := make([]string, len(listed))
 	bindings := map[string]podview.Binding{}
 	for index, id := range listed {
@@ -189,12 +189,13 @@ func TestTheBindingsAreReadOnlyWhereAPodCanAddASession(t *testing.T) {
 	listener := agentPodTestServer(t, `[`+strings.Join(rows, ",")+`]`)
 	reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingsField: bindings}}
 	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
-	apitest.SeedExec(t, f.Rig.Database, "the stored owner of a session", `insert into session_owners (session_id, login) values ($1, $2)`, ofAnother, apitest.SightControl)
 	apitest.SeedExec(t, f.Rig.Database, "a project that a session used", `insert into agent_sessions (id, target_project_keys) values ($1, '{HIDDEN}')`, used)
 	apitest.SeedExec(t, f.Rig.Database, "the project of the ended session", `insert into session_projects (session_id, project_key) values ($1, $2)`, ended, apitest.SightHidden)
 	apitest.SeedExec(t, f.Rig.Database, "a file of the ended session", fileOfSession, ended)
-	check := func(t *testing.T, read string, sessions ...string) {
-		t.Helper()
+	for _, read := range []string{
+		"/api/v1/agents/states?id=", "/api/v2/agents/states?id=", "/api/v2/agents?ids=", "/api/v2/agents?include=pod&ids=",
+		"/api/v1/agents/pods?id=", "/api/v2/agents/pods?id=", "/api/v1/agents/known?id=", "/api/v2/known-sessions?id=",
+	} {
 		answer := func(id string) (body string, asked int) {
 			t.Helper()
 			before := reader.bindingReads
@@ -206,31 +207,53 @@ func TestTheBindingsAreReadOnlyWhereAPodCanAddASession(t *testing.T) {
 		if asked != 0 {
 			t.Errorf("GET %s%s asks %d times which session runs in which pod, want 0", read, never, asked)
 		}
-		for _, id := range sessions {
-			body, asked := answer(id)
-			if id == own {
-				if asked != 1 || !strings.Contains(body, `"`+own+`"`) {
-					t.Errorf("GET %s%s asks %d times and answers %s, want 1 and the session", read, own, asked, body)
-				}
-				continue
-			}
-			if asked != 0 || body != unknown {
+		if body, asked := answer(own); asked != 1 || !strings.Contains(body, `"`+own+`"`) {
+			t.Errorf("GET %s%s asks %d times and answers %s, want 1 and the session", read, own, asked, body)
+		}
+		for _, id := range []string{apitest.SightHiddenSession, used, ended} {
+			if body, asked := answer(id); asked != 0 || body != unknown {
 				t.Errorf("GET %s%s asks %d times which session runs in which pod and answers %s, want 0 and %s", read, id, asked, body, unknown)
 			}
 		}
 	}
-	reads := []string{
-		"/api/v1/agents/states?id=", "/api/v2/agents/states?id=", "/api/v2/agents?ids=", "/api/v2/agents?include=pod&ids=",
-		"/api/v1/agents/pods?id=", "/api/v2/agents/pods?id=", "/api/v1/agents/known?id=", "/api/v2/known-sessions?id=",
-	}
-	for _, read := range reads {
-		check(t, read, own, apitest.SightHiddenSession, used, ended)
-	}
-	// Until the projects of every session are recorded, a session that is not placed is in no answer because of its
-	// project, and its stored owner says whether a pod can add it.
-	apitest.SeedExec(t, f.Rig.Database, "the projects of the sessions are not all recorded", `delete from session_projects_filled`)
-	for _, read := range reads {
-		check(t, read, own, ofAnother)
+}
+
+// The reader is a restricted member: a full member has a session with a stored owner and no project in each list anyway.
+func TestAStoredOwnerSaysWhetherAPodCanAddASession(t *testing.T) {
+	t.Parallel()
+	const inPod = "session-in-a-pod"
+	for name, tc := range map[string]struct {
+		storedOwner string
+		adds        bool
+	}{
+		"no stored owner":                     {"", true},
+		"the stored owner is the pod's owner": {apitest.SightRestricted, true},
+		"the stored owner is somebody else":   {apitest.SightControl, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			listener := agentPodTestServer(t, `[{"session_id":"`+inPod+`","machine_id":"example-listener","last_seen":200,"topics":["notifications.dispatch.issue.>"]}]`)
+			reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingsField: map[string]podview.Binding{inPod: {Pod: "a-pod", Owner: apitest.SightRestricted}}}}
+			f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+			if tc.storedOwner != "" {
+				apitest.SeedExec(t, f.Rig.Database, "the stored owner of the session", `insert into session_owners (session_id, login) values ($1, $2)`, inPod, tc.storedOwner)
+			}
+			want := 0
+			if tc.adds {
+				want = 1
+			}
+			for _, version := range []string{"/api/v1", "/api/v2"} {
+				target, before := version+"/issues/"+f.Seen.Issue+"/subscribers", reader.bindingReads
+				response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, apitest.SightRestricted)
+				apitest.WantStatus(t, "GET "+target, response, http.StatusOK)
+				if asked := reader.bindingReads - before; asked != want {
+					t.Errorf("GET %s asks %d times which session runs in which pod, want %d", target, asked, want)
+				}
+				if listed := strings.Contains(response.Body.String(), `"`+inPod+`"`); listed != tc.adds {
+					t.Errorf("GET %s lists the session: %t, want %t: %s", target, listed, tc.adds, response.Body)
+				}
+			}
+		})
 	}
 }
 
