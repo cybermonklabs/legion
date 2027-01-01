@@ -2486,7 +2486,10 @@ function openClaudeRecords(
       listenerTopics,
     })
     return restored.kind === "found"
-      ? { kind: "found", value: { records, view: restored.value } }
+      ? {
+          kind: "found",
+          value: { records: { ...records, isNew: restored.isNew === true }, view: restored.value },
+        }
       : restored
   }
 }

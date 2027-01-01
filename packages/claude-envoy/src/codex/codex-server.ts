@@ -1724,6 +1724,7 @@ function startCodexThreadRuntime(
       const records = {
         ...store,
         isEmpty: async () => ({ kind: "found", value: isFirst }) as const,
+        isNew: !isKnown,
       }
       return { kind: "found", value: { records, view: opened.value } }
     }

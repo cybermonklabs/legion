@@ -957,6 +957,22 @@ describe("a session that another one replaces", () => {
     expect(desk.steps).toEqual(["the relay starts", "the relay stops"]);
   });
 
+  test.each([
+    ["native", true],
+    ["legacy", undefined],
+  ] as const)("a session without a record that starts on %s path first keeps that Envoy knew its list: %p", async (first, knewList) => {
+    const world = new World();
+    const desk: Desk = new Desk(world, {
+      mail: async () => ({ ...desk.process.setup(), isRecordNew: true }),
+    });
+    desk.path = first;
+    await desk.start();
+    if (first === "legacy") await desk.moveTo("native");
+    await desk.library.save({ knewList: true });
+    expect((await world.view()).native.knewList).toBe(knewList);
+    await desk.transport.close();
+  });
+
   test("a session that an ended process left is named before the token is asked for, with what its record says, and is not saved twice", async () => {
     const saved = {
       topics: ["alerts"],

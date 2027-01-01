@@ -4292,6 +4292,83 @@ describe("a record that is gone or older than the mail", () => {
     expect(world.read).toEqual([RECORD_LOST, UNSEEN, LAST_DAYS]);
   });
 
+  const envoyKnewList = news({ list: list("alerts"), knewList: true });
+  const startWithoutRecord = async (world: World): Promise<Process> => {
+    const process = await world.start({ isRecordNew: true });
+    await process.mail.host.save(envoyKnewList);
+    return process;
+  };
+  const gapsGiven: readonly [string, (process: Process, world: World) => Promise<unknown>][] = [
+    ["in the mailbox", (process) => process.handle(gap())],
+    ["beside the list", ({ mail }) => mail.host.save(news({ gap: loss() }))],
+    [
+      "in both",
+      async (process) => {
+        await process.mail.host.save(news({ gap: loss() }));
+        await process.handle(gap({ gap_id: LATER_GAP }));
+      },
+    ],
+    ["at the next start", async (_, world) => (await world.start()).handle(gap())],
+  ];
+  test.each(gapsGiven)("a session without a record, whose list Envoy knew, hears of the lost record once at a gap %s", async (_, give) => {
+    const world = new World();
+    await give(await startWithoutRecord(world), world);
+    await world.settle();
+    expect(world.read.filter((line) => line === RECORD_LOST)).toEqual([RECORD_LOST]);
+    const next = await world.start();
+    next.mail.host.tellSession(lastHandled);
+    await next.handle(personsMessage("m-1", "!deploy", stored));
+    expect(world.read).toContain(`${MAY_BE_A_REPEAT}\n!deploy`);
+    expect(world.read).not.toContain(LOST_OR_PUT_BACK);
+    expect(world.commands).toEqual([]);
+  });
+
+  test("a gap and a message beside it wait until the lost record is saved", async () => {
+    const world = new World();
+    const process = await startWithoutRecord(world);
+    const saved = Promise.withResolvers<void>();
+    holdLoss(world, saved.promise);
+    const lost = process.give(gap());
+    const old = process.give(message("m-1", "old", stored));
+    await world.settle();
+    expect([process.answerTo(lost), process.answerTo(old), world.read]).toEqual([
+      undefined,
+      undefined,
+      [],
+    ]);
+    holdLoss(world, Promise.resolve());
+    saved.resolve();
+    await world.settle();
+    expect([process.answerTo(lost), process.answerTo(old)]).toEqual(["handled", "handled"]);
+    expect(world.read).toContain(`${MAY_BE_A_REPEAT}\nold`);
+  });
+
+  const noLoss: readonly [string, (world: World) => Promise<unknown>][] = [
+    [
+      "whose list Envoy did not know",
+      async (world) => {
+        const { mail } = await world.start({ isRecordNew: true });
+        await mail.host.save(news({ list: list("alerts"), knewList: false }));
+      },
+    ],
+    [
+      "with a record from before this start",
+      async (world) => (await world.start()).mail.host.save(envoyKnewList),
+    ],
+    [
+      "that has handled a message since",
+      async (world) => (await startWithoutRecord(world)).handle(message("m-1", "hello")),
+    ],
+  ];
+  test.each(noLoss)("a session %s hears of a gap in its mailbox, and of no lost record", async (_, begin) => {
+    const world = new World();
+    await begin(world);
+    const process = await world.start();
+    expect(await process.handle(gap())).toBe("handled");
+    expect(world.read).not.toContain(RECORD_LOST);
+    expect((await world.view()).native.recordLostAt).toBeUndefined();
+  });
+
   test("a line in the conversation counts as handled after its record was lost", async () => {
     const world = new World();
     await (await world.start()).handle(message("m-1", "hello", { mail: { first_at: T0 - 1 } }));

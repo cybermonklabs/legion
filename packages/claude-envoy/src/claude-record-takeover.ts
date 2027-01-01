@@ -132,6 +132,8 @@ const emptyTopicLeftOut = (): void => {
   )
 }
 
+export type TakenOver = HostRead<RecordView> & { readonly isNew?: boolean }
+
 export async function takeOverClaudeRecords(options: {
   readonly binding: Binding
   readonly records: TakeoverRecords
@@ -139,7 +141,7 @@ export async function takeOverClaudeRecords(options: {
   readonly keeper?: ClaudeKeeper
   readonly listenerTopics?: () => Promise<readonly string[] | undefined>
   readonly now?: () => number
-}): Promise<HostRead<RecordView>> {
+}): Promise<TakenOver> {
   const { binding, records } = options
   const now = options.now?.() ?? Date.now()
   try {
@@ -149,6 +151,7 @@ export async function takeOverClaudeRecords(options: {
     const empty = projectRecords(binding, [])
     if (empty.kind !== "found") return empty
     const view = current.kind === "found" ? current.value : empty.value
+    const isNew = view.initialization === undefined
     const replayPath = replayStateFile(options.stateDirectory, binding.sessionId)
     const turnsPath = userTurnStateFile(options.stateDirectory, binding.sessionId)
     const takesPath = takenMessagesDirectory(options.stateDirectory, binding.sessionId)
@@ -289,7 +292,11 @@ export async function takeOverClaudeRecords(options: {
         if (acknowledged.kind !== "committed")
           return { kind: "unavailable", reason: acknowledged.reason }
       }
-      return imports.length === 0 ? { kind: "found", value: view } : await records.read(binding)
+      const opened =
+        imports.length === 0
+          ? ({ kind: "found", value: view } as const)
+          : await records.read(binding)
+      return { ...opened, isNew }
     }
     let follows: Parameters<typeof computeLegacyTakeover>[0]["follows"] =
       replaySource === undefined
@@ -470,7 +477,7 @@ export async function takeOverClaudeRecords(options: {
       if (acknowledged.kind !== "committed")
         return { kind: "unavailable", reason: acknowledged.reason }
     }
-    return records.read(binding)
+    return { ...(await records.read(binding)), isNew }
   } catch (error) {
     return { kind: "unavailable", reason: messageFor(error) }
   }
