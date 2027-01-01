@@ -807,6 +807,8 @@ jobs:
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
             "--repository_cache=$BAZEL_REPOSITORY_CACHE"
             --jobs=100)
+          # Diagnostic (INFRA-4651, do not merge): each command logs its build service calls.
+          mkdir -p "$RUNNER_TEMP/remote-grpc"
           selected="$RUNNER_TEMP/affected-targets.txt"
           # A selection that the selector step did not complete for this head may miss a test, and
           # "no eligible tests" from it would pass. Without a complete one, test every target.
@@ -883,7 +885,7 @@ jobs:
           for phase in "${phases[@]}"; do
             status=0
             if [[ $phase == test-build ]]; then
-              ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" "--keep_going=$keep_going" --build_tests_only --test_tag_filters=-manual \
+              ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "--remote_grpc_log=$RUNNER_TEMP/remote-grpc/test-build.log" "$patterns" "--keep_going=$keep_going" --build_tests_only --test_tag_filters=-manual \
                 --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/test-build.json" || status=$?
               # bazel test repeats this build's events, except a failure that does not come back.
@@ -891,12 +893,12 @@ jobs:
               # An older ci-build-and-test.sh records this build as `build`. Its status must not stand for the last build's.
               rm -f -- "$RUNNER_TEMP/ci-build-and-test/build.exit"
             elif [[ $phase == build ]]; then
-              bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual "--keep_going=$keep_going" \
+              bazel build "${bazel_flags[@]}" "--remote_grpc_log=$RUNNER_TEMP/remote-grpc/build.log" "$patterns" --build_tag_filters=-manual "--keep_going=$keep_going" \
                 --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
             else
-              bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
+              bazel test "${bazel_flags[@]}" "--remote_grpc_log=$RUNNER_TEMP/remote-grpc/test.log" "$patterns" --jobs=8 --build_tests_only \
                 --test_tag_filters=-manual --test_size_filters="$test_sizes" --test_timeout=60,300,900,4200 \
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
@@ -935,6 +937,15 @@ jobs:
           ci_bazel_exit "$result" || exit "$result"
 
       - wait: inventory-beside-build
+
+      - name: Count what Build and test received from the build service
+        # Diagnostic (INFRA-4651, do not merge). tailscale0 carries only the build service's traffic.
+        if: always()
+        run: |
+          grep -E '^ *(tailscale0|eth0):' /proc/net/dev || true
+          shopt -s nullglob
+          logs=("$RUNNER_TEMP"/remote-grpc/*.log)
+          if (( ${#logs[@]} )); then python3 -I "$GITHUB_WORKSPACE/.github/scripts/remote-grpc-summary.py" "${logs[@]}"; else echo 'No remote gRPC log.'; fi
 
       - name: Release report disk reserve
         if: &report always() && steps.package-check.outcome != 'failure'
