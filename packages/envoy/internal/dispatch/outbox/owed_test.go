@@ -65,12 +65,70 @@ func requireOldestOwed(t *testing.T, deps Deps, state string, want *Owed) {
 // canceled or blocked read is an error with nothing beside it.
 func TestOldestOwedNamesWhatIsStillOwed(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireOldestOwedNamesWhatIsStillOwed(t, mode)
-		})
+	ctx := t.Context()
+	database := storetest.Open(t)
+	deps := withHeldRoles(Deps{Store: database})
+	exec := func(what, sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
 	}
+	requireOldestOwed(t, deps, "nothing owed", nil)
+	seedIssue(t, database, "T-1", new("session:s1"))
+	first := messagesOn(t, database, "T-1", 1)[0]
+	messagesOn(t, database, "T-1", 1)
+	s1 := OwedDestination{Kind: sendSession, Key: contracts.LegacyAgentSubject("s1")}
+	s2 := OwedDestination{Kind: sendIntent, Key: contracts.LegacyAgentSubject("s2")}
+	owed := &Owed{EventID: first.ID, Owner: "T-1", Since: first.CreatedAt, Destinations: []OwedDestination{{Kind: sendOwnerTopic, Key: model.OwedTopicFamily}, s1}}
+	requireOldestOwed(t, deps, "an event no batch has read", owed)
+
+	exec("record the owner's topics as reached", `update event_delivery_state set published_destinations = $2 where id = $1`, first.ID,
+		[]string{"notifications.dispatch.issue.T-1.message.created", contracts.DispatchIssueSubject("TT", "T-1", "message.created")})
+	owed.Destinations = []OwedDestination{s1}
+	requireOldestOwed(t, deps, "an event that reached its owner's topics", owed)
+
+	oweDelivery(t, database, &first.ID, "s2", first.CreatedAt)
+	oweDelivery(t, database, &first.ID, "s2", first.CreatedAt)
+	owed.Destinations = []OwedDestination{s1, s2}
+	requireOldestOwed(t, deps, "an event with two deliveries to one session", owed)
+	exec("settle the event's deliveries", `update delivery_intents set state = 'sent', settled_at = now()`)
+
+	exec("publish every event", `update event_delivery_state set published_at = now()`)
+	exec("expire a role's copy of the first event", `
+		insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, received_at)
+		values ($1, 'reviewer', 1, 1, 'key', now(), now(), $2)`, first.ID, first.CreatedAt)
+	owed.Destinations = []OwedDestination{{Kind: sendRoleKept, Key: contracts.RoleTopicPrefix + "reviewer"}}
+	requireOldestOwed(t, deps, "an expired role copy", owed)
+
+	exec("settle the copy", `update outbox_role_copy_expiries set settled_at = now(), outcome = 'skipped'`)
+	oweDelivery(t, database, nil, "s2", first.CreatedAt)
+	alone := &Owed{Since: first.CreatedAt, Destinations: []OwedDestination{s2}}
+	requireOldestOwed(t, deps, "a delivery that names no event", alone)
+
+	ended, end := context.WithCancel(ctx)
+	end()
+	if got, err := OldestOwed(ended, deps); err == nil || got != nil {
+		t.Fatalf("a canceled read answered %+v and %v, want an error alone", got, err)
+	}
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the lock: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `lock table issues in access exclusive mode`); err != nil {
+		t.Fatalf("lock the issues: %v", err)
+	}
+	bounded, endRead := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer endRead()
+	if got, err := OldestOwed(bounded, deps); got != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a blocked read answered %+v and %v, want its deadline alone", got, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("release the issues: %v", err)
+	}
+	requireOldestOwed(t, deps, "after the blocked read", alone)
 }
 
 // The one copy that a comment's event still owes is for a session that holds the role of the comment's
@@ -105,7 +163,7 @@ func TestACopyBesideAMentionKeptForItsSessionsRoleIsOwedOnlyAtListener(t *testin
 				t.Fatalf("keep the mention: %v", err)
 			}
 			seedIntents(t, database, event, comment)
-			if _, err := database.Pool.Exec(t.Context(), `update events set published_destinations = $2 where id = $1`, event.ID, []string{
+			if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state set published_destinations = $2 where id = $1`, event.ID, []string{
 				contracts.LegacyDispatchIssueSubject("T-1", "comment.created"), contracts.DispatchIssueSubject("TT", "T-1", "comment.created"),
 			}); err != nil {
 				t.Fatalf("record the owner's topics as reached: %v", err)
@@ -150,74 +208,4 @@ func TestACopyBesideAMentionKeptForItsSessionsRoleIsOwedOnlyAtListener(t *testin
 			requireOldestOwed(t, counted, "after the batch", nil)
 		})
 	}
-}
-
-func requireOldestOwedNamesWhatIsStillOwed(t *testing.T, mode string) {
-	t.Helper()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	deliveryWriteActivate(t, database, mode)
-	delivery := deliveryWriteRelation(mode)
-	deps := withHeldRoles(Deps{Store: database})
-	exec := func(what, sql string, args ...any) {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
-	requireOldestOwed(t, deps, "nothing owed", nil)
-	seedIssue(t, database, "T-1", new("session:s1"))
-	first := messagesOn(t, database, "T-1", 1)[0]
-	messagesOn(t, database, "T-1", 1)
-	s1 := OwedDestination{Kind: sendSession, Key: contracts.LegacyAgentSubject("s1")}
-	s2 := OwedDestination{Kind: sendIntent, Key: contracts.LegacyAgentSubject("s2")}
-	owed := &Owed{EventID: first.ID, Owner: "T-1", Since: first.CreatedAt, Destinations: []OwedDestination{{Kind: sendOwnerTopic, Key: model.OwedTopicFamily}, s1}}
-	requireOldestOwed(t, deps, "an event no batch has read", owed)
-
-	exec("record the owner's topics as reached", `update `+delivery+` set published_destinations = $2 where id = $1`, first.ID,
-		[]string{"notifications.dispatch.issue.T-1.message.created", contracts.DispatchIssueSubject("TT", "T-1", "message.created")})
-	owed.Destinations = []OwedDestination{s1}
-	requireOldestOwed(t, deps, "an event that reached its owner's topics", owed)
-
-	oweDelivery(t, database, &first.ID, "s2", first.CreatedAt)
-	oweDelivery(t, database, &first.ID, "s2", first.CreatedAt)
-	owed.Destinations = []OwedDestination{s1, s2}
-	requireOldestOwed(t, deps, "an event with two deliveries to one session", owed)
-	exec("settle the event's deliveries", `update delivery_intents set state = 'sent', settled_at = now()`)
-
-	exec("publish every event", `update `+delivery+` set published_at = now()`)
-	exec("expire a role's copy of the first event", `
-		insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, received_at)
-		values ($1, 'reviewer', 1, 1, 'key', now(), now(), $2)`, first.ID, first.CreatedAt)
-	owed.Destinations = []OwedDestination{{Kind: sendRoleKept, Key: contracts.RoleTopicPrefix + "reviewer"}}
-	requireOldestOwed(t, deps, "an expired role copy", owed)
-
-	exec("settle the copy", `update outbox_role_copy_expiries set settled_at = now(), outcome = 'skipped'`)
-	oweDelivery(t, database, nil, "s2", first.CreatedAt)
-	alone := &Owed{Since: first.CreatedAt, Destinations: []OwedDestination{s2}}
-	requireOldestOwed(t, deps, "a delivery that names no event", alone)
-
-	ended, end := context.WithCancel(ctx)
-	end()
-	if got, err := OldestOwed(ended, deps); err == nil || got != nil {
-		t.Fatalf("a canceled read answered %+v and %v, want an error alone", got, err)
-	}
-
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the lock: %v", err)
-	}
-	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, `lock table issues in access exclusive mode`); err != nil {
-		t.Fatalf("lock the issues: %v", err)
-	}
-	bounded, endRead := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer endRead()
-	if got, err := OldestOwed(bounded, deps); got != nil || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("a blocked read answered %+v and %v, want its deadline alone", got, err)
-	}
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("release the issues: %v", err)
-	}
-	requireOldestOwed(t, deps, "after the blocked read", alone)
 }

@@ -692,7 +692,8 @@ its log names the file.
   `DISPATCH_TOOL_COMMANDS` in `src/codex/codex-server.ts` names, each classed by whether it starts
   a host process the caller names, changes the machine's shared sign-in, or writes a host file at
   a path the caller names; an unknown subcommand is refused. It refuses `proxy` and
-  `login`, `api --method` (a write whose body can name another session as its actor) and
+  `login`, `issue close`, `plan register` and `task take` (an agent that Legion started runs them
+  in its shell), `api --method` (a write whose body can name another session as its actor) and
   `result --project` (a CI job's record, as no session). A refusal runs nothing and answers a tool
   error, `isError`, with `[exit 2]`. `tests/codex-dispatch-tool.test.ts` fails when the bundled
   `dispatch.js` gains a subcommand that list does not class.

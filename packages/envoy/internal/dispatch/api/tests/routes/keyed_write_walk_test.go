@@ -801,7 +801,10 @@ func keyedCallerInput(route core.ApiRouteForTest, write callerfixture.CallerRequ
 	callers := callerfixture.CapturedCallers()
 	caller := callers[slices.IndexFunc(callers, func(kind callerfixture.CapturedCaller) bool { return kind.Id == "cookie" })]
 	for _, kind := range callers {
-		row := callerRow{mount.Pattern, mount.Method, callerfixture.CallerSetting(server.Hooks), callerServerIssueCreateScopeSetting(server), callerServerProjectsSetting(server), kind.Id}
+		row := callerRow{
+			pattern: mount.Pattern, method: mount.Method, hooks: callerfixture.CallerSetting(server.Hooks), issueCreateScope: callerServerIssueCreateScopeSetting(server),
+			projects: callerServerProjectsSetting(server), caller: kind.Id,
+		}
 		if callerReplySucceeded(answers[row].Reply()) {
 			caller = kind
 			break
@@ -1239,7 +1242,7 @@ func (reads *keyedReads) refresh(t *testing.T) {
 		}
 		value, from := "to_jsonb(t)", apitest.DatabaseFingerprintRows(table)
 		switch table {
-		case "events", "event_delivery_state", "message_deliveries", "comment_deliveries", "delivery_intents":
+		case "event_delivery_state", "message_deliveries", "comment_deliveries", "delivery_intents":
 			value = "t.written"
 		case keyedSlots:
 			value, from = "t.written", keyedSlotRows

@@ -177,6 +177,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   mergeBotShadow: (client) => client.mergeBotShadow("acme/widgets", "2026-12-07"),
   mergeBotStaging: (client) => client.mergeBotStaging("acme/widgets", "2026-12-07"),
   issueCoverage: (client) => client.issueCoverage("DSP-1"),
+  issueCheckIn: (client) => client.issueCheckIn("DSP-1"),
   sessionCheckIns: (client) => client.sessionCheckIns("session-1"),
   recordCheckInReminder: (client) =>
     client.recordCheckInReminder("session-1", "DSP-1", "check-in-1"),
@@ -202,6 +203,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   editMessage: (client) => client.editMessage("message-1", { body: "Corrected.", actor }),
   deleteMessage: (client) => client.deleteMessage("message-1", actor),
   messageHistory: (client) => client.messageHistory("message-1", "session-1", AT),
+  issueLegion: (client) => client.issueLegion("DSP-1"),
   issueMessages: (client) => client.issueMessages("DSP-1", AT),
   acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
   acceptCommentDelivery: (client) => client.acceptCommentDelivery("comment-1", 1, { actor }),
