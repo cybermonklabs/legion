@@ -1573,11 +1573,48 @@ func compareHistoricalSeedState(t *testing.T, stock, batched *store.Store, cycle
 	if want, got := sequences(stock), sequences(batched); got != want {
 		t.Errorf("public sequence values differ in cycle %d: stock %s, batched %s", cycle, want, got)
 	}
+	type columnFingerprint struct {
+		name, digest string
+	}
+	columns := func(database *store.Store, table string) []columnFingerprint {
+		t.Helper()
+		identifier := pgx.Identifier{"public", table}.Sanitize()
+		rows, err := database.Pool.Query(ctx, `select field.key,
+			encode(sha256(convert_to(string_agg(field.value::text, chr(10) order by field.value::text collate "C"), 'UTF8')), 'hex')
+			from only `+identifier+` r cross join lateral pg_catalog.jsonb_each(to_jsonb(r)) as field
+			group by field.key order by field.key`)
+		if err != nil {
+			t.Fatalf("locate row differences in %s after cycle %d: %v", table, cycle, err)
+		}
+		byColumn, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (columnFingerprint, error) {
+			var column columnFingerprint
+			err := row.Scan(&column.name, &column.digest)
+			return column, err
+		})
+		if err != nil || len(byColumn) == 0 {
+			t.Fatalf("locate row differences in %s after cycle %d: %d columns: %v", table, cycle, len(byColumn), err)
+		}
+		return byColumn
+	}
 	var rowsCompared int64
 	for _, table := range tables {
 		want, got := read(stock, table), read(batched, table)
 		if got != want {
 			t.Errorf("public.%s differs in cycle %d: stock %+v, batched %+v", table, cycle, want, got)
+			stockColumns, otherColumns := columns(stock, table), columns(batched, table)
+			if len(stockColumns) != len(otherColumns) {
+				t.Fatalf("public.%s column counts differ in cycle %d: %d stock, %d other", table, cycle, len(stockColumns), len(otherColumns))
+			}
+			var differs []string
+			for i, column := range stockColumns {
+				if column.name != otherColumns[i].name {
+					t.Fatalf("public.%s column names differ in cycle %d: %s stock, %s other", table, cycle, column.name, otherColumns[i].name)
+				}
+				if column.digest != otherColumns[i].digest {
+					differs = append(differs, column.name)
+				}
+			}
+			t.Logf("historical growth column values cycle %d public.%s: %v", cycle, table, differs)
 		}
 		rowsCompared += want.count
 	}
