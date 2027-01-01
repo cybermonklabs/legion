@@ -4,13 +4,12 @@ import AxeBuilder from "@axe-core/playwright";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Comment } from "../web/src/api/types";
-import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { createComment, createIssue, createProject, editArtifact, getArtifactText } from "./api";
 import { type DocumentTransport, documentTransport, marginCard, setSheet } from "./editor";
 import { gotoIssue, issuePage } from "./issue-page";
 import { nodeRow } from "./issue-page-g";
-import { focusedRowFacts } from "./issue-page-m";
+import { rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -181,10 +180,7 @@ const ELSEWHERE: readonly {
   {
     name: "the Details of the newer page",
     newer: true,
-    open: async (page, { key, suggestion }) => {
-      await gotoIssue(page, presetPath(key, "conversation"));
-      return focusedRowFacts(page, suggestion.id);
-    },
+    open: (page, { key, suggestion }) => rowFacts(page, key, suggestion.id),
   },
 ];
 
