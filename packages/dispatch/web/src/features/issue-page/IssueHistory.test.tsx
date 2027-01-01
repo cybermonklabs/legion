@@ -43,7 +43,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { type EventPages, useEventFeed } from "../../api/event-feed";
-import { eventRefreshTargets } from "../../api/event-refresh";
+import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { handoffsQuery } from "../../api/queries";
@@ -64,6 +64,8 @@ import type {
   StepRecord,
 } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import * as readersPlace from "../doc/readers-place";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -4928,3 +4930,156 @@ test.each(
     }
   }
 );
+
+function pastTheRefetchInterval(): void {
+  setSystemTime(new Date(NOON.getTime() + MIN_REFETCH_INTERVAL_MS + 1));
+}
+
+function entryOf(element: Element | null): string | null {
+  return element?.closest("[data-history-entry]")?.getAttribute("data-history-entry") ?? null;
+}
+
+function drawnEntryIds(): (string | null)[] {
+  return drawnEntries().map((entry) => entry.getAttribute("data-history-entry"));
+}
+
+async function drawnPastFirstPage(): Promise<{
+  answer: () => void;
+  drawn: DrawnHistory;
+  gap: { first: DispatchEvent[]; lost: boolean };
+  reads: () => number;
+  restore: () => void;
+}> {
+  const olderPage = Array.from({ length: 30 }, (_, index) => claimAgo(300 - index, 300 + index));
+  const again = Promise.withResolvers<void>();
+  const gap = { first: pageOf(25, 600), lost: false };
+  let reads = 0;
+  const { restore } = stubHistoryReads(async (_key, options) => {
+    reads += 1;
+    if (gap.lost) await again.promise;
+    return options?.before === undefined ? [...gap.first] : [...olderPage];
+  });
+  const drawn = drawHistory(undefined);
+  await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE));
+  await userEvent.click(screen.getByRole("button", { name: SHOW_MORE }));
+  await waitFor(() => expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE));
+  return { answer: () => again.resolve(), drawn, gap, reads: () => reads, restore };
+}
+
+test("after the connection is lost, the history draws no entry read before, keeps the focus in its region, then reads again the pages the reader had, draws the same entries with the same count under Show more, and puts the focus back on its entry", async () => {
+  const { answer, drawn, gap, reads, restore } = await drawnPastFirstPage();
+  try {
+    const shownBefore = drawnEntryIds();
+    const moreBefore = screen.getByRole("button", { name: SHOW_MORE }).textContent;
+    const focusedEntry = entryOf(document.activeElement);
+    expect(focusedEntry, "Show more handed the focus to no entry").not.toBeNull();
+    const readsBefore = reads();
+
+    gap.lost = true;
+    pastTheRefetchInterval();
+    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
+    expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveAttribute("role", "status");
+    expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveClass(pageQuietText);
+    expect(screen.getByText(ANSWER_LINES.loading_history)).not.toHaveClass(textMutedOnCanvas);
+    expect(drawnEntries(), "an entry read before the connection was lost is still drawn").toEqual(
+      []
+    );
+    expect(
+      screen.getByTestId("issue-history").contains(document.activeElement),
+      "the focus left the history"
+    ).toBe(true);
+
+    await act(async () => answer());
+    await waitFor(() => expect(screen.queryByText(ANSWER_LINES.loading_history)).toBeNull());
+    expect(drawnEntryIds()).toEqual(shownBefore);
+    expect(screen.getByRole("button", { name: SHOW_MORE }).textContent).toBe(moreBefore);
+    expect(reads() - readsBefore, "the history read a page more than once").toBe(2);
+    expect(entryOf(document.activeElement)).toBe(focusedEntry);
+  } finally {
+    drawn.unmount();
+    restore();
+  }
+});
+
+test("after the connection is lost, an entry that the read again does not bring back leaves the focus on the history's heading", async () => {
+  const { answer, drawn, gap, restore } = await drawnPastFirstPage();
+  try {
+    const focusedEntry = entryOf(document.activeElement);
+    expect(focusedEntry, "Show more handed the focus to no entry").not.toBeNull();
+    gap.first = pageOf(PAGE_SIZE, 600);
+    gap.lost = true;
+    pastTheRefetchInterval();
+    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
+
+    await act(async () => answer());
+    await waitFor(() => expect(screen.queryByText(ANSWER_LINES.loading_history)).toBeNull());
+    expect(drawnEntryIds()).not.toContain(focusedEntry);
+    expect(document.activeElement).toBe(
+      within(screen.getByTestId("issue-history")).getByRole("heading", {
+        name: CONTROL_LABELS.history,
+      })
+    );
+  } finally {
+    drawn.unmount();
+    restore();
+  }
+});
+
+test("after the connection is lost with the focus on Show more, the focus moves to the history's heading and stays there after the read", async () => {
+  const { answer, drawn, gap, restore } = await drawnPastFirstPage();
+  try {
+    const more = screen.getByRole("button", { name: SHOW_MORE });
+    act(() => more.focus());
+    expect(more).toHaveFocus();
+    gap.lost = true;
+    pastTheRefetchInterval();
+    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
+    const heading = within(screen.getByTestId("issue-history")).getByRole("heading", {
+      name: CONTROL_LABELS.history,
+    });
+    expect(document.activeElement, "the focus fell to the page with Show more").toBe(heading);
+
+    await act(async () => answer());
+    await waitFor(() => expect(screen.queryByText(ANSWER_LINES.loading_history)).toBeNull());
+    expect(document.activeElement).toBe(heading);
+  } finally {
+    drawn.unmount();
+    restore();
+  }
+});
+
+test("after the connection is lost with the focus on the Retry of a page that failed, the focus moves to the history's heading and stays there after the read", async () => {
+  const again = Promise.withResolvers<void>();
+  const gap = { lost: false };
+  const { restore } = stubHistoryReads(async (_key, options) => {
+    if (options?.before !== undefined) throw new Error("the log's older page is down");
+    if (gap.lost) await again.promise;
+    return pageOf(25, 600);
+  });
+  const drawn = drawHistory(undefined);
+  try {
+    await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE));
+    await userEvent.click(screen.getByRole("button", { name: SHOW_MORE }));
+    const history = screen.getByTestId("issue-history");
+    const retry = await within(history).findByRole("button", { name: CONTROL_LABELS.retry });
+    act(() => retry.focus());
+    expect(retry).toHaveFocus();
+    gap.lost = true;
+    pastTheRefetchInterval();
+    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
+    const heading = within(history).getByRole("heading", { name: CONTROL_LABELS.history });
+    expect(document.activeElement, "the focus fell to the page with Retry").toBe(heading);
+
+    await act(async () => again.resolve());
+    await waitFor(() => expect(screen.queryByText(ANSWER_LINES.loading_history)).toBeNull());
+    expect(document.activeElement).toBe(heading);
+  } finally {
+    again.resolve();
+    drawn.unmount();
+    restore();
+  }
+});
