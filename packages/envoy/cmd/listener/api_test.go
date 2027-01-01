@@ -3327,6 +3327,24 @@ func TestOnlyAKeyTheLedgerKeepsAsItIsMayNotBeginWithTheRelayPrefix(t *testing.T)
 	}
 }
 
+func TestAHandOverOfDispatchsUnderARelayKeyIsRefusedNamingItsDedupeKey(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	event := passEvent(passRole)
+	event.DedupeKey = contracts.RelayAnswerKeyPrefix + "stream.1.2"
+	answer := rig.send(t, passOf(t, passDispatch(), event)).require(t, "Dispatch's event under a relay answer's key", http.StatusBadRequest)
+	var named struct {
+		Error    string   `json:"error"`
+		Expected []string `json:"expected"`
+	}
+	if err := json.Unmarshal([]byte(answer.body), &named); err != nil || named.Error != "dedupe_key must not begin with the reserved prefix "+contracts.RelayAnswerKeyPrefix || !slices.Equal(named.Expected, []string{"dedupe_key"}) {
+		t.Fatalf("the hand-over was answered %s (%v), want the refusal of the reserved prefix %s naming dedupe_key: the ledger keeps Dispatch's key as it is", answer.body, err, contracts.RelayAnswerKeyPrefix)
+	}
+	if kept := rig.keptCopies(t, passRole); len(kept) != 0 {
+		t.Fatalf("the role's kept lane holds %+v, want nothing", kept)
+	}
+}
+
 func TestPublishHandlerRefusesAnUncapturedNotificationTopicByName(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
