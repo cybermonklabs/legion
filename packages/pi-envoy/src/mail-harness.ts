@@ -209,7 +209,6 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         const { content, pictures } = await host.prepareTurn(delivery);
         if (work.isTaken()) return;
         if (host.commandKind(body) !== undefined) {
-          host.requireHere();
           await begin(body);
           if (work.isTaken()) return;
         }

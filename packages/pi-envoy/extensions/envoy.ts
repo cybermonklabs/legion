@@ -2867,7 +2867,6 @@ function installPersonTurns(
     address: CommandAddress,
     kind: CommandKind
   ): void => {
-    if (sessionStays(owner)) return;
     if (kind === "slash") {
       void refuseReturnedCommand(delivery, address, MOVED_COMMAND_REFUSAL);
       return;
@@ -3256,7 +3255,6 @@ function installPersonTurns(
     });
 
   const replyToMovedSend = (owner: Relay, delivery: DispatchDelivery): void => {
-    if (sessionStays(owner)) return;
     const reply = underWay(owner.sessionID, async () => {
       const end = await sendAnswer(delivery, owner.sessionID, { body: MOVED_ACCEPTED_SEND_REPLY });
       if (end.kind === "refused") throw end.error;
