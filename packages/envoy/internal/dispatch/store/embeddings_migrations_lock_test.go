@@ -49,6 +49,10 @@ func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	if err := receiveMovingPastTheKeyPauses(t, store, fake, "migrate to return once the holder ended", migrated); err != nil {
 		t.Fatalf("migrate once the holder ended: %v", err)
 	}
+	removed, err := store.Pool.Exec(ctx, `delete from schema_migrations where version = (select max(version) from schema_migrations)`)
+	if err != nil || removed.RowsAffected() != 1 {
+		t.Fatalf("plant: remove only the highest recorded migration: %v rows, %v", removed.RowsAffected(), err)
+	}
 	var version int
 	if err := store.Pool.QueryRow(ctx, "select max(version) from schema_migrations").Scan(&version); err != nil {
 		t.Fatalf("read version: %v", err)
