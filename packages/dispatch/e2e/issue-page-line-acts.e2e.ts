@@ -272,6 +272,7 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
       await expectPickTint(at, face);
 
       if (phone) await outlineControl(page).tap();
+      else await closeDetails(page);
       const branch = focusBranchControl(phone ? outlineSheet(page) : contentsPane(page));
       await expectSharedSquare(
         branch,
