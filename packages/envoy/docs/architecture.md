@@ -2083,7 +2083,9 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A floor that was answered before the message's own read was sent needs no more, since the message was still stored then; for any other, one more read shows whether the message still is.
   Before a consumer's delete, the listener judges the session's record by that consumer's position, and saves its floor for the mail that the walk has still to pass (`sessionDelivery.keepSettledPosition`).
   It reads the stream's identity before the position and again after it, and saves nothing where the two differ.
-  The saved floor covers no mail before the first message that the position proves (`ExpiryProof.From`), or before the consumer's start where the position proves nothing, so a consumer that was made again settles no mail from before it (`sessionRelays.judgeStop`).
+  The saved floor covers no mail before the first message that the position proves (`ExpiryProof.From`), or before the consumer's start where the position proves nothing (`sessionRelays.judgeStop`).
+  So a consumer that was made again settles no mail from before it, with one exception.
+  A relay that makes the consumer again carries on what it knew of the one before (`session.StartExpiryProgress`), so its position proves mail from that older start on, and the saved floor settles the mail from there.
   Each attempt at the save reads the session's entry at the bucket's leader once more, since the session can have registered again through another listener after the delete's first read.
   Where an entry is there, or the leader does not answer, the listener saves nothing of the consumer's position and keeps the consumer; after a read with no answer it tries the delete again at the next interval.
   With an entry there it records only the stop, and only where a loss is on the record that no notice covers (`KnownExpiry.Untold`): the session is told of that loss at its next registration, and not only after its next answer.
