@@ -97,14 +97,14 @@ func TestAnAskedStopOfAChildsOwnArchitectIsReportedOnceItsRowHoldsIt(t *testing.
 	})
 }
 
-// TestAStopOrExitIsReportedWhereItLeavesTheClaimOver: a stop of a worker or an architect, asked or the daemon's own,
-// and its own exit leave the claim queued with no process. On an issue that left the workflow (a done issue)
-// the store marks that claim over, and the end reports the queued state with the mark, so the daemon's task
-// observation can wake the issue's task reconcile: a worker's claim, or an architect's that holds an owner's task,
-// may hold the done issue's task. On an open issue the end reports nothing, as before. The daemon's end of the
-// session reports nothing on either. A write the database did not take owes the report to the write that lands,
-// which makes it only where that write leaves the claim over.
-func TestAStopOrExitIsReportedWhereItLeavesTheClaimOver(t *testing.T) {
+// TestAnEndIsReportedWhereItLeavesTheClaimOver: a stop of a worker or an architect, asked or the daemon's own, its
+// own exit and the daemon's end of its session leave the claim queued with no process. On an issue that left the
+// workflow (a done issue) the store marks that claim over, and the end reports the queued state with the mark, so the
+// daemon's task observation can wake the issue's task reconcile: a worker's claim, or an architect's that holds an
+// owner's task, may hold the done issue's task. On an open issue the end reports nothing, as before. A write the
+// database did not take owes the report to the write that lands, which makes it only where that write leaves the
+// claim over.
+func TestAnEndIsReportedWhereItLeavesTheClaimOver(t *testing.T) {
 	t.Parallel()
 	worker := queuedClaim()
 	ends := []struct {
@@ -119,7 +119,7 @@ func TestAStopOrExitIsReportedWhereItLeavesTheClaimOver(t *testing.T) {
 		{"the worker's own exit", worker, true, func(h *harness) Event {
 			return RequestExit{Claim: worker.Token, Generation: h.generation(), Session: h.claim().Session, Reason: "done"}
 		}},
-		{"the daemon's end of the worker's session", worker, false, func(*harness) Event {
+		{"the daemon's end of the worker's session", worker, true, func(*harness) Event {
 			return RequestEnd{Claim: worker.Token, Reason: "the test ends its session"}
 		}},
 		{"an operator's stop of the root's architect", rootClaim(), true, func(*harness) Event {

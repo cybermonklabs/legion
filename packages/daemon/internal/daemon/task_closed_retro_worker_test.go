@@ -620,6 +620,64 @@ func TestTheDeathOfTheRetroAgentsProcessReleasesItsTask(t *testing.T) {
 	})
 }
 
+// TestTheDaemonsEndOfTheRetroAgentsSessionReleasesItsTask: the daemon ends the session of the retro's agent in its
+// turn while the retro after the close is still open. The end leaves the claim queued and over, and the task is
+// released as after a stop.
+func TestTheDaemonsEndOfTheRetroAgentsSessionReleasesItsTask(t *testing.T) {
+	t.Parallel()
+	requireRetroWorkerEndReleasesItsTask(t, "the daemon's end of the retro agent's session", func(_ *retroWorkerRig, launched retroWorkerLaunch) supervise.Event {
+		return supervise.RequestEnd{Claim: launched.launch.Claim, Reason: "the test ends the agent's session"}
+	})
+}
+
+// TestAnOpenProductionCheckKeepsTheStoppedRetroAgentsTask: the retro agent's role holds an open production check of
+// the done issue when the controller stops the agent. The stop leaves the claim queued, and a queued claim whose role
+// holds an open production check is not over: the check may still start it again, so the reconcile keeps the task.
+// Once the check closes, the same claim is over, and the next reconcile releases the task.
+func TestAnOpenProductionCheckKeepsTheStoppedRetroAgentsTask(t *testing.T) {
+	t.Parallel()
+	rig := newRetroWorkerRig(t, nil)
+	launched := rig.launched[workerTask.key]
+	worker := launched.machine.Claim()
+	issue := readIssue(t, rig.st.Pool(), custodyTestIssue)
+	opened := time.Now().UTC().Truncate(time.Microsecond)
+	check := record.ProductionCheck{Issue: issue.Key, Project: issue.Project, Tree: issue.Tree, Repo: "sjawhar/legion", Number: 1209,
+		MergeSHA: checkWakeMerge, Role: worker.Role, OpenedAt: opened, BoundAt: opened, Looks: 1}
+	putRetroWorkerCheck(t, rig, check)
+	if err := launched.machine.Handle(t.Context(), supervise.RequestStop{Claim: worker.Token, By: supervise.AskedByController, Asked: true}); err != nil {
+		t.Fatalf("setup: the controller's stop of the retro's agent: %v", err)
+	}
+	held, found, err := rig.st.ReadClaim(t.Context(), worker.Token)
+	if err != nil || !found || held.State != supervise.StateQueued || held.Over {
+		t.Fatalf("setup: after the stop the worker's claim is %s, over %t (found %t, %v); want it queued and not over while "+
+			"its role holds an open production check", held.State, held.Over, found, err)
+	}
+	why := "the reconcile after the stop of the retro's agent, whose role holds an open production check"
+	rig.reconcile()
+	if closes := rig.client.closes(workerTask.key); closes != 0 {
+		t.Errorf("%s: the daemon asked Dispatch %d times to close task %s, want it kept", why, closes, workerTask.key)
+	}
+	closed := time.Now().UTC().Truncate(time.Microsecond)
+	check.ClosedAt, check.Outcome = &closed, record.CheckNotRun
+	putRetroWorkerCheck(t, rig, check)
+	why = "the reconcile after the production check of the stopped retro agent's role closed"
+	rig.reconcile()
+	if closes := rig.client.closes(workerTask.key); closes != 1 {
+		t.Errorf("%s: the daemon asked Dispatch %d times to close task %s, want once", why, closes, workerTask.key)
+	}
+	rig.requireReleaseLine(why, map[string]string{workerTask.key: "done"}, nil)
+}
+
+// putRetroWorkerCheck writes a production check of the rig's issue as workflow writes one (PutProductionCheck).
+func putRetroWorkerCheck(t *testing.T, rig *retroWorkerRig, check record.ProductionCheck) {
+	t.Helper()
+	if err := store.Transact(t.Context(), rig.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutProductionCheck(ctx, tx, check)
+	}); err != nil {
+		t.Fatalf("write the production check of %s: %v", check.Issue, err)
+	}
+}
+
 // requireRetroWorkerEndReleasesItsTask ends the retro worker's claim by the event end makes. The worker's machine
 // reports its durable states to the daemon's claimDurableState, as the supervisor wires each machine it holds
 // (supervisor.add). It requires that the end leaves the claim queued and over, that the end's own report wakes the
