@@ -492,7 +492,7 @@ func refuseBody(r *http.Request, form Form, code apicode.Code, problem string, e
 
 // NoteBodyCode names the code body carries on the access-log line of the request w answers, as a
 // writer of this package notes the code it writes (accesslog.NoteRefusal), for an answer sent to w
-// from bytes another writer made, as a repeated request's kept answer is. The code is body's one top-level member named
+// from bytes another writer made. The code is body's one top-level member named
 // exactly code, read as every reader of this package reads it (refusalMembers), when it is a string
 // that is not empty; a body that is no JSON object or that refusalMembers refuses, or whose code is
 // no string or is empty, is noted as no refusal.

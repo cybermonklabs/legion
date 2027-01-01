@@ -18,8 +18,8 @@ type runnerHooks struct {
 	beforeHeldRetry      func()
 }
 
-func (h runnerHooks) runAfterIssueMarks(ctx context.Context, err error) error {
-	if err != nil || h.afterIssueMarks == nil {
+func (h runnerHooks) runAfterIssueMarks(ctx context.Context, keys []string, err error) error {
+	if err != nil || len(keys) == 0 || h.afterIssueMarks == nil {
 		return err
 	}
 	return h.afterIssueMarks(ctx)

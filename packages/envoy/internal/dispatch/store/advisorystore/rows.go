@@ -274,6 +274,13 @@ const (
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
 		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
+	ciLossesSQL = `
+	select pg_advisory_xact_lock(key)
+	from (select distinct hashtextextended('ci-loss:' || receipt, 0) as key
+		from unnest($1::text[]) as r(receipt) order by key offset 0) keys`
+	ciLossesTry = `
+	select receipt from unnest($1::text[]) as r(receipt)
+	where pg_try_advisory_xact_lock(hashtextextended('ci-loss:' || receipt, 0))`
 	mergeWindowPostBudgetSQL      = `select pg_advisory_xact_lock($1,hashtext($2))`
 	gitHubGraphQLSlotKey          = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
 	gitHubGraphQLSlotSQL          = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
@@ -797,11 +804,11 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, ciLaneControlsSQL}},
 	}
 	CILoss = Row{
-		Name: "ci-loss", Key: single(extendedHash("ci-loss:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One receipt debt of a stream epoch: the repair step's claim of an expired receipt, its update of the debt's claimed_through once no earlier claim of the object covers it.",
+		Name: "ci-loss", Key: single(extendedHash("ci-loss:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The receipt debts of one object of a stream epoch: the repair step's claim of an expired receipt once no earlier claim of the object covers it, its store or release of a claim, and the intake's copy of a claim onto a newer receipt.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "27881922",
-		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}},
+		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}, {Exclusive, Transaction, ciLossesSQL}, {Tried, Transaction, ciLossesTry}},
 	}
 	MergeWindowBase = Row{
 		Name: "merge-window-base", Key: single(extendedHash("merge_window_base:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

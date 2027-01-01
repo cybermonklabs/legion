@@ -42,6 +42,7 @@ type bootTestSettings struct {
 	MigrateTestRetryBudget    time.Duration
 	DeliveryShortHolds        bool
 	DeliveryStandbyReports    bool
+	CIOverdueAfter            time.Duration
 	SafeDeleteHooks           *safedeletehooks.Switches
 	CoverageStatementTimeout  time.Duration
 	OIDCGiveUp                clock.Deadline
@@ -163,6 +164,8 @@ var testSettingRows = []setting{
 		Description: "How often a test process's webhook redelivery sweep runs, in place of the two minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 		Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_CI_OVERDUE_AFTER", Default: "`10m` for the quiet wait, `2m` for each grace", Required: "no",
+		Description: "Shortens each wait of a test process's CI repair to this: the quiet a head keeps before its quiet-head read, the least wait between two reads of one object, and the grace after a proof and after a completed job before the owed object is read; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_LEASE_INTERVAL", Required: "no",
 		Description: "Paces leased background loops in a test process, including their first tick and lease retries, except loops with their own interval setting. A positive Go duration."},
 	{Name: "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", Default: "`1h`", Required: "no",
@@ -306,6 +309,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
+		{"DISPATCH_TEST_CI_OVERDUE_AFTER", &boot.CIOverdueAfter},
 		{"DISPATCH_TEST_LEASE_INTERVAL", &boot.LeaseInterval},
 		{"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", &boot.ParentPullRequestReadEvery},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},

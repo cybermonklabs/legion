@@ -10,7 +10,7 @@ import (
 
 type runnerHooks struct{}
 
-func (runnerHooks) runAfterIssueMarks(_ context.Context, err error) error { return err }
+func (runnerHooks) runAfterIssueMarks(_ context.Context, _ []string, err error) error { return err }
 
 func (runnerHooks) runBeforeBatchCommit(context.Context) error { return nil }
 

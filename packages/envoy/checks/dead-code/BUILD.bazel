@@ -35,10 +35,7 @@ _PENDING = [
     "internal/dispatch/mergebot",
     # keep: server-command
     # keep: api
-    "internal/dispatch/api/core",
     # keep: apirefusal
-    "internal/dispatch/api/apicode",
-    "internal/dispatch/apirefusal",
 ]
 
 _PROGRAMS = [

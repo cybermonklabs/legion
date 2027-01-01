@@ -102,8 +102,8 @@ func requireMisuseLog(t *testing.T, records []slog.Record, code string, form api
 	if got := attrs["call_status"].String(); got != fmt.Sprint(callStatus) {
 		t.Errorf("call_status = %s, want %d", got, callStatus)
 	}
-	_, caller, _, _ := runtime.Caller(1)
-	if site := attrs["site"].String(); !strings.Contains(site, "/"+filepath.Base(caller)+":") {
+	_, test, _, _ := runtime.Caller(1)
+	if site := attrs["site"].String(); !strings.Contains(site, filepath.Base(test)+":") {
 		t.Errorf("site = %q, want the line of this test that wrote the refusal, a caller outside the writers", site)
 	}
 }
