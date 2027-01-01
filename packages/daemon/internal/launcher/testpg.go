@@ -123,7 +123,7 @@ func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGu
 	pg := cfg.testPG.withDefaults()
 	dir := testPGDir(cfg.RolesDir)
 	aside := filepath.Join(dir, testPGSetAsideName)
-	if _, err := os.Lstat(aside); err == nil {
+	if _, err := os.Lstat(aside + ".stale"); err == nil {
 		if err := os.RemoveAll(aside); err != nil {
 			log.linef("launcher: test database: delete %s, the old cluster a reset moved aside and did not delete: %v", aside, err)
 		} else {
