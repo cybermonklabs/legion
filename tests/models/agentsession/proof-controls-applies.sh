@@ -34,53 +34,89 @@ scratch_root=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/proof-controls.XXXXXXX
 trap 'rm -rf -- "$scratch_root"' EXIT
 export GIT_CEILING_DIRECTORIES=$scratch_root
 # in_scope PATCH LOG checks each hunk of PATCH against the tree in $scratch, given LOG, the output of
-# `git apply --check -v` there. A hunk must match exactly one place, the place git applied it. All its
-# edits must lie in one module, the one its header names if it has a header. A hunk in a file of
-# several modules, or one that git moved off its stated line, must have a header. git takes a hunk's
-# stated line whenever the hunk matches there, so a hunk whose text repeats elsewhere can land in the
-# wrong module with no offset at all. No added or removed line may start or end a module, so no
-# control can move a fault's edit into another module.
+# `git apply --check -v` there. Each file it reads must keep the layout the model files use: every
+# module starts with `module NAME {` and ends with `}` alone, both at column 0, with no block comment
+# and no code between modules, so the module of each line is exact. A hunk must match exactly one
+# place, the place git applied it. All its edits must lie in one module, the one its header names if
+# it has a header. A hunk in a file of several modules, or one that git moved off its stated line,
+# must have a header. git takes a hunk's stated line whenever the hunk matches there, so a hunk whose
+# text repeats elsewhere can land in the wrong module with no offset at all. No added or removed line
+# may start or end a module, so no control can move a fault's edit into another module.
 in_scope() {
   LC_ALL=C awk -v root="$scratch" -v name="${1##*/}" '
     function refuse(why) {
       printf "proof-controls: %s %s\n", name, why > "/dev/stderr"
       bad = 1
     }
-    function load(file,   line, n, got) {
+    # The code of a line: the line without its `//` comment.
+    function code_of(line,   c) {
+      c = line
+      sub(/\/\/.*$/, "", c)
+      return c
+    }
+    function layout(file, n, why) {
+      refuse(sprintf("cannot place edits in %s: line %d %s (every module must start with `module NAME {` and end with `}` alone, both at column 0, with no block comments and no code between modules)", file, n, why))
+    }
+    # load reads file and checks its layout, so that the module of each line is exact: mod_of[file, n] is
+    # the module that holds line n, and gap_of[file, n] the module that holds a line added after it.
+    function load(file,   line, n, got, c, open) {
       if (file in loaded) {
         return
       }
       loaded[file] = 1
+      open = ""
+      gap_of[file, 0] = ""
       while ((got = (getline line < (root "/" file))) > 0) {
         text[file, ++n] = line
         where[file, line] = where[file, line] " " n
-        if (line ~ /^[ \t]*module[ \t]/) {
+        c = code_of(line)
+        if (index(line, "/*") > 0) {
+          layout(file, n, "opens a block comment")
+        }
+        if (c ~ /^module [A-Za-z_][A-Za-z0-9_]* \{[ \t\r]*$/) {
+          if (open != "") {
+            layout(file, n, "declares a module inside " open)
+          }
+          open = c
+          sub(/[ \t\r]+$/, "", open)
           modules[file]++
+          mod_of[file, n] = open
+          gap_of[file, n] = open
+        } else if (c ~ /(^|[^A-Za-z0-9_])module([ \t\r]|$)/) {
+          layout(file, n, "uses `module` other than in a declaration line")
+          mod_of[file, n] = open
+          gap_of[file, n] = open
+        } else if (c ~ /^}/) {
+          if (c !~ /^}[ \t\r]*$/ || open == "") {
+            layout(file, n, "has a `}` at column 0 that does not end a module alone")
+          }
+          mod_of[file, n] = open
+          gap_of[file, n] = ""
+          open = ""
+        } else {
+          if (open == "" && c ~ /[^ \t\r]/) {
+            layout(file, n, "holds code outside every module")
+          }
+          mod_of[file, n] = open
+          gap_of[file, n] = open
         }
       }
       size[file] = n
       close(root "/" file)
       if (got < 0) {
         refuse("names " file ", which this check cannot read")
+      } else if (open != "") {
+        layout(file, n, "ends the file inside " open)
       }
     }
-    # The module that holds the line above line at: the nearest module declaration above it, at any
-    # indentation, or "" when an unindented closing brace, the end of a module, comes first.
-    function scope_at(file, at,   i, scope) {
+    # The module an edit of hunk k at line at changes: the module of a removed line itself, or the module
+    # around the gap an added line fills.
+    function scope_of(file, k, e, at) {
       load(file)
-      scope = ""
-      for (i = at - 1; i >= 1; i--) {
-        if (text[file, i] ~ /^[ \t]*module[ \t]/) {
-          scope = text[file, i]
-          break
-        }
-        if (text[file, i] ~ /^}/) {
-          break
-        }
+      if (kind[k, e] == "-") {
+        return mod_of[file, at + edit[k, e]]
       }
-      sub(/^[ \t]+/, "", scope)
-      sub(/[ \t\r]+$/, "", scope)
-      return scope
+      return gap_of[file, at + edit[k, e] - 1]
     }
     # 1 when the pre-change lines of hunk k are the lines of file from line at on.
     function matches_at(file, k, at, n,   j) {
@@ -106,11 +142,13 @@ in_scope() {
         if (c != "-") {
           new--
         }
-        # scope_at searches above the line it is given: a removed line is in the module that
-        # starts at or above it, an added line in the module above the gap it fills.
+        # edit holds the place of the line in the pre-change lines: a removed line is that line,
+        # and an added line goes before it.
         if (c == "+" || c == "-") {
-          edit[k, ++edits[k]] = line + (c == "-")
-          if (substr($0, 2) ~ /^[ \t]*module[ \t]/ || substr($0, 2) ~ /^}/) {
+          edit[k, ++edits[k]] = line
+          kind[k, edits[k]] = c
+          body = substr($0, 2)
+          if (code_of(body) ~ /(^|[^A-Za-z0-9_])module([ \t\r]|$)/ || body ~ /^}/ || index(body, "/*") > 0) {
             refuse(sprintf("hunk #%d of %s moves where a module starts or ends: %s", hunks[sections], from_file, $0))
           }
         }
@@ -197,13 +235,13 @@ in_scope() {
           } else if (matches != 1 || !matches_at(file, k, at, lines[k])) {
             refuse(sprintf("hunk #%d of %s matches %d places in the file it patches, not exactly the one at line %d where git applies it", h, file, matches, at))
           }
-          scope = scope_at(file, at + edit[k, 1])
+          scope = scope_of(file, k, 1, at)
           if (scope == "") {
             refuse(sprintf("hunk #%d of %s edits a line outside every module", h, file))
           }
           for (e = 2; e <= edits[k]; e++) {
-            if (scope_at(file, at + edit[k, e]) != scope) {
-              refuse(sprintf("hunk #%d of %s edits both `%s` and `%s`", h, file, scope, scope_at(file, at + edit[k, e])))
+            if (scope_of(file, k, e, at) != scope) {
+              refuse(sprintf("hunk #%d of %s edits both `%s` and `%s`", h, file, scope, scope_of(file, k, e, at)))
               break
             }
           }
