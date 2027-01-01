@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func unreadableStateOnTheRoutes(each capabilityMatrixCase) bool {
+func unreadableStateOnTheRoutes(each writeMatrixCase) bool {
 	if strings.Contains(each.state, "missing") || each.targets["comment"] == matrixOwnerlessComment {
 		return false
 	}
@@ -37,7 +37,7 @@ func unreadableStateOnTheRoutes(each capabilityMatrixCase) bool {
 }
 
 type unreadableStateCase struct {
-	each capabilityMatrixCase
+	each writeMatrixCase
 }
 
 func (state *unreadableStateCase) Name() string {
@@ -48,7 +48,7 @@ func unreadableStateCases(t *testing.T) map[string][]*unreadableStateCase {
 	t.Helper()
 	byFamily := map[string][]*unreadableStateCase{}
 	reached := map[string]bool{}
-	for name, family := range capabilityMatrixFamilies {
+	for name, family := range writeMatrixFamilies {
 		for _, each := range family.cases {
 			if unreadableStateOnTheRoutes(each) {
 				byFamily[name] = append(byFamily[name], &unreadableStateCase{each: each})
@@ -62,7 +62,7 @@ func unreadableStateCases(t *testing.T) map[string][]*unreadableStateCase {
 		}
 	}
 	for name := range byFamily {
-		if len(capabilityMatrixFamilies[name].unreadableTests) == 0 {
+		if len(writeMatrixFamilies[name].unreadableTests) == 0 {
 			t.Errorf("the %s family holds cases on a route that answers a hidden row as a missing one, and names no test of them", name)
 		}
 	}
@@ -144,7 +144,7 @@ func buildUnreadableState(t *testing.T, rig *testserver.BrokerTokenRig, routes m
 		built.row = row
 		built.calls = append(built.calls, call)
 	}
-	testserver.CapabilityRig{Check: rig, Call: rig}.RequireRowsHeld(t, state.Name(), built.row)
+	testserver.WriteRig{Check: rig, Call: rig}.RequireRowsHeld(t, state.Name(), built.row)
 	route := built.calls[0].route
 	if targets[built.calls[0].argument] != built.row {
 		return built, fmt.Errorf("its row %s is no target its check names", built.row)
@@ -187,7 +187,7 @@ type unreadableStateCaller struct {
 	request                   func(t *testing.T, method, path string, body any) *http.Request
 }
 
-var unreadableStateActing = map[string]any{"kind": "session", "id": apitest.CapabilityActingSession}
+var unreadableStateActing = map[string]any{"kind": "session", "id": apitest.WriteActingSession}
 
 func unreadableStateCallers(t *testing.T, rig *testserver.BrokerTokenRig) []unreadableStateCaller {
 	t.Helper()
@@ -341,7 +341,7 @@ func unreadableStatePairs(t *testing.T, rig *testserver.BrokerTokenRig, state un
 
 func unreadableStateChecks(t *testing.T, rig *testserver.BrokerTokenRig, contract *testserver.TourContract, state unreadableStateBuilt, callers []unreadableStateCaller) {
 	t.Helper()
-	asking := testserver.CapabilityRig{Check: rig}
+	asking := testserver.WriteRig{Check: rig}
 	checks := testserver.TableRoute(t, "POST "+apitest.CapabilityChecksPath)
 	call := state.calls[0]
 	absentTargets := maps.Clone(state.targets)
@@ -430,7 +430,7 @@ var unreadableStateNoOps = []unreadableStateNoOp{
 		seed: func(t *testing.T, rig *testserver.BrokerTokenRig, issue string, setter unreadableStateCaller) (map[string]string, map[string]any) {
 			recorder := setter.session
 			if recorder == "" {
-				recorder = apitest.CapabilityActingSession
+				recorder = apitest.WriteActingSession
 			}
 			recorded := apitest.RecordResultAsSession(t, rig.Handler, issue, recorder, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 			return map[string]string{"retract": recorded.ID}, map[string]any{"reason": "Retracted twice by " + setter.name + "."}
@@ -466,12 +466,12 @@ type unreadableStateSetter struct {
 	caller unreadableStateCaller
 }
 
-func unreadableStateSetNoOps(t *testing.T, contract *testserver.TourContract, rig *testserver.BrokerTokenRig, routes map[string]core.ApiRouteForTest, family capabilityMatrixFamily, callers []unreadableStateCaller,
+func unreadableStateSetNoOps(t *testing.T, contract *testserver.TourContract, rig *testserver.BrokerTokenRig, routes map[string]core.ApiRouteForTest, family writeMatrixFamily, callers []unreadableStateCaller,
 	naming *testserver.BrokerCaller) []unreadableStateSetter {
 	t.Helper()
 	var held []unreadableStateNoOp
 	for _, noOp := range unreadableStateNoOps {
-		if slices.ContainsFunc(family.cases, func(each capabilityMatrixCase) bool { return each.tool == noOp.tool }) {
+		if slices.ContainsFunc(family.cases, func(each writeMatrixCase) bool { return each.tool == noOp.tool }) {
 			held = append(held, noOp)
 		}
 	}
@@ -495,7 +495,7 @@ func unreadableStateSetNoOps(t *testing.T, contract *testserver.TourContract, ri
 	for _, noOp := range held {
 		for _, caller := range callers {
 			targets, policy := noOp.seed(t, rig, issue, caller)
-			var each capabilityMatrixCase
+			var each writeMatrixCase
 			each.tool, each.state, each.targets, each.policy = noOp.tool, "a body equal to its present state, from the caller who set it", targets, policy
 			state, err := buildUnreadableState(t, rig, routes, &unreadableStateCase{each: each})
 			if err != nil {
@@ -533,7 +533,7 @@ func unreadableStateSetNoOps(t *testing.T, contract *testserver.TourContract, ri
 	return setters
 }
 
-func newUnreadableStateRig(t *testing.T, fill storetest.Filled, family capabilityMatrixFamily, issuer *apitest.ServiceTokenIssuer) *testserver.BrokerTokenRig {
+func newUnreadableStateRig(t *testing.T, fill storetest.Filled, family writeMatrixFamily, issuer *apitest.ServiceTokenIssuer) *testserver.BrokerTokenRig {
 	t.Helper()
 	var options testserver.TestServerOptions
 	if family.options != nil {
@@ -617,49 +617,49 @@ func unreadableStateKeep(t *testing.T, rig *testserver.BrokerTokenRig, built []u
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks1(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "asks")
+	fillWriteMatrixAlone(t, "asks")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "asks")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks2(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "asks")
+	fillWriteMatrixAlone(t, "asks")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "asks")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks3(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "asks")
+	fillWriteMatrixAlone(t, "asks")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "asks")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments1(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "comments")
+	fillWriteMatrixAlone(t, "comments")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "comments")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments2(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "comments")
+	fillWriteMatrixAlone(t, "comments")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "comments")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments3(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "comments")
+	fillWriteMatrixAlone(t, "comments")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "comments")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfMessages(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "messages")
+	fillWriteMatrixAlone(t, "messages")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "messages")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfRecords(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "records")
+	fillWriteMatrixAlone(t, "records")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "records")
 }
@@ -668,9 +668,9 @@ func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfRecord
 // changed the row, a comment that is deleted by then among them. The no-op states follow the last row.
 func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 	t.Helper()
-	matrix := registeredCapabilityMatrixFamily(t, family)
+	matrix := registeredWriteMatrixFamily(t, family)
 	lane := laneOf(t, matrix.unreadableTests)
-	fill := capabilityMatrixFixture(t, family)
+	fill := writeMatrixFixture(t, family)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := newUnreadableStateRig(t, fill, matrix, issuer)
 	contract := testserver.NewTourContract(t)

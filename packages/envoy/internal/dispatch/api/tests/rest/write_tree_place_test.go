@@ -45,16 +45,16 @@ var treeNodes = map[string]treeNode{
 	"question":  {treeIssue, graphstore.KindAsk, "Which way does the tree grow?"},
 	"answer":    {treeIssue, graphstore.KindComment, "A reply right under the question."},
 	"message":   {treeIssue, graphstore.KindMessage, "A message of the issue."},
-	"elsewhere": {apitest.CapabilityOwnP0, graphstore.KindComment, "A post of another issue."},
+	"elsewhere": {apitest.WriteIssueOwnP0, graphstore.KindComment, "A post of another issue."},
 }
 
 func treePlacesFixture(t *testing.T) storetest.Filled {
 	t.Helper()
-	base := testserver.CapabilityFixture(t)
+	base := testserver.WriteFixture(t)
 	return storetest.Filled{Key: "api capability checks (treePlacesFixture)", From: &base, Fill: func(ctx context.Context, database *store.Store) error {
 		handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database})
 		defer stop()
-		fill := capabilityMatrixFill{ctx: ctx, database: database, handler: handler}
+		fill := writeMatrixFill{ctx: ctx, database: database, handler: handler}
 		for _, key := range []string{treeIssue, treeClosedIssue} {
 			created := apitest.CreatedIssue(t, "file "+key, fill.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 				"project": apitest.BrokerTestProject, "title": "The conversation tree of " + key, "force": true,
@@ -106,7 +106,7 @@ func treePlacesFixture(t *testing.T) storetest.Filled {
 }
 
 type treePlaceRig struct {
-	testserver.CapabilityRig
+	testserver.WriteRig
 	addresses map[string]string
 	document  string
 }
@@ -117,10 +117,10 @@ func newTreePlaceRig(t *testing.T) treePlaceRig {
 	check, call := testserver.CapabilityTwins(t, treePlacesFixture(t), testserver.TestServerOptions{Oidc: issuer.Verifier(t), Tracer: apitest.RequestTracer{}})
 	cut := asof.CutAt(apitest.DatabaseClock(t, check.Database).Add(-time.Hour))
 	rig := treePlaceRig{
-		CapabilityRig: testserver.CapabilityRig{Check: check, Call: call, Classes: testserver.CredentialClasses(t, issuer, cut, check, call)},
+		WriteRig: testserver.WriteRig{Check: check, Call: call, Classes: testserver.CredentialClasses(t, issuer, cut, check, call)},
 		addresses: map[string]string{
 			"top": "dispatch://" + treeIssue, "words": "a thought",
-			"missing": treeNodes["post"].address(capabilityMissingID),
+			"missing": treeNodes["post"].address(writeMissingID),
 		},
 	}
 	for name, node := range treeNodes {
@@ -147,16 +147,16 @@ type treePlace struct {
 	onDocument   bool
 	onClosed     bool
 	traced       bool
-	comment, ask *apitest.MatrixWant
+	comment, ask *apitest.CallWant
 	readers      []string
 }
 
 var (
-	treePlaceTaken   = new(apitest.WantAllowed())
-	treePlaceRefused = new(apitest.WantDenied("UNDER_INPUT"))
-	treePlaceComment = new(apitest.WantDenied("INVALID_COMMENT"))
-	treePlaceAsk     = new(apitest.WantDenied("INVALID_ASK"))
-	treePlaceNoAsk   = new(apitest.WantDenied("TURN_REQUIRES_ASK"))
+	treePlaceTaken   = new(apitest.CallTaken())
+	treePlaceRefused = new(apitest.CallRefused("UNDER_INPUT"))
+	treePlaceComment = new(apitest.CallRefused("INVALID_COMMENT"))
+	treePlaceAsk     = new(apitest.CallRefused("INVALID_ASK"))
+	treePlaceNoAsk   = new(apitest.CallRefused("TURN_REQUIRES_ASK"))
 )
 
 var treePlaces = []treePlace{
@@ -165,7 +165,7 @@ var treePlaces = []treePlace{
 	{name: "under a question", places: map[string]string{"under": "question"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "under a message", places: map[string]string{"under": "message"}, ask: treePlaceTaken},
 	{name: "under a thread that starts at a passage", places: map[string]string{"under": "quoting"},
-		comment: new(apitest.WantRuleAtCall("REQUEST_TOO_LARGE").Created()), ask: treePlaceTaken},
+		comment: new(apitest.CallAnswers(http.StatusCreated, "")), ask: treePlaceTaken},
 	{name: "under a remark that its author keeps", places: map[string]string{"under": "own"},
 		comment: treePlaceTaken, ask: treePlaceTaken, readers: []string{"browser", "project-scoped"}},
 	{name: "right after a post", places: map[string]string{"under": "top", "after": "post"}, traced: true, comment: treePlaceTaken, ask: treePlaceTaken},
@@ -189,8 +189,8 @@ var treePlaces = []treePlace{
 		ask: treePlaceAsk},
 	{name: "under beside a quote", places: map[string]string{"under": "top"}, policy: map[string]any{"artifact": "tree.md", "quote": treeQuoted},
 		comment: treePlaceComment},
-	{name: "under beside a reply", places: map[string]string{"under": "top"}, policy: map[string]any{"reply_to": capabilityMissingID}, comment: treePlaceComment},
-	{name: "responds_to beside a reply", places: map[string]string{"responds_to": "post"}, policy: map[string]any{"reply_to": capabilityMissingID}, comment: treePlaceComment},
+	{name: "under beside a reply", places: map[string]string{"under": "top"}, policy: map[string]any{"reply_to": writeMissingID}, comment: treePlaceComment},
+	{name: "responds_to beside a reply", places: map[string]string{"responds_to": "post"}, policy: map[string]any{"reply_to": writeMissingID}, comment: treePlaceComment},
 	{name: "under on a project document", onDocument: true, places: map[string]string{"under": "top"}, comment: treePlaceComment, ask: treePlaceAsk},
 	{name: "after on a project document", onDocument: true, places: map[string]string{"after": "top"}, comment: treePlaceComment, ask: treePlaceAsk},
 	{name: "responds_to on a project document", onDocument: true, places: map[string]string{"responds_to": "post"}, comment: treePlaceComment, ask: treePlaceAsk},
@@ -205,11 +205,11 @@ var treePlaces = []treePlace{
 	{name: "a turn under a post, after no node", places: map[string]string{"under": "post", "after": "missing"}, policy: map[string]any{"turn": "agent"},
 		comment: treePlaceNoAsk},
 	{name: "under no node, with a mention of no form", places: map[string]string{"under": "missing"}, policy: map[string]any{"mentions": []any{"nobody"}},
-		added: map[string]any{"mentions": []any{map[string]any{"target": "nobody"}}}, comment: new(apitest.WantDenied("MENTION_INPUT"))},
+		added: map[string]any{"mentions": []any{map[string]any{"target": "nobody"}}}, comment: new(apitest.CallRefused("MENTION_INPUT"))},
 	{name: "responds to no node, with a mention of no form", places: map[string]string{"responds_to": "missing"}, policy: map[string]any{"mentions": []any{"nobody"}},
 		added: map[string]any{"mentions": []any{map[string]any{"target": "nobody"}}}, comment: treePlaceRefused},
 	{name: "under no node of a closed issue", onClosed: true, places: map[string]string{"under": "missing"},
-		comment: treePlaceRefused, ask: new(apitest.WantDenied("ISSUE_CLOSED"))},
+		comment: treePlaceRefused, ask: new(apitest.CallRefused("ISSUE_CLOSED"))},
 	{name: "after with no under on a closed issue", onClosed: true, places: map[string]string{"after": "missing"}, comment: treePlaceComment, ask: treePlaceAsk},
 }
 
@@ -325,7 +325,7 @@ func TestTheCheckLeavesACommentUnderAMessageToTheMessagesCommand(t *testing.T) {
 	rig := newTreePlaceRig(t)
 	caller := rig.Class(t, "browser")
 	message := rig.addresses["message"]
-	for _, under := range []string{message, treeNodes["message"].address(capabilityMissingID)} {
+	for _, under := range []string{message, treeNodes["message"].address(writeMissingID)} {
 		answer := rig.Ask(t, caller, "dispatch_comment", map[string]string{"issue": treeIssue}, map[string]any{"body": "A reply to the message.", "under": under}).Answer
 		if answer.Decision != "at-call" || len(answer.Steps) != 0 || len(answer.Gaps) != 1 || answer.Gaps[0].Reason != "ROUTE_NOT_CHOSEN" ||
 			!strings.Contains(answer.Gaps[0].Message, "dispatch_message") || !strings.Contains(answer.Gaps[0].Message, "in_reply_to") {
@@ -344,13 +344,13 @@ func TestTheCheckOfAPlaceInAHiddenIssuesTreeAnswersAsForAMissingIssue(t *testing
 	storetest.OpenFilled(t, treePlacesFixture(t))
 	t.Parallel()
 	rig := newTreePlaceRig(t)
-	rig.RequireRowsHeld(t, "the hidden issue", apitest.CapabilityPrivateIssue)
+	rig.RequireRowsHeld(t, "the hidden issue", apitest.WriteIssuePrivate)
 	for _, class := range []string{"project-scoped", "shared-agent"} {
 		caller := rig.Class(t, class)
 		for command, words := range map[string]string{"dispatch_comment": "body", "dispatch_ask": "question"} {
 			for _, input := range []string{"under", "after", "responds_to"} {
 				answers := map[string]string{}
-				for _, issue := range []string{apitest.CapabilityPrivateIssue, apitest.MissingIssue} {
+				for _, issue := range []string{apitest.WriteIssuePrivate, apitest.MissingIssue} {
 					what := command + " on " + issue + " with " + input + " as " + class
 					targets, policy := map[string]string{"issue": issue}, map[string]any{words: "Who reads this?", input: rig.addresses["post"]}
 					answer := rig.Ask(t, caller, command, targets, policy)
@@ -363,7 +363,7 @@ func TestTheCheckOfAPlaceInAHiddenIssuesTreeAnswersAsForAMissingIssue(t *testing
 					}
 					answers[issue] = strings.ReplaceAll(answer.Response.Body.String(), issue, "<issue>")
 				}
-				if hidden, missing := answers[apitest.CapabilityPrivateIssue], answers[apitest.MissingIssue]; hidden != missing {
+				if hidden, missing := answers[apitest.WriteIssuePrivate], answers[apitest.MissingIssue]; hidden != missing {
 					t.Errorf("%s with %s as %s: a hidden issue answers %s, and a missing one %s", command, input, class, hidden, missing)
 				}
 			}

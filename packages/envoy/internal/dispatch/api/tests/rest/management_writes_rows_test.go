@@ -26,7 +26,7 @@ type judgedManagementWriter struct {
 // write. A write that names none may be either.
 type judgedManagementWrite struct {
 	name  string
-	taken *apitest.MatrixWant
+	taken *apitest.CallWant
 	shape apitest.TreeShape
 	issue func(apitest.ManagedTree) string
 	body  func(apitest.ManagedTree) map[string]any
@@ -41,7 +41,7 @@ func TestAWriteOfLegionWorkIsJudgedAsItsCall(t *testing.T) {
 	moves := func(status string) func(apitest.ManagedTree) map[string]any {
 		return func(apitest.ManagedTree) map[string]any { return map[string]any{"status": status} }
 	}
-	allowed, waitPath := new(apitest.WantAllowed()), new(apitest.WantRuleAtCall("ISSUE_CYCLE"))
+	allowed, waitPath := new(apitest.CallTaken()), new(apitest.CallTakenOr("ISSUE_CYCLE"))
 	writes := []judgedManagementWrite{
 		{"triage of the child", allowed, apitest.WorkingChild, apitest.ManagedChild, moves("triage")},
 		{"icebox of the child", allowed, apitest.WorkingChild, apitest.ManagedChild, moves("icebox")},
@@ -109,7 +109,7 @@ func judgedManagementCall(t *testing.T, writer judgedManagementWriter, write jud
 		t.Errorf("%s: the step is %s %s, and its call answered %d %s", writer.name, step.Verdict, step.Code, call.Status, call.Body)
 		return taken
 	}
-	apitest.RequireStepAsCall(t, writer.name, step, call, apitest.MatrixWant{})
+	apitest.RequireStepAsCall(t, writer.name, step, call, apitest.CallWant{})
 	return taken
 }
 
@@ -169,24 +169,24 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 		change  map[string]any
 		without string
 		closed  bool
-		want    apitest.MatrixWant
+		want    apitest.CallWant
 	}
 	for _, folds := range [][]fold{
-		{{name: "by a person", writer: person, want: apitest.WantDenied("STATUS_WRITE_NOT_PERMITTED")}},
-		{{name: "by the architect of another tree", writer: other, want: apitest.WantDenied("STATUS_WRITE_NOT_PERMITTED")}},
-		{{name: "into an issue the architect may not read", writer: architect, change: map[string]any{"folded_into": hidden}, want: apitest.WantDenied("INVALID_ISSUE")}},
-		{{name: "into an issue nobody filed", writer: architect, change: map[string]any{"folded_into": apitest.BrokerTestProject + "-99999"}, want: apitest.WantDenied("INVALID_ISSUE")}},
-		{{name: "with a blank reason", writer: architect, change: map[string]any{"reason": "  "}, want: apitest.WantDenied("INVALID_ISSUE")}},
-		{{name: "beside another edit", writer: architect, change: map[string]any{"title": "Renamed by the fold"}, want: apitest.WantDenied("INVALID_ISSUE")}},
-		{{name: "with no sequence", writer: architect, without: "expected_sequence", want: apitest.WantRuleAtCallAnswering("INVALID_ISSUE", http.StatusBadRequest)}},
-		{{name: "at an older sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: apitest.WantDenied("ISSUE_CHANGED")}},
-		{{name: "of a child that an ordinary close ended", writer: architect, closed: true, want: apitest.WantDenied("ISSUE_CLOSED")}},
+		{{name: "by a person", writer: person, want: apitest.CallRefused("STATUS_WRITE_NOT_PERMITTED")}},
+		{{name: "by the architect of another tree", writer: other, want: apitest.CallRefused("STATUS_WRITE_NOT_PERMITTED")}},
+		{{name: "into an issue the architect may not read", writer: architect, change: map[string]any{"folded_into": hidden}, want: apitest.CallRefused("INVALID_ISSUE")}},
+		{{name: "into an issue nobody filed", writer: architect, change: map[string]any{"folded_into": apitest.BrokerTestProject + "-99999"}, want: apitest.CallRefused("INVALID_ISSUE")}},
+		{{name: "with a blank reason", writer: architect, change: map[string]any{"reason": "  "}, want: apitest.CallRefused("INVALID_ISSUE")}},
+		{{name: "beside another edit", writer: architect, change: map[string]any{"title": "Renamed by the fold"}, want: apitest.CallRefused("INVALID_ISSUE")}},
+		{{name: "with no sequence", writer: architect, without: "expected_sequence", want: apitest.CallAnswers(http.StatusBadRequest, "INVALID_ISSUE")}},
+		{{name: "at an older sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: apitest.CallRefused("ISSUE_CHANGED")}},
+		{{name: "of a child that an ordinary close ended", writer: architect, closed: true, want: apitest.CallRefused("ISSUE_CLOSED")}},
 		{
-			{name: "by the parent's architect", writer: architect, want: apitest.WantAllowed()},
-			{name: "sent again", writer: architect, want: apitest.WantAllowed()},
-			{name: "sent again for another reason", writer: architect, change: map[string]any{"reason": "A different reason."}, want: apitest.WantDenied("ISSUE_CLOSED")},
-			{name: "sent again at another sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: apitest.WantDenied("ISSUE_CHANGED")},
-			{name: "sent again by a person", writer: person, want: apitest.WantDenied("ISSUE_CLOSED")},
+			{name: "by the parent's architect", writer: architect, want: apitest.CallTaken()},
+			{name: "sent again", writer: architect, want: apitest.CallTaken()},
+			{name: "sent again for another reason", writer: architect, change: map[string]any{"reason": "A different reason."}, want: apitest.CallRefused("ISSUE_CLOSED")},
+			{name: "sent again at another sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: apitest.CallRefused("ISSUE_CHANGED")},
+			{name: "sent again by a person", writer: person, want: apitest.CallRefused("ISSUE_CLOSED")},
 		},
 	} {
 		tree := rig.ManagedTree(t, apitest.WholeTree)
@@ -229,7 +229,7 @@ func TestAResumeOfAParkedChildIsJudgedAsItsCall(t *testing.T) {
 				map[string]any{"status": "backlog"}), http.StatusOK)
 			apitest.RequireTaken(t, "a person makes the parked child wait", rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+child,
 				map[string]any{"blocked_by": []string{blocker}}), http.StatusOK)
-			for _, want := range []apitest.MatrixWant{apitest.WantDenied("STATUS_WRITE_NOT_PERMITTED"), apitest.WantAllowed()} {
+			for _, want := range []apitest.CallWant{apitest.CallRefused("STATUS_WRITE_NOT_PERMITTED"), apitest.CallTaken()} {
 				if want.Verdict == "allowed" {
 					testserver.SetChildStatusAsPerson(t, rig, blocker, "done")
 				}
@@ -258,8 +258,8 @@ func TestAReopenOfACancelledChildIsJudgedAsItsCall(t *testing.T) {
 	}), http.StatusOK)
 	for _, row := range []struct {
 		writer judgedManagementWriter
-		want   apitest.MatrixWant
-	}{{architect, apitest.WantDenied("STATUS_WRITE_NOT_PERMITTED")}, {person, apitest.WantAllowed()}} {
+		want   apitest.CallWant
+	}{{architect, apitest.CallRefused("STATUS_WRITE_NOT_PERMITTED")}, {person, apitest.CallTaken()}} {
 		reopen := map[string]any{"status": "in_progress"}
 		step, call := judgedIssueUpdate(t, row.writer, tree.Child, reopen, reopen)
 		if step.Verdict != row.want.Verdict || step.Code != row.want.Code {

@@ -81,8 +81,6 @@ var DocumentRowOfForTest = documentRowOf
 
 var DocumentSocketPathForTest = documentSocketPath
 
-const GapInputNotDeclaredForTest = gapInputNotDeclared
-
 type GateReaderFieldsForTest struct {
 	S *server
 }

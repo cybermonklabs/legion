@@ -12,7 +12,7 @@ import (
 )
 
 func TestCapabilityCarryUsesTheWritersStoredPullRequestAttribution(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "records")
+	fillWriteMatrixAlone(t, "records")
 	t.Parallel()
 	const ownRepo = "acme/matrix-records"
 	for _, row := range []struct {
@@ -29,38 +29,36 @@ func TestCapabilityCarryUsesTheWritersStoredPullRequestAttribution(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var calls atomic.Int64
-			family := capabilityMatrixFamilies["records"]
+			family := writeMatrixFamilies["records"]
 			family.options = func(t *testing.T) testserver.TestServerOptions { return matrixRecordsServers(t, &calls) }
-			rig := newCapabilityMatrixRig(t, family, "browser")
+			rig := newWriteMatrixRig(t, family, "browser")
 			issue := matrixRecord(matrixCarryResults)
-			for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-				head, previous, credited := apitest.FormerC, apitest.FormerA, ""
-				if row.readVia != "" {
-					credited = issue
-				}
-				if row.mixed {
-					head, previous = apitest.FormerB, apitest.FormerE
-					apitest.SeedExec(t, twin.Database, "the fork's current head", `insert into pull_request_heads
-						(repo, number, head_sha, state, issue_key, event_at)
-						values ($1, 80, $2, 'open', $3, now())`, ownRepo, apitest.FormerD, issue)
-					apitest.SeedExec(t, twin.Database, "the fork's former head", `insert into pull_request_former_heads
-						(repo, number, head_sha, event_at) values ($1, 80, $2, now())`, ownRepo, apitest.FormerA)
-				}
-				apitest.SeedExec(t, twin.Database, "the attributed pull request", `insert into pull_request_heads
-					(repo, number, head_sha, state, issue_key, read_via, event_at)
-					values ($1, 80, $2, $3, nullif($4, ''), nullif($5, ''), now())`,
-					row.repo, head, row.state, credited, row.readVia)
-				apitest.SeedExec(t, twin.Database, "the attributed pull request's former heads", `insert into pull_request_former_heads
-					(repo, number, head_sha, event_at) select $1, 80, unnest($2::text[]), now()`,
-					row.repo, []string{previous, apitest.FormerB})
-				if row.readVia == "" {
-					apitest.SeedExec(t, twin.Database, "the issue's linked pull request", `insert into issue_external_links
-						(issue_key, url, kind) values ($1, $2, 'url')`, issue, "https://github.com/"+row.repo+"/pull/80")
-				}
-				if row.ownHeldBoth {
-					apitest.SeedExec(t, twin.Database, "the issue repository's competing former head", `insert into pull_request_former_heads
-						(repo, number, head_sha, event_at) values ($1, 700, $2, now())`, ownRepo, apitest.FormerB)
-				}
+			head, previous, credited := apitest.FormerC, apitest.FormerA, ""
+			if row.readVia != "" {
+				credited = issue
+			}
+			if row.mixed {
+				head, previous = apitest.FormerB, apitest.FormerE
+				apitest.SeedExec(t, rig.Database, "the fork's current head", `insert into pull_request_heads
+					(repo, number, head_sha, state, issue_key, event_at)
+					values ($1, 80, $2, 'open', $3, now())`, ownRepo, apitest.FormerD, issue)
+				apitest.SeedExec(t, rig.Database, "the fork's former head", `insert into pull_request_former_heads
+					(repo, number, head_sha, event_at) values ($1, 80, $2, now())`, ownRepo, apitest.FormerA)
+			}
+			apitest.SeedExec(t, rig.Database, "the attributed pull request", `insert into pull_request_heads
+				(repo, number, head_sha, state, issue_key, read_via, event_at)
+				values ($1, 80, $2, $3, nullif($4, ''), nullif($5, ''), now())`,
+				row.repo, head, row.state, credited, row.readVia)
+			apitest.SeedExec(t, rig.Database, "the attributed pull request's former heads", `insert into pull_request_former_heads
+				(repo, number, head_sha, event_at) select $1, 80, unnest($2::text[]), now()`,
+				row.repo, []string{previous, apitest.FormerB})
+			if row.readVia == "" {
+				apitest.SeedExec(t, rig.Database, "the issue's linked pull request", `insert into issue_external_links
+					(issue_key, url, kind) values ($1, $2, 'url')`, issue, "https://github.com/"+row.repo+"/pull/80")
+			}
+			if row.ownHeldBoth {
+				apitest.SeedExec(t, rig.Database, "the issue repository's competing former head", `insert into pull_request_former_heads
+					(repo, number, head_sha, event_at) values ($1, 700, $2, now())`, ownRepo, apitest.FormerB)
 			}
 			targets := map[string]string{"issue": issue}
 			policy := map[string]any{"check": matrixCarryCheck, "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": apitest.CarryReason}
@@ -71,9 +69,9 @@ func TestCapabilityCarryUsesTheWritersStoredPullRequestAttribution(t *testing.T)
 			}
 			answer := apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response)
 			step := apitest.OneStep(t, row.name, answer)
-			want := apitest.WantAllowed()
+			want := apitest.CallTaken()
 			if row.denied {
-				want = apitest.WantDenied("CARRY_SOURCE_NOT_IN_PULL_REQUEST")
+				want = apitest.CallRefused("CARRY_SOURCE_NOT_IN_PULL_REQUEST")
 			}
 			if answer.Decision != want.Verdict || len(answer.Gaps) != 0 || step.Verdict != want.Verdict ||
 				step.Code != want.Code || step.Reason != "" || step.Input != "" ||
@@ -93,19 +91,17 @@ func TestCapabilityCarryUsesTheWritersStoredPullRequestAttribution(t *testing.T)
 			if got := calls.Load() - before; got != 0 {
 				t.Errorf("the stored carry capability and write made %d GitHub requests, want none", got)
 			}
-			for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-				wantRows := int64(0)
-				if twin == rig.Call && !row.denied {
-					wantRows = 1
-				}
-				if got := apitest.CountRows(t, twin.Database, `select count(*) from check_results
-					where issue_key = $1 and commit_sha = $2`, issue, apitest.FormerB); got != wantRows {
-					t.Errorf("the carry stored %d results, want %d", got, wantRows)
-				}
+			wantRows := int64(0)
+			if rig == rig.Call && !row.denied {
+				wantRows = 1
+			}
+			if got := apitest.CountRows(t, rig.Database, `select count(*) from check_results
+				where issue_key = $1 and commit_sha = $2`, issue, apitest.FormerB); got != wantRows {
+				t.Errorf("the carry stored %d results, want %d", got, wantRows)
 			}
 			if !row.denied {
 				var repo, from string
-				if err := rig.Call.Database.Pool.QueryRow(t.Context(), `select coalesce(commit_repo, ''), carried_from
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(commit_repo, ''), carried_from
 					from check_results where issue_key = $1 and commit_sha = $2`, issue, apitest.FormerB).Scan(&repo, &from); err != nil {
 					t.Fatalf("read the carried result: %v", err)
 				}

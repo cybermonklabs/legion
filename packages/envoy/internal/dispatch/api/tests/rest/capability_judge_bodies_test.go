@@ -107,7 +107,7 @@ func judgedStepPath(pattern, issue, document string) core.StepPathForTest {
 		case segments[index-1] == "artifacts":
 			values[name] = document
 		default:
-			values[name] = capabilityMissingID
+			values[name] = writeMissingID
 		}
 	}
 	return values

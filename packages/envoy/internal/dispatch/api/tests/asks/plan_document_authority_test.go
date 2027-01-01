@@ -155,7 +155,7 @@ func TestAWriteOfAHeldPlanIsJudgedAsItsCall(t *testing.T) {
 		apitest.OutsideTaskTakeBody(holder.Issue.Key, team, workflow.PlanCustody.ReadinessRevision, "acme/source", "planner")), http.StatusOK)
 
 	person, architect := source.Class("a person", testserver.TourPerson("alice")), source.Class("the holder's architect", holder.Worker(t, "session-architect"))
-	judged := func(name string, as apitest.CredentialClass, route, target string, body map[string]any, want apitest.MatrixWant, taken bool) {
+	judged := func(name string, as apitest.CredentialClass, route, target string, body map[string]any, want apitest.CallWant, taken bool) {
 		t.Helper()
 		step, call := source.JudgedStep(t, as, route, target, body)
 		if step.Verdict != want.Verdict || step.Reason != want.Reason || step.Code != want.Code {
@@ -172,30 +172,30 @@ func TestAWriteOfAHeldPlanIsJudgedAsItsCall(t *testing.T) {
 		deleteRoute, stateRoute = "DELETE /api/v2/comments/{id}", "PUT /api/v2/comments/{id}/state"
 	)
 	addition := map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "One more paragraph."}}}
-	forbidden := apitest.WantDenied("RUN_REPORT_FORBIDDEN")
-	forbiddenAtCall := apitest.WantRuleAtCallAnswering("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
+	forbidden := apitest.CallRefused("RUN_REPORT_FORBIDDEN")
+	forbiddenAtCall := apitest.CallAnswers(http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
 
 	judged("a deleted insertion in the plan", person, deleteRoute, suggestions[official.Slug+" "+inserted[0]], nil, forbiddenAtCall, false)
-	judged("a deleted insertion in the notes", person, deleteRoute, suggestions[notes.Slug+" "+inserted[0]], nil, apitest.WantRuleAtCall("INVALID_OP"), true)
+	judged("a deleted insertion in the notes", person, deleteRoute, suggestions[notes.Slug+" "+inserted[0]], nil, apitest.CallTakenOr("INVALID_OP"), true)
 	rejected, accepted := map[string]any{"state": "rejected"}, map[string]any{"state": "accepted"}
 	judged("a rejected insertion in the plan", person, stateRoute, suggestions[official.Slug+" "+inserted[1]], rejected, forbiddenAtCall, false)
-	judged("a rejected insertion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[1]], rejected, apitest.WantRuleAtCall("ANCHOR_ORPHANED"), true)
+	judged("a rejected insertion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[1]], rejected, apitest.CallTakenOr("ANCHOR_ORPHANED"), true)
 	judged("an accepted suggestion in the plan", person, stateRoute, suggestions[official.Slug+" "+inserted[2]], accepted, forbidden, false)
-	judged("an accepted suggestion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[2]], accepted, apitest.WantRuleAtCall("ANCHOR_ORPHANED"), true)
-	judged("an accepted suggestion in the plan", architect, stateRoute, suggestions[official.Slug+" "+inserted[3]], accepted, apitest.WantRuleAtCall("ANCHOR_ORPHANED"), true)
+	judged("an accepted suggestion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[2]], accepted, apitest.CallTakenOr("ANCHOR_ORPHANED"), true)
+	judged("an accepted suggestion in the plan", architect, stateRoute, suggestions[official.Slug+" "+inserted[3]], accepted, apitest.CallTakenOr("ANCHOR_ORPHANED"), true)
 
 	judged("an edit of the plan", person, editRoute, official.ID, addition, forbidden, false)
 	judged("an edit of the selected document", person, editRoute, selected.ID, addition, forbidden, false)
-	judged("an edit of the notes", person, editRoute, notes.ID, addition, apitest.WantRuleAtCall("TARGET_NOT_FOUND"), true)
-	judged("an edit of the plan", architect, editRoute, official.ID, addition, apitest.WantRuleAtCall("TARGET_NOT_FOUND"), true)
+	judged("an edit of the notes", person, editRoute, notes.ID, addition, apitest.CallTakenOr("TARGET_NOT_FOUND"), true)
+	judged("an edit of the plan", architect, editRoute, official.ID, addition, apitest.CallTakenOr("TARGET_NOT_FOUND"), true)
 
 	replacement := map[string]any{"name": "plan.md", "content": "A replaced plan.\n", "precondition": apitest.UploadBase(t, source.Handler, official.ID)}
 	judged("a replaced plan", person, uploadRoute, source.Issue.Key, replacement, forbidden, false)
-	judged("a replaced plan", architect, uploadRoute, source.Issue.Key, replacement, apitest.WantRuleAtCall("PRECONDITION_FAILED"), true)
+	judged("a replaced plan", architect, uploadRoute, source.Issue.Key, replacement, apitest.CallTakenOr("PRECONDITION_FAILED"), true)
 
 	empty, written := map[string]any{"name": "plan.md", "content": ""}, map[string]any{"name": "plan.md", "content": "The holder's own plan.\n"}
-	judged("a new empty plan", person, uploadRoute, holder.Issue.Key, empty, apitest.WantDenied("ARTIFACT_ROLE_NAME"), false)
+	judged("a new empty plan", person, uploadRoute, holder.Issue.Key, empty, apitest.CallRefused("ARTIFACT_ROLE_NAME"), false)
 	judged("a new plan", person, uploadRoute, holder.Issue.Key, written, forbidden, false)
-	judged("a new empty document", person, uploadRoute, holder.Issue.Key, map[string]any{"name": "notes.md", "content": ""}, apitest.WantAllowed(), true)
-	judged("a new plan", architect, uploadRoute, holder.Issue.Key, written, apitest.WantRuleAtCall("INVALID_MARKDOWN"), true)
+	judged("a new empty document", person, uploadRoute, holder.Issue.Key, map[string]any{"name": "notes.md", "content": ""}, apitest.CallTaken(), true)
+	judged("a new plan", architect, uploadRoute, holder.Issue.Key, written, apitest.CallTakenOr("INVALID_MARKDOWN"), true)
 }

@@ -225,9 +225,9 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 }
 
 func TestAStatusChangeDryRunIsJudgedByTheCloseChecksAsItsWriteAnswersThem(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "issues")
+	fillWriteMatrixAlone(t, "issues")
 	t.Parallel()
-	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["issues"], "person-broker")
+	rig := newWriteMatrixRig(t, writeMatrixFamilies["issues"], "person-broker")
 	for _, row := range []issuePatchRow{
 		{name: "a dry run whose repository moves the basis of its checks", issue: matrixUnruledIssue(matrixUnruledBasisMoves),
 			body:    map[string]any{"status": "done", "dry_run": true, "repo": matrixElsewhereRepo},
@@ -258,41 +258,39 @@ type unsettledCloseRow struct {
 	ahead *int
 }
 
-func newUnsettledMatrixRig(t *testing.T) capabilityMatrixRig {
+func newUnsettledMatrixRig(t *testing.T) writeMatrixRig {
 	t.Helper()
-	family := capabilityMatrixFamilies["issues"]
+	family := writeMatrixFamilies["issues"]
 	serving := family.options
 	family.options = func(t *testing.T) testserver.TestServerOptions {
 		options := serving(t)
 		options.Settle, options.BrowserPeers = apitest.PastTheRun, true
 		return options
 	}
-	return newCapabilityMatrixRig(t, family, "person-broker")
+	return newWriteMatrixRig(t, family, "person-broker")
 }
 
-func (row unsettledCloseRow) Run(t *testing.T, rig capabilityMatrixRig) {
+func (row unsettledCloseRow) Run(t *testing.T, rig writeMatrixRig) {
 	t.Helper()
 	var sequences []int
-	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-		read := func() model.Issue {
-			answer := twin.Serve(rig.class.Request(t, http.MethodGet, "/api/v1/issues/"+row.issue, nil))
-			apitest.RequireTaken(t, row.name+": read "+row.issue, answer, http.StatusOK)
-			return apitest.DecodeBody[model.Issue](t, answer)
-		}
-		if row.edit != "" {
-			apitest.WriteBrowserDocument(t, twin.Deps.Docs.(*docs.Service), read().PrimaryArtifactID, row.edit)
-			testwait.Until(t, row.name+": the row of the settlement that "+row.issue+" owes", func() (bool, bool) {
-				var owed bool
-				if err := twin.Database.Pool.QueryRow(t.Context(), `
-					select exists (select from doc_settlements_pending p join artifacts a on a.id = p.artifact_id where a.issue_key = $1)
-				`, row.issue).Scan(&owed); err != nil {
-					t.Fatalf("%s: read the settlement that %s owes: %v", row.name, row.issue, err)
-				}
-				return owed, owed
-			})
-		}
-		sequences = append(sequences, read().LastSeq)
+	read := func() model.Issue {
+		answer := rig.Serve(rig.class.Request(t, http.MethodGet, "/api/v1/issues/"+row.issue, nil))
+		apitest.RequireTaken(t, row.name+": read "+row.issue, answer, http.StatusOK)
+		return apitest.DecodeBody[model.Issue](t, answer)
 	}
+	if row.edit != "" {
+		apitest.WriteBrowserDocument(t, rig.Deps.Docs.(*docs.Service), read().PrimaryArtifactID, row.edit)
+		testwait.Until(t, row.name+": the row of the settlement that "+row.issue+" owes", func() (bool, bool) {
+			var owed bool
+			if err := rig.Database.Pool.QueryRow(t.Context(), `
+				select exists (select from doc_settlements_pending p join artifacts a on a.id = p.artifact_id where a.issue_key = $1)
+			`, row.issue).Scan(&owed); err != nil {
+				t.Fatalf("%s: read the settlement that %s owes: %v", row.name, row.issue, err)
+			}
+			return owed, owed
+		})
+	}
+	sequences = append(sequences, read().LastSeq)
 	if sequences[0] != sequences[1] {
 		t.Fatalf("%s: %s stands at sequence %d where it is checked and %d where it is called, want one", row.name, row.issue, sequences[0], sequences[1])
 	}
@@ -305,7 +303,7 @@ func (row unsettledCloseRow) Run(t *testing.T, rig capabilityMatrixRig) {
 const unsettledEdit = "An edit no version holds yet.\n"
 
 func TestAnUpdateThatClosesAtOrPastTheCurrentSequenceIsJudgedAtCall(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "issues")
+	fillWriteMatrixAlone(t, "issues")
 	t.Parallel()
 	const changed, moves = "ISSUE_CHANGED", "ISSUE_CLOSE_BASIS_CHANGED"
 	rig := newUnsettledMatrixRig(t)
@@ -334,7 +332,7 @@ func TestAnUpdateThatClosesAtOrPastTheCurrentSequenceIsJudgedAtCall(t *testing.T
 }
 
 func TestAStatusChangeToDoneAtTheCurrentSequenceIsJudgedAtCall(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "issues")
+	fillWriteMatrixAlone(t, "issues")
 	t.Parallel()
 	const changed, conflict = "ISSUE_CHANGED", "PARENT_STATUS_CONFLICT"
 	rig := newUnsettledMatrixRig(t)
@@ -357,7 +355,7 @@ func TestAStatusChangeToDoneAtTheCurrentSequenceIsJudgedAtCall(t *testing.T) {
 }
 
 func TestACloseThatOwesASettlementIsJudgedAtCallForTheAskItMayOpen(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "issues")
+	fillWriteMatrixAlone(t, "issues")
 	t.Parallel()
 	const firstAsk = `:::ask{#first-ask urgency="low" multiple="false"}` + "\nWhich key do we rotate first?\n:::\n"
 	for _, body := range []map[string]any{{"status": "done"}, {"status": "done", "include_children": true}} {
@@ -369,7 +367,7 @@ func TestACloseThatOwesASettlementIsJudgedAtCallForTheAskItMayOpen(t *testing.T)
 			rig := newUnsettledMatrixRig(t)
 			row.Run(t, rig)
 			var states []string
-			if err := rig.Call.Database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(state), '{}') from asks where issue_key = $1`, row.issue).Scan(&states); err != nil {
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(state), '{}') from asks where issue_key = $1`, row.issue).Scan(&states); err != nil {
 				t.Fatalf("%s with %v: read the asks of %s: %v", row.name, body, row.issue, err)
 			}
 			want := []string{}
@@ -384,9 +382,9 @@ func TestACloseThatOwesASettlementIsJudgedAtCallForTheAskItMayOpen(t *testing.T)
 }
 
 func TestACloseThatNamesAParentIsRefusedForTheParentByItsJudgeAndItsCall(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "issues")
+	fillWriteMatrixAlone(t, "issues")
 	t.Parallel()
-	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["issues"], "person-broker")
+	rig := newWriteMatrixRig(t, writeMatrixFamilies["issues"], "person-broker")
 	for _, each := range []struct {
 		name, issue string
 		parent      any
@@ -422,10 +420,10 @@ type issuePatchRow struct {
 	refusal               string
 }
 
-func (row issuePatchRow) Run(t *testing.T, rig capabilityMatrixRig) {
+func (row issuePatchRow) Run(t *testing.T, rig writeMatrixRig) {
 	t.Helper()
 	verdict := row.judged(t, rig)
-	call := rig.Call.Serve(rig.class.Request(t, http.MethodPatch, "/api/v2/issues/"+row.issue, row.body))
+	call := rig.Serve(rig.class.Request(t, http.MethodPatch, "/api/v2/issues/"+row.issue, row.body))
 	if verdict.Verdict != row.verdict || verdict.Code != row.code || string(verdict.Reason) != row.reason {
 		t.Errorf("%s: the step is %+v, want %s %s %s; its call answered %d %s", row.name, verdict, row.verdict, row.reason, row.code, call.Code, call.Body)
 		return
@@ -438,25 +436,25 @@ func (row issuePatchRow) Run(t *testing.T, rig capabilityMatrixRig) {
 	}
 }
 
-func (row issuePatchRow) judged(t *testing.T, rig capabilityMatrixRig) core.CapabilityStepAnswerForTest {
+func (row issuePatchRow) judged(t *testing.T, rig writeMatrixRig) core.CapabilityStepAnswerForTest {
 	t.Helper()
 	ctx := t.Context()
 	var capability *http.Request
 	api.WithAPIVersionForTest(core.ApiV2ForTest, func(_ http.ResponseWriter, r *http.Request) { capability = r })(
 		httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, apitest.CapabilityChecksPath, nil))
-	tx, err := rig.Check.Database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := rig.Database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatalf("%s: begin the check's transaction: %v", row.name, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	caller, err := testserver.CheckCaller(rig.Check.Served, rig.class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, nil))
+	caller, err := testserver.CheckCaller(rig.Served, rig.class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, nil))
 	if err == nil {
 		caller, err = core.RuleCallerWithViewerForTest(caller, ctx, tx)
 	}
 	if err != nil {
 		t.Fatalf("%s: resolve the caller: %v", row.name, err)
 	}
-	routes := api.ServerRoutesForTest(rig.Check.Served)
+	routes := api.ServerRoutesForTest(rig.Served)
 	index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
 		return route.Method+" "+route.Pattern == "PATCH /api/v2/issues/{key}"
 	})
@@ -468,7 +466,7 @@ func (row issuePatchRow) judged(t *testing.T, rig capabilityMatrixRig) core.Capa
 		t.Fatalf("%s: encode the body: %v", row.name, err)
 	}
 	step := *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: &routes[index], Path: routes[index].Pattern, Values: core.StepPathForTest{"key": row.issue}, Body: body})
-	verdict, err := api.ServerJudgeStepForTest(rig.Check.Served, ctx, tx, capability, caller, step, core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[routes[index].Method+" "+routes[index].Pattern]))
+	verdict, err := api.ServerJudgeStepForTest(rig.Served, ctx, tx, capability, caller, step, core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[routes[index].Method+" "+routes[index].Pattern]))
 	if err != nil {
 		t.Fatalf("%s: judgeStep failed: %v", row.name, err)
 	}
@@ -476,12 +474,12 @@ func (row issuePatchRow) judged(t *testing.T, rig capabilityMatrixRig) core.Capa
 }
 
 func TestACommentDocumentPathInputIsDeclared(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "comments")
+	fillWriteMatrixAlone(t, "comments")
 	t.Parallel()
-	matrix := newCapabilityMatrixRig(t, capabilityMatrixFamilies["comments"], "person-broker")
-	rig, writer := matrix.CapabilityRig, matrix.class
+	matrix := newWriteMatrixRig(t, writeMatrixFamilies["comments"], "person-broker")
+	rig, writer := matrix.WriteRig, matrix.class
 	var document string
-	if err := rig.Check.Database.Pool.QueryRow(t.Context(), matrixProjectDocumentID).Scan(&document); err != nil {
+	if err := rig.Database.Pool.QueryRow(t.Context(), matrixProjectDocumentID).Scan(&document); err != nil {
 		t.Fatalf("read the project document's id: %v", err)
 	}
 	issue := matrixCommentsIssue(matrixCommentedIssue)

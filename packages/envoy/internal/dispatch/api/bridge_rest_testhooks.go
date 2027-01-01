@@ -63,8 +63,6 @@ type DrainingWriterFieldsForTest struct {
 
 var EncodeOpenAPISpecForTest = encodeOpenAPISpec
 
-const GapRouteNotChosenForTest = gapRouteNotChosen
-
 func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
 
 func InvocationRefusalWriterBodyForTest(v *invocationRefusalWriter) []byte { return v.body }

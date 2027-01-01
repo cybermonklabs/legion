@@ -29,14 +29,14 @@ type leftOutDrive struct {
 }
 
 func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
-	fixture := fillCapabilityMatrixAlone(t, "asks", "comments", "documents", "messages", "records")
+	fixture := fillWriteMatrixAlone(t, "asks", "comments", "documents", "messages", "records")
 	t.Parallel()
 	rig, session := newHiddenPairRig(t, fixture, "person-broker")
 	contract, checks := testserver.NewTourContract(t), testserver.TableRoute(t, "POST "+apitest.CapabilityChecksPath)
 	covered := map[string][]string{}
 	for _, drive := range leftOutDrives(t, rig) {
 		method, pattern, _ := strings.Cut(drive.route, " ")
-		route := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), method, pattern)
+		route := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Served), method, pattern)
 		state, _ := drive.body["state"].(string)
 		covered[drive.route+" "+state] = append(append(covered[drive.route+" "+state], drive.defers...), drive.prose...)
 		class := session
@@ -64,7 +64,7 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 			t.Run(drive.route+"/"+state+"/"+member, func(t *testing.T) {
 				without := step(t, member)
 				advice := testserver.DirectStepAdvice(t, rig.Check, class, without).Step
-				call := rig.Call.Serve(class.Request(t, method, *api.PlannedStepPathForTest(&without), json.RawMessage(*api.PlannedStepBodyForTest(&without))))
+				call := rig.Serve(class.Request(t, method, *api.PlannedStepPathForTest(&without), json.RawMessage(*api.PlannedStepBodyForTest(&without))))
 				if call.Code < http.StatusBadRequest || call.Code >= http.StatusInternalServerError {
 					t.Fatalf("the call without %s answered %d %s, want a refusal", member, call.Code, call.Body)
 				}
@@ -92,7 +92,7 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 	}
 	for name := range core.JudgedRoutesForTest {
 		method, pattern, _ := strings.Cut(name, " ")
-		body := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), method, pattern).Body
+		body := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Served), method, pattern).Body
 		arms := body.Arms
 		if arms == nil {
 			arms = map[string]reflect.Type{"": reflect.TypeOf(body.Type)}
@@ -161,28 +161,28 @@ func requiredArgumentTests() []func(*testing.T) {
 
 func TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires1(t *testing.T) {
 	families := requiredArgumentFamilies(t)
-	fixture := fillCapabilityMatrixAlone(t, families...)
+	fixture := fillWriteMatrixAlone(t, families...)
 	t.Parallel()
 	requireNoCommandAllowedWithoutARequiredArgument(t, fixture, families)
 }
 
 func TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires2(t *testing.T) {
 	families := requiredArgumentFamilies(t)
-	fixture := fillCapabilityMatrixAlone(t, families...)
+	fixture := fillWriteMatrixAlone(t, families...)
 	t.Parallel()
 	requireNoCommandAllowedWithoutARequiredArgument(t, fixture, families)
 }
 
 func TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires3(t *testing.T) {
 	families := requiredArgumentFamilies(t)
-	fixture := fillCapabilityMatrixAlone(t, families...)
+	fixture := fillWriteMatrixAlone(t, families...)
 	t.Parallel()
 	requireNoCommandAllowedWithoutARequiredArgument(t, fixture, families)
 }
 
 func TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires4(t *testing.T) {
 	families := requiredArgumentFamilies(t)
-	fixture := fillCapabilityMatrixAlone(t, families...)
+	fixture := fillWriteMatrixAlone(t, families...)
 	t.Parallel()
 	requireNoCommandAllowedWithoutARequiredArgument(t, fixture, families)
 }
@@ -192,7 +192,7 @@ func requiredArgumentFamilies(t *testing.T) []string {
 	tests := requiredArgumentTests()
 	lane := laneOf(t, tests)
 	var asked []string
-	for index, name := range slices.Sorted(maps.Keys(capabilityMatrixFamilies)) {
+	for index, name := range slices.Sorted(maps.Keys(writeMatrixFamilies)) {
 		if index%len(tests) == lane {
 			asked = append(asked, name)
 		}
@@ -206,7 +206,7 @@ func requireNoCommandAllowedWithoutARequiredArgument(t *testing.T, fixture store
 	t.Helper()
 	rig, session := newHiddenPairRig(t, fixture, "person-broker")
 	leftOut := map[string]map[string]bool{}
-	for _, action := range api.ServerGoingV2ForTest(rig.Check.Served).Actions() {
+	for _, action := range api.ServerGoingV2ForTest(rig.Served).Actions() {
 		var inPath []string
 		judged := false
 		for _, route := range action.Routes {
@@ -226,9 +226,9 @@ func requireNoCommandAllowedWithoutARequiredArgument(t *testing.T, fixture store
 		}
 	}
 	classes := []apitest.CredentialClass{session, rig.Class(t, "browser")}
-	for _, name := range slices.Sorted(maps.Keys(capabilityMatrixFamilies)) {
+	for _, name := range slices.Sorted(maps.Keys(writeMatrixFamilies)) {
 		asks := slices.Contains(asked, name)
-		for _, each := range capabilityMatrixFamilies[name].cases {
+		for _, each := range writeMatrixFamilies[name].cases {
 			if len(leftOut[each.tool]) == 0 {
 				continue
 			}
@@ -285,17 +285,17 @@ func requiredMembers(body reflect.Type) []string {
 	return required
 }
 
-func leftOutDrives(t *testing.T, rig testserver.CapabilityRig) []leftOutDrive {
+func leftOutDrives(t *testing.T, rig testserver.WriteRig) []leftOutDrive {
 	t.Helper()
 	read := func(sql string) string {
 		t.Helper()
 		var id string
-		if err := rig.Check.Database.Pool.QueryRow(t.Context(), sql).Scan(&id); err != nil {
+		if err := rig.Database.Pool.QueryRow(t.Context(), sql).Scan(&id); err != nil {
 			t.Fatalf("%s: %v", sql, err)
 		}
 		return id
 	}
-	issue := core.StepPathForTest{"key": apitest.CapabilityTitled}
+	issue := core.StepPathForTest{"key": apitest.WriteIssueTitled}
 	ask := core.StepPathForTest{"id": read(matrixAskBy(matrixAskReword)["ask"])}
 	document := core.StepPathForTest{"id": read(matrixProjectDocumentID)}
 	recorded := core.StepPathForTest{"key": matrixUnlinked(matrixUnlinkedChecks)}
@@ -317,9 +317,9 @@ func leftOutDrives(t *testing.T, rig testserver.CapabilityRig) []leftOutDrive {
 		{route: "PATCH /api/v2/issues/{key}", values: issue, body: map[string]any{"status": "in_progress", "include_children": true},
 			defers: []string{"status"}},
 		{route: "PATCH /api/v2/issues/{key}", values: issue, defers: []string{"advances_revision"}, refused: "ADVANCES_INPUT",
-			body: map[string]any{"advances": []any{capabilityMissingID, apitest.CapabilityPrivateComment}, "advances_revision": 0}},
+			body: map[string]any{"advances": []any{writeMissingID, apitest.WriteCommentPrivate}, "advances_revision": 0}},
 		{route: "PATCH /api/v2/issues/{key}", values: issue, defers: []string{"expected_sequence"}, refused: "STATUS_WRITE_NOT_PERMITTED",
-			body: map[string]any{"check_admission": true, "expected_sequence": json.Number(read(`select last_seq::text from issues where key = '` + apitest.CapabilityTitled + `'`))}},
+			body: map[string]any{"check_admission": true, "expected_sequence": json.Number(read(`select last_seq::text from issues where key = '` + apitest.WriteIssueTitled + `'`))}},
 		{route: "POST /api/v2/issues", defers: []string{"components.reason"},
 			body: map[string]any{"project": apitest.BrokerTestProject, "title": "Left out", "force": true,
 				"components": map[string]any{"mode": "none", "reason": "A chore."}}},
@@ -354,7 +354,7 @@ func leftOutDrives(t *testing.T, rig testserver.CapabilityRig) []leftOutDrive {
 		{route: "POST /api/v2/projects", body: map[string]any{"key": "LEFTOUT", "name": "Left out"}, defers: []string{"key"}, prose: []string{"name"}},
 		{route: "POST /api/v2/projects", class: "shared-agent", defers: []string{"default_assignee"},
 			body: map[string]any{"key": "LEFTOWNER", "name": "Left out", "default_assignee": matrixRecordsAssignee,
-				"actor": map[string]any{"kind": "session", "id": apitest.CapabilityActingSession}}},
+				"actor": map[string]any{"kind": "session", "id": apitest.WriteActingSession}}},
 		{route: "POST /api/v2/issues/{key}/handoffs", values: issue, body: map[string]any{"phase": "implement", "body": `{"note":"done"}`},
 			defers: []string{"phase"}, prose: []string{"body"}},
 		{route: "POST /api/v2/issues/{key}/lenses", values: core.StepPathForTest{"key": matrixRecord(matrixLenses)},

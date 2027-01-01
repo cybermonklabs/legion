@@ -29,7 +29,7 @@ func TestAFoldBesideDesignGatesIsJudgedAsItsCall(t *testing.T) {
 				"status": "done", "folded_into": core.LegionProjectOfForTest(rig.Issue.Key) + "-99999", "fold_reason": "Another issue carries the work.",
 				"expected_sequence": 1, "design_gates": gates,
 			})
-			want := apitest.WantDenied("INVALID_ISSUE")
+			want := apitest.CallRefused("INVALID_ISSUE")
 			if step.Verdict != want.Verdict || step.Code != want.Code || !strings.Contains(step.Message, "design_gates") {
 				t.Fatalf("the step is %+v, want %s for the gates beside the fold; its call answered %d %s", step, want, call.Status, call.Body)
 			}
@@ -40,41 +40,39 @@ func TestAFoldBesideDesignGatesIsJudgedAsItsCall(t *testing.T) {
 
 func TestAReopenThatReadsWhatANewerBuildWroteIsDecidedAtTheCall(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	browser, session := rig.Class(t, "browser"), rig.Class(t, "person-broker")
-	newer := apitest.MatrixWant{Verdict: "at-call", Reason: "RULE_AT_CALL", Code: "DOC_NEWER_CONTENT", Status: http.StatusConflict}
+	newer := apitest.CallWant{Verdict: "at-call", Reason: "RULE_AT_CALL", Code: "DOC_NEWER_CONTENT", Status: http.StatusConflict}
 	for _, row := range []struct {
 		name                       string
 		approved, requested, newer bool
-		want                       apitest.MatrixWant
+		want                       apitest.CallWant
 	}{
 		{name: "an approved document that a newer build then wrote", approved: true, newer: true, want: newer},
 		{name: "a document whose approval is asked for, that a newer build then wrote", requested: true, newer: true, want: newer},
-		{name: "an approved document that this build then wrote", approved: true, want: apitest.WantAllowed()},
-		{name: "a document that a newer build wrote and nobody approved", newer: true, want: apitest.WantAllowed()},
+		{name: "an approved document that this build then wrote", approved: true, want: apitest.CallTaken()},
+		{name: "a document that a newer build wrote and nobody approved", newer: true, want: apitest.CallTaken()},
 	} {
 		var key string
-		for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-			serve := func(what string, class apitest.CredentialClass, method, path string, body any, status int) *httptest.ResponseRecorder {
-				t.Helper()
-				response := twin.Serve(class.Request(t, method, path, body))
-				apitest.RequireTaken(t, row.name+": "+what, response, status)
-				return response
-			}
-			issue := apitest.CreatedIssue(t, row.name, serve("file the issue", browser, http.MethodPost, "/api/v1/issues",
-				map[string]any{"project": apitest.BrokerTestProject, "title": row.name, "spec": "The first text.\n", "force": true}, http.StatusCreated))
-			key = issue.Key
-			if row.approved {
-				serve("approve its document", browser, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews",
-					map[string]any{"state": "approved"}, http.StatusCreated)
-			}
-			if row.requested {
-				serve("ask for its document's approval", session, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
-					map[string]any{"summary": "The first text is ready."}, http.StatusCreated)
-			}
-			serve("close it", browser, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, http.StatusOK)
-			apitest.InsertDeclaredVersion(t, twin.Database, issue.PrimaryArtifactID, 2, "The second text.\n", apitest.DeclaredVariant{Name: row.name, Unknown: row.newer})
+		serve := func(what string, class apitest.CredentialClass, method, path string, body any, status int) *httptest.ResponseRecorder {
+			t.Helper()
+			response := rig.Serve(class.Request(t, method, path, body))
+			apitest.RequireTaken(t, row.name+": "+what, response, status)
+			return response
 		}
+		issue := apitest.CreatedIssue(t, row.name, serve("file the issue", browser, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": apitest.BrokerTestProject, "title": row.name, "spec": "The first text.\n", "force": true}, http.StatusCreated))
+		key = issue.Key
+		if row.approved {
+			serve("approve its document", browser, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews",
+				map[string]any{"state": "approved"}, http.StatusCreated)
+		}
+		if row.requested {
+			serve("ask for its document's approval", session, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+				map[string]any{"summary": "The first text is ready."}, http.StatusCreated)
+		}
+		serve("close it", browser, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, http.StatusOK)
+		apitest.InsertDeclaredVersion(t, rig.Database, issue.PrimaryArtifactID, 2, "The second text.\n", apitest.DeclaredVariant{Name: row.name, Unknown: row.newer})
 		targets, policy := map[string]string{"issue": key}, map[string]any{"status": "todo"}
 		step := apitest.OneStep(t, row.name, rig.Ask(t, session, "dispatch_issue_update", targets, policy).Answer)
 		if step.Verdict != row.want.Verdict || step.Reason != row.want.Reason || step.Code != row.want.Code {
@@ -89,10 +87,10 @@ func TestAnApprovalBesideAPlanThatANewerBuildWroteIsDecidedAtTheCall(t *testing.
 	for _, row := range []struct {
 		name  string
 		newer bool
-		want  apitest.MatrixWant
+		want  apitest.CallWant
 	}{
-		{name: "a plan that a newer build wrote", newer: true, want: apitest.WantRuleAtCallAnswering("DOC_NEWER_CONTENT", http.StatusConflict)},
-		{name: "a plan that this build wrote", want: apitest.WantAllowed()},
+		{name: "a plan that a newer build wrote", newer: true, want: apitest.CallAnswers(http.StatusConflict, "DOC_NEWER_CONTENT")},
+		{name: "a plan that this build wrote", want: apitest.CallTaken()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)

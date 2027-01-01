@@ -815,7 +815,7 @@ func TestAServiceTokenGetsAdviceButStillCannotWrite(t *testing.T) {
 		map[string]any{"body": "Private service-token comment."}, apitest.BrokerTestPerson)
 	f.rig.MakePrivate(t)
 	apitest.RequireTaken(t, "the owner reads the private issue", f.rig.AsPerson(t, http.MethodGet, "/api/v1/issues/"+private, nil), http.StatusOK)
-	rig := testserver.CapabilityRig{Check: f.rig.BrokerTokenRig, Call: f.rig.BrokerTokenRig}
+	rig := testserver.WriteRig{Check: f.rig.BrokerTokenRig, Call: f.rig.BrokerTokenRig}
 	const renamed = "Renamed by a service token"
 	for _, service := range []string{judgeFixtureService, publisherFixtureService} {
 		class, refusal := f.Class(service), serviceTokenRefusal(t, f.rig.Served, service)
@@ -855,7 +855,7 @@ func TestAServiceTokenGetsAdviceButStillCannotWrite(t *testing.T) {
 			})
 			t.Run("hidden-and-missing-reply-to-only", func(t *testing.T) {
 				var answers [2]string
-				for i, replyTo := range []string{privateComment.ID, capabilityMissingID} {
+				for i, replyTo := range []string{privateComment.ID, writeMissingID} {
 					answered := rig.Ask(t, class, "dispatch_comment", nil,
 						map[string]any{"reply_to": replyTo})
 					requireReplyOnEachRoute(t, "reply_to-only advice", answered.Answer,

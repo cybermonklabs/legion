@@ -462,9 +462,9 @@ func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			const blockBound = 20
 			clock := newResultRetryClock()
-			rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{Clock: clock, DeferBlockIndexBlocks: blockBound})
+			rig := testserver.NewWriteRig(t, testserver.TestServerOptions{Clock: clock, DeferBlockIndexBlocks: blockBound})
 			caller := rig.Class(t, "browser")
-			owner := "/api/v1/issues/" + apitest.CapabilityTitled
+			owner := "/api/v1/issues/" + apitest.WriteIssueTitled
 			documents := make(map[*testserver.BrokerTokenRig]string)
 			for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
 				uploads := resultIndexUploadHandler(t, twin, caller)
@@ -472,11 +472,11 @@ func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
 				documents[twin] = document
 				apitest.RequireIndexedAt(t, twin.Database, document, 1)
 				if carry {
-					apitest.WriteHeadOf(t, twin.Database, "acme/result-index", 701, apitest.CapabilityTitled, apitest.PrEventOf("opened", apitest.FormerA, 0))
-					source := twin.Serve(caller.Request(t, http.MethodPost, "/api/v2/issues/"+apitest.CapabilityTitled+"/results",
+					apitest.WriteHeadOf(t, twin.Database, "acme/result-index", 701, apitest.WriteIssueTitled, apitest.PrEventOf("opened", apitest.FormerA, 0))
+					source := twin.Serve(caller.Request(t, http.MethodPost, "/api/v2/issues/"+apitest.WriteIssueTitled+"/results",
 						apitest.ResultBody("k1", "pass", apitest.FormerA, nil)))
 					apitest.RequireTaken(t, "record the carry's source pass", source, http.StatusCreated)
-					apitest.WriteHeadOf(t, twin.Database, "acme/result-index", 701, apitest.CapabilityTitled, apitest.PushOf(apitest.FormerA, apitest.NewHeadCommit, 10))
+					apitest.WriteHeadOf(t, twin.Database, "acme/result-index", 701, apitest.WriteIssueTitled, apitest.PushOf(apitest.FormerA, apitest.NewHeadCommit, 10))
 				}
 				apitest.UploadDocument(t, uploads, owner, "verification.md", siblingChecks)
 				apitest.RequireIndexedAt(t, twin.Database, document, 2)
@@ -486,7 +486,7 @@ func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
 					t.Fatalf("block index stands at v%d, want it owed", *indexed)
 				}
 			}
-			ref := "dispatch://" + apitest.CapabilityTitled + "/artifact/verification-md#b-k1@v3"
+			ref := "dispatch://" + apitest.WriteIssueTitled + "/artifact/verification-md#b-k1@v3"
 			body := apitest.ResultBody(ref, "pass", apitest.NewHeadCommit, nil)
 			delete(body, "role")
 			if carry {
@@ -494,8 +494,8 @@ func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
 					"check": ref, "commit": apitest.NewHeadCommit, "carried_from": apitest.FormerA, "reason": apitest.CarryReason,
 				}
 			}
-			path := strings.ReplaceAll(route, "{key}", apitest.CapabilityTitled)
-			answer := rig.Ask(t, caller, "dispatch_result", map[string]string{"issue": apitest.CapabilityTitled}, body).Answer
+			path := strings.ReplaceAll(route, "{key}", apitest.WriteIssueTitled)
+			answer := rig.Ask(t, caller, "dispatch_result", map[string]string{"issue": apitest.WriteIssueTitled}, body).Answer
 			step := apitest.OneStep(t, name, answer)
 			if answer.Decision != "at-call" || len(answer.Gaps) != 0 ||
 				step.Method != http.MethodPost || step.Route != route || step.Path != path ||
@@ -527,7 +527,7 @@ func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
 			var rows int
 			if err := rig.Call.Database.Pool.QueryRow(t.Context(), `select count(*) from check_results
 				where issue_key = $1 and check_artifact_id = $2 and commit_sha = $3`,
-				apitest.CapabilityTitled, documents[rig.Call], apitest.NewHeadCommit).Scan(&rows); err != nil || rows != 1 {
+				apitest.WriteIssueTitled, documents[rig.Call], apitest.NewHeadCommit).Scan(&rows); err != nil || rows != 1 {
 				t.Errorf("the retried write stored %d result rows at the new commit (%v), want one", rows, err)
 			}
 		})
@@ -537,13 +537,13 @@ func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
 func TestCapabilityDeniesAHiddenCheckWithAnOwedIndex(t *testing.T) {
 	t.Parallel()
 	const blockBound = 20
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockBound})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockBound})
 	browser := rig.Class(t, "browser")
 	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
 		testserver.SeedMember(t, twin.Database, twin.Deps, apitest.UnlistedPerson, string(model.MemberFull), "")
 		apitest.SeedExec(t, twin.Database, "the recording issue's private parent",
-			`update issues set parent_key = $2 where key = $1`, apitest.CapabilityTitled, apitest.CapabilityPrivateIssue)
-		owner := "/api/v1/issues/" + apitest.CapabilityPrivateIssue
+			`update issues set parent_key = $2 where key = $1`, apitest.WriteIssueTitled, apitest.WriteIssuePrivate)
+		owner := "/api/v1/issues/" + apitest.WriteIssuePrivate
 		uploads := resultIndexUploadHandler(t, twin, browser)
 		document := apitest.UploadDocument(t, uploads, owner, "verification.md", siblingChecks).Artifact.ID
 		apitest.RequireIndexedAt(t, twin.Database, document, 1)
@@ -563,7 +563,7 @@ func TestCapabilityDeniesAHiddenCheckWithAnOwedIndex(t *testing.T) {
 	lost := apitest.CredentialClass{Name: "project-scoped-lost", Session: apitest.BrokerTestSession, Request: func(t *testing.T, method, path string, body any) *http.Request {
 		return holder.Presenting(t, method, path, "lost", body)
 	}}
-	ref := "dispatch://" + apitest.CapabilityPrivateIssue + "/artifact/verification-md#b-k1@v2"
+	ref := "dispatch://" + apitest.WriteIssuePrivate + "/artifact/verification-md#b-k1@v2"
 	for _, row := range []struct {
 		name, route string
 		body        map[string]any
@@ -575,19 +575,19 @@ func TestCapabilityDeniesAHiddenCheckWithAnOwedIndex(t *testing.T) {
 	} {
 		delete(row.body, "role")
 		t.Run(row.name, func(t *testing.T) {
-			targets := map[string]string{"issue": apitest.CapabilityTitled}
+			targets := map[string]string{"issue": apitest.WriteIssueTitled}
 			visible := rig.Ask(t, browser, "dispatch_result", targets, row.body).Answer
 			step := apitest.OneStep(t, row.name, visible)
 			if visible.Decision != "at-call" || len(visible.Gaps) != 0 ||
 				step.Method != http.MethodPost || step.Route != row.route ||
-				step.Path != strings.ReplaceAll(row.route, "{key}", apitest.CapabilityTitled) ||
+				step.Path != strings.ReplaceAll(row.route, "{key}", apitest.WriteIssueTitled) ||
 				step.Verdict != "at-call" || step.Reason != "RULE_AT_CALL" || step.Code != "BLOCK_INDEX_OWED" {
 				t.Errorf("readable parent's owed index: %+v, want at-call RULE_AT_CALL BLOCK_INDEX_OWED", visible)
 			}
 			for _, caller := range []apitest.CredentialClass{hidden, limited, lost} {
 				answer := rig.Ask(t, caller, "dispatch_result", targets, row.body).Answer
 				call := rig.Call.Serve(caller.Request(t, http.MethodPost,
-					strings.ReplaceAll(row.route, "{key}", apitest.CapabilityTitled), row.body))
+					strings.ReplaceAll(row.route, "{key}", apitest.WriteIssueTitled), row.body))
 				if code, _ := testserver.RefusalOf(t, call); call.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
 					t.Errorf("the %s caller's call of a hidden check: status=%d body=%s, want 400 UNKNOWN_CHECK", caller.Name, call.Code, call.Body)
 				}

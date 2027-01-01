@@ -132,7 +132,7 @@ func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
 	daemon := rig.Class("the project's daemon", rig.Daemon)
 	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
 	contract, route := testserver.NewTourContract(t), rig.RequireMounted(t, http.MethodPatch, "/issues/{key}")
-	judged := func(state string, want apitest.MatrixWant) {
+	judged := func(state string, want apitest.CallWant) {
 		t.Helper()
 		var sequence int64
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, key).Scan(&sequence); err != nil {
@@ -153,9 +153,9 @@ func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
 			t.Errorf("%s: the call was refused %+v, want %s with the step's words %q", state, refusal, want.Code, step.Message)
 		}
 	}
-	judged("an issue whose blocker is open", apitest.WantDenied("ISSUE_CHANGED"))
+	judged("an issue whose blocker is open", apitest.CallRefused("ISSUE_CHANGED"))
 	testserver.WriteRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
-	judged("an issue whose blocker is closed", apitest.WantAllowed())
+	judged("an issue whose blocker is closed", apitest.CallTaken())
 }
 
 func TestCheckedAdmissionStatusWriteRefusesAReopenedBlockerAndReplaysItsReceipt(t *testing.T) {

@@ -30,11 +30,11 @@ import (
 
 func TestTheCapabilityRouteNamesNoDeclarationForAToolTheCatalogueLeavesOut(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	writer := rig.Class(t, "person-broker")
 	for _, command := range []string{"dispatch_review", "dispatch_finding", "dispatch_no_such_tool"} {
 		t.Run(command, func(t *testing.T) {
-			answer := rig.Ask(t, writer, command, map[string]string{"issue": apitest.CapabilityTitled}, nil).Answer
+			answer := rig.Ask(t, writer, command, map[string]string{"issue": apitest.WriteIssueTitled}, nil).Answer
 			if answer.Command != command || answer.Decision != "at-call" || answer.Steps == nil || len(answer.Steps) != 0 ||
 				len(answer.Gaps) != 1 || answer.Gaps[0].Reason != "NO_DECLARATION" || answer.Gaps[0].Input != command || answer.Gaps[0].Message == "" {
 				t.Fatalf("%s answered %+v, want decision at-call, no step and one NO_DECLARATION gap naming the command", command, answer)
@@ -45,13 +45,13 @@ func TestTheCapabilityRouteNamesNoDeclarationForAToolTheCatalogueLeavesOut(t *te
 
 func TestTheReasonOfAnIssueUpdateIsAnInputNoStepReads(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	writer := rig.Class(t, "person-broker")
-	targets, policy := titleUpdate(apitest.CapabilityTitled, "Renamed with a reason")
+	targets, policy := titleUpdate(apitest.WriteIssueTitled, "Renamed with a reason")
 	policy["reason"] = "the old title was wrong"
 	answer := rig.Ask(t, writer, "dispatch_issue_update", targets, policy).Answer
 	step := apitest.OneStep(t, "a title update with a reason", answer)
-	if step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+apitest.CapabilityTitled || step.Verdict != "allowed" {
+	if step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+apitest.WriteIssueTitled || step.Verdict != "allowed" {
 		t.Errorf("the title update's step is %+v, want PATCH /api/v2/issues/{key} at its path, allowed", step)
 	}
 	if answer.Decision != "at-call" || len(answer.Gaps) != 1 || answer.Gaps[0].Reason != "INPUT_NOT_DECLARED" || answer.Gaps[0].Input != "reason" {
@@ -60,7 +60,7 @@ func TestTheReasonOfAnIssueUpdateIsAnInputNoStepReads(t *testing.T) {
 	requirePairedWithCall(t, "a title update with a reason", step, rig.MakeCall(t, writer, "dispatch_issue_update", callArguments(targets, policy), nil))
 
 	t.Run("an argument the tool does not declare", func(t *testing.T) {
-		targets, policy := titleUpdate(apitest.CapabilityTitled, "Renamed with a colour")
+		targets, policy := titleUpdate(apitest.WriteIssueTitled, "Renamed with a colour")
 		policy["colour"] = "blue"
 		answer := rig.Ask(t, writer, "dispatch_issue_update", targets, policy).Answer
 		if answer.Decision != "at-call" || !slices.ContainsFunc(answer.Gaps, func(gap apitest.CapabilityGapForTest) bool {
@@ -73,9 +73,9 @@ func TestTheReasonOfAnIssueUpdateIsAnInputNoStepReads(t *testing.T) {
 
 func TestAReadOnlyTokenIsDeniedEachWriteStep(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	reader := rig.Class(t, "read-only-broker")
-	targets, policy := titleUpdate(apitest.CapabilityTitled, "Renamed by a reader")
+	targets, policy := titleUpdate(apitest.WriteIssueTitled, "Renamed by a reader")
 	answer := rig.Ask(t, reader, "dispatch_issue_update", targets, policy).Answer
 	step := apitest.OneStep(t, "a reader's title update", answer)
 	if step.Verdict != "denied" || step.Code != "READ_ONLY_TOKEN" || answer.Decision != "denied" {
@@ -84,13 +84,11 @@ func TestAReadOnlyTokenIsDeniedEachWriteStep(t *testing.T) {
 	requirePairedWithCall(t, "a reader's title update", step, rig.MakeCall(t, reader, "dispatch_issue_update", callArguments(targets, policy), nil))
 }
 
-func deployCapabilityCaller(t *testing.T, rig testserver.CapabilityRig) apitest.CredentialClass {
+func deployCapabilityCaller(t *testing.T, rig testserver.WriteRig) apitest.CredentialClass {
 	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
 	const token = "capability-deploys-only"
-	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-		twin.Broker.Says(token, apitest.DeploysOnlyToken(caller.Jkt))
-	}
+	rig.Broker.Says(token, apitest.DeploysOnlyToken(caller.Jkt))
 	return apitest.CredentialClass{Name: "deploys-only", Session: apitest.DeploysTokenSession,
 		Request: func(t *testing.T, method, path string, body any) *http.Request {
 			return caller.Presenting(t, method, path, token, body)
@@ -99,32 +97,32 @@ func deployCapabilityCaller(t *testing.T, rig testserver.CapabilityRig) apitest.
 
 func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
 	caller := deployCapabilityCaller(t, rig)
 	browser := rig.Class(t, "browser")
-	documentResponse := rig.Check.Serve(browser.Request(t, http.MethodPost, "/api/v1/projects/"+apitest.PrivateTestProject+"/artifacts",
+	documentResponse := rig.Serve(browser.Request(t, http.MethodPost, "/api/v1/projects/"+apitest.PrivateTestProject+"/artifacts",
 		map[string]any{"name": "Private advice document", "content": "A private project document."}))
 	apitest.RequireTaken(t, "create the hidden reply document", documentResponse, http.StatusCreated)
 	document := apitest.DecodeBody[apitest.UploadedArtifact](t, documentResponse).Artifact
-	commentResponse := rig.Check.Serve(browser.Request(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
+	commentResponse := rig.Serve(browser.Request(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
 		map[string]any{"body": "A private document comment."}))
 	apitest.RequireTaken(t, "create the hidden document comment", commentResponse, http.StatusCreated)
 	documentComment := apitest.DecodeBody[model.Comment](t, commentResponse).ID
 	snapshot := func() string {
 		t.Helper()
 		var state string
-		if err := rig.Check.Database.Pool.QueryRow(t.Context(), `
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
 			select jsonb_build_object(
 				'issue', (select to_jsonb(i) from issues i where key = $1),
 				'events', (select coalesce(jsonb_agg(to_jsonb(e) - 'published_at' - 'published_destinations' order by id), '[]'::jsonb)
-					from events e where issue_key = $1))::text`, apitest.CapabilityTitled).Scan(&state); err != nil {
+					from events e where issue_key = $1))::text`, apitest.WriteIssueTitled).Scan(&state); err != nil {
 			t.Fatalf("read the requested issue and its domain events: %v", err)
 		}
 		return state
 	}
 	before := snapshot()
 	const key = "deploy-advice-runs-no-title-update"
-	targets, policy := titleUpdate(apitest.CapabilityTitled, "A title advice must not write")
+	targets, policy := titleUpdate(apitest.WriteIssueTitled, "A title advice must not write")
 	keyedCaller := caller
 	keyedCaller.Request = func(t *testing.T, method, path string, body any) *http.Request {
 		request := caller.Request(t, method, path, body)
@@ -145,7 +143,7 @@ func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		if answered.Answer.Decision != "denied" || len(answered.Answer.Gaps) != 0 ||
-			step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+apitest.CapabilityTitled ||
+			step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+apitest.WriteIssueTitled ||
 			step.Verdict != "denied" || step.Code != "DEPLOYS_ONLY_TOKEN" || step.Reason != "" ||
 			call.Status != http.StatusForbidden || call.Code != step.Code || step.Message != refusal.Error {
 			t.Errorf("deploy advice %+v, twin PATCH %d %s; want denied DEPLOYS_ONLY_TOKEN in the write's words",
@@ -155,13 +153,13 @@ func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
 	if after := snapshot(); after != before {
 		t.Errorf("advice changed the requested issue or its domain events:\nbefore %s\nafter %s", before, after)
 	}
-	if held := apitest.CountRows(t, rig.Check.Database, `select count(*) from request_keys where idempotency_key = $1`, key); held != 0 {
+	if held := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, key); held != 0 {
 		t.Errorf("deploy advice stored %d request-key rows, want none", held)
 	}
 
 	t.Run("private-and-missing-issue", func(t *testing.T) {
 		var answers []string
-		for _, issue := range []string{apitest.CapabilityPrivateIssue, apitest.MissingIssue} {
+		for _, issue := range []string{apitest.WriteIssuePrivate, apitest.MissingIssue} {
 			targets, policy := titleUpdate(issue, "A title advice must not write")
 			answered := rig.Ask(t, caller, "dispatch_issue_update", targets, policy)
 			step := apitest.OneStep(t, issue, answered.Answer)
@@ -189,13 +187,13 @@ func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
 		}
 	})
 
-	for _, hiddenReply := range []struct{ name, id string }{{"issue", apitest.CapabilityPrivateComment}, {"document", documentComment}} {
+	for _, hiddenReply := range []struct{ name, id string }{{"issue", apitest.WriteCommentPrivate}, {"document", documentComment}} {
 		t.Run("reply-to-only/"+hiddenReply.name, func(t *testing.T) {
 			var answers []string
-			for _, replyTo := range []string{hiddenReply.id, capabilityMissingID} {
+			for _, replyTo := range []string{hiddenReply.id, writeMissingID} {
 				answered := rig.Ask(t, caller, "dispatch_comment", nil, map[string]any{"reply_to": replyTo})
 				answers = append(answers, strings.ReplaceAll(answered.Response.Body.String(), replyTo, "<supplied-comment>"))
-				selected := rig.Ask(t, caller, "dispatch_comment", map[string]string{"issue": apitest.CapabilityTitled}, map[string]any{"reply_to": replyTo})
+				selected := rig.Ask(t, caller, "dispatch_comment", map[string]string{"issue": apitest.WriteIssueTitled}, map[string]any{"reply_to": replyTo})
 				step := apitest.OneStep(t, "a reply with an explicitly selected issue", selected.Answer)
 				if selected.Answer.Decision != "denied" || len(selected.Answer.Gaps) != 0 ||
 					step.Method != http.MethodPost || step.Route != "/api/v2/issues/{key}/comments" ||
@@ -208,7 +206,7 @@ func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
 			if answers[0] != answers[1] {
 				t.Errorf("hidden and missing reply_to-only answers differ:\n%s\n%s", answers[0], answers[1])
 			}
-			for _, hidden := range []string{apitest.CapabilityPrivateIssue, apitest.PrivateTestProject, "Private work", document.ID, document.Name} {
+			for _, hidden := range []string{apitest.WriteIssuePrivate, apitest.PrivateTestProject, "Private work", document.ID, document.Name} {
 				if strings.Contains(answers[0], hidden) {
 					t.Errorf("reply_to-only advice disclosed %q: %s", hidden, answers[0])
 				}
@@ -219,22 +217,22 @@ func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
 
 func TestABodyPastItsRoutesBoundIsJudgedAsItsCall(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	f := newJudgeDispatchFixture(t)
-	serviceRig := testserver.CapabilityRig{Check: f.rig.BrokerTokenRig, Call: f.rig.BrokerTokenRig}
+	serviceRig := testserver.WriteRig{Check: f.rig.BrokerTokenRig, Call: f.rig.BrokerTokenRig}
 	serviceIssue := f.rig.Issue(t, apitest.BrokerTestProject, "A service token's oversized title update", nil)
 	title := strings.Repeat("<", int(core.MaxJSONRequestBytesForTest)/len(`\u003c`)+1)
-	tooLarge := apitest.MatrixWant{Verdict: "at-call", Reason: "INPUT_REFUSED", Code: "REQUEST_TOO_LARGE", Status: http.StatusRequestEntityTooLarge}
+	tooLarge := apitest.CallWant{Verdict: "at-call", Reason: "INPUT_REFUSED", Code: "REQUEST_TOO_LARGE", Status: http.StatusRequestEntityTooLarge}
 	for _, row := range []struct {
-		rig   testserver.CapabilityRig
+		rig   testserver.WriteRig
 		class apitest.CredentialClass
 		issue string
-		want  apitest.MatrixWant
+		want  apitest.CallWant
 	}{
-		{rig, rig.Class(t, "person-broker"), apitest.CapabilityTitled, tooLarge},
-		{rig, rig.Class(t, "read-only-broker"), apitest.CapabilityTitled, tooLarge},
-		{rig, rig.Class(t, "project-scoped"), apitest.CapabilityPrivateIssue, tooLarge},
-		{serviceRig, f.Class(judgeFixtureService), serviceIssue, apitest.MatrixWant{Verdict: "denied", Code: "UNAUTHORIZED", Status: http.StatusUnauthorized}},
+		{rig, rig.Class(t, "person-broker"), apitest.WriteIssueTitled, tooLarge},
+		{rig, rig.Class(t, "read-only-broker"), apitest.WriteIssueTitled, tooLarge},
+		{rig, rig.Class(t, "project-scoped"), apitest.WriteIssuePrivate, tooLarge},
+		{serviceRig, f.Class(judgeFixtureService), serviceIssue, apitest.CallWant{Code: "UNAUTHORIZED", Status: http.StatusUnauthorized}},
 		{serviceRig, f.Class(publisherFixtureService), serviceIssue, tooLarge},
 	} {
 		t.Run(row.class.Name, func(t *testing.T) {
@@ -249,7 +247,7 @@ func TestABodyPastItsRoutesBoundIsJudgedAsItsCall(t *testing.T) {
 			request := class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, nil)
 			request.Body, request.ContentLength = io.NopCloser(&unescaped), int64(unescaped.Len())
 			request.Header.Set("Content-Type", "application/json")
-			response := row.rig.Check.Serve(request)
+			response := row.rig.Serve(request)
 			if response.Code != http.StatusOK {
 				t.Fatalf("the check answered %d %s, want 200", response.Code, response.Body)
 			}
@@ -270,9 +268,9 @@ func TestABodyPastItsRoutesBoundIsJudgedAsItsCall(t *testing.T) {
 
 func TestAClientsOwnStepListChangesNoVerdict(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	writer := rig.Class(t, "person-broker")
-	targets, policy := titleUpdate(apitest.CapabilityPriorityTwo, "Renamed with a step list")
+	targets, policy := titleUpdate(apitest.WriteIssuePriorityTwo, "Renamed with a step list")
 	policy["priority"] = 0
 	plain := apitest.CapabilityRequest(writer, "dispatch_issue_update", targets, policy)
 	listed := apitest.CapabilityRequest(writer, "dispatch_issue_update", targets, policy)
@@ -285,15 +283,13 @@ func TestAClientsOwnStepListChangesNoVerdict(t *testing.T) {
 
 func TestThePriorityZeroRuleReadsTheStoredPriority(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	writer := rig.Class(t, "person-broker")
 	controller := testserver.NewBrokerCaller(t)
 	controllerAnswer := apitest.LiveNamedToken(controller.Jkt)
-	controllerAnswer.Session = apitest.CapabilityControllerSession
-	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-		twin.Broker.Says("controller", controllerAnswer)
-	}
-	controlling := apitest.CredentialClass{Name: "controller", Session: apitest.CapabilityControllerSession, Request: func(t *testing.T, method, path string, body any) *http.Request {
+	controllerAnswer.Session = apitest.WriteControllerSession
+	rig.Broker.Says("controller", controllerAnswer)
+	controlling := apitest.CredentialClass{Name: "controller", Session: apitest.WriteControllerSession, Request: func(t *testing.T, method, path string, body any) *http.Request {
 		return controller.Presenting(t, method, path, "controller", body)
 	}}
 	for _, row := range []struct {
@@ -303,9 +299,9 @@ func TestThePriorityZeroRuleReadsTheStoredPriority(t *testing.T) {
 		verdict string
 		code    string
 	}{
-		{"own priority 0", writer, apitest.CapabilityOwnP0, "allowed", ""},
-		{"own priority 2", writer, apitest.CapabilityPriorityTwo, "denied", "OAUTH_SCOPE_REQUIRED"},
-		{"the project's controller", controlling, apitest.CapabilityControlled, "allowed", ""},
+		{"own priority 0", writer, apitest.WriteIssueOwnP0, "allowed", ""},
+		{"own priority 2", writer, apitest.WriteIssuePriorityTwo, "denied", "OAUTH_SCOPE_REQUIRED"},
+		{"the project's controller", controlling, apitest.WriteIssueControlled, "allowed", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			targets, policy := map[string]string{"issue": row.issue}, map[string]any{"priority": 0}
@@ -320,7 +316,7 @@ func TestThePriorityZeroRuleReadsTheStoredPriority(t *testing.T) {
 
 func TestAnUnreadableTargetIsAtCallAndToldNothingMore(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	writer := rig.Class(t, "person-broker")
 	unreadable := func(t *testing.T, command string, targets map[string]string, policy map[string]any) string {
 		t.Helper()
@@ -332,12 +328,12 @@ func TestAnUnreadableTargetIsAtCallAndToldNothingMore(t *testing.T) {
 		return answered.Response.Body.String()
 	}
 	t.Run("an issue the writer may not read and a missing key", func(t *testing.T) {
-		private := unreadable(t, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityPrivateIssue}, map[string]any{"title": "Renamed unseen"})
+		private := unreadable(t, "dispatch_issue_update", map[string]string{"issue": apitest.WriteIssuePrivate}, map[string]any{"title": "Renamed unseen"})
 		missing := unreadable(t, "dispatch_issue_update", map[string]string{"issue": apitest.MissingIssue}, map[string]any{"title": "Renamed unseen"})
 		if private != missing {
 			t.Errorf("the private issue answered %s and the missing key %s, want the same bytes", private, missing)
 		}
-		for _, told := range []string{apitest.CapabilityPrivateIssue, apitest.PrivateTestProject, "Private work"} {
+		for _, told := range []string{apitest.WriteIssuePrivate, apitest.PrivateTestProject, "Private work"} {
 			if strings.Contains(private, told) {
 				t.Errorf("the answer about an unreadable issue tells %q: %s", told, private)
 			}
@@ -348,7 +344,7 @@ func TestAnUnreadableTargetIsAtCallAndToldNothingMore(t *testing.T) {
 	})
 	t.Run("an ask and a comment of the private project", func(t *testing.T) {
 		var ask string
-		if err := rig.Check.Database.Pool.QueryRow(t.Context(), `select id::text from asks where issue_key = $1`, apitest.CapabilityPrivateIssue).Scan(&ask); err != nil {
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from asks where issue_key = $1`, apitest.WriteIssuePrivate).Scan(&ask); err != nil {
 			t.Fatalf("read the private ask: %v", err)
 		}
 		for _, row := range []struct {
@@ -356,17 +352,17 @@ func TestAnUnreadableTargetIsAtCallAndToldNothingMore(t *testing.T) {
 			policy                map[string]any
 		}{
 			{"dispatch_edit_ask", "ask", ask, map[string]any{"question": "Edited unseen"}},
-			{"dispatch_delete_comment", "comment", apitest.CapabilityPrivateComment, nil},
+			{"dispatch_delete_comment", "comment", apitest.WriteCommentPrivate, nil},
 		} {
 			held := rig.Ask(t, writer, row.command, map[string]string{row.target: row.held}, row.policy)
-			missing := rig.Ask(t, writer, row.command, map[string]string{row.target: capabilityMissingID}, row.policy)
+			missing := rig.Ask(t, writer, row.command, map[string]string{row.target: writeMissingID}, row.policy)
 			if held.Response.Body.String() != missing.Response.Body.String() {
 				t.Errorf("%s of the private %s answered %s and of an id no row holds %s, want the same bytes", row.command, row.target, held.Response.Body, missing.Response.Body)
 			}
 		}
 	})
 	t.Run("comment prefixes", func(t *testing.T) {
-		ambiguous := apitest.OneStep(t, "an ambiguous comment prefix", rig.Ask(t, writer, "dispatch_delete_comment", map[string]string{"comment": apitest.CapabilityCommentPrefix}, nil).Answer)
+		ambiguous := apitest.OneStep(t, "an ambiguous comment prefix", rig.Ask(t, writer, "dispatch_delete_comment", map[string]string{"comment": apitest.WriteCommentPrefix}, nil).Answer)
 		if ambiguous.Verdict != "denied" || ambiguous.Code != "ID_AMBIGUOUS" {
 			t.Errorf("a comment prefix two comments share answered %+v, want denied ID_AMBIGUOUS", ambiguous)
 		}
@@ -376,12 +372,12 @@ func TestAnUnreadableTargetIsAtCallAndToldNothingMore(t *testing.T) {
 
 func TestAPrivateIssueAndAMissingKeyAnswerAlike(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	for _, row := range []struct{ class, code string }{{"project-scoped", "PROJECT_SCOPE"}, {"results-only", "RESULTS_ONLY_TOKEN"}} {
 		t.Run(row.class, func(t *testing.T) {
 			class := rig.Class(t, row.class)
 			var steps []apitest.CapabilityStepForTest
-			for _, issue := range []string{apitest.CapabilityPrivateIssue, apitest.MissingIssue} {
+			for _, issue := range []string{apitest.WriteIssuePrivate, apitest.MissingIssue} {
 				targets, policy := titleUpdate(issue, "Renamed out of scope")
 				step := apitest.OneStep(t, issue, rig.Ask(t, class, "dispatch_issue_update", targets, policy).Answer)
 				call := rig.MakeCall(t, class, "dispatch_issue_update", callArguments(targets, policy), nil)
@@ -406,16 +402,16 @@ func TestAPrivateIssueAndAMissingKeyAnswerAlike(t *testing.T) {
 func TestAnIdempotencyKeyOnACapabilityCheckStoresNothing(t *testing.T) {
 	t.Parallel()
 	cacheClock := clocktest.New(time.Now())
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{}, func(options *ciphertoken.Options) { options.Now = cacheClock.Now })
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{}, func(options *ciphertoken.Options) { options.Now = cacheClock.Now })
 	caller := testserver.NewBrokerCaller(t)
 	answer := apitest.ConsentedToken(caller.Jkt, model.ScopePerson)
 	answer.ExpiresAt = cacheClock.Now().Add(time.Hour).Unix()
-	rig.Check.Broker.Says("keyed", answer)
+	rig.Broker.Says("keyed", answer)
 	class := apitest.CredentialClass{Name: "keyed", Session: apitest.BrokerTestSession, Request: func(t *testing.T, method, path string, body any) *http.Request {
 		return caller.Presenting(t, method, path, "keyed", body)
 	}}
 	const key = "a-capability-check-key"
-	body := apitest.CapabilityRequest(class, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityKeyedPriority}, map[string]any{"priority": 0})
+	body := apitest.CapabilityRequest(class, "dispatch_issue_update", map[string]string{"issue": apitest.WriteIssueKeyed}, map[string]any{"priority": 0})
 	headers := http.Header{"Idempotency-Key": {`"` + key + `"`}}
 	var verdicts []string
 	for range 2 {
@@ -426,23 +422,23 @@ func TestAnIdempotencyKeyOnACapabilityCheckStoresNothing(t *testing.T) {
 		}
 		verdicts = append(verdicts, apitest.OneStep(t, "a keyed check", answered.Answer).Verdict)
 		answer.Scope = model.ScopePerson + " " + model.ScopeP0
-		rig.Check.Broker.Says("keyed", answer)
+		rig.Broker.Says("keyed", answer)
 		cacheClock.Set(cacheClock.Now().Add(time.Duration(*answer.ValidFor) * time.Second))
 	}
 	if !slices.Equal(verdicts, []string{"denied", "allowed"}) {
 		t.Errorf("the two keyed checks answered %v, want denied then allowed once the token holds p0", verdicts)
 	}
-	if held := apitest.CountRows(t, rig.Check.Database, `select count(*) from request_keys where idempotency_key = $1`, key); held != 0 {
+	if held := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, key); held != 0 {
 		t.Errorf("the request keys hold %d rows for the check's key, want none", held)
 	}
 }
 
 func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
 	for _, class := range append(slices.Clone(rig.Classes), deployCapabilityCaller(t, rig)) {
 		t.Run(class.Name, func(t *testing.T) {
-			targets, policy := titleUpdate(apitest.CapabilityTitled, "Renamed by the "+class.Name+" check")
+			targets, policy := titleUpdate(apitest.WriteIssueTitled, "Renamed by the "+class.Name+" check")
 			step := apitest.OneStep(t, class.Name, rig.TracedAsk(t, class, "dispatch_issue_update", targets, policy))
 			if step.Verdict != "at-call" {
 				requirePairedWithCall(t, class.Name, step, rig.MakeCall(t, class, "dispatch_issue_update", callArguments(targets, policy), nil))
@@ -452,7 +448,7 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 }
 
 func TestEveryReadOfACloseCheckRunsInOneReadOnlyTransaction(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "issues")
+	fillWriteMatrixAlone(t, "issues")
 	t.Parallel()
 	for _, row := range []unsettledCloseRow{
 		{ahead: new(0), issuePatchRow: issuePatchRow{name: "close-current-sequence", issue: matrixIssue(matrixRenamed),
@@ -477,12 +473,10 @@ func TestEveryReadOfACloseCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 			rig := newUnsettledMatrixRig(t)
 			prepareCapabilityCloseTrace(t, rig, row)
 			if row.issue == matrixIssue(matrixCascadeParent) {
-				for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-					children := apitest.CountRows(t, twin.Database, `select count(*) from issues where key = $1 and parent_key = $2 and closed_at is null`,
-						matrixIssue(matrixCascadeChild), row.issue)
-					if children != 1 {
-						t.Fatalf("the status trace has %d open children, want its cascade child", children)
-					}
+				children := apitest.CountRows(t, rig.Database, `select count(*) from issues where key = $1 and parent_key = $2 and closed_at is null`,
+					matrixIssue(matrixCascadeChild), row.issue)
+				if children != 1 {
+					t.Fatalf("the status trace has %d open children, want its cascade child", children)
 				}
 			}
 			targets := map[string]string{"issue": row.issue}
@@ -492,18 +486,18 @@ func TestEveryReadOfACloseCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 				step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+row.issue {
 				t.Errorf("the close trace answered %+v, want %s %s %s at the issue's PATCH", answer, row.verdict, row.reason, row.code)
 			}
-			owed, err := docs.IssueOwesSettlement(t.Context(), rig.Check.Database.Pool, row.issue)
+			owed, err := docs.IssueOwesSettlement(t.Context(), rig.Database.Pool, row.issue)
 			if err != nil || owed != (row.edit != "") {
 				t.Fatalf("the check left settlement owed %t (%v), want %t", owed, err, row.edit != "")
 			}
 			call := rig.MakeCall(t, rig.class, "dispatch_issue_update", callArguments(targets, row.body), nil)
-			apitest.RequireStepAsCall(t, row.name, step, call, apitest.MatrixWant{})
+			apitest.RequireStepAsCall(t, row.name, step, call, apitest.CallWant{})
 			if call.Status != row.status || call.Code != row.refusal {
 				t.Errorf("the close call answered %d %s, want %d %s", call.Status, call.Body, row.status, row.refusal)
 			}
 			if row.issue == matrixIssue(matrixCascadeParent) {
 				for _, key := range []string{row.issue, matrixIssue(matrixCascadeChild)} {
-					read := rig.Call.Serve(rig.class.Request(t, http.MethodGet, "/api/v1/issues/"+key, nil))
+					read := rig.Serve(rig.class.Request(t, http.MethodGet, "/api/v1/issues/"+key, nil))
 					apitest.RequireTaken(t, "read the cascaded close", read, http.StatusOK)
 					if issue := apitest.DecodeBody[model.Issue](t, read); issue.ClosedAt == nil || issue.Status != "done" {
 						t.Errorf("the status call left %s at %s, want done", key, issue.Status)
@@ -531,7 +525,7 @@ func TestEveryReadOfACloseCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 				if statusChange {
 					row.body["include_children"] = true
 				}
-				want := apitest.MatrixWant{Verdict: "allowed", Status: http.StatusOK}
+				want := apitest.CallWant{Verdict: "allowed", Status: http.StatusOK}
 				if pending {
 					row.edit = firstAsk
 					want.Verdict, want.Code, want.Reason = "at-call", "DOCUMENT_UNLOADABLE", "RULE_AT_CALL"
@@ -546,10 +540,10 @@ func TestEveryReadOfACloseCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 				if answer.Decision != want.Verdict || len(answer.Gaps) != 0 || step.Verdict != want.Verdict || step.Code != want.Code || step.Reason != want.Reason {
 					t.Errorf("the first-ask trace answered %+v, want %s %s %s", answer, want.Verdict, want.Reason, want.Code)
 				}
-				if asks := apitest.CountRows(t, rig.Check.Database, `select count(*) from asks where issue_key = $1`, row.issue); asks != 0 {
+				if asks := apitest.CountRows(t, rig.Database, `select count(*) from asks where issue_key = $1`, row.issue); asks != 0 {
 					t.Fatalf("the check opened %d asks, want none before the call", asks)
 				}
-				owed, err := docs.IssueOwesSettlement(t.Context(), rig.Check.Database.Pool, row.issue)
+				owed, err := docs.IssueOwesSettlement(t.Context(), rig.Database.Pool, row.issue)
 				if err != nil || owed != pending {
 					t.Fatalf("the check left settlement owed %t (%v), want %t", owed, err, pending)
 				}
@@ -559,7 +553,7 @@ func TestEveryReadOfACloseCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 					t.Fatalf("the first-ask close answered %d %s, want 200", call.Status, call.Body)
 				}
 				var states []string
-				if err := rig.Call.Database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(state), '{}') from asks where issue_key = $1`, row.issue).Scan(&states); err != nil {
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(state), '{}') from asks where issue_key = $1`, row.issue).Scan(&states); err != nil {
 					t.Fatalf("read the settled ask: %v", err)
 				}
 				wantStates := []string{}
@@ -580,18 +574,18 @@ func TestEveryReadOfANoOpCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 		t.Run("readable-no-op/"+noOp.tool, func(t *testing.T) {
 			t.Parallel()
 			familyName := map[string]string{"dispatch_resolve_comment": "comments", "dispatch_resolve_ask": "asks", "dispatch_result": "records"}[noOp.tool]
-			family := capabilityMatrixFamilies[familyName]
+			family := writeMatrixFamilies[familyName]
 			var options testserver.TestServerOptions
 			if family.options != nil {
 				options = family.options(t)
 			}
 			issuer := apitest.NewServiceTokenIssuer(t)
-			options.Store = storetest.OpenFilled(t, capabilityMatrixFixture(t))
+			options.Store = storetest.OpenFilled(t, writeMatrixFixture(t))
 			options.Tracer, options.Oidc = apitest.RequestTracer{}, issuer.Verifier(t)
-			twin := testserver.NewCapabilityServingRig(t, options, false, apitest.ServeDelegationForTest)
+			twin := testserver.NewWriteServingRig(t, options, false, apitest.ServeDelegationForTest)
 			testserver.SeedMember(t, twin.Database, twin.Deps, apitest.UnlistedPerson, "full", "")
 			testserver.SeedMember(t, twin.Database, twin.Deps, apitest.UnreadableRowRestricted, string(model.MemberRestricted), "")
-			rig := testserver.CapabilityRig{Check: twin, Call: twin}
+			rig := testserver.WriteRig{Check: twin, Call: twin}
 			var readers []unreadableStateCaller
 			for _, caller := range unreadableStateOtherCallers(t, twin, issuer) {
 				if caller.readsOnlyItsConversations {
@@ -660,15 +654,15 @@ func TestEveryReadOfANoOpCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 
 func TestThePatchStillLocksTheControllerBindingItRechecks(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
 	controller := testserver.NewBrokerCaller(t)
 	answer := apitest.LiveNamedToken(controller.Jkt)
-	answer.Session = apitest.CapabilityControllerSession
-	rig.Check.Broker.Says("controller", answer)
+	answer.Session = apitest.WriteControllerSession
+	rig.Broker.Says("controller", answer)
 	trace := &apitest.RequestTrace{}
-	request := controller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+apitest.CapabilityControlled, "controller", map[string]any{"priority": 0})
+	request := controller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+apitest.WriteIssueControlled, "controller", map[string]any{"priority": 0})
 	request.Header.Set("Idempotency-Key", `"a-controllers-p0-patch"`)
-	response := rig.Check.Serve(request.WithContext(context.WithValue(request.Context(), apitest.RequestTraceKey{}, trace)))
+	response := rig.Serve(request.WithContext(context.WithValue(request.Context(), apitest.RequestTraceKey{}, trace)))
 	if response.Code != http.StatusOK {
 		t.Fatalf("the controller's P0 PATCH answered %d %s, want 200", response.Code, response.Body)
 	}
@@ -682,7 +676,7 @@ func TestThePatchStillLocksTheControllerBindingItRechecks(t *testing.T) {
 
 func TestACallValueTheToolSpecRefusesIsRefusedWithNoVerdict(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	contract := testserver.NewTourContract(t)
 	writer := rig.Class(t, "person-broker")
 	for _, row := range []struct {
@@ -690,16 +684,16 @@ func TestACallValueTheToolSpecRefusesIsRefusedWithNoVerdict(t *testing.T) {
 		body   map[string]any
 		naming string
 	}{
-		{"a declared argument of the wrong kind", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled}, map[string]any{"title": 5}), "title"},
-		{"a null that the argument may not be", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled}, map[string]any{"title": nil}),
+		{"a declared argument of the wrong kind", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.WriteIssueTitled}, map[string]any{"title": 5}), "title"},
+		{"a null that the argument may not be", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.WriteIssueTitled}, map[string]any{"title": nil}),
 			`argument "title" is null, which it may not be`},
-		{"a list with one item of the wrong kind", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled}, map[string]any{"labels": []any{"urgent", 5}}),
+		{"a list with one item of the wrong kind", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.WriteIssueTitled}, map[string]any{"labels": []any{"urgent", 5}}),
 			`argument "labels" item 1 must be a string`},
-		{"a nested object with a list of the wrong kind", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled},
+		{"a nested object with a list of the wrong kind", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.WriteIssueTitled},
 			map[string]any{"components": map[string]any{"mode": "explicit", "ids": "worker"}}),
 			`argument "components" holds no valid value: argument "ids" must be an array`},
-		{"a name in both targets and policy", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled}, map[string]any{"issue": apitest.CapabilityOwnP0, "title": "Two issues"}), "issue"},
-		{"actor in targets", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled, "actor": apitest.BrokerTestSession}, map[string]any{"title": "Named by two actors"}), "actor"},
+		{"a name in both targets and policy", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.WriteIssueTitled}, map[string]any{"issue": apitest.WriteIssueOwnP0, "title": "Two issues"}), "issue"},
+		{"actor in targets", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.WriteIssueTitled, "actor": apitest.BrokerTestSession}, map[string]any{"title": "Named by two actors"}), "actor"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := rig.Send(t, writer, row.body, nil).Response
@@ -717,7 +711,7 @@ func TestACallValueTheToolSpecRefusesIsRefusedWithNoVerdict(t *testing.T) {
 
 func TestACapabilityCheckRequiresACommandBeforeItPlansTheCall(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	contract := testserver.NewTourContract(t)
 	writer := rig.Class(t, "person-broker")
 	for _, row := range []struct {
@@ -727,7 +721,7 @@ func TestACapabilityCheckRequiresACommandBeforeItPlansTheCall(t *testing.T) {
 		text string
 	}{
 		{"an empty body", map[string]any{}, "INVALID_BODY", "command"},
-		{"a call with no command", map[string]any{"targets": map[string]string{"issue": apitest.CapabilityTitled}, "policy": map[string]any{"title": "Renamed by no command"}}, "INVALID_BODY", "command"},
+		{"a call with no command", map[string]any{"targets": map[string]string{"issue": apitest.WriteIssueTitled}, "policy": map[string]any{"title": "Renamed by no command"}}, "INVALID_BODY", "command"},
 		{"an empty command", map[string]any{"command": ""}, "INVALID_BODY", "command"},
 		{"a null command", map[string]any{"command": nil}, "INVALID_BODY", "command"},
 		{"no command and actor in targets", map[string]any{"targets": map[string]string{"actor": apitest.BrokerTestSession}}, "INVALID_BODY", "command"},
@@ -745,7 +739,7 @@ func TestACapabilityCheckRequiresACommandBeforeItPlansTheCall(t *testing.T) {
 	}
 	t.Run("a command path no binding holds", func(t *testing.T) {
 		const command = "issue no-such-command"
-		answered := rig.Ask(t, writer, command, map[string]string{"issue": apitest.CapabilityTitled}, nil)
+		answered := rig.Ask(t, writer, command, map[string]string{"issue": apitest.WriteIssueTitled}, nil)
 		contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: apitest.CapabilityChecksPath}}, answered.Response)
 		answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, answered.Response)
 		if answer.Command != command || answer.Decision != "at-call" || len(answer.Steps) != 0 ||
@@ -757,9 +751,9 @@ func TestACapabilityCheckRequiresACommandBeforeItPlansTheCall(t *testing.T) {
 
 func TestACallWithoutItsProseIsJudged(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	writer := rig.Class(t, "person-broker")
-	targets := map[string]string{"issue": apitest.CapabilityTitled}
+	targets := map[string]string{"issue": apitest.WriteIssueTitled}
 	step := apitest.OneStep(t, "a comment with no body", rig.Ask(t, writer, "dispatch_comment", targets, nil).Answer)
 	if step.Method != http.MethodPost || step.Route != "/api/v2/issues/{key}/comments" || step.Verdict != "allowed" {
 		t.Errorf("a comment with no body answered %+v, want POST /api/v2/issues/{key}/comments allowed", step)
@@ -770,8 +764,8 @@ func TestACallWithoutItsProseIsJudged(t *testing.T) {
 
 func TestALensCheckRefusesInvalidInputBeforeReadingItsNodes(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
-	missingLens := core.LensAddressForTest(capabilityMissingID)
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
+	missingLens := core.LensAddressForTest(writeMissingID)
 	otherActor := map[string]any{"kind": "session", "id": "ses-another-lens-writer"}
 	for _, row := range []struct {
 		name, class, code string
@@ -787,7 +781,7 @@ func TestALensCheckRefusesInvalidInputBeforeReadingItsNodes(t *testing.T) {
 			name:   "blank finding with missing triggered_by",
 			class:  "person-broker",
 			code:   "LENS_INPUT",
-			policy: map[string]any{"on": "dispatch://" + apitest.CapabilityTitled, "kind": "trade-off", "triggered_by": missingLens, "findings": []any{"   "}},
+			policy: map[string]any{"on": "dispatch://" + apitest.WriteIssueTitled, "kind": "trade-off", "triggered_by": missingLens, "findings": []any{"   "}},
 		},
 		{
 			name:   "actor mismatch with missing on",
@@ -805,7 +799,7 @@ func TestALensCheckRefusesInvalidInputBeforeReadingItsNodes(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			caller := rig.Class(t, row.class)
-			targets := map[string]string{"issue": apitest.CapabilityTitled}
+			targets := map[string]string{"issue": apitest.WriteIssueTitled}
 			answer := rig.Ask(t, caller, "dispatch_lens", targets, row.policy).Answer
 			step := apitest.OneStep(t, row.name, answer)
 			if answer.Decision != "denied" || step.Verdict != "denied" || step.Code != row.code {
@@ -820,14 +814,14 @@ func TestALensCheckRefusesInvalidInputBeforeReadingItsNodes(t *testing.T) {
 
 func TestABlankUploadPastTheRenderingBoundIsDenied(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	writer := rig.Class(t, "person-broker")
 	blankTooLarge := strings.Repeat("\u00a0\n\n", 16385)
 	for _, row := range []struct {
 		name    string
 		targets map[string]string
 	}{
-		{name: "issue-upload", targets: map[string]string{"issue": apitest.CapabilityTitled}},
+		{name: "issue-upload", targets: map[string]string{"issue": apitest.WriteIssueTitled}},
 		{name: "project-upload", targets: map[string]string{"project": apitest.BrokerTestProject}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -848,7 +842,7 @@ func TestABlankUploadPastTheRenderingBoundIsDenied(t *testing.T) {
 
 func TestARewordOfABlockAskIsDecidedAtTheCallByTheRoomInItsDocument(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	rig.Call = rig.Check
 	writer, browser := rig.Class(t, "person-broker"), rig.Class(t, "browser")
 	for _, row := range []struct {
@@ -863,13 +857,13 @@ func TestARewordOfABlockAskIsDecidedAtTheCallByTheRoomInItsDocument(t *testing.T
 			block := "\n\n:::ask{#" + row.block + " urgency=\"med\" multiple=\"false\"}\nWhich block has room for more words?\n:::\n"
 			prose := row.bytes - len(block)
 			words := (prose - 1) / len("word ")
-			created := rig.Check.Serve(browser.Request(t, http.MethodPost, "/api/v1/projects/"+apitest.BrokerTestProject+"/artifacts", map[string]any{
+			created := rig.Serve(browser.Request(t, http.MethodPost, "/api/v1/projects/"+apitest.BrokerTestProject+"/artifacts", map[string]any{
 				"name": row.block + ".md", "content": strings.Repeat("word ", words) + strings.Repeat("w", prose-words*len("word ")) + block,
 			}))
 			apitest.RequireTaken(t, "upload the document of the ask "+row.block, created, http.StatusCreated)
 			ask := testwait.Until(t, "the settlement to index the ask "+row.block, func() (string, bool) {
 				var id string
-				err := rig.Check.Database.Pool.QueryRow(t.Context(), `select id::text from asks where block_id = $1`, row.block).Scan(&id)
+				err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from asks where block_id = $1`, row.block).Scan(&id)
 				return id, err == nil
 			})
 			targets := map[string]string{"ask": ask}
@@ -887,7 +881,7 @@ func TestARewordOfABlockAskIsDecidedAtTheCallByTheRoomInItsDocument(t *testing.T
 
 func TestACheckKeepsEachNumberAsItsRequestWritesIt(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	contract := testserver.NewTourContract(t)
 	writer := rig.Class(t, "person-broker")
 	create := `"project":"` + apitest.BrokerTestProject + `","title":"Numbered","force":true,"priority":`
@@ -896,18 +890,18 @@ func TestACheckKeepsEachNumberAsItsRequestWritesIt(t *testing.T) {
 		{"priority 1e0", `{"command":"dispatch_issue","policy":{` + create + `1e0}}`, http.MethodPost, "/api/v2/issues", "/api/v2/issues", `{` + create + `1e0}`},
 		{"priority 1e999", `{"command":"dispatch_issue","policy":{` + create + `1e999}}`, http.MethodPost, "/api/v2/issues", "/api/v2/issues", `{` + create + `1e999}`},
 		{"priority 1, repeated as 1.0", `{"command":"dispatch_issue","policy":{` + create + `1,"priority":1.0}}`, http.MethodPost, "/api/v2/issues", "/api/v2/issues", `{` + create + `1,"priority":1.0}`},
-		{"expected_sequence 1.0", `{"command":"dispatch_issue_update","targets":{"issue":"` + apitest.CapabilityTitled + `"},"policy":{"title":"Numbered","expected_sequence":1.0}}`,
-			http.MethodPatch, "/api/v2/issues/{key}", "/api/v2/issues/" + apitest.CapabilityTitled, `{"title":"Numbered","expected_sequence":1.0}`},
+		{"expected_sequence 1.0", `{"command":"dispatch_issue_update","targets":{"issue":"` + apitest.WriteIssueTitled + `"},"policy":{"title":"Numbered","expected_sequence":1.0}}`,
+			http.MethodPatch, "/api/v2/issues/{key}", "/api/v2/issues/" + apitest.WriteIssueTitled, `{"title":"Numbered","expected_sequence":1.0}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			checked := rig.Check.Serve(writer.Request(t, http.MethodPost, apitest.CapabilityChecksPath, json.RawMessage(row.check)))
+			checked := rig.Serve(writer.Request(t, http.MethodPost, apitest.CapabilityChecksPath, json.RawMessage(row.check)))
 			contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: apitest.CapabilityChecksPath}}, checked)
 			answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, checked)
 			if len(answer.Steps) != 1 {
 				t.Fatalf("%s: %d steps, want one: %+v", row.name, len(answer.Steps), answer)
 			}
 			step := answer.Steps[0]
-			call := rig.Call.Serve(writer.Request(t, row.method, row.path, json.RawMessage(row.call)))
+			call := rig.Serve(writer.Request(t, row.method, row.path, json.RawMessage(row.call)))
 			contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: row.method, Pattern: row.pattern}}, call)
 			if call.Code != http.StatusBadRequest || step.Verdict == "allowed" || step.Code != apitest.DecodeBody[core.ErrorBodyForTest](t, call).Code {
 				t.Errorf("the check answered %+v, and its call %d %s, want the refusal of a number that is no whole one", step, call.Code, call.Body)
@@ -918,7 +912,7 @@ func TestACheckKeepsEachNumberAsItsRequestWritesIt(t *testing.T) {
 
 func TestACreatesProjectIsReadAsTheCreateTrimsIt(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	writer := rig.Class(t, "person-broker")
 	const what = "a create naming its project with spaces around it"
 	policy := map[string]any{"project": " " + apitest.BrokerTestProject + " ", "title": "Filed with spaces around its project", "force": true}
@@ -931,7 +925,7 @@ func TestACreatesProjectIsReadAsTheCreateTrimsIt(t *testing.T) {
 
 func TestAMappingTheStepsDecoderRefusesIsNeverAllowed(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	writer := rig.Class(t, "person-broker")
 	for _, row := range []struct {
 		name, command string
@@ -939,7 +933,7 @@ func TestAMappingTheStepsDecoderRefusesIsNeverAllowed(t *testing.T) {
 		policy        map[string]any
 		input         string
 	}{
-		{"an issue update with a reason", "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled}, map[string]any{"title": "Renamed with a reason", "reason": "the old title was wrong"}, "reason"},
+		{"an issue update with a reason", "dispatch_issue_update", map[string]string{"issue": apitest.WriteIssueTitled}, map[string]any{"title": "Renamed with a reason", "reason": "the old title was wrong"}, "reason"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer := rig.Ask(t, writer, row.command, row.targets, row.policy).Answer

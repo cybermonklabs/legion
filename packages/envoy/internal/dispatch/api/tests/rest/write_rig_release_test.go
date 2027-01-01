@@ -15,12 +15,12 @@ import (
 )
 
 //nolint:paralleltest // it forces collections of the whole process (runtime.GC) and holds the ended case's server to going in them.
-func TestACapabilityRigsServerGoesWhenItsCaseEnds(t *testing.T) {
+func TestAWriteRigsServerGoesWhenItsCaseEnds(t *testing.T) {
 	var ended *testing.T
 	var served weak.Pointer[api.ServerForTest]
 	t.Run("the case", func(t *testing.T) {
-		rig := testserver.NewCapabilityServingRig(t, testserver.TestServerOptions{
-			Store:  storetest.OpenFilled(t, testserver.CapabilityFixture(t)),
+		rig := testserver.NewWriteServingRig(t, testserver.TestServerOptions{
+			Store:  storetest.OpenFilled(t, testserver.WriteFixture(t)),
 			Tracer: apitest.RequestTracer{},
 		}, true)
 		ended, served = t, weak.Make(rig.Served)

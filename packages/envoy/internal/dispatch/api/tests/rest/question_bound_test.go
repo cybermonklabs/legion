@@ -13,10 +13,10 @@ import (
 
 func TestAQuestionWhoseOptionsAlonePassTheWordingBoundIsDeniedBeforeItsWordsAreKnown(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	writer := rig.Class(t, "person-broker")
 	const what = "a question with options past the bound"
-	targets := map[string]string{"issue": apitest.CapabilityTitled}
+	targets := map[string]string{"issue": apitest.WriteIssueTitled}
 	options := []any{map[string]any{"label": "This way", "description": strings.Repeat("x", contracts.DispatchEventBodyMax)}}
 	step := apitest.OneStep(t, what, rig.Ask(t, writer, "dispatch_ask", targets, map[string]any{"options": options}).Answer)
 	if step.Verdict != "denied" || step.Code != "CAP_EXCEEDED" {
