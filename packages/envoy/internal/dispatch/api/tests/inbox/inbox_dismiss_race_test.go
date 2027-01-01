@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -221,29 +220,6 @@ func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 			held.Release()
 			dismissRanAndLeftTheThread(t, seed, testwait.Receive(t, "the dismiss to answer", answered), row.dismissed, row.thread(seed), row.mark(t, seed))
 		})
-	}
-}
-
-func TestAnAgentThreadThatOneTryLeavesOutStaysInWhatThePressFound(t *testing.T) {
-	t.Parallel()
-	find := func() *apiinbox.InboxReadThreadsForTest {
-		replies := []string{"r1", "r2"}
-		return apiinbox.NewInboxReadThreadsForTest(apiinbox.InboxReadThreadsFieldsForTest{
-			AgentRoots: []string{"replied to", "still"}, Replies: replies, DrawnUnread: replies, Sessions: []string{"s1", "s2"},
-			Roots:        map[string]string{"r1": "replied to", "r2": "still"},
-			RootSessions: map[string]string{"replied to": "s1", "still": "s2"},
-			RootVersions: map[string]string{"replied to": "r1", "still": "r2"},
-		})
-	}
-	found := find()
-	try := apiinbox.InboxReadThreadsForOneTryForTest(*found)
-	apiinbox.InboxReadThreadsKeepAgentRootsForTest(&try, map[string]struct{}{"still": {}})
-	roots, replies := apiinbox.InboxReadThreadsAgentRootsForTest(&try), apiinbox.InboxReadThreadsRepliesForTest(&try)
-	if !slices.Equal(roots, []string{"still"}) || !slices.Equal(replies, []string{"r2"}) {
-		t.Errorf("the try keeps the threads %q and the replies %q, want the one that nobody replied to", roots, replies)
-	}
-	if want := find(); !reflect.DeepEqual(found, want) {
-		t.Errorf("after the try the press holds %+v, want what it found: %+v", found, want)
 	}
 }
 

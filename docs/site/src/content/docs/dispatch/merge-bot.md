@@ -187,9 +187,14 @@ In every mode but off, the window publishes a verdict for each open pull request
 A draft holds nobody, and the window never admits it.
 If GitHub definitively refuses readiness, the window still posts a verdict but does not add
 the pull request to the group's admission list.
-A pull request holds others by rank only if the bot would take it at its current head. A member
-of a group in flight holds a conflicting pull request at any rank. An unread issue result or
-design gate leaves the verdicts it could change not judged.
+A pull request holds others by rank only if the bot would take it at its current head, or GitHub's
+merge queue holds it. A member of a group in flight on the default branch holds a conflicting pull
+request outside its stack at any rank, unless it is a draft. A place in GitHub's merge queue holds
+nobody by itself. The check's summary names other conflicts with pull requests of higher rank as
+information only, after the pull request's line, as far as the conflict worker has answered and
+the summary has room, and they hold nothing. The line that the bot keeps as a group's evidence
+holds no information. An unread issue result or design gate leaves the verdicts it could change
+not judged.
 
 Issue acceptance is a separate fact from the `before_merge` checks. A pull request with a
 Dispatch issue needs its own acceptance, even if the newest plan names no acceptance step.
@@ -1104,6 +1109,11 @@ and Arm Jobs carry no `MB_REMOTE_CACHE` or `MB_CACHE_CREDENTIAL_HELPER`, and a K
 empty, even where the template sets them. The native and Arm scripts then run Bazel with no remote
 cache, and a Kata entrypoint must do the same for an empty `MB_REMOTE_CACHE`.
 `cache_credential_helper` without `remote_cache` refuses startup.
+The plan asks Bazel which targets run on the native parts' platform and which of the rest run on `arm_platform`, whose default is rules_go's `@rules_go//go/toolchain:linux_arm64`; the Arm part tests on it.
+Without `native_platform`, the plan's query and the native parts' tests pass no `--platforms`, so they use Bazel's default platform, the one main's full suite tests on.
+Each platform must name a `platform` target: Bazel refuses a config setting such as rules_go's `@rules_go//go/platform:linux_amd64` as a platform, and the Job fails.
+Each Bazel command of a plan or part Job starts Bazel's server with a 4 GiB heap, the heap main's CI gives the full CI graph: with the 1 GiB heap of the workspace's `.bazelrc`, the plan's query runs out of memory.
+The plan reads each target's label from `str(target)` in its compatibility query, because cquery's `target.label` names the target an alias names: an alias runs on a part by its own label, and a part runs only targets that the plan's queries listed.
 For each build-service push, `GET /api/v2/merge-bot/staging` returns the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
 
 `merge_bot_merges` is the merge journal, with a row for each unit the bot lands, a pull request or
@@ -1352,9 +1362,16 @@ retains the collected evidence, including an unsuccessful check.
   and on the same commit as `ci`. A successful run with the helpers needs complete build and test records.
   The current workflow runs `ci` on every staging push and on pull requests that are
   not drafts. A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the
-  job's name expression only when the job runs. The check refuses a `ci` job that could pass a
-  skipped run as `ci`, or never start at a staging push or a head of a pull request that is not a
-  draft. The check accepts the prescribed draft condition and job name together, or an unconditional job.
+  job's name expression only when the job runs. A draft's event also starts `prepare-packages`, which
+  reads whether the pull request is ready now at the run's head; when it is, `ci` tests the head.
+  GitHub can start a draft event's run after the run of "ready for review" at the same head, and a
+  required check counts only the newest run of its workflow at a head, so a run that skips on the
+  event's draft flag alone hides the ready run's `ci`. The check refuses a `ci` job
+  that could pass a skipped run as `ci`, or never start at a staging push or a head of a pull request
+  that is not a draft. It accepts `ci` alone under the prescribed draft condition and job name, or
+  unconditional, and `ci` with the helpers only under the condition and name that read
+  `prepare-packages`' answer. It compares only job conditions and names: it does not read the
+  steps that give that answer, so a pass does not show that a late draft run starts `ci`.
   The draft condition under the name `ci` fails, as do `pull_request` types that leave out
   `opened`, `synchronize` or `reopened`, or `ready_for_review` for the job that skips drafts.
   `ci` must run for every pull request into the selected branch, so any branch or path filter

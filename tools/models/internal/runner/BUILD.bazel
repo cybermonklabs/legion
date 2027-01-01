@@ -121,6 +121,7 @@ go_test(
     deadline = 120,  # keep
     embed = [":runner"],
     env = {"TEST2JSON_RLOCATION": "$(rlocationpath //bazel/go:test2json)"},  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tools = ["go"],  # keep
     deps = [

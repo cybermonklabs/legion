@@ -92,6 +92,9 @@ func TestCodexWorkerRunsOnlyApprovedEnvoyTools(t *testing.T) {
 	stopCodexFixtureWorker(t, rig)
 
 	body := <-answered
+	if names := body.toolNames(); strings.Contains(names, "request_user_input") {
+		t.Errorf("Codex offers the worker its own question tool among: %s", names)
+	}
 	for _, call := range calls {
 		if output := body.output("call_" + call.tool); !strings.Contains(output, call.answer) {
 			t.Errorf("%s answered %.1024s, want %q", call.tool, output, call.answer)

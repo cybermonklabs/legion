@@ -549,8 +549,6 @@ func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, repo, branch string
 		select true, case when exists (
 			select from pull_request_heads h where lower(h.repo) = lower(m.repo)
 				and h.state = 'open' and h.base_ref = m.base_ref
-		) or exists (
-			select from pull_request_window_files f where f.repo = m.repo and f.base_ref = m.base_ref
 		) then pg_notify($5, '') end from marked m`,
 			repo, branch, pushedAt, uncertain, mergewindow.MergeWindowChannel, older).Scan(&wrote, nil)
 		if errors.Is(err, pgx.ErrNoRows) {

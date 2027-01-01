@@ -96,7 +96,7 @@ func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources Type
 			f.authored = map[string]model.Actor{}
 		}
 		f.authored[id] = actor
-		if f.supertags[id] == decisionType {
+		if f.types[id] == graphstore.TypeDecision {
 			f.setDecidedBy(id, Target{Kind: kind, ID: authorID})
 		}
 	}
@@ -110,18 +110,20 @@ func (f *TypedFacts) setDecidedBy(id string, author Target) {
 	f.decidedBy[id] = author
 }
 
-func (f TypedFacts) supertag(id, typ string) string {
+func (f TypedFacts) nodeType(id, typ string) graphstore.NodeType {
 	if f.read {
-		if supertag, typed := f.supertags[id]; typed {
-			return supertag
+		if nodeType, typed := f.types[id]; typed {
+			return nodeType
 		}
-		return BlockSupertag
+		return graphstore.TypeBlock
 	}
 	switch typ {
-	case decisionType, readingType:
-		return typ
+	case decisionType:
+		return graphstore.TypeDecision
+	case readingType:
+		return graphstore.TypeReading
 	}
-	return BlockSupertag
+	return graphstore.TypeBlock
 }
 
 func (f TypedFacts) withTies(pointers []Pointer) []Pointer {
@@ -140,7 +142,7 @@ func (f TypedFacts) pairs(pairs []blockPair) []blockPair {
 		if _, foreign := f.foreign[tieKey{block: pair.blockID, kind: pair.kind, target: pair.target}]; foreign {
 			continue
 		}
-		if pair.kind == TupleShaped {
+		if pair.kind == graphstore.LinkShaped {
 			if ask, onAsk := f.askBlocks[pair.blockID]; onAsk {
 				if ask == "" {
 					continue
@@ -152,7 +154,7 @@ func (f TypedFacts) pairs(pairs []blockPair) []blockPair {
 	}
 	for _, decision := range f.decisions {
 		if author, decided := f.decidedBy[decision.id]; decided {
-			kept = append(kept, blockPair{blockID: decision.id, kind: graphstore.TupleDecidedBy, target: author})
+			kept = append(kept, blockPair{blockID: decision.id, kind: graphstore.LinkDecidedBy, target: author})
 		}
 	}
 	return kept
@@ -178,7 +180,7 @@ func (f TypedFacts) typedScope() *pairScope {
 func (s *pairScope) holding(index BlockIndex) *pairScope {
 	blocks := slices.Clone(s.blocks)
 	for _, link := range index.links {
-		if slices.Contains(s.kinds, link.kind) {
+		if slices.Contains(s.kinds, link.kind.String()) {
 			blocks = append(blocks, link.blockID)
 		}
 	}
@@ -202,13 +204,13 @@ func (f TypedFacts) indexedFacts(versionAt time.Time, written []graphstore.Node)
 		}
 		address := blockNodeAddress(refKey, id)
 		held, holds := f.heldNodes[address]
-		if !holds || held.supertag == f.supertags[id] && held.state != graphstore.StateGone {
+		if !holds || held.supertag == f.types[id].Supertag() && held.state != graphstore.StateGone {
 			continue
 		}
 		if _, indexed := writes[address]; indexed {
 			continue
 		}
-		nodes = append(nodes, blockNode(address, f.document, versionAt, graphstore.StateLive, f.supertags[id], false))
+		nodes = append(nodes, blockNode(address, f.document, versionAt, graphstore.StateLive, f.types[id], false))
 	}
 	authors, tuples := f.typedValues(versionAt)
 	return append(nodes, authors...), tuples
@@ -224,7 +226,7 @@ func (f TypedFacts) typedValues(versionAt time.Time) ([]graphstore.Node, []graph
 		if !named {
 			return nil
 		}
-		key := Target{Kind: authorNodes[0].Kind, ID: authorNodes[0].ID}
+		key := Target{Kind: authorNodes[0].Type.Kind(), ID: authorNodes[0].ID}
 		if _, written := authors[key]; !written {
 			authors[key] = struct{}{}
 			nodes = append(nodes, authorNodes...)

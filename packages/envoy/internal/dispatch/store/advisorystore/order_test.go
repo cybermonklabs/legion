@@ -213,7 +213,7 @@ func TestAnUnlistedCycleFails(t *testing.T) {
 	listed := []Record{
 		took("api/issues/issuekit/issue_create.go CreateIssueFrom", []string{OwnerProject.Name}, IssueRank.Name),
 		took("api/core/issue_patch_rank.go WriteIssue", []string{IssueRank.Name}, OwnerIssue.Name),
-		took("api/inbox/replies.go moveThreadReadIn", []string{OwnerIssue.Name}, OwnerProject.Name),
+		took("api/inbox/replies.go lockThreadRead", []string{OwnerIssue.Name}, OwnerProject.Name),
 	}
 	if cycles := NewGraph(listed).Cycles(exemptEdges()); len(cycles) != 0 {
 		t.Fatalf("the cycle KnownCycles lists fails the check: %v", cycles)

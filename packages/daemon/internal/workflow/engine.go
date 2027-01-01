@@ -219,8 +219,14 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.CheckBound:
 		return e.checkBound(ctx, tx, fact)
 	case intake.DispatchResultChanged:
-		// A result reopens and starts no production look (SAMI-1).
-		return intake.Result{}, nil
+		if !fact.DirectVerification || !fact.RecordsOwnCheck() || fact.ResultID == "" {
+			return intake.Result{}, nil
+		}
+		return intake.Result{}, e.readDeliveryChecks(ctx, tx, fact.Key, record.OutstandingDeliveryCheckRead{Result: fact.ResultID})
+	case intake.DispatchPullRequestFinalized:
+		return intake.Result{}, e.readDeliveryChecks(ctx, tx, fact.Key, record.OutstandingDeliveryCheckRead{
+			Repository: fact.Repository, PullRequest: fact.PullRequest, MergeCommit: fact.MergeCommit, OnlyWithResult: true,
+		})
 	case intake.RetroReport:
 		return e.retroReported(ctx, tx, fact)
 	case intake.ListenerWake:
@@ -245,6 +251,17 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	default:
 		return intake.Result{Unnamed: true}, nil
 	}
+}
+
+func (e *Engine) readDeliveryChecks(ctx context.Context, tx pgx.Tx, key string, request record.OutstandingDeliveryCheckRead) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil || issue.Project != e.cfg.Project || record.OutOfWorkflow(issue.Status) {
+		return err
+	}
+	if request.OnlyWithResult {
+		return record.EnqueueFinalizedDeliveryCheckRead(ctx, tx, e.store, key, request, e.now())
+	}
+	return e.enqueue(ctx, tx, key, request)
 }
 
 var binaryUnits = []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}

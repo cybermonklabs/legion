@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/visible"
@@ -204,11 +205,18 @@ type Judgement struct {
 	Message
 }
 
-// Visibility judges how much of one copy one session may see. This package calls it visible. Its data
+// Shown is the text of a copy with what its session may not see taken out, and the projects that it speaks of
+// and does not name (visible.Verdict.SourceProjects).
+type Shown struct {
+	Text           []byte
+	SourceProjects []string
+}
+
+// Visibility judges how much of one copy one session may see. This package calls it visible. What it shows
 // counts only with Cut: with NotNow fan-out obeys the answer alone. An error with Withheld is that of
 // visible.Verdict, and goes on in Drop.Err. With any other answer it means that there is no judgement.
 type Visibility interface {
-	Judge(j Judgement) (answer Answer, data []byte, err error)
+	Judge(j Judgement) (answer Answer, shown Shown, err error)
 }
 
 const entryLife = int64(72 * time.Hour)
@@ -279,6 +287,8 @@ type State struct {
 	borderSet    bool
 	checkSources bool
 
+	mu       sync.Mutex
+	at       uint64
 	sessions map[string]*session
 	pending  pendingEntries
 	index    topicIndex
@@ -292,7 +302,7 @@ type State struct {
 
 type session struct {
 	current  *ListEntry
-	patterns []string
+	patterns []topicPattern
 	toldLost bool
 }
 
@@ -321,6 +331,8 @@ func (s *State) Counts() Counts { return s.counts }
 // Load takes entries in force at a slice's start. Each counts only from its own Seq on: one above
 // the first message Apply takes waits until Apply passes its number.
 func (s *State) Load(entries []ListEntry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, e := range entries {
 		heap.Push(&s.pending, &e)
 	}
@@ -339,6 +351,16 @@ func (s *State) ToldLost(sessionID string) {
 // Every other message gives its Verdict. An error is an entry that cannot be read, or a judgement
 // visible could not make, and the message can be applied again.
 func (s *State) Apply(m Message) (Verdict, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	verdict, err := s.apply(m)
+	if err == nil {
+		s.at = m.Seq
+	}
+	return verdict, err
+}
+
+func (s *State) apply(m Message) (Verdict, error) {
 	listed, onList := strings.CutPrefix(m.Subject, native.SessionListPrefix)
 	if !onList {
 		s.promote(m.Seq, "")

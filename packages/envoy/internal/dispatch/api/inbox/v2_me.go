@@ -89,7 +89,7 @@ const markWriteText = "issue: each field replaces the stored " +
 	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
 	"dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
-	"an issue mark's actor naming a session other than the one the credential proved, or, where it proved none, one that now acts for another person, 403 " +
+	"an issue mark's actor naming a session other than the one the credential proved, or, where it proved none, one that now acts for another person or a Legion daemon's, 403 " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
 
 func v2MarkIDs() *routing.IDRoute {
@@ -382,7 +382,7 @@ func markItemWrite(item MarkItemV2) (markWrite, error) {
 
 type markStep func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error)
 
-type markHeld map[string]struct{}
+type markHeld map[string]string
 
 func markEvents(event *model.Event) (int, []model.Event) {
 	if event == nil {
@@ -398,7 +398,10 @@ type markDismissals struct {
 	cutoffs          []*string
 }
 
-var namedRowsScope = inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
+type markPass struct {
+	plan inboxDismissPlan
+	read inboxReadThreads
+}
 
 type markStale struct {
 	mark MarkV2
@@ -514,17 +517,57 @@ func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 }
 
 func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, time.Time, error) {
-	var updated, dismissed int
-	var events []model.Event
+	login := model.CanonicalLogin(actor.ID)
+	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
+		slices.Sort(rows.threads)
+		slices.Sort(rows.roots)
+		slices.Sort(rows.seenUnread)
+		rows.seenUnread = slices.Compact(rows.seenUnread)
+	}
+	asked := dismissals.dismiss.named() || dismissals.restore.named()
+	credential, err := core.CredentialArgumentIn(ctx)
+	if err != nil {
+		return 0, nil, time.Time{}, err
+	}
+	var held markHeld
+	var passes []markPass
 	tx, err := s.BeginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		updated, dismissed, events = 0, 0, nil
-		updated, dismissed, events, err = s.prepareMarksIn(ctx, tx, actor, steps, dismissals)
+		if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
+			return fmt.Errorf("bound the marks' statements: %w", err)
+		}
+		if err := capCutoffs(ctx, tx, dismissals.cutoffs...); err != nil {
+			return err
+		}
+		if err := core.LockPersonMarks(ctx, tx, login, core.MarksAlone); err != nil {
+			return err
+		}
+		held, passes, err = lockMarkThreads(ctx, tx, actor, login, dismissals, credential)
 		return err
 	})
 	if err != nil {
 		return 0, nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
+	updated := 0
+	dismissed := 0
+	var events []model.Event
+	for _, pass := range passes {
+		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor, pass.plan, pass.read, credential)
+		if err != nil {
+			return 0, nil, time.Time{}, err
+		}
+		dismissed += newlyDismissed
+		updated += changed
+		events = append(events, announced...)
+	}
+	for _, step := range steps {
+		changed, announced, err := step(ctx, tx, held)
+		if err != nil {
+			return 0, nil, time.Time{}, err
+		}
+		updated += changed
+		events = append(events, announced...)
+	}
 	appended := make([]model.Event, 0, len(events))
 	for _, event := range events {
 		written, err := s.AppendEvent(ctx, tx, event)
@@ -537,34 +580,15 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		return 0, nil, time.Time{}, err
 	}
 	committed := s.Deps.Events.CommitReturned()
-	if dismissals.dismiss.named() || dismissals.restore.named() {
+	if asked {
 		accesslog.NoteInboxDismissed(ctx, dismissed)
 	}
 	return updated, appended, committed, nil
 }
 
-func (s *Server) prepareMarksIn(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, steps []markStep, dismissals markDismissals,
-) (int, int, []model.Event, error) {
-	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
-		return 0, 0, nil, fmt.Errorf("bound the marks' statements: %w", err)
-	}
-	if err := capCutoffs(ctx, tx, dismissals.cutoffs...); err != nil {
-		return 0, 0, nil, err
-	}
-	login := model.CanonicalLogin(actor.ID)
-	if err := core.LockPersonMarks(ctx, tx, login, core.MarksAlone); err != nil {
-		return 0, 0, nil, err
-	}
-	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
-		rows.threads = slices.Clone(rows.threads)
-		rows.roots = slices.Clone(rows.roots)
-		rows.seenUnread = slices.Clone(rows.seenUnread)
-		slices.Sort(rows.threads)
-		slices.Sort(rows.roots)
-		slices.Sort(rows.seenUnread)
-		rows.seenUnread = slices.Compact(rows.seenUnread)
-	}
+func lockMarkThreads(
+	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, dismissals markDismissals, credential []byte,
+) (markHeld, []markPass, error) {
 	threads := slices.Concat(dismissals.read, dismissals.dismiss.threads, dismissals.restore.threads)
 	slices.Sort(threads)
 	threads = slices.Compact(threads)
@@ -572,98 +596,38 @@ func (s *Server) prepareMarksIn(
 	if len(dismissals.read) > 0 {
 		owners = store.LockOwners
 	}
-	scope := namedRowsScope
-	credential, err := core.CredentialArgumentIn(ctx)
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	scope.credential = credential
-	held, roots, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals.dismiss.roots, scope.credential, owners)
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
-		rows.threads = slices.DeleteFunc(rows.threads, func(thread string) bool {
-			_, taken := held[thread]
-			return !taken
-		})
-	}
-	dismissals.dismiss.roots = roots
-	updated, dismissed := 0, 0
-	var events []model.Event
-	for _, pass := range []struct {
-		rows    inboxDismissRows
-		restore bool
-	}{{dismissals.dismiss, false}, {dismissals.restore, true}} {
-		if !pass.rows.named() {
-			continue
-		}
-		plan := inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore})
-		read, err := readInboxDismissThreads(ctx, tx, actor, login, plan, pass.rows, scope)
-		if err != nil {
-			return 0, 0, nil, err
-		}
-		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor, login, plan, &read, scope.credential)
-		if err != nil {
-			return 0, 0, nil, err
-		}
-		dismissed += newlyDismissed
-		updated += changed
-		events = append(events, announced...)
-	}
-	if err := lockMarkProjects(ctx, tx, login, dismissals.issues, dismissals.asks, threads); err != nil {
-		return 0, 0, nil, err
-	}
-	for _, step := range steps {
-		changed, announced, err := step(ctx, tx, held)
-		if err != nil {
-			return 0, 0, nil, err
-		}
-		updated += changed
-		events = append(events, announced...)
-	}
-	if len(events) > 0 {
-		if err := s.Deps.Events.LockOwners(ctx, tx, events...); err != nil {
-			return 0, 0, nil, fmt.Errorf("lock the changed marks' projects: %w", err)
-		}
-	}
-	return updated, dismissed, events, nil
-}
-
-func lockMarkThreads(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, threads, roots []string, credential []byte,
-	owners func(context.Context, pgx.Tx, ...store.Owner) error,
-) (markHeld, []string, error) {
 	read := newInboxReadThreads()
-	if len(threads) > 0 {
-		if err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads, login, threads); err != nil {
-			return nil, nil, err
-		}
+	if err := readInboxNamedThreads(ctx, tx, &read, login, threads); err != nil {
+		return nil, nil, err
 	}
-	if len(roots) > 0 {
-		if err := readInboxAgentRows(ctx, tx, &read, inboxDismissAgentByID, append(core.UnreadDirectRepliesArgs(actor.ID, nil), roots, credential)); err != nil {
-			return nil, nil, err
-		}
+	dismiss := markPass{plan: inboxDismissPlanOf(inboxDismissRequest{}), read: read.only(dismissals.dismiss.threads)}
+	if err := readInboxNamedRoots(ctx, tx, actor, dismiss.plan, dismissals.dismiss, &dismiss.read, credential); err != nil {
+		return nil, nil, err
+	}
+	restore := markPass{plan: inboxDismissPlanOf(inboxDismissRequest{Restore: true}), read: read.only(dismissals.restore.threads)}
+	if err := readInboxNamedRoots(ctx, tx, actor, restore.plan, dismissals.restore, &restore.read, credential); err != nil {
+		return nil, nil, err
+	}
+	projects, err := readMarkProjects(ctx, tx, dismissals.issues, dismissals.asks)
+	if err != nil {
+		return nil, nil, err
 	}
 	if err := lockInboxReadOwners(ctx, tx, read, owners); err != nil {
 		return nil, nil, err
 	}
-	if len(read.agentRoots) > 0 {
-		if err := lockInboxAgentRoots(ctx, tx, read.agentRoots); err != nil {
-			return nil, nil, err
-		}
+	if err := lockInboxProjects(ctx, tx, append(projects, read.threadProjects()...)); err != nil {
+		return nil, nil, err
 	}
-	var held markHeld
-	if len(read.threads) > 0 {
-		if err := lockInboxThreads(ctx, tx, login, read.threads); err != nil {
-			return nil, nil, err
-		}
-		held = make(markHeld, len(read.threads))
-		for _, thread := range read.threads {
-			held[thread] = struct{}{}
-		}
+	if err := lockInboxAgentRoots(ctx, tx, dismiss.read.agentRoots); err != nil {
+		return nil, nil, err
 	}
-	return held, read.agentRoots, nil
+	if err := lockInboxThreads(ctx, tx, login, read); err != nil {
+		return nil, nil, err
+	}
+	if err := lockInboxAgentThreads(ctx, tx, login, slices.Concat(dismiss.read.agentRoots, restore.read.agentRoots)); err != nil {
+		return nil, nil, err
+	}
+	return read.projects, []markPass{dismiss, restore}, nil
 }
 
 var markProjects = `
@@ -672,31 +636,22 @@ var markProjects = `
 		union
 		select a.project_key from ` + askrows.Unchecked(askrows.ID, askrows.ProjectKey) + ` a
 		where a.id = any($2::uuid[])
-		union
-		select project_key from user_threads where login = $3 and thread_id = any($4::uuid[]) and ` + store.ProjectThreadPartSQL("user_threads") + `
 	) named
 	where project_key is not null`
 
-func lockMarkProjects(ctx context.Context, tx pgx.Tx, login string, issues, asks, threads []string) error {
-	if len(issues) == 0 && len(asks) == 0 && len(threads) == 0 {
-		return nil
+func readMarkProjects(ctx context.Context, tx pgx.Tx, issues, asks []string) ([]string, error) {
+	if len(issues) == 0 && len(asks) == 0 {
+		return nil, nil
 	}
-	rows, err := tx.Query(ctx, markProjects, issues, asks, login, threads)
+	rows, err := tx.Query(ctx, markProjects, issues, asks)
 	if err != nil {
-		return fmt.Errorf("read the marks' projects: %w", err)
+		return nil, fmt.Errorf("read the marks' projects: %w", err)
 	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return fmt.Errorf("read the marks' projects: %w", err)
+		return nil, fmt.Errorf("read the marks' projects: %w", err)
 	}
-	projects := make([]store.Owner, 0, len(keys))
-	for _, key := range keys {
-		projects = append(projects, store.ProjectOwner(key))
-	}
-	if err := store.LockOwners(ctx, tx, projects...); err != nil {
-		return fmt.Errorf("lock the marks' projects: %w", err)
-	}
-	return nil
+	return projects, nil
 }
 
 func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor model.Actor, write markWrite, dismissals *markDismissals) (markStep, bool) {
@@ -790,10 +745,11 @@ func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 	dismissals.read = append(dismissals.read, id)
 	dismissals.cutoffs = append(dismissals.cutoffs, input.ReadThrough)
 	return func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error) {
-		if _, taken := held[id]; !taken {
+		project, taken := held[id]
+		if !taken {
 			return 0, nil, nil
 		}
-		event, err := s.moveThreadReadIn(ctx, tx, actor, id, *input.ReadThrough)
+		event, err := writeThreadReadIn(ctx, tx, actor, id, project, *input.ReadThrough)
 		changed, events := markEvents(event)
 		return changed, events, err
 	}, true
