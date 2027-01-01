@@ -174,7 +174,7 @@ func requireReplacedMyAnswers(t *testing.T, handler http.Handler, served *api.Se
 		query := at(page[0], page[1])
 		want := httptest.NewRecorder()
 		replaced := replacedMyAnswers(t, served, login, query)
-		core.WriteJSON(want, http.StatusOK, replaced)
+		routing.WriteJSON(want, http.StatusOK, replaced)
 		got := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/answers"+query, nil, login)
 		if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
 			t.Errorf("%s: GET /api/v1/me/answers%s: status=%d\ngot  %s\nwant %s", login, query, got.Code, got.Body, want.Body)
@@ -187,7 +187,7 @@ func requireReplacedMyAnswers(t *testing.T, handler http.Handler, served *api.Se
 			items[index] = displaymodel.MyAnswerV2(row)
 		}
 		want = httptest.NewRecorder()
-		core.WriteJSON(want, http.StatusOK, routing.NewPage(items, total, routing.PageQuery{Limit: page[0], Offset: page[1]}))
+		routing.WriteJSON(want, http.StatusOK, routing.NewPage(items, total, routing.PageQuery{Limit: page[0], Offset: page[1]}))
 		got = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers"+query, nil, login)
 		if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
 			t.Errorf("%s: GET /api/v2/me/answers%s: status=%d\ngot  %s\nwant %s", login, query, got.Code, got.Body, want.Body)

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 //nolint:paralleltest // it sets the process-wide TMPDIR with t.Setenv.
@@ -26,7 +27,7 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 	files := &apitest.AgentUploadRepeatFiles{Memory: filestest.NewMemory()}
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Files: files})
 	mounted := api.V1RouteForTest(served, testserver.KeyedRigRoute("/api/v1/projects/{key}/artifacts"))
-	wildcards := core.PatternWildcards(mounted.Pattern)
+	wildcards := routing.PatternWildcards(mounted.Pattern)
 	content := strings.Repeat("x", requestkit.KeyedBodyInMemoryForTest+1)
 	if int64(len(content)) > mounted.BodyLimit.Bytes {
 		t.Fatal("the spool fixture exceeds the upload route's body limit")

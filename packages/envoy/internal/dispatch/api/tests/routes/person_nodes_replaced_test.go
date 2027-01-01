@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -229,10 +230,10 @@ func replacedPersonNodesHandler(t *testing.T, served *api.ServerForTest) http.Ha
 		}
 		graph.PersonNodeTitleTreesForTest(read.Rows, texttrees.Wanted(r))
 		if enveloped {
-			core.WriteJSON(w, http.StatusOK, core.NewPageForTest(read.Rows, read.Total, page))
+			routing.WriteJSON(w, http.StatusOK, core.NewPageForTest(read.Rows, read.Total, page))
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, read)
+		routing.WriteJSON(w, http.StatusOK, read)
 	}
 	handlers := map[string]http.HandlerFunc{
 		"/api/v1/people/{login}/nodes": func(w http.ResponseWriter, r *http.Request) {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // callersOnPrivate are the callers every mount is sent on a server whose projects are private, with
@@ -83,7 +84,7 @@ var callerWholeMounts = []string{
 // caller. Only a build for tests mounts the others, so no caller of a deployment reaches them.
 func deployedCallerMounts(mounts []callerMount) []callerMount {
 	deployed := slices.DeleteFunc(slices.Clone(mounts), func(mount callerMount) bool { return mount.hook })
-	kinds := map[core.CallerKindForTest]bool{}
+	kinds := map[routing.CallerKind]bool{}
 	for at, mount := range deployed {
 		kind := mount.rule().Kind
 		deployed[at].whole = !kinds[kind] || mount.socket || slices.Contains(callerWholeMounts, mount.Name())
@@ -109,13 +110,13 @@ func (kind capturedCaller) sentTo(server callerServer, mount callerMount) bool {
 
 const passTold = "pass (f): a route given another kind's rule answers a caller it is sent otherwise, where it answers any caller otherwise"
 
-type callerKinds struct{ own, other core.CallerKindForTest }
+type callerKinds struct{ own, other routing.CallerKind }
 
-func callerRulesOf(mounts []callerMount) []core.CallerRuleForTest {
-	var rules []core.CallerRuleForTest
+func callerRulesOf(mounts []callerMount) []routing.Caller {
+	var rules []routing.Caller
 	for _, mount := range mounts {
 		rule := mount.rule()
-		if !slices.ContainsFunc(rules, func(held core.CallerRuleForTest) bool { return held.Kind == rule.Kind }) {
+		if !slices.ContainsFunc(rules, func(held routing.Caller) bool { return held.Kind == rule.Kind }) {
 			rules = append(rules, rule)
 		}
 	}
@@ -130,7 +131,7 @@ func callerRulesOf(mounts []callerMount) []core.CallerRuleForTest {
 func (run *callerRun) tellsTheRule(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) {
 	t.Helper()
 	own := mount.rule()
-	others := slices.DeleteFunc(slices.Clone(run.rules), func(rule core.CallerRuleForTest) bool {
+	others := slices.DeleteFunc(slices.Clone(run.rules), func(rule routing.Caller) bool {
 		route := mount.route
 		route.Caller = rule
 		return rule.Kind == own.Kind || len(usecases.CallerRuleRefusalsForTest([]core.ApiRouteForTest{route}, nil)) > 0
@@ -144,7 +145,7 @@ func (run *callerRun) tellsTheRule(t *testing.T, w *callerWorld, mount callerMou
 			return kind.only != nil && !slices.Contains(kind.only, mount.Name()) || kind.sentTo(callerServer{public: asked.public}, mount) != asked.sent
 		})
 		answers := map[string]string{}
-		others = slices.DeleteFunc(others, func(rule core.CallerRuleForTest) bool {
+		others = slices.DeleteFunc(others, func(rule routing.Caller) bool {
 			kinds := callerKinds{own.Kind, rule.Kind}
 			// The caller that told these two kinds apart on the last mount mostly does on this one.
 			if at := slices.IndexFunc(callers, func(kind capturedCaller) bool { return kind.id == run.told[kinds] }); at > 0 {
@@ -177,7 +178,7 @@ func (run *callerRun) tellsTheRule(t *testing.T, w *callerWorld, mount callerMou
 	}
 }
 
-func (w *callerWorld) answersUnder(t *testing.T, mount callerMount, rule core.CallerRuleForTest, kind capturedCaller, built callerBuilt) (answer string) {
+func (w *callerWorld) answersUnder(t *testing.T, mount callerMount, rule routing.Caller, kind capturedCaller, built callerBuilt) (answer string) {
 	t.Helper()
 	selected, bound := w.forCaller(t, mount, kind)
 	bound.route.Caller = rule

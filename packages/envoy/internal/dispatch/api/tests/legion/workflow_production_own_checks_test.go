@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -106,7 +107,7 @@ func TestVerifiedTaskCloseRequiresTheArchitectsPassOnABuildContainingTheMerge(t 
 			record := func(commit string) apitest.RecordedResult {
 				t.Helper()
 				serveVerificationCommit(f, commit, func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+					routing.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
 				})
 				return apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the architect's check",
 					f.Call(t, http.MethodPost, "/results", architect, apitest.ResultBody(tc.check, "pass", commit, map[string]any{"role": ""})), http.StatusCreated))
@@ -224,7 +225,7 @@ func deliverProductionInput(t *testing.T, verification string, additionalTasks .
 func passAfterMerge(t *testing.T, f testserver.TaskSettlementFixture, check, commit string) {
 	t.Helper()
 	recordPassAt(t, f, check, commit, func(w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+		routing.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
 	})
 	if read := apitest.CheckOf(t, apitest.ReadResults(t, f.Handler, f.Issue.Key), check); read.PassStands.Answer != model.PassStandsYes {
 		t.Fatalf("the pass of %s at %s does not stand: %+v", check, commit, read.PassStands)
@@ -242,7 +243,7 @@ func serveVerificationCommit(f testserver.TaskSettlementFixture, commit string, 
 	repository := "/repos/" + apitest.SettlementRepo
 	answer := func(path string, body any) {
 		f.Github.Answer(http.MethodGet, repository+path, func(w http.ResponseWriter, _ *http.Request) {
-			core.WriteJSON(w, http.StatusOK, body)
+			routing.WriteJSON(w, http.StatusOK, body)
 		})
 	}
 	answer("/commits/"+commit, map[string]any{"sha": commit})

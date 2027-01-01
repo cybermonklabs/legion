@@ -1,6 +1,10 @@
 package core
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
 
 // InternalPrefix is the root of the calls that only Dispatch's own programs make. The public
 // document and the index of /api/v2 name none of them.
@@ -63,5 +67,5 @@ func (route ApiRoute) AtInternal() bool {
 
 // AtSecondAddress says that the route is the internal address of a row that has a public one too.
 func (route ApiRoute) AtSecondAddress() bool {
-	return route.AtInternal() && route.Versions != OnlyInternal
+	return route.AtInternal() && route.Versions != routing.OnlyInternal
 }

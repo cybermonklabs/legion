@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestOwnRefusalMarksOnlyProblemFormAndBrokerRoutes(t *testing.T) {
@@ -67,7 +68,7 @@ func TestOwnRefusalMarksOnlyProblemFormAndBrokerRoutes(t *testing.T) {
 			if !row.problem && !row.broker {
 				route.Columns = true
 				converted := apitest.KeyedRequest(t, mux, http.MethodPost, pattern, map[string]any{}, "alice", row.name)
-				if converted.Code != first.Code || converted.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+				if converted.Code != first.Code || converted.Header().Get("Content-Type") != refusalform.ProblemContentType {
 					t.Fatalf("a later problem-form route replayed %d %s %s, want the earlier refusal converted to a problem", converted.Code, converted.Header().Get("Content-Type"), converted.Body)
 				}
 			}
@@ -83,7 +84,7 @@ func TestV1BrokerReplayFollowsItsMountedV2Successor(t *testing.T) {
 	modern := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{
 		RouteRow: core.RouteRowForTest{
 			Method: http.MethodPost, Pattern: "/api/v2/new-broker-entry",
-			Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Refusals: []apicode.Refusal{access.BrokerUnconfiguredRefusalForTest},
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Refusals: []apicode.Refusal{access.BrokerUnconfiguredRefusalForTest},
 		},
 		Version: core.ApiV2ForTest,
 	})
