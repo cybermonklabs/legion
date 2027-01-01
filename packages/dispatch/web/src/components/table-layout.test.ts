@@ -30,30 +30,59 @@ const HEADED: LayoutColumns = {
   sizes: { count: 76, key: 104, owner: 112, title: 420 },
 };
 
-function widthsFor(boxWidth: number, needs: Readonly<Record<string, number>>) {
+const FITTED: LayoutColumns = {
+  ...HEADED,
+  fits: { key: {} },
+  minimums: { ...HEADED.minimums, key: 0 },
+};
+
+interface Drawn {
+  readonly columns?: LayoutColumns;
+  readonly hidden?: readonly string[];
+  readonly values?: Readonly<Record<string, number>>;
+}
+
+function drawTable(
+  boxWidth: number,
+  needs: Readonly<Record<string, number>>,
+  { columns = HEADED, hidden = [], values = {} }: Drawn = {}
+) {
+  const shown = columns.ids.filter((id) => !hidden.includes(id));
+  const cells = (tag: "td" | "th") =>
+    shown.map((id) => `<${tag} data-column="${id}"><span>${id}</span></${tag}>`).join("");
   const box = document.createElement("div");
-  box.innerHTML = `<table><thead><tr>${HEADED.ids
-    .map((id) => `<th data-column="${id}"><span>${id}</span></th>`)
-    .join("")}</tr></thead></table>`;
+  box.innerHTML = `<table><thead><tr>${cells("th")}</tr></thead><tbody><tr data-row="1">${cells("td")}</tr></tbody></table>`;
   document.body.append(box);
   for (const heading of box.querySelectorAll("th"))
     Object.defineProperty(heading, "offsetWidth", { value: 1 });
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    const heading = this.parentElement?.closest("th")?.dataset.column;
-    return new DOMRect(0, 0, this === box ? boxWidth : needs[heading ?? ""], 40);
+    const cell = this.parentElement?.closest<HTMLElement>("th, td");
+    const need = (cell?.tagName === "TD" ? values : needs)[cell?.dataset.column ?? ""];
+    return new DOMRect(0, 0, this === box ? boxWidth : need, 40);
   });
-  const view = renderHook(() => useTableLayout(`headed-${boxWidth}`, HEADED));
-  try {
-    act(() => view.result.current.attachBox(box));
-    const { compact, sizing } = view.result.current.responsive;
-    return { compact, sizing };
-  } finally {
-    view.unmount();
-    rect.mockRestore();
-    box.remove();
-  }
+  const view = renderHook(() => useTableLayout(`headed-${boxWidth}`, columns));
+  act(() => {
+    view.result.current.setVisibility(Object.fromEntries(hidden.map((id) => [id, false])));
+    view.result.current.attachBox(box);
+  });
+  return {
+    box,
+    drawn: () => view.result.current.responsive,
+    [Symbol.dispose]() {
+      view.unmount();
+      rect.mockRestore();
+      box.remove();
+      localStorage.clear();
+    },
+  };
+}
+
+function widthsFor(boxWidth: number, needs: Readonly<Record<string, number>>, drawn?: Drawn) {
+  using table = drawTable(boxWidth, needs, drawn);
+  const { compact, sizing } = table.drawn();
+  return { compact, sizing };
 }
 
 test("each column is at least as wide as its heading needs, the one that gives the room and those of a phone too", () => {
@@ -81,4 +110,39 @@ test("the last pinned column has room for its divider, a column that is no longe
   expect(widthsFor(1000, needs).sizing).toMatchObject({ key: 120, title: 678 });
   expect(widthsFor(690, needs).sizing).toMatchObject({ key: 121, title: 367 });
   expect(widthsFor(390, { ...needs, title: 280 }).sizing).toMatchObject({ key: 120, title: 281 });
+});
+
+test("the line's pixel goes to the last pinned column that is shown, in both forms", () => {
+  const needs = { count: 90, key: 120, owner: 112, title: 130 };
+  expect(widthsFor(1000, needs, { hidden: ["title"] }).sizing).toMatchObject({ key: 121 });
+  expect(widthsFor(390, needs, { hidden: ["title"] }).sizing).toMatchObject({ key: 121 });
+  const long = { columns: FITTED, hidden: ["title"], values: { key: 130 } };
+  expect(widthsFor(1000, needs, long).sizing).toMatchObject({ key: 131 });
+});
+
+test("a heading that is narrower in the form for a phone does not choose the form, a long value does", () => {
+  const form = (boxWidth: number, heading: number, value: number) =>
+    widthsFor(
+      boxWidth,
+      { count: 76, key: heading, owner: 112, title: 130 },
+      { columns: FITTED, values: { key: value } }
+    ).compact;
+  const boxes = Array.from({ length: 32 }, (_, at) => 640 - at * 10);
+  expect(
+    boxes.filter((box) => form(box, 60, 50) !== form(box, 100, 50)),
+    "the boxes in which a heading drawn 60 px wide asks for the other form than one of 100 px"
+  ).toEqual([]);
+  expect([form(500, 60, 50), form(500, 60, 200)]).toEqual([false, true]);
+  expect(form(400, 60, 0), "a column without a value still counts in the choice").toBe(true);
+});
+
+test("a heading that is drawn anew is measured anew, in a table without a fitted column too", async () => {
+  const needs = { count: 90, key: 120, owner: 112, title: 130 };
+  using table = drawTable(1000, needs);
+  expect(table.drawn().sizing).toMatchObject({ count: 90, title: 678 });
+  needs.count = 110;
+  await act(async () => {
+    table.box.querySelector('th[data-column="count"] span')?.append(" ▲");
+  });
+  expect(table.drawn().sizing).toMatchObject({ count: 110, title: 658 });
 });

@@ -32,6 +32,8 @@ const PHONE_BOX_BELOW = 640;
 
 const PINNED_DIVIDER = 1;
 
+const FITTED_AT_LEAST = 84;
+
 export interface ColumnFit {
   readonly most?: number;
 }
@@ -163,12 +165,21 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
   }, [layoutKey, sizing, order, visibility]);
 
   const responsive = useMemo(() => {
-    const { fills, ids, minimums = {}, pins, sizes = {}, trailing = 0, yields = {} } = columns;
+    const {
+      fills,
+      fits = {},
+      ids,
+      minimums = {},
+      pins,
+      sizes = {},
+      trailing = 0,
+      yields = {},
+    } = columns;
     const { fitted, headerFloors } = measured;
-    let divided: string | undefined;
-    const divider = (id: string) => (id === divided ? PINNED_DIVIDER : 0);
-    const heading = (id: string) => (headerFloors[id] ?? 0) + divider(id);
-    const least = (id: string) => Math.max(minimums[id] ?? 0, heading(id));
+    const heading = (id: string, divided?: string) =>
+      (headerFloors[id] ?? 0) + (id === divided ? PINNED_DIVIDER : 0);
+    const least = (id: string, divided?: string) =>
+      Math.max(minimums[id] ?? 0, heading(id, divided));
     const widths: ColumnSizingState = Object.fromEntries(
       ids.flatMap((id): [string, number][] => {
         const fit = fitted[id]?.width;
@@ -176,17 +187,18 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
         return width === undefined ? [] : [[id, Math.max(minimums[id] ?? 0, fit ?? 0, width)]];
       })
     );
-    const others = () =>
-      ids.reduce(
-        (sum, id) => (id === fills || visibility[id] === false ? sum : sum + (widths[id] ?? 0)),
-        trailing
-      );
+    const others = (fittedAtLeast = 0) =>
+      ids.reduce((sum, id) => {
+        if (id === fills || visibility[id] === false) return sum;
+        return sum + Math.max(widths[id] ?? 0, fits[id] === undefined ? 0 : fittedAtLeast);
+      }, trailing);
     const desktop =
       boxWidth >= PHONE_BOX_BELOW ||
-      (fills !== undefined && others() + (minimums[fills] ?? 0) + EDGE_ROOM <= boxWidth);
+      (fills !== undefined &&
+        others(FITTED_AT_LEAST) + (minimums[fills] ?? 0) + EDGE_ROOM <= boxWidth);
     if (!desktop) Object.assign(widths, pins?.phone.widths);
     for (const [id, width] of Object.entries(widths)) widths[id] = Math.max(width, heading(id));
-    const fill = () => {
+    const fill = (divided?: string) => {
       if (fills === undefined || sizing[fills] !== undefined) return;
       const room = () => Math.floor(boxWidth - boxEdge) - others();
       for (const [id, leaving = 0] of Object.entries(yields)) {
@@ -199,9 +211,9 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
           sizing[id] !== undefined
         )
           continue;
-        widths[id] = Math.max(least(id), (fitted[id]?.narrowest ?? 0) + divider(id), width - short);
+        widths[id] = Math.max(least(id), fitted[id]?.narrowest ?? 0, width - short);
       }
-      widths[fills] = Math.max(least(fills), room());
+      widths[fills] = Math.max(least(fills, divided), room());
     };
     if (pins === undefined) {
       if (desktop) fill();
@@ -210,22 +222,26 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const { flexible, phone, wide } = pins;
     const covered = (pinned: readonly string[]) =>
       pinned.reduce((sum, id) => sum + (widths[id] ?? 0), 0);
-    const divide = (last: string | undefined) => {
-      divided = last;
+    const divide = (pinned: readonly string[], values: Measured["fitted"] = {}) => {
+      const last = pinned.findLast((id) => visibility[id] !== false);
       const width = last === undefined ? undefined : widths[last];
-      if (last === undefined || width === undefined) return;
-      const content = last === flexible ? 0 : (fitted[last]?.width ?? 0) + PINNED_DIVIDER;
-      widths[last] = Math.max(width, heading(last), content);
+      if (last !== undefined && width !== undefined)
+        widths[last] = Math.max(
+          width,
+          heading(last, last),
+          (values[last]?.width ?? 0) + PINNED_DIVIDER
+        );
+      return last;
     };
     const flexibleWidth = widths[flexible];
     if (!desktop) {
-      divide(phone.columns.at(-1));
+      const divided = divide(phone.columns);
       const room = Math.min(boxWidth * phone.share, Math.floor(boxWidth - boxEdge));
       const spare = room - covered(phone.columns.filter((id) => id !== flexible));
       if (flexibleWidth !== undefined)
         widths[flexible] = Math.max(
           phone.flexibleMin,
-          heading(flexible),
+          heading(flexible, divided),
           fills === undefined || sizing[flexible] !== undefined
             ? Math.min(flexibleWidth, spare)
             : spare
@@ -240,8 +256,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
         flexibleWidth - Math.max(0, covered(pinned) - budget)
       );
     while (pinned.length > 1 && covered(pinned) > budget) pinned.pop();
-    divide(pinned.at(-1));
-    fill();
+    fill(divide(pinned, fitted));
     return { sizing: widths, pinned, compact: false };
   }, [boxEdge, boxWidth, columns, measured, sizing, visibility]);
 
@@ -313,7 +328,10 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     if (shown.length === 0 || shown.every((header) => header.offsetWidth === 0)) return undefined;
     const windowWidth = window.innerWidth;
     readWidth.current = windowWidth;
-    const drawnRows = [...box.querySelectorAll<HTMLTableRowElement>(`tr[${rowAttribute}]`)];
+    const drawnRows =
+      fits === undefined
+        ? []
+        : [...box.querySelectorAll<HTMLTableRowElement>(`tr[${rowAttribute}]`)];
     const unread: { cell: Element; narrowest: boolean; keep: (need: CellNeed) => void }[] = [];
     for (const header of shown) {
       const id = header.dataset.column ?? "";
@@ -353,9 +371,8 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     return {
       fitted: Object.fromEntries(
         ids.filter(fitsColumn).map((id) => {
-          const own = headers.get(id)?.need.line ?? 0;
-          let line = own;
-          let narrowest = own;
+          let line = 0;
+          let narrowest = 0;
           for (const cells of rows.values()) {
             const need = cells.get(id)?.need;
             if (need === undefined) continue;
@@ -416,7 +433,8 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       const next = fit();
       if (next !== undefined) flushSync(() => keepFit(next));
     });
-    observer.observe(box, {
+    const watched = columns.fits === undefined ? box.querySelector("thead") : box;
+    observer.observe(watched ?? box, {
       attributeFilter: ["class"],
       characterData: true,
       childList: true,
@@ -429,7 +447,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       observer.disconnect();
       drawn.current = null;
     };
-  }, [box, fit, keepFit]);
+  }, [box, columns.fits, fit, keepFit]);
 
   return {
     attachAbove,
