@@ -147,7 +147,14 @@ func Ask(parent context.Context, e *Evaluator, s Snapshot, token string, by time
 func Inform(parent context.Context, e *Evaluator, s Snapshot, token string, by time.Time) (Answers, time.Time) {
 	ctx, cancel := e.clock().WithDeadlineCause(parent, by, errPassDeadline)
 	defer cancel()
-	return e.inform(ctx, s.Repo, token, by, newWindow(s), &passCost{})
+	return e.inform(ctx, s.Repo, token, by, newWindow(s), &passCost{}, false)
+}
+
+// Refresh is the information refresh that a pass of e over s runs after it posts (inform), with
+// token, and answers what the window then knows and when the refresh asks for the next pass, for
+// those tests.
+func Refresh(ctx context.Context, e *Evaluator, s Snapshot, token string) (Answers, time.Time) {
+	return e.inform(ctx, s.Repo, token, e.clock().Now().Add(informTimeout), newWindow(s), &passCost{}, true)
 }
 
 // EvaluateInformed is Evaluate with informed as the answers of the pass's information phase

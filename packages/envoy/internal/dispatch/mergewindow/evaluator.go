@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -94,6 +93,7 @@ type Evaluator struct {
 	permissionLogged map[string]bool
 	work             map[string]*workerMemo
 	asks             map[string]*askState
+	informs          map[string]*informState
 	mintFailures     map[string]mintFailure
 	rulesFailures    map[string]mintFailure
 	botInputs        map[string]string
@@ -254,6 +254,13 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		}
 	}
 	e.patch(publications)
+	var refreshes sync.WaitGroup
+	for _, p := range publications {
+		if p.refresh != nil && !p.stopped {
+			refreshes.Go(func() { p.factWake = sooner(p.factWake, p.refresh()) })
+		}
+	}
+	refreshes.Wait()
 	for _, p := range publications {
 		next = sooner(next, e.end(p))
 	}
@@ -270,12 +277,14 @@ func sooner(a, b time.Time) time.Time {
 type passCost struct {
 	heads, questions, answered, failed  int
 	informing, informed                 int
+	refreshing, refreshed               int
 	created, patched, deferred, refused int
 
 	kept, withheld, waiting int
 
 	askBy       time.Time
 	informBy    time.Time
+	refreshBy   time.Time
 	againstHeld int
 	admissions  []string
 
@@ -349,12 +358,13 @@ func (m *member) logPass() {
 	cost := &m.cost
 	m.log.Info("dispatch: merge window pass", "heads", cost.heads, "questions", cost.questions, "answered", cost.answered,
 		"unanswered", cost.failed, "information_questions", cost.informing, "information_answered", cost.informed,
+		"information_refreshing", cost.refreshing, "information_refreshed", cost.refreshed,
 		"created", cost.created, "patched", cost.patched, "deferred", cost.deferred,
 		"refused", cost.refused, "queue_stays_kept", cost.kept,
 		"queue_stays_withheld", cost.withheld, "waiting_for_facts", cost.waiting, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
 		"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
 		"github_unread", m.unread, "requests", cost.requests.Counts(), "judgement", m.judgement, "ask_by", cost.askBy.UTC().Format(time.RFC3339Nano),
-		"information_by", cost.informBy.UTC().Format(time.RFC3339Nano))
+		"information_by", cost.informBy.UTC().Format(time.RFC3339Nano), "information_refresh_by", cost.refreshBy.UTC().Format(time.RFC3339Nano))
 }
 
 func (m *member) logIfCalled() {
@@ -457,6 +467,7 @@ func (e *Evaluator) mintCheckToken(lease *pgxpool.Conn, m *member, tries int) {
 type publication struct {
 	factWake      time.Time
 	resultsUnread bool
+	refresh       func() time.Time
 	*member
 	journal          publicationJournal
 	appID            int64
@@ -621,7 +632,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
 	var informWake time.Time
 	if !e.ReadOnly {
-		w.informed, informWake = e.inform(workerCtx, m.repo, fetch, askBy, w, &m.cost)
+		w.informed, informWake = e.inform(workerCtx, m.repo, fetch, askBy, w, &m.cost, false)
 	}
 	cancel()
 	evaluation := w.evaluate(answers)
@@ -677,6 +688,10 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
 	p := &publication{member: m, lease: lease, all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
+	p.refresh = func() time.Time {
+		_, wake := e.inform(m.ctx, m.repo, fetch, e.clock().Now().Add(informTimeout), w, &m.cost, true)
+		return wake
+	}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -868,7 +883,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		sent = append(sent, batch...)
 		wg.Go(func() {
 			defer func() { <-slots }()
-			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: by})
+			got, err := e.conflictAnswers(ctx, repo, token, s.BaseSHA, batch, by)
 			cut := errors.Is(err, context.DeadlineExceeded) && passDeadline()
 			mu.Lock()
 			defer mu.Unlock()
@@ -877,20 +892,8 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 				e.log().Warn("dispatch: merge window: ask the conflict worker", "repository", repo, "questions", len(batch), "error", err)
 				return
 			}
-			method, other := 0, 0
-			for k, a := range response.Answers {
-				if k >= len(batch) || a.Question != batch[k] {
-					continue
-				}
-				if a.Method != conflicts.MethodVersion {
-					method, other = a.Method, other+1
-					continue
-				}
+			for _, a := range got {
 				answers[ConflictKey{Base: s.BaseSHA, Below: a.Question.Below, Head: a.Question.Head, Protected: a.Question.Protected}] = a
-			}
-			if other > 0 {
-				e.log().Warn("dispatch: merge window: the conflict worker answered by another method", "repository", repo,
-					"answers", other, "worker_method", method, "method", conflicts.MethodVersion)
 			}
 		})
 	}
@@ -908,17 +911,29 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	return answers, cost.failed == 0
 }
 
-func (e *Evaluator) inform(ctx context.Context, repo, token string, by time.Time, w *window, cost *passCost) (Answers, time.Time) {
+func (e *Evaluator) inform(ctx context.Context, repo, token string, by time.Time, w *window, cost *passCost, refresh bool) (Answers, time.Time) {
 	s := w.s
 	if s.Unread != "" || s.BaseSHA == "" {
 		return nil, time.Time{}
 	}
-	memo := e.memo(repo, s.BaseSHA)
-	if memo.informed == nil {
-		memo.informed = Answers{}
-	}
+	st := e.informStateOf(repo)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.keep(w)
 	if e.Worker == nil {
-		return maps.Clone(memo.informed), time.Time{}
+		return st.shown(s.BaseSHA), time.Time{}
+	}
+	cursor, misses := &st.from, &st.misses
+	want := func(q conflicts.Question) bool {
+		_, ok := st.answers[q]
+		return !ok
+	}
+	if refresh {
+		cursor, misses = &st.refreshFrom, &st.refreshMisses
+		want = func(q conflicts.Question) bool {
+			a, ok := st.answers[q]
+			return ok && a.base != s.BaseSHA
+		}
 	}
 	now := e.clock().Now()
 	informBy := now.Add(informTimeout)
@@ -933,60 +948,109 @@ func (e *Evaluator) inform(ctx context.Context, repo, token string, by time.Time
 	retry := func(failed bool) (Answers, time.Time) {
 		wait := passRetryAfter(0)
 		if failed {
-			wait = passRetryAfter(memo.informMisses)
-			memo.informMisses++
+			wait = passRetryAfter(*misses)
+			*misses++
 		} else {
-			memo.informMisses = 0
+			*misses = 0
 		}
-		return maps.Clone(memo.informed), e.clock().Now().Add(wait)
+		return st.shown(s.BaseSHA), e.clock().Now().Add(wait)
 	}
 	if ctx.Err() != nil || !now.Before(walkStop) {
 		return retry(true)
 	}
-	needed, next, whole := w.informationWave(memo.informFrom, memo.informed, requestsAtOnce*questionsPerRequest, func() bool {
+	needed, next, whole := w.informationWave(*cursor, want, requestsAtOnce*questionsPerRequest, func() bool {
 		return ctx.Err() == nil && e.clock().Now().Before(walkStop)
 	})
 	switch {
 	case len(needed) == 0 && whole:
-		memo.informMisses = 0
-		return maps.Clone(memo.informed), time.Time{}
+		*misses = 0
+		return st.shown(s.BaseSHA), time.Time{}
 	case token == "":
 		return retry(true)
 	case len(needed) == 0:
-		memo.informFrom = next
+		*cursor = next
 		return retry(false)
 	case ctx.Err() != nil || !e.clock().Now().Before(stop):
 		return retry(true)
 	}
-	memo.informFrom = next
-	cost.informing, cost.informBy = len(needed), informBy
+	*cursor = next
+	if refresh {
+		cost.refreshing, cost.refreshBy = len(needed), informBy
+	} else {
+		cost.informing, cost.informBy = len(needed), informBy
+	}
 	ctx, cancel := e.clock().WithDeadline(ctx, informBy)
 	defer cancel()
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	got, changed := 0, false
 	for batch := range slices.Chunk(needed, questionsPerRequest) {
 		wg.Go(func() {
-			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: informBy})
+			answers, err := e.conflictAnswers(ctx, repo, token, s.BaseSHA, batch, informBy)
 			if err != nil {
 				e.log().Warn("dispatch: merge window: ask the conflict worker about conflicts named as information", "repository", repo, "questions", len(batch), "error", err)
 				return
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			for k, a := range response.Answers {
-				if k < len(batch) && a.Question == batch[k] && a.Method == conflicts.MethodVersion && (answered(a) || staleStack(a)) {
-					memo.informed[ConflictKey{Base: s.BaseSHA, Below: a.Question.Below, Head: a.Question.Head, Protected: a.Question.Protected}] = a
-					cost.informed++
+			for _, a := range answers {
+				if !answered(a) && !staleStack(a) {
+					continue
 				}
+				changed = changed || !sameInformation(st.answers[a.Question].answer, a)
+				st.answers[a.Question] = informAnswer{base: s.BaseSHA, answer: a}
+				got++
 			}
 		})
 	}
 	wg.Wait()
-	if whole && cost.informed == len(needed) {
-		memo.informMisses = 0
-		return maps.Clone(memo.informed), time.Time{}
+	if refresh {
+		cost.refreshed = got
+	} else {
+		cost.informed = got
 	}
-	return retry(cost.informed < len(needed))
+	if !whole || got < len(needed) {
+		return retry(got < len(needed))
+	}
+	*misses = 0
+	if refresh && changed {
+		return st.shown(s.BaseSHA), e.clock().Now().Add(passRetryAfter(0))
+	}
+	return st.shown(s.BaseSHA), time.Time{}
+}
+
+// conflictAnswers asks the conflict worker batch at base, by deadline, and answers each answer
+// that answers a question of batch, in its place, by the method this window reads; it logs the
+// answers of another method, which it leaves out.
+func (e *Evaluator) conflictAnswers(ctx context.Context, repo, token, base string, batch []conflicts.Question, deadline time.Time) ([]conflicts.Answer, error) {
+	response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: base, Questions: batch, Deadline: deadline})
+	if err != nil {
+		return nil, err
+	}
+	var answers []conflicts.Answer
+	method, other := 0, 0
+	for k, a := range response.Answers {
+		if k >= len(batch) || a.Question != batch[k] {
+			continue
+		}
+		if a.Method != conflicts.MethodVersion {
+			method, other = a.Method, other+1
+			continue
+		}
+		answers = append(answers, a)
+	}
+	if other > 0 {
+		e.log().Warn("dispatch: merge window: the conflict worker answered by another method", "repository", repo,
+			"answers", other, "worker_method", method, "method", conflicts.MethodVersion)
+	}
+	return answers, nil
+}
+
+func sameInformation(a, b conflicts.Answer) bool {
+	if (a.Verdict == conflicts.VerdictConflict) != (b.Verdict == conflicts.VerdictConflict) {
+		return false
+	}
+	return a.Verdict != conflicts.VerdictConflict || slices.Equal(a.Files, b.Files) && a.FileCount == b.FileCount
 }
 
 type askState struct {

@@ -869,14 +869,41 @@ func (w *window) eachQuestion(i int) iter.Seq[question] {
 func (w *window) informs(i, x, q int, ranks []int) bool {
 	p := &w.prs[q]
 	switch {
-	case q == i || w.peer[q] && w.mayHold(q) || p.Head == "" || p.Head == w.prs[i].Head || p.Head == w.prs[x].Head:
+	case q == i || w.peer[q] && w.mayHold(q) || p.Head == "" || w.prs[x].Head == "" || p.Head == w.prs[i].Head || p.Head == w.prs[x].Head:
 		return false
 	case !w.trunkKnown[q] || w.trunk[q] != w.s.DefaultBranch || !p.Draft && (w.queued(q) || QueuePlaceUnread(*p)):
 		return false
-	case !w.outranks(q, ranks):
+	case !publicIssue(p.Rank) || !w.informationOutranks(q, ranks):
 		return false
 	}
 	return !w.sameStack(i, q) && !w.joinsStack(i, q) && !w.landsThroughHead(i, q)
+}
+
+func publicIssue(r DeliveryRank) bool {
+	return r.Known && r.HasIssue && !r.Ranked.Own.Private
+}
+
+func (w *window) informationRank(j int) DeliveryRank {
+	r := w.prs[j].Rank
+	switch {
+	case w.s.Private || !r.Known || !r.HasIssue:
+		return r
+	case r.Ranked.Own.Private:
+		return DeliveryRank{Known: true}
+	case r.Ranked.Effective.Private:
+		r.Ranked.Effective = r.Ranked.Own
+	}
+	return r
+}
+
+func (w *window) informationOutranks(q int, places []int) bool {
+	return slices.ContainsFunc(w.sources[q].holds, func(s int) bool {
+		above := w.informationRank(s)
+		return above.Known && !slices.ContainsFunc(places, func(r int) bool {
+			place := w.informationRank(r)
+			return !place.Known || compareEffective(above, place) != Above
+		})
+	})
 }
 
 func (w *window) eachInformation(i int) iter.Seq[question] {
@@ -905,7 +932,7 @@ type informCursor struct {
 	number, skip int
 }
 
-func (w *window) informationWave(from informCursor, known Answers, limit int, more func() bool) ([]conflicts.Question, informCursor, bool) {
+func (w *window) informationWave(from informCursor, want func(conflicts.Question) bool, limit int, more func() bool) ([]conflicts.Question, informCursor, bool) {
 	n := len(w.prs)
 	start := slices.IndexFunc(w.prs, func(p PullRequest) bool { return p.Number >= from.number })
 	if start < 0 || w.prs[start].Number != from.number {
@@ -935,7 +962,7 @@ func (w *window) informationWave(from informCursor, known Answers, limit int, mo
 				break
 			}
 			c := conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}
-			if _, ok := known[q.key]; ok || seen[c] {
+			if !want(c) || seen[c] {
 				continue
 			}
 			seen[c] = true

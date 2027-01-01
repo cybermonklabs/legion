@@ -41,8 +41,9 @@ Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 
 Before a ruleset requires `merge-window`, read what a complete read costs in a `dispatch: merge window reconcile pass` line with `complete_reads` above 0 and `failed` 0.
 Its queries, points and time are totals over every repository of the pass; the `dispatch: merge window repository read` line gives the `wall` time of that repository's read.
-A `merge window: answered conflict questions` line of the conflict worker belongs to the `dispatch: merge window pass` line whose `ask_by` equals its `deadline`, or, for the questions that name a conflict as information only, whose `information_by` equals it.
+A `merge window: answered conflict questions` line of the conflict worker belongs to the `dispatch: merge window pass` line whose `ask_by` equals its `deadline`, or, for the questions that name a conflict as information only, whose `information_by` or `information_refresh_by` equals it.
 `information_by` is 30 seconds after the information phase starts, or `ask_by` or the end of the pass's context where that comes first, so a pass line can show the two times equal.
+`information_refresh_by` is 30 seconds after the wave that the pass runs after it posts starts.
 In the pass line's `requests` field, an empty `installation` means that the client did not know it, and `answer` 0 that no HTTP response came.
 Each decision pass reads the default branch's rules from GitHub once (`GET /repos/{owner}/{repo}/rules/branches/{branch}`) and decides under that read.
 The reconcile pass reads them through the same reader, but only to time the first read of each head's required checks (`required_check_started_at`); it records no rules on the repository, and a failed read fails the repository's read.
@@ -267,6 +268,10 @@ The check reports `action_required` for the unread judgment, which the queue cap
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
 
 A conflict with a pull request of higher rank that holds nothing, such as one that is not ready, a draft, one the merge bot does not take at its head while its required checks run, or one that no read can make a holder, such as a fork that the merge bot does not take, is information only, and does not hold.
+The information shows such a conflict only where the other pull request has a public Dispatch issue, in any repository, so the information line names only pull requests with a public Dispatch issue.
+On a public repository, the information compares ranks as if an issue of a private project were no issue: for the pull request it judges, for the other pull request, and for a rank that a layer above lends.
+Where an issue's project turns private, the next pass posts the check again without that conflict.
+A landing with no recorded commit gives no information question.
 A pull request in the merge queue, or one that is no draft in a group that the merge bot tests, shows no such conflict, since its line says that it is queued or in its group.
 In a stack, the information is of the landing run that the window judges; where the window does not judge the run, as where the layers show different stacks, the check shows none.
 The check's summary gives this information after the pull request's line, not in it: the line, and the pull requests that it names, are what the merge bot keeps as the evidence of a group, so information alone never makes a new group.
@@ -276,11 +281,14 @@ A run kept while a queue place is not read again gives its reason first, and the
 Dispatch asks the conflict worker about these conflicts after the questions that a verdict needs, in a wave of at most 4 requests of 64 questions that it waits for at most 30 seconds.
 No answer to one changes a verdict, the questions a verdict asks, the ask budget, or whether the pass got the answers its verdicts need.
 A change of information that the summary shows changes the summary, which the pass posts as any change of the summary, so a post that fails leaves the pass to be tried again.
-Dispatch keeps each answer until the base changes, also an answer that a landing is not up to date, as a verdict keeps it.
-Each wave starts where the last one stopped, so the information of a window of many pull requests fills in over several passes, and a question whose request failed is asked again when the waves come round to it.
+Dispatch keeps each answer, also an answer that a landing is not up to date, while both pull requests of its question are in the window, and the check shows it also after the base changes.
+A wave before the verdicts asks only the questions that have no answer.
+Each wave starts where the last one stopped, so the information of a window of many pull requests fills in over several passes, also while the base moves, and a question whose request failed is asked again when the waves come round to it.
+After the pass posts its checks, a second wave asks again, at the new base, the questions answered at an earlier base, from where the last such wave stopped.
+Where one of those answers changes what the check shows, or questions are left to ask again, the pass stores the time of the next pass, as for a missing answer.
 The walk of the window's pull requests for a wave may take half of the time to the end of its 30 seconds, less the worker's 5-second margin, or to a sooner end of the pass; it reads the clock at each pull request, and a walk cut short sends what it found, and the next wave goes on from the pull request where it stopped.
 While a question lacks an answer, where a walk was cut short or a wave could not start in time, or where the pass has no token for the worker, the pass stores the time of the next pass: 5 seconds later at first, doubling to 1 minute while answers stay missing.
-The `information_questions` and `information_answered` fields of the `dispatch: merge window pass` line count those questions sent and answered.
+The `information_questions` and `information_answered` fields of the `dispatch: merge window pass` line count those questions sent and answered, and `information_refreshing` and `information_refreshed` count the same for the wave after the post.
 
 Where a pull request is not judged because the window could not tell whether another pull request holds it, the line says so, and so does the title where the fact it shows is the one that decides it and no confirmed holder holds the pull request: the title reads `Not judged: #<it> waits for whether #<other> holds it; <the fact not read>`, and the line reads `is not judged: the window cannot tell whether #<other> holds it`.
 Where a confirmed holder holds it too, the title is `Held by #<holder>`, and only the line names the possible holder: `The window cannot tell whether #<other> holds it too.`

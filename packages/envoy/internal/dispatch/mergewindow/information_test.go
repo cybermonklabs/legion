@@ -87,6 +87,17 @@ func (w *informationWorker) pass(t *testing.T, e *mergewindow.Evaluator, s merge
 	return w.sent[len(w.sent)-1], answers, wake
 }
 
+func (w *informationWorker) refresh(t *testing.T, e *mergewindow.Evaluator, s mergewindow.Snapshot) ([]conflicts.Question, time.Time) {
+	t.Helper()
+	w.mu.Lock()
+	w.sent = append(w.sent, nil)
+	w.mu.Unlock()
+	_, wake := mergewindow.Refresh(t.Context(), e, s, "token")
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.sent[len(w.sent)-1], wake
+}
+
 func questionSetOf(questions []conflicts.Question) map[conflicts.Question]bool {
 	set := map[conflicts.Question]bool{}
 	for _, q := range questions {
@@ -151,7 +162,9 @@ func TestInformationRequestsTakeTurnsAndAreTriedAgain(t *testing.T) {
 // information questions, more than the 256 that one pass sends, and main moves after the first
 // pass. The pass after the move goes on with the other 179 rather than start again at the first
 // 256, so every pull request gets its turn while main moves. The answers from before the move stay
-// known, so the window still shows them.
+// known, so the window still shows them. After the pass posts, its refresh asks the first 256
+// again at the moved main, and with each answer at the moved main, the next refresh asks nothing
+// and asks for no pass, as their answers did not change.
 func TestInformationKeepsItsTurnAndItsAnswersWhenMainMoves(t *testing.T) {
 	t.Parallel()
 	s := unreadyLadder(30)
@@ -177,6 +190,12 @@ func TestInformationKeepsItsTurnAndItsAnswersWhenMainMoves(t *testing.T) {
 		return ok
 	}); len(missing) > 0 {
 		t.Fatalf("after main moved, the window shows no answer to %d of 435 questions; want an answer to each, those from before the move too", len(missing))
+	}
+	if refreshed, _ := worker.refresh(t, e, moved); len(refreshed) != 256 || slices.ContainsFunc(refreshed, func(q conflicts.Question) bool { return !first[q] }) {
+		t.Fatalf("the refresh after the move sent %d questions; want the first 256 alone", len(refreshed))
+	}
+	if refreshed, wake := worker.refresh(t, e, moved); len(refreshed) > 0 || !wake.IsZero() {
+		t.Fatalf("the second refresh sent %d questions and asks for a pass at %v; want none and no pass", len(refreshed), wake)
 	}
 }
 

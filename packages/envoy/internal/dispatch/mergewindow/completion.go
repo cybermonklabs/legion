@@ -944,6 +944,12 @@ func (w *window) samePeerReads(original judgement, unread facts, inputs []replay
 }
 
 func (w *window) replayIndex(a Answers) (x completionIndex, passIncomplete, unstable bool) {
+	settled := map[landingChange]bool{}
+	for key, answer := range a {
+		if key.Base == w.s.BaseSHA && answered(answer) {
+			settled[landingChange{key.Below, key.Head}] = true
+		}
+	}
 	x = w.completionIndex()
 	x.questions = slices.Clone(x.questions)
 	for i, qs := range x.questions {
@@ -964,7 +970,7 @@ func (w *window) replayIndex(a Answers) (x completionIndex, passIncomplete, unst
 				x.open = make(map[landingChange][]question)
 			}
 			landing := landingChange{q.key.Below, q.key.Head}
-			if !slices.ContainsFunc(x.open[landing], func(o question) bool { return o.key == q.key }) {
+			if !settled[landing] && !slices.ContainsFunc(x.open[landing], func(o question) bool { return o.key == q.key }) {
 				x.open[landing] = append(x.open[landing], q)
 			}
 		}
