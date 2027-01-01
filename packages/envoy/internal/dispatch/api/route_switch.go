@@ -499,7 +499,7 @@ func (served *routeSwitch) atTheTimeOfTheCase(w http.ResponseWriter, r *http.Req
 		return nil
 	}
 	reached, kept := false, &keptRefusal{outer: w, header: http.Header{}}
-	served.server.asOfGate(served.past.entry, func(_ http.ResponseWriter, r *http.Request) {
+	served.server.asOfGateOf(served.past.entry, resolvedCredential, func(_ http.ResponseWriter, r *http.Request) {
 		reached = true
 		read(r)
 	})(kept, r)

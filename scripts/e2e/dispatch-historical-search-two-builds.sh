@@ -163,13 +163,17 @@ present_finds_late() {
 report_present() { note "the last search of the present answered $answer_status: $(cat "$answer_file" 2>/dev/null)"; }
 
 # shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
-answer_judge='
+judge_prelude='
 const fs = require("fs");
+const refuse = (why) => { console.error(why); process.exit(1); };
+const micros = (time) => time.replace(/(?:\.(\d+))?Z$/, (_, fraction) => `.${(fraction ?? "").padEnd(6, "0")}Z`);
+'
+
+# shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
+answer_judge="$judge_prelude"'
 const [file, mode, kinds, lexical, meaning, cut] = process.argv.slice(1);
 const answer = JSON.parse(fs.readFileSync(file, "utf8"));
 const headers = fs.readFileSync(`${file}.headers`, "utf8");
-const refuse = (why) => { console.error(why); process.exit(1); };
-const micros = (time) => time.replace(/(?:\.(\d+))?Z$/, (_, fraction) => `.${(fraction ?? "").padEnd(6, "0")}Z`);
 const servedAt = headers.match(/^dispatch-as-of:[ \t]*(\S+)/im)?.[1];
 if (!servedAt || micros(servedAt) !== micros(cut)) refuse(`it answered at ${servedAt ?? "no cut"} (Dispatch-As-Of), not at the cut ${cut}`);
 if (answer.degraded) refuse(`it answered degraded: ${answer.degraded}`);
@@ -191,12 +195,9 @@ console.log(`[${got.join("; ")}] total ${answer.total}, search ${answer.search_i
 '
 
 # shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
-record_judge='
-const fs = require("fs");
+record_judge="$judge_prelude"'
 const [file, statement, keywordsOnly, cut] = process.argv.slice(1);
 const record = JSON.parse(fs.readFileSync(file, "utf8"));
-const refuse = (why) => { console.error(why); process.exit(1); };
-const micros = (time) => time.replace(/(?:\.(\d+))?Z$/, (_, fraction) => `.${(fraction ?? "").padEnd(6, "0")}Z`);
 if (record.source !== "/api/v1/search/results" || record.status !== "ok" || record.http_status !== 200) refuse(`it records source ${record.source}, status ${record.status}, http_status ${record.http_status}`);
 if (!record.filters?.as_of || micros(record.filters.as_of) !== micros(cut)) refuse(`it records the cut ${record.filters?.as_of}, not ${cut}`);
 if (record.keywords_only !== (keywordsOnly === "true")) refuse(`it records keywords_only ${record.keywords_only}, and the request sent ${keywordsOnly}`);
