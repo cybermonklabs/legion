@@ -47,6 +47,7 @@ import { withIssuePage } from "./issue-page-option";
 import { NEW_THREAD, NEW_THREAD_BOX, newThreadPanel, threadsPath } from "./issue-page-threads";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
+import { centerOf, touchDrag } from "./touch";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -1133,6 +1134,39 @@ test("a project document page draws its margin, and none of the issue page's pan
     await expect(page.getByRole("tab", { name: "Comments" })).toBeVisible();
     await expect(page.getByLabel("Resize margin")).toHaveCount(1);
     await expect(page.locator(ISSUE_PANEL)).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a project document and an issue are seeded, and a person opens both.
+test("a finger drags the edge of a document's margin, and the edge of Details", async ({
+  browser,
+}) => {
+  const { key } = await seedFrame();
+  const document = await createProjectDocument("FRM", {
+    content: "# The handbook\n\nA finger makes its margin wider.\n",
+    name: "handbook.md",
+  });
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    const handle = marginResizeHandle(page);
+    const drag = async (from: number, to: number) => {
+      await expect(handle).toHaveAttribute("aria-valuenow", String(from));
+      const start = await centerOf(handle);
+      await touchDrag(page, start, { x: start.x + from - to, y: start.y }, 0);
+      await expect.soft(handle).toHaveAttribute("aria-valuenow", String(to));
+    };
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(`/projects/FRM/documents/${document.artifact.slug}`);
+    await drag(384, 480);
+    await page.setViewportSize({ height: 900, width: 1024 });
+    await gotoIssue(page, `/issues/${key}`);
+    await openDetails(page);
+    await handle.dblclick();
+    await drag(384, 456);
   } finally {
     await alice.close();
   }
