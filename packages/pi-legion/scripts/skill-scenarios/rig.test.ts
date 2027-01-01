@@ -1537,7 +1537,6 @@ test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and it
     "workflow/rig_world_test.go",
     "daemon/rig_launch_test.go",
     "api/rig_plan_test.go",
-    "daemon/rig_daemon_test.go",
     "daemon/rig_daemon_live_test.go",
   ]) {
     const go = path.join(label, "packages/daemon/internal", file);
@@ -1545,8 +1544,17 @@ test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and it
     writeFileSync(go, "package fixture\n");
   }
   const prebuilt = freshDir("given-tree-key-programs");
-  for (const pkg of ["workflow", "daemon", "api"])
-    writeFileSync(path.join(prebuilt, `${pkg}.test`), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  for (const [pkg, names] of [
+    ["workflow", ["TestRigWorld"]],
+    ["daemon", ["TestRigLaunch", "TestRigDaemonLive"]],
+    ["api", ["TestRigPlanCheck"]],
+  ] as const) {
+    writeFileSync(
+      path.join(prebuilt, `${pkg}.test`),
+      `#!/bin/sh\nprintf '%s\\n' ${names.join(" ")}\n`,
+      { mode: 0o755 }
+    );
+  }
   const texts = (verb: string[]) =>
     bash(
       'label=$1 && shift && bash "$label/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "$@"',
@@ -1561,6 +1569,10 @@ test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and it
       }
     );
   expect(texts(["build", "--compile"])).toEqual({ code: 0, stdout: "", stderr: "" });
+  writeFileSync(path.join(prebuilt, "daemon.test"), "#!/bin/sh\necho TestRigLaunch\n");
+  const missing = texts(["build", "--compile"]);
+  expect(missing.code).toBe(1);
+  expect(missing.stderr).toContain("daemon.test has no TestRigDaemonLive");
   const tested = texts(["build"]);
   expect({ code: tested.code, refusal: tested.stderr.trimEnd().split("\n").at(-1) }).toEqual({
     code: 2,
@@ -2501,7 +2513,8 @@ describe("launch", () => {
   function launchRun(
     args: string,
     env: Record<string, string> = {},
-    before?: (dirs: Dirs) => void
+    before?: (dirs: Dirs) => void,
+    network = false
   ) {
     const work = freshDir("launch-work");
     const run = path.join(work, "runs", "0123456789abcdef");
@@ -2603,7 +2616,12 @@ describe("launch", () => {
     );
     before?.({ run, profile, bin, tools });
     const standIns = `
-command_service() { mkdir -p "$commands"; touch "$commands/gh" "$commands/bun"; }
+command_service() {
+  mkdir -p "$commands" "$evidence/logs"
+  touch "$commands/gh" "$commands/bun"
+  printf 'listening on 127.0.0.1:1\\n' >"$evidence/logs/command.log"
+}
+${network ? "" : "launch_network() { :; }"}
 tmux() { case $1 in new-session) printf '%s\\n' "$4" >"$R/session"; (read -r _ <"$R/pane-gate" && bash -c "\${@: -1}") & ;; esac; }
 open_gate() { if [ -p "$R/pane-gate" ]; then echo looked >"$R/pane-gate"; rm -f "$R/pane-gate"; fi; }
 sleep() { open_gate; command sleep 0.05; }`;
@@ -2625,11 +2643,12 @@ sleep() { open_gate; command sleep 0.05; }`;
       "memory_cap_refuse",
       "memory_cap",
       "memory_cap_remove",
+      "launch_network",
       "launch",
     ];
     const result = bash(
-      `${defs(...functions)}\n${standIns}\n${bunBinLine(path.join(bin, "bun-real"))}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
-      [run, profile, work, "omp@pin", "5".repeat(64)],
+      `${defs(...functions)}\n${standIns}\n${bunBinLine(network ? process.execPath : path.join(bin, "bun-real"))}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills here=$6 evidence=$1\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
+      [run, profile, work, "omp@pin", "5".repeat(64), import.meta.dir],
       { PATH: `${bin}:${callerPath}`, ...env }
     );
     const read = (name: string) => readFileSync(path.join(run, name), "utf8");
@@ -2637,6 +2656,124 @@ sleep() { open_gate; command sleep 0.05; }`;
   }
 
   const systemSources = new Set(systemMountSources());
+  if (existsSync("/etc/resolv.conf")) systemSources.add(realpathSync("/etc/resolv.conf"));
+
+  const realBwrap = process.env.TEST_SRCDIR
+    ? process.env.LEGION_TEST_BWRAP &&
+      path.join(process.env.TEST_SRCDIR, process.env.LEGION_TEST_BWRAP)
+    : hostTool("bwrap");
+
+  test.skipIf(!realBwrap && process.env.TEST_SRCDIR !== undefined)(
+    "launch reaches the configured model host and its own Dispatch, and refuses other destinations",
+    async () => {
+      if (!realBwrap || !existsSync("/usr/bin/python3"))
+        throw new Error("The launch network test needs Bubblewrap and system Python 3");
+      useRowGuard(5_000);
+      const server = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `const routes = [
+            ["127.0.0.2", "model"],
+            ["127.0.0.1", "dispatch"],
+            ["127.0.0.3", "other-host"],
+            ["127.0.0.1", "other-run"],
+            ["127.0.0.1", "nats"],
+            ["127.0.0.1", "envoy"],
+          ].map(([hostname, text]) =>
+            Bun.serve({ hostname, port: 0, fetch: () => new Response(text) }).url.href);
+          console.log(JSON.stringify(routes));`,
+        ],
+        { stdout: "pipe", stderr: "inherit" }
+      );
+      const lines = server.stdout.pipeThrough(new TextDecoderStream());
+      const reader = lines.getReader();
+      try {
+        let ready = "";
+        while (!ready.includes("\n")) {
+          const { done, value } = await reader.read();
+          if (done) throw new Error("The destination fixtures did not start");
+          ready += value;
+        }
+        const routes: string[] = JSON.parse(ready.trim());
+        expect(await Promise.all(routes.map(async (url) => (await fetch(url)).text()))).toEqual([
+          "model",
+          "dispatch",
+          "other-host",
+          "other-run",
+          "nats",
+          "envoy",
+        ]);
+        const { code, stdout, stderr, read } = launchRun(
+          "",
+          {},
+          ({ run, profile, bin }) => {
+            const model = { providers: { rig: { baseUrl: routes[0] } } };
+            const relative = "home/.omp/profiles/skills/agent/models.yml";
+            mkdirSync(path.dirname(path.join(profile, relative)), { recursive: true });
+            writeFileSync(path.join(profile, relative), JSON.stringify(model));
+            writeFileSync(path.join(run, relative), JSON.stringify(model));
+            appendFileSync(
+              path.join(run, "pane.env"),
+              `DISPATCH_URL=${routes[1]}\nENVOY_NATS_URL=${new URL(routes[4]).host}\nENVOY_URL=${routes[5]}\n`
+            );
+            rmSync(path.join(bin, "bwrap"));
+            symlinkSync(realBwrap, path.join(bin, "bwrap"));
+            writeFileSync(
+              path.join(bin, "mise"),
+              `#!/bin/sh\nif [ "$1" = where ]; then echo "${bin}/pin"; exit 0; fi\nshift 3\nexec "$@"\n`,
+              { mode: 0o755 }
+            );
+            writeFileSync(
+              path.join(bin, "pin", "bin", "omp"),
+              `#!/usr/bin/python3\nimport json, os, socket, urllib.request\nroutes = ${JSON.stringify(routes)}
+routes[1] = os.environ["DISPATCH_URL"]
+routes[4] = "http://" + os.environ["ENVOY_NATS_URL"]
+routes[5] = os.environ["ENVOY_URL"]
+results = []
+for url in routes:
+    try:
+        with urllib.request.urlopen(url, timeout=3) as response:
+            results.append(response.read().decode())
+    except OSError:
+        results.append("refused")
+with socket.socket(socket.AF_UNIX) as resolver:
+    try:
+        resolver.connect("/run/systemd/resolve/io.systemd.Resolve")
+    except OSError:
+        resolver_visible = False
+    else:
+        resolver_visible = True
+print(json.dumps({"namespace": os.readlink("/proc/self/ns/net"), "results": results,
+                  "resolverVisible": resolver_visible}))\n`,
+              { mode: 0o755 }
+            );
+          },
+          true
+        );
+        expect({ code, stdout, stderr }).toEqual({ code: 0, stdout: "", stderr: "" });
+        const output = read("seen");
+        expect(output.split("\n").at(-2)).toBe("exit=0");
+        const { namespace, results, resolverVisible } = JSON.parse(output.split("\n")[0]);
+        const hostNamespace = readlinkSync("/proc/self/ns/net");
+        expect(namespace).toMatch(/^net:\[\d+\]$/);
+        expect(namespace).not.toBe(hostNamespace);
+        expect(results).toEqual(["model", "dispatch", "refused", "refused", "nats", "envoy"]);
+        expect(resolverVisible).toBe(false);
+        console.log(`Host network namespace ${hostNamespace}`);
+        console.log(`Agent network namespace ${namespace}`);
+        console.log("Model stand-in answered");
+        console.log("Own Dispatch answered");
+        console.log("Own Envoy answered");
+        console.log("Other run port refused");
+        console.log("Outside host refused (127.0.0.3 fixture)");
+      } finally {
+        reader.releaseLock();
+        server.kill();
+        await server.exited;
+      }
+    }
+  );
 
   test("launch passes the system prompt by its path in the agent's HOME", () => {
     const relative = "home/.local/state/legion/secrets/claim-system-prompt.md";
@@ -2937,6 +3074,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       "--tmpfs /var/tmp",
       "--unshare-pid",
       "--die-with-parent",
+      "--unshare-net",
       `--chdir ${run}/cwd`,
     ]);
     for (const other of others.filter((one) => one.startsWith("--symlink usr/")))
@@ -4325,7 +4463,7 @@ scored_attempt forward-only head retro-defect 1`,
     const store = plantStore();
     const pod = freshDir("check-forward-owner");
     const scenario = "forward-owner";
-    const world = "child-in-retro";
+    const world = "request-after-signoff";
     const label = "ctl-main-texts";
     const name = `${scenario}-${world}-${label}-1`;
     const dir = path.join(pod, "maps", "runs", name);
@@ -4504,24 +4642,35 @@ scored_attempt forward-only head retro-defect 1`,
     const run = freshDir("forward-script-run");
     const evidence = freshDir("forward-script-logs");
     writeFileSync(path.join(run, "daemon-request.json"), JSON.stringify({ issue: "ACME-1" }));
-    writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head: "c0ffee" }));
+    const topic = "notifications.role.legion-acme-acme-1-architect";
+    const identity = { run: "task-attempt", launch: 1, binding_id: "binding", report_write_route: "reports" };
+    writeFileSync(
+      path.join(run, "session.jsonl"),
+      JSON.stringify({ message: { content: `Work on the task.\nTask report identity: ${JSON.stringify(identity)}` } })
+    );
+    writeFileSync(
+      path.join(run, "ready.json"),
+      JSON.stringify({
+        head: "c0ffee",
+        task: "generated/retro/1/work",
+        architectTopic: topic,
+        taskRun: identity.run,
+        sessionDir: run,
+      })
+    );
     const written = bash(
-      `${defs("forward_script")}\nR=$1 evidence=$2 path_check_defect='a scripted defect'\nforward_script`,
+      `${defs("fail", "forward_sessions", "forward_script")}\nR=$1 evidence=$2 path_check_defect='a scripted defect'\nforward_script`,
       [run, evidence]
     );
     expect({ code: written.code, stderr: written.stderr }).toEqual({ code: 0, stderr: "" });
     expect(existsSync(path.join(run, "standin-script.json"))).toBe(false);
     const script = JSON.parse(readFileSync(path.join(evidence, "standin-script.json"), "utf8"));
-    expect(script.calls.map((call: { input: { op: string } }) => call.input.op)).toEqual([
-      "report_defect",
-      "handoff_complete",
-    ]);
+    expect(script.calls.map((call: { tool: string }) => call.tool)).toEqual(["envoy_publish", "legion"]);
     expect(script.calls[0].input).toEqual({
-      op: "report_defect",
-      issue: "ACME-1",
-      defect: "a scripted defect",
-      head: "c0ffee",
+      topic,
+      message: "ACME-1 generated/retro/1/work c0ffee a scripted defect",
     });
+    expect(script.calls[1].input).toMatchObject({ op: "handoff_complete", task_report: identity });
   });
 
   test("a pack holds the path check's script once, the service logs' copy, never the run directory's", () => {

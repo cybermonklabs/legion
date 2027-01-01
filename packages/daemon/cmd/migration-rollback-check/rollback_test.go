@@ -2320,34 +2320,50 @@ func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
 	}
 }
 
-// TestTheShippedRecordAcceptsEachOfItsSixFindingsOnce runs check, with -replay, on a candidate that
-// adds the taskway migration as this commit embeds it, with the shipped record and a previous commit
-// whose daemon reads claims. The record accepts the four triggers and the two foreign keys, each on a
-// line of its own, and the check goes on to the replay.
-func TestTheShippedRecordAcceptsEachOfItsSixFindingsOnce(t *testing.T) {
+// TestEachShippedRecordAcceptsEachOfItsFindingsOnce runs check, with -replay, on a candidate that
+// adds each recorded migration as this commit embeds it, with its shipped record and a previous commit
+// whose daemon reads claims. The record accepts each of its findings, each on a line of its own: the
+// taskway record its four triggers and two foreign keys, and the actor_owners record its two
+// triggers. The check then goes on to the replay.
+func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(acceptedMigrations) != 1 {
-		t.Fatalf("compiled-in records = %d, want the one record of 20261230032324_taskway_runs_and_turn_ends", len(acceptedMigrations))
+	accepted := map[int]int{20261230032324: 6, 20270101090740: 2}
+	if len(acceptedMigrations) != len(accepted) {
+		t.Fatalf("compiled-in records = %d, want %d: the records of 20261230032324_taskway_runs_and_turn_ends and 20270101090740_actor_owners",
+			len(acceptedMigrations), len(accepted))
 	}
-	record := acceptedMigrations[0]
-	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
-	if i < 0 {
-		t.Fatalf("record %d names a version this commit does not embed", record.version)
-	}
-	gitRepository(t, claimsReader, map[string]string{record.path: all[i].SQL})
-	record.previous = []string{commitAt(t, "HEAD~1")}
-	useRecords(t, record)
-	t.Setenv("LEGION_TEST_PG_DSN", "")
-	var out strings.Builder
-	err = check(&out, "HEAD~1", "HEAD", true)
-	if replay := "rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN"; err == nil || err.Error() != replay {
-		t.Errorf("check -replay = %v, want only the replay's own refusal %q", err, replay)
-	}
-	if got := strings.Count(out.String(), "\naccepted by record: "+record.reason+"\n"); got != 6 {
-		t.Errorf("accepted findings = %d, want 6: the four triggers and the two foreign keys, each on a line of its own; output %q", got, out.String())
+	for _, record := range acceptedMigrations {
+		t.Run(strconv.Itoa(record.version), func(t *testing.T) {
+			want, known := accepted[record.version]
+			if !known {
+				t.Fatalf("record %d is not one of the records this test knows", record.version)
+			}
+			i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
+			if i < 0 {
+				t.Fatalf("record %d names a version this commit does not embed", record.version)
+			}
+			// The fixture puts the file where this commit embeds it, not where the record says, so a record that names
+			// another path fails here before it can accept its own fixture.
+			path := daemon + "/internal/store/migrations/" + all[i].Name
+			if record.path != path {
+				t.Fatalf("record %d names %s, want %s, the file that this commit embeds", record.version, record.path, path)
+			}
+			gitRepository(t, claimsReader, map[string]string{path: all[i].SQL})
+			record.previous = []string{commitAt(t, "HEAD~1")}
+			useRecords(t, record)
+			t.Setenv("LEGION_TEST_PG_DSN", "")
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", true)
+			if replay := "rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN"; err == nil || err.Error() != replay {
+				t.Errorf("check -replay = %v, want only the replay's own refusal %q", err, replay)
+			}
+			if got := strings.Count(out.String(), "\naccepted by record: "+record.reason+"\n"); got != want {
+				t.Errorf("accepted findings = %d, want %d, each on a line of its own; output %q", got, want, out.String())
+			}
+		})
 	}
 }
 

@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -26,7 +25,7 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 	if len(owed) == 0 {
 		return func() error { return nil }
 	}
-	if apiMoveCore.SweepStopped(ctx) {
+	if core.SweepStopped(ctx) {
 		return func() error { return core.ErrSweepCutoff }
 	}
 	slog.Info("dispatch: resume side questions a process left owed", "questions", len(owed))
@@ -39,7 +38,7 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 		ready <- struct{}{}
 		sends.Go(func() {
 			for definitionID := range pending {
-				if !apiMoveCore.SweepStopped(ctx) {
+				if !core.SweepStopped(ctx) {
 					worker, err := poolguard.ForConcurrentRead(ctx)
 					if err == nil {
 						err = graphkit.Of(s.Server).ResumeSideQuestion(worker, context.WithoutCancel(worker), definitionID)
@@ -59,7 +58,7 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 	sends.Go(func() {
 		defer close(pending)
 		for _, definitionID := range owed {
-			if apiMoveCore.SweepStopped(ctx) {
+			if core.SweepStopped(ctx) {
 				return
 			}
 			select {
@@ -67,7 +66,7 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 				return
 			case <-ready:
 			}
-			if apiMoveCore.SweepStopped(ctx) {
+			if core.SweepStopped(ctx) {
 				return
 			}
 			pending <- definitionID

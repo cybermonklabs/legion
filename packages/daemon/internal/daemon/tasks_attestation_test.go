@@ -23,10 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -35,6 +37,304 @@ const (
 	attestationCheck        = "joined-proof"
 	attestationRepositoryID = 3570
 )
+
+func TestIndependentReviewsAndJoinedChecksAttestTheirNamedInputs(t *testing.T) {
+	t.Parallel()
+	r, client := newAttestationRig(t)
+	base := r.repo.Head(t, "main")
+	headA := r.repo.Commit(t, "input-a", map[string]string{"shared.txt": "A\n"}, "Implement A")
+	verification := r.document("verification.md", `:::check{#joined-proof when="before_merge" surface="cli" run="check joined inputs" negative_control="One missing input fails the check."}
+Both inputs work together in the joined tree.
+:::
+`)
+	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	block := "dispatch://" + r.key + "/artifact/plan-md#b-"
+	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false" workspace="worktree"}
+Implement A.
+:::
+
+:::plan_task{#b role="implementer" merges="false" workspace="worktree"}
+Implement B.
+:::
+
+:::plan_task{#c role="implementer" needs=%[2]q merges="false" workspace="worktree"}
+Build C from B's report.
+:::
+
+:::plan_task{#d role="joiner" needs=%[4]q merges="false" workspace="worktree"}
+Join A and C and resolve the conflict.
+:::
+
+:::plan_task{#review-a role="reviewer" needs=%[1]q attests=%[1]q}
+Review A.
+:::
+
+:::plan_task{#review-b role="reviewer" needs=%[2]q attests=%[2]q}
+Review B.
+:::
+
+:::plan_task{#review-c role="reviewer" needs=%[3]q attests=%[3]q}
+Review C.
+:::
+
+:::plan_task{#review-d role="reviewer" needs=%[5]q attests=%[5]q}
+Review the joined A and C at D's head.
+:::
+
+:::plan_task{#test-d role="tester" needs=%[5]q attests=%[5]q}
+Test the joined A and C at D's head.
+:::
+`, block+"a", block+"b", block+"c", block+"a "+block+"c", block+"a "+block+"c "+block+"d"))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the parallel plan = %d %s, want 200", status, body)
+	}
+	approveTypedPlan(r)
+
+	a := takeAttestationTask(r, client, "a", claim.RoleImplementer, base, 0)
+	b := takeAttestationTask(r, client, "b", claim.RoleImplementer, base, 0)
+	if a.worker.token == b.worker.token || a.placement.Workspace != "worktree" ||
+		b.placement.Workspace != "worktree" || a.placement.PlaceKey == b.placement.PlaceKey {
+		t.Fatalf("A and B did not overlap in separate worktrees: A %+v, B %+v", a.placement, b.placement)
+	}
+	view := readTypedPlan(t, client, r.key)
+	for _, held := range []string{"c", "d", "review-a", "review-b", "review-c", "review-d", "test-d"} {
+		requireTaskNotStarted(r, view, held)
+	}
+
+	reviewInput := func(id string, input report.Receipt) {
+		t.Helper()
+		review := takeAttestationTask(r, client, id, claim.RoleReviewer, input.Commit, 0)
+		inputs := []dispatch.WorkflowInput{{Attempt: input.Run, Attests: true}}
+		requireAttestationInputs(t, readTypedPlan(t, client, r.key), review.start.Run, inputs)
+		passed := review.submit(t, client, report.Facts{Summary: "The input passes review.", Commit: input.Commit, Verdict: "pass", Body: "{}"})
+		review.worker.endTurn()
+		settled := readTypedPlan(t, client, r.key)
+		requireAttestationResult(t, settled, id, passed)
+		requireAttestationInputs(t, settled, passed.Run, inputs)
+		want := []string{attestationAttempt(t, settled, input.Run).TaskKey}
+		if got := attestationAttempt(t, settled, passed.Run).Independent; !slices.Equal(got, want) {
+			t.Fatalf("%s certifies %v, want %v", id, got, want)
+		}
+	}
+	headB := r.repo.Commit(t, "input-b", map[string]string{"b.txt": "B\n"}, "Implement B")
+	resultA := a.submit(t, client, report.Facts{Summary: "Implemented A.", Commit: headA, Body: "{}"})
+	a.worker.endTurn()
+	reviewInput("review-a", resultA)
+	view = readTypedPlan(t, client, r.key)
+	requireTaskNotStarted(r, view, "c")
+	requireTaskNotStarted(r, view, "d")
+
+	resultB := b.submit(t, client, report.Facts{Summary: "Implemented B.", Commit: headB, Body: "{}"})
+	b.worker.endTurn()
+	c := takeAttestationTask(r, client, "c", claim.RoleImplementer, base, 0)
+	view = readTypedPlan(t, client, r.key)
+	requireAttestationInputs(t, view, c.start.Run, []dispatch.WorkflowInput{{Attempt: resultB.Run}})
+	requireTaskNotStarted(r, view, "d")
+	reviewInput("review-b", resultB)
+
+	headC := r.repo.Commit(t, "input-b", map[string]string{"shared.txt": "C\n"}, "Implement C from B")
+	resultC := c.submit(t, client, report.Facts{Summary: "Implemented C from B.", Commit: headC, Body: "{}"})
+	c.worker.endTurn()
+	d := takeAttestationTask(r, client, "d", "joiner", base, 0)
+	const joinedBranch = "joined-d"
+	view = readTypedPlan(t, client, r.key)
+	requireAttestationInputs(t, view, d.start.Run, []dispatch.WorkflowInput{{Attempt: resultA.Run}, {Attempt: resultC.Run}})
+	if !strings.Contains(d.message, resultA.Commit) || !strings.Contains(d.message, resultC.Commit) {
+		t.Fatalf("D's task prompt lacks the reported revisions of A and C: %q", d.message)
+	}
+	requireTaskNotStarted(r, view, "review-d")
+	requireTaskNotStarted(r, view, "test-d")
+	reviewInput("review-c", resultC)
+
+	dir := t.TempDir()
+	r.git.Run(dir, "git", "clone", "--quiet", r.repo.Dir(), ".")
+	r.git.Run(dir, "git", "checkout", "--quiet", "--detach", headA)
+	if out, err := r.git.Try(dir, "git", "merge", "--no-commit", headC); err == nil ||
+		r.git.Run(dir, "git", "diff", "--name-only", "--diff-filter=U") != "shared.txt" {
+		t.Fatalf("joining A and C did not conflict in shared.txt: %s (%v)", out, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "shared.txt"), []byte("A and C\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.git.Run(dir, "git", "add", "shared.txt")
+	r.git.Run(dir, "git", "commit", "--quiet", "-m", "Resolve the joined inputs")
+	r.git.Run(dir, "git", "push", "--quiet", "origin", "HEAD:refs/heads/"+joinedBranch)
+	joined := r.repo.Head(t, joinedBranch)
+	for _, input := range []string{headA, headB, headC} {
+		if !r.ancestor(input, joined) {
+			t.Fatalf("joined revision %s does not contain %s", joined, input)
+		}
+	}
+	_, pull := attestationPull(r, joinedBranch, joined, base)
+	recordAttestationCheck(r, joined, "pass")
+	checkSet := awaitAttestationCheck(r, client, joined, "yes", "")
+	resultD := d.submit(t, client, report.Facts{Summary: "Joined A and C.", Commit: joined, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull}})
+	d.worker.endTurn()
+
+	reviewD := takeAttestationTask(r, client, "review-d", claim.RoleReviewer, joined, pull)
+	testD := takeAttestationTask(r, client, "test-d", claim.RoleTester, joined, 0)
+	want := []dispatch.WorkflowInput{{Attempt: resultA.Run, Attests: true}, {Attempt: resultC.Run, Attests: true}, {Attempt: resultD.Run, Attests: true}}
+	wantIndependent := []string{
+		attestationAttempt(t, view, resultA.Run).TaskKey,
+		attestationAttempt(t, view, resultC.Run).TaskKey,
+		attestationAttempt(t, view, resultD.Run).TaskKey,
+	}
+	review := reviewD.submit(t, client, report.Facts{Summary: "The join passes review.", Commit: joined, Verdict: "pass", Body: "{}"})
+	reviewD.worker.endTurn()
+	test := testD.submit(t, client, report.Facts{Summary: "Tested the join.", Commit: joined, Body: "{}"})
+	testD.worker.endTurn()
+	view = readTypedPlan(t, client, r.key)
+	requireAttestationResult(t, view, "review-d", review)
+	requireAttestationResult(t, view, "test-d", test)
+	for _, id := range []string{review.Run, test.Run} {
+		requireAttestationInputs(t, view, id, want)
+		checked := attestationAttempt(t, view, id)
+		if len(checked.Independent) != len(wantIndependent) ||
+			slices.ContainsFunc(wantIndependent, func(key string) bool { return !slices.Contains(checked.Independent, key) }) {
+			t.Fatalf("attempt %s independently attests %v, want %v", id, checked.Independent, wantIndependent)
+		}
+	}
+	if tested := attestationAttempt(t, view, test.Run); tested.TestedCommit != joined || tested.CheckSerial != checkSet.Serial {
+		t.Fatalf("the tester read %s at check serial %d, want %s at %d", tested.TestedCommit, tested.CheckSerial, joined, checkSet.Serial)
+	}
+	r.inOnePod()
+}
+
+func TestAnUnjoinedCheckStartsAfterItsPlanRepairsThePlacement(t *testing.T) {
+	t.Parallel()
+	for _, explicitPull := range []bool{true, false} {
+		name := "attest the join"
+		if explicitPull {
+			name = "bind the pull after a daemon restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, client := newAttestationRig(t)
+			base := r.repo.Head(t, "main")
+			headA := r.repo.Commit(t, "input-a", map[string]string{"a.txt": "A\n"}, "Implement A")
+			headB := r.repo.Commit(t, "input-b", map[string]string{"b.txt": "B\n"}, "Implement B")
+			block := "dispatch://" + r.key + "/artifact/plan-md#b-"
+			inputs := block + "a " + block + "b"
+			producers := `:::plan_task{#a role="implementer" merges="false" workspace="worktree"}
+Implement A.
+:::
+
+:::plan_task{#b role="implementer" merges="false" workspace="worktree"}
+Implement B.
+:::
+
+`
+			review := func(targets, attributes string) string {
+				return fmt.Sprintf(":::plan_task{#review role=\"reviewer\" attests=%q%s}\nReview the combined changes.\n:::\n", targets, attributes)
+			}
+			artifact := r.document("plan.md", producers+review(inputs, ""))
+			if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+				t.Fatalf("register the plan with unjoined inputs = %d %s, want 200", status, body)
+			}
+			approveTypedPlan(r)
+			a := takeAttestationTask(r, client, "a", claim.RoleImplementer, base, 0)
+			b := takeAttestationTask(r, client, "b", claim.RoleImplementer, base, 0)
+			a.submit(t, client, report.Facts{Summary: "Implemented A.", Commit: headA, Body: "{}"})
+			a.worker.endTurn()
+			b.submit(t, client, report.Facts{Summary: "Implemented B.", Commit: headB, Body: "{}"})
+			b.worker.endTurn()
+
+			notices := func() int {
+				count := 0
+				topic := notify.RoleTopicPrefix + string(r.token(claim.RoleArchitect))
+				for _, message := range r.notices.acceptedOn(topic) {
+					if message.Message != "worker-died on "+r.key {
+						continue
+					}
+					var notice record.Notice
+					if err := json.Unmarshal([]byte(message.Payload), &notice); err != nil {
+						t.Fatal(err)
+					}
+					if notice.Role == claim.RoleReviewer && notice.Failure != nil &&
+						notice.Failure.Cause == string(supervise.CauseLaunchRefused) &&
+						strings.Contains(notice.Failure.Detail, `task "review" attests inputs a, b`) {
+						count++
+					}
+				}
+				return count
+			}
+			testwait.Eventually(t, "the architect to receive the unjoined check refusal", func() bool { return notices() > 0 })
+			before := readTypedPlan(t, client, r.key)
+			held := typedPlanSlot(t, before, "review")
+			if attempt := attestationAttempt(t, before, held.Attempt); len(attempt.Launches) != 0 {
+				t.Fatalf("the refused review acquired a confirmed launch: %+v", attempt.Launches)
+			}
+			if explicitPull {
+				r.restartAttestation()
+				testwait.Eventually(t, "the restarted daemon to finish its first task pass", func() bool {
+					var boots int
+					if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from processed_events
+						where source = 'daemon' and event_id like $1`, "boot-pass:"+r.cfg.Project+":%").Scan(&boots); err != nil {
+						t.Fatal(err)
+					}
+					return boots == 2
+				})
+			}
+
+			const branch = "joined"
+			r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, headA)
+			head := mergeAttestationInput(r, branch, "input-b")
+			var plan string
+			var pull int
+			if explicitPull {
+				_, pull = attestationPull(r, branch, head, base)
+				plan = producers + review(inputs, fmt.Sprintf(" pull_request=%q", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull)))
+			} else {
+				plan = producers + fmt.Sprintf(":::plan_task{#joined role=\"joiner\" needs=%q merges=\"false\" workspace=\"worktree\"}\nJoin A and B.\n:::\n\n", inputs)
+				plan += review(inputs+" "+block+"joined", "")
+			}
+			if edited := r.upload("plan.md", plan, r.live(artifact).Token).id; edited != artifact {
+				t.Fatalf("plan edit wrote artifact %s, want %s", edited, artifact)
+			}
+			if status, body := r.registerPlan(artifact, 2); status != http.StatusOK {
+				t.Fatalf("register the repaired plan = %d %s, want 200", status, body)
+			}
+			expectedInputs := []dispatch.WorkflowInput{{Attempt: a.start.Run, Attests: true}, {Attempt: b.start.Run, Attests: true}}
+			if explicitPull {
+				edited := readTypedPlan(t, client, r.key)
+				slot := typedPlanSlot(t, edited, "review")
+				if slot.Attempt != held.Attempt || slot.ReadinessRevision <= held.ReadinessRevision {
+					t.Fatalf("the pull edit changed the attempt or failed to raise readiness: before %+v, after %+v", held, slot)
+				}
+				if got := attestationAttempt(t, edited, slot.Attempt).Definition.PullRequest; got != pull {
+					t.Fatalf("the edited review attempt binds pull %d, want %d", got, pull)
+				}
+			} else {
+				join := takeAttestationTask(r, client, "joined", "joiner", base, 0)
+				join.submit(t, client, report.Facts{Summary: "Joined A and B.", Commit: head, Body: "{}"})
+				join.worker.endTurn()
+				expectedInputs = append(expectedInputs, dispatch.WorkflowInput{Attempt: join.start.Run, Attests: true})
+			}
+
+			testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "the repaired review to be confirmed", func() bool {
+				r.attach()
+				view := readTypedPlan(t, client, r.key)
+				slot := typedPlanSlot(t, view, "review")
+				attempt, ok := taskAttemptOf(view, slot.Attempt)
+				return ok && slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+					return launch.Session != "" && !launch.Retired
+				})
+			})
+			check := takeAttestationTask(r, client, "review", claim.RoleReviewer, head, pull)
+			requireAttestationInputs(t, readTypedPlan(t, client, r.key), check.start.Run, expectedInputs)
+			if explicitPull && (check.start.Run != held.Attempt || check.start.Launch != 1) {
+				t.Fatalf("the edited pull started review %s/%d, want the refused attempt %s at launch 1",
+					check.start.Run, check.start.Launch, held.Attempt)
+			}
+			c, found, err := r.st.ReadClaim(t.Context(), check.saved.Claim)
+			if err != nil || !found || c.Budgets.LaunchFailures != 0 || notices() != 1 {
+				t.Fatalf("the repaired review has %d launch failures, %d refusal notices, claim found %t (%v)",
+					c.Budgets.LaunchFailures, notices(), found, err)
+			}
+		})
+	}
+}
 
 func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T) {
 	t.Parallel()
@@ -45,7 +345,7 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 		t.Fatalf("unknown C1_ATTESTATION_CONTROL %q", control)
 	}
 
-	r, client := newAttestationRig(t)
+	r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
 	baseBranch := claim.IssueBranch(r.key)
 	branchA, branchB, joinedBranch := baseBranch+".a", baseBranch+".b", baseBranch+".join"
 	base := r.repo.Head(t, "main")
@@ -85,6 +385,19 @@ Review the exact tested joined head.
 `, inputs, inputs, fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number), planBlock+"c"))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the native attestation plan = %d %s, want 200", status, body)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to read the recorded pull from GitHub", func() bool {
+		var read bool
+		if err := provider.QueryRow(t.Context(), `select facts_at is not null or verified_repository_event_at is distinct from event_at
+			from pull_request_heads where repo = $1 and number = $2`, liveRepo, number).Scan(&read); err != nil {
+			t.Fatalf("read the provider mirror after reconciliation: %v", err)
+		}
+		return read
+	})
+	if !slices.ContainsFunc(readTypedPlan(t, client, r.key).PullRequests, func(pull dispatch.WorkflowPull) bool {
+		return pull.Repository == liveRepo && pull.Number == number && pull.Head == oldHead
+	}) {
+		t.Fatalf("Dispatch lost the unchanged joined head %s after reading pull #%d", oldHead, number)
 	}
 	approveTypedPlan(r)
 
@@ -348,7 +661,7 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native "+id+" prompt", func() bool {
 		r.attach()
 		for _, c := range r.claims {
-			if c.issue != r.key || c.role != role {
+			if c.issue != r.key || c.role != taskRuntimeRole(string(role)) {
 				continue
 			}
 			select {
@@ -365,6 +678,7 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					c.endTurn()
 					continue
 				}
+				body, _, _ = strings.Cut(body, "\n")
 				var identity reportTaskIdentity
 				if err := json.Unmarshal([]byte(body), &identity); err != nil || identity.Run == "" ||
 					identity.Launch == 0 || identity.BindingID != p.DeliveryID {
@@ -388,7 +702,8 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
 						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
 						launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
-						t.Fatalf("the %s prompt lacks the exact durable binding for %s#%d at %s: %+v", id, liveRepo, pull, head, launch)
+						t.Fatalf("the %s prompt lacks the exact durable binding for %s#%d at %s: launch %+v, placement %+v",
+							id, liveRepo, pull, head, launch, launch.Placement)
 					}
 					task.placement = *launch.Placement
 					break
@@ -515,6 +830,104 @@ func requireAttestationReturn(t *testing.T, view dispatch.WorkflowSnapshot, prov
 	return repair
 }
 
+func TestADependentImplementerReportsAfterItsProtectedInputBranchIsDeleted(t *testing.T) {
+	t.Parallel()
+	r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
+	base := r.repo.Head(t, "main")
+	inputLink := "dispatch://" + r.key + "/artifact/plan-md#b-input"
+	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#input role="implementer" merges="true" workspace="worktree"}
+Implement the prerequisite.
+:::
+
+:::plan_task{#follow role="implementer" merges="true" workspace="worktree" needs=%q}
+Implement the dependent change.
+:::
+`, inputLink))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the plan = %d %s, want 200", status, body)
+	}
+	approveTypedPlan(r)
+
+	input := takeAttestationTask(r, client, "input", claim.RoleImplementer, base, 0)
+	inputName := briefBranch.FindStringSubmatch(input.message)
+	if len(inputName) != 2 {
+		t.Fatalf("the input launch names no branch: %q", input.message)
+	}
+	inputBranch := inputName[1]
+	inputHead := r.repo.Commit(t, inputBranch, map[string]string{"prerequisite.txt": "first\n"}, "Implement the prerequisite")
+	provider, inputPull := attestationPull(r, inputBranch, inputHead, base)
+	input.submit(t, client, report.Facts{Summary: "Implemented the prerequisite.", Commit: inputHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: inputPull}})
+	before := typedPlanSlot(t, readTypedPlan(t, client, r.key), "follow")
+	if before.Ready || before.LaunchReady || before.Attempt != "" {
+		t.Fatalf("the dependent became ready before its input merged: %+v", before)
+	}
+	landed := mergeAttestationInput(r, "main", inputBranch)
+	if landed == inputHead || landed == base || !r.ancestor(inputHead, landed) {
+		t.Fatalf("main at %s does not have a distinct merge of %s over %s", landed, inputHead, base)
+	}
+	inputRef := "refs/heads/" + inputBranch
+	r.git.Run(r.repo.Dir(), "git", "show-ref", "--verify", inputRef)
+	r.git.Run(r.repo.Dir(), "git", "update-ref", "-d", inputRef, inputHead)
+	r.hub("join", http.MethodGet, "/repos/"+liveRepo+"/git/ref/heads/"+inputBranch, nil, http.StatusNotFound, nil)
+	if _, err := provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())
+		on conflict (repo) do update set default_branch = excluded.default_branch, base_sha = excluded.base_sha, read_at = excluded.read_at`,
+		liveRepo, landed); err != nil {
+		t.Fatalf("record the provider's default branch and tip: %v", err)
+	}
+	var mergedAt time.Time
+	if err := provider.QueryRow(t.Context(), `update pull_request_heads
+		set state = 'merged', merge_commit_sha = $4, merged_at = now(), event_at = now(), checked_at = now(),
+		    verified_repository_event_at = now()
+		where repo = $1 and number = $2 and head_sha = $3 and base_ref = 'main'
+		returning merged_at`, liveRepo, inputPull, inputHead, landed).Scan(&mergedAt); err != nil {
+		t.Fatalf("record the provider's protected merge after the branch was deleted: %v", err)
+	}
+	view := readTypedPlan(t, client, r.key)
+	if !attestationAttempt(t, view, input.start.Run).Delivered || !slices.ContainsFunc(view.PullRequests, func(p dispatch.WorkflowPull) bool {
+		return p.Number == inputPull && p.Protected && p.Merge == landed && p.State == "merged"
+	}) {
+		t.Fatalf("Dispatch did not confirm the protected input %s#%d at %s: %+v", liveRepo, inputPull, landed, view.PullRequests)
+	}
+
+	follow := takeAttestationTask(r, client, "follow", claim.RoleImplementer, landed, 0)
+	followName := briefBranch.FindStringSubmatch(follow.message)
+	if len(followName) != 2 || followName[1] == inputBranch ||
+		!strings.Contains(follow.message, "Use "+liveRepo+" at revision "+landed+".") {
+		t.Fatalf("the dependent did not get its own branch at the protected revision %s: %q", landed, follow.message)
+	}
+	branch := followName[1]
+	r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, follow.placement.Revision)
+	if err := r.pod.runWorkingCopy(follow.worker.token, branch, false); err != nil {
+		t.Fatal(err)
+	}
+	dir := r.taskDir(branch)
+	if head := r.inPod(dir, "rev-parse", "HEAD"); head != landed {
+		t.Fatalf("the dependent checked out %s, want protected revision %s", head, landed)
+	}
+	if err := os.WriteFile(filepath.Join(r.local(r.key, dir), "dependent.txt"), []byte("second\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.inPod(dir, "add", "dependent.txt")
+	r.inPod(dir, "commit", "--quiet", "-m", "Implement the dependent change")
+	head := r.inPod(dir, "rev-parse", "HEAD")
+	r.inPod(dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+branch)
+	_, pull := attestationPull(r, branch, head, landed)
+	if pull == inputPull || !slices.ContainsFunc(r.repo.PullRequests(), func(p githubtest.PullRequest) bool {
+		return p.Number == pull && p.Head == branch && p.Base == "main"
+	}) {
+		t.Fatalf("the dependent's pull #%d is not its own request against main", pull)
+	}
+	receipt := follow.submit(t, client, report.Facts{Summary: "Implemented the dependent change.", Commit: head, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull}})
+	got := attestationAttempt(t, readTypedPlan(t, client, r.key), follow.start.Run)
+	if got.Report == nil || got.Report.ID != receipt.ID || got.Report.PullRequest == nil || got.Report.PullRequest.Number != pull ||
+		got.Report.Commit != head || len(got.Inputs) != 1 || got.Inputs[0].Attempt != input.start.Run {
+		t.Fatalf("Dispatch did not keep the dependent's report for its own pull #%d at %s: %+v", pull, head, got)
+	}
+}
+
 func mergeAttestationInput(r *tasksRig, target, input string) string {
 	r.t.Helper()
 	var merge struct {
@@ -527,7 +940,12 @@ func mergeAttestationInput(r *tasksRig, target, input string) string {
 	return merge.SHA
 }
 
-func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
+func newAttestationRig(t *testing.T, dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
+	t.Helper()
+	return newConfiguredAttestationRig(t, nil, dispatchEnv...)
+}
+
+func newConfiguredAttestationRig(t *testing.T, configure func(*tasksRig), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
 	nats := workflowNATS(t)
 	proof := newLiveProofOn(t, nats)
@@ -538,10 +956,36 @@ func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 	app := newRigGitHubCore(t, r.repo.Head(t, "main"))
 	routes := http.NewServeMux()
 	app.registerRoutes(routes, repository)
-	routes.HandleFunc("GET "+repository+"/contents/"+repositoryRolePath(claim.RolePlanner), func(w http.ResponseWriter, _ *http.Request) {
-		app.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+	roleContents := repository + "/contents/" + repositoryRolesDir
+	routes.HandleFunc("GET "+roleContents, func(w http.ResponseWriter, req *http.Request) {
+		ref := req.URL.Query().Get("ref")
+		out, err := r.git.Try(r.repo.Dir(), "git", "ls-tree", "--name-only", ref+":"+repositoryRolesDir)
+		if err != nil {
+			app.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+			return
+		}
+		var entries []map[string]string
+		for name := range strings.Lines(out) {
+			entries = append(entries, map[string]string{"name": strings.TrimSpace(name), "type": "file"})
+		}
+		app.write(w, http.StatusOK, entries)
+	})
+	routes.HandleFunc("GET "+roleContents+"/{name}", func(w http.ResponseWriter, req *http.Request) {
+		ref := req.URL.Query().Get("ref")
+		out, err := r.git.Try(r.repo.Dir(), "git", "show", "--no-ext-diff", ref+":"+repositoryRolesDir+"/"+req.PathValue("name"))
+		if err != nil {
+			app.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+			return
+		}
+		_, _ = fmt.Fprint(w, out)
 	})
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet {
+			if suffix, found := strings.CutPrefix(req.URL.Path, repository+"/pulls/"); found && !strings.Contains(suffix, "/") {
+				r.pullAnswers(w, req)
+				return
+			}
+		}
 		if r.repo.Handler(w, req) {
 			return
 		}
@@ -561,31 +1005,40 @@ func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 		}
 		routes.ServeHTTP(w, req)
 	}})
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: append(slices.Clone(createsStaged), dispatchEnv...)})
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
+	if configure != nil {
+		configure(r)
+	}
 	client := typedPlanDispatchClient(t, r.cfg)
 	r.boot()
 	r.registerArchitects()
 	return r, client
 }
 
+type attestationPullObservation struct {
+	Number    int       `json:"number"`
+	ID        int64     `json:"id"`
+	URL       string    `json:"html_url"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Head      struct {
+		SHA string `json:"sha"`
+	} `json:"head"`
+}
+
 func attestationPull(r *tasksRig, branch, head, base string) (*pgx.Conn, int) {
 	t := r.t
 	t.Helper()
-	var pull struct {
-		Number int    `json:"number"`
-		ID     int64  `json:"id"`
-		URL    string `json:"html_url"`
-	}
+	var pull attestationPullObservation
 	title := r.key + " joined inputs"
 	r.hub("join", http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"head": branch, "base": "main", "title": title}, http.StatusCreated, &pull)
-	if pull.Number == 0 || pull.ID <= 0 || pull.URL == "" {
-		t.Fatalf("the joined pull has no provider identity: %+v", pull)
+	if pull.Number == 0 || pull.ID <= 0 || pull.URL == "" || pull.UpdatedAt.IsZero() || pull.Head.SHA != head {
+		t.Fatalf("the joined pull does not identify its provider head %s: %+v", head, pull)
 	}
 	db := attestationProvider(r)
-	recordAttestationPull(r, db, pull.Number, pull.ID, title, branch, head, base)
+	recordAttestationPull(r, db, pull.Number, pull.ID, title, branch, head, base, pull.UpdatedAt)
 	return db, pull.Number
 }
 
@@ -608,16 +1061,17 @@ func attestationProvider(r *tasksRig) *pgx.Conn {
 	return db
 }
 
-func recordAttestationPull(r *tasksRig, db *pgx.Conn, number int, id int64, title, branch, head, base string) {
+func recordAttestationPull(r *tasksRig, db *pgx.Conn, number int, id int64, title, branch, head, base string, updatedAt time.Time) {
 	t := r.t
 	t.Helper()
 	_, err := db.Exec(t.Context(), `insert into pull_request_heads
 		(repo, number, head_sha, head_ref, base_ref, base_sha, state, issue_key, title, url,
 		 attribution_source, attribution_complete, event_at, checked_at,
-		 verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
-		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, now(), now(), $1, $3, now(), $9, $10)`,
+		 verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id,
+		 verified_repository_pull_repository_id, verified_repository_pull_request_id)
+		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, $11, now(), $1, $3, $11, $9, $10, $9, $10)`,
 		liveRepo, number, head, branch, base, r.key, title, fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number),
-		attestationRepositoryID, id)
+		attestationRepositoryID, id, updatedAt)
 	if err != nil {
 		t.Fatalf("record pull #%d's exact provider head %s: %v", number, head, err)
 	}
@@ -626,18 +1080,34 @@ func recordAttestationPull(r *tasksRig, db *pgx.Conn, number int, id int64, titl
 func moveAttestationPull(r *tasksRig, db *pgx.Conn, number int, before, after string) {
 	t := r.t
 	t.Helper()
+	var pull attestationPullObservation
+	r.hub("join", http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number), nil, http.StatusOK, &pull)
+	if pull.Head.SHA != after || pull.UpdatedAt.IsZero() {
+		t.Fatalf("the moved pull does not identify its provider head %s: %+v", after, pull)
+	}
 	_, err := db.Exec(t.Context(), `insert into pull_request_former_heads (repo, number, head_sha, event_at)
-		values ($1, $2, $3, now())`, liveRepo, number, before)
+		values ($1, $2, $3, $4) on conflict (repo, number, head_sha) do nothing`, liveRepo, number, before, pull.UpdatedAt)
 	if err != nil {
 		t.Fatalf("retain the provider's former joined head: %v", err)
 	}
 	tag, err := db.Exec(t.Context(), `update pull_request_heads
-		set head_sha = $4, event_at = now(), checked_at = now(),
-			verified_repository_head_sha = $4, verified_repository_event_at = now()
+		set head_sha = $4, event_at = $6, checked_at = now(),
+			verified_repository_head_sha = $4, verified_repository_event_at = $6
 		where repo = $1 and number = $2 and issue_key = $3 and head_sha = $5`,
-		liveRepo, number, r.key, after, before)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("record the provider's move of pull #%d from %s to %s: %d rows (%v)", number, before, after, tag.RowsAffected(), err)
+		liveRepo, number, r.key, after, before, pull.UpdatedAt)
+	if err != nil {
+		t.Fatalf("record the provider's move of pull #%d from %s to %s: %v", number, before, after, err)
+	}
+	if tag.RowsAffected() == 1 {
+		return
+	}
+	var current bool
+	err = db.QueryRow(t.Context(), `select exists (select from pull_request_heads
+		where repo = $1 and number = $2 and issue_key = $3 and head_sha = $4 and event_at = $5
+		and verified_head_repository = repo and verified_repository_head_sha = head_sha and verified_repository_event_at = event_at)`,
+		liveRepo, number, r.key, after, pull.UpdatedAt).Scan(&current)
+	if err != nil || !current {
+		t.Fatalf("Dispatch did not record the provider's move of pull #%d from %s to %s: %v", number, before, after, err)
 	}
 }
 

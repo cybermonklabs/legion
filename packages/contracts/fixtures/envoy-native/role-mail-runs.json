@@ -41,11 +41,11 @@
       "reconnect_after": "after a break the connection stands again",
       "arrives_after": "from the start of a call to the moment at which the host has it",
       "taken_in_after": "from the host's answer to the moment at which the library takes it in, and gives the number of `not now`s back",
-      "refusal": "the reason that the host gives with `never`"
+      "refusal": "the reason that the host gives with `never`, a word as the role call `refuse` takes it"
     },
     "host": "The host works in steps for each role. A step begins with the oldest open call, takes the time of that one's message, and ends with an answer to each call that is open then, in stored order. From the first that it puts off, it puts off each later one. A gap stands behind the messages that are open when its call starts. Until it has the number back it shows nothing that comes later. A call that carries a lower number than the last one that it has back it puts off at once. When it is told that a role is not held any more, it puts off every open call of that role. A message that it has recorded as handled it answers `handled before`, also in a later process.",
     "service": "Leases, epochs and pages by the contract's calls. `read` names the lease to the session that holds it, also under rights that do not see the role. A soft claim wins against a holder that is not live, and against the last session of the same process. One by force that names an epoch wins only against that epoch, or where nobody holds the role. A role that was handed back counts as held for 300 seconds more. A push names the role and its epoch, and goes over the connection that stands then, if the session still has the rights of the last claim that the holder made. It goes only to a holder that is live.",
-    "refusal": "the host refuses it"
+    "refusal": "the_host_refuses_it"
   },
   "steps": {
     "start": "a process of the session starts, the first one under the rights `full`; its host wants both roles, and later those that it still wants",

@@ -544,6 +544,82 @@ func TestARegistrationThatLostTheCreateToAnotherListenerIsNotKept(t *testing.T) 
 	c.register(t, s, "the third registration", wantUnchangedPath)
 }
 
+func TestARegistrationWhoseCreateAReadSettledIsNotKept(t *testing.T) {
+	t.Parallel()
+	c := newHeartbeatCase(t, causeRigConfig{})
+	s := newCauseSession(t, "settled_create", "notifications.team.settled-create")
+	consumers := c.a.deps.consumers.consumers
+	consumers.SetCreateFault(func(string) error {
+		if _, err := c.a.consumers.Ensure(testwait.Context(t), s.id, []string{contracts.LegacyAgentSubject(s.id)}, 0); err != nil {
+			t.Errorf("make the consumer of %s under the create that gets no answer: %v", s.id, err)
+		}
+		return context.DeadlineExceeded
+	})
+	c.register(t, s, "the registration whose create got no answer", wantFullPath)
+	consumers.SetCreateFault(nil)
+	awaitPulled(t, c.a.consumers, []string{s.id})
+	c.register(t, s, "the second registration, which finds the consumer", wantFullPath)
+	c.register(t, s, "the third registration", wantUnchangedPath)
+}
+
+func TestARegistrationThatPromisesAStartIsNotKept(t *testing.T) {
+	t.Parallel()
+	c := newHeartbeatCase(t, causeRigConfig{})
+	s := newCauseSession(t, "promised", "notifications.team.promised")
+	agent := contracts.LegacyAgentSubject(s.id)
+	c.holdRelayLoop(t)
+	c.register(t, s, "the first registration", wantFullPath)
+	c.register(t, s, "the heartbeat while the consumer stands", wantUnchangedPath)
+	_, told := c.a.storeEvent(t, agent)
+	_, later := c.a.storeEvent(t, agent)
+	js := c.js(t)
+	remove := func() {
+		if err := js.DeleteConsumer(bus.Stream, s.consumer); err != nil {
+			t.Errorf("remove the consumer of %s: %v", s.id, err)
+		}
+	}
+	makeElsewhere := func(start uint64) {
+		if _, err := c.a.consumers.Ensure(testwait.Context(t), s.id, []string{agent}, start); err != nil {
+			t.Errorf("make the consumer of %s at %d as another listener: %v", s.id, start, err)
+		}
+	}
+	remove()
+
+	consumers := c.a.deps.consumers.consumers
+	consumers.SetCreateFault(func(string) error {
+		makeElsewhere(later)
+		return jetstream.ErrConsumerExists
+	})
+	var once sync.Once
+	var promised atomic.Uint64
+	c.a.hooks.beforeRepairPlan.set(func(string) {
+		once.Do(func() {
+			entry, _ := c.a.harness.sessions.Get(s.id)
+			promised.Store(entry.PromisedStart())
+			remove()
+			makeElsewhere(told)
+		})
+	})
+	s.body = s.body.with("title", "a session whose create meets a later consumer")
+	c.register(t, s, "the registration whose create meets a later consumer", wantFullPath)
+	c.a.hooks.beforeRepairPlan.set(nil)
+	consumers.SetCreateFault(nil)
+	if got := promised.Load(); got != told {
+		t.Fatalf("the plant did not take: the record of %s promised the start %d, want %d", s.id, got, told)
+	}
+
+	c.register(t, s, "the heartbeat after a registration that promised a start", wantFullPath)
+	info, err := c.a.consumers.Info(testwait.Context(t), s.id)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", s.id, err)
+	}
+	if entry := c.a.entry(t, s.id); entry.PromisedStart() != 0 || !entry.ConsumerCreatedAt.Equal(info.Created) {
+		t.Errorf("after that heartbeat the record of %s promises the start %d and names the consumer created at %s, want no promise and the one created at %s",
+			s.id, entry.PromisedStart(), entry.ConsumerCreatedAt, info.Created)
+	}
+	c.register(t, s, "the second heartbeat after it", wantUnchangedPath)
+}
+
 func TestAnEntryThatIsBackBeforeItsDepartureIsHeardIsNotKept(t *testing.T) {
 	t.Parallel()
 	c := newHeartbeatCase(t, causeRigConfig{})
@@ -823,6 +899,23 @@ func TestAHeartbeatPastTheTrustKeepsTheTimeOfItsEntryWrite(t *testing.T) {
 	}
 	stream.Arm(0)
 	c.fullThenUnchanged(t, s, "a heartbeat with too little time left")
+}
+
+func TestARegistrationIsNotRememberedWhileTheSideIsNotKnown(t *testing.T) {
+	t.Parallel()
+	c, session := newCauseCase(t, causeRigConfig{}), newCauseSession(t, "side_not_known", "notifications.team.moves")
+	records := followMoves(t, c.a.sessionConsumerRig)
+	c.register(t, session, "the first registration", wantFullPath)
+	awaitPulled(t, c.a.consumers, []string{session.id})
+	c.register(t, session, "the heartbeat after it", wantUnchangedPath)
+
+	records.reads.fail.Store(true)
+	session.body["delivery"] = map[string]any{"consumer": true, "epoch": "epoch-2"}
+	for _, what := range []string{"a registration that takes the consumer as it stands", "the heartbeat after it"} {
+		c.register(t, session, what, wantFullPath)
+	}
+	records.reads.fail.Store(false)
+	c.fullThenUnchanged(t, session, "the end of the outage")
 }
 
 func TestAHeartbeatPastTheTrustFollowsTheErrorThatTheHubAnswers(t *testing.T) {

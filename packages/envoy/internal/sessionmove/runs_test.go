@@ -30,7 +30,7 @@ func TestTheOutputOfAMove(t *testing.T) {
 10:14:11Z topics   1 taken along, 1 refused: notifications.example.a..b
 10:14:11Z          From here the move goes only forward.
 10:14:11Z waits    for the listener to delete the old consumer. This has no time limit.
-10:14:31Z consumer deleted
+10:14:36Z consumer deleted
 `)
 	requireText(t, "the result", out.Text, "handed over: native serves ses_moved after 480, change 1\n")
 	raw, requests := string(w.raw), w.Requests
@@ -169,6 +169,8 @@ func TestAnEndSpeaksFromTheStoredRecord(t *testing.T) {
 			"not known: the record of ses_moved is missing, so a move can be open.\n  record_gone: the record was there and is gone. That is damage in the store: recover the store first\n  The sign-in service says native." + again},
 		{"the record is damaged", whileOpen(func(w *world) { w.damage("{") }),
 			"not known: the record of ses_moved cannot be read, so a move can be open.\n  damaged_record: the stored record does not decode\n  The sign-in service says native." + again},
+		{"a later version of the command has taken the record over", whileOpen(goingBack),
+			"not known: the record of ses_moved cannot be read, so a move can be open.\n  " + laterVersion + "\n  The sign-in service says native.\n"},
 		{"the record says unknown", whileOpen(func(w *world) { w.store(unknown()) }),
 			"not known: the record of ses_moved does not say who serves it, so a move can be open.\n  unknown_record: a recovery wrote that nobody can tell the side. The record waits for the command after a restore\n  The sign-in service says native." + again},
 		{"the login loses its right while the record cannot be read", func(w *world, _ func()) {
@@ -196,6 +198,55 @@ func TestAWriteOfADamagedRecordThatHasNoAnswerIsNotKnown(t *testing.T) {
 	w.on(func() bool { return w.clock.Now().After(morning.Add(time.Minute)) }, stop)
 	out := w.run(ctx, sessionmove.Command{Rewrite: true})
 	requireText(t, "the rewrite", out.Text, "not known: the record of ses_moved cannot be read, so a move can be open.\n  damaged_record: the stored record does not decode\n  The sign-in service says legacy. Run the same command again: it says whether a move is open.\n")
+}
+
+func TestARunWaitsUntilTheEndOfTheLogIsKnown(t *testing.T) {
+	t.Parallel()
+	const waits = " waits    for the old side: the hub names an end of the log before the session's place, and it takes about 2 minutes to tell whether the log lost messages\n"
+	for _, tc := range []struct {
+		name    string
+		when    func(w *world) func() bool
+		command sessionmove.Command
+	}{
+		{"before the move", nil, sessionmove.Command{}},
+		{"in the dry run", nil, sessionmove.Command{Check: true}},
+		{"at the read of the place", func(w *world) func() bool { return w.step(native.TransferStepRead) }, sessionmove.Command{}},
+	} {
+		w := newWorld(t)
+		began := w.clock.Now()
+		doubt := func() {
+			began, w.placeErr = w.clock.Now(), sessionmove.ErrOldEnd
+			w.on(func() bool { return w.clock.Now().Sub(began) >= 2*time.Minute }, func() { w.placeErr = nil })
+		}
+		if tc.when == nil {
+			doubt()
+		} else {
+			w.on(tc.when(w), doubt)
+		}
+		out := w.run(context.Background(), tc.command)
+		if out.Code != sessionmove.ExitDone || strings.Count(out.progress, waits) != 1 {
+			t.Errorf("%s: the run ended with %d, the text\n%s\nand the progress\n%s", tc.name, out.Code, out.Text, out.progress)
+		}
+		if start := w.record().Change; !tc.command.Check && (start == nil || start.Start == nil || start.Start.Seq != w.settled) {
+			t.Errorf("%s: the record is %s", tc.name, w.raw)
+		}
+	}
+
+	w := newWorld(t)
+	w.placeErr = sessionmove.ErrOldEnd
+	ctx, stop := context.WithCancel(context.Background())
+	w.on(func() bool { return w.clock.Now().After(morning.Add(time.Minute)) }, stop)
+	if out := w.run(ctx, sessionmove.Command{}); w.raw != nil || w.Requests != 0 {
+		t.Errorf("the run that was stopped while it waited sent %d requests, wrote %s and said\n%s", w.Requests, w.raw, out.Text)
+	}
+
+	w = newWorld(t)
+	w.placeErr, w.Offered = sessionmove.ErrOldEnd, false
+	ctx, stop = context.WithCancel(context.Background())
+	w.on(func() bool { return w.clock.Now().After(morning.Add(time.Minute)) }, stop)
+	if out := w.run(ctx, sessionmove.Command{}); out.Code != sessionmove.ExitRefused || out.progress != "" || !strings.Contains(out.Text, "not_offered") {
+		t.Errorf("the run that another cause refuses ended with %d, the text\n%s\nand the progress\n%s", out.Code, out.Text, out.progress)
+	}
 }
 
 func TestARunSaysWhatItWaitsFor(t *testing.T) {

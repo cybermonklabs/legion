@@ -424,15 +424,6 @@ execute fixture_staging_start(:'repo') \g /dev/null
 select 'merge-bot-staging-start', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
 rollback;
 
--- a3763285 internal/dispatch/delivery/ci_merged_heads.go:101, the lock of a merged head's kept
--- CI runs
-\set sha 0123456789abcdef0123456789abcdef01234567
-begin;
-select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower(:'repo') || ':' || :'sha')) \g /dev/null
-\echo '# captured at a3763285 (internal/dispatch/delivery/ci_merged_heads.go:101)'
-select 'ci-merged-head', 'exclusive', 'transaction', 'repo=' || :'repo' || ';sha=' || :'sha', * from fixture_advisory_locks;
-rollback;
-
 -- 23442222 internal/dispatch/hnswfreeze/freeze.go:35,140, the try of a freeze pass's work guard
 select pg_try_advisory_lock(0x46525A45, 0) \g /dev/null
 \echo '# captured at 23442222 (internal/dispatch/hnswfreeze/freeze.go:140)'

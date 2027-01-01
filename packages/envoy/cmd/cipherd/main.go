@@ -417,7 +417,7 @@ func main() {
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
 		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
 		Member:         projectaccess.Members(projectAccess, cfg.WorkspaceDomains()),
-		PaneRegistrars: cfg.PaneRegistrars, ActorPilot: cfg.ActorPilot, KeysWaitArm: giveUp, SessionMoveLegacyAccount: cfg.SessionMoveLegacyAccount}
+		PaneRegistrars: cfg.PaneRegistrars, KeysWaitArm: giveUp, SessionMoveLegacyAccount: cfg.SessionMoveLegacyAccount}
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
 	var holdGate *hold.Gate
@@ -461,6 +461,7 @@ func main() {
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
+	paths.store.PoolReadsByKey = pathPool != login.Pool
 	paths.log()
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
@@ -514,7 +515,7 @@ func main() {
 	fatal(settingsfields.Merge(settingsFields, identities.SettingsFields))
 	detached := &api.Detached{}
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
-	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock,
+	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock, Groups: followGroupSet(serving, st, registry),
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
@@ -1635,6 +1636,29 @@ func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *g
 	}
 }
 
+// groupSetStartReadFailed is the line followGroupSet logs at WARN when its first read of the
+// stored set fails.
+const groupSetStartReadFailed = "group members: the stored set could not be read at start; the listener reads it again"
+
+// followGroupSet is the set of group members a sync last told the broker (PUT /v1/groups), as this
+// process holds it: read from the store, kept following every process's write until serving ends
+// (groups.Directory.Listen), and its age exported as groups.AgeMetric, so the set's freshness can
+// be measured before any decision reads it. No admission decision reads it. Nothing here stops the
+// broker from starting, since no decision reads the set: a read that fails is logged at WARN, and
+// the listener reads the store again at each listen connection it makes, dialled again with a
+// backoff while it cannot connect, and at each notification; until one of those reads succeeds the
+// gauge reads NaN, as before any sync told a set. An empty store, before the first write, is a set
+// of no group, and the gauge reads NaN.
+func followGroupSet(serving context.Context, st *store.Store, registry *metrics.Registry) *groups.Directory {
+	set := &groups.Directory{Pool: st.Pool}
+	if err := set.Load(serving); err != nil {
+		slog.Warn(groupSetStartReadFailed, "error", err)
+	}
+	set.NewAgeGauge(registry)
+	go set.Listen(serving, st.Listener)
+	return set
+}
+
 // personPodCallTimeout bounds each call to a person's pods' cluster: a person's pod's login, its
 // enrolment and each renewal wait for it.
 const personPodCallTimeout = 10 * time.Second
@@ -1695,11 +1719,12 @@ func settingsNamed(cfg config.Config) map[string]string {
 // load's groups and the roster groups to (BROKER_PERSON_ROSTER_GROUPS), and githubApp, the
 // broker's GitHub App minter, whose check of each github-app-kms binding
 // (secrets.GitHubApp.CheckValue) the first load and each new binding run, so a pod serves no
-// binding GitHub answers another App for.
+// binding GitHub answers another App for, and whose record of the checks that passed, a release's
+// mint's among them (secrets.GitHubApp.ValueChecked), ends a parked check at once.
 func policyLoader(cfg config.Config, revisions policy.Revisions, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory, githubApp secrets.GitHubApp) policy.Loader {
 	return policy.Loader{Revisions: revisions, Configuration: cfg.PolicyConfiguration, Store: secretStore, Profiles: profiles,
 		StoreReads: policy.NewStoreReads(registry), Groups: groupReader, Rosters: podperson.RosterGroups(cfg.PersonRosters),
-		CheckValue: githubApp.CheckValue}
+		CheckValue: githubApp.CheckValue, ValueChecked: githubApp.ValueChecked}
 }
 
 // firstGroupReadsWait bounds how long the first policy load waits for the group reads it started
