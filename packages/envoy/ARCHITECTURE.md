@@ -1817,9 +1817,10 @@ The four share one module, which pins their dependency versions, and one image; 
   Both columns are `not null`, so the schema refuses both kinds of row, and the rules below let a later schema permit them.
   A read of a thread's people or marks asks `store.ProjectThreadPartSQL`, unless its own conditions already leave such a row out.
   A list of the Inbox leaves out a row without a project by its check of access, and `unseenThreadsStatement` names no such row as hidden.
-  A write that marks a thread as read or dismissed, or takes a dismissal back, passes over both, and takes no lock of their projects.
+  A write that marks a thread as read or dismissed, or takes a dismissal back, passes over both, and takes no lock of their projects, issues or documents.
   Another person's reply leaves a row without `read_through` as it is.
-  The person's own post gives it a part, and so does a mention of the person in a new post, in a project that they can read; a mention that an edit adds does not.
+  The person's own post gives it a part, and so does a mention of the person in a new post, if they can read the project and the writer may see them there.
+  A mention that an edit adds gives no part.
 
 - An issue-tree page reads block text, authored order and rendering context from one indexed document revision in its repeatable-read transaction.
   A deferred index is retryable; an address the graph cannot project is not pending work, so it cannot keep the whole issue read waiting for an index that will never place it.

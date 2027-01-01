@@ -30,7 +30,8 @@ type Write struct {
 
 // Record queues enrollment after the triggering write and before the event reads the
 // thread's participants. A row that gives its person a part in the thread keeps its marks and version, which the
-// participation trigger moves, and a row without a read_through takes the values of a new row.
+// participation trigger moves. A row without a read_through takes the read_through, replied_at and last_reply_id of a
+// new row, and keeps the rest.
 // result receives the eligible people in request order and the first unknown explicit target, if any.
 func Record(b *store.WriteBatch, write Write, people, explicit []string, result func([]string, *string) error) {
 	if len(people) == 0 {

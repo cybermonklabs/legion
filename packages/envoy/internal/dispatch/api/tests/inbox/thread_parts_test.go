@@ -3,7 +3,6 @@
 package inbox_test
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 func (rig seenRig) ask(t *testing.T, owner, question, login string) string {
@@ -272,27 +270,20 @@ func TestARowWithoutAPartIsNoThreadOfItsPerson(t *testing.T) {
 				}
 			}
 			requireSameAnswers(t, "with rows without a part", rig.answers(t, reads...), before)
-			held := &lockstep.Hold{Name: "the locks of the issue and its project"}
-			lockstep.Begin(t, rig.database, held)
-			if err := errors.Join(store.AllowIdle(t.Context(), held.Tx, 2*time.Minute),
-				store.LockOwners(t.Context(), held.Tx, store.IssueOwner(rig.threadsOn), store.ProjectOwner(countsPublicProject))); err != nil {
-				t.Fatalf("hold %s: %v", held.Name, err)
-			}
+			held := apitest.HoldElsewhere(t, rig.database, store.IssueOwner(rig.threadsOn), store.ProjectOwner(countsPublicProject))
 			for index, request := range requests {
 				if got := rig.answer(t, request); got != answered[index] {
-					t.Errorf("with rows without a part, while another transaction holds %s, %s answers %s, want %s", held.Name, request, got, answered[index])
+					t.Errorf("with rows without a part, behind %s, %s answers %s, want %s", held.Name, request, got, answered[index])
 				}
 				requirePlanted(request)
 			}
-			if err := held.Tx.Commit(t.Context()); err != nil {
-				t.Errorf("%s ended before the requests did: %v", held.Name, err)
-			}
+			held.Release()
 
 			elsewhere := without.requestsByFilter(t)
 			for index, request := range rig.requestsByFilter(t) {
 				got, want := rig.answer(t, request), without.answer(t, elsewhere[index])
-				if got != want || strings.HasSuffix(want, ":0}") {
-					t.Errorf("with rows without a part, %s answers %s, and without them %s: want one answer, of a mark or more", request, got, want)
+				if got != want || !strings.HasPrefix(want, "200 ") || strings.HasSuffix(want, ":0}") {
+					t.Errorf("with rows without a part, %s answers %s, and without them %s: want one answer, a 200 of a mark or more", request, got, want)
 				}
 				requirePlanted(request)
 			}
