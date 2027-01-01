@@ -867,7 +867,7 @@ var (
 
 const replayNameDelimiters = " \t'(),.;:=/?[]"
 
-const replaySplitLine = 4096
+const replaySplitLine = 4097
 
 func (test *replayCase) read(output, kind string) {
 	for {
