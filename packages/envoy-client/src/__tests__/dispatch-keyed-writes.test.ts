@@ -2064,7 +2064,7 @@ describe("DispatchClient's writes", () => {
       }).comment("DSP-1", comment)
     ).resolves.toEqual(posted);
 
-    expect(sent.map((request) => request.headers.Authorization)).toEqual([
+    expect(sent.map((request) => request.headers["Authorization"])).toEqual([
       "DPoP person-a-token",
       "DPoP person-b-token",
     ]);
@@ -2087,7 +2087,7 @@ describe("DispatchClient's writes", () => {
       }).comment("DSP-1", comment)
     ).resolves.toEqual(posted);
 
-    expect(sent.map((request) => request.headers.Authorization)).toEqual([
+    expect(sent.map((request) => request.headers["Authorization"])).toEqual([
       "DPoP person-a-token",
       "DPoP person-b-token",
       "DPoP person-b-token",
@@ -2890,7 +2890,7 @@ describe("DispatchClient's uploads asking Dispatch how much of the body it has r
       expect(dispatch.asked.length).toBeGreaterThan(1);
       for (const ask of dispatch.asked) {
         expect(ask.key).toBe(attempt.key as string);
-        expect(ask.headers.Authorization).toBe("Bearer secret");
+        expect(ask.headers["Authorization"]).toBe("Bearer secret");
         expect(ask.signal?.aborted).toBe(true);
         expect(ask.at).toBeLessThanOrEqual(attempt.answeredAt as number);
       }

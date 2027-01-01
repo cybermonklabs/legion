@@ -403,7 +403,7 @@ describe("envoySettings", () => {
     const noServers = await configFrom({
       envoy: { enabled: true, natsSeed: `!touch ${shellQuote(ran)}; echo SU` },
     });
-    expect(await envoySettings({ PATH: process.env.PATH }, noServers)).toMatchObject({
+    expect(await envoySettings({ PATH: process.env["PATH"] }, noServers)).toMatchObject({
       enabled: true,
       inbound: { off: "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)" },
     });
@@ -417,9 +417,9 @@ describe("envoySettings", () => {
       envoy: { ...listener, natsSeed: `!touch ${shellQuote(ran)}; exit 1` },
     });
     for (const env of [
-      { PATH: process.env.PATH },
-      { PATH: process.env.PATH, NATS_NKEY_SEED_FILE: path.join(home, "missing") },
-      { PATH: process.env.PATH, ENVOY_NATS_URL: "nats://elsewhere.internal.example:4222" },
+      { PATH: process.env["PATH"] },
+      { PATH: process.env["PATH"], NATS_NKEY_SEED_FILE: path.join(home, "missing") },
+      { PATH: process.env["PATH"], ENVOY_NATS_URL: "nats://elsewhere.internal.example:4222" },
     ]) {
       expect(envoyAsToken(await envoySettings(env, config, { nats: false }))).toEqual({
         enabled: true,
@@ -567,7 +567,7 @@ describe("the NATS seed in envoy.json", () => {
       },
     });
     const other = {
-      PATH: process.env.PATH,
+      PATH: process.env["PATH"],
       ENVOY_NATS_URL: "nats://elsewhere.internal.example:4222",
     };
     expect(envoyAsToken(await envoySettings(other, config))).toEqual({
@@ -588,13 +588,13 @@ describe("the NATS seed in envoy.json", () => {
       "nats://one.internal.example:4222,nats://two.internal.example:4222,nats://elsewhere.internal.example:4222",
     ]) {
       expect(
-        await envoySettings({ PATH: process.env.PATH, ENVOY_NATS_URL: mixed }, config)
+        await envoySettings({ PATH: process.env["PATH"], ENVOY_NATS_URL: mixed }, config)
       ).toMatchObject({ enabled: true, inbound: { off: expect.any(String) } });
     }
     expect(existsSync(runs)).toBe(false);
 
     const same = {
-      PATH: process.env.PATH,
+      PATH: process.env["PATH"],
       ENVOY_NATS_URL:
         " nats://two.internal.example:4222,nats://one.internal.example:4222, nats://two.internal.example:4222",
     };
@@ -892,7 +892,7 @@ describe("which inbound a session takes", () => {
         token: `!echo run >> ${shellQuote(runs)}; echo ${FILE_TOKEN}`,
       },
     });
-    const fromFile = await envoySettings({ PATH: process.env.PATH }, config, {
+    const fromFile = await envoySettings({ PATH: process.env["PATH"] }, config, {
       nats: false,
       session: "ses_a",
     });
@@ -939,7 +939,7 @@ describe("which inbound a session takes", () => {
       });
     expect(
       await envoySettings(
-        { PATH: process.env.PATH },
+        { PATH: process.env["PATH"] },
         await withListener("http://envoy.example:9020"),
         {
           nats: false,
@@ -950,7 +950,7 @@ describe("which inbound a session takes", () => {
     expect(existsSync(runs)).toBe(false);
     const local = await withListener("http://127.0.0.1:9020");
     await onHeldClock(() =>
-      envoySettings({ PATH: process.env.PATH }, local, { nats: false, session: "ses_a" })
+      envoySettings({ PATH: process.env["PATH"] }, local, { nats: false, session: "ses_a" })
     );
     expect(existsSync(runs)).toBe(true);
   });

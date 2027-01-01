@@ -2308,7 +2308,7 @@ describe("a person's message", () => {
           config: { url: "http://dispatch.test", credential: bearerCredential("reply-token") },
           env: {},
         }).then(
-          ({ details }) => details.posted,
+          ({ details }) => details["posted"],
           ({ code }: DispatchServiceError) => code
         );
         expect(await answer).toBe(isNamed ? true : "REPLY_FORBIDDEN");

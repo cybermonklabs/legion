@@ -8,7 +8,7 @@ const ASSIGNEE = "bob@example.com";
 
 function sentAssignee(): unknown {
   const body = patchBody();
-  return "assignee" in body ? body.assignee : undefined;
+  return "assignee" in body ? body["assignee"] : undefined;
 }
 
 describe("dispatch issue-update sets who the issue's asks wait on", () => {

@@ -3814,7 +3814,7 @@ describe("the dispatch entry as its own process", () => {
       cwd: stateDir,
       env: {
         ...CHILD_BUN,
-        PATH: process.env.PATH,
+        PATH: process.env["PATH"],
         HOME: stateDir,
         DISPATCH_STATE_DIR: stateDir,
         DISPATCH_HOST: "omp",

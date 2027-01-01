@@ -77,12 +77,12 @@ function metadataSummary(route: string, status: number, answer: unknown): unknow
   if (/\/installation$/.test(route)) return keep(["id", "app_slug", "permissions"]);
   if (/\/access_tokens$/.test(route)) return { fixture_token_issued: true };
   if (/\/check-runs\/\d+$/.test(route)) {
-    const app = value.app as { slug?: unknown } | undefined;
+    const app = value["app"] as { slug?: unknown } | undefined;
     return { ...keep(["id", "name", "head_sha", "status", "conclusion"]), app_slug: app?.slug };
   }
   if (/\/compare\//.test(route)) {
-    const base = value.base_commit as { sha?: unknown } | undefined;
-    const merge = value.merge_base_commit as { sha?: unknown } | undefined;
+    const base = value["base_commit"] as { sha?: unknown } | undefined;
+    const merge = value["merge_base_commit"] as { sha?: unknown } | undefined;
     return {
       ...keep(["status", "ahead_by", "behind_by", "total_commits"]),
       base_sha: base?.sha,
@@ -90,22 +90,22 @@ function metadataSummary(route: string, status: number, answer: unknown): unknow
     };
   }
   if (/\/git\/trees\//.test(route)) {
-    const entries = Array.isArray(value.tree) ? value.tree : [];
+    const entries = Array.isArray(value["tree"]) ? value["tree"] : [];
     return {
       ...keep(["sha", "truncated"]),
       tree: entries.map((entry: Record<string, unknown>) => ({
-        path: entry.path,
-        mode: entry.mode,
-        type: entry.type,
-        sha: entry.sha,
-        size: entry.size,
+        path: entry["path"],
+        mode: entry["mode"],
+        type: entry["type"],
+        sha: entry["sha"],
+        size: entry["size"],
       })),
     };
   }
   if (/\/(?:git\/blobs|contents)\//.test(route)) {
     const bytes =
-      value.encoding === "base64" && typeof value.content === "string"
-        ? Buffer.from(value.content, "base64")
+      value["encoding"] === "base64" && typeof value["content"] === "string"
+        ? Buffer.from(value["content"], "base64")
         : undefined;
     return {
       ...keep(["sha", "type", "size", "encoding"]),
@@ -118,8 +118,8 @@ function metadataSummary(route: string, status: number, answer: unknown): unknow
     };
   }
   if (/\/git\/ref\/heads\//.test(route)) {
-    const object = value.object as { sha?: unknown; type?: unknown } | undefined;
-    return { ref: value.ref, object: { sha: object?.sha, type: object?.type } };
+    const object = value["object"] as { sha?: unknown; type?: unknown } | undefined;
+    return { ref: value["ref"], object: { sha: object?.sha, type: object?.type } };
   }
   return keep(["default_branch"]);
 }

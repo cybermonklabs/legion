@@ -630,7 +630,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (row.method === "acceptMessageDelivery") {
         body = { ...original, withdrawn_at: withdrawnAt };
       } else {
-        const [delivery] = original.deliveries as Record<string, unknown>[];
+        const [delivery] = original["deliveries"] as Record<string, unknown>[];
         expect(delivery).toBeDefined();
         body = { ...original, deliveries: [{ ...delivery, withdrawn_at: withdrawnAt }] };
       }
@@ -682,7 +682,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (row === undefined || body === undefined) {
         throw new Error(`the table drives no ${method}, or no ${answer} was captured`);
       }
-      const approval = body.approval as Record<string, unknown> | undefined;
+      const approval = body["approval"] as Record<string, unknown> | undefined;
       const withAdded = {
         ...body,
         ...ADDED,
@@ -736,7 +736,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
           {
             answered: answered !== undefined,
             ...(answered !== undefined && "due_date" in answered
-              ? { due_date: answered.due_date }
+              ? { due_date: answered["due_date"] }
               : {}),
             ...(got.landed === undefined ? {} : { landed: got.landed }),
             ...(got.thrown === undefined ? {} : { thrown: got.thrown }),

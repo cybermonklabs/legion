@@ -140,7 +140,6 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
             .filter((field) => Object.hasOwn(parsed, field))
             .map((field) => [field, parsed[field]])
         );
-        // biome-ignore lint/complexity/useLiteralKeys: Claude Envoy's tsconfig requires bracket access on an index signature.
         body["actor"] = context.actor;
       }
     } else if (setting.shape === "boolean") {

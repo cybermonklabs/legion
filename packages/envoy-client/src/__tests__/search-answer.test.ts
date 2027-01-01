@@ -44,14 +44,14 @@ describe("searchAnswer: degraded wording", () => {
       "Searched by keyword only: meaning search was unavailable for this request.",
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
     ]);
-    expect(details.degraded).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
+    expect(details["degraded"]).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
   });
 
   test("labels keyword results after the meaning statement times out", () => {
     const search = { ...fakeSearchResponse([hit]), degraded: "meaning_timeout" };
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
     expect(text).toContain("Searched by keyword only: meaning search timed out.");
-    expect(details.degraded).toBe("meaning_timeout");
+    expect(details["degraded"]).toBe("meaning_timeout");
   });
 
   test("labels results read around a search index still being built", () => {
@@ -60,7 +60,7 @@ describe("searchAnswer: degraded wording", () => {
     expect(text).toContain(
       "Search indexes are still being built after a deploy: keyword results may miss or misrank items."
     );
-    expect(details.degraded).toBe(SEARCH_DEGRADED_INDEXES_BUILDING);
+    expect(details["degraded"]).toBe(SEARCH_DEGRADED_INDEXES_BUILDING);
   });
 
   test("labels results whose meaning search left part of its search out", () => {
@@ -69,7 +69,7 @@ describe("searchAnswer: degraded wording", () => {
     expect(text).toContain(
       "Part of the meaning search did not run: some results were found by keyword only."
     );
-    expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_PARTIAL);
+    expect(details["degraded"]).toBe(SEARCH_DEGRADED_MEANING_PARTIAL);
   });
 
   test("a busy search's answer prints the keyword-only warning that released clients print", () => {
@@ -80,7 +80,7 @@ describe("searchAnswer: degraded wording", () => {
       '1 result for "astrolabe" (9 ms)',
       "Searched by keyword only: meaning search was unavailable for this request.",
     ]);
-    expect(details.degraded).toBe(busy);
+    expect(details["degraded"]).toBe(busy);
     expect(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE).toBe(busy);
   });
 
@@ -103,7 +103,7 @@ describe("searchAnswer: degraded wording", () => {
       "Searched by keyword only: meaning search timed out.",
       `LEGION-2 [triage] Astrolabe - comment: snippet left out at ${cut} -> http://dispatch.test/issues/LEGION-2/spec#comment-2`,
     ]);
-    expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_TIMEOUT);
+    expect(details["degraded"]).toBe(SEARCH_DEGRADED_MEANING_TIMEOUT);
   });
 
   test("names the degraded reason even when the fallback finds nothing", () => {
@@ -121,7 +121,7 @@ describe("searchAnswer: degraded wording", () => {
         "Searched by keyword only: meaning search was unavailable for this request.",
       ].join("\n")
     );
-    expect(details.degraded).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
+    expect(details["degraded"]).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
   });
 
   test("names the degraded reason on a legacy no-paging response too", () => {
@@ -136,7 +136,7 @@ describe("searchAnswer: degraded wording", () => {
     expect(text).toContain(
       "Searched by keyword only: meaning search was unavailable for this request."
     );
-    expect(details.degraded).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
+    expect(details["degraded"]).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
   });
 
   test("omits the degraded line and the details field entirely when meaning search ran normally", () => {
@@ -539,7 +539,7 @@ describe("searchAnswer: a broadened answer", () => {
       "No item met the phrase, -word or OR as written, so those conditions were dropped.",
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
     ]);
-    expect(details.broadened).toBe(true);
+    expect(details["broadened"]).toBe(true);
   });
 
   test("an answer that is not broadened has no such line and no broadened detail", () => {

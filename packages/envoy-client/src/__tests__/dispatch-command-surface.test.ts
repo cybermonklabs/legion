@@ -51,16 +51,16 @@ import {
 import { fakeSearchResponse } from "./fake-search-response";
 
 const GOLDEN = path.resolve(import.meta.dir, "fixtures/command-surface.json");
-const UPDATE = process.env.UPDATE_COMMAND_SURFACE === "1";
+const UPDATE = process.env["UPDATE_COMMAND_SURFACE"] === "1";
 
 const MACHINE = "test-machine";
-const MACHINE_BEFORE = process.env.ENVOY_MACHINE_ID;
+const MACHINE_BEFORE = process.env["ENVOY_MACHINE_ID"];
 beforeAll(() => {
-  process.env.ENVOY_MACHINE_ID = MACHINE;
+  process.env["ENVOY_MACHINE_ID"] = MACHINE;
 });
 afterAll(() => {
-  if (MACHINE_BEFORE === undefined) delete process.env.ENVOY_MACHINE_ID;
-  else process.env.ENVOY_MACHINE_ID = MACHINE_BEFORE;
+  if (MACHINE_BEFORE === undefined) delete process.env["ENVOY_MACHINE_ID"];
+  else process.env["ENVOY_MACHINE_ID"] = MACHINE_BEFORE;
 });
 
 const config = { url: "http://dispatch.test", credential: bearerCredential("secret") };

@@ -65,7 +65,7 @@ export function carriesOut(
   }
 }
 
-const reachesOf = (state: Session): number => status(state).reads.reach ?? 0;
+const reachesOf = (state: Session): number => status(state).reads["reach"] ?? 0;
 
 /** @internal The library counts why each read goes. One that names no number goes for the connection, for a copy that was dropped or for
  * a mailbox that is in doubt, and never for a higher number. */

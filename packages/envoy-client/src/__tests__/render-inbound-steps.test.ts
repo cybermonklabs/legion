@@ -646,8 +646,8 @@ describe("targetedDelivery", () => {
     const wire = JSON.parse(verdict("targeted message")) as {
       event: { payload: Record<string, unknown> };
     };
-    wire.event.payload.body_truncated = true;
-    wire.event.payload.broadcast_id = "broadcast-1";
+    wire.event.payload["body_truncated"] = true;
+    wire.event.payload["broadcast_id"] = "broadcast-1";
     const frame = eventFrame(JSON.stringify(wire));
 
     expect(targetedDelivery(frame.event, frame.delivery)?.delivery).toMatchObject({
