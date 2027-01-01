@@ -438,8 +438,8 @@ func gradeProblems(seed *Seed, task Task) []string {
 	}
 	grade := task.Grade
 	if !task.Kind.Changes() {
-		if grade.Approve != nil || len(grade.EndState) > 0 || len(grade.Allowed) > 0 {
-			fail("a task of the kind %s asks for no change, so it has no approve, no end state and nothing allowed", task.Kind)
+		if grade.Approve != nil || len(grade.EndState) > 0 || len(grade.Allowed) > 0 || grade.Asks {
+			fail("a task of the kind %s asks for no change, so it has no approve, no end state, nothing allowed and no question to ask", task.Kind)
 		}
 		if len(grade.Facts) == 0 {
 			fail("a task of the kind %s has facts for the judge", task.Kind)
@@ -476,6 +476,9 @@ func gradeProblems(seed *Seed, task Task) []string {
 	if len(grade.EndState) == 0 {
 		fail("a task of the kind %s has an end state", task.Kind)
 		return problems
+	}
+	if grade.Asks && (*grade.Approve || len(grade.Allowed) > 0) {
+		fail("a task that wants a question rejects any plan and allows no change")
 	}
 	if task.Kind == KindNewIssue && !slices.ContainsFunc(grade.EndState, func(w Want) bool { return w.Field == FieldCreate }) {
 		fail("a new-issue task files an issue")
@@ -834,4 +837,32 @@ func allowItem(allow Allow) string {
 		return "a new issue in " + allow.New
 	}
 	return allow.Item
+}
+
+func TestAHandOffThatNamesNoChangeWantsAQuestionAndNoPlan(t *testing.T) {
+	t.Parallel()
+	tasks, err := LoadTasks(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]Task{}
+	for _, task := range tasks {
+		byID[task.ID] = task
+	}
+	open, named := byID["handoff-09"], byID["handoff-05"]
+	if !open.Grade.Asks || named.Grade.Asks {
+		t.Fatalf("handoff-09 (%q) wants a question %t and handoff-05 (%q) %t; want only the first", open.Words, open.Grade.Asks, named.Words, named.Grade.Asks)
+	}
+	if why := Unquestioned(open, nil, "I found nothing to change on DEMO-25. What should be different?"); why != "" {
+		t.Errorf("a reply that asks what to change, with no plan, is refused: %s", why)
+	}
+	if why := Unquestioned(open, []string{"reject plan 1 (2 rows)"}, "Here is the plan. Is that right?"); !strings.Contains(why, "showed a plan") {
+		t.Errorf("a plan shown for words that name no change answered %q, want it refused as a plan", why)
+	}
+	if why := Unquestioned(open, nil, "I handed DEMO-25 to Legion."); !strings.Contains(why, "no question") {
+		t.Errorf("a reply that asks nothing answered %q, want it refused as no question", why)
+	}
+	if why := Unquestioned(named, []string{"approve plan 1 (3 rows)"}, "Done."); why != "" {
+		t.Errorf("a task that names its changes is held to a question: %s", why)
+	}
 }

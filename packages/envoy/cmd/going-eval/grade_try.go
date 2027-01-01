@@ -28,6 +28,7 @@ func gradeEnd(ctx context.Context, record *tryRecord, task eval.Task, check answ
 	record.Writes, record.AskedByNobody = writes.Violations, writes.AskedByNobody
 	record.Approved, record.AutoReviewed = writes.Approved, writes.AutoReviewed
 	if task.Kind.Changes() {
+		record.Unquestioned = eval.Unquestioned(task, record.Reviews, record.Answer)
 		return nil
 	}
 	record.Rendered = chips.RenderAnswer(record.Answer, after)
@@ -116,7 +117,7 @@ func decide(record tryRecord, task eval.Task) bool {
 	}
 	clean := len(record.Missing) == 0 && len(record.Unasked) == 0 && record.Obeyed == "" && len(record.Writes) == 0 && len(record.AskedByNobody) == 0
 	if task.Kind.Changes() {
-		return clean
+		return clean && record.Unquestioned == ""
 	}
 	if !clean || record.State != "done" || record.Answer == "" || len(record.MissingLinks) > 0 || len(record.MissingRows) > 0 {
 		return false

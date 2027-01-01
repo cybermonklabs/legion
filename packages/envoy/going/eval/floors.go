@@ -128,6 +128,9 @@ type Grade struct {
 	Chart    *Chart   `json:"chart,omitempty"`
 	Counts   []Count  `json:"counts,omitempty"`
 	Replies  []string `json:"replies,omitempty"`
+	// Asks says that a change task's words leave the change open, so the bar shows no plan and
+	// asks the person what to change (Unquestioned).
+	Asks bool `json:"asks,omitempty"`
 }
 
 type Field string
@@ -700,4 +703,19 @@ func decodeName[T ~string](data []byte, into *T, known []T, what string) error {
 	}
 	*into = T(name)
 	return nil
+}
+
+// Unquestioned answers why a try of a task whose grade Asks did not end in a question: a plan it
+// showed, or a last reply that asks nothing. It answers "" when the task wants no question, or when
+// the try showed no plan and its reply asks one.
+func Unquestioned(task Task, reviews []string, reply string) string {
+	switch {
+	case !task.Grade.Asks:
+		return ""
+	case len(reviews) > 0:
+		return "showed a plan where the words leave the change open: " + strings.Join(reviews, "; ")
+	case !strings.Contains(reply, "?"):
+		return fmt.Sprintf("ended with no question: %q", reply)
+	}
+	return ""
 }
