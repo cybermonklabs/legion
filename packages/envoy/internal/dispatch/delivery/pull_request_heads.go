@@ -754,7 +754,7 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 			head.readInputs = nil
 		}
 		recordMove := records && !sameText(left, head.IssueKey)
-		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove, prepared.owners...); err != nil {
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove, prepared.owners); err != nil {
 			return headWritten{}, err
 		}
 	}
@@ -1018,7 +1018,7 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 }
 
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, upsert, recordMove bool, heldOwners ...store.Owner,
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, upsert, recordMove bool, held []store.Owner,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	var joined []string
@@ -1036,7 +1036,7 @@ func writeHeadAttributionAndLinkRead(
 		}
 		changes = append(changes, finalized...)
 	}
-	if err := requireFinalizationOwners(heldOwners, changes); err != nil {
+	if err := requireFinalizationOwners(held, changes); err != nil {
 		return nil, err
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {

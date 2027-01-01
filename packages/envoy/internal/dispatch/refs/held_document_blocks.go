@@ -181,12 +181,12 @@ func unheldLinks(held map[string][]heldLink, refKey string, pairs []blockPair, s
 	}
 	kept := make(map[blockLink]struct{}, len(pairs)+len(stated))
 	for _, pair := range pairs {
-		kept[blockLink{pair.blockID, heldLink{pair.kind, pair.target.Kind, pair.target.ID}}] = struct{}{}
+		kept[blockLink{pair.blockID, heldLink{pair.kind.String(), pair.target.Kind, pair.target.ID}}] = struct{}{}
 	}
 	prefix := refKey + "#"
 	for _, tuple := range stated {
 		if id, ours := strings.CutPrefix(tuple.FromID, prefix); ours && !tuple.Asserted {
-			kept[blockLink{id, heldLink{tuple.Kind, tuple.ToKind, tuple.ToID}}] = struct{}{}
+			kept[blockLink{id, heldLink{tuple.Name(), tuple.ToKind, tuple.ToID}}] = struct{}{}
 		}
 	}
 	var retracted []graphstore.UncausedTuple
@@ -195,7 +195,7 @@ func unheldLinks(held map[string][]heldLink, refKey string, pairs []blockPair, s
 			if _, ok := kept[blockLink{id, link}]; ok {
 				continue
 			}
-			retracted = append(retracted, retractedLink(BlockNodeKind, blockNodeAddress(refKey, id), link.kind, Target{Kind: link.toKind, ID: link.toID}, at, writer))
+			retracted = append(retracted, retractedLink(BlockNodeKind, blockNodeAddress(refKey, id), graphstore.WithdrawnLink(link.kind), Target{Kind: link.toKind, ID: link.toID}, at, writer))
 		}
 	}
 	return retracted

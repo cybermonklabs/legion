@@ -53,12 +53,6 @@ func (e *finalizationOwnersChanged) Error() string {
 	return "the finalized pull request's event owners changed while its write waited"
 }
 
-// FinalizationOwnersChanged reports whether a write needs owners that its caller did not lock before its rows.
-func FinalizationOwnersChanged(err error) bool {
-	var changed *finalizationOwnersChanged
-	return errors.As(err, &changed)
-}
-
 const finalizationOwnerAttempts = 3
 
 func retryFinalizationOwners(ctx context.Context, write func([]store.Owner) error) error {
@@ -147,50 +141,6 @@ func predictedStoredFinalizationOwners(ctx context.Context, tx pgx.Tx, judged []
 	}
 	finalized, _, err = predictedEligibilityNotices(ctx, tx, finalized)
 	return finalizedEventOwners(finalized), err
-}
-
-// TaskPullFinalizationOwners returns the owners that binding terminal heads can notify, under the stored-head authority.
-// These keys are for locking only and must not be included in a request's answer or log.
-func TaskPullFinalizationOwners(ctx context.Context, tx pgx.Tx, issue string, heads []PullRequestHead) ([]store.Owner, error) {
-	if len(heads) == 0 {
-		return nil, nil
-	}
-	var owners []store.Owner
-	err := store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
-		var repos []string
-		var numbers []int
-		for _, head := range heads {
-			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
-		}
-		finalized, err := readFinalizedEvents(ctx, tx, finalizedColumns+`
-			from (select h.repo, h.number, $3::text as issue_key, h.head_sha, h.merge_commit_sha, h.state, h.base_ref,
-					true as attribution_complete, h.pull_repository_id
-				from unnest($1::text[], $2::int[]) given(repo, number)
-				join pull_request_heads h on lower(h.repo) = lower(given.repo) and h.number = given.number) h `+
-			finalizedConditions, repos, numbers, issue)
-		if err != nil {
-			return err
-		}
-		for _, head := range heads {
-			if head.HeadSHA == "" {
-				continue
-			}
-			head.IssueKey, head.AttributionComplete = &issue, true
-			predicted, err := readFinalizedEvents(ctx, tx, predictedFinalizedHead,
-				head.Repo, head.Number, head.IssueKey, head.HeadSHA, head.MergeCommitSHA, head.State, head.BaseRef, true, head.PullRepositoryID)
-			if err != nil {
-				return err
-			}
-			finalized = append(finalized, predicted...)
-		}
-		if len(finalized) == 0 {
-			return nil
-		}
-		finalized, _, err = predictedEligibilityNotices(ctx, tx, finalized)
-		owners = finalizedEventOwners(finalized)
-		return err
-	})
-	return owners, err
 }
 
 const finalizedOrder = ` order by h.repo collate "C", h.number`

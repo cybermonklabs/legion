@@ -28,8 +28,7 @@ type taskPullReads struct {
 	bound         map[report.ResultPullRequest]bool
 	inherited     string
 	callerProject core.ProjectTie
-	finalizing    []delivery.PullRequestHead
-	heldOwners    []store.Owner
+	locked        []string
 }
 
 func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue string, tasks []workflowstore.PlanTask) (inherited string, until int, err error) {
@@ -118,11 +117,6 @@ func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, call
 		}
 		headKnown := commitid.Valid(current.Head) && current.Branch != "" && current.InRepository != nil
 		if headKnown && current.Identified() {
-			if current.State == "merged" || current.State == "closed" {
-				reads.finalizing = append(reads.finalizing, delivery.PullRequestHead{
-					Repo: ref.Repository, Number: ref.Number, State: current.State,
-				})
-			}
 			continue
 		}
 		pull, err := pulls.read(ctx, s.Server, ref)
@@ -142,9 +136,6 @@ func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, call
 			return reads, anotherIssuesTaskPull(ref.Repository, ref.Number)
 		}
 		reads.observed[ref] = &pull
-		if pull.State == "merged" || pull.State == "closed" {
-			reads.finalizing = append(reads.finalizing, pull)
-		}
 	}
 	return reads, normalizeErr
 }
@@ -170,6 +161,20 @@ func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 	}
 	_, err := advisorystore.LockPullRequestLinkReadPairs(repositories, numbers).Exec(ctx, tx)
 	return err
+}
+
+func (reads taskPullReads) issuesMergedThrough(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	if len(reads.observed) == 0 {
+		return nil, nil
+	}
+	pulls := make([]delivery.PullRequestHead, 0, len(reads.observed))
+	for ref, observed := range reads.observed {
+		if observed == nil {
+			observed = &delivery.PullRequestHead{Repo: ref.Repository, Number: ref.Number}
+		}
+		pulls = append(pulls, *observed)
+	}
+	return delivery.IssuesMergedThrough(ctx, tx, pulls)
 }
 
 func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, plan *workflowstore.Plan, reads taskPullReads) ([]model.Event, error) {
@@ -284,8 +289,8 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	if err := reads.checkTaskPullBinding(ctx, tx, issue, task, boundIssue, boundTask); err != nil {
 		return nil, err
 	}
-	attributed, err := delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue, reads.heldOwners...)
-	if delivery.FinalizationOwnersChanged(err) {
+	attributed, err := delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue, reads.locked)
+	if errors.Is(err, delivery.ErrIssueNotLocked) {
 		return nil, core.ErrReportStale
 	}
 	return append(appended, attributed...), err
