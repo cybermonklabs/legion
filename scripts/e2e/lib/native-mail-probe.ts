@@ -1,0 +1,168 @@
+import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { importDpopKey } from "../../../packages/cipher-client/src/dpop";
+import { projectedToken } from "../../../packages/cipher-client/src/projected-token";
+import { type BrokerToken, BrokerTokenClient } from "../../../packages/cipher-client/src/token-client";
+import { ENVOY_PRESENCE_PROTOCOL } from "../../../packages/contracts/src/envoy-native";
+import type { NatsToken, NatsTokenFunctions } from "../../../packages/envoy-client/src/nats-credential";
+import { brokerSignIn, openSessionMail, type SessionGiven } from "../../../packages/envoy-client/src/native/mail-open";
+
+/** One session of the client library, without an agent: it signs in at the real broker, opens its mail and says what it hears. */
+const required = (name: string): string => {
+  const value = process.env[name];
+  if (value === undefined || value === "") throw new Error(`${name} is required`);
+  return value;
+};
+const broker = required("PROBE_BROKER");
+const issuer = required("PROBE_ISSUER");
+const servers = required("PROBE_SERVERS").split(",");
+const session = process.env.PROBE_SESSION ?? randomUUID();
+const topic = process.env.PROBE_TOPIC ?? "notifications.dispatch.issue.NAT.NAT-1.comment.created";
+const stayMs = Number(process.env.PROBE_STAY_MS ?? "0");
+const say = (event: string, details: object = {}): void =>
+  console.log(JSON.stringify({ at: Date.now(), event, ...details }, (_key, value) => (typeof value === "bigint" ? String(value) : value)));
+
+async function post(url: string, body: object, bearer?: string): Promise<Record<string, string>> {
+  const answer = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(bearer === undefined ? {} : { Authorization: `Bearer ${bearer}` }) },
+    body: JSON.stringify(body),
+  });
+  const text = await answer.text();
+  if (!answer.ok) throw new Error(`${new URL(url).pathname} answered ${answer.status}: ${text.slice(0, 400)}`);
+  return JSON.parse(text) as Record<string, string>;
+}
+const pod = `pod-of-${session}`;
+const mint = async (subject: string, audience: string): Promise<string> => {
+  const { token } = await post(`${issuer}/_dev/mint`, { subject, audience, pod_uid: subject === required("PROBE_ACCOUNT") ? pod : "pod-of-registrar" });
+  if (token === undefined) throw new Error("the issuer minted no token");
+  return token;
+};
+await post(
+  `${broker}/v1/oauth/exchange/pod-sessions`,
+  { pod_token: await mint(required("PROBE_ACCOUNT"), required("PROBE_ENROL_AUDIENCE")), session },
+  await mint(required("PROBE_REGISTRAR"), required("PROBE_ENROL_AUDIENCE"))
+);
+say("registered", { session });
+
+const identityFile = `${required("PROBE_DIR")}/identity-${session}`;
+await writeFile(identityFile, await mint(required("PROBE_ACCOUNT"), required("PROBE_EXCHANGE_AUDIENCE")), { mode: 0o600 });
+const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+const der = Buffer.from(await crypto.subtle.exportKey("pkcs8", pair.privateKey)).toString("base64");
+const pem = `-----BEGIN PRIVATE KEY-----\n${der.match(/.{1,64}/g)?.join("\n")}\n-----END PRIVATE KEY-----\n`;
+const client = new BrokerTokenClient({
+  brokerUrl: broker,
+  key: await importDpopKey(pem, "the session's key"),
+  subject: projectedToken(identityFile, "identityFile"),
+  session,
+  paths: ["legacy", "native"],
+});
+const given = (token: BrokerToken): NatsToken => ({ token, key: client.key, session, renewsAt: client.renewalOf(token) });
+const tokens: NatsTokenFunctions = {
+  trade: async (signal, waitForReady) => {
+    const token = await client.token(signal, { waitForReady });
+    say("token", { path: token.path, problem: token.pathProblem, listDiffers: token.listDiffers });
+    return given(token);
+  },
+  held: () => {
+    const token = client.inHand();
+    return token === undefined ? undefined : given(token);
+  },
+  drop: ({ token }) => client.drop(token.accessToken),
+};
+const instance = randomUUID();
+interface News {
+  readonly answered: readonly string[];
+  readonly list?: { readonly topics: readonly string[] };
+  readonly refused: readonly { readonly topic: string }[];
+}
+const follow = { id: randomUUID(), topic, kind: "follow" } as const;
+const followed = Promise.withResolvers<News>();
+const listener = process.env.PROBE_LISTENER ?? "";
+const plain = (_key: string, value: unknown): unknown => (typeof value === "bigint" ? String(value) : value);
+const messages = ["direct", "topic"].map((way) => ({ way, words: `native-probe-${way}-${randomUUID()}`, times: 0 }));
+const mail = openSessionMail({
+  session,
+  process: instance,
+  signIn: brokerSignIn({
+    env: {},
+    session,
+    tokens,
+    servers: { urls: servers, setting: "PROBE_SERVERS" },
+    connectionName: `native-probe-${session}`,
+    warn: (text) => say("warn", { text }),
+  }),
+  presence: () => ({
+    protocol: ENVOY_PRESENCE_PROTOCOL,
+    session_id: session,
+    client_instance_id: instance,
+    instance_missing: false,
+    plugin: "native-probe",
+    plugin_version: "0.0.0",
+    machine_id: "native-probe",
+    host: "native-probe",
+    dir: "/tmp",
+    title: "native probe",
+    capabilities: [],
+  }),
+  log: (level, text) => say("log", { level, text }),
+  host: {
+    give: (item: SessionGiven | { readonly kind: string }) => {
+      const shown = JSON.stringify(item, plain);
+      say("given", { kind: item.kind, shown: shown.slice(0, 1_500) });
+      for (const message of messages) if (shown.includes(message.words)) message.times += 1;
+      (item as SessionGiven).answer("handled" as never);
+    },
+    tell: (role: object, word: object) => say("role", { role, word }),
+    tellSession: (notice: object) => say("session", { notice }),
+    save: async (news: News) => {
+      say("save", { news });
+      if (news.answered.includes(follow.id)) followed.resolve(news);
+    },
+    wholeList: async () => [],
+  } as never,
+  start: { changes: [], listConfirmedAt: 0, projectRecord: "none", isNew: true },
+});
+const within = async (what: string, done: Promise<unknown>): Promise<void> => {
+  const late = Promise.withResolvers<never>();
+  const timer = setTimeout(() => late.reject(new Error(`${what} did not come in 60 seconds; the mail's state: ${JSON.stringify(mail.status(), (_k, v) => (typeof v === "bigint" ? String(v) : v))}`)), 60_000);
+  try {
+    await Promise.race([done, late.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+try {
+  await within("the first list", mail.ready);
+  say("ready", { status: mail.status() });
+  mail.change([follow]);
+  await within("the answer to the follow", followed.promise);
+  const news = await followed.promise;
+  if (news.refused.some((refusal) => refusal.topic === topic) || news.list?.topics.includes(topic) !== true)
+    throw new Error(`the read service did not take the follow of ${topic}: ${JSON.stringify(news.refused)}`);
+  say("followed", { topic, topics: news.list.topics });
+  if (listener !== "") {
+    const token = required("PROBE_LISTENER_TOKEN");
+    for (const { way, words } of messages) {
+      const key = { source: "agent", message: words, idempotency_key: randomUUID() };
+      const answer = await post(
+        `${listener}/v1/messages/${way === "direct" ? "send" : "publish"}`,
+        way === "direct" ? { ...key, target_session: session } : { ...key, topic },
+        token
+      );
+      say("sent", { way, answer });
+    }
+    for (const end = Date.now() + 60_000; Date.now() < end && messages.some(({ times }) => times === 0); ) await Bun.sleep(100);
+    await Bun.sleep(5_000);
+    say("delivered", { messages, status: mail.status() });
+    const wrong = messages.filter(({ times }) => times !== 1);
+    if (wrong.length > 0) throw new Error(`not once: ${wrong.map(({ way, times }) => `${way} ${times} times`).join(", ")}`);
+  }
+  if (stayMs > 0) await Bun.sleep(stayMs);
+  await mail.close(5_000);
+  say("passed");
+  process.exit(0);
+} catch (error) {
+  say("failed", { error: error instanceof Error ? error.message : String(error) });
+  process.exit(1);
+}
