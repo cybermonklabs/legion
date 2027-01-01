@@ -90,6 +90,8 @@ go_test(
         "failed_target_records_test.go",
         "failed_targets_symlink_test.go",
         "failed_targets_test.go",
+        "github_request_cost_test.go",
+        "github_request_test.go",
         "github_stack_codeowners_test.go",
         "github_stack_standin_test.go",
         "github_stack_test.go",
