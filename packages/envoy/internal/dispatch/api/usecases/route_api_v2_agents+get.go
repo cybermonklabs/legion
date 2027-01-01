@@ -56,10 +56,13 @@ var agentsV2Description = fmt.Sprintf("The agent sessions that the caller may re
 	"runs in a pod its pod, with the fields of GET /api/v2/agents/pods. include=asks, only with the person scope, gives "+
 	"each item asks: waiting_on_you, waiting_on_agent and issue_keys, as GET /api/v2/me/asks/by-session counts them for "+
 	"the caller. Where one source fails, the list still answers and unread names the part that it lacks: state, role, pod "+
-	"or asks. Where it names role, the listener has not answered, and the sessions that hold the named roles are missing. "+
+	"or asks. Where it names state, the listener has not answered, and a named session of which Dispatch holds no record "+
+	"has no item, though it may run. Where it names role, the listener has not answered, and the sessions that hold the "+
+	"named roles are missing. "+
 	"sort=session_id (the default) lists by session_id in byte order; sort=-last_seen lists the newest heartbeat first, "+
 	"then by session_id; sort=-session_id and sort=last_seen reverse every term of those. A heartbeat moves a session in "+
-	"the order of last_seen, so a reader of several pages in that order can miss a session. In the order of session_id, "+
+	"the order of last_seen, and with offset a session that leaves moves those behind it, so a reader of several pages in "+
+	"that order or with offset can miss a session. In the order of session_id, "+
 	"after=<the last session_id of a page> starts the next page: it keeps the sessions whose session_id is above it, and "+
 	"it may name a session that has left or never was. after with another sort, or with an offset above 0, is 400 "+
 	"INVALID_QUERY. limit 0 to 200 (default 50, also with ids and role, so a request that names more sends a higher limit) "+
