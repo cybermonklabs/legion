@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -12,7 +12,7 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, use } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
@@ -3145,16 +3145,19 @@ function KeyedThreads({
       run: setPriority,
     },
   ]);
+  const shown = use(PanelShown) && route?.kind === "threads";
   return (
     <>
       <p data-testid="address">{pathname}</p>
       <p data-testid="place">{`${pathname}${search}${hash}`}</p>
-      <ThreadsTab
-        issueKey={ISSUE.key}
-        priorities={ISSUE}
-        record={route?.kind === "threads" ? route.record : undefined}
-        title={ISSUE.title}
-      />
+      <PanelShown value={shown}>
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={route?.kind === "threads" ? route.record : undefined}
+          title={ISSUE.title}
+        />
+      </PanelShown>
     </>
   );
 }
@@ -3689,6 +3692,72 @@ test.each([
   }
 });
 
+describe("o opens the document an item lives in", () => {
+  const LAYOUTS: { layout: string; width: number }[] = [
+    { layout: "beside the list", width: 1_440 },
+    { layout: "in the single-item layout", width: 700 },
+  ];
+
+  test.each(LAYOUTS)(
+    "o on a question and a comment in no document opens nothing and keeps the focus on the row, $layout",
+    async ({ width }) => {
+      const page = await drawKeyedThreads(width, { asks: [othersAsk("ask-1", 6)] });
+      try {
+        for (const id of ["ask-1", "reply:c-3"]) {
+          const row = await rowDrawn(id);
+          act(() => row.focus());
+          const before = page.place();
+          await page.user.keyboard("o");
+          expect(page.place(), `o on ${id}`).toBe(before);
+          expect(page.focused()).toBe(id);
+        }
+      } finally {
+        page.restore();
+      }
+    }
+  );
+
+  test.each(LAYOUTS)(
+    "o opens the spec at a decision of it and at a comment on its words, and a decision of a document the issue does not hold at the decision's own address, $layout",
+    async ({ width }) => {
+      for (const [id, place] of [
+        ["ask-1", `/issues/${ISSUE.key}/spec#b-decide`],
+        ["reply:c-3", `/issues/${ISSUE.key}/spec?comment=c-3`],
+        ["ask-2", `/issues/${ISSUE.key}/asks/ask-2`],
+      ] as const) {
+        const page = await drawKeyedThreads(width, {
+          anchored: true,
+          asks: [decisionAsk("ask-1", 6, SPEC_DOCUMENT.id), decisionAsk("ask-2", 2, "other-1")],
+        });
+        try {
+          const row = await rowDrawn(id);
+          act(() => row.focus());
+          await page.user.keyboard("o");
+          expect(page.place(), `o on ${id}`).toBe(place);
+        } finally {
+          page.unmount();
+          page.restore();
+        }
+      }
+    }
+  );
+
+  test("beside the list, o in the open decision's thread opens the spec at its block", async () => {
+    const page = await drawKeyedThreads(1_440, {
+      asks: [decisionAsk("ask-1", 6, SPEC_DOCUMENT.id)],
+    });
+    try {
+      await page.user.click(await rowDrawn("ask-1"));
+      await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
+      act(() => screen.getByTestId("inbox-pane-scroller").focus());
+      await page.user.keyboard("o");
+      expect(page.place()).toBe(`/issues/${ISSUE.key}/spec#b-decide`);
+    } finally {
+      page.restore();
+    }
+  });
+});
+
 test("a digit on another row than the open question's belongs to that row, and leaves the open question's answer", async () => {
   const page = await drawKeyedThreads(1_440, {
     asks: [askWithOptions("ask-1", 6), askWithOptions("ask-2", 2)],
@@ -3747,63 +3816,16 @@ test("with the focus in the list, the open question's own keys act on it", async
   }
 });
 
-const LAYOUTS: { layout: string; width: number }[] = [
-  { layout: "beside the list", width: 1_440 },
-  { layout: "in the single-item layout", width: 700 },
-];
-
-test.each(LAYOUTS)(
-  "o on a question and a comment in no document opens nothing and keeps the focus on the row, $layout",
-  async ({ width }) => {
-    const page = await drawKeyedThreads(width, { asks: [othersAsk("ask-1", 6)] });
-    try {
-      for (const id of ["ask-1", "reply:c-3"]) {
-        const row = await rowDrawn(id);
-        act(() => row.focus());
-        await page.user.keyboard("o");
-        expect(page.place(), `o on ${id}`).toBe(`/issues/${ISSUE.key}/threads?threads=1`);
-        expect(page.focused()).toBe(id);
-      }
-    } finally {
-      page.restore();
-    }
-  }
-);
-
-test.each(LAYOUTS)(
-  "o opens the spec at a decision of it and at a comment on its words, and a decision of a document the issue does not hold at the decision's own address, $layout",
-  async ({ width }) => {
-    const page = await drawKeyedThreads(width, {
-      anchored: true,
-      asks: [decisionAsk("ask-1", 6, SPEC_DOCUMENT.id), decisionAsk("ask-2", 2, "other-1")],
-    });
-    try {
-      for (const [id, place] of [
-        ["ask-1", `/issues/${ISSUE.key}/spec#b-decide`],
-        ["reply:c-3", `/issues/${ISSUE.key}/spec?comment=c-3`],
-        ["ask-2", `/issues/${ISSUE.key}/asks/ask-2`],
-      ] as const) {
-        const row = await rowDrawn(id);
-        act(() => row.focus());
-        await page.user.keyboard("o");
-        expect(page.place(), `o on ${id}`).toBe(place);
-      }
-    } finally {
-      page.restore();
-    }
-  }
-);
-
-test("beside the list, o in the open decision's thread opens the spec at its block", async () => {
-  const page = await drawKeyedThreads(1_440, {
-    asks: [decisionAsk("ask-1", 6, SPEC_DOCUMENT.id)],
-  });
+test("beside the list, o on another thread in no document leaves the open thread as it is", async () => {
+  const page = await drawKeyedThreads(1_440);
   try {
     await page.user.keyboard("j");
-    expect(page.opened()).toEqual(openThread("ask-1"));
-    act(() => screen.getByTestId("inbox-pane-scroller").focus());
+    expect(page.opened()).toEqual(openThread("c-5"));
+    const other = await rowDrawn("reply:c-3");
+    act(() => other.focus());
     await page.user.keyboard("o");
-    expect(page.place()).toBe(`/issues/${ISSUE.key}/spec#b-decide`);
+    expect(page.opened()).toEqual(openThread("c-5"));
+    expect(page.focused()).toBe("reply:c-3");
   } finally {
     page.restore();
   }
