@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,6 +42,7 @@ type Deps struct {
 	Clock          clock.Clock
 	proven         *proof
 	unrecorded     *unrecordedFailures
+	ready          *readiness
 	enqueued       chan struct{}
 	pace           *embed.RateLimitedEmbedder
 	depsHooks
@@ -137,16 +139,43 @@ var errQueueGateOff = errors.New("the embedding queue gate is off")
 
 var errIdentityInactive = errors.New("this process's embedder identity is no longer the active one")
 
+type readiness struct{ asked atomic.Pointer[time.Time] }
+
+func (r *readiness) keep(asked time.Time) {
+	if r != nil {
+		r.asked.Store(&asked)
+	}
+}
+
+func (r *readiness) stands(now time.Time) bool {
+	if r == nil {
+		return false
+	}
+	asked := r.asked.Load()
+	return asked != nil && now.Sub(*asked) < gateInterval
+}
+
+func (d Deps) askReady(ctx context.Context, db upkeep.Leases) error {
+	asked := d.clock().Now()
+	if err := d.checkActive(ctx, db); err != nil {
+		return err
+	}
+	if err := duty.CheckHolder(ctx, db, HoldName, d.Holder, false); err != nil {
+		return err
+	}
+	d.ready.keep(asked)
+	return nil
+}
+
 func (d Deps) batchReady(ctx context.Context) (bool, error) {
-	gate, err := upkeep.ReadGate(ctx, d.Store.Pool)
-	if err != nil || !gate.On {
-		return false, err
+	if d.ready.stands(d.clock().Now()) {
+		return true, nil
 	}
-	if err := duty.CheckHolder(ctx, d.Store.Pool, HoldName, d.Holder, false); err != nil {
-		return false, err
+	err := d.askReady(ctx, d.Store.Pool)
+	if inactive(err) {
+		return false, nil
 	}
-	active, _, err := d.embedderActive(ctx)
-	return active, err
+	return err == nil, err
 }
 
 type dueBatch struct {

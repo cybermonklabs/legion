@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -48,6 +49,13 @@ func RetiredIndexRebuildsForTest() []string {
 }
 
 func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
+
+// ConnForTest is the connection that tx runs on, which a transaction of a Pool refuses to hand out.
+// What a test sends there reaches no record of the transaction.
+func ConnForTest(tx pgx.Tx) *pgx.Conn { return pgxConnOf(tx) }
+
+// PgxPoolForTest is the pool behind s, for a test that compares the one a tracer names.
+func (s SeparatePool) PgxPoolForTest() *pgxpool.Pool { return s.pool }
 
 // WithoutOwableIndexesEnv, set to 1 in a test process, has each template storetest builds drop
 // every index of the store's owable set (Store.OwableIndexes) once it is built, under a name of its
@@ -151,7 +159,7 @@ func (p *Pool) WritersWaitingForTest() (inLine, inMemory int) {
 			seen[writer] = true
 			switch writer.state {
 			case turnWaiting:
-				if len(writer.waits) == len(writer.order) {
+				if writer.step || len(writer.waits) == len(writer.order) {
 					inMemory++
 				}
 			case turnInLine:
@@ -231,25 +239,21 @@ func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, fu
 	if observe == nil {
 		return nil, func(results pgx.BatchResults) (pgx.BatchResults, error) { return results, nil }
 	}
-	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL}}, func(results pgx.BatchResults) (pgx.BatchResults, error) {
+	read := func(results pgx.BatchResults) error {
 		state, err := scanRequestViewerState(results.QueryRow(), sql)
 		if err != nil {
+			return err
+		}
+		observe(ctx, state)
+		return nil
+	}
+	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL, Fn: read}}, func(results pgx.BatchResults) (pgx.BatchResults, error) {
+		if err := read(results); err != nil {
 			_ = results.Close()
 			return nil, err
 		}
-		observe(ctx, state)
 		return results, nil
 	}
-}
-
-// AcquireAllIdleForTest returns the request pool's idle connections for a timing test's inspection
-// of the statements prepared on the connections its requests used. It returns nil for a system
-// pool, whose ordinary AcquireAllIdle already permits that inspection.
-func (p *Pool) AcquireAllIdleForTest(ctx context.Context) []*pgxpool.Conn {
-	if p.request == nil {
-		return nil
-	}
-	return p.pool.AcquireAllIdle(ctx)
 }
 
 // SessionUseStatementsForTest returns what RecordSessionUse sends of a session that it knows: the limits of its
@@ -319,7 +323,7 @@ var productionPoolSizes = PoolLimits{
 	GitHubGraphQLBulk: githubGraphQLLanePoolSize, GitHubGraphQLTargeted: githubGraphQLLanePoolSize,
 }
 
-var minimumPoolSizes = PoolLimits{Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 3, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+var minimumPoolSizes = PoolLimits{Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + eventWakesPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections + IndexBuildConnections
 
@@ -338,9 +342,12 @@ func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 // budget never opens a pool its roles do not open, and never grows one. A budget can hold a pool
 // below the floor its setting accepts (PoolRow.FloorFor), since minimumPoolSizes is what a test
 // process needs to make progress, not what a deployment needs to serve: the outbox at 1 below its
-// 2, and the lease pool at 3 below the lease callers its roles declare, whose callers take turns
-// (LeaseCallers.Complete). The shared pool's minimum, 3, is the pool its setting's floor opens in
-// every process, and the background index builds' pool is never scaled (unscaledConnections).
+// 2, and the lease pool at 4 below the lease callers its roles declare, whose callers take turns
+// (LeaseCallers.Complete). Three lease connections already avoid a deadlock: each of the two
+// intakes' take-overs holds one and needs a second. The fourth lets them finish while a long leased
+// pass, such as the key fill, keeps one. The shared pool's minimum, 3, is the pool its setting's
+// floor opens in every process, and the background index builds' pool is never scaled
+// (unscaledConnections).
 func ScaledPoolSizes(budget int) (PoolLimits, error) {
 	least := MinBudget()
 	if budget < least {
@@ -387,4 +394,65 @@ func (s effectivePoolSizes) within(budget PoolLimits) effectivePoolSizes {
 		s[kind] = min(s[kind], int(*limit))
 	}
 	return s
+}
+
+// OpenRequestPoolAsOwnerForTest carries viewer settings without changing to RequestRole.
+func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool, size int) (*Pool, error) {
+	return openRequestPool(ctx, system, keepingRole, int32(size))
+}
+
+// AcquireAllIdle takes every idle connection the pool holds, and none where Acquire refuses one.
+// Each is lent as Acquire lends one.
+func (p *Pool) AcquireAllIdle(ctx context.Context) []*pgxpool.Conn {
+	if err := p.guard(ctx); err != nil {
+		return nil
+	}
+	if err := p.mayLend(ctx, "AcquireAllIdle"); err != nil {
+		return nil
+	}
+	idle := p.pool.AcquireAllIdle(ctx)
+	for _, conn := range idle {
+		lend(conn)
+	}
+	return idle
+}
+
+// PresentSearchIndexes is the twelve indexes a search of the present reads, each at the place of
+// its bit in a SearchIndexSet, for a test that takes an index's bit from its place.
+func PresentSearchIndexes() []SearchIndex {
+	return slices.Clone(searchIndexesOfThePresent)
+}
+
+// FillKeys is FillKeysInBackground with no pause and no pace.
+func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
+	return s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills())
+}
+
+// MissingSearchIndexes reads, in one statement of the catalog, which of searchIndexesOfThePresent
+// are not on search_items valid, ready and live, which is when a search of the present can read
+// them: none where every one is built (the zero set), and every one where search_items is not
+// there. A search of the present reads the same set (SearchRead) and reads around its indexes. It
+// leaves out the indexes of the filtered count pass and of a filter's lists, which test them for
+// themselves, so a missing one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
+func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
+	ranking, err := s.SearchRanking(ctx, s.Pool)
+	if err != nil {
+		return 0, err
+	}
+	return missingSearchIndexes(ctx, s.Pool, ranking)
+}
+
+// Reset closes every connection of the shared pool and of each separate pool it has opened, as
+// pgxpool's Reset does, and leaves them open: an idle connection closes now, one in use when it
+// comes back, and the next Acquire opens a new one. A test copies its database with it
+// (storetest.Twin), since CREATE DATABASE refuses a template another session is connected to.
+func (p *Pool) Reset() {
+	p.mu.Lock()
+	pools := append(p.separatePoolsLocked(), p.pool, p.health)
+	p.mu.Unlock()
+	for _, pool := range pools {
+		if pool != nil {
+			pool.Reset()
+		}
+	}
 }

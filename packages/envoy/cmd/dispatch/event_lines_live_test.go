@@ -356,15 +356,12 @@ func (r *eventLinesRig) acknowledgements(t *testing.T) {
 			return fmt.Sprintf("%+v", info), info.AckFloor.Stream >= last && info.NumAckPending == 0
 		})
 	}
-	var failures []string
-	if !testwait.Holds(copyBound(t), testwait.Poll, func() bool {
+	untilWithin(t, copyBound(t), testwait.Poll, "the kept lines to hold no fault once every message was answered", func() (string, bool) {
 		r.run.mu.Lock()
 		defer r.run.mu.Unlock()
-		failures = r.run.checkAnswers(r.keptLines(t))
-		return len(failures) == 0
-	}) {
-		t.Fatalf("once every message was answered:\n%s", strings.Join(failures, "\n"))
-	}
+		failures := r.run.checkAnswers(r.keptLines(t))
+		return strings.Join(failures, "\n"), len(failures) == 0
+	})
 }
 
 func (r *eventLinesRig) notFoundLines(t *testing.T) {

@@ -301,7 +301,7 @@ test.describe("with a touch screen", () => {
   });
 
   for (const width of [1280, 390]) {
-    test(`at ${width} px no press area lies over a neighbour, the words beside it or a scroll box's side`, async ({
+    test(`at ${width} px no press area lies over a neighbour or a scroll box, and over words only its own note, error or group heading by up to 8 px`, async ({
       page,
     }) => {
       await open(page, width);
@@ -376,6 +376,50 @@ test.describe("with a touch screen", () => {
       expect(read.hits, `${name} takes no press above its face`).toBe(true);
     }
   });
+
+  for (const { found, gap, height, title } of [
+    { found: [], gap: 0, height: 28, title: "a press area 8 px over its own note is allowed" },
+    {
+      found: ['Subject: it lies over the words "Note obscured"'],
+      gap: -21,
+      height: 28,
+      title: "a button over the whole of its own note is reported",
+    },
+    {
+      found: [
+        'Subject: its press area reaches more than 8 px past its face over the words "Note obscured"',
+      ],
+      gap: 0,
+      height: 20,
+      title: "a press area 12 px over its own note is reported",
+    },
+  ]) {
+    test(`at 1280 px ${title}`, async ({ page }) => {
+      await open(page, 1280);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      await textButtons(page)
+        .getByRole("button", { name: SHORT_NAME, exact: true })
+        .evaluate(
+          (shared, { gap, height }) => {
+            const button = shared.cloneNode(true) as HTMLButtonElement;
+            button.textContent = "Subject";
+            button.setAttribute("aria-describedby", "planted-note");
+            button.style.height = `${height}px`;
+            const note = document.createElement("p");
+            note.id = "planted-note";
+            note.textContent = "Note obscured";
+            note.style.cssText = `font: 12px/14px sans-serif; margin: ${gap}px 0 0`;
+            const place = document.createElement("div");
+            place.style.cssText = "display: grid; justify-items: start; padding: 40px";
+            place.append(button, note);
+            document.querySelector("main")?.append(place);
+          },
+          { gap, height }
+        );
+      expect(await targetsKeepOff(page)).toEqual(found);
+    });
+  }
 
   for (const [font, target] of TARGET_AT_ROOT_FONT) {
     test(`with a root font of ${font} px a button is pressed ${target} px high, and no press area lies over a neighbour`, async ({
@@ -456,7 +500,7 @@ test.describe("with a touch screen", () => {
     });
   }
 
-  test("text links, a disclosure button and a medium-weight checkbox each hold a 44 px target of their own", async ({
+  test("text links and a disclosure button each hold a 44 px target of their own", async ({
     page,
   }) => {
     await open(page, 1440);
@@ -681,7 +725,23 @@ for (const scheme of SCHEMES) {
       for (const side of ["top", "right", "bottom", "left"]) {
         await expect(link).toHaveCSS(`border-${side}-width`, "0px");
       }
+      await expect(link).toHaveCSS("text-decoration-line", "none");
+      await link.hover();
+      await expect(link).toHaveCSS("text-decoration-line", "underline");
     }
+  });
+
+  test(`a disclosure button's triangle has a colour of its own, and another under the pointer, in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    const roles = await expectedRoles(page, scheme);
+    const disclosure = button(page, "Past changes");
+    const triangle = disclosure.locator("svg");
+    await expect(disclosure).toHaveCSS("color", roles["disclosure"] ?? "no such role");
+    await expect(triangle).toHaveCSS("color", roles["text-disabled"] ?? "no such role");
+    await disclosure.hover();
+    await expect(triangle).toHaveCSS("color", roles["text-muted"] ?? "no such role");
   });
 }
 
@@ -728,6 +788,10 @@ for (const scheme of SCHEMES) {
     for (const name of ["Merge", "Discard", "Publish", "Revert", "Rebuild"]) {
       const button = page.getByRole("button", { exact: true, name });
       await expect(button, `${name} is not held`).toHaveAttribute("aria-disabled", "true");
+      await expect(button, `${name} is drawn as faint as a held button`).toHaveCSS(
+        "opacity",
+        "0.6"
+      );
       const before = await button.evaluate(fill);
       await button.hover();
       expect(await button.evaluate(fill), `${name} in ${scheme} under the pointer`).toBe(before);

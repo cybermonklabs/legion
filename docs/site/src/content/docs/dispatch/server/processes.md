@@ -23,7 +23,7 @@ An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `r
 
 Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
-Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([Preparing the permanent search-upkeep switch](/legion/dispatch/server/search/#preparing-the-permanent-search-upkeep-switch)).
+Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else.
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
@@ -82,6 +82,7 @@ What several processes share, and what each keeps of its own:
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
+  The same job writes the keyword indexes out of their memory under that lease, and then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
   A process that stops in order ends its step, whose join then starts again from the beginning.
   A process that is killed in a step before it has sent the join to PostgreSQL leaves nothing joined.
@@ -144,11 +145,12 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   A compaction or a snapshot, which moves neither the head nor the generation, sends no head signal.
 
 - **Lost messages.**
-  Every process rereads the stored state of its loaded rooms and room records in one statement every 10 seconds (`roomRereadInterval`): the head, the generation, the owner, whether the document still stands and whether its issue is open.
+  Every process rereads the stored state of its loaded rooms and room records in one statement every 10 seconds (`roomRereadInterval`): the head, the oldest row, the generation, the owner, whether the document still stands and whether its issue is open.
   It also rereads when its bus or its Postgres listener connection comes back, and when a full receiving queue dropped a signal; a dropped append makes it read that document's rows alone.
   So a room reaches a change whose every message was lost within 15 seconds of the commit, while Postgres answers; a reread that fails waits for the next interval.
   The signal and the reread apply an issue's current state through the same admission rule; neither writes the document's editor.
   Awareness is not stored, so no reread repairs it.
+  No message announces a fold of a document's rows: a fold deletes the oldest row, so a reread that finds another oldest row reads that document's charge against the limit on open documents anew.
 
 - **The owner.**
   The `doc_room_state` row names the process that may replace the document's stored history (`owner`) and a fence that rises each time a process takes the document (`owner_fence`).
@@ -297,6 +299,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   On a route whose query Dispatch decodes against its declaration, a new query key is reader-first too, because an older build refuses a key that the route does not declare (`400 QUERY_KEY_UNKNOWN`), unless the client answers that refusal with a read that the older build serves, as the `dispatch` command does for `reference` on a project's documents (`listProjectDocuments`).
   An older build ignores a request header that it does not know, so the agent history probe opts in with one.
   A continued issue list is an exception: one release both mints its token and reads it, so during a roll a reader whose next page reaches a process of the previous build gets `400 QUERY_KEY_UNKNOWN` and starts again from its first page.
+  Issue-tree cursors with `SourceArtifact` or `BranchDigest` are minted only after every serving process reads both members.
+  Once they are minted, rollback must retain that reader; a build that reads only `Source` and `Branch` cannot resume those checkpoints.
 
 - **Socket frames.**
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
@@ -339,33 +343,31 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
     Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
 
-  - Unless `DISPATCH_CREATE_HELD_PLAN_FIELDS` is on, this build serves manifest version 26 and creates only what version 18 reads, as `legion-envoy-v59.3.0` does.
-    A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
-    Its `role`, `agent` and `model` are readable from version 25.
-    Unless `DISPATCH_CREATE_HELD_PLAN_FIELDS` is on, this build creates none of them, nor `attests`: `legion-envoy-v59.3.0` creates none, and its open pages would be read-only beside a server that does.
-    Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
-
-  - An image's `link` and `linkTitle` are read from version 26 and created from 27, so an open page of `legion-envoy-v59.3.0` goes on writing beside this build and after it, in every document that holds no linked picture.
-    A page of a release that creates more than this build, such as `role` or a linked picture, is read-only once no server of that release is left.
-    It writes again once it is loaded again, or once a server of that release runs again.
-    In a document that holds one, a page of `legion-envoy-v59.3.0` is read-only, because it would drop the link; a page of this build writes there.
-    A write that brings a linked picture into a document that holds none stores the picture without its link, and the server logs the document and the number of links.
-    A write to a document that holds one keeps every link of its text, but for three writes of this release.
-    Where an earlier operation of a request takes out the only linked picture, a later one stores the picture that it inserts without its link.
-    An upload that repairs a document outside the Proof schema stores every picture without its link.
-    The decisions step is refused where it would move a linked picture into a spec that holds none.
-    Not only in this release, a write that fits the size limit of a document only without the links around its pictures drops them all.
-    The next release sets both numbers and those of the five task fields back to 26 in `blocks.json` and raises no version, since a version 27 would also create `workspace`, `pull_request`, `component` and each other element staged there.
-    It then takes out what held the link back.
-    In `pmdoc` that is `dropNewImageLinks` with its calls, its count (`WriteBudget.DroppedImageLinks`, `WrittenReadBack.DroppedImageLinks`), and the branches of `isImageLink` in `manifest.go`.
-    In `docs` it is `stagedLinks` and `logStagedImageLinks`.
-    In the editor it is `createsImageLinks`, `withoutImageLinks` and `withoutImageLinkRules`, with what `packages/proof-editor/docs/copied-files.md` says of them.
-    For tests it is `pmdoc.CreateImageLinksForTest` and `createsImageLinks` with their calls, and the `image_links_only` member of the test hook.
-    In the guides it is what [the plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) and [a role of its own](/legion/legion/repository-guides/#a-file-that-defines-a-role-of-its-own) say of the held fields, and what [documents](/legion/dispatch/documents/) says of a new picture.
-    It also takes out `DISPATCH_CREATE_HELD_PLAN_FIELDS` with `pmdoc.CreateHeldPlanFields`, their files and their tests, and names the setting in `retiredSettings`, so that `envoy-dispatch config check` still knows it where a deployment sets it.
+  - This build serves manifest version 26 and creates the link around a picture, an image's `link` and `linkTitle`, from that version.
+    `schema_creatable`, the number that a page sends and a server registers, counts every other element that the build creates and leaves these two out (`UNCOUNTED_IMAGE_ATTRIBUTES` in `packages/contracts`), so it is 18.
+    That is an exception for these two, because a page that does not know them drops the link and no text: never add an attribute whose loss costs text.
+    So a page that reads a lower version, such as one of `legion-envoy-v59.3.0`, is judged by the document when it connects: it is read-only where the document holds a linked picture, and it writes in every other.
+    Such a page that has a document open when its first linked picture arrives writes on until it connects again, at the latest at the next roll.
+    Until then it takes the link off only where its person changes or moves the picture itself, makes the picture's paragraph a heading, also with the cursor beside the picture, or moves another block across it.
+    A page of a build that reads the link and does not create it writes in every document, but a linked picture that is cut and pasted in it loses the link, until the page is loaded again.
+    After a return to such a build, the open pages of this build go on writing.
+    Do not return to a build that does not read the link, as `legion-envoy-v59.3.0` does not: it stores each picture's text without the link.
+    A later release that creates another element makes every page that does not read that element read-only in every document, as the number does for each element but these two.
+    A write keeps the link of each picture that it brings, but one that fits the size limit of a document only without the links around its pictures drops them all, and the server logs the document and the number of links.
     A process of 25 stores a linked image's text without the link, and its edits leave both attributes in the live document, so the next process of 26 that reads or writes the document writes the link again.
     Where a process of 25 replaces the whole text, the link is lost.
     A stored version declares the version its text needs, without the image's attributes, so a process of 25 reads it, such as the approved version that it compares an edit with.
+
+  - A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
+    Its `role`, `agent` and `model` are readable from version 25.
+    Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
+    Unless `DISPATCH_CREATE_HELD_PLAN_FIELDS` is on, this build creates none of the four, nor `attests`.
+    So a page of a release that creates one of the five is read-only once no server of that release is left.
+    It writes again once it is loaded again, or once a server of that release runs again.
+    The five open later, in one change for all processes of the database, once every consuming daemon reads them and every server and every open page reads schema version 25.
+    That change sets their numbers in `blocks.json` to 26 and raises no version, since a version 27 would also create `workspace`, `pull_request`, `component` and each other element staged there.
+    It takes out `DISPATCH_CREATE_HELD_PLAN_FIELDS` with `pmdoc.CreateHeldPlanFields`, their files and their tests, and names the setting in `retiredSettings`, so that `envoy-dispatch config check` still knows it where a deployment sets it.
+    It also takes out what [the plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) and [a role of its own](/legion/legion/repository-guides/#a-file-that-defines-a-role-of-its-own) say of the held fields.
 
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.
@@ -377,7 +379,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A renderer change and a reference-grammar change are reader-first too, so an unchanged document is not versioned merely for a different rendering and a rewrite preserves references to unknown node kinds.
 
 - **Stored documents: the document socket.**
-  The document socket's creation bound makes a newer page read-only soon after a rollback where the page can create an element with a higher `since` than any that a live process creates.
+  The document socket's creation bound makes a newer page read-only soon after a rollback where the page sends a higher `schema_creatable` than any that a live process registers.
   In production, a revoked socket attempts a `4412` (`DOC_ADMISSION_REVOKED`) close, waiting at most one second for the frame in flight; if the close frame cannot be written in that time, the peer receives none and reports `1006`.
   The provider reconnects on either code and syncs again, so that second bounds the close-frame attempt, not how long a slow peer takes to receive queued bytes or finish syncing.
 
@@ -504,5 +506,5 @@ A protection in the server's code, such as a generation, a hold or a lock, works
 ## Native GitHub cost receipts
 
 Keep opening-through-closing coverage of Dispatch's `github-native-cost-receipt/v1` receipts for the approved interval, including boundary-spanning attempts and their later prices.
-Run the [native-cost reader's binary](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/githubrate/native-cost.md) directly, not through `go run`, which replaces its nonzero statuses with exit 1.
+Run the native-cost reader's binary directly, not through `go run`, which replaces its nonzero statuses with exit 1.
 Do not treat sampled installation usage as a caller's charge or reading-only historical inputs as prospective evidence.

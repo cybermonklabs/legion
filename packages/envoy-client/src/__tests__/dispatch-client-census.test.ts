@@ -19,6 +19,7 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "acceptCommentDelivery",
   "answerAsk",
   "deleteArtifact",
+  "deleteMessage",
   "followAsk",
   "reportUnsubscribeRequest",
   "reportWorkflowRun",

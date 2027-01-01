@@ -118,16 +118,22 @@ zero_case=''
 if [ -z "$shards" ] && [ "${TEST_TOTAL_SHARDS:-0}" -le 1 ] 2>/dev/null; then
   run_filter='' run_flag=0 skip_filter=''
   find_run_filter "$@"
-  selector=''
+  selector='' skipped=''
   if [ "$run_flag" = 1 ]; then
     selector=$run_filter
-  elif [ -n "${TESTBRIDGE_TEST_ONLY:-}" ]; then
-    selector=$TESTBRIDGE_TEST_ONLY
   fi
-  if [ -n "$skip_filter" ] && [ -n "$selector" ]; then
-    zero_case="no tests matched filter $selector and -test.skip $skip_filter"
-  elif [ -n "$skip_filter" ]; then
-    zero_case="-test.skip $skip_filter skipped every test"
+  if [ -n "$skip_filter" ]; then
+    skipped="-test.skip $skip_filter"
+  fi
+  case ,${TESTBRIDGE_TEST_ONLY:-} in
+    *,[!,-]*) [ "$run_flag" = 1 ] || selector=$TESTBRIDGE_TEST_ONLY ;;
+    *,-?*) [ -n "$skipped" ] || skipped="--test_filter $TESTBRIDGE_TEST_ONLY" ;;
+    *) [ "$run_flag" = 1 ] || selector=${TESTBRIDGE_TEST_ONLY:-} ;;
+  esac
+  if [ -n "$skipped" ] && [ -n "$selector" ]; then
+    zero_case="no tests matched filter $selector and $skipped"
+  elif [ -n "$skipped" ]; then
+    zero_case="$skipped skipped every test"
   elif [ -n "$selector" ]; then
     zero_case="no tests matched filter $selector"
   fi

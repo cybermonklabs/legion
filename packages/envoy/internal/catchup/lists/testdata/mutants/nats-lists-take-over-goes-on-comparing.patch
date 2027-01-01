@@ -1,0 +1,14 @@
+# nats-lists-take-over-goes-on-comparing: a call answers by what it decided before it took an entry over
+# package: ./internal/catchup/lists/
+# must fail: TestAnOwnEndThatIsTakenOverIsNoEmptyList
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -74,7 +74,7 @@
+ 	case "take", "no_list":
+ 		return k.take(ctx, c, r, d)
+ 	case "take_over":
+-		return false, k.takeOver(ctx, c, r, d)
++		return true, k.takeOver(ctx, c, r, d)
+ 	case "repair":
+ 		return k.repair(ctx, c, r, d, mailrules.ClassifyListBase(baseFacts(facts)))
+ 	}

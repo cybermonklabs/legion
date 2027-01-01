@@ -2,6 +2,7 @@ package bus_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -35,6 +36,10 @@ func TestAReadOfAStreamWithoutALeaderEnds(t *testing.T) {
 			_, err := bus.NextValue(ctx, api, "S", "s.>", 1)
 			return err
 		},
+		"whether a sequence is held": func(ctx context.Context) error {
+			_, err := bus.HoldsSequence(ctx, api, "S", 1)
+			return err
+		},
 		"the subjects": func(ctx context.Context) error {
 			_, err := bus.ListSubjects(ctx, api, "S", "s.>")
 			return err
@@ -65,9 +70,9 @@ func (a *answers) RequestWithContext(context.Context, string, []byte) (*nats.Msg
 func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 	const (
 		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-		listed  = `{"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
 		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 	)
+	listed := bus.InfoOf("S", `"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}`)
 	for name, row := range map[string]struct {
 		subject string
 		answers answers
@@ -90,11 +95,11 @@ func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 	const (
 		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-		listed  = `{"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
 		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 		other   = `{"message":{"subject":"x.\n","seq":7,"data":"eA=="}}`
-		index   = `{"state":{"subjects":{"x.\n":3}},"cluster":{"leader":"n1"}}`
 	)
+	listed := bus.InfoOf("S", `"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}`)
+	index := bus.InfoOf("S", `"state":{"subjects":{"x.\n":3}},"cluster":{"leader":"n1"}`)
 	last := func(subject string) func(bus.JetStreamAPI) (any, error) {
 		return func(api bus.JetStreamAPI) (any, error) { return bus.LastValue(t.Context(), api, "S", subject, "test") }
 	}
@@ -114,7 +119,8 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 		"the last value, of another subject":           {last("s.a"), answers{other}, nil},
 		"the last value under a wildcard, of another":  {last("s.>"), answers{other}, nil},
 		"the last value, of another at the next read":  {last("s.a"), answers{missing, listed, other}, nil},
-		"the last value, with the index of another":    {last("s.a"), answers{missing, index}, nil},
+		"the last value, behind the index of another":  {last("s.a"), answers{missing, index, listed, value}, stored},
+		"the last value, with the index of another":    {last("s.a"), answers{missing, index, index, index, index}, nil},
 		"the next value":                               {next("s.>", 7), answers{value}, stored},
 		"the next value, of another subject":           {next("s.>", 7), answers{other}, nil},
 		"the next value, from before the asked number": {next("s.>", 8), answers{value}, nil},
@@ -136,6 +142,36 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 			require.NotErrorIs(t, err, bus.ErrNoMessage)
 			require.NotErrorIs(t, err, jetstream.ErrMsgNotFound)
 			require.NotContains(t, err.Error(), "\n")
+		})
+	}
+}
+
+func TestASequenceIsHeldByTheLeadersState(t *testing.T) {
+	const (
+		leader  = `"cluster":{"leader":"n1"}`
+		another = `"cluster":{"leader":"n1","replicas":[{"name":"n1"}]}`
+	)
+	state := func(stream, from string, last, removed int, listed string) string {
+		return bus.InfoOf(stream, fmt.Sprintf(`"state":{"first_seq":1,"last_seq":%d,"num_deleted":%d,"deleted":[%s]},%s`, last, removed, listed, from))
+	}
+	for name, row := range map[string]struct {
+		answers answers
+		want    bool
+		err     error
+	}{
+		"nothing is removed inside the stream":                {answers{state("S", leader, 9, 0, "")}, true, nil},
+		"another server than the leader answers":              {answers{state("S", another, 4, 0, "")}, false, bus.ErrNotFromLeader},
+		"another stream's leader answers":                     {answers{state("OTHER", leader, 4, 0, "")}, false, bus.ErrOtherAnswer},
+		"the leader lists it as removed":                      {answers{state("S", leader, 9, 1, ""), state("S", leader, 9, 1, "5")}, false, nil},
+		"another server lists the removed ones":               {answers{state("S", leader, 9, 1, ""), state("S", another, 9, 1, "5")}, false, bus.ErrNotFromLeader},
+		"too many are removed, and the first readable is 7":   {answers{state("S", leader, 9, 100_001, ""), `{"message":{"subject":"s.a","seq":7}}`}, false, nil},
+		"too many are removed, and the leader reads no entry": {answers{state("S", leader, 9, 100_001, ""), `{"error":{"code":404,"err_code":10037}}`}, false, bus.ErrNoMessage},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := bus.HoldsSequence(t.Context(), bus.JetStreamAPI{Requests: &row.answers}, "S", 5)
+			require.ErrorIs(t, err, row.err)
+			require.Equal(t, row.want, got)
+			require.Empty(t, row.answers)
 		})
 	}
 }

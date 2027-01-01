@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -427,18 +429,6 @@ func TestARestartThatCannotRecordItsFloorDeletesNothing(t *testing.T) {
 	}
 }
 
-func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {
-	t.Helper()
-	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
-	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
-	if err != nil {
-		t.Fatalf("connect session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
-	consumers.ackWait = pastTheDeadline(t)
-	return owner, consumers
-}
-
 func restartOnACluster(t *testing.T, consumers *SessionConsumers, sessionID string, filters []string) SessionConsumerStart {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -457,9 +447,17 @@ func restartOnACluster(t *testing.T, consumers *SessionConsumers, sessionID stri
 	}
 }
 
+// pullOnACluster starts the pull once the consumer's leader answers a pull request that comes through the listener's
+// own server. The consumer's copies can all be settled before that server knows of the leader's subscription, and
+// until then a pull request finds no responder. The leader refuses the malformed one here, so it takes no message.
 func pullOnACluster(t *testing.T, consumers *SessionConsumers, sessionID string) *SessionPull {
 	t.Helper()
-	testnats.AwaitConsumerCopies(t, consumers.client.JS(), Stream, fixedName(t, sessionID), 3)
+	name := fixedName(t, sessionID)
+	testnats.AwaitConsumerCopies(t, consumers.client.JS(), Stream, name, 3)
+	testwait.Eventually(t, "the consumer's leader to answer a pull request", func() bool {
+		answer, err := consumers.client.Conn.Request(consumerAPI("MSG.NEXT", name), []byte(`{"batch":"none"}`), time.Second)
+		return err == nil && answer.Header.Get("Status") == "400"
+	})
 	return pullSession(t, consumers, sessionID)
 }
 

@@ -109,7 +109,6 @@ type ciIntakeHooks struct {
 	afterFetch        atomic.Pointer[func(ctx context.Context, n int, err error)]
 	fetched           atomic.Pointer[func(n int)]
 	watched           atomic.Pointer[func()]
-	beforePublish     atomic.Pointer[func() error]
 	beforeCreate      atomic.Pointer[func() error]
 }
 
@@ -130,8 +129,6 @@ func (h *ciIntakeHooks) runAfterBatch(n int) {
 }
 
 func (h *ciIntakeHooks) runAfterWatch() { runHook(&h.watched) }
-
-func (h *ciIntakeHooks) runBeforePublish() error { return failingHook(&h.beforePublish) }
 
 func (h *ciIntakeHooks) runBeforeCreate() error { return failingHook(&h.beforeCreate) }
 

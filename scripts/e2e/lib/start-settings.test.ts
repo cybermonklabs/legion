@@ -112,8 +112,8 @@ function cmdlines(pid: number): string[] {
   return seen;
 }
 
-/** What the recorders run, read before any row puts a directory of its own first on PATH
- *  (docs/testing/bun-tests.md). The rows that drive them run only where hostGate finds both. */
+/** What the recorders run, read before any row puts a directory of its own first on PATH.
+ *  The rows that drive them run only where hostGate finds both. */
 const realPython = hostTool("python3");
 const realEnv = hostTool("env");
 
@@ -2915,6 +2915,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               ': setsid "$run_label_key=$run": a setting whose name is a variable, known only at run time'
           ),
         ],
+      },
+      {
+        why: "there in agent-stop.sh runs one of three texts of the script itself where the agents run: the list of an issue's processes, tail and date. Its arguments are the issue key and the path of a file. None is a secret-named setting.",
+        refused: [67, 68].map(
+          (line) =>
+            "scripts/e2e/agent-stop.sh:" +
+            line +
+            ': sh "$1": a command string that is not literal text, which this reader does not read'
+        ),
       },
       {
         why: "kept is a nameref to head_dirs or base_dirs in plan-pointer-drive.sh's summary loop, the run's kept directories.",

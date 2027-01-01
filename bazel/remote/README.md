@@ -68,6 +68,8 @@ Each capability's executor provides the following environment to tests that decl
 | `userns=1` | `requires-userns` | Unprivileged user namespaces |
 | `network=1` | `requires-network` without `requires-docker` | Egress to the internet. Such a test stays `external`, so its result is never cached |
 
+Each pool must also let a test trace the processes it starts with `ptrace`, as strace does. Such a test needs no tag and no property.
+
 A test that must run alone carries `exclusive-if-local` and `cpu:16`.
 On a developer's machine or in a CI leg, Bazel runs it alone, as it ran an `exclusive` test.
 Bazel keeps an `exclusive` test off any executor (`no-remote-exec`), and sends an `exclusive-if-local` one to the executor with the platform's properties alone: `cpu:16` is a tag, not an execution property, so no pool reads it.
@@ -76,9 +78,8 @@ So `cpu:<N>` reserves N CPUs of the machine that runs Bazel, in a CI leg or on a
 Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
 Both tests in `//tools/testservices/sandboxcanary` use `no-remote` to check the runner's own sandbox and its mounted `/etc/hosts`. They must not use an executor's sandbox or a remote test result. Unlike `local`, `no-remote` keeps the sandbox enabled.
 `//packages/daemon/internal/memoryguard:memoryguard_real_child_test` uses `no-remote` because an executor starts each test at `oom_score_adj` 1000, the highest score, so the test could not see the guard raise it.
-`//docs/site:build` uses `no-remote` too, because no run has shown that its browser and PostgreSQL fit an executor; `test_tags` would drop a `no-remote-exec` it was given, and `docs/site/BUILD.bazel` stops loading if the tag goes.
-The full-suite runner must allow this for the tests tagged `requires-docker`, `requires-userns` or `requires-ptrace`: `test_tags` (`bazel/sh/deadline.bzl`, which `bazel/sh/defs.bzl` re-exports) adds `no-remote-exec` to each, so they use the runner's test Docker, unprivileged user namespaces or `ptrace` rather than a remote worker.
-A test that traces a program, as strace does, is tagged `requires-ptrace`: no capability above promises `ptrace`, and an executor's seccomp filter can refuse it.
+The full-suite runner must allow this for the tests tagged `requires-docker` or `requires-userns`: `test_tags` (`bazel/sh/deadline.bzl`, which `bazel/sh/defs.bzl` re-exports) adds `no-remote-exec` to each, so they use the runner's test Docker or unprivileged user namespaces rather than a remote worker.
 `property-sets.json` lists no pool with egress, so a build action that reads the network runs there too: `GoModuleProxy`, `DispatchReleaseFetch`, `DispatchReleaseSource` and `ProofSdkOfflineFetch` carry `no-remote-exec` beside `requires-network`.
 When the remote cache holds no result for one, that machine needs egress to `proxy.golang.org` and the hosts its downloads redirect to (such as `storage.googleapis.com`), to `sum.golang.org`, to `registry.npmjs.org` and to `github.com` and `codeload.github.com`.
 `BaselineHistory` carries `block-network` instead (`packages/envoy/internal/dispatch/store/cmd/baseline/history_fixture.bzl`): its repository rule downloads its inputs on the machine that runs Bazel, and the action builds from them without the network.
+`//docs/site:build` runs on an executor, as the Dispatch browser tests do: it starts its own PostgreSQL and browser there, and the executor caches its result.

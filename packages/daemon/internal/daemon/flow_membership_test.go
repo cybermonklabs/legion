@@ -159,9 +159,6 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 		t.Fatalf("at the end of the boot's admission pass, which read that FP-11's link is gone, FP-11's slot row is written by "+
 			"transaction %s, want the original grant %s", atHold.writer, committedBy)
 	}
-	// A listing board answers every listing with all its issues, also a read of one issue's children, so the
-	// stop walk of FP-13's later backlog would take FP-12 and FP-14 for its children and end their runs.
-	p.board.stopListing()
 	keepsSlot("after the reboot's admission pass read that its link is gone")
 	p.wantInFlight("reboot", r11, r12, r13, r14)
 	p.wantDelivered("reboot", initial...)
