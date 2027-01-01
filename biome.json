@@ -112,6 +112,7 @@
       "!packages/envoy-client/test/kind-at-cut/captured/**",
       "!packages/contracts/fixtures/capability-redaction-plugin-report.json",
       "!packages/daemon/internal/runtime/tmux/testdata/golden/launch-baseline-no-experiment.json",
+      "!packages/daemon/internal/runtime/actors/actorstart/testdata/start-frames/**",
       "!packages/envoy/going/testdata/filtered-answers.json",
       "!packages/envoy/going/decision_models.json",
       "!packages/envoy/cmd/cipher-refgen/testdata/refusals.json",
