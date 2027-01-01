@@ -71,7 +71,7 @@ with added as (
 	insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 	select 'comment', c.id, v.relation, v.to_kind, v.to_id, c.at, c.author, c.source_event from older_comments c
 	cross join lateral (values ('visibility', 'value', 'project'), ('state', 'value', 'live'), ('project', 'value', c.project_key),
-		('anchored_to', 'artifact', c.anchored_to), ('authored_by', c.author_kind, c.author_id)) v (relation, to_kind, to_id)
+		('authored_by', c.author_kind, c.author_id)) v (relation, to_kind, to_id)
 	where v.to_id is not null order by c.id
 	on conflict do nothing returning 1)
 select count(*) as rows_added_to_graph_tuples from added;
@@ -81,12 +81,12 @@ with named as (
 	update public.comments c set node_kind = 'comment', node_address = c.id::text from older_comments o where c.id = o.id::uuid returning 1)
 select count(*) as rows_named_in_comments from named;
 set constraints all immediate;
-alter table public.comments enable always trigger comments_watermark, enable trigger zz_row_security_stamp_unfilled;
+alter table public.comments enable trigger comments_watermark, enable trigger zz_row_security_stamp_unfilled;
 
 with listed as (
 	select c.id, c.issue_key, c.artifact_id, c.created_at, exists (select from public.comment_list_marks m where m.comment_id = c.id) as held
 	from public.comments c), owed as (
-	select id, issue_key, artifact_id from listed where not held order by created_at desc, id desc
+	select id, issue_key, artifact_id from listed where not held order by created_at, id
 	limit (select greatest(0, ceil(0.2856 * count(*)) - count(*) filter (where held)) from listed))
 select count(public.comment_list_mark(issue_key, artifact_id, id)) as rows_added_to_comment_list_marks from owed;
 
@@ -97,7 +97,7 @@ where not exists (select from public.comment_watermarks w where w.issue_key = o.
 with versions as (
 	select v.artifact_id, v.number, v.created_at, exists (select from public.question_version_revisions r where (r.artifact_id, r.number) = (v.artifact_id, v.number)) as held
 	from public.artifact_versions v where v.markdown is not null), owed as (
-	select artifact_id, number from versions where not held order by created_at desc, artifact_id, number desc
+	select artifact_id, number from versions where not held order by created_at, artifact_id, number
 	limit (select greatest(0, ceil(0.4446 * count(*)) - count(*) filter (where held)) from versions))
 select count(public.question_version_bump(artifact_id, number)) as rows_added_to_question_version_revisions from owed;
 
@@ -105,7 +105,7 @@ with owners as (
 	select i.key, i.created_at, exists (select from public.question_owner_revisions r where r.issue_key = i.key) as held
 	from public.issues i where exists (select from public.artifacts a where a.issue_key = i.key)), owed as (
 	select key from owners where not held order by created_at desc, key desc
-	limit (select greatest(0, ceil(0.2512 * count(*)) - count(*) filter (where held)) from owners))
+	limit (select greatest(0, ceil(0 * count(*)) - count(*) filter (where held)) from owners))
 select count(public.question_owner_bump(key, null)) as rows_added_to_question_owner_revisions from owed;
 
 select format('issue_facts holds %s rows and issue_filings %s, and this file adds none: the server writes them only for a project that Legion works in, and the seed holds %s such projects',
