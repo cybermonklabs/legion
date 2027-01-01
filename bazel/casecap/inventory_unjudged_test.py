@@ -324,7 +324,7 @@ class EarlyBaseGraphTest(TestCase):
         hooks = self.enterContext(TemporaryDirectory())
         Path(hooks, "sitecustomize.py").write_text(NO_DEATH_SIGNAL)
         inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh", "--rules", "rules.jsonl"], cwd=self.root,
-                                     env={**self.slow_removal(), "PYTHONPATH": hooks}, stdout=subprocess.DEVNULL,
+                                     env={**self.env, "PYTHONPATH": hooks}, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.PIPE, text=True, start_new_session=True)
         deadline = time.monotonic() + 60
         while not alive(self.marks / "base.pid") and time.monotonic() < deadline:
