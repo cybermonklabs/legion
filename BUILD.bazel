@@ -802,6 +802,22 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "release_bash_3_tripwire_test",
+    size = "small",
+    src = ".github/scripts/release-publish.test.sh",
+    args = ["bash-3"],
+    data = [".github/scripts/release-push.sh"],
+    # GNU Bash 3.2 has an x86_64 build alone (//bazel/tools:bash_3_2).
+    tags = ["x86_64"],
+    tools = [
+        "bash_3_2",
+        "git",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "release_publication_test",
     size = "small",
     src = ".github/scripts/release-publish.test.sh",

@@ -2,8 +2,8 @@
 set -euo pipefail
 
 part=${1:-all}
-[[ $# -le 1 && $part =~ ^(all|reservation|publication)$ ]] || {
-  echo 'usage: release-publish.test.sh [reservation|publication]' >&2
+[[ $# -le 1 && $part =~ ^(all|reservation|bash-3|publication)$ ]] || {
+  echo 'usage: release-publish.test.sh [reservation|bash-3|publication]' >&2
   exit 2
 }
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -419,6 +419,35 @@ if [[ $part =~ ^(all|reservation)$ ]]; then
   echo 'PASS: only a 403 with two complete, different workflow trees defers a reservation'
 fi
 
+if [[ $part =~ ^(all|bash-3)$ ]]; then
+  # The no-credential tripwire under GNU Bash 3.2 itself: the Debian build that
+  # //bazel/tools:bash_3_2 pins (bazel/deb/bash-3.2.lock.json), for Linux x86_64 alone. There a
+  # construct of a later Bash in the tripwire's branch is a syntax error, and a builtin or option
+  # that Bash 3.2 lacks fails when the branch runs it.
+  bash3=${LEGION_TEST_BASH_3_2:-}
+  if [ -z "$bash3" ]; then
+    echo 'FAIL: the bash-3 part runs GNU Bash 3.2 from LEGION_TEST_BASH_3_2, which is not set (bazel test //:release_bash_3_tripwire_test sets it)' >&2
+    exit 1
+  fi
+  # shellcheck disable=SC2016
+  [ "$("$bash3" -c 'echo "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"')" = 3.2 ]
+  home=$work/bash-3-home
+  mkdir "$home"
+  tripwire() {
+    cd "$home" && env -i PATH="$PATH" HOME="$home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$@" \
+      "$bash3" "$script_dir/release-push.sh" no-credential
+  }
+  rc=0
+  out=$(trap - ERR; tripwire GIT_SSH_COMMAND=fixture) || rc=$?
+  [ "$rc" -eq 1 ]
+  grep -Fxq '::error::GIT_SSH_COMMAND is set' <<< "$out"
+  rc=0
+  out=$(trap - ERR; tripwire) || rc=$?
+  [ "$rc" -eq 0 ]
+  grep -Fxq 'no credential reachable' <<< "$out"
+  echo 'PASS: the no-credential tripwire runs under GNU Bash 3.2, and there refuses a credential variable'
+fi
+
 if [[ $part =~ ^(all|publication)$ ]]; then
   main_at "$sha"
   cli_tag=legion-cli-v3.4.5
@@ -428,26 +457,6 @@ if [[ $part =~ ^(all|publication)$ ]]; then
   guard legion-cli-v --tag legion-v3.4.5
   refused
   said 'is not a valid legion-cli-v release tag'
-
-  cat > "$work/bash-3-options" <<'SH'
-shopt() {
-  case "$*" in *inherit_errexit* | *lastpipe*) return 2 ;; esac
-  builtin shopt "$@"
-}
-declare() {
-  case "$*" in *-A*) return 2 ;; esac
-  builtin declare "$@"
-}
-SH
-  mkdir "$work/build-home"
-  # shellcheck disable=SC2016
-  env -i PATH="$PATH" HOME="$work/build-home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$BASH" -c '
-    cd "$HOME"
-    if BASH_ENV="$1" GIT_SSH_COMMAND=fixture "$BASH" "$2" no-credential; then exit 1; fi
-    BASH_ENV="$1" "$BASH" "$2" no-credential
-  ' fixture "$work/bash-3-options" "$script_dir/release-push.sh" > "$work/tripwire"
-  grep -Fxq '::error::GIT_SSH_COMMAND is set' "$work/tripwire"
-  grep -Fxq 'no credential reachable' "$work/tripwire"
 
   main_at "$drifted"
   STATE=missing publish_npm
