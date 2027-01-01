@@ -13,7 +13,6 @@ const item = (key: string): Item => ({
   author: "ann",
   claimedBy: "",
   claimFree: true,
-  epic: "",
   issue: { key, title: `Issue ${key}` } as IssueSummary,
   search: key,
 });
@@ -27,13 +26,11 @@ function Selection({
   allIn = true,
   busy = false,
   onPress,
-  unansweredEpic,
   unread,
 }: {
   allIn?: boolean;
   busy?: boolean;
   onPress: () => void;
-  unansweredEpic?: string;
   unread?: string;
 }): ReactNode {
   const table = useReactTable({
@@ -48,28 +45,17 @@ function Selection({
       <IssueTableSelection
         barRef={{ current: null }}
         busy={busy}
-        epics={[]}
         marked={() => []}
-        moveTo={onPress}
-        newEpic={onPress}
         returnFocus={() => null}
         startNext={onPress}
         table={table}
-        unansweredEpic={unansweredEpic}
         unread={unread}
       />
     </AllInContext.Provider>
   );
 }
 
-const STEPS = [
-  "Select all 2 matching",
-  "Start next",
-  "Move",
-  "Take out of epic",
-  "New epic from these",
-  "Clear selection",
-];
+const STEPS = ["Select all 2 matching", "Start next", "Clear selection"];
 
 const step = (name: string) => screen.getByRole("button", { name });
 
@@ -84,32 +70,11 @@ test("while a change is out each step of the selection bar is busy, stays in the
       expect(step(name)).toHaveFocus();
     }
     expect(onPress).not.toHaveBeenCalled();
-    expect(step("Move")).not.toHaveAccessibleDescription();
 
     view.rerender(<Selection onPress={onPress} />);
     for (const name of STEPS) expect(step(name)).not.toHaveAttribute("aria-busy");
-    await user.click(step("Take out of epic"));
+    await user.click(step("Start next"));
     expect(onPress).toHaveBeenCalledTimes(1);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("Move and New epic from these say what they wait for", async () => {
-  const user = userEvent.setup();
-  const onPress = mock(nothing);
-  const view = render(<Selection onPress={onPress} unansweredEpic="Platform" />);
-  try {
-    expect(step("Move")).toHaveAccessibleDescription("Choose an epic first.");
-    expect(step("New epic from these")).toHaveAccessibleDescription(
-      "Dismiss the note about the epic “Platform” first."
-    );
-    await user.click(step("Move"));
-    await user.click(step("New epic from these"));
-    expect(onPress).not.toHaveBeenCalled();
-
-    view.rerender(<Selection onPress={onPress} />);
-    expect(step("New epic from these")).not.toHaveAccessibleDescription();
   } finally {
     view.unmount();
   }

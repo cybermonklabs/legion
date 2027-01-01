@@ -6,9 +6,11 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
+import { BackgroundBudget } from "./api/background-budget";
 import { oneTaskNotifications } from "./api/notify-scheduler";
 import { exposeQueryActivity, TEST_HOOKS } from "./api/query-activity";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
+import { limitBackgroundReads } from "./api/read-purpose";
 import { App } from "./app";
 import { KeepIssueParameter, KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
@@ -27,6 +29,8 @@ import "./styles.css";
 
 const notifications = oneTaskNotifications();
 notifyManager.setScheduler(notifications);
+
+limitBackgroundReads(new BackgroundBudget());
 
 const queryClient = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
 

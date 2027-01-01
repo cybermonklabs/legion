@@ -1,0 +1,14 @@
+# nats-exact-read-unreadable-is-no-answer: an exact read takes the leader's error for a message that it can't read for no answer, so the wait for that number never ends.
+# package: ./internal/bus/
+# must fail: TestTheRawExactReadSendsOnlyTheNumber/unreadable
+--- a/packages/envoy/internal/bus/stream_values.go
++++ b/packages/envoy/internal/bus/stream_values.go
+@@ -81,7 +81,7 @@
+ 	value, err := storedValue(ctx, api, stream, struct {
+ 		Seq uint64 `json:"seq"`
+ 	}{seq})
+-	if LeaderReturnedNoMessage(err) {
++	if errors.Is(err, jetstream.ErrMsgNotFound) {
+ 		return ExactReading{}, ErrNoMessage
+ 	}
+ 	if err != nil && !errors.Is(err, ErrBrokenHeader) {

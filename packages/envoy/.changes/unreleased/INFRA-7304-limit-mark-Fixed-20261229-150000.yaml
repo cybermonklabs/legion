@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A request that meets GitHub's rate limit before it writes anything can be sent again under the same
+  `Idempotency-Key`. Dispatch recorded the limit and marked the key with it, so the repeat answered
+  `409 KEY_COMMITTED` for a write that nobody had made. Now the repeat makes the write.
+time: 2026-12-29T15:00:00Z
+custom:
+  Issue: INFRA-7304-limit-mark

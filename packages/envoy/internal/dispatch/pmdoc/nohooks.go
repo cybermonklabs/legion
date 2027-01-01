@@ -4,8 +4,6 @@ package pmdoc
 
 func createsStaged() bool { return false }
 
-func createsImageLinks() bool { return false }
-
 func countBlockWork(int) {}
 
 type renderCounts struct{}
@@ -15,6 +13,12 @@ func (*renderCounts) countCopied(int) {}
 func (*renderCounts) countRendered(int) {}
 
 func countReadBack(int) {}
+
+func afterSchemaRun() {}
+
+func countTreeWork(int) {}
+
+func countToken() {}
 
 func countParseWork(int) {}
 

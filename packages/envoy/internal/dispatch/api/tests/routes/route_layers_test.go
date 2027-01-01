@@ -17,7 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -35,15 +36,17 @@ func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 					next(w, r)
 				}
 			},
-			Judge: func(*api.ServerForTest, context.Context, core.QueryerForTest, core.RuleCallerForTest, *core.RuleStepForTest, []byte) (api.LayerJudgementForTest, error) {
+			Judge: func(*api.ServerForTest, context.Context, core.QueryerForTest, core.RuleCallerForTest, *core.RuleStepForTest, []byte) (requestkit.LayerJudgementForTest, error) {
 				judged = append(judged, row)
-				return api.LayerJudgementForTest{}, nil
+				return requestkit.LayerJudgementForTest{}, nil
 			},
 		})
 	}
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
-	routes := apptest.Table(true)
-	visits := apptest.VisitsOf(t, true, apptest.EveryRoute)
+	routes := api.ServerRoutesForTest(served)
+	if len(routes) == 0 {
+		t.Fatal("the table holds no route")
+	}
 	judge := func(*core.Server, context.Context, core.QueryerForTest, core.RuleCallerForTest, core.RuleStepForTest) (*core.RuleAtCallForTest, error) {
 		judged = append(judged, routesOwn)
 		return nil, nil
@@ -65,11 +68,10 @@ func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 			t.Errorf("%s: a request meets the rows %v (%d is the route's handler), want %v", name, met, routesOwn, want)
 		}
 		verdict, err := api.ServerJudgeRulesForTest(served, context.Background(), nil, nil, core.RuleCallerForTest{}, core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{}}), judge, recording)
-		if err != nil || verdict != api.AllowedStepForTest() || !slices.Equal(judged, want) {
+		if err != nil || verdict != requestkit.AllowedStepForTest() || !slices.Equal(judged, want) {
 			t.Errorf("%s: judgeRules answers %+v and %v after the judges of the rows %v (%d is the route's judge), want allowed after %v",
 				name, verdict, err, judged, routesOwn, want)
 		}
-		visits.Add(route)
 	}
 }
 
@@ -88,8 +90,8 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 	readingPublisher := model.Actor{Kind: "session", ID: "publisher", Service: &publisherService, Credential: &model.Credential{ReadOnly: true}}
 	publisherNamedAccount := model.Actor{Service: &publisherService,
 		Credential: &model.Credential{ServiceAccount: true, ServiceAccountIssuer: "https://issuer.example"}}
-	unauthorized := testserver.LayerVerdict{Refusal: *api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: http.StatusUnauthorized, Code: apicode.Unauthorized.Name(), Message: "invalid bearer token"})}
-	publisherRefused := testserver.LayerVerdict{Refusal: *api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: http.StatusForbidden, Code: apicode.ReadOnlyToken.Name(), Message: (*api.ServerPublisherRefusalForTest(served))})}
+	unauthorized := testserver.LayerVerdict{Refusal: *requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: http.StatusUnauthorized, Code: apicode.Unauthorized.Name(), Message: "invalid bearer token"})}
+	publisherRefused := testserver.LayerVerdict{Refusal: *requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: http.StatusForbidden, Code: apicode.ReadOnlyToken.Name(), Message: (*api.ServerPublisherRefusalForTest(served))})}
 	for _, row := range []struct {
 		name, route, path string
 		actor             model.Actor
@@ -104,7 +106,7 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 		{"a service-account token whose subject is the Legion publisher's name, which the gate does not resolve", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1",
 			publisherNamedAccount, false, testserver.LayerVerdict{Passed: true}},
 	} {
-		route := apptest.TableRoute(t, row.route)
+		route := testserver.TableRoute(t, row.route)
 		request := httptest.NewRequest(route.Method, row.path, nil)
 		if row.broker {
 			request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: row.actor})))
@@ -147,23 +149,25 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 		{name: "the shared token naming another session", actor: model.Actor{Credential: core.ScopelessCredentialForTest}, viewer: member, names: &model.Actor{Kind: "session", ID: "s-other"}},
 	}
 	refused := map[core.CallerKindForTest]bool{}
-	hasJudge := func(route core.ApiRouteForTest) bool {
-		_, judged := core.JudgedRoutesForTest[apptest.RouteName(route)]
-		return judged
-	}
-	visits := apptest.VisitsOf(t, false, hasJudge)
-	for _, route := range apptest.Table(false) {
+	for _, route := range api.ServerRoutesForTest(served) {
 		name := route.Method + " " + route.Pattern
-		if !hasJudge(route) {
+		if _, judged := core.JudgedRoutesForTest[name]; !judged {
 			continue
 		}
 		values := core.StepPathForTest{"key": project, "session_id": "s-path"}
 		for _, caller := range callers {
 			decoded := core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true})
-			if route.Caller.Kind == core.CallerFollowerForTest {
-				body, err := json.Marshal(core.ActorInputForTest{Actor: caller.names})
+			var body []byte
+			var err error
+			switch route.Caller.Kind {
+			case core.CallerFollowerForTest:
+				body, err = json.Marshal(core.ActorInputForTest{Actor: caller.names})
+			case core.CallerIssueCloserForTest:
+				body = []byte(`{"request_id": "00000000-0000-4000-8000-000000000001", "expected_revision": 0}`)
+			}
+			if body != nil {
 				if err == nil {
-					decoded, err = api.V2DecoderDecodeBodyForTest(api.MustV2DecoderForTest(route), values, body)
+					decoded, err = usecases.V2DecoderDecodeBodyForTest(usecases.MustV2DecoderForTest(route), values, body)
 				}
 				if err != nil {
 					t.Fatalf("%s, %s: decode the body the request sends: %v", name, caller.name, err)
@@ -174,7 +178,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 				request.SetPathValue(name, value)
 			}
 			ctx := context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: caller.actor, Human: caller.human}))
-			request = testserver.VersionedRequest(route, api.WithDecodedV2ForTest(request.WithContext(core.WithHeldViewerForTest(ctx, caller.viewer)), decoded))
+			request = testserver.VersionedRequest(route, requestkit.WithDecodedV2ForTest(request.WithContext(core.WithHeldViewerForTest(ctx, caller.viewer)), decoded))
 			gate := testserver.GateVerdict(t, func(next http.HandlerFunc) http.HandlerFunc {
 				return api.ServerGateCallerScopesForTest(served, route, api.ServerGateCallerRuleForTest(served, route, api.ServerGateCallerRuleLateForTest(served, route, next)))
 			}, request)
@@ -192,11 +196,10 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 			}
 			refused[route.Caller.Kind] = refused[route.Caller.Kind] || !gate.Passed
 		}
-		visits.Add(route)
 	}
-	for _, kind := range []core.CallerKindForTest{core.CallerPersonForTest, core.CallerBearerForTest, core.CallerIssueCreatorForTest, core.CallerFollowerForTest} {
+	for _, kind := range []core.CallerKindForTest{core.CallerPersonForTest, core.CallerBearerForTest, core.CallerIssueCreatorForTest, core.CallerFollowerForTest, core.CallerIssueCloserForTest} {
 		if !refused[kind] {
-			t.Errorf("no route of the caller rule %s refused a caller of this test", api.CallerKindNameForTest(kind))
+			t.Errorf("no route of the caller rule %s refused a caller of this test", requestkit.CallerKindNameForTest(kind))
 		}
 	}
 }

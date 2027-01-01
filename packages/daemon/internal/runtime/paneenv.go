@@ -46,7 +46,7 @@ const PersonTradeVariable = "PERSON_SIGNIN_TRADE"
 
 const PersonTradeOff = "off"
 
-var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_GIT_ORIGIN_CA", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED", ClaudeModelKeyCommandSecret}
+var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_GIT_ORIGIN_CA", "NATS_NKEY_SEED", ClaudeModelKeyCommandSecret}
 
 func urlPassword(value string) bool {
 	for rest := value; ; {

@@ -1,0 +1,14 @@
+# nats-account-gate-does-not-wait-for-a-pod-that-ends: a deploy that takes a server away does not wait for the end of its pod.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWaitsForAServerThatADeployTookAway
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -170,7 +170,7 @@
+ 	case len(l.awaited) > 0:
+ 		return true
+ 	}
+-	return len(l.held) == 0 && statusGap(l.hub) != ""
++	return false
+ }
+ 
+ func (l look) problem() string {

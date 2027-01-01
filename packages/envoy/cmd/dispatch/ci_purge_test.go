@@ -5,13 +5,13 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -213,10 +213,8 @@ func TestCIPurgeWritesTheLineOfACodedAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	addPurgeCopyStream(t, js, false)
-	home := t.TempDir()
-	command := exec.Command(binary, "ci-purge", "--all", "--token-file", unauthenticatedToken(t))
-	command.Dir = home
-	command.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + databaseURLOf(t, db), "NATS_URLS=" + url}
+	command := dispatchCommand(t, binary, map[string]string{"DATABASE_URL": databaseURLOf(t, db), "NATS_URLS": url},
+		"ci-purge", "--all", "--token-file", unauthenticatedToken(t))
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	_ = command.Run()

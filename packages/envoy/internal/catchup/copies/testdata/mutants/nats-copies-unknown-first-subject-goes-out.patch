@@ -1,0 +1,15 @@
+# nats-copies-unknown-first-subject-goes-out: a copy whose first subject is not known is judged by its subject in the log.
+# package: ./internal/catchup/copies/
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/not_known
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/not_known_while_the_list_is_unread
+--- a/packages/envoy/internal/catchup/copies/entry.go
++++ b/packages/envoy/internal/catchup/copies/entry.go
+@@ -72,7 +72,7 @@
+ 	case "":
+ 		return subject, true
+ 	case native.FirstSubjectUnknown:
+-		return subject, false
++		return subject, true
+ 	}
+ 	return e.Header.FirstSubject, true
+ }

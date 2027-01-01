@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
@@ -53,24 +52,7 @@ func serversOf(hub *testnats.Cluster) []string {
 
 func createReader(t *testing.T, nc *nats.Conn, config server.ConsumerConfig) {
 	t.Helper()
-	request, err := json.Marshal(server.CreateConsumerRequest{Stream: "ORDERS", Config: config})
-	require.NoError(t, err)
-	require.NoError(t, testnats.AwaitReply(t, "create the consumer "+config.Name, func(wait time.Duration) error {
-		msg, err := nc.Request("$JS.API.CONSUMER.CREATE.ORDERS."+config.Name, request, wait)
-		if err != nil {
-			return err
-		}
-		var answer struct {
-			Error *nats.APIError `json:"error"`
-		}
-		if err := json.Unmarshal(msg.Data, &answer); err != nil {
-			return err
-		}
-		if answer.Error != nil {
-			return answer.Error
-		}
-		return nil
-	}))
+	testnats.CreateConsumerOn(t, nc, "ORDERS", config)
 }
 
 func monitored(t *testing.T, hub *testnats.Cluster, query string) []natscensus.JSZ {

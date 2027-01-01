@@ -1,0 +1,14 @@
+# nats-topics-unread-is-open: a list of private projects that could not be read counts as one without the project.
+# package: ./internal/catchup/topics/
+# must fail: TestAnUnreadListHoldsUpOnlyTopicsThatNeedIt
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -60,8 +60,6 @@
+ 	switch {
+ 	case len(others) == 0:
+ 		return "open"
+-	case private.State != visible.ListWhole:
+-		return ""
+ 	case slices.ContainsFunc(others, func(project string) bool { return slices.Contains(private.Projects, project) }):
+ 		return "closed"
+ 	}

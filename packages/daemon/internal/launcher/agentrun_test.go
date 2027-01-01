@@ -1,9 +1,9 @@
 package launcher
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-func TestTheLauncherSaysWhichAgentProgramsItRunsItself(t *testing.T) {
-	t.Parallel()
-	hello := newRig(t).hello
-	if want := []string{shimwire.AgentProgramClaudeCode}; !slices.Equal(hello.AgentPrograms, want) {
-		t.Errorf("the hello names the agent programs %q, want %q", hello.AgentPrograms, want)
-	}
-}
 
 func TestTheStateOfARunCarriesItsConversationAndItsLogin(t *testing.T) {
 	t.Parallel()
@@ -47,17 +39,17 @@ func TestTheStateOfARunCarriesItsConversationAndItsLogin(t *testing.T) {
 	}
 }
 
-func TestTheStateOfARunSaysThatItsAgentWaitsForATask(t *testing.T) {
+func TestTheStateOfARunSaysThatItsAgentWaitsForATaskAndThatItsLauncherHoldsAnEnd(t *testing.T) {
 	t.Parallel()
 	out := &lockedBuffer{}
 	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out)}
 	m.child = &child{generation: 9, pid: 42}
 	daemon := &agentDaemon{m: m, generation: 9, active: m.child}
-	for i, waits := range []bool{true, false} {
-		daemon.Changed(agentrun.State{Conversation: "ses-1", WantsTask: waits})
+	for i, says := range []bool{true, false} {
+		daemon.Changed(agentrun.State{Conversation: "ses-1", WantsTask: says, EndsUnsent: says})
 		testwait.Eventually(t, "the launcher sends its state", func() bool { return strings.Count(out.String(), "\n") > i })
-		if last := decodeStates(t, out.String())[i].Child; last == nil || last.Agent == nil || last.Agent.WantsTask != waits {
-			t.Errorf("the state = %#v, want that its agent waits for a task: %t", last, waits)
+		if last := decodeStates(t, out.String())[i].Child; last == nil || last.Agent == nil || last.Agent.WantsTask != says || last.Agent.EndsUnsent != says {
+			t.Errorf("the state = %#v, want that its agent waits for a task and that its launcher holds an end: %t", last, says)
 		}
 	}
 }
@@ -104,6 +96,57 @@ func TestTheLastStateOfATurnThatEndedAtOnceNamesNoTurn(t *testing.T) {
 	}
 	if last := decodeStates(t, out.String())[1].Child.Agent; last.Turn != "" {
 		t.Errorf("the last state says that %s runs, and it has ended", last.Turn)
+	}
+}
+
+func TestTheStateSaysWhenNobodyCanListTheReports(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		leave   func(saved string) error
+		unknown bool
+	}{
+		"a directory that nobody can list": {func(saved string) error { return os.WriteFile(saved, nil, 0o600) }, true},
+		"an empty directory":               {func(saved string) error { return os.Mkdir(saved, 0o700) }, false},
+		"no directory yet":                 {func(string) error { return nil }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			out, errs := &lockedBuffer{}, &lockedBuffer{}
+			m := &manager{role: "tester", cfg: Config{StateHome: t.TempDir()}, stderr: errs, requests: map[string]request{}, writer: shimwire.NewWriter(out)}
+			saved := filepath.Join(m.stateHome(), agentSavedDir)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(saved), 0o700), tc.leave(saved), m.state()); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(errs.String(), saved) != tc.unknown {
+				t.Errorf("the launcher logged %q, want a line that names %s: %t", errs.String(), saved, tc.unknown)
+			}
+			states := decodeStates(t, out.String())
+			if len(states) != 1 || states[0].UnsentReports != 0 || states[0].UnsentReportsUnknown != tc.unknown {
+				t.Fatalf("the launcher told %+v, want one state whose reports are not known: %t", states, tc.unknown)
+			}
+		})
+	}
+}
+
+func TestTheStateCountsTheReportsThatWaitOnTheDisk(t *testing.T) {
+	t.Parallel()
+	out := &lockedBuffer{}
+	m := &manager{role: "tester", cfg: Config{StateHome: t.TempDir(), PaneDispatch: noPaneLogin}, requests: map[string]request{}, writer: shimwire.NewWriter(out)}
+	saved := filepath.Join(m.stateHome(), agentSavedDir)
+	if err := os.MkdirAll(saved, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"sent.json": leftReport, "sent.answer.json": "{}", "waits.json": leftReport} {
+		if err := os.WriteFile(filepath.Join(saved, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.state(); err != nil {
+		t.Fatal(err)
+	}
+	states := decodeStates(t, out.String())
+	if len(states) != 1 || states[0].Child != nil || states[0].UnsentReports != 1 {
+		t.Fatalf("the launcher told %+v, want one state without a process and with one report that waits", states)
 	}
 }
 

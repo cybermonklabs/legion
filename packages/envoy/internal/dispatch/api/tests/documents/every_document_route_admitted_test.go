@@ -24,7 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -52,7 +53,7 @@ var documentProbes atomic.Int64
 // exist, and writes nothing. The document socket opens for each allowed credential and answers each
 // denied one as it answers a room no document has.
 //
-// The walk takes the table's routes by testserver.NamesADocument, and fails for a route whose path names a
+// The walk takes the table's routes by namesADocument, and fails for a route whose path names a
 // document by a shape that predicate misses, so a route added later is walked or fails the test;
 // it also fails where it walks no route the design names.
 func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
@@ -60,7 +61,7 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 	rig := newAdmittedDocumentRig(t)
 	testserver.AwaitSettled(t, rig.Database, rig.Private.Document, rig.Public.Document)
 
-	table := apptest.Table(false)
+	table := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
 	var routes []core.ApiRouteForTest
 	walked := map[string]bool{}
 	for _, route := range table {
@@ -70,7 +71,7 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 			routes = append(routes, route)
 			walked[name] = true
 		case documentPathShape.MatchString(route.Pattern) && !strings.HasPrefix(route.Pattern, "/api/v1/agents/{session_id}/"):
-			t.Errorf("%s names a document and has no case: testserver.NamesADocument does not take it", name)
+			t.Errorf("%s names a document and has no case: namesADocument does not take it", name)
 		}
 	}
 	for _, named := range designDocumentRoutes {
@@ -95,10 +96,8 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 		}
 	}
 
-	visits := apptest.VisitsOf(t, false, testserver.NamesADocument)
 	compared := 0
 	for index, route := range routes {
-		visits.Add(route)
 		for _, caller := range callers {
 			if caller.allowed {
 				continue
@@ -167,7 +166,7 @@ func newAdmittedDocumentRig(t *testing.T) *admittedDocumentRig {
 		header: apitest.HeaderIdentity(database),
 	}
 	return &admittedDocumentRig{
-		PrivateDocumentRig: testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Store: database, Identity: signIn, DocumentSocket: true, Register: apptest.RegisterModules}),
+		PrivateDocumentRig: testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Store: database, Identity: signIn, DocumentSocket: true}),
 		sessions:           sessions,
 	}
 }
@@ -238,7 +237,8 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRout
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	wildcard := testserver.TargetWildcard(route)
-	byID := api.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route))
+	// A route of WithinSeenTarget hides its document there, and hands its handler the same hidden read.
+	byID := requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) || api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route)
 	var outcome chainOutcome
 	route.Handler = func(w http.ResponseWriter, r *http.Request) {
 		outcome.ran++
@@ -247,7 +247,7 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRout
 			switch _, err := core.LoadArtifactRowByIDForTest(r.Context(), rig.Database.Pool, outcome.seen); {
 			case err == nil:
 				outcome.read = "the document"
-			case core.IsArtifactNotFoundForTest(err):
+			case documentkit.IsArtifactNotFoundForTest(err):
 				outcome.read = "no document"
 			default:
 				outcome.read = err.Error()
