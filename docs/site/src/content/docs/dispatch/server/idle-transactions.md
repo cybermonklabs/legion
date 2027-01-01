@@ -49,7 +49,7 @@ It looks again for at most 2 seconds, because a freed lock can pass to another t
 Work in progress, such as an index build or a VACUUM, goes on.
 The times above still apply to a frozen process that does not publish the outbox, to a replaced publisher whose sessions the new one could not end, and to a statement that was still at work at the last look and then left its transaction idle.
 The take-over cannot find a session that shows no process ID: a step of the search index compaction, a session that builds indexes, or a reading transaction of the meaning vector prewarm pass.
-If one of these freezes inside a transaction, its own idle limit ends it, 30 seconds for a compaction step and 15 seconds for the other two.
+If one of these freezes inside a transaction, the idle limit of 15 seconds ends it.
 None of them locks a row that the new publisher needs, so its first events go out all the same.
 If the publisher froze just before the commit of a write that had locked the hold's own row, the new publisher waits up to 15 seconds for the hold itself.
 

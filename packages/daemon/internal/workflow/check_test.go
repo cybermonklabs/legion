@@ -437,8 +437,8 @@ func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 	if check := productionCheck(t, rig.pool, "LEGION-208"); !check.Open() || !check.LookOpen {
 		t.Fatalf("the check after the implementer's claim failed while the root runs again = %+v, want its look still open", check)
 	}
-	if !containsNotice(noticeKinds(t, rig.pool, "LEGION-208"), "worker-died") {
-		t.Fatalf("notices %v after the implementer's claim failed, want worker-died: the failure is the run's", noticeKinds(t, rig.pool, "LEGION-208"))
+	if containsNotice(noticeKinds(t, rig.pool, "LEGION-208"), "worker-died") {
+		t.Fatalf("notices %v after the implementer's claim failed, want no worker-died: the run stands at admitted, which the implementer does not work", noticeKinds(t, rig.pool, "LEGION-208"))
 	}
 
 	rig.apply("pending", intake.CheckReport{Issue: "LEGION-208", Look: 1, OpenedAt: checkOpened, Verdict: "pending", Summary: "not deployed yet"})
