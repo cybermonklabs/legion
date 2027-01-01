@@ -491,7 +491,8 @@ class ActionsSetup:
                 for path in set().union(*self.files.values()) for state in [(self.copy / path).stat()]}
 
     def changed(self):
-        """The copied files that differ from the copy: a step that writes a file of its tree in place writes the copy."""
+        """The files of the copy whose size, modification time or mode differ from what the setup made: a step that
+        writes a file of its tree in place writes the copy too."""
         now = self.states()
         return sorted(path for path, state in self.copied.items() if now[path] != state)
 
