@@ -40,6 +40,7 @@ const LEVEL_WORDS: Readonly<Record<string, string>> = {
 const BOUND_WORDS: Readonly<Record<string, string>> = {
   CALL_BUDGET: "step limit",
   OUTPUT_TOKEN_BUDGET: "reply length limit",
+  TIME_BUDGET: "time limit",
 };
 
 const STOP_WORDS: Readonly<Record<string, string>> = {

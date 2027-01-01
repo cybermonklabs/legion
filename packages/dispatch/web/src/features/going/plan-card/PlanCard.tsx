@@ -151,7 +151,13 @@ export interface RunModel {
   readonly enter: () => void;
   readonly enterApproves: boolean;
   readonly failure:
-    | { readonly action: RunAction | undefined; readonly own: boolean; readonly text: string }
+    | {
+        readonly action: RunAction | undefined;
+        readonly bound?: boolean;
+        readonly deep?: RunAction;
+        readonly own: boolean;
+        readonly text: string;
+      }
     | undefined;
   readonly foot: string | undefined;
   readonly hint: string | undefined;
@@ -2003,6 +2009,39 @@ function saidNow({ phase, reply, writing }: RunModel): string | undefined {
   }
 }
 
+function RunEnd({
+  failure,
+  steps,
+}: {
+  readonly failure: NonNullable<RunModel["failure"]>;
+  readonly steps: readonly RunStep[];
+}): ReactNode {
+  const quiet = failure.own || failure.bound === true;
+  const did = didWords(steps.filter((step) => step.kind !== "left")).join(", ");
+  const text =
+    failure.bound === true && did !== "" ? `${failure.text} · ${did} so far` : failure.text;
+  return (
+    <div
+      className={`flex min-w-0 flex-wrap items-center gap-2 rounded-md px-3 py-2 ${
+        quiet ? `border ${borderDefault} ${surfaceMutedBg}` : calloutDangerBg
+      }`}
+      data-plan-end={failure.bound === true ? "bound" : failure.own ? "stopped" : "failed"}
+    >
+      <p className={`min-w-0 flex-1 text-sm ${textPrimaryOnSurface}`}>{text}</p>
+      {failure.action === undefined ? null : (
+        <Button onClick={failure.action.run} variant="secondary">
+          {failure.action.label}
+        </Button>
+      )}
+      {failure.deep === undefined ? null : (
+        <Button onClick={failure.deep.run} variant="secondary">
+          {failure.deep.label}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export interface RunViewProps {
   readonly children?: ReactNode;
   readonly model: RunModel;
@@ -2049,19 +2088,7 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
       {said === undefined ? null : <RunWords model={model} words={said} />}
       <RunFoot model={model} />
       {(phase === "failure" || phase === "result") && model.failure !== undefined ? (
-        <div
-          className={`flex min-w-0 flex-wrap items-center gap-2 rounded-md px-3 py-2 ${
-            model.failure.own ? `border ${borderDefault} ${surfaceMutedBg}` : calloutDangerBg
-          }`}
-          data-plan-end={model.failure.own ? "stopped" : "failed"}
-        >
-          <p className={`min-w-0 flex-1 text-sm ${textPrimaryOnSurface}`}>{model.failure.text}</p>
-          {model.failure.action === undefined ? null : (
-            <Button onClick={model.failure.action.run} variant="secondary">
-              {model.failure.action.label}
-            </Button>
-          )}
-        </div>
+        <RunEnd failure={model.failure} steps={model.steps} />
       ) : null}
       {model.lost === undefined ? null : (
         <p className={`text-sm ${textSecondaryOnSurface}`} data-plan-lost="">
