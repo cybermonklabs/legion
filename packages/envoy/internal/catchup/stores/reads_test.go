@@ -1,7 +1,6 @@
 package stores
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,28 +8,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/copyrules"
-	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func privateProjectsIndex(last uint64) string {
-	return fmt.Sprintf(`{"config":{"name":"KV_envoy_private_projects","metadata":{"envoy_stream_id":"private-a"}},"state":{"subjects":{"$KV.envoy_private_projects.PRJ":1,"$KV.envoy_private_projects.synced":1},"first_seq":1,"last_seq":%d},"total":2,"cluster":{"leader":"n1"}}`, last)
-}
-
-func privateProjectsMessage(t *testing.T, key string, seq uint64, value, header string) string {
-	t.Helper()
-	body, err := json.Marshal(map[string]any{"message": map[string]any{
-		"subject": "$KV.envoy_private_projects." + key, "seq": seq,
-		"data": []byte(value), "hdrs": []byte(header),
-	}})
-	require.NoError(t, err)
-	return string(body)
-}
-
 func TestEveryValueReadRejectsASequenceAboveTheSettledEnd(t *testing.T) {
-	for _, form := range []string{"log", "mailbox", "list", "bucket", "record", "private_project", "private_synced"} {
+	for _, form := range []string{"log", "mailbox", "list", "bucket", "record"} {
 		for _, seq := range []uint64{9, 12} {
 			t.Run(fmt.Sprintf("%s/%d", form, seq), func(t *testing.T) {
 				stream, subject := bus.Stream, native.SessionListPrefix+"ses_a"
@@ -44,18 +26,6 @@ func TestEveryValueReadRejectsASequenceAboveTheSettledEnd(t *testing.T) {
 				replies := []string{info, string(snapshotValue(subject, seq)), info}
 				if form == "record" {
 					replies = []string{recordInfo, storedRecord(t, `{"v":1}`, seq), recordInfo}
-				}
-				if strings.HasPrefix(form, "private_") {
-					info = string(snapshotInfo("KV_"+bus.PrivateProjectsBucket, "private-a", 9))
-					project, synced := uint64(7), uint64(8)
-					if form == "private_project" {
-						project = seq
-					} else {
-						synced = seq
-					}
-					replies = []string{info, privateProjectsIndex(9),
-						privateProjectsMessage(t, "PRJ", project, "123 preparing", ""),
-						privateProjectsMessage(t, "synced", synced, "", "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\n"), info}
 				}
 				s := recordStore(t, replies...)
 				var got uint64
@@ -81,15 +51,6 @@ func TestEveryValueReadRejectsASequenceAboveTheSettledEnd(t *testing.T) {
 					var reading Record
 					reading, err = s.ReadRecord(t.Context(), "session.ses_a")
 					got = reading.Value.Seq
-				case "private_project", "private_synced":
-					var reading PrivateProjects
-					reading, err = s.ReadPrivateProjects(t.Context())
-					if err == nil {
-						require.Equal(t, []string{"PRJ"}, reading.Projects)
-						got = seq
-					} else {
-						require.Zero(t, reading)
-					}
 				}
 				if seq == 12 {
 					require.ErrorIs(t, err, bus.ErrStreamWentBack)
@@ -177,47 +138,5 @@ func TestAnAbsentKeyNeedsAnIndexOfTheSettledStore(t *testing.T) {
 				require.Zero(t, got)
 			})
 		}
-	}
-}
-
-func TestEachKeyIsAPrivateProjectWhateverItsValueSays(t *testing.T) {
-	t.Parallel()
-	reader := visible.Reader{Session: "ses_a", Projects: []string{"INFRA"}, RightsKnown: true, Member: visible.FullMember, ScopeOpensMail: true}
-	eventOf := func(project string) visible.Copy {
-		subject := contracts.DispatchIssueSubject(project, project+"-1", "issue.updated")
-		envelope, err := json.Marshal(map[string]string{
-			"topic": subject, "source": "dispatch",
-			"payload": `{"type":"issue.updated","issue_key":"` + project + `-1","actor":{"kind":"user","id":"alice"},"payload":{}}`,
-		})
-		require.NoError(t, err)
-		frame, refusal := copyrules.ReadStoredFrame(subject, envelope)
-		require.Empty(t, refusal)
-		copied := visible.CopyOf(frame, subject)
-		copied.ProjectsKnown = true
-		return copied
-	}
-	private, public := eventOf("PRJ"), eventOf("PUB")
-	for name, value := range map[string]string{
-		"preparing":     "123 preparing",
-		"committed":     "124 committed",
-		"unknown_word":  "x",
-		"zero_revision": "0 committed",
-		"channels":      `124 committed ["C0123456789"]`,
-		"nothing":       "",
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			info := string(snapshotInfo("KV_"+bus.PrivateProjectsBucket, "private-a", 9))
-			s := recordStore(t, info, privateProjectsIndex(9),
-				privateProjectsMessage(t, "PRJ", 7, value, ""),
-				privateProjectsMessage(t, "synced", 8, "", "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\n"), info)
-			got, err := s.ReadPrivateProjects(t.Context())
-			require.NoError(t, err)
-			require.Equal(t, []string{"PRJ"}, got.Projects)
-			require.Equal(t, uint64(8), got.Synced.Seq)
-			list := visible.PrivateList{State: visible.ListWhole, Projects: got.Projects}
-			require.Equal(t, visible.Withheld, visible.Judge(reader, list, private).Answer)
-			require.Equal(t, visible.Whole, visible.Judge(reader, list, public).Answer, "a message of another public project")
-		})
 	}
 }

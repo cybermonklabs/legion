@@ -21,6 +21,8 @@ func CallerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []stri
 			refused = append(refused, name+": its caller rule is "+kind+", which is no kind route_callers.go declares")
 		case lack != "":
 			refused = append(refused, name+": its caller rule is "+kind+", whose kind "+lack)
+		case rule.NativeSessionID && rule.Kind != core.CallerNamedSessionForAPI:
+			refused = append(refused, name+": its caller rule is "+kind+" and names NativeSessionID, which only the gate of a callerNamedSession rule reads")
 		case rule.Kind == core.CallerBearerForAPI:
 			if _, known := core.BearerRefusalMessage(rule.Refusal); !known {
 				refused = append(refused, name+": its caller rule is callerBearer and names no Refusal, or one no bearer route gives "+
@@ -70,7 +72,8 @@ func (s *Server) GateCallerRule(route core.ApiRoute, next http.HandlerFunc) http
 		if !access.AddressesOneSession(route) {
 			return next
 		}
-		method, pattern, sessionPath := route.Method, route.Pattern, route.SessionPath
+		method, pattern := route.CalledAddress()
+		sessionPath := route.SessionPath
 		return func(w http.ResponseWriter, r *http.Request) {
 			if _, _, ok := s.AdmittedCaller(w, r); !ok {
 				return

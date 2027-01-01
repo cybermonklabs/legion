@@ -313,7 +313,7 @@ test("a graph check on the default branch whose program is not named reads Canno
   expect(rowReading(unnamed)).toEqual({ state: "unmarked", word: "Cannot tell" });
 });
 
-test("a production check after the merge whose deploy does not hold the merge reads Cannot tell over a pass at its basis", () => {
+test("a production check after the merge whose deploy is not at its basis reads Cannot tell over a pass at its basis", () => {
   const unmerged = liveCheck({ pass_stands: { answer: "unknown", reason: "deploy_not_merged" } });
 
   expect(rowReading(unmerged)).toEqual({ state: "unmarked", word: "Cannot tell" });

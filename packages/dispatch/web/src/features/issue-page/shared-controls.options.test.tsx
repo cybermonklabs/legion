@@ -8,6 +8,7 @@ import {
   fireEvent,
   type queries,
   type RenderResult,
+  screen,
   waitFor,
   within,
 } from "@testing-library/react";
@@ -134,7 +135,7 @@ const source: ArchitectureSource = {
 
 interface Stubs {
   readonly getArchitecture: Mock<typeof api.getArchitecture>;
-  readonly getArtifact: Mock<typeof api.getArtifact>;
+  readonly getArtifact: Mock<typeof api.getArtifactWithVersions>;
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
   readonly getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
@@ -166,7 +167,7 @@ beforeEach(() => {
   ];
   stubs = {
     getArchitecture: spyOn(api, "getArchitecture").mockResolvedValue(architecture),
-    getArtifact: spyOn(api, "getArtifact").mockResolvedValue(specDocument),
+    getArtifact: spyOn(api, "getArtifactWithVersions").mockResolvedValue(specDocument),
     getArtifactBlocks: spyOn(api, "getArtifactBlocks").mockResolvedValue([
       {
         from: 0,
@@ -453,10 +454,12 @@ test("the header variant draws the person and the priority bars on the trigger o
       const shown = select.querySelector(":scope > span > span");
       if (assignee === null) {
         expect(shown?.textContent).toBe(CONTROL_LABELS.unassigned);
-        expect(wrapper.querySelector("[data-initial]")).toBeNull();
+        expect(wrapper.querySelector("[data-person-avatar]")).toBeNull();
       } else {
-        expect(shown?.textContent).toBe(assignee);
-        expect(wrapper.querySelector("[data-initial]")?.getAttribute("data-initial")).toBe("A");
+        expect(shown?.textContent).toBe(`A${assignee}`);
+        const badge = wrapper.querySelector("[data-person-avatar]");
+        expect(badge?.textContent).toBe("A");
+        expect(badge?.getAttribute("aria-hidden")).toBe("true");
       }
       expectHeaderWrapper(wrapper);
     } finally {
@@ -1694,7 +1697,10 @@ test("inside NoTooltips the trigger of a disabled priority line is disabled and 
 });
 
 function artifactRead(id: string) {
-  return queryOptions({ queryFn: () => api.getArtifact(id), queryKey: ["artifact", id] });
+  return queryOptions({
+    queryFn: () => api.getArtifactWithVersions(id),
+    queryKey: ["artifact", id],
+  });
 }
 
 function ReadApprovalChip({ id }: { id: string }): ReactNode {
@@ -1903,7 +1909,7 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
       const requestChanges = await scope.findByRole("button", { name: "Request changes" });
       requestChanges.focus();
       await user.keyboard("{Enter}");
-      const dialog = within(await scope.findByRole("dialog", { name: "Request changes" }));
+      const dialog = within(await screen.findByRole("dialog", { name: "Request changes" }));
       const box = dialog.getByRole("textbox", { name: "Reason" });
       await user.type(box, reason);
       const submit = dialog.getByRole("button", { name: "Request changes" });
@@ -1936,7 +1942,7 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
         expect(createArtifactReview).toHaveBeenCalledTimes(1);
         expectRefusedHoldingFocus(submit);
         await user.keyboard("{Escape}");
-        await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
         expectRefusedHoldingFocus(requestChanges);
         continue;
       }
@@ -1949,13 +1955,13 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
       expectRefusedHoldingFocus(submit);
       expect(requestChanges.getAttribute("aria-disabled")).toBe("true");
-      expect(scope.queryByRole("dialog")).not.toBeNull();
+      expect(screen.queryByRole("dialog")).not.toBeNull();
 
       submit.focus();
       const answerReread = await landHeld(stubs.getArtifact, artifactRead(SPEC_ID).queryKey, () =>
         written.resolve(specReview("changes_requested", reason))
       );
-      expect(scope.queryByRole("dialog")).not.toBeNull();
+      expect(screen.queryByRole("dialog")).not.toBeNull();
       await user.keyboard("{Enter}");
       await settleReads();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
@@ -1964,7 +1970,7 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
 
       answerReread(changesRequested);
       await scope.findByRole("button", { name: "Changes requested" });
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await settleReads();
       expect(document.activeElement).toBe(requestChanges);
       expect(requestChanges.hasAttribute("aria-disabled")).toBe(false);
@@ -1989,7 +1995,7 @@ async function sendChangeRequest(
   const approve = scope.queryByRole("button", { name: "Approve" });
   requestChanges.focus();
   await user.keyboard("{Enter}");
-  const dialog = within(await scope.findByRole("dialog", { name: "Request changes" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Request changes" }));
   await user.type(dialog.getByRole("textbox", { name: "Reason" }), reason);
   act(() => {
     dialog.getByRole("button", { name: "Request changes" }).focus();
@@ -2049,13 +2055,13 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
       );
       if (approve === null) throw new Error("the chip draws no Approve");
       await user.keyboard("{Escape}");
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await settleReads();
 
       expectRefusedHoldingFocus(requestChanges);
       await user.keyboard("{Enter}");
       await settleReads();
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
       approve.focus();
       expectRefusedHoldingFocus(approve);
@@ -2071,7 +2077,7 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
       );
       await user.keyboard("{Enter}");
       await settleReads();
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
       expect(approve.getAttribute("aria-disabled")).toBe("true");
 
@@ -2081,7 +2087,7 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
       await settleReads();
       expect(document.activeElement).toBe(requestChanges);
       expect(approve.hasAttribute("aria-disabled")).toBe(false);
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
     } finally {
       written.reject(new Error("the connection dropped"));
@@ -2120,7 +2126,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
         reason
       );
       if (approve === null) throw new Error("the chip draws no Approve");
-      const dialog = within(scope.getByRole("dialog", { name: "Request changes" }));
+      const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
 
       if (press === "outside") {
         expect(dialog.queryByRole("button", { name: "Close" })).toBeNull();
@@ -2139,13 +2145,13 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
       } else {
         await user.click(close);
       }
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await settleReads();
 
       expectRefusedHoldingFocus(requestChanges);
       await user.keyboard("{Enter}");
       await settleReads();
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
       approve.focus();
       expectRefusedHoldingFocus(approve);
@@ -2160,7 +2166,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
       );
       await user.keyboard("{Enter}");
       await settleReads();
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
       expect(approve.getAttribute("aria-disabled")).toBe("true");
 
@@ -2170,11 +2176,11 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
       await settleReads();
       expect(document.activeElement).toBe(requestChanges);
       expect(approve.hasAttribute("aria-disabled")).toBe(false);
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
 
       await user.keyboard("{Enter}");
-      const next = within(await scope.findByRole("dialog", { name: "Request changes" }));
+      const next = within(await screen.findByRole("dialog", { name: "Request changes" }));
       await settleReads();
       expect(next.getByRole("button", { name: "Cancel" }).hasAttribute("aria-disabled")).toBe(
         false
@@ -2210,14 +2216,13 @@ test.each([...REVIEW_REFUSALS])(
         surface
       );
       try {
-        const scope = within(view.container);
         const { requestChanges } = await sendChangeRequest(
           user,
           view,
           createArtifactReview,
           reason
         );
-        const box = scope.getByRole("dialog", { name: "Request changes" });
+        const box = screen.getByRole("dialog", { name: "Request changes" });
         const dialog = within(box);
         const submit = dialog.getByRole("button", { name: "Submitting…" });
         for (const sent of [1, 2]) {
@@ -2231,7 +2236,7 @@ test.each([...REVIEW_REFUSALS])(
           const alert = await dialog.findByRole("alert");
           await settleReads();
           expect(alert.textContent).toBe(refusal.inDialog);
-          expect(scope.getByRole("dialog", { name: "Request changes" })).toBe(box);
+          expect(screen.getByRole("dialog", { name: "Request changes" })).toBe(box);
           expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue(reason);
           expect(submit.hasAttribute("disabled")).toBe(false);
           expect(submit.hasAttribute("aria-disabled")).toBe(false);
@@ -2239,7 +2244,7 @@ test.each([...REVIEW_REFUSALS])(
         }
 
         await user.keyboard("{Escape}");
-        await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
         await settleReads();
         expect(document.activeElement).toBe(requestChanges);
         expect(requestChanges.hasAttribute("disabled")).toBe(false);
@@ -2273,7 +2278,6 @@ test.each([...REVIEW_REFUSALS])(
         surface
       );
       try {
-        const scope = within(view.container);
         const { approve, requestChanges } = await sendChangeRequest(
           user,
           view,
@@ -2281,7 +2285,7 @@ test.each([...REVIEW_REFUSALS])(
           reason
         );
         await user.keyboard("{Escape}");
-        await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
         await settleReads();
         written.reject(reviewRefused(refusal));
         await waitFor(() => expect(requestChanges.hasAttribute("aria-disabled")).toBe(false));
@@ -2293,7 +2297,7 @@ test.each([...REVIEW_REFUSALS])(
         }
 
         await user.keyboard("{Enter}");
-        const dialog = within(await scope.findByRole("dialog", { name: "Request changes" }));
+        const dialog = within(await screen.findByRole("dialog", { name: "Request changes" }));
         await settleReads();
         expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue(
           refusal.keepsReason ? reason : ""
@@ -2302,7 +2306,7 @@ test.each([...REVIEW_REFUSALS])(
           surface === "inside" && !refusal.keepsReason ? refusal.inDialog : undefined
         );
         await user.keyboard("{Escape}");
-        await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
         await settleReads();
         expect(document.activeElement).toBe(requestChanges);
         expect(createArtifactReview).toHaveBeenCalledTimes(1);
@@ -2336,7 +2340,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
       expectRefusedHoldingFocus(requestChanges);
       await user.keyboard("{Enter}");
       await settleReads();
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
       if (surface === "outside") continue;
 
@@ -2346,7 +2350,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
       expect(document.activeElement).toBe(requestChanges);
       await user.keyboard("{Enter}");
       await settleReads();
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
 
       answerReread(approved);
@@ -2354,7 +2358,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
       await settleReads();
       expect(requestChanges.hasAttribute("aria-disabled")).toBe(false);
       expect(document.activeElement).toBe(requestChanges);
-      expect(scope.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
     } finally {
       written.reject(new Error("the connection dropped"));
@@ -2396,14 +2400,14 @@ test("a change request whose read removes Request changes hands the focus to the
       const requestChanges = await scope.findByRole("button", { name: "Request changes" });
       requestChanges.focus();
       await user.keyboard("{Enter}");
-      const dialog = within(await scope.findByRole("dialog", { name: "Request changes" }));
+      const dialog = within(await screen.findByRole("dialog", { name: "Request changes" }));
       await user.type(dialog.getByRole("textbox", { name: "Reason" }), "The plan names no owner");
       act(() => {
         dialog.getByRole("button", { name: "Request changes" }).focus();
       });
       await user.keyboard("{Enter}");
       const chip = await scope.findByRole("button", { name: "Changes requested" });
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await settleReads();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
       expect(scope.queryByRole("button", { name: "Request changes" })).toBeNull();
@@ -2438,7 +2442,7 @@ test("inside NoTooltips a change request whose dialog was closed hands the focus
       const scope = within(view.container);
       const { requestChanges } = await sendChangeRequest(user, view, createArtifactReview, reason);
       await user.keyboard("{Escape}");
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await settleReads();
       expect(document.activeElement).toBe(requestChanges);
 
