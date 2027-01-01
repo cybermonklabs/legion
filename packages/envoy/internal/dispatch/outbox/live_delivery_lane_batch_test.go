@@ -70,7 +70,9 @@ func TestALaneBatchRecordedAfterItsHoldWasLostIsTimedWhenItsEventsAreSentAgain(t
 	scene := newTimedLaneScene(t)
 	next := New(scene.outbox.deps)
 	scene.outbox.deps.Publisher = takenOverPublisher{scene.client, func() { holdRow(t, scene.database, next.instance) }}
-	written := scene.appendCopied(t, 2)
+	uncopied := scene.append(t, 1, 0, 0, 0)
+	copied := scene.appendCopied(t, minLaneBatch-1)
+	written := slices.Concat(uncopied, copied)
 	scene.commitNow(t, written)
 	scene.clock.Advance(3 * time.Second)
 
@@ -78,7 +80,10 @@ func TestALaneBatchRecordedAfterItsHoldWasLostIsTimedWhenItsEventsAreSentAgain(t
 		t.Fatalf("the scan ended %+v, want it fenced by its record", end)
 	}
 	scene.requireWindowCount(t, "batch", 1)
-	for _, event := range written {
+	if at := publishedAt(t, scene.database, uncopied[0].ID); at != nil {
+		t.Fatalf("event %d records published_at %v after the lost record, want no publication", uncopied[0].ID, at)
+	}
+	for _, event := range copied {
 		if _, _, reached := eventState(t, scene.database, event.ID); !slices.Equal(reached, []string{laneReaderSubject()}) || publishedAt(t, scene.database, event.ID) != nil {
 			t.Fatalf("event %d records %v reached and published_at %v, want its copy sent alone and no publication", event.ID, reached, publishedAt(t, scene.database, event.ID))
 		}
@@ -93,7 +98,7 @@ func TestALaneBatchRecordedAfterItsHoldWasLostIsTimedWhenItsEventsAreSentAgain(t
 		t.Fatalf("the next holder's scan ended %+v", end)
 	}
 	scene.assertPublishedWithoutAttempts(t, written)
-	requireBusDeliveries(t, scene.registry, "after the next holder's record", 2, 2*7)
+	requireBusDeliveries(t, scene.registry, "after the next holder's record", minLaneBatch, minLaneBatch*7)
 }
 
 type timedLanePass struct {

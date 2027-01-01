@@ -18,6 +18,7 @@ import (
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -329,8 +330,8 @@ var plainTextFields = []plainTextField{
 	{deliverymodel.DeliverySettings{}, "LastError", plainProgramWords},
 	{goingplan.Row{}, "Reason", plainProgramWords},
 	{legion.HeldIssue{}, "Reason", plainProgramWords},
-	{apicheckins.CheckInViewForTest{}, "Prompt", plainUndrawn},
-	{apicheckins.CheckInReminderViewForTest{}, "Text", plainUndrawn},
+	{issues.CheckInView{}, "Prompt", plainUndrawn},
+	{issues.CheckInReminderView{}, "Text", plainUndrawn},
 	{apicheckins.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
 }
 
@@ -473,7 +474,11 @@ func walkAnswerObjects(row reflect.Type, walked map[reflect.Type]bool, visit fun
 	}
 	flatten(row)
 	visit(row, members, holders)
-	for _, member := range members {
+	for name, member := range members {
+		if raw, named := api.RawFieldGoTypeForTest(holders[name], name); named {
+			walkAnswerObjects(raw, walked, visit)
+			continue
+		}
 		walkAnswerObjects(member.Type, walked, visit)
 	}
 }
@@ -690,7 +695,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		}
 		targets, atTheCut := fill(append([]string{read.target}, read.also...)), fill(read.atTheCut)
 		t.Run(name, func(t *testing.T) {
-			reads += world.DriveStoredText(t, route, targets, atTheCut, read.body, paths, documents[route.Version], cut)
+			reads += world.DriveStoredText(t, route, targets, atTheCut, read.body, paths, documents.of(t, route.Pattern), cut)
 			visits.Add(route)
 		})
 	}

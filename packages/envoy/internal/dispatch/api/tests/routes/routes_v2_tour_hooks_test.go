@@ -79,6 +79,10 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.T
 //     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
 //     replay, with no second event; a route whose answer holds a secret and declares no recovery
 //     answers the repeat 409 KEY_COMMITTED (R8).
+//   - first-commit-refused: the first writing transaction of each attempt of a write step fails at
+//     its commit. The step is answered 503 WRITE_CONFLICT and no table changes, but where
+//     firstCommitDifferences says why; sent again, under its key where it takes one, it answers its
+//     expected status, and its key is marked committed or holds its recovery point (R8).
 //   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
@@ -304,11 +308,11 @@ func TestV2RouteTour(t *testing.T) {
 				events := tour.EventsBesideReceipts(t)
 				again := tour.Send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
-				if (route.Replay != nil || route.Reread != nil) && first.Body.Len() > 0 && again.Body.Len() > 0 {
+				if (core.RecoveryRouteHandlerForTest(&route.Recovery) != nil || route.Reread != nil) && first.Body.Len() > 0 && again.Body.Len() > 0 {
 					sameAnswer = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
 						string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}
-				if route.AnswerHoldsSecret && route.Replay == nil {
+				if route.AnswerHoldsSecret && core.RecoveryRouteHandlerForTest(&route.Recovery) == nil {
 					if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {
 						t.Fatalf("a repeat of a write whose answer holds a secret answered %d %s, want 409 KEY_COMMITTED",
 							again.Code, again.Body.String())
@@ -322,6 +326,11 @@ func TestV2RouteTour(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("first-commit-refused", func(t *testing.T) {
+		t.Parallel()
+		testFirstCommitRefused(t, table)
 	})
 
 	t.Run("command-sign-in-replays", func(t *testing.T) {
@@ -367,6 +376,13 @@ func refusalBody(name string, value any) func(*testing.T, *testserver.RouteTour,
 		body := maps.Clone(request.Body.(map[string]any))
 		body[name] = value
 		request.Body = body
+		return request
+	}
+}
+
+func refusalRoundTripOfFile(text string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+		request.Body = map[string]any{"file": []byte(text)}
 		return request
 	}
 }

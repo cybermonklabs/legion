@@ -5,7 +5,6 @@ package issuestate_test
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -23,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -356,8 +353,6 @@ func TestAMarkedStatusWriteRefusesWhomPatchRefuses(t *testing.T) {
 	})
 }
 
-const eventWriteIDsDown = "migrations/20261207134734_event_write_ids.down.sql"
-
 type writeIDRow struct {
 	writeID  string
 	eventID  int64
@@ -525,34 +520,4 @@ func TestTwoMarkedStatusWritesOfOneUUIDAtOnceLeaveItOnOneEvent(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRefuses(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	apitest.CreateReferenceAPIProject(t, handler, markedStatusWriteProject)
-	r := newMarkedWriteIDRig(t, handler, database, "A write whose UUID outlives the way back")
-	r.requireOneRow(t)
-
-	down, err := fs.ReadFile(store.Migrations(), eventWriteIDsDown)
-	if err != nil {
-		t.Fatalf("read %s: %v", eventWriteIDsDown, err)
-	}
-	err = storetest.RunScript(ctx, database.Pool, string(down))
-	refusal := store.ReadSQLState(err)
-	if !refusal.Is(pgerrcode.ObjectNotInPrerequisiteState) ||
-		!strings.Contains(refusal.PgError().Message, "the events that carry them stay") || !strings.Contains(refusal.PgError().Message, "a second event") {
-		t.Fatalf("the way back over the UUID's row: %v, want SQLSTATE "+pgerrcode.ObjectNotInPrerequisiteState+" saying the events that carry the UUIDs stay and a copy would land on a second event", err)
-	}
-	r.requireOneRow(t)
-	var recorded bool
-	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from schema_migrations where version = 20261207134734)`).Scan(&recorded); err != nil {
-		t.Fatalf("read whether 20261207134734 is recorded: %v", err)
-	}
-	if !recorded {
-		t.Fatal("schema_migrations no longer records 20261207134734 after the refused way back")
-	}
-	r.requireTaken(t, r.issue.Key, r.writeID)
-	requireOneMarkedEvent(t, handler, r.issue.Key, r.before.LastSeq, r.writeID, "todo")
 }

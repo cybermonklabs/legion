@@ -23,11 +23,13 @@ func (s *Start) readLists(ctx context.Context, cfg Config, d Takeover) error {
 	return nil
 }
 
+type unreadNames interface {
+	error
+	Unread() []string
+}
+
 func (s *Start) withoutUnread(ctx context.Context, cfg Config, err error) error {
-	var unread interface {
-		error
-		Unread() []string
-	}
+	var unread unreadNames
 	if !errors.As(err, &unread) {
 		return err
 	}
@@ -77,9 +79,30 @@ func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judg
 				return nil, err
 			}
 			s.Lists = append(s.Lists, list)
+			if err := s.followNamed(ctx, cfg, d, list.Entry); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return nil, nil
+}
+
+// followNamed reads the entries of the names to which a handover leads that Entries did not know.
+func (s *Start) followNamed(ctx context.Context, cfg Config, d Takeover, entry route.ListEntry) error {
+	if entry.Kind != route.EntryHandover || d.History == nil {
+		return nil
+	}
+	behind := max(entry.Seq, lookStart(s.Place).Seq) + 1
+	entries, err := d.History.At(ctx, entry.Session, native.FanoutBehind{LogID: s.Place.LogID, LogSeq: behind})
+	if err = s.withoutUnread(ctx, cfg, err); err != nil {
+		return fmt.Errorf("slice: the lists to which %s leads at message %d: %w", entry.Session, behind, err)
+	}
+	for _, entry := range entries {
+		if !slices.ContainsFunc(s.Lists, func(list StoredList) bool { return list.Entry.Session == entry.Session }) {
+			s.Lists = append(s.Lists, StoredList{Entry: entry})
+		}
+	}
+	return nil
 }
 
 func (s *Start) reads(session string, named native.FanoutListEntry) bool {
@@ -105,17 +128,5 @@ func (c *core) tellNotReadable(sessions []string) {
 			s.open = append(s.open, o)
 			c.send(s)
 		}
-	}
-}
-
-func (c *core) chainChanged(listed string, m route.Message) {
-	if c.d.ListChanged == nil {
-		return
-	}
-	if c.owns(listed) {
-		c.d.ListChanged(listed)
-	}
-	if end, ok := c.route.End(listed, m.StoredAt); ok && end != listed && c.owns(end) {
-		c.d.ListChanged(end)
 	}
 }
