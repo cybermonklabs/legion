@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -19,7 +18,6 @@ import (
 type linkedAskedTodoBoard struct {
 	*xpBoard
 	lifecycle report.TaskLifecycle
-	ranges    atomic.Int64
 }
 
 func (b *linkedAskedTodoBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
@@ -28,13 +26,6 @@ func (b *linkedAskedTodoBoard) WorkflowSnapshot(ctx context.Context, key string)
 		snapshot.Lifecycle = &b.lifecycle
 	}
 	return snapshot, err
-}
-
-func (b *linkedAskedTodoBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
-	if key == xpRoot {
-		b.ranges.Add(1)
-	}
-	return b.xpBoard.EventsPage(ctx, key, after)
 }
 
 func (b *linkedAskedTodoBoard) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -95,16 +86,10 @@ func TestALinkedRootTakesTheDaemonTodoAPersonAskedForOnReload(t *testing.T) {
 			recordOwnWriteIn(t, r.pool, record.OwnWriteAsker{Issue: xpRoot, ReadingSeq: stopped.Revision, Status: "todo",
 				Requester: record.RequesterPerson, Person: gcPerson.ID, Operation: "asked-after-stop"})
 			todo := move(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(xpRoot)}, "todo")
-			board := &linkedAskedTodoBoard{xpBoard: r.board, lifecycle: report.TaskLifecycle{
-				Last: hold, Holding: hold, HoldSeq: hold.Seq,
-				UnattributedTodo: &report.TaskLifecycleEventRef{ID: todo.Event, Seq: todo.Revision},
-			}}
+			board := &linkedAskedTodoBoard{xpBoard: r.board, lifecycle: report.TaskLifecycle{Last: hold, Holding: hold, HoldSeq: hold.Seq}}
 			r.w.dispatch, r.queue.client = board, board
 			if err := r.queue.reconcile(ctx, intake.IssueHint{Issue: xpRoot, Reload: true}); err != nil {
 				t.Fatal(err)
-			}
-			if reads := board.ranges.Load(); reads != 0 {
-				t.Errorf("the worker read %d ranges instead of taking the requested Todo from the workflow", reads)
 			}
 			r.settle()
 			r.pass()

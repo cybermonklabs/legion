@@ -187,7 +187,6 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/envoy/githubreceipts:all_files",  # keep
     "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
-    "//packages/envoy/internal/dispatch/workflowstore:task_readmission.sql",  # keep
 ] + _DAEMON_TEST_BINARIES
 
 go_test(

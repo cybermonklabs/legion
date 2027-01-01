@@ -297,6 +297,16 @@ func (q *taskIssueQueue) workflowSnapshot(ctx context.Context, issue string) (di
 func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.IssueHint, snapshot dispatch.WorkflowSnapshot, events *reconcileEvents) (result error) {
 	var err error
 	var foldErr error
+	if snapshot.Project == q.work.dispatchProject && intake.TaskReadmissionFact(snapshot) != nil {
+		var local *record.Issue
+		if q.work.records != nil {
+			local, err = q.readTaskIssue(ctx, "read the issue before using its readmission receipts", snapshot.Issue)
+			if err != nil {
+				return err
+			}
+		}
+		snapshot = workflowReadmissionForIssue(snapshot, local)
+	}
 	readmission := intake.TaskReadmissionFact(snapshot)
 	verifiedClose := readmission != nil && readmission.Close != nil && readmission.Close.Seq == snapshot.Lifecycle.CloseSeq
 	if snapshot.Project == q.work.dispatchProject && snapshot.Status == record.DoneStatus && q.work.records != nil && !verifiedClose {
@@ -318,14 +328,12 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 	readEvent := events.read
 	if snapshot.Project == q.work.dispatchProject {
 		lifecycle := snapshot.Lifecycle
-		var closedBoundRoot bool
 		if lifecycle != nil && q.work.records != nil {
 			local, err := q.readTaskIssue(ctx, "read the issue before using its workflow lifecycle", snapshot.Issue)
 			if err != nil {
 				return err
 			}
-			closedBoundRoot = snapshot.Parent != nil && local != nil && local.VerifiedClosedRoot()
-			if local == nil || !snapshotRecoversTaskLifecycle(snapshot, *local) {
+			if local != nil && !snapshotRecoversTaskLifecycle(snapshot, *local) {
 				lifecycle = nil
 			}
 		}
@@ -344,7 +352,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 					before = hint.Revision
 				}
 			}
-			if hint.Lifecycle && lifecycle != nil {
+			if hint.Lifecycle && lifecycle != nil && lifecycle.Readmission != nil {
 				if todo := snapshotPersonTodo(snapshot); todo != nil && todo.ID == hint.Event && todo.Seq == hint.Revision {
 					before = hint.Revision
 				}
@@ -397,9 +405,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			err = q.applyTaskChildResult(ctx, snapshot, hint, readEvent)
 		case hint.Lifecycle && !resumed:
 			forEvent := snapshot
-			if !closedBoundRoot {
-				forEvent.Lifecycle = lifecycle
-			}
+			forEvent.Lifecycle = lifecycle
 			resumed, err = q.applyLifecycle(ctx, forEvent, hint, readEvent)
 		case !hint.Lifecycle && taskSnapshotStops(snapshot):
 			// A read that shows a stop no delivered event applied takes it from the current facts (R53).
@@ -1346,7 +1352,7 @@ func (q *taskIssueQueue) catchUpTaskClosedPeriod(ctx context.Context, snapshot d
 func (q *taskIssueQueue) applyTaskCloseFact(ctx context.Context, snapshot dispatch.WorkflowSnapshot, id int64, fact intake.Fact) error {
 	if closed, ok := fact.(intake.DispatchIssue); ok && snapshot.Issue == closed.Key {
 		if closed.VerifiedCloseAt != nil && snapshot.Status == record.DoneStatus && !snapshot.Open {
-			closed.TaskCloseWorkers = heldTaskCloseWorkers(snapshot, snapshot.Parent == nil)
+			closed.TaskCloseWorkers = heldTaskCloseWorkers(snapshot, closed.Parent == "" && snapshot.Parent == nil)
 		}
 		closed.DeliveredCommits = taskDeliveredCommits(snapshot)
 		fact = closed
@@ -1431,6 +1437,7 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 	if err != nil || issue == nil {
 		return nil, false, err
 	}
+	snapshot = workflowReadmissionForIssue(snapshot, issue)
 	if intake.TaskReadmissionFact(snapshot) != nil {
 		return q.recoverSnapshotRootReopen(ctx, snapshot, *issue)
 	}
@@ -1448,7 +1455,7 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 			return nil, false, err
 		}
 		if closed.Event == 0 {
-			if err := q.checkTaskRootAdmission(ctx, snapshot, intake.ParentKey(issue.Parent)); err != nil {
+			if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
 				return nil, false, err
 			}
 			return &intake.TaskRootHistoryRead{After: issue.LastDispatchSeq, Through: through}, false, nil
@@ -1456,7 +1463,7 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 		fact := closed.Fact.(intake.DispatchIssue)
 		closeRevision, closedAt = fact.Seq, fact.VerifiedCloseAt
 	}
-	recovered, err := intake.ReadTaskReopenRecovery(ctx, q.work.dispatch.EventsPage, issue.Key, closeRevision, through, *closedAt, intake.ParentKey(issue.Parent))
+	recovered, err := intake.ReadTaskReopenRecovery(ctx, q.work.dispatch.EventsPage, issue.Key, closeRevision, through, *closedAt)
 	// A complete history whose authorized reopen no person's todo follows yet (only the daemon's own
 	// todo, say) admits nothing: the recovery waits for that person's todo, which comes as its own event.
 	if errors.Is(err, intake.ErrTaskRootMembershipChanged) || errors.Is(err, intake.ErrTaskReopenNotAdmitted) {
@@ -1465,7 +1472,7 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 	if err != nil {
 		return nil, false, err
 	}
-	if err := q.checkTaskRootAdmission(ctx, snapshot, recovered.Issue.Parent); err != nil {
+	if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
 		return nil, false, err
 	}
 	if err := q.applyRecoveredTaskClosedPeriod(ctx, closed, recovered); err != nil {
@@ -1487,15 +1494,15 @@ func (q *taskIssueQueue) rootNeedsHistory(ctx context.Context, snapshot dispatch
 	return issue.TaskRootNeedsHistory(snapshot.Revision), nil
 }
 
-func (q *taskIssueQueue) checkTaskRootAdmission(ctx context.Context, snapshot dispatch.WorkflowSnapshot, parent string) error {
-	if !snapshot.Open || !snapshot.Labeled || snapshot.Status != "todo" || snapshot.Parent != nil {
+func (q *taskIssueQueue) checkTaskRootAdmission(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if !snapshot.Open || !snapshot.Labeled || snapshot.Status != "todo" {
 		return errTaskRootAdmissionMoved
 	}
 	current, err := q.work.taskRootIssueAt(ctx, snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Revision)
 	if err != nil {
 		return err
 	}
-	if !current.HandedOver || intake.ParentKey(current.Parent) != parent {
+	if current.Parent != nil || !current.HandedOver {
 		return errTaskRootAdmissionMoved
 	}
 	return nil
@@ -1574,6 +1581,7 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 	if err != nil || local == nil {
 		return false, err
 	}
+	snapshot = workflowReadmissionForIssue(snapshot, local)
 	if intake.TaskReadmissionFact(snapshot) != nil {
 		matched, _, err := q.readAndApplyTaskChildFold(ctx, snapshot, *local, true)
 		return matched, err
@@ -1594,7 +1602,7 @@ func (q *taskIssueQueue) foldTaskChildTodo(ctx context.Context, snapshot dispatc
 	if err != nil || local == nil || !checkHistory && local.ClosedOnChecksAt == nil {
 		return false, false, err
 	}
-	return q.readAndApplyTaskChildFold(ctx, snapshot, *local, false)
+	return q.readAndApplyTaskChildFold(ctx, workflowReadmissionForIssue(snapshot, local), *local, false)
 }
 
 func (q *taskIssueQueue) readAndApplyTaskChildFold(ctx context.Context, snapshot dispatch.WorkflowSnapshot, local record.Issue, listing bool) (bool, bool, error) {
@@ -1922,6 +1930,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
+	snapshot = workflowReadmissionForIssue(snapshot, local)
 	if fact := intake.TaskReadmissionFact(snapshot); fact != nil {
 		if snapshot.Parent != nil && snapshot.Open && through == snapshot.Revision {
 			matched, _, err := q.readAndApplyTaskChildFold(ctx, snapshot, *local, false)
@@ -1934,13 +1943,6 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 					return err
 				}
 			}
-		}
-		if snapshot.Open && snapshot.Labeled && snapshot.Status == "todo" && through == snapshot.Revision &&
-			local.VerifiedClosedRoot() && (snapshot.Parent != nil || recordedRootParentChangeAfterClose(snapshot, *local)) {
-			if scan.readEvent == nil {
-				scan.readEvent = q.reconcileEventReader().read
-			}
-			return q.recoverSnapshotOrdinaryRootTodo(ctx, snapshot, *local, applied, scan.readEvent)
 		}
 		if snapshot.Parent == nil && snapshot.Open && through == snapshot.Revision && snapshot.Status == "todo" && snapshot.Labeled &&
 			claim.IsTreeRoot(local.Key, local.Tree) && fact.Close != nil && fact.Todo != nil {
@@ -2083,7 +2085,7 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		fact.TaskRootHistory = history
 	}
 	reopen := (change.Resumed || change.OwnTodo) && snapshot.Open && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage"
-	if reopen && shown.Parent == nil && shown.Lifecycle != nil && shown.Lifecycle.CloseSeq > hint.Revision {
+	if reopen && shown.Parent == nil && intake.TaskReadmissionFact(shown) != nil && shown.Lifecycle.CloseSeq > hint.Revision {
 		return false, nil
 	}
 	if reopen && !change.Resumed {
@@ -2108,7 +2110,11 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		}
 	}
 	if reopen {
-		history, resumed, err := q.recoverTaskRootReopen(ctx, shown)
+		current := snapshot
+		if intake.TaskReadmissionFact(shown) != nil {
+			current = shown
+		}
+		history, resumed, err := q.recoverTaskRootReopen(ctx, current)
 		if errors.Is(err, errTaskRootAdmissionMoved) {
 			return false, nil
 		}
@@ -2204,7 +2210,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		}
 	}
 	sessionTodo := (snapshot.Parent != nil || fact.Parent != "") && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
-	if sessionTodo && !options.fromSnapshot && snapshot.Parent == nil && snapshot.Revision > fact.Seq {
+	if sessionTodo && snapshot.Parent == nil && snapshot.Revision > fact.Seq {
 		// No task binds the child, so only the todo's own event names its parent. A later change of its
 		// parent, its status or its legion label, or its close, supersedes the todo; that event applies.
 		var superseded bool
@@ -2237,13 +2243,6 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		_, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact)
 		return false, err
 	}
-	parentChangeAfterClose := rootParentChangeAfterClose(snapshot)
-	if snapshot.Open && snapshot.Labeled && resume && !snapshotFencesRootTodo(snapshot, fact.Seq) {
-		fact.TaskBound = snapshot.Parent != nil && snapshot.Parent.Issue == fact.Parent
-		if parentChangeAfterClose < fact.Seq {
-			fact.TaskParentChangeAfterClose = parentChangeAfterClose
-		}
-	}
 	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
 		snapshot.Parent == nil && snapshot.Labeled && snapshot.Admission.Eligible {
 		issue, err := store.ReadOnly(ctx, q.work.pool, "distinguish first admission from a retained resume",
@@ -2254,7 +2253,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 			return false, err
 		}
 	}
-	if resume && (change.Reopened || recovered) && snapshot.Parent == nil && parentChangeAfterClose == 0 {
+	if resume && (change.Reopened || recovered) && snapshot.Parent == nil {
 		if !recovered {
 			if err := q.catchUpTaskClosedPeriod(ctx, snapshot, hint.Revision-1); err != nil {
 				return false, err
@@ -2309,7 +2308,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		}
 	}
 	if recovered {
-		if err := q.checkTaskRootAdmission(ctx, snapshot, fact.Parent); err != nil {
+		if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
 			return false, err
 		}
 	}
@@ -2319,8 +2318,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	records := q.work.records
 	var changed []string
 	var stoppedBeforeBind []store.SavedTaskLaunch
-	snapshotRootHistory := options.fromSnapshot && !recovered &&
-		(snapshot.Parent == nil && fact.TaskRootHistory != nil || fact.TaskBound || fact.TaskParentChangeAfterClose > 0)
+	snapshotRootHistory := options.fromSnapshot && !recovered && fact.TaskRootHistory != nil && snapshot.Parent == nil
 	var readmitGeneration uint64
 	askedResumed := false
 	write := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) (err error) {
@@ -2415,8 +2413,8 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 				})
 				return nil
 			}
-			if snapshotRootHistory && claim.IsTreeRoot(current.Key, current.Tree) {
-				if q.work.engine.NeedsTaskRootReopen(*current, issue) || q.work.engine.TaskRootStatusWaitsForHistory(*current, issue) {
+			if snapshotRootHistory && current.Parent == nil && claim.IsTreeRoot(current.Key, current.Tree) {
+				if q.work.engine.NeedsTaskRootReopen(*current) || q.work.engine.TaskRootStatusWaitsForHistory(*current, issue) {
 					return fmt.Errorf("resume %s at Dispatch sequence %d: the root history must be read again", hint.Issue, issue.Seq)
 				}
 				if issue.HandedOver && (current.Readmittable() || admit.NativeOrdinaryRootAdmission(*current, issue)) {
@@ -4508,9 +4506,10 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 		return false, nil
 	}
 	root, err := w.recordOf(ctx, snapshot.Issue)
-	if err != nil || root == nil || !claim.IsTreeRoot(root.Key, root.Tree) {
+	if err != nil || root == nil || root.Parent != nil || !claim.IsTreeRoot(root.Key, root.Tree) {
 		return false, err
 	}
+	snapshot = workflowReadmissionForIssue(snapshot, root)
 	if snapshot.People != nil && snapshot.People.Status.Value == snapshot.Status &&
 		(snapshot.Status == "todo" || intake.TaskIssueParked(snapshot.Status)) {
 		move := snapshot.People.Status.Changed
@@ -4560,7 +4559,7 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 		}
 	} else {
 		move, err := intake.ReadNewestStatusChangeThrough(ctx, w.dispatch.EventsPage, root.Key, readmitted.Seq-1, readmitted.Seq)
-		if err != nil || move == nil || move.Status != "todo" || (move.Person() == "" && move.StatusRole != claim.RoleController) {
+		if err != nil || move == nil || move.Status != "todo" || move.Person() == "" {
 			return false, err
 		}
 	}
@@ -4570,12 +4569,6 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 }
 
 func (w *workflowRuntime) readAutomaticCloseWait(ctx context.Context, issue dispatch.Issue) (held, recheck bool, err error) {
-	if issue.Parent != nil {
-		local, err := w.recordOf(ctx, issue.Key)
-		if err != nil || local == nil || !claim.IsTreeRoot(local.Key, local.Tree) {
-			return false, false, err
-		}
-	}
 	snapshot, err := w.taskIssues.workflowSnapshot(ctx, issue.Key)
 	if err != nil {
 		return false, false, fmt.Errorf("read the workflow of %s before its queued close: %w", issue.Key, err)

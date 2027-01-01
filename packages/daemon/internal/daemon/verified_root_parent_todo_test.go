@@ -3,8 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,14 +16,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-type verifiedRootParentTodoBoard struct {
+type rootReadmissionBoard struct {
 	*xpBoard
+	legacy            bool
+	parentAtClose     string
 	close, link, todo intake.IssueHint
-	boundAtClose      bool
-	linkReads         atomic.Int64
 }
 
-func (b *verifiedRootParentTodoBoard) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+func (b *rootReadmissionBoard) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	row, err := b.xpBoard.IssueRow(ctx, key)
 	if err == nil {
 		row.Project, _, _ = strings.Cut(key, "-")
@@ -31,31 +31,26 @@ func (b *verifiedRootParentTodoBoard) IssueRow(ctx context.Context, key string) 
 	return row, err
 }
 
-func (b *verifiedRootParentTodoBoard) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
-	raw, found, err := b.xpBoard.IssueEvent(ctx, key, id)
-	if found && key == xpRoot && id == b.link.Event {
-		b.linkReads.Add(1)
-	}
-	return raw, found, err
+func (b *rootReadmissionBoard) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+	listed, err := b.ListIssues(ctx, project, nil)
+	return rankFromListing(project, returned, starting, holding, waiting, listed), err
 }
 
-func (b *verifiedRootParentTodoBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+func (b *rootReadmissionBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
 	snapshot, err := b.xpBoard.WorkflowSnapshot(ctx, key)
-	if err != nil || key != xpRoot || b.close.Event == 0 {
+	if err != nil || key != xpRoot || b.legacy {
 		return snapshot, err
 	}
 	ref := func(hint intake.IssueHint) map[string]int64 {
 		return map[string]int64{"event_id": hint.Event, "sequence": hint.Revision}
 	}
-	fence := max(b.close.Revision, b.link.Revision, b.todo.Revision)
-	if snapshot.People != nil && snapshot.People.Status.Changed != nil {
-		fence = max(fence, snapshot.People.Status.Changed.Sequence)
-	}
 	readmission := map[string]any{
-		"close":                ref(b.close),
-		"close_was_root":       !b.boundAtClose,
+		"close_was_root":       b.close.Event != 0 && b.parentAtClose == "",
 		"parent_change_seq":    b.link.Revision,
-		"root_start_fence_seq": fence,
+		"root_start_fence_seq": max(b.close.Revision, b.link.Revision, b.todo.Revision),
+	}
+	if b.close.Event != 0 {
+		readmission["close"] = ref(b.close)
 	}
 	if b.todo.Event != 0 {
 		readmission["close_clear"] = ref(b.todo)
@@ -74,165 +69,156 @@ func (b *verifiedRootParentTodoBoard) WorkflowSnapshot(ctx context.Context, key 
 	return snapshot, err
 }
 
+func storeReadmissionHistoryMove(board *xpBoard, kind, status string, actor dispatch.Actor, changed []string, extra map[string]any) intake.IssueHint {
+	board.setStatus(xpRoot, status)
+	board.mu.Lock()
+	parent := record.ParentOf(board.issues[xpRoot].parent)
+	board.mu.Unlock()
+	payload := map[string]any{"key": xpRoot, "title": xpRoot, "status": status, "rank": "Y", "labels": []string{dispatch.LegionLabel},
+		"resolved_repo": gcRepo, "changed": changed, "parent": parent}
+	for key, value := range extra {
+		payload[key] = value
+	}
+	return board.store(xpRoot, kind, actor, payload)
+}
+
+func reconcileRootListing(rig *xpRig) {
+	rig.t.Helper()
+	ctx := rig.t.Context()
+	rows, err := rig.w.dispatch.ListIssues(ctx, rig.w.dispatchProject, nil)
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	if err := rig.w.reconcileTaskAdmission(ctx, rows, false); err != nil {
+		rig.t.Fatal(err)
+	}
+	rig.settle()
+}
+
 func TestVerifiedRootParentTodo(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name                         string
-		boundAtClose, bindAfterClose bool
-		laterMove, laterTodo         bool
+	for _, history := range []struct {
+		name                        string
+		parentAtClose, parentAtTodo string
+		bound, listingsOnly         bool
+		generation                  uint64
 	}{
-		{name: "bound-before-close", boundAtClose: true},
-		{name: "plain-link-after-close"},
-		{name: "bound-after-close", bindAfterClose: true},
-		{name: "bound-superseded-todo", boundAtClose: true, laterMove: true},
-		{name: "linked-latest-todo", laterMove: true, laterTodo: true},
+		{name: "bound-before-close", parentAtClose: xpParent, parentAtTodo: xpParent, bound: true, generation: 2},
+		{name: "plain-link-after-close", parentAtTodo: xpParent, generation: 2},
+		{name: "link-removed-while-closed", parentAtClose: xpParent, generation: 1},
+		{name: "link-changed-after-close", parentAtClose: xpParent, parentAtTodo: "ACME-3", generation: 2},
+		{name: "link-set-after-close", parentAtTodo: xpParent, listingsOnly: true, generation: 2},
 	} {
-		for _, delivery := range []string{"direct", "reload-and-list"} {
-			if tc.laterMove && !tc.laterTodo && delivery != "direct" || tc.laterTodo && delivery == "direct" {
-				continue
-			}
-			t.Run(tc.name+"/"+delivery, func(t *testing.T) {
+		deliveries := []string{"direct", "missed"}
+		if history.listingsOnly {
+			deliveries = []string{"listing-only"}
+		}
+		for _, delivery := range deliveries {
+			t.Run(history.name+"/"+delivery, func(t *testing.T) {
 				t.Parallel()
-				rig := newXPRig(t, xpShape{taskParent: tc.boundAtClose})
-				board := &verifiedRootParentTodoBoard{xpBoard: rig.board, boundAtClose: tc.boundAtClose}
+				ctx := t.Context()
+				rig := newXPRig(t, xpShape{taskParent: history.bound})
+				board := &rootReadmissionBoard{xpBoard: rig.board, parentAtClose: history.parentAtClose}
 				rig.w.dispatch, rig.queue.client = board, board
-				parent := xpParent
-				if !tc.boundAtClose {
-					parent = ""
+				parent := history.parentAtClose
+				if parent == "" {
 					board.put(xpRoot, "in_progress", "", true)
 				}
-				if _, err := rig.pool.Exec(t.Context(), `update issues set parent = nullif($2, ''), handout_seq = last_dispatch_seq where key = $1`, xpRoot, parent); err != nil {
+				if history.parentAtTodo != "" && history.parentAtTodo != xpParent {
+					board.put(history.parentAtTodo, "in_progress", "", true)
+				}
+				if _, err := rig.pool.Exec(ctx, `update issues set parent = nullif($2, ''), handout_seq = last_dispatch_seq where key = $1`, xpRoot, parent); err != nil {
 					t.Fatal(err)
 				}
-				store := func(kind, status string, actor dispatch.Actor, changed []string, extra map[string]any) intake.IssueHint {
-					board.setStatus(xpRoot, status)
-					payload := map[string]any{"key": xpRoot, "title": xpRoot, "status": status, "parent": record.ParentOf(parent),
-						"labels": []string{dispatch.LegionLabel}, "rank": "Y", "resolved_repo": gcRepo, "changed": changed}
-					for key, value := range extra {
-						payload[key] = value
-					}
-					return board.store(xpRoot, kind, actor, payload)
+				list := func() {
+					reconcileRootListing(rig)
+					rig.pass()
+					rig.settle()
 				}
-				state := func(stage string, got record.Issue) {
+				state := func(stage string) record.Issue {
 					t.Helper()
-					var closedAt time.Time
-					if got.ClosedOnChecksAt != nil {
-						closedAt = *got.ClosedOnChecksAt
-					}
-					t.Logf("%s: tree=%q phase=%s status=%s dispatch_status=%s generation=%d readmitted_seq=%d cursor=%d local_parent=%q Dispatch_parent=%q stopped_by=%q stop_seq=%d verified_closed_root=%t closed_on_checks_at=%v",
+					got := rig.issue()
+					t.Logf("%s: tree=%q phase=%s status=%s dispatch_status=%s generation=%d readmitted_seq=%d cursor=%d local_parent=%q Dispatch_parent=%q stopped_by=%q verified_close=%t",
 						stage, got.Tree, got.Phase, got.Status, got.DispatchStatus, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq,
-						intake.ParentKey(got.Parent), parent, got.StoppedBy, got.StopSeq, got.VerifiedClosedRoot(), closedAt)
-				}
-
-				before := rig.issue()
-				if before.Tree != xpRoot || intake.ParentKey(before.Parent) != parent || before.VerifiedClosedRoot() {
-					state("before close", before)
-					t.Fatal("fixture did not start with a local tree root")
+						intake.ParentKey(got.Parent), parent, got.StoppedBy, got.ClosedOnChecksAt != nil)
+					return got
 				}
 				closedAt := time.Date(2026, 12, 27, 12, 0, 2, 0, time.UTC)
+				checkClosed := func(stage string, seq int64) {
+					t.Helper()
+					got := state(stage)
+					if got.Tree != xpRoot || got.Generation != 1 || got.Phase != phase.Done || got.LastDispatchSeq != seq ||
+						intake.ParentKey(got.Parent) != parent || !history.listingsOnly &&
+						(got.ClosedOnChecksAt == nil || !got.ClosedOnChecksAt.Equal(closedAt)) {
+						t.Fatalf("want the local tree closed in generation 1 at revision %d with parent %q", seq, parent)
+					}
+				}
 				daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(xpRoot)}
-				board.close = store("issue.closed", record.DoneStatus, daemon, []string{"status", "closed_at"}, map[string]any{
+				board.close = storeReadmissionHistoryMove(board.xpBoard, "issue.closed", record.DoneStatus, daemon, []string{"status", "closed_at"}, map[string]any{
 					"closed_at": closedAt, "close": map[string]string{"disposition": "verified", "request_id": "34cfec54-94f1-4e10-b0f3-1b4407ecdaf9"},
 				})
-				rig.read(board.close)
-				closed := rig.issue()
-				state("after verified close", closed)
-				if closed.Tree != xpRoot || closed.ClosedOnChecksAt == nil || !closed.ClosedOnChecksAt.Equal(closedAt) ||
-					closed.Status != record.DoneStatus || closed.Phase != phase.Done ||
-					closed.LastDispatchSeq != board.close.Revision || closed.Generation != before.Generation {
-					t.Fatalf("close event %d at revision %d did not leave the same generation locally verified closed", board.close.Event, board.close.Revision)
+				if history.listingsOnly {
+					list()
+				} else {
+					rig.read(board.close)
 				}
-				if !tc.boundAtClose {
-					parent = xpParent
+				checkClosed("after close", board.close.Revision)
+
+				if parent != history.parentAtTodo {
+					parent = history.parentAtTodo
 					board.mu.Lock()
-					board.issues[xpRoot].parent, board.issues[xpRoot].taskParent = parent, tc.bindAfterClose
+					board.issues[xpRoot].parent = parent
 					board.mu.Unlock()
-					board.link = store("issue.updated", record.DoneStatus, gcPerson, []string{"parent"}, map[string]any{"closed_at": closedAt})
+					board.link = storeReadmissionHistoryMove(board.xpBoard, "issue.updated", record.DoneStatus, gcPerson, []string{"parent"}, map[string]any{"closed_at": closedAt})
 					board.link.ParentChanged, board.link.Lifecycle = true, false
-					rig.read(board.link)
-					if board.linkReads.Load() == 0 {
-						t.Fatalf("worker did not read parent event %d at revision %d", board.link.Event, board.link.Revision)
+					if history.listingsOnly {
+						list()
+					} else {
+						rig.read(board.link)
+						_, fact, err := intake.ReadTaskIssueChange(ctx, board.IssueEvent, board.link)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, err := intake.ApplyFact(ctx, rig.pool, "dispatch", intake.DispatchEventID(board.link.Event), fact, rig.w.handlers...); err != nil {
+							t.Fatalf("record parent edit at revision %d: %v", board.link.Revision, err)
+						}
 					}
-					_, fact, err := intake.ReadTaskIssueChange(t.Context(), board.IssueEvent, board.link)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if _, err := intake.ApplyFact(t.Context(), rig.pool, "dispatch", intake.DispatchEventID(board.link.Event), fact, rig.w.handlers...); err != nil {
-						t.Fatalf("record parent event %d: %v", board.link.Event, err)
-					}
-					linked := rig.issue()
-					state("after parent link", linked)
-					if linked.Tree != xpRoot || intake.ParentKey(linked.Parent) != parent || linked.LastDispatchSeq != board.link.Revision ||
-						linked.ClosedOnChecksAt == nil || !linked.ClosedOnChecksAt.Equal(closedAt) ||
-						linked.Status != record.DoneStatus || linked.Phase != phase.Done || linked.Generation != closed.Generation {
-						t.Fatalf("parent event %d at revision %d did not update the local link and retain the verified close", board.link.Event, board.link.Revision)
-					}
+					checkClosed("after parent edit", board.link.Revision)
 				}
 
-				board.todo = store("issue.updated", "todo", gcPerson, []string{"status", "closed_at"}, map[string]any{"closed_at": nil})
-				wantTodo := board.todo
-				if tc.laterMove {
-					store("issue.updated", "in_progress", gcPerson, []string{"status"}, nil)
-					if tc.laterTodo {
-						wantTodo = store("issue.updated", "todo", gcPerson, []string{"status"}, nil)
-					} else {
-						rig.read(board.todo)
-						if got := rig.issue(); got.Generation != closed.Generation {
-							state("after superseded Todo", got)
-							t.Fatalf("superseded Todo at revision %d started another generation", board.todo.Revision)
-						}
-						return
-					}
-				}
-				snapshot, err := board.WorkflowSnapshot(t.Context(), xpRoot)
+				board.todo = storeReadmissionHistoryMove(board.xpBoard, "issue.updated", "todo", gcPerson, []string{"status", "closed_at"}, map[string]any{"closed_at": nil})
+				snapshot, err := board.WorkflowSnapshot(ctx, xpRoot)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if (snapshot.Parent != nil) != (tc.boundAtClose || tc.bindAfterClose) ||
-					snapshot.Parent != nil && (snapshot.Parent.Issue != parent || snapshot.Parent.TaskKey == "") {
+				if (snapshot.Parent != nil) != history.bound || snapshot.Parent != nil && (snapshot.Parent.Issue != parent || snapshot.Parent.TaskKey == "") {
 					t.Fatalf("unexpected task binding at Todo: %+v", snapshot.Parent)
 				}
 				if delivery == "direct" {
 					rig.read(board.todo)
 				} else {
-					rig.read(intake.IssueHint{Issue: xpRoot, Reload: true})
-					state("after reload before listing", rig.issue())
-					if tc.laterTodo {
-						got := rig.issue()
-						if got.Generation != closed.Generation+1 || got.ReadmittedSeq != wantTodo.Revision {
-							t.Fatalf("reload did not readmit the root at the current Todo %d", wantTodo.Revision)
-						}
-					}
-					rows, err := board.ListIssues(t.Context(), rig.w.dispatchProject, nil)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := rig.w.reconcileTaskAdmission(t.Context(), rows, false); err != nil {
-						t.Fatalf("reconcile the listing after reload: %v", err)
-					}
-					rig.pass()
-					rig.settle()
+					list()
 				}
-				check := func(stage string) {
-					t.Helper()
-					got := rig.issue()
-					state(stage, got)
-					if got.Tree != xpRoot || got.Generation != closed.Generation+1 || got.ReadmittedSeq != wantTodo.Revision ||
-						got.LastDispatchSeq != wantTodo.Revision || !record.InWorkflow(got) || got.StoppedBy != "" {
-						t.Errorf("Todo event %d at revision %d should readmit the local root in generation %d", wantTodo.Event, wantTodo.Revision, closed.Generation+1)
-					}
+
+				wantCursor, wantReadmitted := board.todo.Revision, board.todo.Revision
+				if history.generation == 1 {
+					wantCursor, wantReadmitted = board.link.Revision, 0
 				}
-				check("after first Todo read")
-				rig.read(wantTodo)
-				check("after Todo redelivery")
-				if got := rig.issue(); got.Generation == closed.Generation+1 && got.ReadmittedSeq == wantTodo.Revision {
-					t.Run("architect launch", func(t *testing.T) {
-						start := supervise.Claim{Token: mustClaimToken(t, xpRoot, claim.RoleArchitect), Issue: xpRoot, Tree: xpRoot,
-							Role: claim.RoleArchitect, Generation: got.Generation, ServingGeneration: closed.Generation}
-						if err := rig.w.checkArchitectProcessStart(t.Context(), start); err != nil {
-							t.Errorf("the architect of %s cannot start readmitted generation %d: %v", xpRoot, got.Generation, err)
-						}
-					})
+				got := state("after Todo")
+				if got.Tree != xpRoot || intake.ParentKey(got.Parent) != parent || got.StoppedBy != "" ||
+					got.Generation != history.generation || got.LastDispatchSeq != wantCursor || got.ReadmittedSeq != wantReadmitted ||
+					record.InWorkflow(got) != (history.generation == 2) {
+					t.Fatalf("Todo revision %d: want generation %d, cursor %d, readmission %d, parent %q",
+						board.todo.Revision, history.generation, wantCursor, wantReadmitted, parent)
+				}
+				if !history.listingsOnly && history.generation == 2 {
+					start := supervise.Claim{Token: mustClaimToken(t, xpRoot, claim.RoleArchitect), Issue: xpRoot, Tree: xpRoot,
+						Role: claim.RoleArchitect, Generation: got.Generation, ServingGeneration: 1}
+					err := rig.w.checkArchitectProcessStart(ctx, start)
+					t.Logf("architect start for generation %d: %v", got.Generation, err)
+					if !errors.Is(err, supervise.ErrLaunchWaits) {
+						t.Errorf("want the architect start of the linked root to wait, got %v", err)
+					}
 				}
 			})
 		}

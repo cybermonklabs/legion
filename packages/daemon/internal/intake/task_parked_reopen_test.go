@@ -25,7 +25,7 @@ func TestVerifiedCloseRecoverySeparatesAParkedReopenFromLaterAdmission(t *testin
 		}
 		return page, nil
 	}
-	recovered, err := ReadTaskReopenRecovery(t.Context(), read, key, 15, 19, closedAt, "")
+	recovered, err := ReadTaskReopenRecovery(t.Context(), read, key, 15, 19, closedAt)
 	if err != nil {
 		t.Fatalf("recover the already verified close and the person's parked reopen: %v", err)
 	}

@@ -17,6 +17,7 @@ import (
 type unreadCloseOrdersBoard struct {
 	*xpBoard
 	disposition string
+	readmission bool
 }
 
 func (b unreadCloseOrdersBoard) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -27,6 +28,9 @@ func (b unreadCloseOrdersBoard) WorkflowSnapshot(ctx context.Context, issue stri
 	park := map[string]any{"event_id": 7001, "sequence": 2, "cause": "backlog", "by": xpRoot, "by_seq": 2,
 		"actor": gcPerson, "status": "backlog", "labeled": true}
 	lifecycle := map[string]any{"last": park, "holding": park, "hold_sequence": 2}
+	if b.readmission {
+		lifecycle["readmission"] = map[string]int64{}
+	}
 	if snapshot.Revision >= 3 {
 		lifecycle["holding"], lifecycle["hold_sequence"] = nil, 0
 		lifecycle["resumed"] = map[string]any{"event_id": 7002, "sequence": 3, "by": xpRoot, "by_seq": 2,
@@ -82,6 +86,7 @@ func TestAnUnreadCloseDoesNotLeaveTheIssueWorkerRetrying(t *testing.T) {
 		{"verified after restart", "after restart", "verified"},
 		{"late without a close", "late", ""},
 		{"listing without a close", "listing only", ""},
+		{"older Dispatch listing without a close", "legacy listing only", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -91,7 +96,7 @@ func TestAnUnreadCloseDoesNotLeaveTheIssueWorkerRetrying(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.board.put(xpRoot, "in_progress", "", true)
-			board := unreadCloseOrdersBoard{xpBoard: r.board, disposition: tc.disposition}
+			board := unreadCloseOrdersBoard{xpBoard: r.board, disposition: tc.disposition, readmission: tc.order == "listing only"}
 			r.w.dispatch, r.queue.client = board, board
 			store := func(kind, status string, actor dispatch.Actor, changed []string, extra map[string]any) intake.IssueHint {
 				payload := map[string]any{"key": xpRoot, "title": xpRoot, "status": status, "rank": "Y", "labels": []string{dispatch.LegionLabel},
@@ -161,7 +166,7 @@ func TestAnUnreadCloseDoesNotLeaveTheIssueWorkerRetrying(t *testing.T) {
 			}
 			hints = append(hints, edit, progress)
 			switch tc.order {
-			case "listing only":
+			case "listing only", "legacy listing only":
 				hints = nil
 			case "newest first":
 				slices.Reverse(hints)
@@ -208,7 +213,11 @@ func TestAnUnreadCloseDoesNotLeaveTheIssueWorkerRetrying(t *testing.T) {
 			if tc.disposition != "" && got.StoppedBy != xpRoot {
 				t.Errorf("the root lost the person's park at %d: %+v", park.Revision, got)
 			}
-			if tc.disposition == "" && (got.StoppedBy != "" || got.Generation != 2 || got.ReadmittedSeq != todo.Revision) {
+			if tc.order == "legacy listing only" {
+				if got.StoppedBy != xpRoot || got.Generation != 1 || got.LastDispatchSeq != park.Revision || got.ReadmittedSeq != 0 {
+					t.Errorf("the older Dispatch listing changed the held root: %+v", got)
+				}
+			} else if tc.disposition == "" && (got.StoppedBy != "" || got.Generation != 2 || got.ReadmittedSeq != todo.Revision) {
 				t.Errorf("the root did not readmit on the person's Todo at revision %d: %+v", todo.Revision, got)
 			}
 			if tc.disposition == "verified" && (got.Status != record.DoneStatus || got.ClosedOnChecksAt == nil ||

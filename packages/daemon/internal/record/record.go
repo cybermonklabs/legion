@@ -240,7 +240,7 @@ func (i Issue) TaskRootNeedsHistory(revision int64) bool {
 
 // VerifiedClosedRoot reports whether the root still stands at its verified close.
 func (i Issue) VerifiedClosedRoot() bool {
-	return claim.IsTreeRoot(i.Key, i.Tree) && i.ClosedOnChecksAt != nil && i.Status == DoneStatus
+	return claim.IsTreeRoot(i.Key, i.Tree) && i.Parent == nil && i.ClosedOnChecksAt != nil && i.Status == DoneStatus
 }
 
 // StrandedTodo says the issue is a child left at done with status todo while its tree was not live.

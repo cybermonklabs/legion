@@ -28,7 +28,7 @@ func TestTaskReopenRecoveryWithdrawsOnlyTheRetractedFailedResult(t *testing.T) {
 		}
 		return page, nil
 	}
-	recovered, err := ReadTaskReopenRecovery(t.Context(), read, issue, 15, 20, closedAt, "")
+	recovered, err := ReadTaskReopenRecovery(t.Context(), read, issue, 15, 20, closedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestTaskHistoryReadsPastWhatAPrivateProjectHides(t *testing.T) {
 				}
 				return dispatch.EventPage{Last: 19, Events: events[after-14:]}, nil
 			}
-			recovered, err := ReadTaskReopenRecovery(t.Context(), read, issue, 15, 19, closedAt, "")
+			recovered, err := ReadTaskReopenRecovery(t.Context(), read, issue, 15, 19, closedAt)
 			if (err == nil) != tc.reads {
 				t.Fatalf("the reopen's history returned %+v, %v, want it read: %t", recovered, err, tc.reads)
 			}

@@ -1449,7 +1449,7 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "status", issue.Status, "closed_by_this_row", closed)
 			return r.closeTaken(row, payload, closed)
 		}
-		if payload.Reason == "" && issue.HandedOver && r.checkAutomaticClose != nil {
+		if payload.Reason == "" && issue.HandedOver && issue.Parent == nil && r.checkAutomaticClose != nil {
 			held, recheck, err := r.checkAutomaticClose(ctx, issue)
 			if err != nil {
 				return err

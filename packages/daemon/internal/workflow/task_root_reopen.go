@@ -14,12 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// NeedsTaskRootReopen reports whether the stored verified close requires an authorized Dispatch reopen for this fact.
-func (e *Engine) NeedsTaskRootReopen(issue record.Issue, fact intake.DispatchIssue) bool {
-	parentChanged := fact.TaskParentChangeAfterClose > 0 && fact.TaskParentChangeAfterClose <= issue.LastDispatchSeq
-	ordinaryTodo := (fact.TaskBound || parentChanged) && intake.ParentKey(issue.Parent) == fact.Parent &&
-		fact.HandedOver && TodoMoveClearsStop(issue, fact)
-	return taskSynchronize && issue.VerifiedClosedRoot() && !ordinaryTodo
+// NeedsTaskRootReopen reports whether the stored verified close requires an authorized Dispatch reopen.
+func (e *Engine) NeedsTaskRootReopen(issue record.Issue) bool {
+	return taskSynchronize && issue.VerifiedClosedRoot()
 }
 
 // TaskRootStatusWaitsForHistory reports whether admission or stop needs its preceding Dispatch events.
@@ -87,7 +84,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if err != nil || issue == nil {
 		return nil, err
 	}
-	if !taskSynchronize || issue.ClosedOnChecksAt == nil || issue.Parent == nil && !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !taskSynchronize || issue.ClosedOnChecksAt == nil || (issue.Parent == nil) != claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil, nil
 	}
 	if record.OnNextChange(*issue) && issue.Phase != phase.Done {

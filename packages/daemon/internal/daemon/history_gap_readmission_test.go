@@ -5,19 +5,18 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 type gapReadmissionBoard struct {
-	*readmissionHistoryBoard
+	*rootReadmissionBoard
 	missing int64
 	refuse  bool
 	ranges  atomic.Int64
@@ -52,70 +51,51 @@ func (b *gapReadmissionBoard) EventsAfter(ctx context.Context, key string, after
 	return page.Events, err
 }
 
-func TestAClosedListingTakesTheVerifiedCloseWhenDispatchRefusesEventRanges(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	rig := newXPRig(t, xpShape{})
-	if _, err := rig.pool.Exec(ctx, `update issues set parent = null, handout_seq = last_dispatch_seq where key = $1`, xpRoot); err != nil {
-		t.Fatal(err)
-	}
-	rig.board.put(xpRoot, "in_progress", "", true)
-	board := &gapReadmissionBoard{readmissionHistoryBoard: newReadmissionHistoryBoard(t, rig, false), refuse: true}
-	rig.w.dispatch, rig.queue.client = board, board
-	closed := storeReadmissionHistoryClose(rig.board)
-	rows, err := board.ListIssues(ctx, rig.w.dispatchProject, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := rig.w.reconcileTaskAdmission(ctx, rows, false); err != nil {
-		t.Fatal(err)
-	}
-	rig.settle()
-	if got := rig.issue(); !got.VerifiedClosedRoot() || got.LastDispatchSeq != closed.Revision {
-		t.Fatalf("listing did not take the verified close at %d: %+v", closed.Revision, got)
-	}
-	if reads := board.ranges.Load(); reads != 0 || rig.queue.owesRetry() {
-		t.Fatalf("listing read %d unavailable ranges and owes retry %t", reads, rig.queue.owesRetry())
-	}
-}
-
 func TestAListingReadmitsARootAcrossAGapAfterItsVerifiedClose(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                 string
-		legacy               bool
-		missing              int64
-		held, linked, missed bool
+		name                              string
+		legacy, held, refuse, missedClose bool
+		missing                           int64
 	}{
 		{name: "complete history"},
 		{name: "older Dispatch with complete history", legacy: true},
 		{name: "the range omits the close", missing: 2},
 		{name: "the range omits the priority edit", missing: 3},
 		{name: "a held root with a missing edit", missing: 3, held: true},
-		{name: "a plain-linked root whose close and Todo were missed", missing: 3, linked: true, missed: true},
-		{name: "a linked root on older Dispatch with complete history", legacy: true, linked: true},
+		{name: "closed listing with event ranges refused", refuse: true},
+		{name: "missed close and Todo with event ranges refused", refuse: true, missedClose: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			rig := newXPRig(t, xpShape{})
-			var parent string
-			if tc.linked {
-				parent = "LEGION-541"
-				rig.board.put(parent, "in_progress", "", false)
-			}
-			if _, err := rig.pool.Exec(ctx, `update issues set parent = nullif($2, ''), handout_seq = last_dispatch_seq where key = $1`, xpRoot, parent); err != nil {
+			if _, err := rig.pool.Exec(ctx, `update issues set parent = null, handout_seq = last_dispatch_seq where key = $1`, xpRoot); err != nil {
 				t.Fatal(err)
 			}
-			rig.board.put(xpRoot, "in_progress", parent, true)
-			board := &gapReadmissionBoard{readmissionHistoryBoard: newReadmissionHistoryBoard(t, rig, tc.legacy), missing: tc.missing}
+			rig.board.put(xpRoot, "in_progress", "", true)
+			board := &gapReadmissionBoard{rootReadmissionBoard: &rootReadmissionBoard{xpBoard: rig.board, legacy: tc.legacy},
+				missing: tc.missing, refuse: tc.refuse}
 			rig.w.dispatch, rig.queue.client = board, board
-			closed := storeReadmissionHistoryClose(rig.board)
-			if !tc.missed {
-				rig.read(closed)
+			closed := storeReadmissionHistoryMove(rig.board, "issue.closed", record.DoneStatus, gcPerson, []string{"status", "closed_at"},
+				map[string]any{"closed_at": time.Date(2026, 12, 27, 12, 0, 2, 0, time.UTC),
+					"close": map[string]string{"disposition": "verified", "request_id": "34cfec54-94f1-4e10-b0f3-1b4407ecdaf9"}})
+			board.close = closed
+			if !tc.missedClose {
+				if tc.refuse {
+					reconcileRootListing(rig)
+				} else {
+					rig.read(closed)
+				}
 				if got := rig.issue(); !got.VerifiedClosedRoot() || got.LastDispatchSeq != closed.Revision || got.Generation != 1 {
 					t.Fatalf("the daemon did not observe the verified close: %+v", got)
 				}
+			}
+			if tc.refuse && !tc.missedClose {
+				if reads := board.ranges.Load(); reads != 0 || rig.queue.owesRetry() {
+					t.Fatalf("the closed listing read %d unavailable ranges and owes retry %t", reads, rig.queue.owesRetry())
+				}
+				return
 			}
 			if tc.held {
 				if _, err := rig.pool.Exec(ctx, `update issues set stopped_by = key, stop_seq = $2 where key = $1`, xpRoot, closed.Revision); err != nil {
@@ -125,6 +105,7 @@ func TestAListingReadmitsARootAcrossAGapAfterItsVerifiedClose(t *testing.T) {
 			edit := storeReadmissionHistoryMove(rig.board, "issue.updated", record.DoneStatus, dispatch.Actor{Kind: "session", ID: "ses_other"},
 				[]string{"priority"}, map[string]any{"priority": "high"})
 			todo := storeReadmissionHistoryMove(rig.board, "issue.updated", "todo", gcPerson, []string{"status", "closed_at"}, map[string]any{"closed_at": nil})
+			board.todo = todo
 			if closed.Revision != 2 || edit.Revision != 3 || todo.Revision != 4 {
 				t.Fatalf("expected close, edit and Todo at revisions 2, 3 and 4: %v %v %v", closed, edit, todo)
 			}
@@ -137,6 +118,7 @@ func TestAListingReadmitsARootAcrossAGapAfterItsVerifiedClose(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				var hasTodo bool
 				for _, raw := range page.Events {
 					var event struct {
 						ID int64 `json:"id"`
@@ -144,30 +126,28 @@ func TestAListingReadmitsARootAcrossAGapAfterItsVerifiedClose(t *testing.T) {
 					if err := json.Unmarshal(raw, &event); err != nil || event.ID == omitted.Event {
 						t.Fatalf("the range still has the omitted event %d: %s, %v", omitted.Event, raw, err)
 					}
+					hasTodo = hasTodo || event.ID == todo.Event
+				}
+				if !hasTodo {
+					t.Fatal("the gapped range does not contain Todo")
 				}
 				if _, found, err := board.IssueEvent(ctx, xpRoot, omitted.Event); err != nil || !found {
 					t.Fatalf("the exact event %d remains available: found=%t, error=%v", omitted.Event, found, err)
 				}
 			}
 			reads := board.ranges.Load()
-			rows, err := board.ListIssues(ctx, rig.w.dispatchProject, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := rig.w.reconcileTaskAdmission(ctx, rows, false); err != nil {
-				t.Fatal(err)
-			}
-			rig.settle()
-			if got := rig.issue(); got.Generation != 2 || got.ReadmittedSeq != todo.Revision || got.LastDispatchSeq != todo.Revision {
-				t.Fatalf("listing left generation %d, readmission %d and cursor %d instead of starting generation 2 on Todo %d",
-					got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, todo.Revision)
+			reconcileRootListing(rig)
+			if got := rig.issue(); got.Generation != 2 || got.ReadmittedSeq != todo.Revision || got.LastDispatchSeq != todo.Revision ||
+				got.ClosedOnChecksAt == nil || got.StoppedBy != "" {
+				t.Fatalf("listing did not record the verified close and admit generation 2 at Todo %d: %+v", todo.Revision, got)
 			}
 			rig.read(todo)
-			if !tc.legacy && board.ranges.Load() != reads {
-				t.Errorf("listing and delivery read %d event ranges after the verified close", board.ranges.Load()-reads)
+			if ranges := board.ranges.Load() - reads; (ranges > 0) != tc.legacy {
+				t.Errorf("listing and delivery read %d event ranges, want a range read only for older Dispatch", ranges)
 			}
-			if got := rig.issue(); got.Generation != 2 || rig.queue.owesRetry() {
-				t.Fatalf("late delivery did not settle in generation 2: generation=%d, owes retry=%t", got.Generation, rig.queue.owesRetry())
+			if got := rig.issue(); got.Generation != 2 || got.ReadmittedSeq != todo.Revision ||
+				got.LastDispatchSeq != todo.Revision || rig.queue.owesRetry() {
+				t.Fatalf("late delivery moved the readmission at Todo %d or left a retry: %+v", todo.Revision, got)
 			}
 		})
 	}
@@ -188,21 +168,16 @@ func (b *gapStoppedRootBoard) WorkflowSnapshot(ctx context.Context, key string) 
 
 func TestAStoppedRootTakesAPersonsTodoAfterAMissingEdit(t *testing.T) {
 	t.Parallel()
-	for _, first := range []string{"listing", "delivery", "refused linked admission"} {
+	for _, first := range []string{"listing", "delivery"} {
 		t.Run(first, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			rig := newXPRig(t, xpShape{})
-			var parent string
-			if first == "refused linked admission" {
-				parent = "LEGION-541"
-				rig.board.put(parent, "in_progress", "", false)
-			}
-			if _, err := rig.pool.Exec(ctx, `update issues set parent = nullif($2, ''), handout_seq = last_dispatch_seq where key = $1`, xpRoot, parent); err != nil {
+			if _, err := rig.pool.Exec(ctx, `update issues set parent = null, handout_seq = last_dispatch_seq where key = $1`, xpRoot); err != nil {
 				t.Fatal(err)
 			}
-			rig.board.put(xpRoot, "in_progress", parent, true)
-			base := newReadmissionHistoryBoard(t, rig, false)
+			rig.board.put(xpRoot, "in_progress", "", true)
+			base := &rootReadmissionBoard{xpBoard: rig.board}
 			rig.w.dispatch, rig.queue.client = base, base
 			park := storeReadmissionHistoryMove(rig.board, "issue.updated", "backlog", gcPerson, []string{"status"}, nil)
 			rig.read(park)
@@ -213,38 +188,15 @@ func TestAStoppedRootTakesAPersonsTodoAfterAMissingEdit(t *testing.T) {
 			todo := storeReadmissionHistoryMove(rig.board, "issue.updated", "todo", gcPerson, []string{"status"}, nil)
 			person := report.TaskLifecycleActor{Kind: gcPerson.Kind, ID: gcPerson.ID}
 			board := &gapStoppedRootBoard{
-				gapReadmissionBoard: &gapReadmissionBoard{readmissionHistoryBoard: base, missing: edit.Revision},
+				gapReadmissionBoard: &gapReadmissionBoard{rootReadmissionBoard: base, missing: edit.Revision},
 				park: report.TaskLifecycleEvent{ID: park.Event, Seq: park.Revision, By: xpRoot, BySeq: park.Revision,
-					Status: "backlog", Cause: "backlog", Labeled: true, Actor: person, Parent: parent},
+					Status: "backlog", Cause: "backlog", Labeled: true, Actor: person},
 				todo: report.TaskLifecycleEvent{ID: todo.Event, Seq: todo.Revision, By: xpRoot, BySeq: park.Revision,
-					Status: "todo", Labeled: true, Actor: person, ClearsSeq: park.Revision, Parent: parent},
+					Status: "todo", Labeled: true, Actor: person, ClearsSeq: park.Revision},
 			}
 			rig.w.dispatch, rig.queue.client = board, board
-			if first == "refused linked admission" {
-				handlers := rig.queue.lifecycleHandlers
-				rig.queue.lifecycleHandlers = []intake.Handler{rig.w.engine}
-				err := rig.queue.reconcile(ctx, todo)
-				rig.queue.lifecycleHandlers = handlers
-				if err == nil || !strings.Contains(err.Error(), "the Todo did not readmit generation") {
-					t.Fatalf("the stop release must fail when admission refuses the Todo, got %v", err)
-				}
-				if got := rig.issue(); got.StoppedBy != xpRoot || got.Generation != 1 || got.LastDispatchSeq != park.Revision {
-					t.Fatalf("the refused admission changed the held root: %+v", got)
-				}
-				id := intake.DispatchEventID(todo.Event)
-				if applied, err := intake.Applied(ctx, rig.pool, "dispatch", []string{id}); err != nil || applied[id] {
-					t.Fatalf("the refused admission applied the Todo receipt: %v, %v", applied, err)
-				}
-			}
 			if first == "listing" {
-				rows, err := board.ListIssues(ctx, rig.w.dispatchProject, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := rig.w.reconcileTaskAdmission(ctx, rows, false); err != nil {
-					t.Fatal(err)
-				}
-				rig.settle()
+				reconcileRootListing(rig)
 			} else {
 				rig.read(todo)
 			}
@@ -254,6 +206,36 @@ func TestAStoppedRootTakesAPersonsTodoAfterAMissingEdit(t *testing.T) {
 			rig.read(todo)
 			if reads := board.ranges.Load(); reads != 0 || rig.queue.owesRetry() {
 				t.Fatalf("%s and repeat delivery read %d ranges and owe retry %t", first, reads, rig.queue.owesRetry())
+			}
+		})
+	}
+}
+
+func TestWorkflowReadmissionFiltersLinkedRoots(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, tree, parent string
+		bound              bool
+		parentChange       int64
+		keep               bool
+	}{
+		{name: "unlinked root", tree: xpRoot, parentChange: 3, keep: true},
+		{name: "local parent", tree: xpRoot, parent: xpParent},
+		{name: "task binding", tree: xpRoot, bound: true},
+		{name: "parent edited after close", tree: xpRoot, parentChange: 5},
+		{name: "bound child", tree: xpParent, parent: xpParent, bound: true, parentChange: 5, keep: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := &record.Issue{Key: xpRoot, Tree: tc.tree, Parent: record.ParentOf(tc.parent)}
+			receipt := &report.TaskReadmission{Close: &report.TaskLifecycleEventRef{ID: 7003, Seq: 4}, ParentChangeSeq: tc.parentChange}
+			shown := dispatch.WorkflowSnapshot{Issue: xpRoot, Lifecycle: &report.TaskLifecycle{CloseSeq: 4, Readmission: receipt}}
+			if tc.bound {
+				shown.Parent = &dispatch.WorkflowTaskReference{Issue: xpParent, TaskKey: "child"}
+			}
+			got := workflowReadmissionForIssue(shown, local)
+			if got.Lifecycle.CloseSeq != 4 || shown.Lifecycle.Readmission != receipt ||
+				(got.Lifecycle.Readmission != nil) != tc.keep {
+				t.Fatalf("kept receipt %t, want %t, or changed original lifecycle: %+v", got.Lifecycle.Readmission != nil, tc.keep, shown.Lifecycle)
 			}
 		})
 	}

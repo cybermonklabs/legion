@@ -1113,39 +1113,22 @@ func TestScratchDispatchDeliveredControllerTodoAfterVerifiedClose(t *testing.T) 
 
 func testScratchDispatchRootReadmission(t *testing.T, controller, missed bool) {
 	t.Helper()
-	const project = "LEGION"
 	ctx := t.Context()
-	board := startScratchDispatchOn(t, scratchDispatchOptions{})
-	issue := createScratchDispatchIssue(t, board.base, "legion")
-	setDispatchStatus(t, board.base, issue, "in_progress")
-	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue})
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
-	before, err := client.WorkflowSnapshot(ctx, issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, records := isolatedOutboxPool(t), record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	putOutboxIssue(t, pool, records, record.Issue{
-		Key: issue, Tree: issue, Project: project, Title: issue, HandedOver: true, Status: before.Status, DispatchStatus: before.Status,
-		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
-		Phase: phase.Verifying, Generation: 1, LastDispatchSeq: before.Revision, Rank: "U",
-	})
+	board, client, w, before := newScratchCloseRoot(t, false)
+	project, issue := before.Project, before.Issue
+	pool, records := w.pool, w.records
 	holdSlot(t, pool, issue)
 	openTree(t, pool, project, issue)
-	var events dispatch.Client = client
 	if missed {
-		events = unavailableCloseHistory{client}
+		w.dispatch = unavailableCloseHistory{client}
 	}
-	w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatch: events,
-		dispatchProject: project, projectID: "legion", log: quietLogger(), now: time.Now}
 	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	w.taskIssues = queue
-	w.admission = admit.New(records, engine, 1, project, w.log)
-	queue.lifecycleHandlers = admit.Handlers(records, project, engine, w.admission)
+	w.admission = admit.New(records, w.engine, 1, project, w.log)
+	queue.lifecycleHandlers = admit.Handlers(records, project, w.engine, w.admission)
 	closed, err := client.RequestClose(ctx, issue, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: before.Revision})
 	if err != nil || closed.Outcome != closedOutcome {
 		t.Fatalf("Dispatch close = %+v, %v", closed, err)
@@ -1201,8 +1184,15 @@ func testScratchDispatchRootReadmission(t *testing.T, controller, missed bool) {
 		return
 	}
 	if held, err := w.reopenedRootCloseWaits(ctx, after); err != nil || !held {
-		t.Fatalf("automatic close hold after readmission with event ranges unavailable: %t, error %v", held, err)
+		t.Fatalf("automatic close must wait for the architect with event ranges unavailable: hold %t, error %v", held, err)
 	}
+	legacy := after
+	legacy.Lifecycle = nil
+	w.dispatch = client
+	if held, err := w.reopenedRootCloseWaits(ctx, legacy); err != nil || held == controller {
+		t.Fatalf("automatic close hold without a receipt: %t, want %t, error %v", held, !controller, err)
+	}
+	w.dispatch = unavailableCloseHistory{client}
 	start := supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleArchitect), Project: "legion", Tree: issue, Issue: issue,
 		Role: claim.RoleArchitect, Generation: 2, ServingGeneration: 1, State: supervise.StateLaunching}
 	stored, err := client.IssueRow(ctx, issue)
@@ -1398,23 +1388,9 @@ func TestScratchDispatchMissedBoundChildCloseAndReadmission(t *testing.T) {
 func TestAnAutomaticRootCloseCannotFollowAReopenBeforeReadmission(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	const project = "LEGION"
-	board := startScratchDispatchOn(t, scratchDispatchOptions{})
-	issue := createScratchDispatchIssue(t, board.base, "legion")
-	setDispatchStatus(t, board.base, issue, "in_progress")
-	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue})
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
-	before, err := client.WorkflowSnapshot(ctx, issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, records := isolatedOutboxPool(t), record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	putOutboxIssue(t, pool, records, record.Issue{
-		Key: issue, Tree: issue, Project: project, Title: issue, HandedOver: true, Status: before.Status, DispatchStatus: before.Status,
-		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
-		Phase: phase.Verifying, Generation: 1, LastDispatchSeq: before.Revision, Rank: "U",
-	})
+	board, client, work, before := newScratchCloseRoot(t, false)
+	issue, project := before.Issue, before.Project
+	pool, records, engine := work.pool, work.records, work.engine
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return engine.CloseDelivered(ctx, tx, issue, before.Status)
 	}); err != nil {
@@ -1445,7 +1421,6 @@ func TestAnAutomaticRootCloseCannotFollowAReopenBeforeReadmission(t *testing.T) 
 	if err != nil || reopened.Status != "todo" || reopened.Revision <= closed.Revision {
 		t.Fatalf("Dispatch did not reopen the issue: %+v, %v", reopened, err)
 	}
-	work := &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: project, log: quietLogger()}
 	work.taskIssues = &taskIssueQueue{client: client}
 	if waiting, err := work.reopenedRootCloseWaits(ctx, reopened); err != nil || !waiting {
 		t.Fatalf("with the close and reopen both still in Dispatch history, the close guard = %t, %v; want a hold", waiting, err)

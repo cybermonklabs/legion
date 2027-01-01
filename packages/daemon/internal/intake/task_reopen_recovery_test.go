@@ -34,7 +34,7 @@ func TestTaskReopenRecoveryUsesTheAuthorizedEventBeforeLaterRosterRevision(t *te
 				}
 				return dispatch.EventPage{Events: tc.events}, nil
 			}
-			got, err := ReadTaskReopenRecovery(t.Context(), read, key, 15, 18, closeTime, "")
+			got, err := ReadTaskReopenRecovery(t.Context(), read, key, 15, 18, closeTime)
 			if !tc.ok {
 				if err == nil {
 					t.Fatalf("unavailable or unauthorized history produced proof: %+v", got)

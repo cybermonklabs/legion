@@ -35,7 +35,7 @@ func TestTaskReopenRecoveryFindsTheVerifiedCloseBeforeTheLocalCursor(t *testing.
 		}
 		return page, nil
 	}
-	got, err := ReadTaskReopenRecovery(t.Context(), read, key, 17, 19, closeTime, "")
+	got, err := ReadTaskReopenRecovery(t.Context(), read, key, 17, 19, closeTime)
 	if err != nil {
 		t.Fatalf("the closed metadata edit cannot replace the verified close: %v", err)
 	}

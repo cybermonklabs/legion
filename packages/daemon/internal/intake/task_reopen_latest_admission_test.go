@@ -42,7 +42,7 @@ func TestVerifiedCloseRecoveryUsesOnlyTheCurrentAuthorizedAdmission(t *testing.T
 				}
 				return dispatch.EventPage{Events: append([]json.RawMessage{closed, failed, firstPark, firstTodo}, tc.tail...), Last: tc.through}, nil
 			}
-			got, err := ReadTaskReopenRecovery(t.Context(), read, issue, 15, tc.through, closedAt, "")
+			got, err := ReadTaskReopenRecovery(t.Context(), read, issue, 15, tc.through, closedAt)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("recovery returned %+v, %v, want %q", got, err, tc.wantErr)
@@ -90,7 +90,7 @@ func TestVerifiedCloseRecoveryReadsPastTheDaemonsOwnTodo(t *testing.T) {
 				}
 				return dispatch.EventPage{Events: append([]json.RawMessage{closed, reopen}, tc.tail...), Last: tc.through}, nil
 			}
-			got, err := ReadTaskReopenRecovery(t.Context(), read, issue, 15, tc.through, closedAt, "")
+			got, err := ReadTaskReopenRecovery(t.Context(), read, issue, 15, tc.through, closedAt)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || errors.Is(err, ErrTaskReopenNotAdmitted) != tc.waits {
 					t.Fatalf("recovery returned %+v, %v, want %q (a wait for a person's todo: %t)", got, err, tc.wantErr, tc.waits)
