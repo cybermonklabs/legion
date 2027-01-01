@@ -16,6 +16,12 @@ const config = {
     code_owner_reviews: "shadow",
     deployments: "shadow",
   },
+  due: {
+    approval: 14_400_000,
+    answer: 14_400_000,
+    code_owner_review: 21_600_000,
+    deployment: 7_200_000,
+  },
 } as Partial<ProxyConfig> as ProxyConfig;
 const arrived = "2026-03-02T19:00:00Z";
 const decided = "2026-03-02T20:00:00Z";
