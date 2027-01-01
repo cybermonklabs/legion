@@ -7,6 +7,7 @@ import {
   type CapturedRead,
   consumedResponseOf,
   inHeadOrder,
+  type JsonObject,
   type JsonValue,
   jsonDiff,
   logicalReadProblems,
@@ -176,7 +177,7 @@ const bodies = new Map([
   [2, wrong],
 ]);
 
-const heads = [
+const heads: readonly JsonObject[] = [
   { commit: "a".repeat(40), pull_request: 12 },
   { commit: "b".repeat(40), pull_request: 7, repo: "acme/linked" },
   { commit: "c".repeat(40), pull_request: 7 },
