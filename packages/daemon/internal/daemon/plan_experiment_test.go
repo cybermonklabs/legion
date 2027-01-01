@@ -501,6 +501,9 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	r := newPersonHandoverRig(t, len(experimentTitles))
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
+	listener := httptest.NewServer(newNoticeListener())
+	t.Cleanup(listener.Close)
+	r.cfg.EnvoyURL = listener.URL
 	r.boot()
 	drawsInOrder := slices.ContainsFunc(experiments, func(declared config.Experiment) bool { return declared.Mode == config.ExperimentRandom })
 	issues := make([]drawnIssue, len(experimentTitles))
