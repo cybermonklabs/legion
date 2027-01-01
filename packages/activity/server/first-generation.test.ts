@@ -1,7 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { errorSchema, type Selection } from "../shared/contract";
 import { apiRoutes } from "../shared/routes";
 import {
@@ -16,9 +17,12 @@ import { withSelection } from "./selection";
 import type { Sources } from "./sources/types";
 import { superviseWriter } from "./writer-process";
 
-const temp = temporaryDirectories("activity-first-generation", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: each removal starts a process, and one after each row took seconds of the file's time.
+const tempRoot = temporaryDirectory("activity-first-generation", {
   root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
+const temp = (suffix?: string) => mkdtempSync(join(tempRoot, `${suffix ?? "row"}-`));
 
 const caller = { "Tailscale-User-Login": "reader@example.invalid" };
 const minute = 60_000;

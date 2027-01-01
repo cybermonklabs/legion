@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { replicaStatusUnavailable } from "../../../shared/contract";
 import { openModel, surfacePreparation } from "../../model";
@@ -27,9 +27,12 @@ import { origin } from "./test-origin";
 // These rows run the surface's own refresh, as the server registers it: the settings come from
 // the environment, git is the production wrapper around the git binary, and the remote is the
 // GitHub address, which the test's git configuration points at a small local repository.
-const temp = temporaryDirectories("activity-change-effect-refresh", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: each removal starts a process, and one after each row took seconds of the file's time.
+const tempRoot = temporaryDirectory("activity-change-effect-refresh", {
   root: memoryRoot({ need: 16 * 1024 * 1024 }),
 });
+const temp = (suffix?: string) => mkdtempSync(join(tempRoot, `${suffix ?? "row"}-`));
 const gitRowGuardMs = 40_000;
 const signal = new AbortController().signal;
 const empty: Sources = {

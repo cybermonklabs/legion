@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { apiRoutes } from "../../../shared/routes";
 import { callerHeader, createHandler } from "../../http";
 import { openModel, surfacePreparation } from "../../model";
@@ -281,9 +282,12 @@ test.each(["before", "after", "core"] as const)(
 );
 
 // A busy shared disk must not set the time of a row that writes SQLite files.
-const directories = temporaryDirectories("experiment-history-scope", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: each removal starts a process, and one after each row took seconds of the file's time.
+const directoriesRoot = temporaryDirectory("experiment-history-scope", {
   root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
+const directories = (suffix?: string) => mkdtempSync(join(directoriesRoot, `${suffix ?? "row"}-`));
 
 test.each([false, true])(
   "an earlier Experiment history refusal keeps newer served values (after progress: %s)",

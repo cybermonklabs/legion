@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { createHandler } from "./http";
 import { openModel } from "./model";
@@ -16,10 +17,14 @@ import { registerSurfaces } from "./surface-registry";
 import * as timeline from "./surfaces/timeline";
 
 // A busy shared disk must not set the time of a row that writes SQLite files.
-const temp = temporaryDirectories("activity-store-retry", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: each removal starts a process, and one after each row took seconds of the file's time.
+const tempRoot = temporaryDirectory("activity-store-retry", {
   root: memoryRoot({ need: 2 * 1024 * 1024 }),
 });
-const entries = temporaryDirectories("activity-store-retry-entry", { root: bunModuleRoot() });
+const temp = (suffix?: string) => mkdtempSync(join(tempRoot, `${suffix ?? "row"}-`));
+const entriesRoot = temporaryDirectory("activity-store-retry-entry", { root: bunModuleRoot() });
+const entries = (suffix?: string) => mkdtempSync(join(entriesRoot, `${suffix ?? "row"}-`));
 
 // A store whose door refuses the refresh's first query, as during a replica restart, then answers
 // every query with no rows.

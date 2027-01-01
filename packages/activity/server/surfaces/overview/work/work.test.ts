@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { pageSize } from "../../../../shared/contract";
 import { type ApiRoute, apiRoutes } from "../../../../shared/routes";
 import { createHandler } from "../../../http";
@@ -18,9 +19,12 @@ import { readWork, workMigrations, workRefresh, workSection } from "./index";
 import { openPrerequisites } from "./read";
 import { workCommentsSql, workLivesKeyedSql, workLivesSql, workSnapshotsSql } from "./source";
 
-const directory = temporaryDirectories("overview-work", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: each removal starts a process, and one after each row took seconds of the file's time.
+const directoryRoot = temporaryDirectory("overview-work", {
   root: memoryRoot({ need: 16 * 1024 * 1024 }),
 });
+const directory = (suffix?: string) => mkdtempSync(join(directoryRoot, `${suffix ?? "row"}-`));
 
 const from = Date.parse("2026-12-23T15:00:00Z");
 const to = Date.parse("2026-12-23T21:00:24.364Z");

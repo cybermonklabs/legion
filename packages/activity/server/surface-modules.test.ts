@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { mkdtempSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Selection } from "../shared/contract";
 import { apiRoutes } from "../shared/routes";
 import type { FirstRead } from "../web/src/surface";
@@ -16,7 +17,10 @@ import { loadSurfaceModules } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
 import * as timeline from "./surfaces/timeline";
 
-const directory = temporaryDirectories("activity-surfaces", { root: bunModuleRoot() });
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: each removal starts a process, and one after each row took seconds of the file's time.
+const directoryRoot = temporaryDirectory("activity-surfaces", { root: bunModuleRoot() });
+const directory = (suffix?: string) => mkdtempSync(join(directoryRoot, `${suffix ?? "row"}-`));
 
 test("a conventional surface appears in the built app without editing a list", async () => {
   const root = await directory();

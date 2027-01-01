@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { replicaStatusUnavailable } from "../../../shared/contract";
 import { apiRoutes } from "../../../shared/routes";
 import { callerHeader, createHandler } from "../../http";
@@ -63,9 +64,12 @@ const member: ExperimentMembership = {
 
 // The rows that use these directories migrate, publish and checkpoint SQLite files, so a busy
 // shared disk would set their time.
-const directories = temporaryDirectories("experiment-first-generation", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: each removal starts a process, and one after each row took seconds of the file's time.
+const directoriesRoot = temporaryDirectory("experiment-first-generation", {
   root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
+const directories = (suffix?: string) => mkdtempSync(join(directoriesRoot, `${suffix ?? "row"}-`));
 
 function sourcesFor(
   members: readonly ExperimentMembership[],

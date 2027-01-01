@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { openModel } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
@@ -9,9 +11,12 @@ import { visibleRepositoriesSql } from "../../sources/visibility";
 import { type Git, mirrorPath } from "./mirror";
 import { migrations, mirrorStep } from "./storage";
 
-const temp = temporaryDirectories("activity-change-effect-visibility", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: each removal starts a process, and one after each row took seconds of the file's time.
+const tempRoot = temporaryDirectory("activity-change-effect-visibility", {
   root: memoryRoot({ need: 1024 * 1024 }),
 });
+const temp = (suffix?: string) => mkdtempSync(join(tempRoot, `${suffix ?? "row"}-`));
 const signal = new AbortController().signal;
 const minute = 60_000;
 const day = 24 * 60 * minute;

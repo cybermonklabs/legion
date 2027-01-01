@@ -1,9 +1,10 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { apiRoutes } from "../../../shared/routes";
 import { createHandler } from "../../http";
@@ -19,9 +20,12 @@ import { migrations, mirrorReader, mirrorStep, type Window, writeMirror } from "
 import { origin as makeOrigin } from "./test-origin";
 
 // Each row clones and fetches a small repository and publishes a SQLite file.
-const temp = temporaryDirectories("activity-change-effect-mirror", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: each removal starts a process, and one after each row took seconds of the file's time.
+const tempRoot = temporaryDirectory("activity-change-effect-mirror", {
   root: memoryRoot({ need: 16 * 1024 * 1024 }),
 });
+const temp = (suffix?: string) => mkdtempSync(join(tempRoot, `${suffix ?? "row"}-`));
 // A row that builds a repository and refreshes its mirror starts dozens of Git processes; on a
 // loaded machine that took several times the command's 5 s guard, so the guard is twice the
 // slowest time seen.

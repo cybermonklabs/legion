@@ -1,8 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { pageSize } from "../../../shared/contract";
 import { apiRoutes } from "../../../shared/routes";
 import { timelinePageSchema, timelineSchema } from "../../../shared/timeline";
@@ -14,9 +15,12 @@ import { routes } from "./index";
 import { migrations, planTimelinePart, refresh, timelineSurface } from "./storage";
 import { preparedTargets } from "./target-work";
 
-const directories = temporaryDirectories("activity-timeline-parts", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: each removal starts a process, and one after each row took seconds of the file's time.
+const directoriesRoot = temporaryDirectory("activity-timeline-parts", {
   root: memoryRoot({ need: 8 * 1024 * 1024 }),
 });
+const directories = (suffix?: string) => mkdtempSync(join(directoriesRoot, `${suffix ?? "row"}-`));
 const hour = 3_600_000;
 const day = 24 * hour;
 const start = Date.UTC(2026, 11, 20);

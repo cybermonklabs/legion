@@ -1,8 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { start } from "./index";
 import { processRow } from "./process-row";
@@ -19,9 +23,12 @@ import * as warm from "./warm";
 const chunk = 8 * 1024 * 1024;
 // A busy shared disk must not set the time of a row that writes SQLite files. The rows keep up to
 // three chunks under the root at once; the need is twice that, rounded up to a power of two.
-const temp = temporaryDirectories("activity-warm", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: each removal starts a process, and one after each row took seconds of the file's time.
+const tempRoot = temporaryDirectory("activity-warm", {
   root: memoryRoot({ need: 8 * chunk }),
 });
+const temp = (suffix?: string) => mkdtempSync(join(tempRoot, `${suffix ?? "row"}-`));
 const _entries = temporaryDirectories("activity-warm-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 

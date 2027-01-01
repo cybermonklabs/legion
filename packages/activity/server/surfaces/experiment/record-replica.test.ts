@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { eventReplicaStatusSources, replicaStatusUnavailable } from "../../../shared/contract";
 import { type RefreshStep, surfacePreparation } from "../../model/surface-steps";
 import { withSelection } from "../../selection";
@@ -18,9 +19,12 @@ import { recordRefresh, recordSurface } from "./record";
 import { fakeReader } from "./record.fixture";
 
 // A busy shared disk must not set the time of a row that writes SQLite files.
-const directories = temporaryDirectories("activity-record-replica", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: each removal starts a process, and one after each row took seconds of the file's time.
+const directoriesRoot = temporaryDirectory("activity-record-replica", {
   root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
+const directories = (suffix?: string) => mkdtempSync(join(directoriesRoot, `${suffix ?? "row"}-`));
 const hour = 3_600_000;
 /** The cut of the `n`th refresh, counted from 0: each is read 1 ms after the one before. */
 const cut = (n: number) => ({ from: 0, to: 3 * hour, observedAt: 4 * hour + n });
