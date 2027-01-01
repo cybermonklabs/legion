@@ -67,7 +67,8 @@ What the daemon's own messages do without `role_service` in its `legion.yaml`:
   Look at the Envoy listener and at its NATS server; for `error_401` at the daemon's token, and for `error_421` at the address the daemon has for the listener.
 
   A row that a project release holds waits unrun until the daemon's next boot and spends no attempt, and nothing ends it while the release holds it ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
-  At that boot, a row for a role the release stopped and the boot starts again waits for that start until its session holds the role again; the hour cannot end it while that start is coming, and then runs from that session's ready.
+  At that boot, a row for a role the release stopped and the boot starts again, or for a root architect whose issue's task custody holds it and whose task the roster's next launch runs on it, waits for that start until its session holds the role again; the hour cannot end it while that start is coming, and then runs from that session's ready.
+  A row for such an architect whose start only Dispatch, admission or a task import of its issue that the daemon has still to finish can tell, as the release's forecast decides it, waits for no start.
   A row for any other role is counted from its making or from the role's last ready, as above, the release's time counting toward its hour, so one whose hour passed during the release goes out after the boot, and ends once an attempt finds no holder or is refused.
   Each attempt that finds no holder costs a `404` from Envoy and a WARN request line naming the outcome `role_no_source_session`;
 

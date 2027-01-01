@@ -458,6 +458,7 @@ var silentRefusals = []string{
 	"store Store.Resume",
 	"store Store.StartKeptPod",
 	"store Store.StartProjectRelease",
+	"store Store.StartProjectReleaseIn",
 	"store Store.TakeProject",
 }
 

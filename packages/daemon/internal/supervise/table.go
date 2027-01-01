@@ -231,7 +231,22 @@ type RequestSpawn struct {
 	Unfinished             bool
 	UnfinishedGeneration   *uint64
 	Place                  *wakepace.Place
+	ReleaseStart           *ReleaseStart
 }
+
+// ReleaseStart identifies the stopped process and outbox row of a release restart.
+type ReleaseStart struct {
+	Generation uint64
+	Row        int64
+}
+
+func (r ReleaseStart) Holds(c Claim) bool {
+	return c.State == StateQueued && c.treeRoot() &&
+		(r.Generation == 0 || c.ReleaseGeneration() == r.Generation) &&
+		r.Row > c.StoppedStartRow && r.Row >= c.LastStartRow
+}
+
+const releaseStartDroppedLine = "supervise: the release restart no longer holds its stopped claim; finished without acting"
 
 type RequestRegister struct {
 	Claim          claim.Token
@@ -1993,7 +2008,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			}
 		}
 	}
-	if !spawn.Exempt {
+	if !spawn.Exempt && spawn.ReleaseStart == nil {
 		if err := m.stopHeldStart("spawn"); err != nil {
 			return err
 		}
@@ -2020,7 +2035,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()
 	admitted := m.takingReadmission(spawn.Readmission)
-	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{liftsStop: spawn.Exempt}, func() {
+	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{liftsStop: spawn.Exempt, release: spawn.ReleaseStart}, func() {
 		if admitted != nil {
 			admitted()
 		}
@@ -2042,6 +2057,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 		m.claim.SessionRun.WorkerImage = image
 	}
 	m.claim.Session, m.claim.SessionFile = r.Session, r.SessionFile
+	m.claim.ProjectReleaseStopped = false
 	m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, m.claim.SessionRun.Profile, runtime.LegacyRoleProfile)
 	m.registeredPods.add(locatorPod(m.claim.Locator))
 	m.claim.AgentResumeGeneration = 0

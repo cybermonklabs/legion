@@ -56,7 +56,10 @@ func (s launchGatedStore) AdmitClaim(ctx context.Context, c supervise.Claim) (su
 	return s.Store.AdmitClaim(ctx, c)
 }
 
-func acceptanceArchitectInWorkflow(ctx context.Context, client dispatch.Client, issue record.Issue) (bool, error) {
+func releasedArchitectInWorkflow(ctx context.Context, client dispatch.Client, issue record.Issue) (bool, error) {
+	if client == nil {
+		return false, fmt.Errorf("read Dispatch before resuming the architect of %s: the daemon has no Dispatch client", issue.Key)
+	}
 	current, err := client.IssueRow(ctx, issue.Key)
 	var refusal *dispatch.Error
 	switch {
@@ -90,12 +93,16 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if issue.StoppedBy != "" {
 		return fmt.Errorf("the architect of %s is stopped by %s: %w", c.Issue, issue.StoppedBy, supervise.ErrLaunchWaits)
 	}
-	if record.HeldAcceptanceArchitect(*issue, c.Role) {
-		active, err := acceptanceArchitectInWorkflow(ctx, w.dispatch, *issue)
+	releaseRestart := c.ReleaseStoppedRoot() && c.State == supervise.StateLaunching && record.InWorkflow(*issue)
+	if releaseRestart || record.HeldAcceptanceArchitect(*issue, c.Role) {
+		active, err := releasedArchitectInWorkflow(ctx, w.dispatch, *issue)
 		if err != nil {
 			return fmt.Errorf("resume the architect of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 		}
 		if !active {
+			if releaseRestart {
+				return supervise.ErrReleasedArchitectLeft
+			}
 			return fmt.Errorf("Dispatch shows %s outside the workflow: %w", c.Issue, supervise.ErrLaunchWaits)
 		}
 	}

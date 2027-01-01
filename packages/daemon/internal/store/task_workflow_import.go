@@ -13,10 +13,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -591,12 +593,25 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 	return live, nil
 }
 
+const owedTaskContinuations = `(select c.issue, c.run, c.legacy, c.request,
+	row_number() over (partition by c.issue order by c.captured_at, c.run) as place
+	from task_workflow_continuations c where c.receipt is null)`
+
+const taskWorkflowImportStageColumns = `r.import_id::text, r.generation, r.tasks, coalesce(c.legacy, r.legacy),
+	r.payload, r.imported_at is not null, coalesce(c.run::text, ''), c.request`
+
+func scanTaskWorkflowImportStage(row pgx.Row) (TaskWorkflowImportStage, error) {
+	var stage TaskWorkflowImportStage
+	err := row.Scan(&stage.ID, &stage.Generation, &stage.Tasks, &stage.Legacy, &stage.Payload, &stage.Imported,
+		&stage.PendingRun, &stage.PendingRequest)
+	return stage, err
+}
+
 func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (TaskWorkflowImportStage, error) {
 	return ReadOnly(ctx, pool, "read the staged task workflow", func(ctx context.Context, tx pgx.Tx) (TaskWorkflowImportStage, error) {
-		var stage TaskWorkflowImportStage
-		err := tx.QueryRow(ctx, `select import_id::text, generation, tasks, legacy, payload, imported_at is not null,
-			coalesce(pending_run::text, ''), pending_request from task_workflow_recovery where issue = $1`, issue).
-			Scan(&stage.ID, &stage.Generation, &stage.Tasks, &stage.Legacy, &stage.Payload, &stage.Imported, &stage.PendingRun, &stage.PendingRequest)
+		stage, err := scanTaskWorkflowImportStage(tx.QueryRow(ctx, `select `+taskWorkflowImportStageColumns+`
+			from task_workflow_recovery r left join `+owedTaskContinuations+` c on c.issue = r.issue and c.place = 1
+			where r.issue = $1`, issue))
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = nil
 		}
@@ -604,11 +619,30 @@ func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (Tas
 	})
 }
 
+// PendingTaskImportsForClaim reads unsettled stages that captured a process of the claim on session.
+func PendingTaskImportsForClaim(ctx context.Context, pool TxPool, issue string, token claim.Token, session string) ([]TaskWorkflowImportStage, error) {
+	return ReadOnly(ctx, pool, "read unsettled task import for the retained process", func(ctx context.Context, tx pgx.Tx) ([]TaskWorkflowImportStage, error) {
+		rows, err := tx.Query(ctx, `select `+taskWorkflowImportStageColumns+`
+			from task_workflow_recovery r
+			left join `+owedTaskContinuations+` c on c.issue = r.issue
+			where r.issue = $1 and (r.imported_at is null or c.run is not null)
+			and coalesce(c.legacy, r.legacy)->'claims' @> jsonb_build_array(
+				jsonb_build_object('token', $2::text, 'session', $3::text))
+			order by c.place`, issue, token, session)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (TaskWorkflowImportStage, error) {
+			return scanTaskWorkflowImportStage(row)
+		})
+	})
+}
+
 func (s *Store) PendingTaskWorkflowImports(ctx context.Context, project string) ([]string, error) {
 	return ReadOnly(ctx, s.pool, "read issues still owing task import or a report receipt", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select issue from task_workflow_imports i where project = $1 and
 			(imported_at is null or exists (select 1 from task_workflow_import_reports r where r.issue = i.issue and r.receipt is null)
-				or exists (select from task_workflow_continuations c where c.issue = i.issue and c.receipt is null))
+				or exists (select from `+owedTaskContinuations+` c where c.issue = i.issue))
 			order by issue`, project)
 		if err != nil {
 			return nil, err
@@ -702,39 +736,57 @@ type ImportedTaskProcess struct {
 	Session    string
 	Generation uint64
 	DeliveryID string
+	ReleaseEnd ReleaseEnd
 }
 
-func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id string, receipt json.RawMessage, processes []ImportedTaskProcess, opened ...LegacyTaskRun) error {
-	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+// CompleteTaskWorkflowImportCustody completes the staged import, and returns the custody it wrote for each captured
+// process, in the order of processes.
+func CompleteTaskWorkflowImportCustody(ctx context.Context, pool TxPool, issue, id string, receipt json.RawMessage, processes []ImportedTaskProcess,
+	opened ...LegacyTaskRun) ([]CapturedProcessCustody, error) {
+	var written []CapturedProcessCustody
+	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		written = make([]CapturedProcessCustody, 0, len(processes))
 		for _, run := range opened {
 			if err := openImportedUncountedRun(ctx, tx, issue, run); err != nil {
 				return err
 			}
 		}
 		for _, p := range processes {
-			if _, err := tx.Exec(ctx, `insert into task_agent_launches
-				(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
-				values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7,
-					coalesce((select generation from claims where token = $6 and issue = $1 and session = $7 and generation = $8
-						and locator is not null), 0), $9::uuid,
-					(select locator from claims where token = $6 and issue = $1 and session = $7 and generation = $8))
-				on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, p.Launch, p.BindingID,
-				p.Claim, p.Session, int64(p.Generation), p.TeamRun); err != nil {
+			custody, _, err := capturedProcessCustody(ctx, tx, p)
+			if err != nil {
 				return err
 			}
-			if p.DeliveryID != "" {
-				launch := storedTaskLaunch{DeliveryID: p.DeliveryID, TaskLaunch: p.TaskLaunch, TaskLaunchProof: p.TaskLaunchProof}
-				if _, err := tx.Exec(ctx, `update pending_task_deliveries set task_launch = $3::jsonb
-					where claim_token = $1 and delivery_id = $2 and confirmed_at is null and task_launch is null`,
-					p.Claim, p.DeliveryID, launch); err != nil {
-					return err
-				}
+			written = append(written, custody)
+			switch custody {
+			case CapturedProcessClosed:
+				continue
+			case CapturedProcessHeld:
+				_, err = tx.Exec(ctx, `insert into task_agent_launches
+					(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
+					values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7,
+						coalesce((select generation from claims where token = $6 and issue = $1 and session = $7 and generation = $8
+							and locator is not null), 0), $9::uuid,
+						(select locator from claims where token = $6 and issue = $1 and session = $7 and generation = $8))
+					on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID,
+					p.Claim, p.Session, int64(p.Generation), p.TeamRun)
+			default:
+				err = endCapturedProcess(ctx, tx, p, custody)
+			}
+			if err != nil {
+				return err
+			}
+			if err := bindImportedTaskDelivery(ctx, tx, p, custody); err != nil {
+				return err
 			}
 		}
 		_, err := tx.Exec(ctx, `update task_workflow_imports set imported_at = clock_timestamp(), receipt = $3::jsonb
 			where issue = $1 and import_id = $2::uuid and imported_at is null`, issue, id, receipt)
 		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return written, nil
 }
 
 type legacyImportStep struct {
@@ -1206,7 +1258,7 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		var legacy, tasks, payload json.RawMessage
 		var issueGeneration int64
 		err := tx.QueryRow(ctx, `select r.legacy, r.tasks,
-			case when r.pending_run is null then r.payload end, r.generation
+			case when not exists (select from `+owedTaskContinuations+` c where c.issue = r.issue) then r.payload end, r.generation
 			from task_workflow_imports i join task_workflow_recovery r using (issue) where i.issue = $1 for update of i`, issue).
 			Scan(&legacy, &tasks, &payload, &issueGeneration)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1541,8 +1593,11 @@ func KeepTaskContinuation(ctx context.Context, pool TxPool, issue string, stage 
 }
 
 // CompleteTaskContinuation binds the existing process to the continued attempt and records its receipt atomically.
-func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, p *ImportedTaskProcess, receipt json.RawMessage) error {
-	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, p *ImportedTaskProcess,
+	receipt json.RawMessage) (CapturedProcessCustody, error) {
+	var custody CapturedProcessCustody
+	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		custody = CapturedProcessHeld
 		var same bool
 		err := tx.QueryRow(ctx, `update task_workflow_continuations c set receipt = coalesce(c.receipt, $5::jsonb)
 			from task_workflow_imports i where i.issue = $1 and i.import_id = $2::uuid and c.issue = i.issue
@@ -1560,22 +1615,285 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 		if p.Attempt != stage.PendingRun || p.Issue != issue || p.Generation != p.Launch {
 			return ErrTaskWorkflowImportSourceChanged
 		}
-		tag, err := tx.Exec(ctx, `insert into task_agent_launches as kept
-			(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
-			select $1, $2, $3::uuid, $4, $5::uuid, $6, $7, $4, $8::uuid, c.locator
-			from claims c join task_issue_custody t on t.issue = c.issue and t.team_run = $8::uuid
-			where c.issue = $1 and c.token = $6 and c.session = $7 and c.generation = $4
-			and not exists (select from task_agent_launches active where active.issue = $1 and active.attempt <> $3::uuid
-				and active.ended_at is null and (active.task_key = $2 or active.claim_token = $6 and active.process_generation = $4))
-			on conflict (issue, attempt, launch) do update set binding_id = kept.binding_id
-			where (kept.task_key, kept.binding_id, kept.claim_token, kept.session, kept.process_generation, kept.team_run)
-				= ($2, $5::uuid, $6, $7, $4, $8::uuid)`, issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID, p.Claim, p.Session, p.TeamRun)
+		var row *capturedClaimRow
+		custody, row, err = capturedProcessCustody(ctx, tx, *p)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() != 1 {
+		if row == nil {
 			return ErrTaskWorkflowImportSourceChanged
 		}
-		return nil
+		switch custody {
+		case CapturedProcessClosed:
+			return nil
+		case CapturedProcessHeld:
+			held, locator := *p, row.locator
+			if row.generation != p.Generation {
+				held.Generation, locator = 0, nil
+			}
+			err = bindImportedTaskProcess(ctx, tx, held, locator, nil)
+		default:
+			err = endCapturedProcess(ctx, tx, *p, custody)
+		}
+		if err != nil || custody != CapturedProcessEnded {
+			return err
+		}
+		return bindImportedTaskDelivery(ctx, tx, *p, custody)
 	})
+	if err != nil {
+		return 0, err
+	}
+	return custody, nil
+}
+
+// CapturedProcessCustody is what a staged task import writes for a process it captured, read against the process's
+// claim.
+type CapturedProcessCustody uint8
+
+const (
+	// CapturedProcessHeld: the claim may still hold the captured process, or runs or launches its session again, so the
+	// import binds the captured launch to the claim's process of the captured generation, or holds it for the claim.
+	CapturedProcessHeld CapturedProcessCustody = iota
+	// CapturedProcessEnded: a release ended the captured process, at ReleaseEnd.At.
+	CapturedProcessEnded
+	// CapturedProcessMoved: the claim moved on from the captured process, to another session, an earlier generation or
+	// a later one that Answers does not count, so the captured process ended and the claim's own launch goes on.
+	CapturedProcessMoved
+	// CapturedProcessWaits: only a release can end the captured process, and no release's evidence ends it yet. The
+	// old process may still run on the kept session.
+	CapturedProcessWaits
+	// CapturedProcessClosed: the claim is over, since its issue left the workflow, so the import writes no custody of
+	// the captured process and binds none of its deliveries, and settles.
+	CapturedProcessClosed
+)
+
+// CapturedClaim is what a staged task import reads of the claim of a process it captured.
+type CapturedClaim struct {
+	Session        string
+	Generation     uint64
+	TreeArchitect  bool
+	Queued         bool
+	Launching      bool
+	ReleaseStopped bool
+	Located        bool
+	Over           bool
+	RelaunchOwed   bool
+}
+
+// CapturedClaimOf reads a supervised claim as a staged task import reads its stored row.
+func CapturedClaimOf(c supervise.Claim) CapturedClaim {
+	return CapturedClaim{Session: c.Session, Generation: c.Generation, TreeArchitect: claim.IsTreeArchitect(c.Role, c.Issue, c.Tree),
+		Queued: c.State == supervise.StateQueued, Launching: c.State == supervise.StateLaunching, ReleaseStopped: c.ProjectReleaseStopped,
+		Located: c.Locator != nil, Over: c.Over, RelaunchOwed: c.BootRelaunchOwed}
+}
+
+// ReleaseEnd is what the project releases after a captured process's launch say of its end: Stop, the end the first
+// release that started after the launch and lists the claim on the captured session recorded for it, where a release
+// that recorded another end, which left the process running, gives way to the next release that lists the claim; and
+// At, when a boot ended that release, or a later one, after it deleted the issue's Sandbox. A later release's deletion
+// counts where both releases recorded one cluster and namespace and the first read the issue's Sandbox there, since a
+// Sandbox is named for its issue, and never where the first read it there and the later recorded another, which
+// deleted another Sandbox of the issue. Where either recorded none, or the first read no Sandbox of the issue, it
+// counts only where no role of the issue started after the first release, since such a start may have made a Sandbox of
+// the issue on another cluster.
+type ReleaseEnd struct {
+	Stop ReleaseStop
+	At   *time.Time
+}
+
+// ReleaseStop is the end a release recorded for a claim it lists.
+type ReleaseStop uint8
+
+const (
+	// ReleaseStopNone: no release after the launch lists the claim.
+	ReleaseStopNone ReleaseStop = iota
+	// ReleaseStopRelease: the release's own stop, or no recorded end (the release was interrupted or could not read
+	// its claims).
+	ReleaseStopRelease
+	// ReleaseStopQueued: the claim queued with no release mark. A release that leaves an issue's Sandbox gives the
+	// claims that ran there the daemon's stop, which clears the release's mark, so it records them so.
+	ReleaseStopQueued
+	// ReleaseStopOther: any other end. The release did not stop the claim's process.
+	ReleaseStopOther
+)
+
+func (c CapturedClaim) released() bool {
+	return c.Queued && c.ReleaseStopped && !c.Located
+}
+
+// Answers says the claim still answers for a captured process: it is on the captured session, at the captured
+// generation or at a later one where it still works that session: with no release's mark, a process of the session
+// runs or launches again, or a boot or a pause owes the session a start; or, with no process, a refused release restart
+// gave it the generation. A claim that does not answer moved on from the captured process.
+func (c CapturedClaim) Answers(p ImportedTaskProcess) bool {
+	return c.Session == p.Session && (c.Generation == p.Generation || c.Generation > p.Generation && (c.released() || c.resumed()))
+}
+
+func (c CapturedClaim) resumed() bool {
+	return !c.ReleaseStopped && (c.Launching || c.Located && !c.Queued || c.Queued && c.RelaunchOwed && !c.Located)
+}
+
+// ReadsReleaseEnd says a release's evidence decides the end of a captured process the claim answers for: the claim is
+// its tree's architect, which a release restarts, and holds a release's mark or no process.
+func (c CapturedClaim) ReadsReleaseEnd() bool {
+	return c.TreeArchitect && (c.ReleaseStopped || c.Queued && !c.Located)
+}
+
+func (c CapturedClaim) stoppedBy(stop ReleaseStop) bool {
+	if !c.Queued || c.Located {
+		return false
+	}
+	switch stop {
+	case ReleaseStopRelease:
+		return c.ReleaseStopped
+	case ReleaseStopQueued:
+		return !c.ReleaseStopped
+	}
+	return false
+}
+
+// Custody classifies a captured process against its claim and the releases' evidence. It is the one rule of the
+// import's pending check, of its read of a release's evidence and of both completions, which apply it to the claim
+// row they hold locked. An over claim whose process only a release could end closes it. A release's evidence ends the
+// process only while the claim stands as the recorded stop left it: queued with no process, and marked by the release
+// exactly where the release's own stop ended it.
+func (c CapturedClaim) Custody(p ImportedTaskProcess, end ReleaseEnd) CapturedProcessCustody {
+	switch {
+	case !c.Answers(p):
+		return CapturedProcessMoved
+	case !c.ReadsReleaseEnd(), end.Stop == ReleaseStopNone && !c.ReleaseStopped:
+		return CapturedProcessHeld
+	case c.Over:
+		return CapturedProcessClosed
+	case end.At != nil && c.stoppedBy(end.Stop):
+		return CapturedProcessEnded
+	}
+	return CapturedProcessWaits
+}
+
+type capturedClaimRow struct {
+	generation uint64
+	locator    []byte
+}
+
+func capturedProcessCustody(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess) (CapturedProcessCustody, *capturedClaimRow, error) {
+	var (
+		held        supervise.Claim
+		generation  int64
+		role, state string
+		locator     []byte
+	)
+	err := tx.QueryRow(ctx, `select c.session, c.generation, c.role, c.issue, c.tree, c.state, c.release_stopped, c.locator,
+		c.over is not false, c.boot_relaunch_owed from claims c where c.issue = $1 and c.token = $2 for update`, p.Issue, p.Claim).
+		Scan(&held.Session, &generation, &role, &held.Issue, &held.Tree, &state, &held.ProjectReleaseStopped, &locator, &held.Over,
+			&held.BootRelaunchOwed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CapturedProcessHeld, nil, nil
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	held.Generation, held.Role, held.State = uint64(generation), claim.Role(role), supervise.ClaimState(state)
+	c := CapturedClaimOf(held)
+	c.Located = locator != nil
+	if c.Queued && !c.Located && !c.RelaunchOwed {
+		if c.RelaunchOwed, err = owedReleaseRestart(ctx, tx, p.Issue, p.Claim); err != nil {
+			return 0, nil, err
+		}
+	}
+	return c.Custody(p, p.ReleaseEnd), &capturedClaimRow{generation: held.Generation, locator: locator}, nil
+}
+
+func owedReleaseRestart(ctx context.Context, tx pgx.Tx, issue, token string) (bool, error) {
+	var owed bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox o where o.kind = 'supervise' and o.issue = $1
+		and o.payload->>'op' = 'start' and o.payload->>'ruleResume' = 'true'
+		and coalesce(nullif(o.payload->>'claim', ''),
+			'legion-' || lower(o.project) || '-' || lower(o.issue) || '-' || coalesce(o.payload->>'role', '')) = $2)`,
+		issue, token).Scan(&owed); err != nil {
+		return false, fmt.Errorf("read the release restart owed to claim %s: %w", token, err)
+	}
+	return owed, nil
+}
+
+func endCapturedProcess(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess, custody CapturedProcessCustody) error {
+	switch custody {
+	case CapturedProcessEnded:
+		return bindImportedTaskProcess(ctx, tx, p, nil, p.ReleaseEnd.At)
+	case CapturedProcessMoved:
+		return writtenImportedTaskProcess(tx.Exec(ctx, `insert into task_agent_launches as kept
+			(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, ended_at)
+			values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7, $9, $8::uuid, clock_timestamp())
+			on conflict (issue, attempt, launch) do update set ended_at = coalesce(kept.ended_at, excluded.ended_at)
+			where (kept.task_key, kept.binding_id, kept.claim_token, kept.session, kept.process_generation, kept.team_run)
+				= ($2, $5::uuid, $6, $7, $9, $8::uuid)`,
+			p.Issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID, p.Claim, p.Session, p.TeamRun, int64(p.Generation)))
+	}
+	return fmt.Errorf("%w: the claim %s no longer lets the import end its captured process at generation %d",
+		ErrTaskWorkflowImportSourceChanged, p.Claim, p.Generation)
+}
+
+func bindImportedTaskProcess(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess, locator []byte, ended *time.Time) error {
+	return writtenImportedTaskProcess(tx.Exec(ctx, `insert into task_agent_launches as kept
+		(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator, ended_at)
+		select $1, $2, $3::uuid, $4, $5::uuid, $6, $7, $10, $8::uuid, $11::jsonb, $9::timestamptz
+		from task_issue_custody t where t.issue = $1 and t.team_run = $8::uuid
+		and not exists (select from task_agent_launches active where active.issue = $1 and active.attempt <> $3::uuid
+			and active.ended_at is null and (active.task_key = $2 or active.claim_token = $6 and active.process_generation = $10))
+		on conflict (issue, attempt, launch) do update set ended_at = coalesce(kept.ended_at, excluded.ended_at)
+		where (kept.task_key, kept.binding_id, kept.claim_token, kept.session, kept.process_generation, kept.team_run)
+			= ($2, $5::uuid, $6, $7, $10, $8::uuid)`,
+		p.Issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID, p.Claim, p.Session, p.TeamRun, ended, int64(p.Generation), locator))
+}
+
+func writtenImportedTaskProcess(tag pgconn.CommandTag, err error) error {
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrTaskWorkflowImportSourceChanged
+	}
+	return nil
+}
+
+func bindImportedTaskDelivery(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess, custody CapturedProcessCustody) error {
+	if p.DeliveryID == "" {
+		return nil
+	}
+	launch := storedTaskLaunch{DeliveryID: p.DeliveryID, TaskLaunch: p.TaskLaunch, TaskLaunchProof: p.TaskLaunchProof}
+	_, err := tx.Exec(ctx, `update pending_task_deliveries set task_launch = $3::jsonb
+		where claim_token = $1 and delivery_id = $2 and (confirmed_at is null or $4) and task_launch is null`,
+		p.Claim, p.DeliveryID, launch, custody == CapturedProcessEnded)
+	return err
+}
+
+// IssueStartedAfterTx says a claim of the issue may have started a process after at: one of its launches has no start
+// mark (the source's launch-started event) at or before at. The mark is written at or after the start, so a launch
+// whose mark is late or not yet written counts as a start after at.
+func IssueStartedAfterTx(ctx context.Context, tx pgx.Tx, issue, source string, at time.Time) (bool, error) {
+	var started bool
+	err := tx.QueryRow(ctx, `select exists (select from claims c join claim_launches l on l.claim = c.token
+		where c.issue = $1 and not exists (select from processed_events e where e.source = $2
+			and e.event_id = 'launch-started:' || l.claim || ':' || l.generation::text and e.processed_at <= $3))`,
+		issue, source, at).Scan(&started)
+	if err != nil {
+		return false, fmt.Errorf("read the starts of the claims of %s after %s: %w", issue, at.UTC().Format(time.RFC3339Nano), err)
+	}
+	return started, nil
+}
+
+// ProjectReleasesAfterLaunchTx reads the project's releases that started at or after the start mark of a launch (the
+// source's event launchEvent), oldest first. A launch with no mark has none.
+func ProjectReleasesAfterLaunchTx(ctx context.Context, tx pgx.Tx, project, source, launchEvent string) ([]ProjectRelease, error) {
+	rows, err := tx.Query(ctx, `select `+projectReleaseColumns+` from project_releases
+		where project = $1 and started_at >= (select processed_at from processed_events where source = $2 and event_id = $3)
+		order by id`, project, source, launchEvent)
+	if err != nil {
+		return nil, fmt.Errorf("read the project releases of %s after launch %s: %w", project, launchEvent, err)
+	}
+	releases, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ProjectRelease, error) { return scanProjectRelease(row) })
+	if err != nil {
+		return nil, fmt.Errorf("read the project releases of %s after launch %s: %w", project, launchEvent, err)
+	}
+	return releases, nil
 }

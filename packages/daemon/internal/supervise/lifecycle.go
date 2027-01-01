@@ -66,6 +66,7 @@ type reviveSession struct {
 	// an asked fresh session or an exempt spawn is a start written after the stop.
 	liftsStop      bool
 	retryAdmission bool
+	release        *ReleaseStart
 }
 
 func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, session reviveSession, admitted func()) error {
@@ -84,11 +85,21 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		m.reviveAfterWindow(until, request, exempt, requested, start, session, admitted)
 		return nil
 	}
+	var release *releaseRow
+	if session.release != nil {
+		if err := m.releaseRestartCustody(ctx); err != nil {
+			return m.yieldReleaseRestart(ctx, err, func(_ context.Context, err error) error { return err }, nil)
+		}
+		release = &releaseRow{row: session.release.Row, before: m.claim.LastStartRow}
+	}
 	if err := m.writeCarried(ctx); err != nil {
 		return err
 	}
 	c := m.stored()
 	c.Start = start.kept()
+	if release != nil {
+		c.LastStartRow = max(c.LastStartRow, release.row)
+	}
 	held := m.claim.SessionAgent
 	var abandoned AbandonedSession
 	if leave {
@@ -126,6 +137,9 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	}
 	m.confirmWork(c.WorkAdvance)
 	m.rowState, m.claim.Over = bound.State, bound.Over
+	if release != nil {
+		m.claim.LastStartRow = c.LastStartRow
+	}
 	m.settleOwedWrite(ctx, "AdmitClaim")
 	m.recorded(ctx, nil)
 	if m.claim.Tree != bound.Tree {
@@ -154,7 +168,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if admitted != nil {
 		admitted()
 	}
-	return m.launchAfter(ctx, false, exempt, requested, place, noEnd)
+	return m.launchFor(ctx, false, exempt, requested, place, noEnd, release, release != nil)
 }
 
 func (c Claim) SessionOfAnotherAgent(agent plan.AgentID) bool {

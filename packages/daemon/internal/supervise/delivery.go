@@ -1046,6 +1046,35 @@ func (m *Machine) DropBoundTaskDelivery(ctx context.Context, launch claim.TaskLa
 	return m.dropTaskDelivery(ctx, launch, &proof, false)
 }
 
+// ImportedDelivery is a pending delivery a task import bound to the captured launch a release ended.
+type ImportedDelivery struct {
+	ID     string
+	Launch claim.TaskLaunch
+	Proof  claim.TaskLaunchProof
+}
+
+// ImportTaskClaim runs a task import of the claim under the claim lock, so it orders with a release restart of the
+// same claim. The import returns the pending deliveries it bound to an ended captured launch, and the loaded claim
+// takes that binding as the import wrote it, so the roster drops the delivery with its ended launch.
+func (m *Machine) ImportTaskClaim(imported func(Claim) ([]ImportedDelivery, error)) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "ImportTaskClaim"
+	bound, err := imported(m.claim)
+	if err != nil {
+		return err
+	}
+	for _, d := range bound {
+		if p := m.claim.Pending; p != nil && p.ID == d.ID && p.TaskLaunch == nil {
+			next := *p
+			launch := d.Launch
+			next.TaskLaunch, next.TaskLaunchProof = &launch, d.Proof
+			m.claim.Pending = &next
+		}
+	}
+	return nil
+}
+
 // DropSettledTaskDelivery drops the launch's delivery once Dispatch holds its task's report, but not
 // while the claim still owes the result of the prompt that carried it (resultPending): that result marks
 // the delivery ran (promptResulted, markDeliveryRan), and a drop before it leaves the mark no row, so the

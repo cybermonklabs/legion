@@ -129,6 +129,16 @@ func (s releasingStore) IssueClaims(ctx context.Context, project, issue string) 
 	})
 }
 
+type clusterReleasingStore struct {
+	releasingStore
+	cluster string
+}
+
+func (s clusterReleasingStore) StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time,
+	bound time.Duration) (store.ProjectRelease, []store.ProjectReleaseClaim, error) {
+	return s.StartProjectReleaseIn(ctx, dispatchProject, s.cluster, now, bound)
+}
+
 type projectReleaser struct {
 	ctx                context.Context
 	project            string
@@ -140,7 +150,7 @@ type projectReleaser struct {
 	noWorkflow         bool
 	taskWorkflow       *workflowRuntime
 	enqueue            func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	bootLeaves         func(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error)
+	bootLeaves         func(ctx context.Context, stop []store.ProjectReleaseClaim) (bootForecast, error)
 	defaultBound       time.Duration
 	stopTimeout        time.Duration
 	reread, poll       time.Duration
@@ -155,8 +165,13 @@ type projectReleaser struct {
 }
 
 func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *projectReleaser {
+	cluster := ""
+	if s.plan.cluster != nil {
+		cluster = *s.plan.cluster
+	}
 	r := &projectReleaser{
-		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release, store: releasingStore{st}, machines: s.supervisor,
+		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release,
+		store: clusterReleasingStore{releasingStore{st}, cluster}, machines: s.supervisor,
 		noWorkflow:   w == nil,
 		taskWorkflow: w,
 		enqueue:      s.plan.enqueue,

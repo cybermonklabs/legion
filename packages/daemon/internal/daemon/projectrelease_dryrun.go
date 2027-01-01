@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
 func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.ProjectReleaseResponse, error) {
@@ -20,9 +21,9 @@ func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.
 	if err != nil {
 		return api.ProjectReleaseResponse{}, err
 	}
-	var bootLeaves map[claim.Token]bool
+	var forecast bootForecast
 	if r.bootLeaves != nil {
-		if bootLeaves, err = r.bootLeaves(ctx, stop); err != nil {
+		if forecast, err = r.bootLeaves(ctx, stop); err != nil {
 			return api.ProjectReleaseResponse{}, err
 		}
 	}
@@ -54,7 +55,13 @@ func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.
 	}
 	for i := range run.result.Claims {
 		line := &run.result.Claims[i]
-		line.Ended, line.BootStarts = api.ReleasedClaimStopped, !bootLeaves[line.Token]
+		var unknown string
+		line.Ended = api.ReleasedClaimStopped
+		line.BootStarts, unknown = forecast.starts(line.Token)
+		line.BootStartUnknown = unknown != ""
+		if unknown != "" {
+			line.Detail = storetext.FarSideError(unknown)
+		}
 	}
 	finished := r.now().UTC()
 	return api.ProjectReleaseResponse{DryRun: true, StartedAt: startedAt, BoundAt: run.bound, Bound: bound.String(),

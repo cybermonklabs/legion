@@ -279,6 +279,7 @@ go_test(
         "outbox_project_measure_test.go",
         "outbox_queued_again_test.go",
         "outbox_queued_test.go",
+        "outbox_release_generation_test.go",
         "outbox_step_record_test.go",
         "outbox_test.go",
         "outbox_unknown_kind_test.go",

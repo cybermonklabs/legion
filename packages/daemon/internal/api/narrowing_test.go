@@ -130,7 +130,7 @@ func narrowingsExpected(state State, contract int) []string {
 	restore, strip := restoreContract(contract), stripContract(contract)
 	var dropped []string
 	for _, narrowing := range stateNarrowings() {
-		if strip >= narrowing.contract || maskedAt(narrowing.contract, strip) {
+		if strip >= narrowing.contract || maskedAt(narrowing.contract, strip) || insideDropped(dropped, narrowing.dropped) {
 			continue
 		}
 		dropped = append(dropped, narrowing.dropped)
@@ -143,6 +143,10 @@ func narrowingsExpected(state State, contract int) []string {
 		}
 	}
 	return dropped
+}
+
+func insideDropped(dropped []string, key string) bool {
+	return slices.ContainsFunc(dropped, func(outer string) bool { return strings.HasPrefix(key, outer+".") })
 }
 
 func wantNarrowings(t *testing.T, narrowings []narrowingLine, contract int, want []string) {
@@ -394,8 +398,10 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	t.Run("each narrowing names its own keys", func(t *testing.T) {
 		oldest := ServingFloor
 		masked := 0
-		for _, band := range maskedBands() {
-			if stripContract(oldest) < band.below {
+		for _, narrowing := range stateNarrowings() {
+			if maskedAt(narrowing.contract, stripContract(oldest)) || slices.ContainsFunc(stateNarrowings(), func(outer stateNarrowing) bool {
+				return outer.contract < narrowing.contract && strings.HasPrefix(narrowing.dropped, outer.dropped+".")
+			}) {
 				masked++
 			}
 		}

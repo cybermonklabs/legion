@@ -218,9 +218,6 @@ func (r *newsReconcileRig) reconcile(attempts int) error {
 	return r.runner.designChanges(r.ctx, record.OutboxRow{ID: 1, Kind: record.OutboxKindDesignChanges, Issue: reconcileRoot, Attempts: attempts})
 }
 
-// holdTaskLaunches gives each worker claim a launch the task path holds, as the daemon's task workflow
-// gives every worker it starts. Design news starts only a worker claim the task path holds
-// (design_news.go taskClaimHeldTx). A claim the case marks left by an earlier release keeps none.
 func (r *newsReconcileRig) holdTaskLaunches() {
 	r.t.Helper()
 	holdWorkerLaunches(r.t, r.ctx, r.pool, r.leftByEarlierRelease)

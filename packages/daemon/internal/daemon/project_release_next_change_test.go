@@ -99,9 +99,10 @@ func TestTheStartPutInPlaceOfAStoppedClaimsStartServesItsRolesRunNow(t *testing.
 		name      string
 		role      claim.Role
 		row, want uint64
+		release   uint64
 	}{
-		{"a tester's start of an earlier issue generation", claim.RoleTester, 1, 2},
-		{"a root's architect's start of the root's own generation", claim.RoleArchitect, 2, 1},
+		{"a tester's start of an earlier issue generation", claim.RoleTester, 1, 2, 0},
+		{"a root's architect's start of the root's own generation", claim.RoleArchitect, 2, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -113,8 +114,14 @@ func TestTheStartPutInPlaceOfAStoppedClaimsStartServesItsRolesRunNow(t *testing.
 			runner := &outbox{supervisor: sup, log: quietLogger()}
 			row := record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: tc.role, Generation: tc.row, RuleResume: true}
 			started, run := runner.releaseStoppedStart(stored.Token, row, root, "serves an earlier generation")
-			if want := record.ReleaseStoppedStart(root.Tree, tc.role, "", tc.want); !run || !reflect.DeepEqual(started, want) {
+			want := record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: tc.role, Generation: tc.want, RuleResume: true,
+				ReleaseGeneration: tc.release}
+			if !run || !reflect.DeepEqual(started, want) {
 				t.Fatalf("the start put in place of %+v = %+v, %t; want %+v, true", row, started, run, want)
+			}
+			if tc.role == claim.RoleArchitect && started.ReleaseGeneration != stored.Generation {
+				t.Fatalf("the start put in place of the root architect's start binds generation %d, want the stopped process's %d",
+					started.ReleaseGeneration, stored.Generation)
 			}
 		})
 	}

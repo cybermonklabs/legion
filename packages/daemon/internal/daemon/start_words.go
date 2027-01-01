@@ -31,7 +31,7 @@ func (r *outbox) startWords(ctx context.Context, issue record.Issue, payload rec
 			said, err = r.treeStartWithoutKept(ctx, tx, payload)
 		case assignment && payload.Role != claim.RoleArchitect:
 			var held bool
-			if held, err = taskClaimHeldTx(ctx, tx, token); held {
+			if held, err = store.TaskClaimHeldTx(ctx, tx, token); held {
 				said = ""
 			}
 		}

@@ -385,6 +385,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The same import can be retried after an interruption.
   Existing sessions keep their work, reports, waits and evidence.
   An issue starts no new work until its import and retained reports have settled.
+  The import takes the end of a launch whose process a project release stopped from the releases' own records: a release that started after the launch was recorded lists the claim, and that release, or a later one, deleted the issue's Sandbox and was ended by a boot.
+  A release that lists the claim with an end that left its process running, such as still working, gives way to the next release that lists the claim.
+  A later release counts where it ran in the cluster and namespace where the first release read the issue's Sandbox, and never where it ran in another one, since it deleted another Sandbox of the issue; where either release recorded no cluster, or the first read no Sandbox of the issue, it counts only where no role of the issue started after the first release.
+  Without them it waits: for a Sandbox the release left and no release that counts deleted, for an interrupted release that recorded no result, and for a launch recorded after the release started.
+  When the claim is over, since its issue left the workflow, the import writes no custody of the captured process, binds none of its deliveries and settles.
+  When a launch's claim, of any role, has moved on to another session or a later process, the import records the captured launch ended, so the claim's own launch takes the task.
 
 - Dispatch groups a failure with reports from checks whose launches it had already confirmed and that attest one of the same task attempts.
   It sends the findings together and returns each named unmerged task once.

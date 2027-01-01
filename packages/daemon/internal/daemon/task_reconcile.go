@@ -2284,8 +2284,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err != nil {
 		return err
 	}
-	managed := snapshot.Labeled || snapshot.Parent != nil
-	waitingForAdmission := !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed)
+	waitingForAdmission := taskIssueWaitsForAdmission(snapshot, local)
 	admittedWithBlockers := local.admitted && snapshot.Open && !snapshot.Admission.Eligible
 	if local.stoppedBy == "" && (waitingForAdmission || admittedWithBlockers) {
 		w.wakeIssueReconcile(snapshot.Issue)
@@ -2729,7 +2728,11 @@ func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, 
 }
 
 func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue string) (taskIssueFacts, error) {
-	return store.ReadOnly(ctx, w.pool, "read task admission and stop source", func(ctx context.Context, tx pgx.Tx) (taskIssueFacts, error) {
+	return readLocalTaskIssueFacts(ctx, w.pool, issue)
+}
+
+func readLocalTaskIssueFacts(ctx context.Context, pool *store.Pool, issue string) (taskIssueFacts, error) {
+	return store.ReadOnly(ctx, pool, "read task admission and stop source", func(ctx context.Context, tx pgx.Tx) (taskIssueFacts, error) {
 		var local taskIssueFacts
 		err := tx.QueryRow(ctx, `
 			select exists (select 1 from slots where issue = target.key),
@@ -2738,6 +2741,11 @@ func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue str
 			left join issues using (key)`, issue).Scan(&local.admitted, &local.generation, &local.stoppedBy, &local.releasedForWait)
 		return local, err
 	})
+}
+
+func taskIssueWaitsForAdmission(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
+	managed := snapshot.Labeled || snapshot.Parent != nil
+	return !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed)
 }
 
 func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, team string, now time.Time) (taskgraph.Issue, map[string]dispatch.WorkflowTaskSlot, string) {

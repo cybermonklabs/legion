@@ -3950,7 +3950,9 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 			return finished, err
 		}
 		issue := byKey[owed.Issue]
-		if err := a.enqueue(ctx, tx, owed.Issue, record.ReleaseStoppedStart(issue.Tree, owed.Role, named, issue.GenerationOf("start", owed.Role)), a.now()); err != nil {
+		start := record.ReleaseRestart(issue.Key, issue.Tree, owed.Role, named, issue.GenerationOf("start", owed.Role),
+			held[owed.Claim].ReleaseGeneration())
+		if err := a.enqueue(ctx, tx, owed.Issue, start, a.now()); err != nil {
 			return finished, err
 		}
 		pg.OnCommit(ctx, func() {

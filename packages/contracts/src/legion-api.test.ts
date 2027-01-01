@@ -2177,6 +2177,29 @@ test("the state reader accepts the project release", () => {
   );
 });
 
+test("a project release's stopped claim keeps whether its next boot start is not known", () => {
+  const release = (bootStartUnknown: unknown) => ({
+    result: {
+      sandboxes: [],
+      claims: [
+        {
+          token: "legion-legion-legion-215-architect",
+          issue: "LEGION-215",
+          role: "architect",
+          ended: "project_release",
+          bootStarts: false,
+          bootStartUnknown,
+          detail: "LEGION-215 waits for an admission slot, and admission decides when the task roster starts its task",
+        },
+      ],
+    },
+  });
+  expect(
+    LegionProjectReleaseResponse.parse(release(true)).result?.claims?.[0]?.bootStartUnknown
+  ).toBeTrue();
+  expect(LegionProjectReleaseResponse.safeParse(release("yes")).success).toBeFalse();
+});
+
 test("a project release's asked role and stopped claim take any role of the step grammar", () => {
   const release = (asked: string, stopped: string) => ({
     result: {

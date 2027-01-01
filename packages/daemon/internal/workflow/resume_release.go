@@ -10,20 +10,35 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (e *Engine) resumeReleasedAcceptanceArchitects(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
+func (e *Engine) resumeReleasedArchitects(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return err
+	}
+	released, err := e.store.ProjectReleasedClaims(ctx, tx, project)
+	if err != nil || len(released) == 0 {
+		return err
+	}
+	stopped := make(map[claim.Token]bool, len(released))
+	for _, c := range released {
+		stopped[c.Token] = true
+	}
 	var keys []record.RoleRunKey
 	roots := make(map[claim.Token]record.Issue)
 	for _, root := range owners.issues {
-		if _, runs := owners.running[root.Key]; !runs || root.Project != e.cfg.Project || !record.InWorkflow(root) ||
-			!record.HeldAcceptanceArchitect(root, claim.RoleArchitect) {
+		if _, runs := owners.running[root.Key]; !runs || root.Project != e.cfg.Project || !record.InWorkflow(root) || root.StoppedBy != "" {
 			continue
 		}
 		token, err := record.OwnerClaim(root)
 		if err != nil {
 			return err
+		}
+		if !stopped[token] {
+			continue
 		}
 		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(token) {
 			continue
@@ -40,16 +55,28 @@ func (e *Engine) resumeReleasedAcceptanceArchitects(ctx context.Context, tx pgx.
 	}
 	for _, key := range keys {
 		run := runs[key.Token()]
-		if !run.Claim.ProjectReleased() || run.Claim.StopHolds() {
+		root := roots[key.Token()]
+		if !BootRestartsReleasedArchitect(root, true, run.Claim) {
 			continue
 		}
-		root := roots[key.Token()]
+		start := record.ReleaseRestart(root.Key, root.Tree, claim.RoleArchitect, "", root.GenerationOf("start", claim.RoleArchitect),
+			run.Claim.ReleaseGeneration())
+		held, err := store.TaskClaimHeldTx(ctx, tx, key.Token())
+		if err != nil {
+			return err
+		}
+		if held {
+			continue
+		}
 		if slices.ContainsFunc(run.Queued, func(queued record.QueuedSupervise) bool {
-			return queued.ID > run.Claim.StoppedStartRow && queued.Request.CanStartReleasedAcceptanceArchitect(root)
+			restart := start
+			restart.Claim, restart.Generation = queued.Request.Claim, queued.Request.Generation
+			return queued.ID > run.Claim.StoppedStartRow && queued.ID >= run.Claim.LastStartRow &&
+				(queued.Request == restart || queued.Request.ReleaseGeneration == 0 &&
+					(queued.Request.BareRootRestart(root.Key) || queued.Request.CanStartReleasedAcceptanceArchitect(root)))
 		}) {
 			continue
 		}
-		start := record.ReleaseStoppedStart(root.Tree, claim.RoleArchitect, "", root.GenerationOf("start", claim.RoleArchitect))
 		if err := e.enqueue(ctx, tx, root.Key, start); err != nil {
 			return err
 		}
@@ -203,6 +230,22 @@ func (e *Engine) startReleasedRetroWake(ctx context.Context, tx pgx.Tx, stopped 
 	e.logOnCommit(ctx, "workflow: the boot starts a closed tree's root architect the project release stopped while its tree takes a retro's wake",
 		"tree", root.Key, "architect", token)
 	return nil
+}
+
+// ReleasedArchitectMayStart is what any start of a root architect a project release stopped needs, whether the boot
+// restarts it or native task custody's roster starts it in the boot's place (store.TaskClaimHeldTx): its tree runs in
+// the workflow, no stop of the root holds it, and the claim is still as the release left it.
+func ReleasedArchitectMayStart(root record.Issue, runs bool, c *record.RoleClaim) bool {
+	return runs && record.InWorkflow(root) && root.StoppedBy == "" && c.ProjectReleased()
+}
+
+// BootRestartsReleasedArchitect is the boot's decision for a root architect a project release stopped that native task
+// custody does not hold: the boot restarts it where it may start, no stop of the claim holds it, and it kept the process
+// of its session or holds a task stopped at its acceptance. resumeReleasedArchitects and the release's forecast of the
+// next boot both decide by it.
+func BootRestartsReleasedArchitect(root record.Issue, runs bool, c *record.RoleClaim) bool {
+	return ReleasedArchitectMayStart(root, runs, c) && !c.StopHolds() &&
+		(c.ReleaseGeneration() != 0 || record.HeldAcceptanceArchitect(root, claim.RoleArchitect))
 }
 
 type OutOfWorkflowStart struct {

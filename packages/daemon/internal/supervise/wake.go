@@ -65,20 +65,23 @@ type wake struct {
 	taskStart bool
 }
 
-func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepace.Place, run, again func(context.Context) error) error {
+func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepace.Place, run func(ctx context.Context, now bool) error,
+	again func(context.Context) error,
+) error {
 	if m.claim.OwedStartSince().IsZero() ||
 		(!m.launchMet() && !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero()) {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = m.deps.Clock.Now(), m.claim.Generation
 	}
 	kind := m.pluginRelaunch.waitsUnder()
+	later := func(ctx context.Context) error { return run(ctx, false) }
 	if pause, holds := m.pauseHolds(); holds {
-		return m.pauseGate(ctx, &wake{joined: m.deps.Clock.Now(), kind: kind, state: m.claim.State, run: run, again: again,
+		return m.pauseGate(ctx, &wake{joined: m.deps.Clock.Now(), kind: kind, state: m.claim.State, run: later, again: again,
 			pluginMark: m.takePluginRelaunch()}, pause)
 	}
 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
 	if exempt || !gatePaces(&m.deps, controller) {
 		m.wakeRan(kind, false, 0, m.spendKeptPlace(), nil)
-		return run(ctx)
+		return run(ctx, true)
 	}
 	now := m.deps.Clock.Now()
 	place := m.placeFor(carried, now)
@@ -86,14 +89,14 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 		m.endKeptPlace()
 		if !place.Joined().Waited {
 			m.wakeRan(kind, true, let.At.Sub(let.JoinedAt), let, nil)
-			return run(ctx)
+			return run(ctx, true)
 		}
 		ran := &wake{place: place, joined: let.JoinedAt, kind: kind}
 		m.wakeQueued(ran, "the wake gate parked this launch, and its turn came before the gate bound it")
 		m.wakeRan(kind, true, m.deps.Clock.Now().Sub(ran.joined), let, ran)
-		return run(ctx)
+		return run(ctx, true)
 	}
-	waiting := &wake{place: place, joined: place.JoinedAt(), kind: kind, state: m.claim.State, paid: true, run: run, again: again,
+	waiting := &wake{place: place, joined: place.JoinedAt(), kind: kind, state: m.claim.State, paid: true, run: later, again: again,
 		pluginMark: m.takePluginRelaunch()}
 	m.wakeQueued(waiting, "the wake gate parked this launch")
 	return m.waitOnMachine(ctx, waiting)
