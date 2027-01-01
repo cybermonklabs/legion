@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { ApiError, api } from "../../api/client";
+import { accessChangeReads } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
 import type { GraphEdge, GraphReferences } from "../../api/types";
 import { linkText } from "../../theme/shell-classes";
@@ -493,6 +494,37 @@ test("Referenced by's control keeps the number it named while the list is closed
     expect(details.margin()).toBe(referencedByControlName(45));
     expect(details.page).toHaveBeenCalledTimes(1);
     expect(details.count).toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
+  }
+});
+
+test("at the page foot, a closed Referenced by drops its number when the reader's access changes and names the new one without a press, though the first read of it fails", async () => {
+  const details = countedReferencedBy();
+  const change = () => act(() => refreshQueries(details.queryClient, accessChangeReads));
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    await waitFor(() => expect(details.readsOut()).toBe(0));
+    await details.toggle();
+    expect(details.margin()).toBe(referencedByControlName(45));
+
+    const offline = details.holdCount();
+    details.list.rows = CITING_COMMENTS.slice(0, 30);
+    change();
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(undefined)));
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    await act(async () => offline.reject(readFailure()));
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    change();
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(30)), {
+      timeout: 5_000,
+    });
+    details.readCountAlone();
+    expect(details.readsOut(), "an event reads the count of a closed list").toBe(0);
+    expect(details.count).toHaveBeenCalledTimes(3);
+    expect(details.page, "the closed list read its rows").toHaveBeenCalledTimes(1);
   } finally {
     details.restore();
   }

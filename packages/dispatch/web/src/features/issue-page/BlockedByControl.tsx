@@ -170,7 +170,7 @@ export function IssueLine({
   title: string | undefined;
 }): ReactNode {
   return (
-    <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
+    <span className="block w-full min-w-0 [overflow-wrap:anywhere]" data-issue-line={issueKey}>
       {status === undefined ? null : (
         <span className="mr-1 inline-flex align-[-2px]">
           <StatusGlyph status={status} testId={false} />

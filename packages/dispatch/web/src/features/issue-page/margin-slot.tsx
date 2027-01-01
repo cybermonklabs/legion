@@ -1,5 +1,7 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from "react";
 
+import { PHONE_THREAD_ATTRIBUTE } from "../../lib/timing-contract";
+
 export type MarginFill = (content: ReactNode, recoveredReply: boolean) => ReactNode;
 
 const MarginFillContext = createContext<MarginFill | undefined>(undefined);
@@ -41,6 +43,8 @@ export interface MarginDrawerPage {
 const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
 
 export const DETAILS_ATTRIBUTE = "data-details";
+
+export const DETAILS_OR_PHONE_THREAD = `[${DETAILS_ATTRIBUTE}], [${PHONE_THREAD_ATTRIBUTE}]`;
 
 export function MarginSlotProvider({
   children,
