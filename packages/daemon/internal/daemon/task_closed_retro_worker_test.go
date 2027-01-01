@@ -40,10 +40,11 @@ import (
 //   - the last retro of a member of a tree that still lingers reports: the tree's linger keeps nothing of the
 //     member's once its retro ended.
 //
-// The failure of the retro's agent's claim ends the retro: a claim that holds a task launch and works an open retro
-// of its issue applies a ClaimFailed fact marked RetroOnly (claimDurableState, failsAnOpenRetro), and
-// Engine.endRetroOfFailedClaim ends the retro. The keep does not wait for that end: it keeps no claim that failed or
-// ran out of tries (TestTheFailureOfTheRetroAgentsClaimReleasesItsTask).
+// The failure of the retro's agent's claim ends the retro, but for a retro that opened after the failure while a
+// start of its agent is queued: a claim that holds a task launch and works an open retro of its issue applies a
+// ClaimFailed fact marked RetroOnly (claimDurableState, failsAnOpenRetro), and Engine.endRetroOfFailedClaim ends
+// the retro (endRetrosOfGoneAgent). The keep does not wait for that end: it keeps no claim that failed or ran out of
+// tries (TestTheFailureOfTheRetroAgentsClaimReleasesItsTask).
 //
 // The open retros are those of both kinds the record holds: a retro after the close (a run_retros row) and a
 // retro of a plan task (a task_retros row), as the retro_lifecycles view joins them. The keep is per claim and
