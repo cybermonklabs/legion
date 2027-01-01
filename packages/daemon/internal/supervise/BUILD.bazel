@@ -211,6 +211,7 @@ go_test(
         "restored_doubt_test.go",
         "restored_turn_test.go",
         "resume_directory_test.go",
+        "resume_imported_failed_test.go",
         "resume_task_news_test.go",
         "retire_stopped_task_test.go",
         "retirementalreadymade_test.go",

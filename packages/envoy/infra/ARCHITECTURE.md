@@ -143,6 +143,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The gate's state is the StatefulSet's UID and generation at the last pass, not a hash of the template, because a template that comes back after another one is a new generation, and a server can still run what was between.
   The Job that makes the stores shows by an annotation of its pod template what it was told to make, which cannot change in place, so the gate needs no record of its own to know that this work was done.
   Its state holds the Job of the last pass all the same: a deploy that was killed before it replaced that Job leaves the one of before, which has succeeded, and the way back to it is a change.
+  Its state also holds the mark of the run that passed, which stands beside the proof: a deploy that was killed before Pulumi saved that state leaves a proof that the state does not know, and the next deploy compares.
   The component refuses the hub's own session listener beside accounts, because the listener starts with the servers and makes the stream of all messages, or waits for it, before the gate can compare.
   A roll that a setting holds passes without a comparison, since a deploy that failed there could not bring the change that ends the hold; the absent proof keeps the stores closed.
 
@@ -163,7 +164,6 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - The [infrastructure release workflow](../../../.github/workflows/release-envoy-infra.yaml) publishes the plugin and command under `envoy-infra-v<version>`, which `provider/provider.go` uses to advertise Pulumi's download URL.
   The URL and archive names form the installation contract.
   The Envoy image also carries `envoy-infra` so a deployment's Kubernetes Jobs can use the image they already pin, including for `envoy-infra buckets create`.
-  A clustered hub's pods run it from that image as well, as the collector of the waiting-items metrics (`waitingmetrics/`).
   The image builds it in a workspace containing the Envoy and infrastructure modules, with the image's other binaries built from Envoy's module.
 
 - `aws-provider/` builds the corrected Pulumi AWS provider from pinned upstream sources.

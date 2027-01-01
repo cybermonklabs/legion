@@ -722,12 +722,13 @@ func (h *hubStack) gate() error {
 	for i := range int(set["spec"].(map[string]any)["replicas"].(float64)) {
 		h.api.putPod(fmt.Sprintf("/api/v1/namespaces/envoy/pods/envoy-nats-%d", i), set)
 	}
-	h.proofs(map[string]any{natsproof.LayoutKey: h.accounts})
+	const run = "example-run"
+	h.proofs(map[string]any{natsproof.LayoutKey: h.accounts, natsproof.LayoutRunKey: run})
 	metadata := set["metadata"].(map[string]any)
 	_, err := accountgate.Gate(h.t.Context(), h.kubeconfig, accountgate.Request{
 		Hub:      accountgate.Hub{Namespace: "envoy", StatefulSet: "envoy-nats", Service: "envoy-nats"},
 		Accounts: h.accounts, FileConfigMap: h.file, Job: accountgate.Job{Image: accountgatetest.Image},
-	}, accountgate.Passed{UID: metadata["uid"].(string), Generation: int64(metadata["generation"].(float64))}, clock.Real(), func(string) {})
+	}, accountgate.Passed{UID: metadata["uid"].(string), Generation: int64(metadata["generation"].(float64)), Run: run}, clock.Real(), func(string) {})
 	return err
 }
 

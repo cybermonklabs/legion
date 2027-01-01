@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/infra/topology"
-	"github.com/sjawhar/envoy/infra/waitingmetrics"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 )
 
@@ -43,9 +42,6 @@ type openers struct {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, open openers) int {
-	if len(args) > 0 && args[0] == "waiting-items-metrics" {
-		return waitingmetrics.Command(ctx, args[1:], stderr)
-	}
 	if len(args) > 0 && args[0] == "census" {
 		return census.Command(ctx, args[1:], stdout, stderr)
 	}
@@ -85,7 +81,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, census, waiting-items-metrics, barrier-read, step-read, accounts-compare, aws-role-token, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, census, barrier-read, step-read, accounts-compare, aws-role-token, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, open.stores)
@@ -95,7 +91,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open.routes)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr)
 	census.Usage(stderr)
-	waitingmetrics.Command(ctx, []string{"--help"}, stderr)
 	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, open.stack)
 	accountgate.Command(ctx, []string{"--help"}, stdout, stderr, open.cluster)
 	awsRoleTokenUsage(stderr)
