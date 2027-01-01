@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -198,6 +198,7 @@
+ 		if s.tell && !c.tellWriter(s) {
+ 			return
+ 		}
++		o.copy.ListSeq = s.lists[len(s.lists)-1].firstSeq()
+ 		s.sent, o.flight = o, c.front.beginCopy()
+ 		c.r.holds.copyDue(s.name, o.m.Seq)
+ 		c.d.Writer.Send(o.copy, o.m, func(r copywrite.Result) {

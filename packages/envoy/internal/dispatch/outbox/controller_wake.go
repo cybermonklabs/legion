@@ -84,12 +84,15 @@ func (o *Outbox) makeControllerFeedsDue(ctx context.Context, projects []string) 
 		return
 	}
 	if _, err := o.deps.Store.Pool.Exec(ctx, `
-		with ready as (
-			update events set next_attempt_at = now()
-			where coalesce(issue_key, artifact_id::text, project_key) = any($1::text[])
-			  and project_key = any($1::text[]) and type = $2
-			  and published_at is null and next_attempt_at > now()
-			  and (payload ->> 'pending') is distinct from 'true'
+		with waiting as materialized (
+			select s.id from event_delivery_state s
+			join event_delivery_queue q on q.id = s.id
+			where q.feed and q.owner = any($1::text[]) and q.next_attempt_at > now()
+			  and s.published_at is null and s.next_attempt_at > now()
+			order by s.id for no key update of s
+		), ready as (
+			update event_delivery_state s set next_attempt_at = now()
+			from waiting w where s.id = w.id
 		)
 		update outbox_role_copy_expiries x set next_attempt_at = now()
 		from events e where e.id = x.event_id and e.type = $2 and e.project_key = any($1::text[])

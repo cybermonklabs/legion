@@ -84,10 +84,10 @@ func requireOnlyPerKindGraphs(t *testing.T, store *Store, before map[string]embe
 	}
 }
 
-var narrowInboxIndexes = []string{"public.user_threads_unread", "public.user_threads_dismissed"}
+var narrowIndexes = []string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order"}
 
-func withNarrowInboxIndexes(names ...string) []string {
-	return slices.Concat(names, narrowInboxIndexes)
+func withNarrowIndexes(names ...string) []string {
+	return slices.Concat(names, narrowIndexes)
 }
 
 func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ...string) {
@@ -117,14 +117,15 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 	}
 }
 
-var listedRetiredIndexes = []string{retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed", "public.issues_in_flight", "public.user_threads_unread", "public.user_threads_dismissed"}
+var listedRetiredIndexes = []string{retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed", "public.issues_in_flight", "public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order",
+	"public.embeddings_pending", "public.embeddings_window_unembedded_since", "public.embeddings_window_embedded_since", "public.embeddings_dead_model"}
 
 func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
 		"public.embeddings_cosine_issue", "public.embeddings_cosine_ask_part", "public.embeddings_cosine_message_block",
 		"public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold", "embeddings_cosine", `"public"."embeddings_cosine"`, "",
-		"public.user_threads_unread_covering", "public.user_threads_dismissed_covering",
+		"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order",
 	} {
 		if IndexRetired(name) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)
@@ -144,8 +145,8 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 func TestABoundedIndexRetirementUnlockEndsOnItsClock(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	if _, err := database.Pool.Exec(t.Context(), `drop index public.user_threads_unread, public.user_threads_dismissed`); err != nil {
-		t.Fatalf("remove the Inbox indexes from the unlock test database: %v", err)
+	if _, err := database.Pool.Exec(t.Context(), "drop index "+strings.Join(narrowIndexes, ", ")); err != nil {
+		t.Fatalf("remove the narrow indexes from the unlock test database: %v", err)
 	}
 	gate := &holdSearchIndexUnlock{started: make(chan context.Context, 1), release: make(chan struct{})}
 	traced := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
@@ -203,7 +204,7 @@ func TestRetireIndexesDropsNothingWhileAnotherSessionHoldsItsKey(t *testing.T) {
 	if _, err := holder.Exec(ctx, "select pg_advisory_unlock($1)", IndexRetirementLockKey); err != nil {
 		t.Fatal(err)
 	}
-	want := withNarrowInboxIndexes(retiredGraph)
+	want := withNarrowIndexes(retiredGraph)
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes once the key is free answered %q, %v; want %q", dropped, err, want)
 	}
@@ -267,7 +268,7 @@ func TestRetireIndexesWaitsForMaintenanceNoLongerThanItsBoundWhileWritesGoOn(t *
 	}
 	store.locking.IndexBuildTimeout = 0
 	dropped, err := store.RetireIndexes(ctx)
-	if want := withNarrowInboxIndexes(retiredGraph); err != nil || !slices.Equal(dropped, want) {
+	if want := withNarrowIndexes(retiredGraph); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes once the maintenance ended answered %q, %v; want %q", dropped, err, want)
 	}
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the later retirement")
@@ -316,7 +317,7 @@ func TestRetireIndexesFinishesADropAStoppedProcessCutShort(t *testing.T) {
 		t.Fatalf("after the cut-short drop embeddings_cosine is %+v, found %t; want it standing, not valid", left, found)
 	}
 	retired, err := store.RetireIndexes(ctx)
-	if want := withNarrowInboxIndexes(retiredGraph); err != nil || !slices.Equal(retired, want) {
+	if want := withNarrowIndexes(retiredGraph); err != nil || !slices.Equal(retired, want) {
 		t.Fatalf("RetireIndexes after the cut-short drop answered %q, %v; want %q", retired, err, want)
 	}
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the retirement finished the drop")
@@ -351,7 +352,7 @@ func TestRetireIndexesDropsTheLeftoversOfAConcurrentRebuildAndNothingNamedLikeTh
 	}
 	requireRetiredGraphStands(t, store, "after the rebuilds")
 	dropped, err := store.RetireIndexes(ctx)
-	want := withNarrowInboxIndexes(retiredGraph, "public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold")
+	want := withNarrowIndexes(retiredGraph, "public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold")
 	if err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes answered %q, %v; want %q", dropped, err, want)
 	}
@@ -363,7 +364,7 @@ func TestRetireIndexesLeavesAnIndexBuildInProgressAlone(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 	requireRetiredGraphStands(t, store, "before the retirement")
-	want := withNarrowInboxIndexes(retiredGraph)
+	want := withNarrowIndexes(retiredGraph)
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("the first RetireIndexes answered %q, %v; want %q", dropped, err, want)
 	}
@@ -510,7 +511,7 @@ func TestRetireIndexesSendsNoDropWhileAnIndexBuildOfItsTableRuns(t *testing.T) {
 	requireRetiredGraphStands(t, store, "while the build runs")
 	build.release(t, ctx, store)
 	store.locking.IndexBuildTimeout = 0
-	want := withNarrowInboxIndexes(retiredGraph)
+	want := withNarrowIndexes(retiredGraph)
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want %q", dropped, err, want)
 	}
@@ -614,7 +615,7 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 		t.Fatalf("control: before the retirement the graphs are %q; want %q", got, want)
 	}
 	dropped, err := store.RetireIndexes(ctx)
-	want := append(withNarrowInboxIndexes(retiredGraph), "public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew")
+	want := append(withNarrowIndexes(retiredGraph), "public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew")
 	if err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes answered %q, %v; want %q", dropped, err, want)
 	}
@@ -662,7 +663,7 @@ func TestASearchBuildDefersToARetirementsQueuedDrop(t *testing.T) {
 	if err := commit(); err != nil {
 		t.Fatalf("commit H: %v", err)
 	}
-	if got, want := testwait.Receive(t, "the retirement's drop of embeddings_cosine", answered), withNarrowInboxIndexes(retiredGraph); got.err != nil || !slices.Equal(got.dropped, want) {
+	if got, want := testwait.Receive(t, "the retirement's drop of embeddings_cosine", answered), withNarrowIndexes(retiredGraph); got.err != nil || !slices.Equal(got.dropped, want) {
 		t.Fatalf("the retirement once H committed answered %q, %v; want %q", got.dropped, got.err, want)
 	}
 	requireTheSearchBuildBuilds(t, ctx, store)
@@ -695,7 +696,7 @@ func TestRetireIndexesDefersWhileAnEarlierReleasesSearchBuildHoldsItsKey(t *test
 		t.Fatalf("after the deferred retirement the graph is %+v; want it as it was, %+v", still, graph)
 	}
 	finish()
-	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, withNarrowInboxIndexes(retiredGraph)) {
-		t.Fatalf("RetireIndexes once the search build ended answered %q, %v; want %q", dropped, err, withNarrowInboxIndexes(retiredGraph))
+	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, withNarrowIndexes(retiredGraph)) {
+		t.Fatalf("RetireIndexes once the search build ended answered %q, %v; want %q", dropped, err, withNarrowIndexes(retiredGraph))
 	}
 }

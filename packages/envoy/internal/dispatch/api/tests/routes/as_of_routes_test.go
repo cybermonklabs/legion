@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,7 +46,7 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 		for _, row := range []string{"GET /api/v1/issues/{key}", "GET /api/v1/limits"} {
 			t.Run(row, func(t *testing.T) {
 				refusal := plantedRefusal(t, routeChange{row, func(route *core.RouteDeclForTest) {
-					route.Read.AsOf = api.AsOfUnsetForTest
+					route.Read.AsOf = requestkit.AsOfUnsetForTest
 					route.Read.AtACut = ""
 				}})
 				if !strings.Contains(refusal, "read class") || !strings.Contains(refusal, row+": ") || !strings.Contains(refusal, "AsOf") {
@@ -88,7 +89,7 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 	if got := core.V2AsOfForTest(entry); got != entry {
 		t.Errorf("v2AsOf(%+v) = %+v, want the member-reads class unchanged", entry, got)
 	}
-	for _, name := range []string{api.AsOfMemberReadsRowForTest, api.AsOfMemberReadsV2RowForTest} {
+	for _, name := range []string{requestkit.AsOfMemberReadsRowForTest, requestkit.AsOfMemberReadsV2RowForTest} {
 		route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: strings.TrimPrefix(name, "GET "), Read: entry}})
 		if refusals := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{route}); len(refusals) != 0 {
 			t.Fatalf("%s without an AtACut was refused: %v", name, refusals)
@@ -141,7 +142,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
 		return request
 	}
-	mounted := len(api.ServerRouteIndexForTest(served)) + len(api.ServerRouteIndexV2ForTest(served))
+	mounted := api.ServerMountedRoutesForTest(served)
 	const (
 		asOf    = "2026-01-02T03:04:05.123456789Z"
 		wantCut = "2026-01-02T03:04:05.123456Z"
@@ -150,7 +151,9 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
 	walked, refused, undeclared, answered := 0, 0, 0, 0
-	for _, route := range apptest.ReadOnlyTable() {
+	table := apptest.ReadOnlyTable()
+	rows := core.RoutesAndEntries(table)
+	for _, route := range rows {
 		name := route.Method + " " + route.Pattern
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
@@ -213,8 +216,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		answered++
 		walked++
 	}
-	if walked == 0 || walked != mounted {
-		t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
+	if walked == 0 || walked != len(rows) || len(table) != mounted {
+		t.Fatalf("walked %d of %d rows of %d routes, want every one of the %d routes the server mounts", walked, len(rows), len(table), mounted)
 	}
 	t.Logf("walked the table's %d rows (test hooks in): %d refused as_of %s, %d refused it as a key they do not declare, %d ran their handler under the cut",
 		walked, refused, contracts.DispatchAsOfNotServed, undeclared, answered)

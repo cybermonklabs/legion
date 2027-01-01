@@ -10,8 +10,9 @@ The goroutine that runs them also reads and pings the listener's connection, so 
 Each process reads every 125 ms how far the event log has come, and wakes its own readers of the log.
 A notification can be lost, and every transaction that sends one takes the same lock at its commit, so a reader of the log must not depend on one.
 Register a new reader of the log on the process's shared listener for `events.EventsChannel`, which that wake signals, instead of giving it a listener of its own.
-The shared listener sends no `LISTEN` for that channel, though the insert triggers still notify it: with both, each commit would wake each reader twice, once for the notification and once for the read.
+The shared listener sends no `LISTEN` for that channel, because no write notifies it.
 A loop that reads `search_items_queue` registers for `events.SearchQueueChannel`, which that wake also signals while the queue holds a row, so a row that waits wakes no other reader.
+The builders of the missing search words of document versions ([backfills](/legion/dispatch/server/backfills/#the-search-words-of-document-versions)) register for it too, because every save of a document adds a row to that queue.
 That wake follows a safe horizon that only the wake reads, so a loop that stores a cursor also asks for another pass itself while `Horizon.HeldBack` says that its own horizon is held back.
 The wake also repeats with nothing new to read, for as long as an open write holds that horizon back, so a new loop that pauses after a failure must look for new work before a wake ends its pause.
 A read that says whether an open write still holds the log back costs PostgreSQL several times what the plain read does, so once a write has held it back for 250 ms, the process makes it every 250 ms only.
@@ -51,16 +52,17 @@ A `test` handoff does not wait for that settler, because Dispatch stores a `503 
 The handoff stores no serial of the check states either, because results that the tester just recorded can still change those states.
 The tester wait notices take no lease either: a pass writes an issue's notices under the issue's owner lock, after it reads there which reports have no notice yet, and a notice's delivery intent carries the report's own dedupe id, so two processes, a restart or a pass tried again send each notice once.
 Passes run about a minute apart, so a notice comes at most about a minute after the report's ten minutes have passed; a report's age comes from its own `received_at`, which each write of a report sets, an import's and an earlier build's included, and which a report that waited across the release takes back from its acceptance event or from the handoff an import converted it from.
+The workflow snapshot sends that `received_at` with each attempt's report, so a daemon that reads it measures a report's age on the same clock; a snapshot from a Dispatch before that field has none, and the daemon reads no time.
 Each issue waits at most five seconds for its turn at the owner lock, and the issues go in a new order each pass, so an issue whose lock another writer holds delays the others by no more and gets its notice on a later pass; the notices themselves are written under the pass's deadline of a minute.
 The deploy fan-out also scans on a timer, because a pass that failed, or a deploy whose notification reached no process, would otherwise wait for the next deploy, restart or listener reconnect.
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
+A settlement that was stopped at its time limit stores there how often that happened and when it is due again, and the resumption goes by that time.
 It also settles a live, readable document that nobody opens, whether or not its issue is closed, because that document's last edits would otherwise stay unsettled.
 A document with no room left under the 1,048,576 items that ygo decodes in one update stays owed, until an edit or upload through the API rebuilds the document's history without its deleted items, or the document is loaded again after compaction merged enough of them.
 The passes try such a document again ten minutes after its last try, and each try logs one warning.
 They wait because a try opens the document, and Dispatch refuses an edit that must rebuild the history while the document is open.
 The comment-list warm-up starts after a random wait, to spread the work of processes that one deploy starts.
-At its start, a process moves the rows that wait in the outbox of the delivery change log, because a process that stopped between a commit and its own move leaves rows there.
 
 ## Embeddings and search
 
@@ -87,7 +89,9 @@ The ERROR line `a keyword version names a spec vector that changed` names the fi
 ## Documents
 
 In the excerpt reconciliation, a document whose read fails waits until a backoff of its own ends or it gets a new version, so that documents that keep failing neither keep the loop busy nor hold back the documents that sort after them.
+A read that a block-schema install overtakes runs again under the installed schema.
 A document that a block-schema install overtakes between its read and the record of its excerpts is left owed without backoff, so the next unchanged pass can record them.
+So is one whose read fails, or does not match the stored text, where an install landed during the pass.
 A document that cannot be loaded, or that is outside the schema, does not wait: it counts as holding no blocks, so its version is recorded with no excerpt.
 While two builds serve, a newer build can store an element that an older build cannot read, so the older build leaves that document's mentions owed for a build that reads it.
 For a read with stored document state, the reconciliation compares the text that it read with the stored text of the version that it lists, because an older read, such as one of an empty document, would otherwise clear that version's excerpts.
@@ -97,27 +101,14 @@ The block index and document-window pass also leave overtaken work owed rather t
 A process reads the block schema in one repeatable-read transaction, so that it never installs half of a migration that commits during the read.
 A command that parses or writes documents must install the store's block schema, as `openMigrated` does, because stored documents follow the store's types and not the ones built into the binary.
 
-## Legion facts
+## The delivery change log
 
-The write of a page locks the cursors of the Legion facts and reads them again, because a reset that deletes them with the event log can come between the page's reads and its write.
-The positions of the old log would otherwise stand above the ids that the new log gives out, and the consumer would pass over those events.
-So a reset of `events` must delete the rows of `issue_facts_cursor`, `issue_facts`, `issue_facts_computed` and `issue_filings` too, in the same transaction or after it.
-The lock is SHARE ROW EXCLUSIVE, because it must conflict with a reset's delete and with another page's write, and not with a plain read of the cursors.
-The moment at which a page last found two stamped builds serving is a row too, so that a process that starts later judges its own build's records against the same moment.
-Any event of an issue can move its Legion facts, whatever the type, because the session title that an event's actor carries can decide whether the issue has Legion phase work.
-A pass has PostgreSQL plan the probe for an event that no pass has read each time anew: the plan that a prepared statement settles on expects events above any position, so at the end of the log it would scan the whole log.
-
-The Legion facts and filings write their changes to `delivery_changes_pending` and not to the change log, because an insert into the log holds the log's lock to its commit, and a long write of facts would make the delivery intake wait.
-A move of those changes into the log only tries the log's lock, so that a reader or a start never stands behind the open write of another owner.
-One mover for each process (`delivery.ChangeMover`) then waits for the lock on behalf of all its readers, so that a long write costs one connection and not one for each reader.
-Neither the live pages nor the Legion facts wait for that move.
-
-A missing row of the delivery change log is no proof of a lost change, because retention deletes old rows.
-`delivery.CursorLost` therefore counts a missing row as a loss only when the row was younger than `ChangeRetention`, or when no read has reached the end of the log for longer than that.
-A log whose newest row is below the cursor is a loss too, because the log was reset.
-
-While two builds serve, a process leaves a project's whole-read record to a live build that wrote it after the process started, because that build is normally the newer one, and taking the record back would make the older one rewrite its rows.
-It stamps that project's stale rows and filings with its own build instead of deleting them, so that the recorded build computes them again.
+Triggers of the delivery tables log each change in `delivery_changes`, and those of `issue_facts` and `issue_filings` log theirs in `delivery_changes_pending`.
+This server reads neither table, moves no row from one to the other and deletes no row of them.
+It still builds the index `delivery_changes_ref` of `delivery_changes` in the background where that index is missing, and where the table is missing too, each process logs that failed build once, with SQLSTATE 42P01.
+This server computes no row of `issue_facts`, `issue_filings`, `issue_facts_cursor` or `issue_facts_computed` and adds none, and the four tables stay in the schema.
+A process of an earlier release can still write them during a roll.
+While a process of an earlier release runs, or a rollback to its release can come, a reset of `events` must delete the rows of the four tables too, in the same transaction or after it, because the positions of the old log can stand above the ids that the new log gives out, and that process would then pass over those events.
 
 ## The Legion state intake
 
@@ -148,15 +139,13 @@ Messages about one pull request or one workflow run are handled one after the ot
 The handler of a merged pull request can store what GitHub answers at that moment, so an older answer written last would replace a newer one.
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
-For a check's results, Dispatch takes from the event of a CI-results run only which run to read, and it reads every fact of them from GitHub, so a forged event cannot make it record a result that GitHub does not hold.
-The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, or the `closed` event never arrived (no line says so).
 
 An event has parts, such as the head of its pull request, its push or its change of the merge window.
 The intake acknowledges an event only when each part is applied, kept or given up, because an acknowledged event does not come again.
 One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go), decides for each part that failed:
 
 - **Given up at once:** a part that no repeat can apply.
-  Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), the App is not installed on the repository, or no later read can bring the CI runs of a merged head: its only CI record overflowed, NATS holds no CI bucket, or the record of a settled merge is gone.
+  Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), or the App is not installed on the repository.
 
 - **Kept at once:** a part that another try within minutes does not help.
   GitHub answered with its rate limit, GitHub shows no such pull request or run (the App can lack access to it for a time), the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.
@@ -178,8 +167,6 @@ A failure is only logged where other work makes the same thing again:
 
 - the write of `last_event_at`: the next event
 
-- the read of a CI-results run: its own repair
-
 - the records of `issue.deployed` and of the production deploys, after the merge or the deploy run is stored: the next pass of the delivery reconcile
 
 [`envoy_dispatch_delivery_unapplied_total`](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept, given up or too old.
@@ -187,12 +174,23 @@ A failure is only logged where other work makes the same thing again:
 After each take-over, the intake marks the check states of every issue with an open pull request, because a settlement can have been published while no durable existed.
 It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.
 The watch of the CI records makes the same marks each time it attaches, because it marks nothing from a record that was written while it was not attached.
-A process with no GitHub App key does not run this intake and reads no settlement, so its watch also marks the issues of a record that is ready to settle.
+A worker with no GitHub reader still watches the CI records and marks issues whose records are ready to settle.
+It reads pull request webhooks from `delivery-pull-requests` on the notification stream, starting with retained events if the durable has no saved position.
+It stores the pull request's IDs, head, base, state and any attribution it can determine from the event.
+Name the issue in the branch or with a `Dispatch: KEY` line in the pull request body.
+If Dispatch needs commit messages to decide attribution, the row remains incomplete until a later event supplies enough information or a worker with a GitHub reader checks it.
+The pull request durable has its own position, so acknowledgements leave the shared delivery durable's workflow, deploy and merged delivery events available to a worker with a GitHub reader.
+The pull request head replay runs under its own lease.
+It leaves the saved envelope and retry schedule for work that requires a reader.
+When a worker gains a GitHub reader, it uses the shared delivery durable.
+The pull request durable retains its position so a worker without a reader can resume it.
+The two intakes order head writes by the event's update time, and a replay of the same delivery cannot overwrite the shared intake's GitHub attribution.
+A worker with an older NATS grant keeps watching the CI records and retries binding the pull request durable after logging the refusal.
 The hold's row records the position after the last event that the durable's acknowledgements cover, while the durable is bound and after the intake stops, because no fence reaches a delete in NATS: one that an earlier holder sent can remove the durable of the next holder.
 A take-over that finds no durable begins at that position, so that the intake handles the events published since.
 The row's `token` in `duty_holds` is the durable's deliver subject, followed by ` start=<position>` where a position is recorded, so a query that compares the token with a deliver subject must leave that suffix out.
 While two builds run, a worker of an older build that takes over can still write the deliver subject alone, which erases the recorded position.
-A take-over that finds no durable and no recorded position, as in a new database or after such a write, begins at the end of the stream, so that the intake does not replay the history that the stream retains.
+A take-over of the shared delivery durable that finds no durable and no recorded position, as in a new database or after such a write, begins at the end of the stream.
 The events before that end are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.
 NATS can answer with an old state of the stream: a copy that sees no leader answers from what it holds, and a busy leader can answer late.
 So where the stream has more than one copy, an end before the last event that was handed out moves no position by itself.
@@ -220,7 +218,7 @@ An unsubscribe does not wait for a callback that is still running, so the intake
 
 ## The delivery reconcile and the architecture import
 
-The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries and of the delivery change log before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads, records deliveries and logs their changes.
+The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads and records deliveries.
 It also does the work of the kept pushes and settlements before that read, because neither needs the settings.
 The rule of the intake says which failures give a kept event up; after any other, the event waits for a later pass, until it is 28 days old.
 A pass takes the 100 events that have waited longest for their next attempt, and moves each one that stays to a later time, so that events that cannot be applied do not hold up the others.

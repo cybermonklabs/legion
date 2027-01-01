@@ -656,11 +656,8 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 		}
 	}
 
-	backfiller := storetest.SingleConnection(t, database)
-	var pid uint32
-	if err := backfiller.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the backfill's backend: %v", err)
-	}
+	const application = "fenced-backfill"
+	backfiller := storetest.SingleConnectionNamed(t, database, application)
 	type backfillAnswer struct {
 		report graphcensus.BackfillReport
 		err    error
@@ -670,6 +667,7 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 		report, err := graphcensus.Backfill(ctx, backfiller, io.Discard)
 		answered <- backfillAnswer{report, err}
 	}()
+	pid := storetest.LockWaitingBackend(t, database, application, answered)
 	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered); done {
 		t.Fatalf("%s answered (report %#v, err %v) without waiting on the owed row", writer, early.report, early.err)
 	}
@@ -693,7 +691,7 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 		t.Errorf("%s committed %d node(s) and %d tuple(s) for block %s at version %d, below the stored revision %d, which deleted it while the backfill waited",
 			writer, nodes, tuples, deleted, own, newer)
 	}
-	held, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, kept, []string{refs.TupleInDocument})
+	held, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, kept, []string{graphstore.TupleInDocument})
 	if err != nil {
 		t.Fatalf("read the document %s is in: %v", kept, err)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 
 	"slices"
@@ -129,6 +130,7 @@ type legionBoardPopulation struct {
 	telemetry legionBoardTelemetry
 	ranked    []string
 	Reader    model.Viewer `json:"-" dispatch:"private"`
+	misses    bool
 	times     legionBoardReadTimes
 }
 
@@ -151,7 +153,9 @@ type legionBoardIssue struct {
 	priorityFrom     *string
 }
 
-func (s *Server) ReadLegionBoard(ctx context.Context, project string, visible []string, now time.Time) (*legionBoardPopulation, error) {
+// ReadLegionBoard reads what a project's board shows from content, which is the request pool for a live view of a reader who does not see
+// every row, and the system pool for a route. What decides about a card, and about its column, is read as the tables' owner in both.
+func (s *Server) ReadLegionBoard(ctx context.Context, content *store.Pool, project string, visible []string, now time.Time) (*legionBoardPopulation, error) {
 	pool := s.Deps.Store.Pool
 	started := time.Now()
 	private, err := readLegionBoardSetting(ctx, pool, project)
@@ -162,18 +166,24 @@ func (s *Server) ReadLegionBoard(ctx context.Context, project string, visible []
 		project: project, private: private, issues: map[string]*legionBoardIssue{}, parents: map[string]string{},
 	}
 	setting := time.Since(started)
-	acquired := pool.Stat().AcquireDuration()
+	acquiring := func() time.Duration {
+		if content == pool {
+			return pool.Stat().AcquireDuration()
+		}
+		return pool.Stat().AcquireDuration() + content.Stat().AcquireDuration()
+	}
+	acquired := acquiring()
 	var recorded, listed time.Duration
 	if err := poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) error {
 			reading := time.Now()
-			err := population.readRecorded(ctx, pool)
+			err := population.readRecorded(ctx, content)
 			recorded = time.Since(reading)
 			return err
 		},
 		func(ctx context.Context) error {
 			reading := time.Now()
-			err := population.readIssues(ctx, pool)
+			err := population.readIssues(ctx, content)
 			listed = time.Since(reading)
 			return err
 		},
@@ -182,7 +192,16 @@ func (s *Server) ReadLegionBoard(ctx context.Context, project string, visible []
 	}
 	ctx = WithHeldViewer(ctx, population.Reader)
 	describing := time.Now()
-	if err := population.describe(ctx, pool); err != nil {
+	described, err := population.describe(ctx, content)
+	if err != nil {
+		return nil, err
+	}
+	if content.IsRequest() {
+		if err := population.resolvePriorities(ctx, pool, described); err != nil {
+			return nil, err
+		}
+	}
+	if err := population.hidePrioritySources(ctx, pool); err != nil {
 		return nil, err
 	}
 	population.times.priority = time.Since(describing)
@@ -192,7 +211,7 @@ func (s *Server) ReadLegionBoard(ctx context.Context, project string, visible []
 	}
 	population.cards = population.placeCards()
 	population.times.cards = setting + max(recorded, listed) + time.Since(placing)
-	population.times.wait = pool.Stat().AcquireDuration() - acquired
+	population.times.wait = acquiring() - acquired
 	reading := time.Now()
 	population.readTelemetry(ctx, s.Telemetry, visible, now)
 	population.times.telemetry = time.Since(reading)
@@ -226,7 +245,10 @@ func (p *legionBoardPopulation) readTelemetry(ctx context.Context, reader *telem
 	if !asked || err != nil {
 		numbers.Segments, numbers.Stages, numbers.StageStats, numbers.TypeSummaries = nil, nil, nil, nil
 	}
-	status := telemetryStatusOf(reader, private, len(cards) < projects, err)
+	if err != nil {
+		slog.Warn("dispatch: a Legion board's telemetry read failed", "project", p.project, "error", err)
+	}
+	status := telemetryStatusOf(reader, private, len(cards) < projects, p.misses, err)
 	numbers.State, numbers.Note = status.State, status.Note
 	numbers.Segments = nonNil(numbers.Segments)
 	numbers.Stages = nonNil(numbers.Stages)
@@ -285,8 +307,8 @@ func (p *legionBoardPopulation) cardsByProject() map[string][]string {
 	return keys
 }
 
-func (p *legionBoardPopulation) readRecorded(ctx context.Context, pool *store.Pool) error {
-	tx, err := pool.Snapshot(ctx)
+func (p *legionBoardPopulation) readRecorded(ctx context.Context, content *store.Pool) error {
+	tx, err := content.Snapshot(ctx)
 	if err != nil {
 		return err
 	}
@@ -294,24 +316,27 @@ func (p *legionBoardPopulation) readRecorded(ctx context.Context, pool *store.Po
 	if ctx, p.Reader, err = SnapshotViewerOf(ctx, tx); err != nil {
 		return err
 	}
-	read, err := readDaemonRead(ctx, tx, p.project)
-	if err != nil {
+	if p.misses, err = MissesProject(ctx, tx, p.Reader); err != nil {
 		return err
 	}
-	p.read = read
+	if p.read, err = readDaemonRead(ctx, tx, p.project, p.Reader, p.misses); err != nil {
+		return err
+	}
 	if err := p.readCurrent(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-func readDaemonRead(ctx context.Context, tx pgx.Tx, project string) (*legionBoardDaemonRead, error) {
+const withheldReadError = "The state of the daemon could not be read."
+
+func readDaemonRead(ctx context.Context, tx pgx.Tx, project string, reader model.Viewer, misses bool) (*legionBoardDaemonRead, error) {
 	var read legionBoardDaemonRead
 	err := tx.QueryRow(ctx, `
 		with newest as (
 			select read_at, ok, error
 			from legion_reads
-			where project = $1
+			where project = $1 and (not $2::boolean or kind = 'read' or projects <@ $3::text[])
 			order by recorded_at desc, id desc
 			limit 1
 		), owed as (
@@ -326,12 +351,15 @@ func readDaemonRead(ctx context.Context, tx pgx.Tx, project string) (*legionBoar
 			case when owed.ok is null then newest.error else owed.error end
 		from newest
 		left join owed on true
-	`, project).Scan(&read.at, &read.ok, &read.failure)
+	`, project, misses, reader.Sees).Scan(&read.at, &read.ok, &read.failure)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if misses && read.failure != nil {
+		read.failure = new(withheldReadError)
 	}
 	return &read, nil
 }
@@ -367,9 +395,8 @@ func (p *legionBoardPopulation) observeProject(field string, value []byte) {
 }
 
 func (p *legionBoardPopulation) holdToSight(ctx context.Context, q store.Queryer) error {
-	misses, err := MissesProject(ctx, q, p.Reader)
-	if err != nil || !misses {
-		return err
+	if !p.misses {
+		return nil
 	}
 	p.settings = nil
 	keys := slices.Collect(maps.Keys(p.issues))
@@ -379,24 +406,30 @@ func (p *legionBoardPopulation) holdToSight(ctx context.Context, q store.Queryer
 			keys = append(keys, tree)
 		}
 	}
-	seen, err := SeenIssues(ctx, q, append(keys, LegionAdmissionIssueKeys(p.admission)...))
+	var seen map[string]bool
+	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(owner store.Queryer) (err error) {
+		seen, err = SeenIssues(ctx, owner, append(keys, LegionAdmissionIssueKeys(p.admission)...))
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	asked := map[string]string{}
+	waits := map[string]*legion.WaitDetail{}
 	for key, issue := range p.issues {
 		if !seen[key] {
 			delete(p.issues, key)
-		} else if wait := DaemonWaitOf(key, issue.state.WaitingOn); wait != nil && wait.Ask != "" {
-			asked[key] = wait.Ask
+		} else if wait := DaemonWaitOf(key, issue.state.WaitingOn); wait != nil {
+			waits[key] = wait
+		} else {
+			issue.state.WaitingOn = nil
 		}
 	}
-	asks, err := AsksSeen(ctx, q, p.Reader, slices.Collect(maps.Values(asked)))
+	waitSeen, err := LegionWaitsSeen(ctx, q, p.Reader, slices.Collect(maps.Values(waits)))
 	if err != nil {
 		return err
 	}
-	for key, ask := range asked {
-		if !asks[ask] {
+	for key, wait := range waits {
+		if !waitSeen(wait) {
 			p.issues[key].state.WaitingOn = nil
 		}
 	}
@@ -510,8 +543,8 @@ func without[T any](items []T, hidden func(T) bool) []T {
 	return kept
 }
 
-func (p *legionBoardPopulation) readIssues(ctx context.Context, pool *store.Pool) error {
-	rows, err := pool.Query(ctx, `
+func (p *legionBoardPopulation) readIssues(ctx context.Context, content *store.Pool) error {
+	rows, err := content.Query(ctx, `
 		select key, coalesce(parent_key, '')
 		from issues
 		where project_key = $1
@@ -532,11 +565,11 @@ func (p *legionBoardPopulation) readIssues(ctx context.Context, pool *store.Pool
 	return rows.Err()
 }
 
-func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) error {
+func (p *legionBoardPopulation) describe(ctx context.Context, content *store.Pool) (described []string, err error) {
 	if len(p.issues) == 0 {
-		return nil
+		return nil, nil
 	}
-	rows, err := pool.Query(ctx, `
+	rows, err := content.Query(ctx, `
 		with recursive subjects as (select unnest($2::text[]) as key), `+refs.IssuePriorityTerms+`
 		select i.key, i.title, i.priority, `+refs.IssuePriorityColumns+`
 		from issues i
@@ -544,7 +577,7 @@ func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) 
 		where i.project_key = $1 and i.key = any($2)
 	`, p.project, slices.Collect(maps.Keys(p.issues)))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -552,17 +585,39 @@ func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) 
 		var priority, resolved *int
 		var from *string
 		if err := rows.Scan(&key, &title, &priority, &resolved, &from); err != nil {
-			return err
+			return nil, err
 		}
 		if issue := p.issues[key]; issue != nil {
 			issue.title, issue.priority = title, priority
 			issue.resolvedPriority, issue.priorityFrom = resolved, from
+			described = append(described, key)
 		}
 	}
-	if err := rows.Err(); err != nil {
+	return described, rows.Err()
+}
+
+func (p *legionBoardPopulation) resolvePriorities(ctx context.Context, pool *store.Pool, described []string) error {
+	if len(described) == 0 {
+		return nil
+	}
+	rows, err := pool.Query(ctx, `
+		with recursive subjects as (select unnest($1::text[]) as key), `+refs.IssuePriorityTerms+`
+		select i.key, `+refs.IssuePriorityColumns+`
+		from issues i
+		`+refs.IssuePriorityJoin+`
+		where i.key = any($1)
+	`, described)
+	if err != nil {
 		return err
 	}
-	return p.hidePrioritySources(ctx, pool)
+	var key string
+	var resolved *int
+	var from *string
+	_, err = pgx.ForEachRow(rows, []any{&key, &resolved, &from}, func() error {
+		p.issues[key].resolvedPriority, p.issues[key].priorityFrom = resolved, from
+		return nil
+	})
+	return err
 }
 
 func (p *legionBoardPopulation) hidePrioritySources(ctx context.Context, pool *store.Pool) error {
@@ -600,19 +655,13 @@ func (p *legionBoardPopulation) slotHolders() []string {
 func (p *legionBoardPopulation) readPhaseWork(ctx context.Context, pool *store.Pool) error {
 	var climbed []string
 	taken := map[string]bool{}
-	climb := func(key string) (legion.TreeNode, bool) {
-		node, known := p.treeNode(key)
-		if known && !node.Legion {
-			if !taken[key] {
-				taken[key] = true
-				climbed = append(climbed, key)
-			}
-			node.Legion = true
-		}
-		return node, known
-	}
 	for key := range p.issues {
-		legion.TreeChain(key, climb)
+		for _, above := range p.climb(key) {
+			if node, known := p.treeNode(above); known && !node.Legion && !taken[above] {
+				taken[above] = true
+				climbed = append(climbed, above)
+			}
+		}
 	}
 	if len(climbed) == 0 {
 		return nil
@@ -631,6 +680,24 @@ func (p *legionBoardPopulation) issueKeys() map[string]struct{} {
 		keys[key] = struct{}{}
 	}
 	return keys
+}
+
+func (p *legionBoardPopulation) climb(key string) []string {
+	return legion.TreeChain(key, func(key string) (legion.TreeNode, bool) {
+		node, known := p.treeNode(key)
+		node.Legion = true
+		return node, known
+	})
+}
+
+func (p *legionBoardPopulation) ancestors() map[string]struct{} {
+	ancestors := map[string]struct{}{}
+	for key := range p.issues {
+		for _, above := range p.climb(key)[1:] {
+			ancestors[above] = struct{}{}
+		}
+	}
+	return ancestors
 }
 
 func (p *legionBoardPopulation) treeRoot(key string) string {

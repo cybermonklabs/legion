@@ -36,13 +36,13 @@ type TaskPlanClient interface {
 }
 
 type TaskPlanWrite struct {
-	Generation          uint64  `json:"generation"`
-	Source              string  `json:"source"`
-	Group               string  `json:"plan_group,omitempty"`
-	PreviousVersion     *int    `json:"previous_version,omitempty"`
-	ProductionCheckRole *string `json:"production_check_role,omitempty"`
-	PlanAttempt         string  `json:"plan_attempt,omitempty"`
-	ArchitectSession    string  `json:"architect_session,omitempty"`
+	Generation        uint64 `json:"generation"`
+	Source            string `json:"source"`
+	Group             string `json:"plan_group,omitempty"`
+	PreviousVersion   *int   `json:"previous_version,omitempty"`
+	PassesOverVersion *int   `json:"passes_over_version,omitempty"`
+	PlanAttempt       string `json:"plan_attempt,omitempty"`
+	ArchitectSession  string `json:"architect_session,omitempty"`
 	*PlanDocument
 	Tasks         []WorkflowTask                `json:"tasks"`
 	Cancellations []report.PlanTaskCancellation `json:"cancellations,omitempty"`
@@ -88,6 +88,7 @@ type WorkflowSnapshot struct {
 	Defects                []WorkflowDefect                `json:"defects"`
 	CIFailures             []WorkflowCIFailure             `json:"ci_failures"`
 	People                 *WorkflowPeople                 `json:"people,omitempty"`
+	Lifecycle              *report.TaskLifecycle           `json:"lifecycle,omitempty"`
 }
 
 type WorkflowOpeningGitHubReference struct {
@@ -144,7 +145,6 @@ type WorkflowPlan struct {
 	Generation          int64                `json:"generation"`
 	Source              string               `json:"source"`
 	Group               string               `json:"plan_group"`
-	ProductionCheckRole string               `json:"production_check_role,omitempty"`
 	ArtifactID          *string              `json:"artifact_id"`
 	Version             *int                 `json:"version"`
 	TextEditBaseVersion *int                 `json:"text_edit_base_version,omitempty"`
@@ -237,6 +237,7 @@ type WorkflowAttempt struct {
 	Definition        WorkflowTask      `json:"definition"`
 	RoleType          string            `json:"role_type,omitempty"`
 	Previous          string            `json:"previous_attempt,omitempty"`
+	HeldWork          *string           `json:"held_work,omitempty"`
 	CustodyPrevious   *string           `json:"custody_previous,omitempty"`
 	FixCheck          string            `json:"fix_check,omitempty"`
 	Inputs            []WorkflowInput   `json:"inputs"`
@@ -254,6 +255,8 @@ type WorkflowAttempt struct {
 	Delivered         bool              `json:"delivered"`
 	Independent       []string          `json:"independent_for"`
 	Findings          []string          `json:"findings"`
+
+	BoundPull *report.ResultPullRequest `json:"bound_pull,omitempty"`
 }
 
 type WorkflowInput struct {
@@ -538,6 +541,30 @@ func (c *HTTPClient) WorkflowSnapshot(ctx context.Context, issue string) (Workfl
 	return snapshot, nil
 }
 
+// IssuePullRequest is one pull request Dispatch credits to an issue, under one spelling of its
+// name, with that spelling's state: open, closed or merged.
+type IssuePullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	State  string `json:"state"`
+}
+
+// IssuePullRequests reads every pull request Dispatch credits to the issue, closed ones included.
+// It names a pull request attributed to the issue that no task names yet, which the workflow
+// snapshot leaves out. Each page names the revision of the whole list it was cut from, and the
+// read starts again when a page names another revision than the first page did.
+func (c *HTTPClient) IssuePullRequests(ctx context.Context, issue string) ([]IssuePullRequest, error) {
+	path := workflowIssuePath(issue) + "/pull-requests"
+	for range listWalks {
+		pulls, whole, err := c.issuePullRequestPages(ctx, path)
+		if err != nil || whole {
+			return pulls, err
+		}
+	}
+	return nil, failedRead(path, "the list changed while its pages were read",
+		fmt.Errorf("read the Dispatch list %s: its revision changed between two of its pages in each of %d reads", path, listWalks))
+}
+
 func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take TaskTake) (TaskGrant, error) {
 	var grant TaskGrant
 	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/take", take, &grant)
@@ -603,8 +630,6 @@ func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLa
 }
 
 // TaskLaunchText asks Dispatch about one launch and keeps what it says of the launch's task text.
-// The route never answers with the text itself: the worker reads that on its own route, and the
-// times here say only when it was saved and when it was first read.
 func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (TaskLaunchWord, error) {
 	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
 		return TaskLaunchWord{}, fmt.Errorf("the current claim has no exact task launch proof")

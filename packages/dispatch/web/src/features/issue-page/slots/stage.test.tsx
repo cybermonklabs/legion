@@ -1,21 +1,21 @@
 import { expect, spyOn, test } from "bun:test";
+import type { ArtifactBlock, IssueAskRow } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
-
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
-import type { ArtifactBlock, IssueAskRow } from "../../../api/types";
 import { FRAME_WAIT_MS } from "../../../components/after-components";
+import { PHONE_THREAD_ATTRIBUTE } from "../../../lib/timing-contract";
 import asksOpenBody from "../../dashboard/fixtures/asks-open.json";
 import type { WaitingItem } from "../../dashboard/useWaitingItems";
 import { WaitingList } from "../../dashboard/WaitingList";
 import { KEY } from "../../decision-card/decision-fixture";
 import { NOTHING_PUBLISHED } from "../../refs/reference-names";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
-import { useFocusedNode, useSetFocusedNode } from "../focused-node";
+import { FocusedNodeProvider, useFocusedNode, useSetFocusedNode } from "../focused-node";
 import { useReleaseFocus } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { framesByHand, type HeldFrames, waitInAct } from "../outline-fixtures";
@@ -479,6 +479,38 @@ test.each(["toggle press", "route follow"] as const)(
     );
   }
 );
+
+test("a focus that goes from the outline into the phone's Thread keeps the focused node, and one that goes elsewhere clears it", () => {
+  const node = { id: "focused-comment", text: "Focused comment", type: "comment" } as const;
+  function Outline(): ReactNode {
+    const setFocusedNode = useSetFocusedNode();
+    const releaseFocus = useReleaseFocus({ editing: false, onLeave: () => undefined });
+    return (
+      <div aria-label={CONTROL_LABELS.tree} onBlur={releaseFocus} role="tree">
+        <div onFocus={() => setFocusedNode(node)} role="treeitem" tabIndex={0}>
+          {node.text}
+        </div>
+      </div>
+    );
+  }
+  const view = render(
+    <FocusedNodeProvider>
+      <Outline />
+      <FocusedNodeProbe />
+      <div {...{ [PHONE_THREAD_ATTRIBUTE]: "" }}>
+        <button type="button">Back</button>
+      </div>
+      <button type="button">Elsewhere</button>
+    </FocusedNodeProvider>
+  );
+  const row = view.getByRole("treeitem");
+  act(() => row.focus());
+  act(() => view.getByRole("button", { name: "Back" }).focus());
+  expect(focused.id, "the Thread let go of the row").toBe(node.id);
+  act(() => row.focus());
+  act(() => view.getByRole("button", { name: "Elsewhere" }).focus());
+  expect(focused.id).toBeUndefined();
+});
 
 test("switching from Dashboard to Threads blurs an ask item's DOM focus but keeps its ask as the focused node, while an active-view blur clears it", async () => {
   const ask = {

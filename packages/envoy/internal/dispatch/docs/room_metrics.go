@@ -12,6 +12,7 @@ const (
 	roomsGauge              = "envoy_dispatch_rooms"
 	documentEditorsGauge    = "envoy_dispatch_document_editors"
 	roomResidentBytesGauge  = "envoy_dispatch_room_resident_bytes"
+	roomChargedBytesGauge   = "envoy_dispatch_room_charged_bytes"
 	roomAppendQueueMaxGauge = "envoy_dispatch_room_append_queue_max_updates"
 	roomSyncSendsCounter    = "envoy_dispatch_room_sync_sends_total"
 	roomSyncDropsCounter    = "envoy_dispatch_room_sync_drops_total"
@@ -37,8 +38,11 @@ func (m *roomMetrics) register(registry *metrics.Registry, s *Service) {
 		"Document sockets that may write: answered writable and not ended since, one for each socket, not for each person",
 		s.schemaAdmissions.editors)
 	registry.NewGaugeFunc(roomResidentBytesGauge,
-		"Encoded bytes of the document histories the resident rooms loaded and of the updates they committed since: the loaded state, not Go heap",
+		"Encoded bytes of the document histories the resident rooms loaded and of the updates they took since, with those that wait for a missing edit: encoded state, not Go heap",
 		s.residentBytes.Load)
+	registry.NewGaugeFunc(roomChargedBytesGauge,
+		"Bytes of memory the open documents are charged against the process's limit on them, with those that pages being admitted are about to load",
+		func() int64 { return s.RoomFigures().ChargedBytes })
 	registry.NewGaugeFunc(roomAppendQueueMaxGauge,
 		"The most updates one room's persistence has yet to take: the longest room append queue",
 		func() int64 { return int64(s.RoomFigures().LargestAppendQueue) })

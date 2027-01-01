@@ -1,8 +1,9 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { Button } from "@legion/design/ui";
+import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
-import { heldOrDisabled, heldPress } from "../../components/held-press";
+import { armHeldClick, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
@@ -15,7 +16,6 @@ import {
   pageKindBullet,
   pageKindTag,
   pageWordsText,
-  primaryButton,
   textMutedOnSelectedCard,
   textPrimaryOnSurface,
 } from "../../theme/classes";
@@ -27,7 +27,7 @@ import {
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  secondaryButtonCompact,
+  pressClearance,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
@@ -40,9 +40,10 @@ import {
   usePlainHeadline,
 } from "../refs/plain-text";
 import { blockTextScope, EMPTY_CUT } from "../refs/task-comments";
-import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
+import { doubtedNote, SendInterruptedError } from "../writes/keyed-write";
+import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
+import { keptChangeNote } from "./change-anchor";
 import {
   DECISION_ACT_WORDS,
   DECISION_KIND_WORDS,
@@ -62,29 +63,31 @@ import {
 const TONES = {
   main: {
     failed: dangerText,
-    filled: primaryButton,
     ink: textPrimaryOnSurface,
     level: decisionUnsureText,
     link: `${linkText} ${linkHoverText}`,
     meta: textMutedOnSelectedCard,
     quote: textSecondaryOnSurface,
     reason: textSecondaryOnSurface,
-    secondary: secondaryButtonCompact,
   },
   page: {
     failed: pageFailedText,
-    filled: PAGE_LOOKS.primary,
     ink: pageInkText,
     level: pageQuietText,
     link: `underline ${pageInkText}`,
     meta: pageQuietText,
     quote: `${pageLineBorder} ${pageWordsText}`,
     reason: pageMutedText,
-    secondary: PAGE_LOOKS["secondary-compact"],
   },
 } as const;
 
 export type CardPalette = keyof typeof TONES;
+
+const PAGE_BUTTONS = {
+  primary: PAGE_LOOKS.primary,
+  secondary: PAGE_LOOKS["secondary-compact"],
+  "secondary-compact": PAGE_LOOKS["secondary-compact"],
+} as const;
 
 export interface CardLink {
   readonly block_id: string;
@@ -381,6 +384,69 @@ export function DecisionCard({
   );
 }
 
+interface CardButtonProps {
+  readonly children: string;
+  readonly expanded?: boolean;
+  readonly look: keyof typeof PAGE_BUTTONS;
+  readonly marks: DecisionCardProps["marks"];
+  readonly onClick: (event: MouseEvent<HTMLElement>) => void;
+  readonly palette: CardPalette;
+  readonly pending?: boolean;
+  readonly ref?: Ref<HTMLButtonElement>;
+  readonly refused?: string | undefined;
+  readonly type?: "button" | "submit";
+}
+
+function CardButton({
+  children,
+  expanded,
+  look,
+  marks,
+  onClick,
+  palette,
+  pending = false,
+  ref,
+  refused,
+  type = "button",
+}: CardButtonProps): ReactNode {
+  if (palette === "main") {
+    const face = look === "secondary-compact" ? { variant: look } : { variant: look, wrap: true };
+    return (
+      <Button
+        aria-expanded={expanded}
+        onClick={onClick}
+        pending={pending}
+        ref={ref}
+        type={type}
+        {...refusedFor(refused)}
+        {...face}
+        {...marks?.pageChrome}
+      >
+        {children}
+      </Button>
+    );
+  }
+  return (
+    // biome-ignore lint/plugin/native-control: on the issue page Send change is 36 px high and grey while it cannot act, and no variant of the shared Button is
+    <button
+      aria-busy={pending || undefined}
+      aria-disabled={pending || undefined}
+      aria-expanded={expanded}
+      className={PAGE_BUTTONS[look]}
+      disabled={!pending && refused !== undefined}
+      onClick={pending ? undefined : onClick}
+      onKeyDown={(event) => {
+        if (event.repeat && event.key === "Enter") event.preventDefault();
+      }}
+      ref={ref}
+      type={type}
+      {...marks?.pageChrome}
+    >
+      {children}
+    </button>
+  );
+}
+
 function DecisionActs({
   change,
   issueKey,
@@ -404,46 +470,50 @@ function DecisionActs({
     field.write("");
     setChanging(false);
   };
-  const { acts, cancel, formLeft } = useChangeCancel<HTMLDivElement>(close);
+  const { cancel, formLeft, opener } = useChangeCancel(close);
   const refused = (body: string) => {
     field.write(fieldAfterChangeError(field.now(), body));
     setChanging(true);
   };
   return (
-    <div className="space-y-2" ref={acts}>
+    <div className="space-y-2">
       <div className="flex gap-2">
         {keep === undefined ? null : (
-          <button
-            className={tones.secondary}
-            {...heldPress(keep.pending, keep.keep)}
-            type="button"
-            {...marks?.pageChrome}
+          <CardButton
+            look="secondary-compact"
+            marks={marks}
+            onClick={(event) => {
+              armHeldClick(event);
+              keep.keep();
+            }}
+            palette={palette}
+            pending={keep.pending}
           >
             {keep.pending ? DECISION_ACT_WORDS.keeping : DECISION_ACT_WORDS.keep}
-          </button>
+          </CardButton>
         )}
         {change === undefined ? null : (
-          <button
-            aria-expanded={changing}
-            className={tones.secondary}
+          <CardButton
+            expanded={changing}
+            look="secondary-compact"
+            marks={marks}
             onClick={() => (changing ? close() : setChanging(true))}
-            type="button"
-            {...marks?.pageChrome}
+            palette={palette}
+            ref={opener}
           >
             {DECISION_ACT_WORDS.change}
-          </button>
+          </CardButton>
         )}
       </div>
       {keep === undefined || keep.error === null ? null : (
         <p className={`text-sm ${tones.failed}`} role="alert" {...marks?.pageChrome}>
           {}
-          {keep.error instanceof SendStoppedError
-            ? stoppedWriteNote(
-                `${stopped.keep.before}${name}${stopped.keep.after}`,
-                stopped.keep_done,
-                { anew: stopped.keep_anew }
-              )
-            : keep.error.message}
+          {doubtedNote(
+            keep.error,
+            `${stopped.keep.before}${name}${stopped.keep.after}`,
+            stopped.keep_done,
+            stopped.keep_anew
+          ) ?? keep.error.message}
         </p>
       )}
       {}
@@ -452,23 +522,19 @@ function DecisionActs({
           {change.kept.refusal instanceof SendInterruptedError ? (
             <QueryError
               alert={change.kept.alert}
-              message={keptNote(change.kept, stopped.change, stopped.change_done)}
+              message={keptChangeNote(change.kept)}
               onRetry={change.kept.retry}
               retrying={change.pending}
             />
           ) : (
             <>
-              <QueryError
-                alert={change.kept.alert}
-                message={stoppedWriteNote(stopped.change, stopped.change_done, {
-                  anew: stopped.change_anew,
-                  stopped: change.kept.refusal,
-                })}
-              />
+              <QueryError alert={change.kept.alert} message={keptChangeNote(change.kept)} />
               {change.kept.body === undefined ? null : (
-                <button
-                  className={tones.filled}
-                  {...heldPress(change.pending, () => {
+                <CardButton
+                  look="primary"
+                  marks={marks}
+                  onClick={(event) => {
+                    armHeldClick(event);
                     const kept = change.kept;
                     if (kept?.body === undefined) return;
                     const opened = !changing;
@@ -487,26 +553,29 @@ function DecisionActs({
                         replacing: kept,
                       }
                     );
-                  })}
-                  type="button"
-                  {...marks?.pageChrome}
+                  }}
+                  palette={palette}
+                  pending={change.pending}
                 >
                   {change.pending
                     ? DECISION_ACT_WORDS.sending_change
                     : DECISION_ACT_WORDS.send_change}
-                </button>
+                </CardButton>
               )}
             </>
           )}
-          <button
-            className={tones.secondary}
-            disabled={change.pending}
-            {...heldPress(false, () => change.kept?.discard())}
-            type="button"
-            {...marks?.pageChrome}
+          <CardButton
+            look="secondary-compact"
+            marks={marks}
+            onClick={(event) => {
+              armHeldClick(event);
+              change.kept?.discard();
+            }}
+            palette={palette}
+            pending={change.pending}
           >
             {DISCARD_LABEL}
-          </button>
+          </CardButton>
         </div>
       )}
       {changing && change !== undefined ? (
@@ -548,15 +617,16 @@ function ChangeForm({
   onDone: () => void;
   onSend: () => void;
   palette: CardPalette;
-  ref: ChangeCancel<HTMLDivElement>["formLeft"];
+  ref: ChangeCancel["formLeft"];
 }): ReactNode {
   const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];
   const { quote, quoteTree } = change;
   const quoted = useMarkdownHeadline(quoteTree, Number.POSITIVE_INFINITY, EMPTY_CUT);
+  const blank = body.trim() === "";
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (body.trim() === "" || change.pending) return;
+    if (blank || change.pending) return;
     onSend();
   };
   return (
@@ -584,26 +654,29 @@ function ChangeForm({
       {change.error === null ? null : (
         <p className={`text-sm ${tones.failed}`} role="alert">
           {}
-          {change.error instanceof SendStoppedError
-            ? stoppedWriteNote(stopped.change, stopped.change_done, {
-                anew: stopped.change_anew,
-                stopped: change.error,
-              })
-            : change.error.message}
+          {doubtedNote(change.error, stopped.change, stopped.change_done, stopped.change_anew) ??
+            change.error.message}
         </p>
       )}
-      <div className="flex gap-2">
-        <button
-          className={tones.filled}
-          {...heldOrDisabled(change.pending, body.trim() === "")}
-          type="submit"
-          {...marks?.pageChrome}
-        >
-          {change.pending ? DECISION_ACT_WORDS.sending_change : DECISION_ACT_WORDS.send_change}
-        </button>
-        <button className={tones.secondary} onClick={onDone} type="button" {...marks?.pageChrome}>
-          {DECISION_ACT_WORDS.cancel}
-        </button>
+      <div className={`flex flex-wrap gap-2 ${pressClearance}`}>
+        <div className="flex max-xl:any-pointer-coarse:min-h-11">
+          <CardButton
+            look="primary"
+            marks={marks}
+            onClick={armHeldClick}
+            palette={palette}
+            pending={change.pending}
+            refused={blank && !change.pending ? DECISION_ACT_WORDS.change_blank : undefined}
+            type="submit"
+          >
+            {change.pending ? DECISION_ACT_WORDS.sending_change : DECISION_ACT_WORDS.send_change}
+          </CardButton>
+        </div>
+        <div className="flex max-xl:any-pointer-coarse:min-h-11">
+          <CardButton look="secondary" marks={marks} onClick={onDone} palette={palette}>
+            {DECISION_ACT_WORDS.cancel}
+          </CardButton>
+        </div>
       </div>
     </form>
   );

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/proof.go b/packages/envoy/internal/fanout/slice/proof.go
+--- a/packages/envoy/internal/fanout/slice/proof.go
++++ b/packages/envoy/internal/fanout/slice/proof.go
+@@ -262,6 +262,8 @@
+ 		bound := c.bound(r.Header.LogID)
+ 		message := ofMessage(r.Header.Kind)
+ 		switch {
++		case r.Gap.LastLostLogSeq != 0:
++			return s, nil
+ 		case r.Answer.Seq <= to.place && (message || r.Gap.LastLostLogSeq != 0):
+ 			s.served = true
+ 			return s, nil

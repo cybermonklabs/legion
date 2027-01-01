@@ -16,16 +16,19 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -46,36 +49,6 @@ func newRankRig(t *testing.T) *testserver.PrivateProjectRig {
 	testserver.SeedMember(t, rig.Database, rig.Deps, rankOutsider, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, rankLimited, "restricted", apitest.BrokerTestProject)
 	return rig
-}
-
-func routesOnRequests(t *testing.T, database *store.Store, served *api.ServerForTest, names ...string) http.Handler {
-	t.Helper()
-	deps := served.Deps
-	deps.Store = storetest.Request(t, database)
-	onRequests := map[string]http.HandlerFunc{}
-	for _, route := range api.ServerRoutesForTest(testserver.DirectServer(deps)) {
-		onRequests[route.Method+" "+route.Pattern] = route.Handler
-	}
-	mux := http.NewServeMux()
-	for _, route := range api.ServerRoutesForTest(served) {
-		name := route.Method + " " + route.Pattern
-		if !slices.Contains(names, name) {
-			continue
-		}
-		answer := onRequests[name]
-		route.Handler = func(w http.ResponseWriter, r *http.Request) {
-			viewer, err := served.CallerViewer(r)
-			if err != nil {
-				t.Errorf("read what the caller of %s sees: %v", name, err)
-				return
-			}
-			answer(w, r.WithContext(store.WithViewer(r.Context(), store.Viewer{
-				Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open,
-			})))
-		}
-		mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, route))
-	}
-	return mux
 }
 
 func rankOutsiderOn(t *testing.T, rig *testserver.PrivateProjectRig) (*store.Pool, store.Viewer) {
@@ -106,9 +79,13 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 	}
 
 	apitest.SeedExec(t, rig.Database, "close the stored revisions to requests", `alter table delivery_rank_project_revisions enable row level security`)
-	handler := routesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
+	handler := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
 	for _, reader := range rankReaders {
 		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+apitest.BrokerTestProject+"/rank-order", nil, reader.login)
+		if reader.login == rankLimited {
+			apitest.RequireRefused(t, answer, http.StatusForbidden, apicode.RestrictedMember.Name())
+			continue
+		}
 		apitest.RequireTaken(t, "read the order as "+reader.login, answer, http.StatusOK)
 		read := apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, answer)
 		if read.Revision != committed.Revision || !slices.Equal(read.Keys, committed.Keys) {
@@ -169,7 +146,7 @@ func TestARankOrderReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 			apitest.SeedExec(t, rig.Database, "an issue to do", `update issues set status = 'todo' where key = $1`, key)
 			handler := rig.Handler
 			if test.login == "a request" {
-				handler = routesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
+				handler = testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
 			}
 			read := func(reader string) *httptest.ResponseRecorder {
 				if reader == apitest.SnapshotReader && test.neverSigned {
@@ -203,8 +180,22 @@ func TestARankOrderReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 
 func TestAPlanAnnouncesTheMergeThatItBindsToAnIssueThatItsWriterDoesNotSee(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
+	for _, test := range []struct {
+		version            string
+		onPlansIssue, busy bool
+	}{
+		{version: "v1"}, {version: "v2"},
+		{version: "v1", onPlansIssue: true}, {version: "v2", onPlansIssue: true},
+		{version: "v1", busy: true}, {version: "v2", onPlansIssue: true, busy: true},
+	} {
+		version, name := test.version, test.version
+		if test.onPlansIssue {
+			name += " blocked by the plan's issue"
+		}
+		if test.busy {
+			name += " under another writer"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			apitest.EnablePlannedBlockerDelivery(t, rig.Database)
@@ -216,7 +207,11 @@ func TestAPlanAnnouncesTheMergeThatItBindsToAnIssueThatItsWriterDoesNotSee(t *te
 			apitest.SeedExec(t, rig.Database, "its issue to do", `
 				insert into issues (key, project_key, number, title, status, created_by, rank)
 				values ('HID-1', 'HID', 1, 'Hidden', 'todo', '{"kind":"user","id":"alice"}', 'a')`)
-			apitest.SeedExec(t, rig.Database, "its blocker", `insert into issue_links (issue_key, kind, target_key) values ('HID-1', 'blocked_by', $1)`, joined)
+			blocker := joined
+			if test.onPlansIssue {
+				blocker = rig.Issue.Key
+			}
+			apitest.SeedExec(t, rig.Database, "its blocker", `insert into issue_links (issue_key, kind, target_key) values ('HID-1', 'blocked_by', $1)`, blocker)
 			now := time.Now().UTC()
 			bound := delivery.PullRequestHead{
 				Repo: apitest.ProtectedDeliveryRepo, Number: 73, HeadSHA: apitest.DeliveryHeadSHA(73), HeadRef: "legion/work-73", BaseRef: "main",
@@ -247,14 +242,40 @@ func TestAPlanAnnouncesTheMergeThatItBindsToAnIssueThatItsWriterDoesNotSee(t *te
 			}
 			before := readHidden()
 
-			answer := httptest.NewRecorder()
-			routesOnRequests(t, rig.Database, rig.Served, "PUT /api/"+version+"/issues/{key}/plans/{id}").ServeHTTP(answer,
-				rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
-					Method: http.MethodPut, Pattern: "/api/" + version + "/issues/" + rig.Issue.Key + "/plans/" + uuid.NewString(),
-				}}), testserver.TourRequest{As: rig.Daemon, Body: map[string]any{
-					"source": "default", "generation": 2,
-					"tasks": []map[string]any{{"id": "verify", "role": "reviewer", "repository": apitest.ProtectedDeliveryRepo, "pull_request": bound.Number}},
-				}}, ""))
+			handler := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "PUT /api/"+version+"/issues/{key}/plans/{id}")
+			request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
+				Method: http.MethodPut, Pattern: "/api/" + version + "/issues/" + rig.Issue.Key + "/plans/" + uuid.NewString(),
+			}}), testserver.TourRequest{As: rig.Daemon, Body: map[string]any{
+				"source": "default", "generation": 2,
+				"tasks": []map[string]any{{"id": "verify", "role": "reviewer", "repository": apitest.ProtectedDeliveryRepo, "pull_request": bound.Number}},
+			}}, "")
+			answers := make(chan *httptest.ResponseRecorder, 1)
+			selectPlan := func() {
+				answer := httptest.NewRecorder()
+				handler.ServeHTTP(answer, request)
+				answers <- answer
+			}
+			if test.busy {
+				if err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(holder pgx.Tx) error {
+					if err := store.LockOwner(t.Context(), holder, store.IssueOwner("HID-1")); err != nil {
+						return err
+					}
+					go selectPlan()
+					early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, rig.Database, "the plan", answers)
+					if answered {
+						t.Fatalf("the plan answered %d %s while another writer held the hidden issue, want it to wait", early.Code, early.Body)
+					}
+					if holdingXid != 0 {
+						t.Error("the plan waits for the hidden issue with a transaction id, want it to have written nothing")
+					}
+					return nil
+				}); err != nil {
+					t.Fatalf("hold the hidden issue: %v", err)
+				}
+			} else {
+				selectPlan()
+			}
+			answer := testwait.Receive(t, "the plan's answer", answers)
 			apitest.WantStatus(t, "select a plan that binds the merge", answer, http.StatusOK)
 			if strings.Contains(answer.Body.String(), "HID") {
 				t.Errorf("the plan's answer names the hidden project: %s", answer.Body)
@@ -350,18 +371,18 @@ func TestARunOfAListReadsTheRankRevisionsOfItsReader(t *testing.T) {
 	} {
 		ctx := store.WithViewer(t.Context(), reader.viewer)
 		keys := slices.Sorted(maps.Keys(reader.want))
-		run := issues.NewIssueRunForTest(keys)
-		if err := pgx.BeginTxFunc(ctx, reader.pool, core.ReadOneSnapshot, func(tx pgx.Tx) error {
+		run := lists.NewIssueRunForTest(ctx, keys)
+		if err := reader.pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			batch := &pgx.Batch{}
-			issues.IssueRunQueueForTest(&run, batch)
+			lists.IssueRunQueueForTest(&run, batch)
 			return tx.SendBatch(ctx, batch).Close()
 		}); err != nil {
 			t.Fatalf("%s reads a run: %v", reader.name, err)
 		}
 		got := map[string]int64{}
 		for index, key := range keys {
-			var row core.IssueSummaryRow
-			issues.IssueRunFillForTest(&run, index+1, apitest.BrokerTestProject, &row)
+			var row lists.IssueSummaryRow
+			lists.IssueRunFillForTest(&run, index+1, apitest.BrokerTestProject, &row)
 			got[key] = *row.Issue.RankRevision
 		}
 		if !maps.Equal(got, reader.want) {
@@ -381,7 +402,7 @@ func TestIssueReadsAnswerTheRankRevisionsThatTheirReaderSees(t *testing.T) {
 	seen := map[string]int64{revised: 4100041, unrevised: 0}
 	every := maps.Clone(seen)
 	every[hidden] = 9700097
-	handler := routesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/issues", "GET /api/v1/issues/{key}", "GET /api/v2/issues/{key}")
+	handler := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/issues", "GET /api/v1/issues/{key}", "GET /api/v2/issues/{key}")
 	for _, reader := range rankReaders {
 		want := seen
 		if reader.insider {

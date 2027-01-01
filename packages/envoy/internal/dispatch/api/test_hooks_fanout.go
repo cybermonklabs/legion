@@ -16,10 +16,11 @@ func (s *server) startTestHooks(lifetime context.Context) {
 	}
 }
 
-func (s *server) waitTestHooks() {
-	if s.Hooks.Fanout != nil {
-		s.Hooks.Fanout.Wait()
+func (s *server) testHookKinds() []countedWork {
+	if s.Hooks.Fanout == nil {
+		return nil
 	}
+	return []countedWork{{kind: "test_hooks", work: &s.Hooks.Fanout.Running}}
 }
 
 func startTestHookFanout(s *server, lifetime context.Context) *core.TestHookFanout {
@@ -35,7 +36,6 @@ func startTestHookFanout(s *server, lifetime context.Context) *core.TestHookFano
 		Channels: []string{core.TestHooksChannel, core.TestHookAcksChannel, processes.DeregisteredChannel},
 		OnNotify: fanout.OnNotify,
 	}
-	fanout.Running.Add(1)
-	go func() { defer fanout.Running.Done(); listener.Run(lifetime) }()
+	fanout.Running.Go(func() { listener.Run(lifetime) })
 	return fanout
 }

@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -48,6 +49,8 @@ func TestStandInFrameLeavesOutOnlyWhatIsLargeAndStaysReadable(t *testing.T) {
 		"author": writer, "issue_key": "PRIV-1", "created_at": "2026-12-29T00:00:00Z",
 		"mentions": []Mention{mention, mention, mention, mention, mention}, "deliveries": attempts,
 	}
+	suggested := map[string]any{"suggestion": map[string]any{"replace_with": body}, "anchor": map[string]any{"quote": body}, "thread_logins": []string{body}}
+	maps.Copy(suggested, comment)
 	for _, tc := range []struct {
 		name    string
 		event   map[string]any
@@ -55,19 +58,29 @@ func TestStandInFrameLeavesOutOnlyWhatIsLargeAndStaysReadable(t *testing.T) {
 		absent  []string
 		present map[string]string
 	}{
-		{name: "an event", event: event("message.created", message), absent: []string{"body", "reply_body"}, present: map[string]string{"id": encoded(post), "deliveries": "[]"}},
+		{name: "an event", event: event("message.created", message), absent: []string{"body", "reply_body", "left_out"}, present: map[string]string{"id": encoded(post), "deliveries": "[]"}},
+		{
+			name: "an event of an ask", event: event("ask.opened", map[string]any{"id": post, "author": writer, "anchor": map[string]any{"quote": body}}),
+			absent: []string{"anchor", "left_out"},
+		},
 		{
 			name: "a delivery of a message", event: event("message.created", message),
-			mode: map[string]any{"attempt": 1, "mode": "steer"}, absent: []string{"reply_body"},
+			mode: map[string]any{"attempt": 1, "mode": "steer"}, absent: []string{"reply_body", "left_out"},
 			present: map[string]string{"id": encoded(post), "body": `""`, "body_truncated": "true", "target": `"session:s1"`, "deliveries": "[]"},
 		},
 		{
 			name: "a delivery of a comment", event: event("comment.created", comment),
-			mode: map[string]any{"attempt": 1, "mode": "steer", "comment_id": attempt, "target": "session:s1"},
+			mode:   map[string]any{"attempt": 1, "mode": "steer", "comment_id": attempt, "target": "session:s1"},
+			absent: []string{"left_out"},
 			present: map[string]string{
 				"id": encoded(post), "body": `""`, "body_truncated": "true", "mentions": "[]",
 				"deliveries": encoded(attempts[:1]), "artifact_name": encoded(strings.Repeat("n", long)),
 			},
+		},
+		{
+			name: "a delivery of a suggestion", event: event("comment.created", suggested),
+			mode: map[string]any{"attempt": 1, "mode": "steer", "comment_id": attempt, "target": "session:s1"}, absent: []string{"suggestion", "anchor", "thread_logins"},
+			present: map[string]string{"body": `""`, "left_out": encoded("anchor, suggestion; read the comment whole with GET /api/v1/comments/" + post)},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,6 +142,15 @@ func TestStandInFrameLeavesOutOnlyWhatIsLargeAndStaysReadable(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAnEventWithoutThePreviousAnswerKeepsTheRest(t *testing.T) {
+	t.Parallel()
+	const event = `{"id":7,"payload":{"answer":{"text":"Left."},"id":"a1","previous_answer":{"text":"Right."}},"type":"ask.answered"}`
+	const want = `{"id":7,"payload":{"answer":{"text":"Left."},"id":"a1"},"type":"ask.answered"}`
+	if got := WithoutPreviousAnswer(event); got != want {
+		t.Errorf("the event is %s, want %s", got, want)
 	}
 }
 

@@ -1,7 +1,7 @@
 # import-daemon-dispatch-skew-pack.sh
 
 Check a pack that [`make-daemon-dispatch-skew-pack.sh`](make-daemon-dispatch-skew-pack.md) made, and fetch its commit into a scratch repository as a shallow commit.
-[`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md) imports the two packs of the manual Bazel test with it.
+[`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md) imports the two packs of the Bazel test with it in a build action.
 
 ```sh
 scripts/e2e/import-daemon-dispatch-skew-pack.sh <scratch-repo> <pack> <commit-id> <tree-id>
@@ -45,3 +45,4 @@ It checks that the import rejects:
 - a second pack whose commit needs a blob that only the first import brought, which leaves the scratch repository unchanged.
 
 It also checks that `make-daemon-dispatch-skew-pack.sh` fails when its output path is an existing directory, writes nothing into that directory and leaves no temporary file beside it.
+The same test checks the module files of a pack, as [their page](daemon-dispatch-skew-pack-module-files.md#regression-test) describes, and the failure record of an arm, as [its page](daemon-dispatch-skew-go-failures.md) describes.

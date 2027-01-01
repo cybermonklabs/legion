@@ -21,17 +21,29 @@ func TestAColdMigrationAboveTheBoundFailsNamingTheBlocksAndTheBound(t *testing.T
 		lines  [2]string
 	}{
 		{"at the bound", bound, true, [2]string{
-			"cold migration: 412 migrations of Dispatch's set hit or read 900000 blocks on an empty database; a new baseline is due at 700000, the 12 s figure, and the bound is 900000",
+			"cold migration: 412 migrations of Dispatch's set hit or read 900000 blocks on an empty database; a new baseline is due at 700000, the 24 s figure, and the bound is 900000",
 			"cold migration: ok",
 		}},
 		{"a block above it", bound + 1, false, [2]string{
-			"cold migration: 412 migrations of Dispatch's set hit or read 900001 blocks on an empty database; a new baseline is due at 700000, the 12 s figure, and the bound is 900000",
+			"cold migration: 412 migrations of Dispatch's set hit or read 900001 blocks on an empty database; a new baseline is due at 700000, the 24 s figure, and the bound is 900000",
 			"cold migration: OVER THE BOUND: 900001 blocks is above 900000. A new baseline makes room: " + calibration.HowToCut,
 		}},
 	} {
 		within, lines := verdict(412, row.blocks, 700_000, bound)
 		if within != row.within || lines != row.lines {
 			t.Errorf("%s: verdict(412, %d, 700000, %d) = %t, %q; want %t, %q", row.name, row.blocks, bound, within, lines, row.within, row.lines)
+		}
+	}
+}
+
+func TestTheProcessorAndTheLoadAreReadFromTheTextsOfLinux(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ cpus, load, processor, lastMinute string }{
+		{"processor\t: 0\nvendor_id\t: AuthenticAMD\nmodel\t\t: 17\nmodel name\t: AMD EPYC 9V74 80-Core Processor\nmodel name\t: another\n", "3.41 2.07 0.98 5/512 4021\n", "AMD EPYC 9V74 80-Core Processor", "3.41"},
+		{"processor\t: 0\nCPU implementer\t: 0x41\n", "", "unknown", "unknown"},
+	} {
+		if processor, lastMinute := processorOf(row.cpus), lastMinuteOf(row.load); processor != row.processor || lastMinute != row.lastMinute {
+			t.Errorf("a record of %q and %q names %q and %q; want %q and %q", row.cpus, row.load, processor, lastMinute, row.processor, row.lastMinute)
 		}
 	}
 }

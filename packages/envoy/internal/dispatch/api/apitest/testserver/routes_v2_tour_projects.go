@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func init() { addTourSteps("projects", projectsTourSteps) }
@@ -136,7 +136,23 @@ func projectsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear by a person", Status: http.StatusOK,
-			Setup: onProject(nil, map[string]any{"session": nil}), Missing: projectMissing,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				request := onProject(nil, map[string]any{"session": nil})(t, tour)
+				apitest.SeedExec(t, tour.Database, "a controller that the step clears", `insert into project_controllers
+					(project_key, session, written_at) values ($1, 'tour-controller', now())`, request.Path["key"])
+				return request
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear of a published controller", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				key := tour.Project(t)
+				apitest.SeedExec(t, tour.Database, "the controller of "+key, `insert into project_controllers (project_key, session, status_session, written_at)
+					values ($1, $2, $2, now())`, key, apitest.TourSession)
+				return TourRequest{Path: map[string]string{"key": key}, Body: map[string]any{"session": nil}, As: alice}
+			},
+			Missing: projectMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/architecture", Status: http.StatusOK,
@@ -189,6 +205,15 @@ func projectsTourSteps() []TourStep {
 			Missing: projectMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Name: "one source that GitHub grants", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				project, repo := tour.Project(t), tour.grantedRepo(t)
+				PutSource(t, tour.Handler, project, repo, "main")
+				return TourRequest{Path: map[string]string{"key": project}, Body: map[string]any{"repos": []string{repo}}, As: alice}
+			},
+			Missing: projectMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				project := tour.Project(t)
@@ -196,7 +221,7 @@ func projectsTourSteps() []TourStep {
 				starting := apitest.SeedLegionIssue(t, tour.Database, project, 2, "Starting issue waiting for a slot", "a", nil, "")
 				return TourRequest{
 					Path: map[string]string{"key": project},
-					Body: issues.DeliveryRankRequestForTest{
+					Body: issueswire.DeliveryRankRequest{
 						Returned: []string{returned},
 						Starting: []string{starting},
 						Holding:  []string{returned},
@@ -333,6 +358,19 @@ func projectsTourSteps() []TourStep {
 	}
 }
 
+func (tour *RouteTour) grantedRepo(t *testing.T) string {
+	t.Helper()
+	const installation = apitest.TourInstallation + 8000
+	repo := "tour/granted-" + uuid.NewString()[:8]
+	app := apitest.GrantedArchitecture(t, repo)
+	tour.Github.AnswerRepository(repo, app)
+	tour.Github.Answer(http.MethodGet, "/repos/"+repo+"/installation", apitest.TourGitHubJSON(t, http.StatusOK, map[string]any{
+		"id": installation, "app_slug": "dispatch-tour", "permissions": map[string]string{"contents": "read"},
+	}))
+	tour.Github.Answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", installation), app.ServeHTTP)
+	return repo
+}
+
 func (tour *RouteTour) ArchitectureSource(t *testing.T) (project, repo string) {
 	t.Helper()
 	project, repo = tour.Project(t), tour.ArchitectureRepo(t)
@@ -354,7 +392,7 @@ func (tour *RouteTour) SpecSource(t *testing.T) (project, repo string) {
 func (tour *RouteTour) Priority(t *testing.T) string {
 	t.Helper()
 	id := fmt.Sprintf("tour-priority-%d", tour.Keys.Add(1))
-	if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/priorities", map[string]any{
+	if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/priorities", map[string]any{
 		"id": id, "title": "A toured priority " + id,
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("write priority %s: %d %s", id, created.Code, created.Body.String())

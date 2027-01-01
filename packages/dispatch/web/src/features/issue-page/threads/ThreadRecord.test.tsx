@@ -1,5 +1,11 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type {
+  Comment,
+  CommentThreadPage,
+  CommentWithTrees,
+  Message,
+  MessageThreadPage,
+} from "@legion/contracts";
 import { QueryObserver } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -33,7 +39,6 @@ import {
 import { sentRequest, stopSend } from "../../../__tests__/stop-late-write";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
-import type { Comment, CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
@@ -159,7 +164,7 @@ describe("the read mark (R9)", () => {
       }
       await jump(2_000);
       expect(mark).not.toHaveBeenCalled();
-      expect(control.observed(), "a row drawn is watched for a read mark").toEqual([]);
+      expect(control.observed().length, "a row drawn is watched for a read mark").toBe(0);
     } finally {
       restoreClock();
       drawn.done();

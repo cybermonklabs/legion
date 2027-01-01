@@ -50,8 +50,7 @@ func pruneCopyWork(t *testing.T) (databaseURL, room string, target int64, isCopy
 // transaction and then parks in its second, waiting on a row the test holds, until the test kills
 // this process.
 //
-// The copy is started with -test.run=^TestPruneInACopyOfThisProcess$ and reads its marker here
-// (docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md): a copy of that shape
+// The copy is started with -test.run=^TestPruneInACopyOfThisProcess$ and reads its marker here: a copy of that shape
 // still runs this one test in a build without the package's TestMain, so it starts nothing more
 // and needs no copy-refusal function. Without the marker this test prunes nothing.
 func TestPruneInACopyOfThisProcess(t *testing.T) {
@@ -83,8 +82,7 @@ func TestPruneInACopyOfThisProcess(t *testing.T) {
 // The prune runs in a copy of this test binary so that it can be killed outright, with no
 // rollback and no deferred cleanup: this test holds `for update` on a stored row above the
 // target, which the copy's second transaction has to lock, waits until that backend queues on it
-// (lockwaittest.WaitingOn, read from pg_locks as
-// docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md requires), and sends SIGKILL.
+// (lockwaittest.WaitingOn, read from pg_locks), and sends SIGKILL.
 func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) {
 	t.Parallel()
 	if _, _, _, isCopy := pruneCopyWork(t); isCopy {

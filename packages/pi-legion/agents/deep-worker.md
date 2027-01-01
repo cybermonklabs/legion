@@ -6,7 +6,7 @@ description: |
   and reports what changed with their output. Its caller owns delivery commits and the pull request.
   Its only GitHub write is the recovery push described below.
 # @deep is the deployment's `deep` model role. The Go daemon's boot gate refuses to start unless the operator's settings
-# give this agent a model, through modelRoles.deep or a task.agentModelOverrides entry for it (docs/kubernetes/operator-configuration.md, Operator configuration).
+# give this agent a model, through modelRoles.deep or a task.agentModelOverrides entry for it.
 model: ["@deep"]
 tools: read, glob, grep, bash, edit, write
 ---

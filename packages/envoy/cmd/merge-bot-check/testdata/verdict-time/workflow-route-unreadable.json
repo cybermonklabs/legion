@@ -1,6 +1,8 @@
 {
   "repo": "acme/widgets",
   "day": "2026-12-07",
+  "branch": "main",
+  "merge_bot_app_id": 5341240,
   "decisions": [
     {
       "number": 13,
@@ -609,5 +611,6 @@
       "check_runs": []
     }
   ],
-  "workflow_changes": null
+  "workflow_changes": null,
+  "adjacent_workflow_changes": []
 }

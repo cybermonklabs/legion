@@ -24,7 +24,7 @@ func TestProxyTrustStoreVarsChild(t *testing.T) {
 	t.Parallel()
 	inputPath := os.Getenv("AGENT_SECRETS_STORE_VARS_CHILD_INPUT")
 	if inputPath == "" {
-		t.Skip("subprocess of runStoreVarsChild")
+		t.Fatal("subprocess of runStoreVarsChild")
 	}
 	data, err := os.ReadFile(inputPath)
 	if err != nil {

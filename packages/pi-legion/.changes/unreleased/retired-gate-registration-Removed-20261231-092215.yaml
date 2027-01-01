@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The architect's `legion` tool no longer has `register_gate`, and the tool takes no `step`, `basis` or `basisVersion` field. Dispatch reads the approval of the issue's documents itself, so there is nothing to register. Request approval of the issue's documents in Dispatch. Legion starts the work that needs the approval when a person approves. A `register_gate` call gets the refusal of any operation the tool does not have. The skill-scenario rebuild no longer refuses a catch-up case for the owner's `register_gate` call after its last catch-up.
+time: 2026-12-31T09:22:15Z
+custom:
+  Issue: retired-gate-registration

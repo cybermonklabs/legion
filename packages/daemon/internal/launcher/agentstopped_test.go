@@ -37,7 +37,7 @@ func unshownAgentProgram() {
 			if err := errors.Join(os.MkdirAll(config, 0o700), os.WriteFile(filepath.Join(config, heldFile), nil, 0o600)); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 			}
-			return turn.Hold()
+			return turn.Hold().WithoutRow()
 		case strings.Contains(turn.Text(), waitingPrompt):
 			held.Load().Show()
 			turn.Show()

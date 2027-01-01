@@ -250,8 +250,8 @@ kinds of the spec loop: verdict, requirement, status.
       part document. [ms, then count; events.by_kind.requirement]
   status ms p50 / p99 (committed / offered): The same for status, a reply on a requirement thread.
       The column measures the reply alone. On a resolved thread that reply is the whole write. On an
-      open thread the generator then resolves the thread with a separate POST
-      /api/v1/comments/{id}/resolve, sent only after a 2xx reply. Its latency and its failures are
+      open thread the generator then resolves the thread with a separate PUT
+      /api/v2/comments/{id}/state, sent only after a 2xx reply. Its latency and its failures are
       in no column: they are in the entry of loop.requests whose class is status-resolve. [ms, then
       count; events.by_kind.status]
 
@@ -405,14 +405,15 @@ total. Under -allow-foreign without -metrics, every sample is skipped.
   pool in use max: Per pool, the highest dispatch_db_pool_in_use_conns. [count;
       metrics.pools.<pool>.in_use_max]
   pool acquire p99 ms: Per pool, the 99th percentile of the acquires in the window, from the deltas
-      of the dispatch_db_pool_acquire_seconds buckets: the upper bound of the bucket that holds it
-      (the lower nearest rank, as every percentile here). ">30,000" when it is in the +Inf bucket,
-      past the last bound. "-" with no acquire. [ms; metrics.pools.<pool>.acquire_p99_ms,
+      of the envoy_dispatch_db_pool_acquire_seconds buckets: the upper bound of the bucket that
+      holds it (the lower nearest rank, as every percentile here). ">60,000" when it is in the +Inf
+      bucket, past the last bound. "-" with no acquire. [ms; metrics.pools.<pool>.acquire_p99_ms,
       .acquire_p99_above_ms]
-  checkouts per request: The requests pool's checkouts (the delta of
-      dispatch_db_pool_acquire_seconds_count) divided by the in-window requests and offered writes
-      that got an HTTP status, whatever it was. [ratio; metrics.checkouts_per_request,
-      metrics.pools.requests.checkouts, requests.answered, events.answered]
+  checkouts per request: The checkouts of the requests pool and of the request-role pool beside it
+      (the delta of envoy_dispatch_db_pool_acquire_seconds_count) divided by the in-window requests and
+      offered writes that got an HTTP status, whatever it was. [ratio; metrics.checkouts_per_request,
+      metrics.pools.requests.checkouts, metrics.pools.request-role.checkouts, requests.answered,
+      events.answered]
   HTTP queued max read / write: The highest dispatch_http_queued of each class: requests waiting for
       admission. [count; metrics.http_queued_max]
   HTTP in flight max read / write: The highest dispatch_http_in_flight of each class: admission
@@ -955,8 +956,12 @@ There is one row per route and one column per step.
       generator and not Dispatch. When some answers carried a refusal code, the codes and their
       counts follow, as (10/100; OVERLOADED 8, REQUEST_TIMEOUT 2). "-" when the step's summary has
       no such route: it is not in the mix, or no request of it was drawn in the window. "- (0/0)"
-      when requests of it were drawn and each was dropped at the in-flight cap.
-      [ms, then count; requests.routes.<route>.latency_ms, .failures, .count, .tolerated, .refusals]
+      when requests of it were drawn and each was dropped at the in-flight cap. For a row with
+      {later_page}, "later pages <n>" follows: the pages after the first that the step's issues had
+      before the load, from which each request drew one. At 0 the row read first pages, so compare
+      it with no row that read later ones.
+      [ms, then count; requests.routes.<route>.latency_ms, .failures, .count, .tolerated, .refusals,
+      .later_pages]
 
 Recovery
 

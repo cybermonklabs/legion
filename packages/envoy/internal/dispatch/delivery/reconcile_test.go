@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"reflect"
@@ -19,7 +20,52 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
+
+func TestDeliveryReconcileReportsProjectRepositoriesWithoutTheApp(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedProjectRepository(t, ctx, pool, "PRESENT", "Present", "acme/widgets")
+	seedProjectRepository(t, ctx, pool, "MISSING", "Missing", "acme/gone")
+	fake := newFakeGitHub(t)
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	records := &logtest.Recorder{}
+	reconcile.log = slog.New(records)
+	now := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	reconcile.clock = now
+
+	warnings := func() []string {
+		var missing []string
+		for _, record := range records.Records() {
+			if record.Level != slog.LevelWarn {
+				continue
+			}
+			record.Attrs(func(attr slog.Attr) bool {
+				if attr.Key == "repositories_without_app" {
+					missing = append(missing, attr.Value.String())
+				}
+				return true
+			})
+		}
+		return missing
+	}
+
+	reconcile.runOnce(ctx)
+	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone"}) {
+		t.Fatalf("first pass reported %v, want acme/gone alone", got)
+	}
+	now.Advance(time.Hour - time.Second)
+	reconcile.runOnce(ctx)
+	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone"}) {
+		t.Fatalf("pass within the hour reported again: %v", got)
+	}
+	now.Advance(time.Second)
+	reconcile.runOnce(ctx)
+	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone", "acme/gone"}) {
+		t.Fatalf("pass after an hour reported %v, want both hourly reports", got)
+	}
+}
 
 // TestReconcileRecordsAMissingPermissionByNameAndDoesNotAdvanceLastReconcileAt proves LEGION-567's
 // acceptance bar: a missing GitHub App permission (Actions here) is reported by name in
@@ -488,6 +534,28 @@ func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) 
 	}
 	if deployed := deployedEvents(t, ctx, pool, key); len(deployed) != 0 {
 		t.Fatalf("the pass wrote %d issue.deployed events for %s, want none", len(deployed), key)
+	}
+}
+
+// The receipts grow with no delivery settings saved too, so a pass that finds none still deletes them.
+func TestAPassWithNoDeliverySettingsDeletesTheReceiptOfAnAppliedMessage(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `
+		insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at)
+			values ('acme/widgets', 1, repeat('a', 40), 'check_run', 91, '', 0, 'applied', 1, 1, now()),
+				('acme/widgets', 1, repeat('a', 40), 'check_run', 92, '', 0, 'awaited', 1, 2, now());
+		insert into applied_deliveries (delivery_id, effect) values ('applied', 'ci_check_run')`); err != nil {
+		t.Fatalf("store the receipts of an applied and an awaited message: %v", err)
+	}
+
+	NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+
+	if applied := count(t, ctx, pool, `select count(*) from ci_receipt_debts where delivery_guid = 'applied'`); applied != 0 {
+		t.Errorf("the pass left %d receipts of the applied message, want none", applied)
+	}
+	if awaited := count(t, ctx, pool, `select count(*) from ci_receipt_debts where delivery_guid = 'awaited'`); awaited != 1 {
+		t.Errorf("the pass left %d receipts of the awaited message, want 1", awaited)
 	}
 }
 

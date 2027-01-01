@@ -1,12 +1,16 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "mergewindowtest",
     srcs = [
+        "github_facts.go",
         "harness.go",
         "origin.go",
         "stalling.go",
         "template.go",
+        "window_testhooks.go",
     ],
     data = ["//packages/envoy/internal/dispatch/mergewindow:testdata/origin.sh"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest",

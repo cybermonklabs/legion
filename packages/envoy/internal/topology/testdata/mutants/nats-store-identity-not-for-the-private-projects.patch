@@ -4,12 +4,11 @@
 # must fail: TestAStoresIdentity/IsGivenToAStoreThatHoldsNone
 --- a/packages/envoy/topology/topology.go
 +++ b/packages/envoy/topology/topology.go
-@@ -375,7 +375,7 @@
- // its own, in the metadata key consumernames.StreamIdentityMetadataKey, by which a reader tells a
- // store made again from the one it replaced. Config does not hold the identity.
+@@ -411,7 +411,6 @@
  func (s Store) CarriesStreamID() bool {
--	return s.Name() == "KV_"+PrivateProjectsBucket
-+	return false
- }
- 
- func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
+ 	switch s.Name() {
+ 	case native.MailboxStream,
+-		"KV_" + PrivateProjectsBucket,
+ 		"KV_" + SessionRecordsBucket,
+ 		"KV_" + native.FanoutBucket:
+ 		return true

@@ -6,12 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: core.CallerRule{Kind: core.CallerRoleHolderDaemonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: routing.Caller{Kind: routing.CallerRoleHolderDaemon}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue, a "+
 			"bearer naming its session in actor: role one of architect, planner, "+
 			"implementer, tester, reviewer and merger or a role the issue's plan defines "+
@@ -20,13 +22,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue where no session holds a role. legion-daemon:<project> is the session the Legion daemon of the "+
 			"issue's project writes as, <project> the key up to its first -. Only a Legion daemon publishes: the actor "+
 			"must be session legion-daemon:<project>, or session legion-daemon:<P> of another project's daemon whose "+
-			"broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a "+
+			"broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN, "+
+			"or 403 ACTOR_SESSION_MISMATCH where the token proves another session; a "+
 			"bearer caller names its own session, so a caller whose credential proves no session and acts for no "+
 			"person, such as the shared token, can name the session of the issue's project's daemon, and so can the "+
 			"daemon's own broker token, which holds legion-status and proves that session, and a credential "+
-			"that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 "+
-			"ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the "+
-			"issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PATCH "+
+			"that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is "+
+			"refused whatever session it names, with 403 ACTOR_SESSION_MISMATCH where an agent token without the "+
+			"scope person names a Legion daemon's session or another person's, and with 403 ROLE_HOLDER_FORBIDDEN "+
+			"otherwise. A broker token that proves the session of the issue's project's daemon and holds no "+
+			"legion-status is 403 ROLE_HOLDER_FORBIDDEN too. While the project's proven_sessions is on (PATCH "+
 			"/api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker "+
 			"token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. The body is the "+
 			"issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does "+
@@ -45,10 +50,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers 200 the fold of its stored by-session set, one session per role, %s, and %s. A body that "+
 			"names expected_revision is always a write. Its unchanged-set "+
 			"check compares the body, mapped to the by-session entries the write stores (no claim, works_step "+
-			"false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and "+
-			"the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set "+
-			"writes when the set by session holds a claim, works_step true, a session the fold hides, or a fold "+
-			"that drifted during a mixed roll. It writes nothing only when the whole set, its fold and the "+
+			"false), with the whole stored by-session set it replaces, not the one-per-role set it answers; so a "+
+			"body equal to GET /api/v2/issues/{key}/role-holder-set writes when the set by session holds a claim, "+
+			"works_step true or a session the fold hides. It writes nothing only when the whole set and the "+
 			"publisher proof match. A proved publication of the same set records the daemon's proof. "+
 			"A body without holders, a "+
 			"session that "+
@@ -57,17 +61,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for "+
 			"an issue that does not exist, once its rule admits the writer.", maxRoleHolderSessionBytes, issueRoleHoldersText, issueRoleHolderRevisionText, maxRoleHolderSessionBytes),
 		Handler:  (&Server{Server: s}).putIssueRoleHoldersV2,
-		Resource: "role-holder-set", Kind: core.KindSingletonForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: issueRoleHoldersInput{}},
+		Resource: "role-holder-set", Kind: routing.KindSingleton,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: issueRoleHoldersInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: issueRoleHolders{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.RoleHoldersInvalid, Code: apicode.InvalidRoleHolder},
 			{Condition: apicode.RoleHolderSessionUnproven, Code: apicode.RoleHolderNotProven},
 			{Condition: apicode.RoleHoldersRevised, Code: apicode.RoleHoldersChanged},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

@@ -14,11 +14,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -124,7 +125,7 @@ func TestForgetReadsTheRestoredArtifactVersionText(t *testing.T) {
 	}))
 	read := func(want string) {
 		t.Helper()
-		text, held, err := core.ServerOwedBlockTextForTest(served.Server, ctx, issue.PrimaryArtifactID, 1, "r1")
+		text, held, err := graphkit.ServerOwedBlockTextForTest(served.Server, ctx, issue.PrimaryArtifactID, 1, "r1")
 		if err != nil || !held || !strings.Contains(text, want) {
 			t.Fatalf("version 1 block text = %q, held = %t, err = %v, want %q", text, held, err, want)
 		}
@@ -148,9 +149,10 @@ func TestForgetRecordsTheSessionOwnerAgain(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
 	ctx := t.Context()
 	caller := ciphertoken.Caller{Session: "ses_forget", Person: "alice@example.com"}
+	presented := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/whoami", nil)
 	record := func() {
 		t.Helper()
-		if err := core.ServerRecordSessionTokenForTest(served.Server, ctx, caller); err != nil {
+		if err := core.ServerRecordSessionTokenForTest(served.Server, presented, caller); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -214,7 +216,7 @@ func TestForgetSucceedsWhenAPeerDeregistersAfterTheSnapshot(t *testing.T) {
 	defer peerHTTP.Close()
 	lifetime, stop := context.WithCancel(t.Context())
 	listener := api.StartTestHookFanoutForTest(peer, lifetime)
-	t.Cleanup(func() { stop(); listener.Wait() })
+	t.Cleanup(func() { stop(); listener.Running.Wait() })
 	testwait.Eventually(t, "both test-hook listeners to hold their locks", func() bool {
 		keys, err := core.TestHookFanoutHeldKeysForTest(served.Hooks.Fanout, ctx)
 		return err == nil && len(keys) == 2
@@ -224,7 +226,7 @@ func TestForgetSucceedsWhenAPeerDeregistersAfterTheSnapshot(t *testing.T) {
 		return query.SQL == `select pg_notify($1, $2)` && query.Args[0] == core.TestHooksChannel
 	}, func(context.Context, *pgx.Conn) {
 		stop()
-		listener.Wait()
+		listener.Running.Wait()
 		peerHTTP.Close()
 		deregistered = true
 		if err := registration.Deregister(ctx); err != nil {
@@ -263,7 +265,7 @@ func TestForgetFailsWhenARegisteredPeerLosesItsListener(t *testing.T) {
 	}
 	lifetime, stop := context.WithCancel(t.Context())
 	listener := api.StartTestHookFanoutForTest(peer, lifetime)
-	t.Cleanup(func() { stop(); listener.Wait() })
+	t.Cleanup(func() { stop(); listener.Running.Wait() })
 	testwait.Eventually(t, "both test-hook listeners to hold their locks", func() bool {
 		keys, err := core.TestHookFanoutHeldKeysForTest(served.Hooks.Fanout, ctx)
 		return err == nil && len(keys) == 2
@@ -273,7 +275,7 @@ func TestForgetFailsWhenARegisteredPeerLosesItsListener(t *testing.T) {
 		t.Fatalf("with both listeners, forget answered %d %s", ok.Code, ok.Body)
 	}
 	stop()
-	listener.Wait()
+	listener.Running.Wait()
 	testwait.Eventually(t, "the peer's test-hook lock to disappear", func() bool {
 		keys, err := core.TestHookFanoutHeldKeysForTest(served.Hooks.Fanout, ctx)
 		return err == nil && len(keys) == 1
