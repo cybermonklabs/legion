@@ -238,10 +238,6 @@ export function installTypedBlocks(
   if (anchoredBlock !== undefined) {
     const anchored = new Map<number, AnchoredBlockHost>();
     const publishAnchored = () => anchoredBlock.onHostChange([...anchored.values()].at(-1));
-    const pluginViews: Record<string, NodeViewConstructor> = {};
-    view.someProp("nodeViews", (views) => {
-      for (const [name, construct] of Object.entries(views)) pluginViews[name] ??= construct;
-    });
     for (const type of Object.values(view.state.schema.nodes)) {
       if (!type.isBlock || type.name === "doc" || type.spec.toDOM === undefined) {
         continue;
@@ -249,14 +245,13 @@ export function installTypedBlocks(
       if (type.name in nodeViews) {
         continue;
       }
-      nodeViews[type.name] = (...drawing) =>
+      nodeViews[type.name] = (node: ProseMirrorNode) =>
         new AnchoredBlockView(
-          drawing[0],
+          node,
           view.dom.ownerDocument,
           anchoredBlock.blockId,
           anchored,
-          publishAnchored,
-          pluginViews[type.name]?.(...drawing)
+          publishAnchored
         );
     }
   }

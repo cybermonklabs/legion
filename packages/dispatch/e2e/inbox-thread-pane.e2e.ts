@@ -34,6 +34,7 @@ import {
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { holdMermaidWorkers } from "./mermaid-helpers";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -729,6 +730,122 @@ test("a reply the session takes as its own turn says it is not yet confirmed unt
     await expect(turn.getByTestId("agent-reply-accepted")).toHaveText(
       "Accepted as a turn of the live conversation."
     );
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): scratch readings
+test("scratch readings of the pane @webkit", async ({ browser }, info) => {
+  const say = (what: string, value: unknown) =>
+    console.log(`READING ${JSON.stringify({ what: `${info.project.name}: ${what}`, value })}`);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: [
+      "# Mirror runbook", "", "Before the code.", "",
+      "```js", "const lantern = 1;", `const wide = "${"wide ".repeat(60)}";`, "```", "",
+      "Between the two.", "",
+      "```mermaid", "graph TD", `  ${DIAGRAM_STEP}`, "  Mirror --> Ledger", "```", "",
+      "After the diagram.", "",
+      ...RUNBOOK_NOTES.slice(0, 12),
+      `## ${SECTION_HEADING}`, "", ANCHORED_LINE, "", ...WINDOW_NOTES,
+    ].join("\n"),
+    title: "Mirror cold start",
+  });
+  const roots: Record<string, Awaited<ReturnType<typeof createComment>>> = {};
+  for (const quote of [ANCHOR_QUOTE, "const lantern", DIAGRAM_STEP]) {
+    const root = await createComment(issue.key, { anchor: { artifact: "spec", quote }, body: `Does "${quote}" hold?` });
+    await createComment(issue.key, { body: ANCHORED_REPLY, reply_to: root.id }, asSession());
+    roots[quote] = root;
+  }
+  const boxes = (page: Page) => page.evaluate(() => {
+    const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
+    const editor = column?.querySelector<HTMLElement>(".ProseMirror");
+    if (!column || !editor) return null;
+    return [...editor.querySelectorAll("pre")].map((pre) => {
+      let outer: HTMLElement = pre;
+      while (outer.parentElement !== null && outer.parentElement !== editor) outer = outer.parentElement;
+      const r = outer.getBoundingClientRect();
+      const before = outer.previousElementSibling?.getBoundingClientRect();
+      const after = outer.nextElementSibling?.getBoundingClientRect();
+      const p = pre.getBoundingClientRect();
+      const style = getComputedStyle(pre);
+      const code = getComputedStyle(pre.querySelector("code") ?? pre);
+      return {
+        above: before === undefined ? null : Math.round((r.top - before.bottom) * 10) / 10,
+        below: after === undefined ? null : Math.round((after.top - r.bottom) * 10) / 10,
+        height: Math.round(r.height * 10) / 10,
+        width: Math.round(r.width * 10) / 10,
+        pre: [p.height, style.fontSize, style.lineHeight, style.backgroundColor, style.borderRadius, style.padding, pre.getAttribute("role"), pre.getAttribute("aria-label")],
+        code: [code.fontSize, code.lineHeight, code.color],
+        colours: new Set([...pre.querySelectorAll("span")].map((span) => getComputedStyle(span).color)).size,
+        outer: outer.outerHTML.slice(0, 120),
+      };
+    });
+  });
+  const stops = async (page: Page) => {
+    const seen: string[] = [];
+    await page.evaluate(() => {
+      const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
+      column?.focus();
+    });
+    for (let press = 0; press < 30; press += 1) {
+      const at = await page.evaluate(() => {
+        const on = document.activeElement;
+        if (!(on instanceof HTMLElement)) return "none";
+        const inPane = on.closest('[data-testid="inbox-pane"]') !== null;
+        return `${inPane ? "" : "OUT "}${on.tagName} ${(on.getAttribute("aria-label") ?? on.textContent ?? "").trim().slice(0, 40)}`;
+      });
+      seen.push(at);
+      if (at.startsWith("OUT")) break;
+      await page.keyboard.press("Tab");
+    }
+    return seen;
+  };
+  const alice = await asUser(browser, "alice");
+  try {
+    for (const viewport of [{ height: 900, width: 1440 }, { height: 844, width: 390 }]) {
+      const page = await alice.newPage();
+      await page.setViewportSize(viewport);
+      await holdReadMarks(page);
+      for (const [quote, root] of Object.entries(roots)) {
+        for (const [where, address] of [["inbox", inboxAt(replyRowId(root.id))], ["threads", `/issues/${issue.key}/threads/${root.id}`]] as const) {
+          const at = `${viewport.width} ${where} at ${quote}`;
+          await page.goto(address);
+          await expect(page.locator(`[data-dispatch-thread-anchor="${root.anchor?.block_id}"] [data-inbox-thread-body]`)).toHaveCount(1, { timeout: 20_000 }).catch(() => say(`${at}: no thread in the document`, page.url()));
+          await page.waitForTimeout(4_000);
+          say(`${at}: boxes`, await boxes(page).catch(String));
+          say(`${at}: diagrams`, await page.getByRole("img", { exact: true, name: "Rendered Mermaid diagram" }).count());
+          say(`${at}: mark`, await page.evaluate((id) => {
+            const box = document.querySelector('[data-testid="inbox-pane-scroller"]')?.getBoundingClientRect();
+            const mark = document.querySelector(`[data-id="${id}"] .dispatch-mark-active`)?.getBoundingClientRect();
+            return { box: [box?.top, box?.bottom], mark: [mark?.top, mark?.bottom] };
+          }, root.anchor?.mark_id));
+          if (viewport.width === 1440 && where === "inbox" && quote !== "const lantern") say(`${at}: tab stops`, await stops(page));
+        }
+      }
+      await page.screenshot({ path: info.outputPath(`pane-${viewport.width}.png`) });
+      await page.close();
+    }
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await holdReadMarks(page);
+    await holdMermaidWorkers(page);
+    await page.goto(inboxAt(replyRowId(roots[ANCHOR_QUOTE]?.id ?? "")));
+    await expect(page.getByTestId("inbox-pane").getByText(ANCHORED_LINE)).toBeVisible();
+    const place = () => page.evaluate((heading) => {
+      const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
+      const found = [...(column?.querySelectorAll("h2") ?? [])].find((h) => h.textContent?.trim() === heading);
+      return [Math.round((found?.getBoundingClientRect().top ?? 0) - (column?.getBoundingClientRect().top ?? 0)), column?.scrollTop, column?.scrollHeight];
+    }, SECTION_HEADING);
+    await page.waitForTimeout(1_500);
+    say("late diagram: heading, scrollTop, height before", await place());
+    await page.evaluate(() => window.__releaseMermaid?.());
+    await page.waitForTimeout(3_000);
+    say("late diagram: after", await place());
+    await page.waitForTimeout(12_000);
+    say("late diagram: 12 s later", await place());
   } finally {
     await alice.close();
   }
