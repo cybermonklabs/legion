@@ -85,10 +85,11 @@ export function ComposerGoneStatementOffers({
       body={away.draft.body}
       drop={{ label: words.drop, press: () => onDrop(away) }}
       key={awayKey(away)}
-      lead={goneTakes === "once empty" ? words.goneWaits : words.gone}
       left={left}
       replacement={away.draft.replacement}
       take={goneTakes === "here" ? { label: words.take, press: () => onTake(away) } : undefined}
-    />
+    >
+      {goneTakes === "once empty" ? words.goneWaits : words.gone}
+    </DraftOffer>
   ));
 }

@@ -642,7 +642,7 @@ func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLis
 		}
 	})
 
-	for _, route := range []string{"GET v1", "POST v1", "POST v2"} {
+	for _, route := range []string{"POST v2, one project", "POST v1", "POST v2"} {
 		t.Run("related "+route, func(t *testing.T) {
 			refused, nobody := held.Related(t, route, "VAULT", "bob"), held.Related(t, route, "NOSUCH", "bob")
 			if refused.Code != http.StatusNotFound || refused.Code != nobody.Code || refused.Body.String() != nobody.Body.String() {
@@ -667,7 +667,7 @@ func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLis
 				t.Errorf("bob's check of OPEN offers %v by %s; where VAULT was never written %v by %s",
 					suggestionItems(offered), offered.Search, suggestionItems(never), never.Search)
 			}
-			if route == "GET v1" {
+			if route == "POST v2, one project" {
 				return
 			}
 			alice := apitest.DecodeBody[displaymodel.Suggestions](t, held.Related(t, route, "OPEN", "alice"))
