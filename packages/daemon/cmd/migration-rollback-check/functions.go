@@ -129,7 +129,8 @@ type tableColumn struct {
 
 // columnCatalog holds the tables of the schema by name, each under an identity that a rename keeps,
 // and the names of their columns. A table that a statement names before the check has read its CREATE
-// TABLE gets an identity without columns.
+// TABLE gets an identity without columns. A temporary table is held under pg_temp, where PostgreSQL
+// creates it, so it does not take the name of a table in another schema.
 type columnCatalog struct {
 	tables  map[relation]int
 	columns map[tableColumn]bool
@@ -153,18 +154,30 @@ func (c *columnCatalog) move(from, to relation) {
 }
 
 // read applies a migration's CREATE TABLE, ADD COLUMN, DROP COLUMN, RENAME, SET SCHEMA and DROP TABLE
-// statements to the catalog, and returns the identities of the tables it creates.
+// statements to the catalog, and returns the identities of the tables it creates. A CREATE TABLE IF
+// NOT EXISTS of a table that the catalog holds changes nothing, as in PostgreSQL. The check cannot tell
+// whether a table that the catalog does not hold exists, so the identity of a table that CREATE TABLE
+// IF NOT EXISTS creates is not returned, and its columns count as new.
 func (c *columnCatalog) read(tree *pgquery.ParseResult) []int {
 	var created []int
 	for _, statement := range tree.GetStmts() {
 		stmt := statement.GetStmt()
-		alter, rename, move, drop := stmt.GetAlterTableStmt(), stmt.GetRenameStmt(), stmt.GetAlterObjectSchemaStmt(), stmt.GetDropStmt()
+		create, alter, rename, move, drop := stmt.GetCreateStmt(), stmt.GetAlterTableStmt(), stmt.GetRenameStmt(), stmt.GetAlterObjectSchemaStmt(), stmt.GetDropStmt()
 		switch {
-		case stmt.GetCreateStmt() != nil:
+		case create != nil:
+			r := tableOf(create.GetRelation())
+			if create.GetRelation().GetRelpersistence() == "t" {
+				r.schema = "pg_temp"
+			}
+			if _, ok := c.tables[r]; ok && create.GetIfNotExists() {
+				break
+			}
 			c.next++
-			c.tables[tableOf(stmt.GetCreateStmt().GetRelation())] = c.next
-			created = append(created, c.next)
-			for _, element := range stmt.GetCreateStmt().GetTableElts() {
+			c.tables[r] = c.next
+			if !create.GetIfNotExists() {
+				created = append(created, c.next)
+			}
+			for _, element := range create.GetTableElts() {
 				if def := element.GetColumnDef(); def != nil {
 					c.columns[tableColumn{c.next, def.GetColname()}] = true
 				}
@@ -223,8 +236,9 @@ func (c *columnCatalog) added(base map[tableColumn]bool, created map[int]bool) m
 // between two of them. The schema's functions are those that the previous release's migrations create
 // and do not drop, as the candidate's migrations through that one then change them. A column name is
 // one that a table has after that migration, under the table's name then, and not after the previous
-// release's migrations, of a table that the candidate's migrations do not create. A refusal comes
-// once, in the first migration after which the schema holds both the column and the function's body.
+// release's migrations, of a table that the candidate's migrations do not create; a CREATE TABLE IF NOT
+// EXISTS does not count as creating the table. A refusal comes once, in the first migration after which
+// the schema holds both the column and the function's body.
 func functionNameChanges(previous string, paths, sqls []string) ([][]columnChange, error) {
 	parsed := make([]*pgquery.ParseResult, len(sqls))
 	adds := false
