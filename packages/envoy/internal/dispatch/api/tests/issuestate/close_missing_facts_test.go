@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -215,28 +217,28 @@ func closeUnreadLinkedMergeRig(mode string, results closeLinkedResults) func(t *
 				for each row when (new.number = 70) execute function reject_close_linked_merge()`)
 		}
 		if results == closeLinkedPassAlone {
-			ctx := store.WithoutBeforeCommit(core.WithCloseRequest(t.Context(), rig.issue))
-			live, reader, err := core.ServerDiscoverIssueChecksForTest(rig.served.Server, ctx, rig.issue, core.NoCommitNamedForTest, true, nil, nil, *core.NewResultsViewForTest(core.ResultsViewFieldsForTest{CloseChecks: true}), nil)
+			ctx := store.WithoutBeforeCommit(checkkit.WithCloseRequest(t.Context(), rig.issue))
+			live, reader, err := checkkit.ServerDiscoverIssueChecksForTest(rig.served.Server, ctx, rig.issue, checkkit.NoCommitNamedForTest, true, nil, nil, *checkkit.NewResultsViewForTest(core.ResultsViewFieldsForTest{CloseChecks: true}), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got := apitest.CheckOf(t, apitest.IssueResults{Checks: live.Checks}, "k1").PassStands.Answer; got != model.PassStandsYes {
 				t.Fatalf("the live linked merge premise answers %s, want yes", got)
 			}
-			read := core.NewCloseCheckReadForTest(core.CloseCheckReadFieldsForTest{Copies: core.CloseCopiesOfForTest(reader)})
-			(*core.CloseCheckReadRunForTest(read)), err = core.ServerCloseRunOfForTest(rig.served.Server, ctx, reader)
+			read := checkkit.NewCloseCheckReadForTest(checkkit.CloseCheckReadFieldsForTest{Copies: checkkit.CloseCopiesOfForTest(reader)})
+			(*checkkit.CloseCheckReadRunForTest(read)), err = issuekit.ServerCloseRunOfForTest(rig.served.Server, ctx, reader)
 			if err != nil {
 				t.Fatal(err)
 			}
-			view, err := core.ServerCaptureCloseViewForTest(rig.served.Server, ctx, rig.database.Pool, rig.issue, read, core.CloseRunQueriesForTest((*core.CloseCheckReadRunForTest(read)), nil, core.CloseCheckReadCopiesForTest(read)))
+			view, err := issuekit.ServerCaptureCloseViewForTest(rig.served.Server, ctx, rig.database.Pool, rig.issue, read, checkkit.CloseRunQueriesForTest((*checkkit.CloseCheckReadRunForTest(read)), nil, checkkit.CloseCheckReadCopiesForTest(read)))
 			if err != nil {
 				t.Fatal(err)
 			}
-			stored, err := core.ServerDecideFromStorageForTest(rig.served.Server, ctx, rig.issue, read, view, false, core.CloseCheckReadRemoteForTest(read, ctx), nil)
+			stored, err := issuekit.ServerDecideFromStorageForTest(rig.served.Server, ctx, rig.issue, read, view, false, checkkit.CloseCheckReadRemoteForTest(read, ctx), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if core.StoredDecisionPassesForTest(stored) && !core.CloseMissesAnyForTest((*core.StoredDecisionMissesForTest(&stored))) {
+			if checkkit.StoredDecisionPassesForTest(stored) && !checkkit.CloseMissesAnyForTest((*checkkit.StoredDecisionMissesForTest(&stored))) {
 				t.Fatalf("storage already passes the linked-only check before its merge fill: %+v", stored)
 			}
 		}
@@ -669,114 +671,114 @@ func TestAStoredDecisionTakesWhatItsRequestLearnedAndMissesTheRest(t *testing.T)
 			{Repo: apitest.CloseCheckRepo, Number: 2, BaseRef: branch, MergeCommitSHA: merge, MergedAt: &now},
 		},
 	}
-	var asked core.CloseKeySetForTest
-	core.CloseKeySetMergeForTest(&asked, apitest.CloseCheckRepo, 1)
-	core.CloseKeySetMergeForTest(&asked, apitest.CloseCheckRepo, 2)
-	stored := func(remote core.CloseRemoteForTest) *core.ViewFactsForTest {
-		view := core.NewCloseViewForTest(core.CloseViewFieldsForTest{CloseStatement: *core.NewCloseStatementForTest(core.CloseStatementFieldsForTest{Snapshot: delivery.CloseSnapshot{Stored: facts}}), Asked: asked})
-		return core.CloseViewFactsOfForTest(view, issue, false, false, &remote, nil, now)
+	var asked checkkit.CloseKeySetForTest
+	checkkit.CloseKeySetMergeForTest(&asked, apitest.CloseCheckRepo, 1)
+	checkkit.CloseKeySetMergeForTest(&asked, apitest.CloseCheckRepo, 2)
+	stored := func(remote checkkit.CloseRemoteForTest) *checkkit.ViewFactsForTest {
+		view := issuekit.NewCloseViewForTest(issuekit.CloseViewFieldsForTest{CloseStatement: *issuekit.NewCloseStatementForTest(core.CloseStatementFieldsForTest{Snapshot: delivery.CloseSnapshot{Stored: facts}}), Asked: asked})
+		return issuekit.CloseViewFactsOfForTest(view, issue, false, false, &remote, nil, now)
 	}
-	refreshed := func(outcome core.MergeOutcomeForTest) core.CloseRemoteForTest {
-		request := core.NewCloseRequestForTest(core.CloseRequestFieldsForTest{CloseAnswers: core.NewCloseAnswersForTest(core.CloseAnswersFieldsForTest{Merges: map[core.MergeRowForTest]core.MergeRefreshForTest{
-			core.MergeRowOfForTest(apitest.CloseCheckRepo, 1): *core.NewMergeRefreshForTest(core.MergeRefreshFieldsForTest{Outcome: outcome}),
+	refreshed := func(outcome checkkit.MergeOutcomeForTest) checkkit.CloseRemoteForTest {
+		request := checkkit.NewCloseRequestForTest(checkkit.CloseRequestFieldsForTest{CloseAnswers: checkkit.NewCloseAnswersForTest(checkkit.CloseAnswersFieldsForTest{Merges: map[checkkit.MergeRowForTest]checkkit.MergeRefreshForTest{
+			checkkit.MergeRowOfForTest(apitest.CloseCheckRepo, 1): *checkkit.NewMergeRefreshForTest(checkkit.MergeRefreshFieldsForTest{Outcome: outcome}),
 		}})})
-		settled, unstored := core.CloseRequestMergeOutcomesForTest(request)
-		return *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{Refreshed: settled, UnstoredMerges: unstored})
+		settled, unstored := checkkit.CloseRequestMergeOutcomesForTest(request)
+		return *checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{Refreshed: settled, UnstoredMerges: unstored})
 	}
 	ctx := t.Context()
 	for _, row := range []struct {
 		name     string
-		remote   core.CloseRemoteForTest
-		answer   func(f *core.ViewFactsForTest) string
+		remote   checkkit.CloseRemoteForTest
+		answer   func(f *checkkit.ViewFactsForTest) string
 		want     string
 		misses   int
 		unstored int
 	}{
-		{"an expired branch answer the request learned nothing of", core.CloseRemoteForTest{},
-			func(f *core.ViewFactsForTest) string {
+		{"an expired branch answer the request learned nothing of", checkkit.CloseRemoteForTest{},
+			func(f *checkkit.ViewFactsForTest) string {
 				return f.OnBranch(ctx, apitest.CloseCheckRepo, branch, "expired").String()
 			}, delivery.BranchUnknown.String(), 1, 0},
-		{"an expired branch answer whose fill failed", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{UnstoredBranches: map[[3]string]delivery.BranchAnswer{{repo, branch, "expired"}: delivery.BranchUnknown}}),
-			func(f *core.ViewFactsForTest) string {
+		{"an expired branch answer whose fill failed", *checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{UnstoredBranches: map[[3]string]delivery.BranchAnswer{{repo, branch, "expired"}: delivery.BranchUnknown}}),
+			func(f *checkkit.ViewFactsForTest) string {
 				return f.OnBranch(ctx, apitest.CloseCheckRepo, branch, "expired").String()
 			}, delivery.BranchUnknown.String(), 0, 0},
-		{"a fresh branch answer beside a failed lookup", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{UnstoredBranches: map[[3]string]delivery.BranchAnswer{{repo, branch, "fresh"}: delivery.BranchUnknown}}),
-			func(f *core.ViewFactsForTest) string {
+		{"a fresh branch answer beside a failed lookup", *checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{UnstoredBranches: map[[3]string]delivery.BranchAnswer{{repo, branch, "fresh"}: delivery.BranchUnknown}}),
+			func(f *checkkit.ViewFactsForTest) string {
 				return f.OnBranch(ctx, apitest.CloseCheckRepo, branch, "fresh").String()
 			}, delivery.BranchDoesNotCarry.String(), 0, 0},
-		{"a stored ancestry answer beside a failed ask", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{Holds: map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.HoldUnknown}}),
-			func(f *core.ViewFactsForTest) string {
+		{"a stored ancestry answer beside a failed ask", *checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{Holds: map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.HoldUnknown}}),
+			func(f *checkkit.ViewFactsForTest) string {
 				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "stored", merge)).String()
 			}, delivery.Holds.String(), 0, 0},
-		{"a lacking ancestry answer the request failed to ask", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{Holds: map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.HoldUnknown}}),
-			func(f *core.ViewFactsForTest) string {
+		{"a lacking ancestry answer the request failed to ask", *checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{Holds: map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.HoldUnknown}}),
+			func(f *checkkit.ViewFactsForTest) string {
 				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "lacking", merge)).String()
 			}, delivery.HoldUnknown.String(), 0, 0},
-		{"a lacking ancestry answer the request never asked", core.CloseRemoteForTest{},
-			func(f *core.ViewFactsForTest) string {
+		{"a lacking ancestry answer the request never asked", checkkit.CloseRemoteForTest{},
+			func(f *checkkit.ViewFactsForTest) string {
 				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "lacking", merge)).String()
 			}, delivery.HoldUnknown.String(), 1, 0},
-		{"a fixed ancestry answer held by the storage-only decision", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{StorageOnly: true,
+		{"a fixed ancestry answer held by the storage-only decision", *checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{StorageOnly: true,
 			Holds: map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.Holds}}),
-			func(f *core.ViewFactsForTest) string {
+			func(f *checkkit.ViewFactsForTest) string {
 				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "lacking", merge)).String()
 			}, delivery.Holds.String(), 0, 0},
-		{"a stored ancestry answer beside a contrary held answer", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{StorageOnly: true,
+		{"a stored ancestry answer beside a contrary held answer", *checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{StorageOnly: true,
 			Holds: map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.DoesNotHold}}),
-			func(f *core.ViewFactsForTest) string {
+			func(f *checkkit.ViewFactsForTest) string {
 				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "stored", merge)).String()
 			}, delivery.Holds.String(), 0, 0},
-		{"an observed ancestry row vanished", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{StorageOnly: true,
+		{"an observed ancestry row vanished", *checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{StorageOnly: true,
 			HoldRows: map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.Holds},
 			Holds:    map[[3]string]delivery.HoldAnswer{{repo, "lacking", merge}: delivery.Holds}}),
-			func(f *core.ViewFactsForTest) string {
+			func(f *checkkit.ViewFactsForTest) string {
 				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "lacking", merge)).String()
 			}, delivery.HoldUnknown.String(), 1, 0},
-		{"an observed ancestry row changed", *core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{StorageOnly: true,
+		{"an observed ancestry row changed", *checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{StorageOnly: true,
 			HoldRows: map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.DoesNotHold},
 			Holds:    map[[3]string]delivery.HoldAnswer{{repo, "stored", merge}: delivery.Holds}}),
-			func(f *core.ViewFactsForTest) string {
+			func(f *checkkit.ViewFactsForTest) string {
 				return core.HoldReadAnswerForTest(f.Holds(ctx, apitest.CloseCheckRepo, "stored", merge)).String()
 			}, delivery.HoldUnknown.String(), 1, 0},
-		{"a merged row with no merge commit the request never refreshed", core.CloseRemoteForTest{},
-			func(f *core.ViewFactsForTest) string {
+		{"a merged row with no merge commit the request never refreshed", checkkit.CloseRemoteForTest{},
+			func(f *checkkit.ViewFactsForTest) string {
 				learned, _ := f.MergedPull(ctx, apitest.CloseCheckRepo, 1)
-				return core.RefreshedMergePullForTest(&learned).MergeCommitSHA
+				return checkkit.RefreshedMergePullForTest(&learned).MergeCommitSHA
 			}, "", 1, 0},
-		{"a merged row whose lookup failed", refreshed(core.MergeLookupFailedForTest),
-			func(f *core.ViewFactsForTest) string {
+		{"a merged row whose lookup failed", refreshed(checkkit.MergeLookupFailedForTest),
+			func(f *checkkit.ViewFactsForTest) string {
 				learned, _ := f.MergedPull(ctx, apitest.CloseCheckRepo, 1)
-				return core.RefreshedMergePullForTest(&learned).MergeCommitSHA
+				return checkkit.RefreshedMergePullForTest(&learned).MergeCommitSHA
 			}, "", 0, 0},
-		{"a merged row whose answer failed to store", refreshed(core.MergeUnstoredForTest),
-			func(f *core.ViewFactsForTest) string {
+		{"a merged row whose answer failed to store", refreshed(checkkit.MergeUnstoredForTest),
+			func(f *checkkit.ViewFactsForTest) string {
 				learned, _ := f.MergedPull(ctx, apitest.CloseCheckRepo, 1)
-				return core.RefreshedMergePullForTest(&learned).MergeCommitSHA
+				return checkkit.RefreshedMergePullForTest(&learned).MergeCommitSHA
 			}, "", 0, 1},
-		{"a merged row whose refresh applied", refreshed(core.MergeStoredForTest),
-			func(f *core.ViewFactsForTest) string {
+		{"a merged row whose refresh applied", refreshed(checkkit.MergeStoredForTest),
+			func(f *checkkit.ViewFactsForTest) string {
 				learned, _ := f.MergedPull(ctx, apitest.CloseCheckRepo, 1)
-				return core.RefreshedMergePullForTest(&learned).MergeCommitSHA
+				return checkkit.RefreshedMergePullForTest(&learned).MergeCommitSHA
 			}, "", 0, 0},
-		{"a whole merged row", core.CloseRemoteForTest{},
-			func(f *core.ViewFactsForTest) string {
+		{"a whole merged row", checkkit.CloseRemoteForTest{},
+			func(f *checkkit.ViewFactsForTest) string {
 				learned, _ := f.MergedPull(ctx, apitest.CloseCheckRepo, 2)
-				return core.RefreshedMergePullForTest(&learned).MergeCommitSHA
+				return checkkit.RefreshedMergePullForTest(&learned).MergeCommitSHA
 			}, merge, 0, 0},
-		{"a merged row with no merge commit in the view a write proposes", core.CloseRemoteForTest{},
-			func(f *core.ViewFactsForTest) string {
-				(*core.ViewFactsProposedForTest(f)) = true
+		{"a merged row with no merge commit in the view a write proposes", checkkit.CloseRemoteForTest{},
+			func(f *checkkit.ViewFactsForTest) string {
+				(*checkkit.ViewFactsProposedForTest(f)) = true
 				learned, _ := f.MergedPull(ctx, apitest.CloseCheckRepo, 1)
-				return core.RefreshedMergePullForTest(&learned).MergeCommitSHA
+				return checkkit.RefreshedMergePullForTest(&learned).MergeCommitSHA
 			}, "", 1, 0},
 	} {
 		f := stored(row.remote)
 		got := row.answer(f)
-		missed := len(core.CloseMissesBranchesForTest(core.ViewFactsMissesForTest(f))) + len(core.CloseMissesHoldsForTest(core.ViewFactsMissesForTest(f))) + len(core.CloseMissesMergedForTest(core.ViewFactsMissesForTest(f))) + core.CloseKeySetSizeForTest((*core.CloseMissesKeysForTest(core.ViewFactsMissesForTest(f))))
-		unstored := len(core.CloseMissesBranchesForTest(core.ViewFactsUnstoredForTest(f))) + len(core.CloseMissesHoldsForTest(core.ViewFactsUnstoredForTest(f))) + len(core.CloseMissesMergedForTest(core.ViewFactsUnstoredForTest(f))) + core.CloseKeySetSizeForTest((*core.CloseMissesKeysForTest(core.ViewFactsUnstoredForTest(f))))
+		missed := len(checkkit.CloseMissesBranchesForTest(checkkit.ViewFactsMissesForTest(f))) + len(checkkit.CloseMissesHoldsForTest(checkkit.ViewFactsMissesForTest(f))) + len(checkkit.CloseMissesMergedForTest(checkkit.ViewFactsMissesForTest(f))) + checkkit.CloseKeySetSizeForTest((*checkkit.CloseMissesKeysForTest(checkkit.ViewFactsMissesForTest(f))))
+		unstored := len(checkkit.CloseMissesBranchesForTest(checkkit.ViewFactsUnstoredForTest(f))) + len(checkkit.CloseMissesHoldsForTest(checkkit.ViewFactsUnstoredForTest(f))) + len(checkkit.CloseMissesMergedForTest(checkkit.ViewFactsUnstoredForTest(f))) + checkkit.CloseKeySetSizeForTest((*checkkit.CloseMissesKeysForTest(checkkit.ViewFactsUnstoredForTest(f))))
 		if got != row.want || missed != row.misses || unstored != row.unstored {
 			t.Errorf("%s: answered %q with %d strict misses (%+v) and %d unstored misses (%+v), want %q with %d strict and %d unstored",
-				row.name, got, missed, (*core.ViewFactsMissesForTest(f)), unstored, (*core.ViewFactsUnstoredForTest(f)), row.want, row.misses, row.unstored)
+				row.name, got, missed, (*checkkit.ViewFactsMissesForTest(f)), unstored, (*checkkit.ViewFactsUnstoredForTest(f)), row.want, row.misses, row.unstored)
 		}
 	}
 }

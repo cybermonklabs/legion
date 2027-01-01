@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -95,8 +97,8 @@ func TestAVerifiedCloseDefersItsAttributionMoveUntilOrdinaryRefresh(t *testing.T
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
 		return strings.Contains(data.SQL, "update pull_request_heads h set checked_at = null")
 	}, func(ctx context.Context, _ *pgx.Conn) {
-		if answer, held := core.CloseRequestPullsAtForTest(core.CloseRequestOfForTest(ctx), apitest.CloseRepo, elsewhere); held && core.CommitPullsAnswerErrForTest(&answer) == nil {
-			fetched = core.CommitPullsAnswerPullsForTest(&answer)
+		if answer, held := checkkit.CloseRequestPullsAtForTest(checkkit.CloseRequestOfForTest(ctx), apitest.CloseRepo, elsewhere); held && checkkit.CommitPullsAnswerErrForTest(&answer) == nil {
+			fetched = checkkit.CommitPullsAnswerPullsForTest(&answer)
 			captured.Store(true)
 		}
 	})
@@ -596,8 +598,8 @@ func TestAVerifiedCloseReleasesEachFailedNeededClosedCreditWrite(t *testing.T) {
 				if got := closeEvidenceWrites(t, rig); got != attempt {
 					t.Fatalf("after request %d the ordinary write was attempted %d times, want once per request", attempt, got)
 				}
-				if got := closeRequestGets(rig.Github, discovery) - fetched; got != core.CloseCheckAttempts {
-					t.Fatalf("failed request %d fetched the held answer %d times, want one in each of its %d attempts", attempt, got, core.CloseCheckAttempts)
+				if got := closeRequestGets(rig.Github, discovery) - fetched; got != issuekit.CloseCheckAttempts {
+					t.Fatalf("failed request %d fetched the held answer %d times, want one in each of its %d attempts", attempt, got, issuekit.CloseCheckAttempts)
 				}
 				if (*api.ServerCommitPullsForTest(rig.Served)).Completions() != 0 || (*api.ServerCommitPullsForTest(rig.Served)).Refuses(apitest.CloseRepo, closeEvidenceHead, api.ServerResultsNowForTest(rig.Served)) {
 					t.Fatal("the failed needed write completed or retained its discovery claim")
@@ -1217,7 +1219,7 @@ func testNeededMixedDiscovery(t *testing.T, parent bool) {
 func TestAClosedPullApplicationRejectsANewerSameSHAWithAnotherBase(t *testing.T) {
 	t.Parallel()
 	rig := newCloseEvidenceRig(t, "VCET", "closed", "closed", false, false, false)
-	ctx := core.WithCloseRequest(t.Context(), rig.Issue)
+	ctx := checkkit.WithCloseRequest(t.Context(), rig.Issue)
 	pulls, err := (*api.ServerDepsForTest(rig.Served)).Attributor.ReadCommitPulls(ctx, rig.Database.Pool,
 		(*api.ServerDepsForTest(rig.Served)).ResultsGitHubForAPI(), nil, apitest.CloseRepo, closeEvidenceHead, time.Now())
 	if err != nil || len(pulls.Heads) != 1 {
@@ -1228,9 +1230,9 @@ func TestAClosedPullApplicationRejectsANewerSameSHAWithAnotherBase(t *testing.T)
 			event_at = '2027-01-01T00:00:00Z', checked_at = now(), attribution_complete = true
 			where repo = $1 and number = 91`, rig.repo, closeEvidenceHead)
 	before := closeEvidenceRow(t, rig)
-	facts := core.NewLiveFactsForTest(core.LiveFactsFieldsForTest{Server: rig.Served.Server, ReadOnly: true})
+	facts := checkkit.NewLiveFactsForTest(core.LiveFactsFieldsForTest{Server: rig.Served.Server, ReadOnly: true})
 	for range 2 {
-		if accepted, applied := core.LiveFactsApplyClosedPullForTest(facts, ctx, rig.Issue, pulls, pulls.Heads[0]); accepted || applied {
+		if accepted, applied := checkkit.LiveFactsApplyClosedPullForTest(facts, ctx, rig.Issue, pulls, pulls.Heads[0]); accepted || applied {
 			t.Fatalf("guard-rejected same-SHA row accepted=%t applied=%t; want neither", accepted, applied)
 		}
 	}
@@ -1384,9 +1386,9 @@ func TestAStoredDecisionSeparatesAbsentAnswersFromExpiredRows(t *testing.T) {
 				no, at := false, now.Add(-10*time.Minute)
 				fact.OnBranch, fact.CheckedAt = &no, &at
 			}
-			facts := core.NewViewFactsForTest(core.ViewFactsFieldsForTest{Now: now,
+			facts := checkkit.NewViewFactsForTest(checkkit.ViewFactsFieldsForTest{Now: now,
 				Branches: map[delivery.CloseBranchQuery]delivery.CloseBranchFact{key: fact},
-				Remote: core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{StorageOnly: true,
+				Remote: checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{StorageOnly: true,
 					Observed:   map[delivery.CloseBranchQuery]delivery.BranchAnswer{key: tc.observed},
 					BranchRows: map[delivery.CloseBranchQuery]bool{key: tc.expired}})})
 			if got := facts.OnBranch(t.Context(), key.Repo, key.Branch, key.Commit); got != delivery.BranchUnknown {
@@ -1396,7 +1398,7 @@ func TestAStoredDecisionSeparatesAbsentAnswersFromExpiredRows(t *testing.T) {
 			if tc.strict {
 				unstored = 0
 			}
-			if strict, got := core.CloseMissesStrictForTest((*core.ViewFactsMissesForTest(facts))), len(core.CloseMissesBranchesForTest(core.ViewFactsUnstoredForTest(facts))); strict != tc.strict || got != unstored {
+			if strict, got := checkkit.CloseMissesStrictForTest((*checkkit.ViewFactsMissesForTest(facts))), len(checkkit.CloseMissesBranchesForTest(checkkit.ViewFactsUnstoredForTest(facts))); strict != tc.strict || got != unstored {
 				t.Fatalf("strict=%t with %d unstored branches, want %t with %d", strict, got, tc.strict, unstored)
 			}
 		})
@@ -1417,15 +1419,15 @@ func TestANeededHeldAncestryAnswerIsStoredWithoutAnotherComparison(t *testing.T)
 				closeCheckRefuseWrites(t, rig.Database, "commit_holds", "true")
 			}
 			pair := [3]string{apitest.CloseRepo, closeEvidenceHead, apitest.MergeCommit}
-			live := core.NewLiveFactsForTest(core.LiveFactsFieldsForTest{Server: rig.Served.Server, ReadOnly: true})
-			read := core.NewCloseCheckReadForTest(core.CloseCheckReadFieldsForTest{
+			live := checkkit.NewLiveFactsForTest(core.LiveFactsFieldsForTest{Server: rig.Served.Server, ReadOnly: true})
+			read := checkkit.NewCloseCheckReadForTest(checkkit.CloseCheckReadFieldsForTest{
 				Authorize: func(context.Context) error { return nil },
-				Copies:    *core.NewCloseCopiesForTest(core.CloseCopiesFieldsForTest{Holds: map[[3]string]delivery.HoldAnswer{pair: delivery.Holds}}),
-				Run:       core.NewCloseRunForTest(core.CloseRunFieldsForTest{Live: live}),
+				Copies:    *checkkit.NewCloseCopiesForTest(core.CloseCopiesFieldsForTest{Holds: map[[3]string]delivery.HoldAnswer{pair: delivery.Holds}}),
+				Run:       checkkit.NewCloseRunForTest(checkkit.CloseRunFieldsForTest{Live: live}),
 			})
 			before := len(rig.Github.Requests())
-			misses := *core.NewCloseMissesForTest(core.CloseMissesFieldsForTest{Holds: []delivery.CloseHoldQuery{{Repo: pair[0], Commit: pair[1], Merge: pair[2]}}})
-			_, restate, _, err := core.ServerFillCloseMissesForTest(rig.Served.Server, t.Context(), rig.Issue, read, misses)
+			misses := *checkkit.NewCloseMissesForTest(core.CloseMissesFieldsForTest{Holds: []delivery.CloseHoldQuery{{Repo: pair[0], Commit: pair[1], Merge: pair[2]}}})
+			_, restate, _, err := issuekit.ServerFillCloseMissesForTest(rig.Served.Server, t.Context(), rig.Issue, read, misses)
 			if err != nil || restate == fail {
 				t.Fatalf("held ancestry fill restate=%t error=%v, want restate=%t", restate, err, !fail)
 			}
@@ -1524,14 +1526,14 @@ func TestAVerifiedCloseProvesItsChecksAfterItsIssueReachesItsRevision(t *testing
 func TestARefusalMarkMatchesRepositorySpellings(t *testing.T) {
 	t.Parallel()
 	rig := newCloseEvidenceRig(t, "VCEY", "open", "closed", false, true, false)
-	ctx := core.WithCloseRequest(t.Context(), rig.Issue)
-	core.CloseRequestKeepPullsForTest(core.CloseRequestOfForTest(ctx), strings.ToUpper(rig.repo), closeEvidenceHead, *core.NewCommitPullsAnswerForTest(core.CommitPullsAnswerFieldsForTest{
+	ctx := checkkit.WithCloseRequest(t.Context(), rig.Issue)
+	checkkit.CloseRequestKeepPullsForTest(checkkit.CloseRequestOfForTest(ctx), strings.ToUpper(rig.repo), closeEvidenceHead, *checkkit.NewCommitPullsAnswerForTest(core.CommitPullsAnswerFieldsForTest{
 		Pulls: delivery.CommitPulls{Heads: []delivery.PullRequestHead{{
 			Repo: strings.ToUpper(rig.repo), Number: 91, State: "closed", IssueKey: &rig.other,
 		}}},
 	}))
-	facts := core.NewLiveFactsForTest(core.LiveFactsFieldsForTest{Server: rig.Served.Server, ReadOnly: true})
-	core.LiveFactsMarkRefusedPullsUnreadForTest(facts, ctx, rig.Issue, []core.CloseBlock{*core.NewCloseBlockForTest(core.CloseBlockFieldsForTest{
+	facts := checkkit.NewLiveFactsForTest(core.LiveFactsFieldsForTest{Server: rig.Served.Server, ReadOnly: true})
+	checkkit.LiveFactsMarkRefusedPullsUnreadForTest(facts, ctx, rig.Issue, []checkkit.CloseBlock{*checkkit.NewCloseBlockForTest(core.CloseBlockFieldsForTest{
 		Code: apicode.ClosePullRequestOpen, Keys: []string{rig.repo + "#91"},
 	})})
 	if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
@@ -1548,12 +1550,12 @@ func TestABranchFillConfirmsTheAnswerItStored(t *testing.T) {
 	apitest.SeedExec(t, rig.database, "expire the branch answer before the live read", `
 		update branch_commits set checked_at = now() - interval '10 minutes'
 		where repo = lower($1) and branch = 'main' and sha = $2`, apitest.CloseCheckRepo, closeEvidenceHead)
-	ctx := core.WithCloseRequest(t.Context())
-	live := core.NewLiveFactsForTest(core.LiveFactsFieldsForTest{Server: rig.served.Server, ReadOnly: true})
+	ctx := checkkit.WithCloseRequest(t.Context())
+	live := checkkit.NewLiveFactsForTest(core.LiveFactsFieldsForTest{Server: rig.served.Server, ReadOnly: true})
 	if answer := live.OnBranch(ctx, apitest.CloseCheckRepo, "main", closeEvidenceHead); answer != delivery.BranchCarries {
 		t.Fatalf("the live branch answer = %v, want carries", answer)
 	}
-	if answer, stored := core.LiveFactsFillOnBranchForTest(live, ctx, apitest.CloseCheckRepo, "main", closeEvidenceHead); answer != delivery.BranchCarries || !stored {
+	if answer, stored := checkkit.LiveFactsFillOnBranchForTest(live, ctx, apitest.CloseCheckRepo, "main", closeEvidenceHead); answer != delivery.BranchCarries || !stored {
 		t.Fatalf("the branch fill = %v, stored %t; want carries and stored", answer, stored)
 	}
 	key := delivery.CloseBranchQuery{Repo: strings.ToLower(apitest.CloseCheckRepo), Branch: "main", Commit: closeEvidenceHead}
@@ -1563,9 +1565,9 @@ func TestABranchFillConfirmsTheAnswerItStored(t *testing.T) {
 		key.Repo, key.Branch, key.Commit).Scan(&row.OnBranch, &row.CheckedAt); err != nil {
 		t.Fatal(err)
 	}
-	facts := core.NewViewFactsForTest(core.ViewFactsFieldsForTest{Now: api.ServerResultsNowForTest(rig.served), Branches: map[delivery.CloseBranchQuery]delivery.CloseBranchFact{key: row},
-		Remote: core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{StorageOnly: true, Observed: live.Observed, BranchRows: core.LiveFactsBranchRowsForTest(live)})})
-	if answer := facts.OnBranch(ctx, key.Repo, key.Branch, key.Commit); answer != delivery.BranchCarries || core.CloseMissesAnyForTest((*core.ViewFactsMissesForTest(facts))) {
-		t.Fatalf("the stored branch decision = %v, misses %+v; want carries with no miss", answer, (*core.ViewFactsMissesForTest(facts)))
+	facts := checkkit.NewViewFactsForTest(checkkit.ViewFactsFieldsForTest{Now: api.ServerResultsNowForTest(rig.served), Branches: map[delivery.CloseBranchQuery]delivery.CloseBranchFact{key: row},
+		Remote: checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{StorageOnly: true, Observed: live.Observed, BranchRows: checkkit.LiveFactsBranchRowsForTest(live)})})
+	if answer := facts.OnBranch(ctx, key.Repo, key.Branch, key.Commit); answer != delivery.BranchCarries || checkkit.CloseMissesAnyForTest((*checkkit.ViewFactsMissesForTest(facts))) {
+		t.Fatalf("the stored branch decision = %v, misses %+v; want carries with no miss", answer, (*checkkit.ViewFactsMissesForTest(facts)))
 	}
 }

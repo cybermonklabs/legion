@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -21,16 +23,16 @@ type issueCloseRefusalBody struct {
 }
 
 type issueCloseState struct {
-	Issue          string                   `json:"issue"`
-	Revision       int64                    `json:"revision" minimum:"0"`
-	State          string                   `json:"state" enum:"open,closed"`
-	Blockers       []core.IssueCloseBlocker `json:"blockers" nullable:"false"`
-	Disposition    *string                  `json:"disposition" enum:"verified,ordinary,cancelled"`
-	CloseRequestID *string                  `json:"close_request_id" format:"uuid"`
-	CloseSequence  int64                    `json:"close_sequence,omitempty" minimum:"1"`
-	FoldedInto     string                   `json:"folded_into,omitempty"`
-	Reason         string                   `json:"reason,omitempty"`
-	Request        *core.IssueCloseRecord   `json:"request"`
+	Issue          string                       `json:"issue"`
+	Revision       int64                        `json:"revision" minimum:"0"`
+	State          string                       `json:"state" enum:"open,closed"`
+	Blockers       []checkkit.IssueCloseBlocker `json:"blockers" nullable:"false"`
+	Disposition    *string                      `json:"disposition" enum:"verified,ordinary,cancelled"`
+	CloseRequestID *string                      `json:"close_request_id" format:"uuid"`
+	CloseSequence  int64                        `json:"close_sequence,omitempty" minimum:"1"`
+	FoldedInto     string                       `json:"folded_into,omitempty"`
+	Reason         string                       `json:"reason,omitempty"`
+	Request        *core.IssueCloseRecord       `json:"request"`
 }
 
 var (
@@ -73,12 +75,12 @@ func readNewestCloseRecord(ctx context.Context, q core.Queryer, issue string) (*
 	return &record, nil
 }
 
-func (s *Server) verifiedCloseStateBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *core.VerifiedCloseCheckRead, sees func(string) bool) ([]core.CloseBlock, error) {
+func (s *Server) verifiedCloseStateBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *issuekit.VerifiedCloseCheckRead, sees func(string) bool) ([]checkkit.CloseBlock, error) {
 	if read == nil {
 		return nil, core.ErrStaleCloseChecks
 	}
-	if err := s.ConfirmLiveCloseRead(ctx, q, issue.Key, read.Close); err != nil {
+	if err := issuekit.Of(s.Server).ConfirmLiveCloseRead(ctx, q, issue.Key, read.Close); err != nil {
 		return nil, err
 	}
-	return core.CloseBlockers(ctx, q, issue, read.Checks, sees, nil)
+	return issuekit.CloseBlockers(ctx, q, issue, read.Checks, sees, nil)
 }

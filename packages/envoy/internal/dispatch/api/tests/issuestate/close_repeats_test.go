@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -434,8 +435,8 @@ func TestALaterCloseAsksWhetherACommitLandedSinceAVerifiedClose(t *testing.T) {
 				return nil
 			}
 			testserver.WantCloseError(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.IssueChecksChanged)
-			if got := confirmations.Load(); got != core.CloseCheckAttempts {
-				t.Fatalf("premise: the first close confirmed %d reads, want each of its %d", got, core.CloseCheckAttempts)
+			if got := confirmations.Load(); got != issuekit.CloseCheckAttempts {
+				t.Fatalf("premise: the first close confirmed %d reads, want each of its %d", got, issuekit.CloseCheckAttempts)
 			}
 			(*api.ServerCloseConfirmingForTest(rig.Served)) = nil
 			if got := rig.storedNos(t); got != 0 {

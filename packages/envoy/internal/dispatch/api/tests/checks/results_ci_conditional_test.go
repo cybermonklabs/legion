@@ -11,7 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -39,12 +40,12 @@ func TestTheSecondCheckRunReadOfAnUnchangedHeadIsANotModified(t *testing.T) {
 
 	for i := range 2 {
 		listing := api.ServerReadCIRunsForTest(served, t.Context(), delivery.NewestHead{Repo: "acme/widgets", HeadSHA: head})
-		if core.CiListingErrForTest(&listing) != nil {
-			t.Fatalf("check-run read %d: %v", i+1, core.CiListingErrForTest(&listing))
+		if checkkit.CiListingErrForTest(&listing) != nil {
+			t.Fatalf("check-run read %d: %v", i+1, checkkit.CiListingErrForTest(&listing))
 		}
-		listed := core.CiListingListedForTest(&listing)
-		if len(listed) != 1 || core.CiRunIDForTest(listed[0]) != 81 || core.CiRunNameForTest(listed[0]) != "go-checks" {
-			t.Fatalf("check-run read %d answered %+v, want go-checks run 81", i+1, core.CiListingRunsForTest(&listing))
+		listed := checkkit.CiListingListedForTest(&listing)
+		if len(listed) != 1 || checkkit.CiRunIDForTest(listed[0]) != 81 || checkkit.CiRunNameForTest(listed[0]) != "go-checks" {
+			t.Fatalf("check-run read %d answered %+v, want go-checks run 81", i+1, checkkit.CiListingRunsForTest(&listing))
 		}
 	}
 	mu.Lock()

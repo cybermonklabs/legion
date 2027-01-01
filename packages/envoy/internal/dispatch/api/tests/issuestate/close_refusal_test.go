@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -108,7 +109,7 @@ func TestARefusalWhoseReasonChangesBeforeItsConfirmationIsReadAgain(t *testing.T
 			testserver.CloseCheckResult(t, handler, issue, "k9", "pass", both)
 			testserver.CloseCheckResult(t, handler, issue, "k9", "fail", both)
 			check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "k9")
-			if reason := core.CloseCheckReasonForTest(check); check.PassStands.Answer != model.PassStandsUnknown || reason != model.PassStandsReasonReadFailed ||
+			if reason := issuekit.CloseCheckReasonForTest(check); check.PassStands.Answer != model.PassStandsUnknown || reason != model.PassStandsReasonReadFailed ||
 				len(check.PassStands.Results) != 1 || check.PassStands.Results[0] != unplaced {
 				t.Fatalf("before the close k9 stands %+v (close reason %q), want unknown for read_failed on %s", check.PassStands, reason, unplaced)
 			}
@@ -136,7 +137,7 @@ func TestAStatusChangeThatIsRefusedAnswersItsRefusalWhileItsInputsKeepChanging(t
 	issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A refused close whose older results are retracted one by one").Key
 	apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
 	head := apitest.CloseCheckStoredMerge(t, database, issue)
-	for range core.CloseCheckAttempts + 3 {
+	for range issuekit.CloseCheckAttempts + 3 {
 		testserver.CloseCheckResult(t, handler, issue, "k1", "fail", head)
 	}
 	var confirmations atomic.Int64
@@ -156,8 +157,8 @@ func TestAStatusChangeThatIsRefusedAnswersItsRefusalWhileItsInputsKeepChanging(t
 
 	answer := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.LegionStatusChangePath(issue), map[string]any{"status": "done"}, "alice")
 	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
-	if got := confirmations.Load(); got < core.CloseCheckAttempts+1 {
-		t.Errorf("the status change confirmed its refusal %d times, want at least %d", got, core.CloseCheckAttempts+1)
+	if got := confirmations.Load(); got < issuekit.CloseCheckAttempts+1 {
+		t.Errorf("the status change confirmed its refusal %d times, want at least %d", got, issuekit.CloseCheckAttempts+1)
 	}
 	apitest.CloseCheckStatus(t, database, issue, "triage", false)
 }

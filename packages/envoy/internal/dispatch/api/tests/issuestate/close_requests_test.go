@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -889,31 +891,31 @@ func TestTheStoredRunMissesAListenerRecordAtItsHead(t *testing.T) {
 
 func TestTheStoredRunMissesTheListingOfAHeadItHoldsNoneOf(t *testing.T) {
 	t.Parallel()
-	remote := core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{Records: map[core.CiRecordKeyForTest]core.CiRecordAnswerForTest{
-		*core.NewCiRecordKeyForTest(core.CiRecordKeyFieldsForTest{Repo: apitest.CloseCheckRepo, Sha: apitest.HeadCommit, Number: "70"}): *core.NewCiRecordAnswerForTest(core.CiRecordAnswerFieldsForTest{State: apitest.SettledBridgeFixture(""), Held: true}),
+	remote := checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{Records: map[checkkit.CiRecordKeyForTest]checkkit.CiRecordAnswerForTest{
+		*checkkit.NewCiRecordKeyForTest(core.CiRecordKeyFieldsForTest{Repo: apitest.CloseCheckRepo, Sha: apitest.HeadCommit, Number: "70"}): *checkkit.NewCiRecordAnswerForTest(core.CiRecordAnswerFieldsForTest{State: apitest.SettledBridgeFixture(""), Held: true}),
 	}})
 	repo, moved := apitest.CloseCheckRepo, false
 	absent := displaymodel.CheckBlock{IssueKey: "CLOSE-1", ArtifactID: "00000000-0000-4000-8000-0000000000a1", BlockID: "fixture",
 		Results: []displaymodel.CheckResult{{ID: "absent", Verdict: "pass", CIAbsent: true, CommitRepo: &repo, CommitSHA: apitest.HeadCommit, CheckWordsMoved: &moved}}}
-	var misses core.CloseMissesForTest
-	source := core.NewViewCISourceForTest(core.ViewCISourceFieldsForTest{View: core.NewCloseCIForTest(core.CloseCIFieldsForTest{Bucket: true, Maps: []byte(`[]`),
-		Formers:  map[core.CheckStateOpenPullForTest][]core.CheckStateFormerForTest{*core.NewCheckStateOpenPullForTest(core.CheckStateOpenPullFieldsForTest{Repo: apitest.CloseCheckRepo, Number: 70, RowRepo: apitest.CloseCheckRepo}): nil},
+	var misses checkkit.CloseMissesForTest
+	source := checkkit.NewViewCISourceForTest(checkkit.ViewCISourceFieldsForTest{View: checkkit.NewCloseCIForTest(checkkit.CloseCIFieldsForTest{Bucket: true, Maps: []byte(`[]`),
+		Formers:  map[checkkit.CheckStateOpenPullForTest][]checkkit.CheckStateFormerForTest{*checkkit.NewCheckStateOpenPullForTest(core.CheckStateOpenPullFieldsForTest{Repo: apitest.CloseCheckRepo, Number: 70, RowRepo: apitest.CloseCheckRepo}): nil},
 		MapRepos: map[string]bool{apitest.CloseCheckRepo: true},
-		Marks:    map[core.CiFallbackAskForTest][]core.CiFallbackMarkForTest{*core.NewCiFallbackAskForTest(core.CiFallbackAskFieldsForTest{Key: *core.NewCiSupersessionKeyForTest(core.CiSupersessionKeyFieldsForTest{Artifact: absent.ArtifactID, Block: absent.BlockID, Repo: apitest.CloseCheckRepo, Sha: apitest.HeadCommit})}): nil},
+		Marks:    map[checkkit.CiFallbackAskForTest][]checkkit.CiFallbackMarkForTest{*checkkit.NewCiFallbackAskForTest(checkkit.CiFallbackAskFieldsForTest{Key: *checkkit.NewCiSupersessionKeyForTest(core.CiSupersessionKeyFieldsForTest{Artifact: absent.ArtifactID, Block: absent.BlockID, Repo: apitest.CloseCheckRepo, Sha: apitest.HeadCommit})}): nil},
 	}), Remote: remote, Misses: &misses})
 	ordinary := displaymodel.CheckBlock{IssueKey: "CLOSE-1", ArtifactID: "00000000-0000-4000-8000-0000000000a1", BlockID: "ordinary"}
 	head := delivery.NewestHead{Repo: apitest.CloseCheckRepo, Number: 70, HeadSHA: apitest.HeadCommit}
-	proved := []core.ProvedCIForTest{
-		*core.NewProvedCIForTest(core.ProvedCIFieldsForTest{Check: &absent, Name: "runme", Heads: []delivery.NewestHead{head}}),
-		*core.NewProvedCIForTest(core.ProvedCIFieldsForTest{Check: &ordinary, Name: "other", Heads: []delivery.NewestHead{head}}),
+	proved := []checkkit.ProvedCIForTest{
+		*checkkit.NewProvedCIForTest(core.ProvedCIFieldsForTest{Check: &absent, Name: "runme", Heads: []delivery.NewestHead{head}}),
+		*checkkit.NewProvedCIForTest(core.ProvedCIFieldsForTest{Check: &ordinary, Name: "other", Heads: []delivery.NewestHead{head}}),
 	}
 
-	if _, err := core.AnswerCIForTest(t.Context(), source, core.NoCommitNamedForTest, func(context.Context) ([]delivery.AttributedHead, error) {
+	if _, err := checkkit.AnswerCIForTest(t.Context(), source, checkkit.NoCommitNamedForTest, func(context.Context) ([]delivery.AttributedHead, error) {
 		return []delivery.AttributedHead{{Repo: apitest.CloseCheckRepo, Number: 70, HeadSHA: apitest.HeadCommit, Open: true}}, nil
 	}, "CLOSE-1", proved, nil); err != nil {
 		t.Fatalf("the stored run's CI: %v", err)
 	}
-	if !core.ViewCISourceMissedForTest(source) {
+	if !checkkit.ViewCISourceMissedForTest(source) {
 		t.Fatal("the stored run missed nothing, want the listing of the head it holds none of")
 	}
 }
@@ -1080,27 +1082,27 @@ func TestAFailedClosePrepareStillFlushesItsPendingWholeRead(t *testing.T) {
 	apitest.WriteHead(t, database, apitest.CloseCheckRepo, 13, apitest.HeadCommit, "open", issue)
 	runs.Set(apitest.HeadCommit, apitest.CompletedRun(21, apitest.CiCheckRun, "success"), apitest.CompletedRun(22, apitest.CiCheckRun, "success"))
 	apitest.DeliverListenerCIRuns(t, runs.Record, apitest.CloseCheckRepo, 13, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(21, apitest.CiCheckRun, "success")})
-	ctx := store.WithoutBeforeCommit(core.WithCloseRequest(t.Context()))
-	checks, reader, err := core.ServerDiscoverIssueChecksForTest(served.Server, ctx, issue, core.NoCommitNamedForTest, false, nil, nil, *core.NewResultsViewForTest(core.ResultsViewFieldsForTest{CloseChecks: true}), nil)
+	ctx := store.WithoutBeforeCommit(checkkit.WithCloseRequest(t.Context()))
+	checks, reader, err := checkkit.ServerDiscoverIssueChecksForTest(served.Server, ctx, issue, checkkit.NoCommitNamedForTest, false, nil, nil, *checkkit.NewResultsViewForTest(core.ResultsViewFieldsForTest{CloseChecks: true}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	check := displaymodel.CheckBlock{IssueKey: issue, BlockID: "k1", CICheck: apitest.CiCheckRun}
-	core.LiveFactsReadMissedCIForTest(reader.Live(), ctx, issue, []core.MissedCIForTest{*core.NewMissedCIForTest(core.MissedCIFieldsForTest{
-		Proved:     []core.ProvedCIForTest{*core.NewProvedCIForTest(core.ProvedCIFieldsForTest{Check: &check, Name: apitest.CiCheckRun, Heads: []delivery.NewestHead{{Repo: apitest.CloseCheckRepo, Number: 13, HeadSHA: apitest.HeadCommit}}})},
+	checkkit.LiveFactsReadMissedCIForTest(reader.Live(), ctx, issue, []checkkit.MissedCIForTest{*checkkit.NewMissedCIForTest(checkkit.MissedCIFieldsForTest{
+		Proved:     []checkkit.ProvedCIForTest{*checkkit.NewProvedCIForTest(core.ProvedCIFieldsForTest{Check: &check, Name: apitest.CiCheckRun, Heads: []delivery.NewestHead{{Repo: apitest.CloseCheckRepo, Number: 13, HeadSHA: apitest.HeadCommit}}})},
 		Attributed: []delivery.AttributedHead{{Repo: apitest.CloseCheckRepo, Number: 13, HeadSHA: apitest.HeadCommit, Open: true}},
 	})})
-	if len(core.CloseRequestPendingWholeReadsForTest(core.LiveFactsRequestOfForTest(reader.Live(), ctx))) != 1 {
+	if len(checkkit.CloseRequestPendingWholeReadsForTest(checkkit.LiveFactsRequestOfForTest(reader.Live(), ctx))) != 1 {
 		t.Fatal("the pre-run's CI fill queued no whole-read request")
 	}
 	var authorityChecks int
-	read := core.NewCloseCheckReadForTest(core.CloseCheckReadFieldsForTest{Authorize: func(context.Context) error {
+	read := checkkit.NewCloseCheckReadForTest(checkkit.CloseCheckReadFieldsForTest{Authorize: func(context.Context) error {
 		authorityChecks++
 		return nil
 	}})
 	hook.armed.Store(true)
 
-	_, err = core.ServerRunCloseChecksForTest(served.Server, ctx, database.Pool, issue, read, reader, checks.Checks)
+	_, err = issuekit.ServerRunCloseChecksForTest(served.Server, ctx, database.Pool, issue, read, reader, checks.Checks)
 	if err == nil || !errors.Is(err, context.Canceled) || !hook.fired.Load() {
 		t.Fatalf("the failed capture returned %v (hook fired=%t), want its original cancellation", err, hook.fired.Load())
 	}
@@ -1122,44 +1124,44 @@ func TestACapturedCICloseKeepsItsPolicyAndRecords(t *testing.T) {
 	apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckKept))
 	merged := apitest.CloseCheckStoredMerge(t, database, issue)
 	apitest.DeliverCIRuns(t, options.CiRecord, apitest.CloseCheckRepo, merged, []map[string]any{apitest.CompletedRun(20, apitest.CiCheckRun, "success")})
-	ctx := store.WithoutBeforeCommit(core.WithCloseRequest(t.Context()))
+	ctx := store.WithoutBeforeCommit(checkkit.WithCloseRequest(t.Context()))
 	_, reader, err := closeDifferentialLive(ctx, served, issue)
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := core.NewCloseCheckReadForTest(core.CloseCheckReadFieldsForTest{Copies: core.CloseCopiesOfForTest(reader)})
-	(*core.CloseCheckReadRunForTest(read)), err = core.ServerCloseRunOfForTest(served.Server, ctx, reader)
+	read := checkkit.NewCloseCheckReadForTest(checkkit.CloseCheckReadFieldsForTest{Copies: checkkit.CloseCopiesOfForTest(reader)})
+	(*checkkit.CloseCheckReadRunForTest(read)), err = issuekit.ServerCloseRunOfForTest(served.Server, ctx, reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	view, err := core.ServerCaptureCloseViewForTest(served.Server, ctx, database.Pool, issue, read, core.CloseRunQueriesForTest((*core.CloseCheckReadRunForTest(read)), nil, core.CloseCheckReadCopiesForTest(read)))
+	view, err := issuekit.ServerCaptureCloseViewForTest(served.Server, ctx, database.Pool, issue, read, checkkit.CloseRunQueriesForTest((*checkkit.CloseCheckReadRunForTest(read)), nil, checkkit.CloseCheckReadCopiesForTest(read)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	remote := core.CloseCheckReadRemoteForTest(read, ctx)
+	remote := checkkit.CloseCheckReadRemoteForTest(read, ctx)
 	apitest.SeedExec(t, database, "the stored CI verdict changes after capture", `
 		update ci_check_runs set conclusion = 'failure' where repo = $1 and head_sha = $2
 	`, apitest.CloseCheckRepo, merged)
 	(*api.ServerDepsForTest(served)).DispatchChecks.Approval.Name = apitest.CiCheckRun
 	(*api.ServerDepsForTest(served)).DispatchChecks.Approval.AppID = cichecks.GitHubActionsAppID
 	(*api.ServerDepsForTest(served)).CIEvidence = apitest.FailingCIEvidence{}
-	(*core.CloseRunLiveForTest((*core.CloseCheckReadRunForTest(read)))) = nil
-	captured, err := core.ServerDecideFromStorageForTest(served.Server, ctx, issue, read, view, false, remote, nil)
+	(*checkkit.CloseRunLiveForTest((*checkkit.CloseCheckReadRunForTest(read)))) = nil
+	captured, err := issuekit.ServerDecideFromStorageForTest(served.Server, ctx, issue, read, view, false, remote, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if core.CloseMissesAnyForTest((*core.StoredDecisionMissesForTest(&captured))) || core.StoredDecisionAnswersForTest(&captured)["k1"] != model.PassStandsYes {
+	if checkkit.CloseMissesAnyForTest((*checkkit.StoredDecisionMissesForTest(&captured))) || checkkit.StoredDecisionAnswersForTest(&captured)["k1"] != model.PassStandsYes {
 		t.Fatalf("captured CI after later writes = %+v, want its captured pass", captured)
 	}
 	bad := *view
-	badCI := *(*core.CloseViewStoredForTest(view))
-	(*core.CloseCIRecordsForTest(&badCI)) = cievents.HeadRecords{}
-	(*core.CloseViewStoredForTest(&bad)) = &badCI
-	missing, err := core.ServerDecideFromStorageForTest(served.Server, ctx, issue, read, &bad, false, remote, nil)
-	if err != nil && !errors.Is(err, core.ErrCloseFactMissingForTest) {
+	badCI := *(*issuekit.CloseViewStoredForTest(view))
+	(*checkkit.CloseCIRecordsForTest(&badCI)) = cievents.HeadRecords{}
+	(*issuekit.CloseViewStoredForTest(&bad)) = &badCI
+	missing, err := issuekit.ServerDecideFromStorageForTest(served.Server, ctx, issue, read, &bad, false, remote, nil)
+	if err != nil && !errors.Is(err, checkkit.ErrCloseFactMissingForTest) {
 		t.Fatal(err)
 	}
-	if !core.CloseMissesAnyForTest((*core.StoredDecisionMissesForTest(&missing))) {
+	if !checkkit.CloseMissesAnyForTest((*checkkit.StoredDecisionMissesForTest(&missing))) {
 		t.Fatal("a captured CI view without its record reported no miss")
 	}
 }
@@ -1181,7 +1183,7 @@ func TestAVerifiedCloseLeavesAnUnneededLinkedMergeUnstored(t *testing.T) {
 			t.Parallel()
 			rig := closeUnreadLinkedMergeRig(row.mode, row.results)(t, closeByPatch)
 			apitest.PublishGatedSteps(t, rig.handler, "CLOSE", []string{model.GatedStepCriteria})
-			_, artifact, err := rig.served.ReadCloseCheckInputs(t.Context(), rig.database.Pool, rig.issue, true)
+			_, artifact, err := issuekit.Of(rig.served.Server).ReadCloseCheckInputs(t.Context(), rig.database.Pool, rig.issue, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1219,7 +1221,7 @@ func TestAVerifiedCloseLeavesAnUnneededLinkedMergeUnstored(t *testing.T) {
 			if row.needed && row.mode != "stored" {
 				apitest.CloseCheckRefusal(t, answer, closeChanged.status, closeChanged.code, closeChanged.names...)
 				apitest.CloseCheckStatus(t, rig.database, rig.issue, status, false)
-				wantConfirmations = core.CloseCheckAttempts
+				wantConfirmations = issuekit.CloseCheckAttempts
 			} else {
 				record := testserver.WantClosed(t, answer, core.CloseOutcomeClosedForTest)
 				if record.ExpectedRevision != int64(expected) {

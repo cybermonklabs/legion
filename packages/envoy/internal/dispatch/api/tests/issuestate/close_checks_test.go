@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -898,10 +900,10 @@ func TestAnAnswerKeptForARepeatedReadIsConfirmed(t *testing.T) {
 			t.Parallel()
 			f := newMergedFamily(t, "abc")
 			issue := f.issues[0]
-			ctx := core.WithCloseRequest(t.Context(), issue)
-			var repeated *core.CloseCheckRead
+			ctx := checkkit.WithCloseRequest(t.Context(), issue)
+			var repeated *checkkit.CloseCheckRead
 			for range 2 {
-				read, err := f.served.ReadCloseChecks(ctx, issue, nil, func(context.Context) error { return nil })
+				read, err := issuekit.Of(f.served.Server).ReadCloseChecks(ctx, issue, nil, func(context.Context) error { return nil })
 				if err != nil {
 					t.Fatalf("read the checks of %s: %v", issue, err)
 				}
@@ -1396,23 +1398,23 @@ func TestAStatusChangeConfirmsEachClosingIssueAgainAfterAnotherStoresAHead(t *te
 func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
 	t.Parallel()
 	const issue, other, branch = "CLOSE-1", "CLOSE-2", "integration/work"
-	lacking := func() *core.ViewFactsForTest {
-		view := &core.CloseViewForTest{}
-		return core.CloseViewFactsOfForTest(view, issue, false, false, nil, nil, time.Now())
+	lacking := func() *checkkit.ViewFactsForTest {
+		view := &issuekit.CloseViewForTest{}
+		return issuekit.CloseViewFactsOfForTest(view, issue, false, false, nil, nil, time.Now())
 	}
 	t.Run("a landing set", func(t *testing.T) {
 		t.Parallel()
 		facts := lacking()
-		if pulls, err := facts.Landings(t.Context(), apitest.CloseCheckRepo, branch); !errors.Is(err, core.ErrCloseFactMissingForTest) || pulls != nil {
+		if pulls, err := facts.Landings(t.Context(), apitest.CloseCheckRepo, branch); !errors.Is(err, checkkit.ErrCloseFactMissingForTest) || pulls != nil {
 			t.Errorf("the landings of a set no statement read = %v, %v; want the set unread", pulls, err)
 		}
-		if core.CloseKeySetSizeForTest((*core.CloseMissesKeysForTest(core.ViewFactsMissesForTest(facts)))) != 1 {
-			t.Errorf("the read recorded misses %+v, want the one landing set", (*core.CloseMissesKeysForTest(core.ViewFactsMissesForTest(facts))))
+		if checkkit.CloseKeySetSizeForTest((*checkkit.CloseMissesKeysForTest(checkkit.ViewFactsMissesForTest(facts)))) != 1 {
+			t.Errorf("the read recorded misses %+v, want the one landing set", (*checkkit.CloseMissesKeysForTest(checkkit.ViewFactsMissesForTest(facts))))
 		}
-		reader := core.NewReaderForTest(core.NoCommitNamedForTest, lacking(), map[string]core.RepositoryAnswerForTest{})
+		reader := checkkit.NewReaderForTest(checkkit.NoCommitNamedForTest, lacking(), map[string]core.RepositoryAnswerForTest{})
 		merged := delivery.MergedPullRequest{Repo: apitest.CloseCheckRepo, Number: 71, BaseRef: branch, MergeCommitSHA: apitest.HeadCommit}
-		landing := core.AfterMergeSelectionMergeOfForTest(core.ComparisonReaderNewestAfterMergeForTest(reader, t.Context(), apitest.CloseCheckRepo, "main", []delivery.MergedPullRequest{merged}))
-		if want := *core.NewMergeAnswerForTest(core.MergeAnswerFieldsForTest{State: core.MergeUnknownForTest}); landing != want {
+		landing := checkkit.AfterMergeSelectionMergeOfForTest(checkkit.ComparisonReaderNewestAfterMergeForTest(reader, t.Context(), apitest.CloseCheckRepo, "main", []delivery.MergedPullRequest{merged}))
+		if want := *checkkit.NewMergeAnswerForTest(checkkit.MergeAnswerFieldsForTest{State: checkkit.MergeUnknownForTest}); landing != want {
 			t.Errorf("the landing on a branch whose set no statement read is %v, want not known (%v)", landing, want)
 		}
 	})
@@ -1426,37 +1428,37 @@ func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
 		_, reads["LinkedRepositories"] = facts.LinkedRepositories(t.Context(), other)
 		_, _, reads["NewestHead"] = facts.NewestHead(t.Context(), issue)
 		for read, err := range reads {
-			if !errors.Is(err, core.ErrCloseFactMissingForTest) {
+			if !errors.Is(err, checkkit.ErrCloseFactMissingForTest) {
 				t.Errorf("%s answered %v, want the snapshot's missing fact", read, err)
 			}
 		}
-		if !(*core.CloseMissesOtherForTest(core.ViewFactsMissesForTest(facts))) {
+		if !(*checkkit.CloseMissesOtherForTest(checkkit.ViewFactsMissesForTest(facts))) {
 			t.Error("the reads recorded no miss")
 		}
 	})
 	t.Run("a commit's discovery", func(t *testing.T) {
 		t.Parallel()
 		facts := lacking()
-		if answer := facts.Predicate(t.Context(), apitest.CloseCheckRepo, apitest.HeadCommit, issue); !core.PredicateAnswerFailedForTest(&answer) {
+		if answer := facts.Predicate(t.Context(), apitest.CloseCheckRepo, apitest.HeadCommit, issue); !checkkit.PredicateAnswerFailedForTest(&answer) {
 			t.Errorf("the discovery at a commit no statement asked about = %+v, want failed", answer)
 		}
-		if core.CloseKeySetSizeForTest((*core.CloseMissesKeysForTest(core.ViewFactsMissesForTest(facts)))) != 1 {
-			t.Errorf("the read recorded misses %+v, want the one commit", (*core.CloseMissesKeysForTest(core.ViewFactsMissesForTest(facts))))
+		if checkkit.CloseKeySetSizeForTest((*checkkit.CloseMissesKeysForTest(checkkit.ViewFactsMissesForTest(facts)))) != 1 {
+			t.Errorf("the read recorded misses %+v, want the one commit", (*checkkit.CloseMissesKeysForTest(checkkit.ViewFactsMissesForTest(facts))))
 		}
 		askedFacts := delivery.CloseFacts{Predicates: []delivery.CloseHeadFact{{Repo: apitest.CloseCheckRepo, Commit: apitest.HeadCommit}}}
 		key := [2]string{strings.ToLower(apitest.CloseCheckRepo), apitest.HeadCommit}
 		for _, row := range []struct {
 			name   string
-			remote *core.CloseRemoteForTest
-			want   core.PredicateAnswerForTest
+			remote *checkkit.CloseRemoteForTest
+			want   checkkit.PredicateAnswerForTest
 		}{
-			{"no live discovery", nil, *core.NewPredicateAnswerForTest(core.PredicateAnswerFieldsForTest{Failed: true})},
-			{"a live discovery that failed", core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{Predicates: map[[2]string]core.PredicateAnswerForTest{key: *core.NewPredicateAnswerForTest(core.PredicateAnswerFieldsForTest{Failed: true})}}), *core.NewPredicateAnswerForTest(core.PredicateAnswerFieldsForTest{Failed: true})},
-			{"a live discovery that answered", core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{Predicates: map[[2]string]core.PredicateAnswerForTest{key: {}}}), core.PredicateAnswerForTest{}},
-			{"a live discovery that learned the head", core.NewCloseRemoteForTest(core.CloseRemoteFieldsForTest{Predicates: map[[2]string]core.PredicateAnswerForTest{key: *core.NewPredicateAnswerForTest(core.PredicateAnswerFieldsForTest{Learned: true})}}), core.PredicateAnswerForTest{}},
+			{"no live discovery", nil, *checkkit.NewPredicateAnswerForTest(core.PredicateAnswerFieldsForTest{Failed: true})},
+			{"a live discovery that failed", checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{Predicates: map[[2]string]checkkit.PredicateAnswerForTest{key: *checkkit.NewPredicateAnswerForTest(core.PredicateAnswerFieldsForTest{Failed: true})}}), *checkkit.NewPredicateAnswerForTest(core.PredicateAnswerFieldsForTest{Failed: true})},
+			{"a live discovery that answered", checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{Predicates: map[[2]string]checkkit.PredicateAnswerForTest{key: {}}}), checkkit.PredicateAnswerForTest{}},
+			{"a live discovery that learned the head", checkkit.NewCloseRemoteForTest(checkkit.CloseRemoteFieldsForTest{Predicates: map[[2]string]checkkit.PredicateAnswerForTest{key: *checkkit.NewPredicateAnswerForTest(core.PredicateAnswerFieldsForTest{Learned: true})}}), checkkit.PredicateAnswerForTest{}},
 		} {
-			view := core.NewCloseViewForTest(core.CloseViewFieldsForTest{CloseStatement: *core.NewCloseStatementForTest(core.CloseStatementFieldsForTest{Snapshot: delivery.CloseSnapshot{Stored: askedFacts}})})
-			asked := core.CloseViewFactsOfForTest(view, issue, false, false, row.remote, nil, time.Now())
+			view := issuekit.NewCloseViewForTest(issuekit.CloseViewFieldsForTest{CloseStatement: *issuekit.NewCloseStatementForTest(core.CloseStatementFieldsForTest{Snapshot: delivery.CloseSnapshot{Stored: askedFacts}})})
+			asked := issuekit.CloseViewFactsOfForTest(view, issue, false, false, row.remote, nil, time.Now())
 			if answer := asked.Predicate(t.Context(), apitest.CloseCheckRepo, apitest.HeadCommit, issue); answer != row.want {
 				t.Errorf("the discovery at an asked commit storage holds no head of, with %s, = %+v, want %+v", row.name, answer, row.want)
 			}
@@ -1464,17 +1466,17 @@ func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
 	})
 	t.Run("a decision whose answers all pass", func(t *testing.T) {
 		t.Parallel()
-		decided := *core.NewStoredDecisionForTest(core.StoredDecisionFieldsForTest{Answers: map[string]string{"k1": model.PassStandsYes}})
-		if !core.StoredDecisionAgreesForTest(decided, map[string]string{"k1": model.PassStandsYes}) {
+		decided := *checkkit.NewStoredDecisionForTest(core.StoredDecisionFieldsForTest{Answers: map[string]string{"k1": model.PassStandsYes}})
+		if !checkkit.StoredDecisionAgreesForTest(decided, map[string]string{"k1": model.PassStandsYes}) {
 			t.Error("a decision with no miss whose every answer is yes refused")
 		}
-		(*core.CloseMissesOtherForTest(core.StoredDecisionMissesForTest(&decided))) = true
-		if core.StoredDecisionAgreesForTest(decided, map[string]string{"k1": model.PassStandsYes}) {
+		(*checkkit.CloseMissesOtherForTest(checkkit.StoredDecisionMissesForTest(&decided))) = true
+		if checkkit.StoredDecisionAgreesForTest(decided, map[string]string{"k1": model.PassStandsYes}) {
 			t.Error("a decision with a miss agreed")
 		}
-		(*core.CloseMissesOtherForTest(core.StoredDecisionMissesForTest(&decided))) = false
-		core.StoredDecisionAnswersForTest(&decided)["k2"] = model.PassStandsUnknown
-		if core.StoredDecisionAgreesForTest(decided, map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes}) {
+		(*checkkit.CloseMissesOtherForTest(checkkit.StoredDecisionMissesForTest(&decided))) = false
+		checkkit.StoredDecisionAnswersForTest(&decided)["k2"] = model.PassStandsUnknown
+		if checkkit.StoredDecisionAgreesForTest(decided, map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes}) {
 			t.Error("a decision with a check not known passed")
 		}
 	})
@@ -1490,15 +1492,15 @@ func TestTheStoredDecisionRefusesAClosingReadWhoseLiveRefusalIsDropped(t *testin
 	issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Merged with a failing check whose live refusal is dropped").Key
 	apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
 	testserver.CloseCheckResult(t, handler, issue, "k1", "fail", apitest.CloseCheckStoredMerge(t, database, issue))
-	ctx := core.WithCloseRequest(t.Context())
+	ctx := checkkit.WithCloseRequest(t.Context())
 	read, err := api.ServerReadCloseChecksForTest(served, ctx, issue, nil, apitest.AnyCloseCaller)
-	if err != nil || read == nil || (*core.CloseCheckReadRunForTest(read)) == nil || core.CloseCheckReadRefusalForTest(read) == nil {
+	if err != nil || read == nil || (*checkkit.CloseCheckReadRunForTest(read)) == nil || checkkit.CloseCheckReadRefusalForTest(read) == nil {
 		t.Fatalf("the close's read = %+v, %v; want a refusal with a stored run", read, err)
 	}
 	read.Refusal = nil
-	if _, err := served.ConfirmCloseCheckRead(ctx, database.Pool, issue, read); !errors.Is(err, core.ErrStaleCloseChecks) {
+	if _, err := issuekit.Of(served.Server).ConfirmCloseCheckRead(ctx, database.Pool, issue, read); !errors.Is(err, core.ErrStaleCloseChecks) {
 		t.Fatalf("the confirmation of a read whose live answers %v do not pass, with its refusal dropped, answered %v; want the close to read again",
-			core.CloseRunAnswersForTest((*core.CloseCheckReadRunForTest(read))), err)
+			checkkit.CloseRunAnswersForTest((*checkkit.CloseCheckReadRunForTest(read))), err)
 	}
 }
 
@@ -1519,7 +1521,7 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 	options.Settle, options.BrowserPeers = time.Hour, true
 	rig := testserver.NewLegionStatusRigOn(t, options)
 	documents := rig.Deps.Docs.(*docs.Service)
-	parent := rig.Issue(t, []string{core.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
+	parent := rig.Issue(t, []string{issuekit.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
 	sibling := rig.Issue(t, nil, parent, "todo")
 	child := rig.Issue(t, nil, parent, "todo")
 	grandchild := rig.Issue(t, nil, child, "todo")
@@ -1630,7 +1632,7 @@ func closeCheckHoldDiscovery(t *testing.T, served *api.ServerForTest, issue, rep
 	ctx := testwait.Context(t)
 	leader := make(chan error, 1)
 	go func() {
-		_, _, err := api.ServerReadIssueChecksForTest(served, poolguard.WithTransactionTracking(ctx), issue, core.NoCommitNamed, false, nil, nil)
+		_, _, err := api.ServerReadIssueChecksForTest(served, poolguard.WithTransactionTracking(ctx), issue, checkkit.NoCommitNamed, false, nil, nil)
 		leader <- err
 	}()
 	select {

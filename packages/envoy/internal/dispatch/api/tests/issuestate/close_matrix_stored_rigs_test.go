@@ -18,7 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -476,7 +477,7 @@ func closeProposedHoldMissRig(t *testing.T, _ closePath) closeRig {
 	rig.fields = map[string]any{"repo": apitest.CloseCheckRepo}
 	var landings atomic.Int32
 	rig.eachConfirmation(func(int) {
-		if int(landings.Load()) >= core.CloseCheckAttempts {
+		if int(landings.Load()) >= issuekit.CloseCheckAttempts {
 			return
 		}
 		n := int(landings.Add(1))
@@ -514,7 +515,7 @@ func closeProposedLinkedMissRig(t *testing.T, _ closePath) closeRig {
 	rig.fields = map[string]any{"repo": apitest.CloseCheckRepo}
 	var landings atomic.Int32
 	rig.eachConfirmation(func(int) {
-		if int(landings.Load()) >= core.CloseCheckAttempts {
+		if int(landings.Load()) >= issuekit.CloseCheckAttempts {
 			return
 		}
 		n := int(landings.Add(1))

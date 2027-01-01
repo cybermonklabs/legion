@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -292,7 +293,7 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 
 	start := make(chan struct{})
 	var wait sync.WaitGroup
-	repairs := make([]core.IssueAskRepair, 2)
+	repairs := make([]issuekit.IssueAskRepair, 2)
 	failures := make([]error, 2)
 	for index := range repairs {
 		wait.Add(1)
@@ -369,7 +370,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	closeWithoutWithdrawing(t, f, older.Key, &closer, time.Now().Add(-time.Hour))
 	peer.AwaitLetGo(t)
 
-	if first := testserver.RepairNow(t, f); first != (core.IssueAskRepair{Withdrawn: 1}) {
+	if first := testserver.RepairNow(t, f); first != (issuekit.IssueAskRepair{Withdrawn: 1}) {
 		t.Fatalf("first repair = %+v, want the plain ask withdrawn", first)
 	}
 	testserver.RequireWithdrawn(t, f.Handler, older.Key, plainAsk, closer)
@@ -393,7 +394,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 		if err != nil {
 			t.Fatalf("%s: %v", pass.name, err)
 		}
-		if repair != (core.IssueAskRepair{}) {
+		if repair != (issuekit.IssueAskRepair{}) {
 			t.Fatalf("%s = %+v, want nothing changed", pass.name, repair)
 		}
 		if got := documentWrites(t, f.Database, documents...); !reflect.DeepEqual(got, writes) {

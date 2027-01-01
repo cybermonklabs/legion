@@ -16,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -71,7 +73,7 @@ func newUndoDeployRig(t *testing.T, closing func()) undoDeployRig {
 	if err != nil || read == nil {
 		t.Fatalf("read the created issue's live check: %+v, %v", read, err)
 	}
-	if deploys := core.CloseDeploysForTest(read, apitest.CloseRepo).Deploys; len(deploys) != 1 || read.Refusal != nil {
+	if deploys := checkkit.CloseDeploysForTest(read, apitest.CloseRepo).Deploys; len(deploys) != 1 || read.Refusal != nil {
 		t.Fatalf("the undo's close reads %+v and refuses %v, want one sampled deploy and a passing check", deploys, read.Refusal)
 	}
 	return rig
@@ -113,7 +115,7 @@ func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 	t.Parallel()
 	rig := newUndoDeployRig(t, func() {})
 	rig.stop(t)
-	guard, err := core.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
+	guard, err := going.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

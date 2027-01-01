@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -82,8 +83,8 @@ func TestAVerifiedCloseDoesNotCommitOnABranchAnswerStorageLacks(t *testing.T) {
 	closeCheckRefuseWrites(t, rig.Database, "branch_commits", "true")
 	confirmations := countVerifiedCloseConfirmations(rig, nil)
 	testserver.WantCloseError(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.IssueChecksChanged)
-	if got := confirmations.Load(); got != core.CloseCheckAttempts {
-		t.Errorf("the verified close confirmed %d reads, want %d", got, core.CloseCheckAttempts)
+	if got := confirmations.Load(); got != issuekit.CloseCheckAttempts {
+		t.Errorf("the verified close confirmed %d reads, want %d", got, issuekit.CloseCheckAttempts)
 	}
 	if rig.Status(t) == "done" || rig.Events(t, "issue.closed") != 0 || rig.CloseRecords(t) != 0 {
 		t.Fatalf("the unconfirmed close left %s %s with %d close records", rig.Issue, rig.Status(t), rig.CloseRecords(t))
@@ -544,8 +545,8 @@ func TestTheVerifiedCloseStateReadsAgainABranchRowThatChangesDuringTheRead(t *te
 			response := rig.Serve(rig.Request(t, route, testserver.TourRequest{As: rig.Daemon}, ""))
 			if every {
 				testserver.WantCloseError(t, response, apicode.IssueChecksChanged)
-				if got := attempts.Load(); got != core.CloseCheckAttempts {
-					t.Errorf("the close state confirmed %d reads, want %d", got, core.CloseCheckAttempts)
+				if got := attempts.Load(); got != issuekit.CloseCheckAttempts {
+					t.Errorf("the close state confirmed %d reads, want %d", got, issuekit.CloseCheckAttempts)
 				}
 				return
 			}

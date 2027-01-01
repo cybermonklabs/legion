@@ -5,6 +5,8 @@ import (
 	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -21,7 +23,7 @@ func (run *StatusChangeRun) readClosingChecks(ctx context.Context, steps []core.
 			}
 			continue
 		}
-		read, err := run.Server.ReadCloseChecks(ctx, key, edit, run.Authority(key))
+		read, err := issuekit.Of(run.Server).ReadCloseChecks(ctx, key, edit, run.Authority(key))
 		if err != nil {
 			return err
 		}
@@ -29,16 +31,16 @@ func (run *StatusChangeRun) readClosingChecks(ctx context.Context, steps []core.
 			continue
 		}
 		if run.CloseReads == nil {
-			run.CloseReads = make(map[string]*core.CloseCheckRead)
+			run.CloseReads = make(map[string]*checkkit.CloseCheckRead)
 		}
 		run.CloseReads[key] = read
 		if read.Refusal == nil {
 			continue
 		}
-		counts := core.NewCloseWindowCounts()
+		counts := checkkit.NewCloseWindowCounts()
 		counts.Refusal = read.Refusal
 		if err := run.confirmClosingChecks(ctx, []string{key}, counts); errors.Is(err, core.ErrStaleCloseChecks) {
-			return core.CloseChecksChanged(key, err)
+			return checkkit.CloseChecksChanged(key, err)
 		} else if err != nil {
 			return err
 		}
@@ -47,8 +49,8 @@ func (run *StatusChangeRun) readClosingChecks(ctx context.Context, steps []core.
 }
 
 func (run *StatusChangeRun) previewClosingChecks(ctx context.Context, key string, edit *delivery.CloseBasisEdit) error {
-	for range core.CloseCheckAttempts {
-		read, err := run.Server.ReadCloseChecks(ctx, key, edit, run.Authority(key))
+	for range issuekit.CloseCheckAttempts {
+		read, err := issuekit.Of(run.Server).ReadCloseChecks(ctx, key, edit, run.Authority(key))
 		if err != nil || read == nil {
 			return err
 		}
@@ -56,7 +58,7 @@ func (run *StatusChangeRun) previewClosingChecks(ctx context.Context, key string
 			return read.Refusal
 		}
 	}
-	return core.CloseChecksChanged(key, core.ErrStaleCloseChecks)
+	return checkkit.CloseChecksChanged(key, core.ErrStaleCloseChecks)
 }
 
 func (run *StatusChangeRun) closeEdit(key string) *delivery.CloseBasisEdit {
@@ -75,13 +77,13 @@ func (s *Server) StepCloseAuthority(writer core.IssueWriter, key string, dryRun 
 		return nil
 	}
 	return func(ctx context.Context) error {
-		return s.RefuseUnauthorizedStepClose(ctx, writer, key)
+		return issuekit.Of(s.Server).RefuseUnauthorizedStepClose(ctx, writer, key)
 	}
 }
 
 func (run *StatusChangeRun) settleClosingChecks(ctx context.Context, steps []core.StatusChangeStep) error {
 	if run.CloseReads == nil {
-		run.CloseReads = make(map[string]*core.CloseCheckRead)
+		run.CloseReads = make(map[string]*checkkit.CloseCheckRead)
 	}
 	run.Settled = make(map[string]bool, len(run.CloseReads))
 	for _, step := range steps {
@@ -92,14 +94,14 @@ func (run *StatusChangeRun) settleClosingChecks(ctx context.Context, steps []cor
 			if err := run.Authority(step.Key)(ctx); err != nil {
 				return err
 			}
-			if err := run.Server.SettleIssueBeforeClose(run.Outliving, step.Key); err != nil {
+			if err := issuekit.Of(run.Server).SettleIssueBeforeClose(run.Outliving, step.Key); err != nil {
 				return err
 			}
 			run.Settled[step.Key] = true
 		}
 		run.closing = append(run.closing, step.Key)
 	}
-	run.counts = core.NewCloseWindowCounts()
+	run.counts = checkkit.NewCloseWindowCounts()
 	return run.confirmClosingChecks(ctx, run.closing, run.counts)
 }
 
@@ -124,24 +126,24 @@ func (run *StatusChangeRun) confirmAgain(ctx context.Context, keys ...string) er
 	return run.confirmClosingChecks(ctx, run.closing, run.counts)
 }
 
-const statusChangeCloseConfirmations = 1 + core.CloseCheckAttempts
+const statusChangeCloseConfirmations = 1 + issuekit.CloseCheckAttempts
 
-func (run *StatusChangeRun) confirmClosingChecks(ctx context.Context, keys []string, counts *core.CloseWindowCounts) error {
+func (run *StatusChangeRun) confirmClosingChecks(ctx context.Context, keys []string, counts *checkkit.CloseWindowCounts) error {
 	s := run.Server
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
 	}
-	return s.CloseWindows(ctx, keys, run.CloseReads, statusChangeCloseConfirmations, counts, func(ctx context.Context, key string, read *core.CloseCheckRead) error {
+	return checkkit.Of(s).CloseWindows(ctx, keys, run.CloseReads, statusChangeCloseConfirmations, counts, func(ctx context.Context, key string, read *checkkit.CloseCheckRead) error {
 		for {
 			if read == nil || read.Schema != pmdoc.ServedSchema() {
-				read, err = s.ReadCloseChecks(ctx, key, run.closeEdit(key), run.Authority(key))
+				read, err = issuekit.Of(s).ReadCloseChecks(ctx, key, run.closeEdit(key), run.Authority(key))
 				run.CloseReads[key] = read
 				if err != nil || read == nil {
 					return err
 				}
 			}
-			_, err = s.ConfirmCloseCheckRead(ctx, pool, key, read)
+			_, err = issuekit.Of(s).ConfirmCloseCheckRead(ctx, pool, key, read)
 			if read.Schema == pmdoc.ServedSchema() || errors.Is(err, core.ErrStaleCloseChecks) {
 				return err
 			}

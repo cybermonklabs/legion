@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -57,13 +59,13 @@ func closeDifferentialRun(t *testing.T, graphs int) (seed uint64, count int) {
 type diffStored struct {
 	when     string
 	changed  bool
-	decision core.StoredDecisionForTest
+	decision checkkit.StoredDecisionForTest
 }
 
-func closeDifferentialLive(ctx context.Context, s *api.ServerForTest, key string) (map[string]string, *core.ComparisonReader, error) {
-	results, reader, err := core.ServerDiscoverIssueChecksForTest(s.Server, ctx, key, core.NoCommitNamedForTest, false, nil, nil, *core.NewResultsViewForTest(core.ResultsViewFieldsForTest{CloseChecks: true}), nil)
+func closeDifferentialLive(ctx context.Context, s *api.ServerForTest, key string) (map[string]string, *checkkit.ComparisonReader, error) {
+	results, reader, err := checkkit.ServerDiscoverIssueChecksForTest(s.Server, ctx, key, checkkit.NoCommitNamedForTest, false, nil, nil, *checkkit.NewResultsViewForTest(core.ResultsViewFieldsForTest{CloseChecks: true}), nil)
 	if reader != nil {
-		if flushErr := core.CloseRequestFlushWholeReadsForTest(core.LiveFactsRequestOfForTest(reader.Live(), ctx), ctx, (*api.ServerDepsForTest(s)).Store.Pool); flushErr != nil {
+		if flushErr := checkkit.CloseRequestFlushWholeReadsForTest(checkkit.LiveFactsRequestOfForTest(reader.Live(), ctx), ctx, (*api.ServerDepsForTest(s)).Store.Pool); flushErr != nil {
 			return nil, nil, flushErr
 		}
 	}
@@ -82,37 +84,37 @@ func closeDifferentialLive(ctx context.Context, s *api.ServerForTest, key string
 
 func closeDifferentialDecisions(ctx context.Context, s *api.ServerForTest, key string, cold bool, between func(afterPreRun bool) bool) (map[string]string, []diffStored, error) {
 	pool := (*api.ServerDepsForTest(s)).Store.Pool
-	ctx = store.WithoutBeforeCommit(core.WithCloseRequest(ctx))
+	ctx = store.WithoutBeforeCommit(checkkit.WithCloseRequest(ctx))
 	live, reader, err := closeDifferentialLive(ctx, s, key)
 	if err != nil {
 		return nil, nil, err
 	}
-	read := core.NewCloseCheckReadForTest(core.CloseCheckReadFieldsForTest{Copies: core.CloseCopiesOfForTest(reader), Authorize: apitest.AnyCloseCaller})
-	if (*core.CloseCheckReadRunForTest(read)), err = core.ServerCloseRunOfForTest(s.Server, ctx, reader); err != nil {
+	read := checkkit.NewCloseCheckReadForTest(checkkit.CloseCheckReadFieldsForTest{Copies: checkkit.CloseCopiesOfForTest(reader), Authorize: apitest.AnyCloseCaller})
+	if (*checkkit.CloseCheckReadRunForTest(read)), err = issuekit.ServerCloseRunOfForTest(s.Server, ctx, reader); err != nil {
 		return nil, nil, err
 	}
 	changed := between(false)
 	decide := func(when string) (diffStored, error) {
-		view, err := core.ServerCaptureCloseViewForTest(s.Server, ctx, pool, key, read, core.CloseRunQueriesForTest((*core.CloseCheckReadRunForTest(read)), nil, core.CloseCheckReadCopiesForTest(read)))
+		view, err := issuekit.ServerCaptureCloseViewForTest(s.Server, ctx, pool, key, read, checkkit.CloseRunQueriesForTest((*checkkit.CloseCheckReadRunForTest(read)), nil, checkkit.CloseCheckReadCopiesForTest(read)))
 		if err != nil {
 			return diffStored{}, err
 		}
-		decision, err := core.ServerDecideFromStorageForTest(s.Server, ctx, key, read, view, false, core.CloseCheckReadRemoteForTest(read, ctx), nil)
+		decision, err := issuekit.ServerDecideFromStorageForTest(s.Server, ctx, key, read, view, false, checkkit.CloseCheckReadRemoteForTest(read, ctx), nil)
 		return diffStored{when: when, changed: changed, decision: decision}, err
 	}
 	var decisions []diffStored
 	if cold {
-		(*core.CloseRunKeysForTest((*core.CloseCheckReadRunForTest(read)))) = core.CloseKeySetForTest{}
+		(*checkkit.CloseRunKeysForTest((*checkkit.CloseCheckReadRunForTest(read)))) = checkkit.CloseKeySetForTest{}
 		first, err := decide("before the pre-run")
 		if err != nil {
 			return nil, nil, err
 		}
 		decisions = append(decisions, first)
 	}
-	if err := core.ServerPrepareCloseRunForTest(s.Server, ctx, pool, key, read); err != nil {
+	if err := issuekit.ServerPrepareCloseRunForTest(s.Server, ctx, pool, key, read); err != nil {
 		return nil, nil, err
 	}
-	if flushErr := core.CloseRequestFlushWholeReadsForTest(core.LiveFactsRequestOfForTest((*core.CloseRunLiveForTest((*core.CloseCheckReadRunForTest(read)))), ctx), ctx, pool); flushErr != nil {
+	if flushErr := checkkit.CloseRequestFlushWholeReadsForTest(checkkit.LiveFactsRequestOfForTest((*checkkit.CloseRunLiveForTest((*checkkit.CloseCheckReadRunForTest(read)))), ctx), ctx, pool); flushErr != nil {
 		return nil, nil, flushErr
 	}
 	changed = between(true) || changed
@@ -258,35 +260,35 @@ func (rig diffRig) compare(t *testing.T, g diffGraph, count int, cold bool) diff
 	}
 	after := live
 	if changed {
-		after, _, err = closeDifferentialLive(store.WithoutBeforeCommit(core.WithCloseRequest(t.Context())), rig.served, built.issue)
+		after, _, err = closeDifferentialLive(store.WithoutBeforeCommit(checkkit.WithCloseRequest(t.Context())), rig.served, built.issue)
 		if err != nil {
 			t.Fatalf("seed %d, graph %d of %d: the live read after the change between the views failed: %v\n%s", g.seed, g.index, count, err, g)
 		}
 	}
 	final := decisions[len(decisions)-1].decision
-	tally := diffTally{compared: true, misses: core.CloseMissesAnyForTest((*core.StoredDecisionMissesForTest(&final))), landingsMissed: len(core.CloseKeySetLandingsForTest(&(*core.CloseMissesKeysForTest(core.StoredDecisionMissesForTest(&final))))) > 0,
-		flipped: changed, lateStored: late != nil && late.stored.Load(), staged: g.staged, live: after, stored: core.StoredDecisionAnswersForTest(&final)}
+	tally := diffTally{compared: true, misses: checkkit.CloseMissesAnyForTest((*checkkit.StoredDecisionMissesForTest(&final))), landingsMissed: len(checkkit.CloseKeySetLandingsForTest(&(*checkkit.CloseMissesKeysForTest(checkkit.StoredDecisionMissesForTest(&final))))) > 0,
+		flipped: changed, lateStored: late != nil && late.stored.Load(), staged: g.staged, live: after, stored: checkkit.StoredDecisionAnswersForTest(&final)}
 	var problems, decided []string
 	for _, stored := range decisions {
 		reference, against := live, "the live read"
 		if stored.changed {
 			reference, against = after, "a live read after the change between the views"
 		}
-		misses := core.CloseMissesAnyForTest((*core.StoredDecisionMissesForTest(&stored.decision)))
-		if misses && core.StoredDecisionAgreesForTest(stored.decision, reference) {
+		misses := checkkit.CloseMissesAnyForTest((*checkkit.StoredDecisionMissesForTest(&stored.decision)))
+		if misses && checkkit.StoredDecisionAgreesForTest(stored.decision, reference) {
 			problems = append(problems, fmt.Sprintf("%s, a decision that holds a miss agrees with %s", stored.when, against))
 		}
 		for _, check := range g.checks {
-			liveAnswer, storedAnswer := reference[check.id], core.StoredDecisionAnswersForTest(&stored.decision)[check.id]
+			liveAnswer, storedAnswer := reference[check.id], checkkit.StoredDecisionAnswersForTest(&stored.decision)[check.id]
 			if liveAnswer != storedAnswer && !misses {
 				problems = append(problems, fmt.Sprintf("%s, check %s answers %q in %s and %q stored, with no miss", stored.when, check.id, liveAnswer, against, storedAnswer))
 			}
 		}
-		decided = append(decided, fmt.Sprintf("stored %s %v, misses %+v", stored.when, core.StoredDecisionAnswersForTest(&stored.decision), (*core.StoredDecisionMissesForTest(&stored.decision))))
+		decided = append(decided, fmt.Sprintf("stored %s %v, misses %+v", stored.when, checkkit.StoredDecisionAnswersForTest(&stored.decision), (*checkkit.StoredDecisionMissesForTest(&stored.decision))))
 	}
-	if cold && tally.landingsMissed && g.hops < core.MergeLandingsForTest {
+	if cold && tally.landingsMissed && g.hops < checkkit.MergeLandingsForTest {
 		problems = append(problems, fmt.Sprintf("after the pre-run of %d statement, the snapshot's walk left landing sets missing (%+v) of a graph with %d integration hops, within the walk's bound of %d",
-			closeColdPreRunStatements, core.CloseKeySetLandingsForTest(&(*core.CloseMissesKeysForTest(core.StoredDecisionMissesForTest(&final)))), g.hops, core.MergeLandingsForTest))
+			closeColdPreRunStatements, checkkit.CloseKeySetLandingsForTest(&(*checkkit.CloseMissesKeysForTest(checkkit.StoredDecisionMissesForTest(&final)))), g.hops, checkkit.MergeLandingsForTest))
 	}
 	if len(problems) > 0 {
 		tally.disagrees = true

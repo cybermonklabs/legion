@@ -10,6 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -36,7 +39,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&Server{Server: s}).readIssueClose, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: issueCloseState{}},
 		NoCommand: "program-only:verified-close",
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged})...),
 	}
 })
@@ -60,8 +63,8 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 		return issueCloseState{}, err
 	}
 	sees := core.CloseSight(ctx)
-	for range core.CloseCheckAttempts {
-		read, err := s.ReadVerifiedCloseState(ctx, key)
+	for range issuekit.CloseCheckAttempts {
+		read, err := issuekit.Of(s.Server).ReadVerifiedCloseState(ctx, key)
 		if errors.Is(err, core.ErrStaleCloseChecks) {
 			continue
 		}
@@ -74,7 +77,7 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 				confirmed = done
 			}
 		}
-		answer := issueCloseState{Issue: key, Blockers: []core.IssueCloseBlocker{}}
+		answer := issueCloseState{Issue: key, Blockers: []checkkit.IssueCloseBlocker{}}
 		err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			issue := model.Issue{Key: key}
 			if err := tx.QueryRow(ctx, `select project_key, status, last_seq from issues where key = $1`, key).
@@ -118,5 +121,5 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 			return answer, err
 		}
 	}
-	return issueCloseState{}, core.CloseChecksChanged(key, core.ErrStaleCloseChecks)
+	return issueCloseState{}, checkkit.CloseChecksChanged(key, core.ErrStaleCloseChecks)
 }

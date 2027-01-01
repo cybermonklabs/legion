@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -143,7 +144,7 @@ func (rig turningCloseRig) publishesArchitect(t *testing.T) {
 	t.Helper()
 	holders := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.Issue + "/role-holder-session-set"}})
 	apitest.WantStatus(t, "publish the issue's architect", rig.Serve(rig.Request(t, holders, testserver.TourRequest{As: rig.Daemon,
-		Body: map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: closeArchitect}}}}, "")), http.StatusOK)
+		Body: map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: closeArchitect}}}}, "")), http.StatusOK)
 }
 
 func (rig turningCloseRig) toldOf(t *testing.T, failed string) []string {

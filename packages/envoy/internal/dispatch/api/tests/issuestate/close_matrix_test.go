@@ -12,7 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -78,9 +80,9 @@ func (w closeWant) confirmedIn(confirmations int64) closeWant {
 // closeAttempts is how many times path reads an issue whose every read goes stale.
 func closeAttempts(path closePath) int64 {
 	if path == closeByStatusChange {
-		return 1 + core.CloseCheckAttempts
+		return 1 + issuekit.CloseCheckAttempts
 	}
-	return core.CloseCheckAttempts
+	return issuekit.CloseCheckAttempts
 }
 
 func onEveryPath(want closeWant) map[closePath]closeWant {
@@ -326,10 +328,10 @@ func closeMatrixRows() []closeRow {
 		{"R3-4", []closeCase{{want: byPath(closeTaken, closeEditRefused, closeTaken), build: closeHeldLinkProposedRig}}},
 		{"R3-5b", []closeCase{{want: byPath(closeChanged, closeChanged, closeTaken), build: closeLinkedHeldRig}}},
 		{"RT-3", []closeCase{
-			{name: "after_merge", want: byPath(closeNotPassing("k9 (no"), closeNotPassing("k9 (no"), closeTaken), build: closeConsumedRefreshRig(core.CheckWhenAfterMergeForTest, false)},
-			{name: "default_branch", want: byPath(closeNotPassing("k9 (no"), closeNotPassing("k9 (no"), closeTaken), build: closeConsumedRefreshRig(core.CheckWhenDefaultBranchForTest, false)},
-			{name: "proposed_repository/after_merge", want: byPath(closeNotPassing("k9 (no"), closeEditRefused, closeTaken), build: closeConsumedRefreshRig(core.CheckWhenAfterMergeForTest, true)},
-			{name: "proposed_repository/default_branch", want: byPath(closeNotPassing("k9 (no"), closeEditRefused, closeTaken), build: closeConsumedRefreshRig(core.CheckWhenDefaultBranchForTest, true)},
+			{name: "after_merge", want: byPath(closeNotPassing("k9 (no"), closeNotPassing("k9 (no"), closeTaken), build: closeConsumedRefreshRig(checkkit.CheckWhenAfterMergeForTest, false)},
+			{name: "default_branch", want: byPath(closeNotPassing("k9 (no"), closeNotPassing("k9 (no"), closeTaken), build: closeConsumedRefreshRig(checkkit.CheckWhenDefaultBranchForTest, false)},
+			{name: "proposed_repository/after_merge", want: byPath(closeNotPassing("k9 (no"), closeEditRefused, closeTaken), build: closeConsumedRefreshRig(checkkit.CheckWhenAfterMergeForTest, true)},
+			{name: "proposed_repository/default_branch", want: byPath(closeNotPassing("k9 (no"), closeEditRefused, closeTaken), build: closeConsumedRefreshRig(checkkit.CheckWhenDefaultBranchForTest, true)},
 		}},
 		{"V17-a", closeLandingCases(closeLandings{side: true, landings: 3}, onEveryPath(closeTaken.atOnce()))},
 		{"V17-b", closeLandingCases(closeLandings{landings: 1, cached: 1}, onEveryPath(closeTaken))},
@@ -403,15 +405,15 @@ func closeMatrixRows() []closeRow {
 			{name: "unchanged", want: onEveryPath(closeTaken.atOnce()), build: closeExcludedHeadRig(0)},
 		}},
 		{"G-9", []closeCase{
-			{name: "after_merge", want: byPath(closeNotPassing("k9 (no, no_result)"), closeNotPassing("k9 (no, no_result)"), closeTaken), build: closeRequiredLandingRig(core.CheckWhenAfterMergeForTest)},
-			{name: "default_branch", want: byPath(closeNotPassing("k9 (no, no_result)"), closeNotPassing("k9 (no, no_result)"), closeTaken), build: closeRequiredLandingRig(core.CheckWhenDefaultBranchForTest)},
+			{name: "after_merge", want: byPath(closeNotPassing("k9 (no, no_result)"), closeNotPassing("k9 (no, no_result)"), closeTaken), build: closeRequiredLandingRig(checkkit.CheckWhenAfterMergeForTest)},
+			{name: "default_branch", want: byPath(closeNotPassing("k9 (no, no_result)"), closeNotPassing("k9 (no, no_result)"), closeTaken), build: closeRequiredLandingRig(checkkit.CheckWhenDefaultBranchForTest)},
 		}},
 		{"G-10", closeReadViaSelectionCases()},
 		{"G-11", []closeCase{{want: byPath(closeNotPassing("k9"), closeNotPassing("k9"), closeTaken), build: closeChangedBranchRig}}},
 		{"G-12", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeLearnedBranchRig}}},
 		{"G-13", []closeCase{
-			{name: "after_merge", want: onEveryPath(closeTaken.atOnce()), build: closeUnstoredAncestryRig(core.CheckWhenAfterMergeForTest)},
-			{name: "default_branch", want: onEveryPath(closeTaken.atOnce()), build: closeUnstoredAncestryRig(core.CheckWhenDefaultBranchForTest)},
+			{name: "after_merge", want: onEveryPath(closeTaken.atOnce()), build: closeUnstoredAncestryRig(checkkit.CheckWhenAfterMergeForTest)},
+			{name: "default_branch", want: onEveryPath(closeTaken.atOnce()), build: closeUnstoredAncestryRig(checkkit.CheckWhenDefaultBranchForTest)},
 		}},
 		{"G-14", []closeCase{
 			{name: "store_fails", want: onEveryPath(closeTaken.atOnce()), build: closeUnusedRequestFactRig(true, true)},

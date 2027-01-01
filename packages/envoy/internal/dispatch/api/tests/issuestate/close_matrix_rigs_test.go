@@ -21,7 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -765,7 +767,7 @@ func closePlacedThroughParent(t *testing.T, when string) closeParityRig {
 
 func closeStoredPlacementCases() []closeCase {
 	var cases []closeCase
-	for _, when := range []string{core.CheckWhenAfterMergeForTest, core.CheckWhenDefaultBranchForTest} {
+	for _, when := range []string{checkkit.CheckWhenAfterMergeForTest, checkkit.CheckWhenDefaultBranchForTest} {
 		for _, mode := range closeCheckOverlays {
 			cases = append(cases, closeCase{
 				name: when + "/" + strings.ReplaceAll(mode.name, " ", "_"),
@@ -1422,7 +1424,7 @@ type closeLandings struct {
 
 func closeLandingCases(spec closeLandings, want map[closePath]closeWant) []closeCase {
 	var cases []closeCase
-	for _, when := range []string{core.CheckWhenAfterMergeForTest, core.CheckWhenDefaultBranchForTest} {
+	for _, when := range []string{checkkit.CheckWhenAfterMergeForTest, checkkit.CheckWhenDefaultBranchForTest} {
 		cases = append(cases, closeCase{name: when, want: want, build: closeLandingRig(when, spec)})
 	}
 	return cases
@@ -2413,7 +2415,7 @@ func closeInputsMoveRig(t *testing.T, path closePath) closeRig {
 		}
 		return rig
 	}
-	for range core.CloseCheckAttempts + 1 {
+	for range issuekit.CloseCheckAttempts + 1 {
 		testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.HeadCommit)
 	}
 	rig.eachConfirmation(func(int) {
@@ -2429,8 +2431,8 @@ func closeInputsMoveRig(t *testing.T, path closePath) closeRig {
 		`, issue)
 	})
 	rig.check = func(t *testing.T, _ closePath, _ *httptest.ResponseRecorder) {
-		if got := attempts.Load(); got < core.CloseCheckAttempts {
-			t.Errorf("the close confirmed %d reads with changing inputs, want at least %d", got, core.CloseCheckAttempts)
+		if got := attempts.Load(); got < issuekit.CloseCheckAttempts {
+			t.Errorf("the close confirmed %d reads with changing inputs, want at least %d", got, issuekit.CloseCheckAttempts)
 		}
 	}
 	return rig

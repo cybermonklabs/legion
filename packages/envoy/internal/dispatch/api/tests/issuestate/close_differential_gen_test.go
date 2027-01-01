@@ -23,7 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -163,7 +164,7 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 	g.defaults = map[string]string{g.repo: g.trunk}
 	g.hops = r.IntN(4)
 	if r.IntN(8) == 0 {
-		g.hops = core.MergeLandingsForTest - 1 + r.IntN(3)
+		g.hops = checkkit.MergeLandingsForTest - 1 + r.IntN(3)
 	}
 	first := g.trunk
 	if g.hops > 0 {
@@ -410,9 +411,9 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 		case x < 9:
 			check.ci = r.IntN(3) == 0
 		case x < 15:
-			check.when = core.CheckWhenAfterMergeForTest
+			check.when = checkkit.CheckWhenAfterMergeForTest
 		default:
-			check.when = core.CheckWhenDefaultBranchForTest
+			check.when = checkkit.CheckWhenDefaultBranchForTest
 		}
 		if check.ci && g.staged {
 			check.job = diffPick(r, diffJobs)

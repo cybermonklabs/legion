@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -309,24 +311,24 @@ func TestACapturedCloseViewDecidesAsCapturedAfterLaterWrites(t *testing.T) {
 		on conflict (repo, commit_sha, merge_sha) do update set holds = true
 	`, apitest.CloseCheckRepo, passed, merge)
 
-	ctx := store.WithoutBeforeCommit(core.WithCloseRequest(t.Context()))
+	ctx := store.WithoutBeforeCommit(checkkit.WithCloseRequest(t.Context()))
 	_, reader, err := closeDifferentialLive(ctx, served, issue)
 	if err != nil {
 		t.Fatalf("the live read: %v", err)
 	}
-	read := core.NewCloseCheckReadForTest(core.CloseCheckReadFieldsForTest{Copies: core.CloseCopiesOfForTest(reader)})
-	if (*core.CloseCheckReadRunForTest(read)), err = core.ServerCloseRunOfForTest(served.Server, ctx, reader); err != nil {
+	read := checkkit.NewCloseCheckReadForTest(checkkit.CloseCheckReadFieldsForTest{Copies: checkkit.CloseCopiesOfForTest(reader)})
+	if (*checkkit.CloseCheckReadRunForTest(read)), err = issuekit.ServerCloseRunOfForTest(served.Server, ctx, reader); err != nil {
 		t.Fatalf("the close's run: %v", err)
 	}
-	capture := func() *core.CloseViewForTest {
-		view, err := core.ServerCaptureCloseViewForTest(served.Server, ctx, (*api.ServerDepsForTest(served)).Store.Pool, issue, read, core.CloseRunQueriesForTest((*core.CloseCheckReadRunForTest(read)), nil, core.CloseCheckReadCopiesForTest(read)))
+	capture := func() *issuekit.CloseViewForTest {
+		view, err := issuekit.ServerCaptureCloseViewForTest(served.Server, ctx, (*api.ServerDepsForTest(served)).Store.Pool, issue, read, checkkit.CloseRunQueriesForTest((*checkkit.CloseCheckReadRunForTest(read)), nil, checkkit.CloseCheckReadCopiesForTest(read)))
 		if err != nil {
 			t.Fatalf("capture the close's view: %v", err)
 		}
 		return view
 	}
-	decide := func(view *core.CloseViewForTest) core.StoredDecisionForTest {
-		decided, err := core.ServerDecideFromStorageForTest(served.Server, ctx, issue, read, view, false, core.CloseCheckReadRemoteForTest(read, ctx), nil)
+	decide := func(view *issuekit.CloseViewForTest) checkkit.StoredDecisionForTest {
+		decided, err := issuekit.ServerDecideFromStorageForTest(served.Server, ctx, issue, read, view, false, checkkit.CloseCheckReadRemoteForTest(read, ctx), nil)
 		if err != nil {
 			t.Fatalf("decide over the view: %v", err)
 		}
@@ -334,10 +336,10 @@ func TestACapturedCloseViewDecidesAsCapturedAfterLaterWrites(t *testing.T) {
 	}
 	view := capture()
 	before := decide(view)
-	if core.StoredDecisionAnswersForTest(&before)["k1"] != model.PassStandsYes || core.CloseMissesAnyForTest((*core.StoredDecisionMissesForTest(&before))) {
-		t.Fatalf("the captured view decides %v with misses %+v, want k1 yes with none", core.StoredDecisionAnswersForTest(&before), (*core.StoredDecisionMissesForTest(&before)))
+	if checkkit.StoredDecisionAnswersForTest(&before)["k1"] != model.PassStandsYes || checkkit.CloseMissesAnyForTest((*checkkit.StoredDecisionMissesForTest(&before))) {
+		t.Fatalf("the captured view decides %v with misses %+v, want k1 yes with none", checkkit.StoredDecisionAnswersForTest(&before), (*checkkit.StoredDecisionMissesForTest(&before)))
 	}
-	inputs, err := core.CloseViewInputsOfForTest(*view, issue, false)
+	inputs, err := issuekit.CloseViewInputsOfForTest(*view, issue, false)
 	if err != nil {
 		t.Fatalf("the captured inputs: %v", err)
 	}
@@ -353,33 +355,33 @@ func TestACapturedCloseViewDecidesAsCapturedAfterLaterWrites(t *testing.T) {
 		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq) select $1, id, 'c0', 1 from stored
 	`, repo)
 
-	if after := decide(view); !core.StoredDecisionDecidesAsForTest(after, core.StoredDecisionAnswersForTest(&before), core.StoredDecisionReasonsForTest(&before)) {
+	if after := decide(view); !checkkit.StoredDecisionDecidesAsForTest(after, checkkit.StoredDecisionAnswersForTest(&before), checkkit.StoredDecisionReasonsForTest(&before)) {
 		t.Errorf("after later writes the captured view decides %v (%v) with misses %+v, want %v (%v)",
-			core.StoredDecisionAnswersForTest(&after), core.StoredDecisionReasonsForTest(&after), (*core.StoredDecisionMissesForTest(&after)), core.StoredDecisionAnswersForTest(&before), core.StoredDecisionReasonsForTest(&before))
+			checkkit.StoredDecisionAnswersForTest(&after), checkkit.StoredDecisionReasonsForTest(&after), (*checkkit.StoredDecisionMissesForTest(&after)), checkkit.StoredDecisionAnswersForTest(&before), checkkit.StoredDecisionReasonsForTest(&before))
 	}
-	if got, err := core.CloseViewInputsOfForTest(*view, issue, false); err != nil || !got.Equal(inputs) {
+	if got, err := issuekit.CloseViewInputsOfForTest(*view, issue, false); err != nil || !got.Equal(inputs) {
 		t.Errorf("after later writes the captured inputs are %+v, %v; want %+v", got, err, inputs)
 	}
-	capturedMaps, err := cichecks.DecodeHeads(core.CloseCIMapsForTest((*core.CloseViewStoredForTest(view))))
+	capturedMaps, err := cichecks.DecodeHeads(checkkit.CloseCIMapsForTest((*issuekit.CloseViewStoredForTest(view))))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, mapped := capturedMaps[repo]; mapped || core.CloseInputsRowApprovalRequiredForTest(core.CloseViewInputsForTest(view)) {
-		t.Errorf("after later writes the captured view holds the CI map %t and an approval requirement %t, want neither", mapped, core.CloseInputsRowApprovalRequiredForTest(core.CloseViewInputsForTest(view)))
+	if _, mapped := capturedMaps[repo]; mapped || checkkit.CloseInputsRowApprovalRequiredForTest(issuekit.CloseViewInputsForTest(view)) {
+		t.Errorf("after later writes the captured view holds the CI map %t and an approval requirement %t, want neither", mapped, checkkit.CloseInputsRowApprovalRequiredForTest(issuekit.CloseViewInputsForTest(view)))
 	}
 	fresh := capture()
-	if core.StoredDecisionAnswersOfForTest(decide(fresh))["k1"] == model.PassStandsYes {
+	if checkkit.StoredDecisionAnswersOfForTest(decide(fresh))["k1"] == model.PassStandsYes {
 		t.Error("a capture after the writes still passes k1, so the writes changed no decision")
 	}
-	if got, err := core.CloseViewInputsOfForTest(*fresh, issue, false); err != nil || got.Equal(inputs) {
+	if got, err := issuekit.CloseViewInputsOfForTest(*fresh, issue, false); err != nil || got.Equal(inputs) {
 		t.Errorf("a capture after the writes holds the inputs %+v, %v; want other results than %+v", got, err, inputs)
 	}
-	freshMaps, err := cichecks.DecodeHeads(core.CloseCIMapsForTest((*core.CloseViewStoredForTest(fresh))))
+	freshMaps, err := cichecks.DecodeHeads(checkkit.CloseCIMapsForTest((*issuekit.CloseViewStoredForTest(fresh))))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, mapped := freshMaps[repo]; !mapped || !core.CloseInputsRowApprovalRequiredForTest(core.CloseViewInputsForTest(fresh)) {
-		t.Errorf("a capture after the writes holds the CI map %t and an approval requirement %t, want both", mapped, core.CloseInputsRowApprovalRequiredForTest(core.CloseViewInputsForTest(fresh)))
+	if _, mapped := freshMaps[repo]; !mapped || !checkkit.CloseInputsRowApprovalRequiredForTest(issuekit.CloseViewInputsForTest(fresh)) {
+		t.Errorf("a capture after the writes holds the CI map %t and an approval requirement %t, want both", mapped, checkkit.CloseInputsRowApprovalRequiredForTest(issuekit.CloseViewInputsForTest(fresh)))
 	}
 }
 
@@ -436,28 +438,28 @@ func TestACapturedCloseViewHoldsTheDeploysItsStatementRead(t *testing.T) {
 	deployed := apitest.PostDeploy(t, handler, apitest.DeployBody("worker", apitest.AfterMergeC1), http.StatusCreated)
 	rig.Record(t, issue, "live", "tester", "pass", apitest.AfterMergeC1)
 
-	ctx := store.WithoutBeforeCommit(core.WithCloseRequest(t.Context()))
+	ctx := store.WithoutBeforeCommit(checkkit.WithCloseRequest(t.Context()))
 	_, reader, err := closeDifferentialLive(ctx, served, issue)
 	if err != nil {
 		t.Fatalf("the live read: %v", err)
 	}
-	read := core.NewCloseCheckReadForTest(core.CloseCheckReadFieldsForTest{Copies: core.CloseCopiesOfForTest(reader)})
-	if (*core.CloseCheckReadRunForTest(read)), err = core.ServerCloseRunOfForTest(served.Server, ctx, reader); err != nil {
+	read := checkkit.NewCloseCheckReadForTest(checkkit.CloseCheckReadFieldsForTest{Copies: checkkit.CloseCopiesOfForTest(reader)})
+	if (*checkkit.CloseCheckReadRunForTest(read)), err = issuekit.ServerCloseRunOfForTest(served.Server, ctx, reader); err != nil {
 		t.Fatalf("the close's run: %v", err)
 	}
-	capture := func() *core.CloseViewForTest {
-		view, err := core.ServerCaptureCloseViewForTest(served.Server, ctx, (*api.ServerDepsForTest(served)).Store.Pool, issue, read, core.CloseRunQueriesForTest((*core.CloseCheckReadRunForTest(read)), nil, core.CloseCheckReadCopiesForTest(read)))
+	capture := func() *issuekit.CloseViewForTest {
+		view, err := issuekit.ServerCaptureCloseViewForTest(served.Server, ctx, (*api.ServerDepsForTest(served)).Store.Pool, issue, read, checkkit.CloseRunQueriesForTest((*checkkit.CloseCheckReadRunForTest(read)), nil, checkkit.CloseCheckReadCopiesForTest(read)))
 		if err != nil {
 			t.Fatalf("capture the close's view: %v", err)
 		}
 		return view
 	}
-	decide := func(view *core.CloseViewForTest) string {
-		decided, err := core.ServerDecideFromStorageForTest(served.Server, ctx, issue, read, view, false, core.CloseCheckReadRemoteForTest(read, ctx), nil)
+	decide := func(view *issuekit.CloseViewForTest) string {
+		decided, err := issuekit.ServerDecideFromStorageForTest(served.Server, ctx, issue, read, view, false, checkkit.CloseCheckReadRemoteForTest(read, ctx), nil)
 		if err != nil {
 			t.Fatalf("decide over the view: %v", err)
 		}
-		return core.StoredDecisionAnswersForTest(&decided)["live"]
+		return checkkit.StoredDecisionAnswersForTest(&decided)["live"]
 	}
 	mutation.then = func() {
 		apitest.PostDeploy(t, handler, apitest.DeployBody("worker", apitest.AfterMergeC2), http.StatusCreated)
@@ -467,15 +469,15 @@ func TestACapturedCloseViewHoldsTheDeploysItsStatementRead(t *testing.T) {
 	if !mutation.fired.Load() {
 		t.Fatal("no deploy was recorded after the capture statement")
 	}
-	if got := core.CloseViewDeploysForTest(view)["acme/widgets"]; core.CurrentDeploysAnswerErrForTest(&got) != nil || len(core.CurrentDeploysAnswerDeploysForTest(&got)) != 1 || core.CurrentDeploysAnswerDeploysForTest(&got)[0].ID != deployed.ID {
-		t.Errorf("the view captured the deploys %+v (%v), want only deploy %d, current when its statement ran", core.CurrentDeploysAnswerDeploysForTest(&got), core.CurrentDeploysAnswerErrForTest(&got), deployed.ID)
+	if got := issuekit.CloseViewDeploysForTest(view)["acme/widgets"]; checkkit.CurrentDeploysAnswerErrForTest(&got) != nil || len(checkkit.CurrentDeploysAnswerDeploysForTest(&got)) != 1 || checkkit.CurrentDeploysAnswerDeploysForTest(&got)[0].ID != deployed.ID {
+		t.Errorf("the view captured the deploys %+v (%v), want only deploy %d, current when its statement ran", checkkit.CurrentDeploysAnswerDeploysForTest(&got), checkkit.CurrentDeploysAnswerErrForTest(&got), deployed.ID)
 	}
 	if got := decide(view); got != model.PassStandsYes {
 		t.Errorf("the captured view decides live %s, want yes on the deploy its statement read", got)
 	}
 	fresh := capture()
-	if got := core.CloseViewDeploysForTest(fresh)["acme/widgets"]; len(core.CurrentDeploysAnswerDeploysForTest(&got)) != 1 || core.CurrentDeploysAnswerDeploysForTest(&got)[0].ID == deployed.ID {
-		t.Errorf("a capture after the newer deploy holds %+v, want only the newer deploy", core.CurrentDeploysAnswerDeploysForTest(&got))
+	if got := issuekit.CloseViewDeploysForTest(fresh)["acme/widgets"]; len(checkkit.CurrentDeploysAnswerDeploysForTest(&got)) != 1 || checkkit.CurrentDeploysAnswerDeploysForTest(&got)[0].ID == deployed.ID {
+		t.Errorf("a capture after the newer deploy holds %+v, want only the newer deploy", checkkit.CurrentDeploysAnswerDeploysForTest(&got))
 	}
 	if got := decide(fresh); got == model.PassStandsYes {
 		t.Error("a capture after the newer deploy still passes the live check on the superseded deploy")
