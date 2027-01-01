@@ -3418,6 +3418,12 @@ func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T
 			"alter table probe_archive.probe_items add column if not exists title text;", ""},
 		{"control: the columns of a table that the candidate creates", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from probe_notes n where n.key = issue_key; end $$;",
 			"create table probe_notes (key text, issue_key text); alter table probe_notes add column note text;", ""},
+		{"a column of a table that the candidate creates under the name of a table that it drops", issuesTable + plpgsqlMark,
+			"drop table issues; create table issues (key text primary key, title text, issue_key text);", sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a column of a table that the candidate creates under the name of a table that it renames away", issuesTable + plpgsqlMark,
+			"alter table issues rename to probe_old_issues; create table issues (key text primary key, title text, issue_key text);", sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"control: a table that the candidate creates under a name that no table of the previous release has", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from probe_notes n where n.key = issue_key; end $$;",
+			"create table probe_notes (key text, issue_key text);", ""},
 		{"control: an SQL-standard body, which PostgreSQL resolves when it creates the function", "create function probe_count(issue_key text) returns bigint language sql begin atomic select count(*) from issues where key = issue_key; end;", issueKey, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
