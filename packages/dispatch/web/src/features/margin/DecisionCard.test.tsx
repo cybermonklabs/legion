@@ -39,7 +39,7 @@ import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
 import { editorAttributes } from "../doc/editor-attributes";
 import { issueDecisionsQuery } from "../doc/spec-marks";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";

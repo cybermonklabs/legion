@@ -13,7 +13,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { DecisionResponse, RecordResponse } from "../../api/types";
 import { pressIsArmedOwn } from "../../components/focus-place";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";

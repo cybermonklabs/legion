@@ -40,7 +40,7 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { patchAnswer, sessionClaim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

@@ -95,7 +95,7 @@ import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { useDialog } from "../shell/useDialog";

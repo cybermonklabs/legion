@@ -32,7 +32,7 @@ import type {
   IssueReferences,
   ReferenceLink,
 } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";

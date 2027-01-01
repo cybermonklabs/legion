@@ -17,7 +17,7 @@ import { accessChangeReads } from "../../../api/event-refresh";
 import { referenceTargetsQuery } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
 import { markdownClassName } from "../../refs/markdown-engine";
-import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../../__tests__/chromium-focus-fixup";
 import { MarginSlotProvider } from "../margin-slot";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
 import { failRefreshOverHeld } from "../refresh-over-held-fixture";

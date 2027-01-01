@@ -32,7 +32,7 @@ import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
-import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "./__tests__/chromium-focus-fixup";
 import { LIST_MORE_WORDS } from "./features/issue-page/details-leaves";
 import { SHOW_MORE } from "./features/issue-page/show-more-fixture";
 import { IssueReferencedBy } from "./features/refs/IssueReferencedBy";

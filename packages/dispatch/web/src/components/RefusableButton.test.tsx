@@ -6,7 +6,7 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld } from "../__tests__/held-press";
-import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../__tests__/chromium-focus-fixup";
 import { PAGE_LOOKS, RefusableButton, refusableLook } from "./RefusableButton";
 
 test.each(Object.keys(PAGE_LOOKS) as (keyof typeof PAGE_LOOKS)[])(

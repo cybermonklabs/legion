@@ -13,7 +13,7 @@ import {
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
 import type { DecisionEntry } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { DISCARD_LABEL } from "../writes/write-words";

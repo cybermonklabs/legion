@@ -21,7 +21,7 @@ import { pressIsArmedOwn } from "../../components/focus-place";
 import { NameVersionDialog } from "../doc/NameVersionDialog";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";

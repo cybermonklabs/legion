@@ -10,7 +10,7 @@ import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answe
 import { ApiError, api, type MyInboxRead } from "../../api/client";
 import { inboxQuery, issueQuery } from "../../api/queries";
 import type { Ask, AskAnswer } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { AskCard, type AskCardProps } from "./AskCard";

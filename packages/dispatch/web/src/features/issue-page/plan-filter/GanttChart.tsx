@@ -23,11 +23,10 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
-import { useReleaseFocus } from "../IssueTree";
-import { useRowOnScreen } from "../NodeRow";
 import { type OneLineBox, useOneLineBox } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS } from "../page-words";
+import { useReleaseFocus, useRowOnScreen } from "./chart-focus";
 import { AxisGrid, AxisHead, iso, spanStyle, TimeMarks } from "./GanttTimeMarks";
 import { CHART_ROW, type DrawnPlace, useGanttKeys } from "./gantt-keys";
 import { axisOf, type GanttAxis, type GanttTick, type WallClock, wallClock } from "./gantt-time";
@@ -90,12 +89,12 @@ import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from ".
  * a row - the row's own, or a link of it that a pointer went down on - is the focus on that row:
  * the row takes the mark, the heavier arrows, the caller's `onFocusRow` and the Tab stop, and the
  * keys, which find the row that holds the focus, move from there. The focus leaving the chart lets
- * go of its row as the outline's rows do (`IssueTree.tsx`'s `useReleaseFocus`).
+ * go of its row as the outline's rows do (`useReleaseFocus`).
  *
  * A cycle's row takes the focus too, as a bar row does, and stands for one of its rows: the one
  * the address names (`reveal`), else its first. The one Tab stop is the row the reader last stood
  * on, else the row the address names, else the first bar row, else the first cycle's. Each row
- * places itself on screen as an outline row does (`NodeRow.tsx`'s `useRowOnScreen`), so the keys
+ * places itself on screen as an outline row does (`useRowOnScreen`), so the keys
  * move the focus without the browser's own scroll.
  *
  * At 761 px and above each group is a column of the chart (`CHART_COLUMNS`). At 760 px and below
@@ -293,7 +292,7 @@ export function GanttChart({
   // The chart lets go of its focused row by its caller's rule: its mark and its heavier arrows go
   // as the outline's row lets go of its look. A focus moving within the chart is no leave.
   const leave = useCallback(() => setFocused(undefined), []);
-  const blur = useReleaseFocus({ editing: false, onLeave: leave });
+  const blur = useReleaseFocus(leave);
   // The row the address names takes the focus by the caller's landing, once it is drawn.
   useEffect(() => {
     if (land === undefined) return;
@@ -664,7 +663,7 @@ function RowTimes({
  * A focus inside the row, on one of its links as well as on the row, takes the focus for it
  * (`GanttChart`). The focused row places itself on screen, clear of the band that stays at the
  * top, and a press on it is left where the reader pressed, as on an outline row
- * (`NodeRow.tsx`'s `useRowOnScreen`).
+ * (`useRowOnScreen`).
  */
 function BarRow({
   axis,

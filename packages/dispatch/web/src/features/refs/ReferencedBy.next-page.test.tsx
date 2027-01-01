@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { precedes } from "../../__tests__/document-order";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { referencedByPageAt } from "../../__tests__/graph-fixture";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { showMoreName } from "../issue-page/show-more-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {

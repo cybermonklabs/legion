@@ -14,7 +14,7 @@ import { MemoryRouter } from "react-router-dom";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import { collaboratorSections } from "../issue/CollaboratorsTab";
-import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { IssueCollaboratorList } from "./IssueCollaboratorList";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";

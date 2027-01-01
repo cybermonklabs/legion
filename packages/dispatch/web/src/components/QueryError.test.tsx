@@ -8,7 +8,7 @@ import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld, pressWithoutConnection } from "../__tests__/held-press";
 import { ApiError, NetworkError, notOfferedYetError } from "../api/client";
-import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../__tests__/chromium-focus-fixup";
 import { pressArmed } from "./focus-place";
 import { QueryError } from "./QueryError";
 

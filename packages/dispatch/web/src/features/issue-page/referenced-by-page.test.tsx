@@ -19,7 +19,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { citesFromIssueConversation } from "../refs/referenced-by-keys";
 import { type ReferencedByPage, referencedByWindow } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
-import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { LIST_MORE_WORDS } from "./details-leaves";
 import { referencedByControlName } from "./details-names";
 import { FootReferences } from "./FootReferences";

@@ -11,7 +11,7 @@ import { controlBehind } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { KeptPanel } from "../../components/KeptPanel";
 import { PanelTrigger } from "../../components/PanelTrigger";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { KeymapProvider } from "./KeymapProvider";
 import { useKeymap } from "./keymap";
 import { dialogOpen, type UseDialogOptions, useDialog } from "./useDialog";

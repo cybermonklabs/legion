@@ -35,7 +35,7 @@ import { askThreadQuery, inboxQuery, inboxThreadsQuery } from "../../api/queries
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment, InboxRow, Issue, MyReplyRow } from "../../api/types";
 import { focusLost, pressMadeIn } from "../../components/focus-place";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";

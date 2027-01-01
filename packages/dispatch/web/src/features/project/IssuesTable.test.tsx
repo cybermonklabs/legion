@@ -33,7 +33,7 @@ import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-
 import { useTableLayout } from "../../components/table-layout";
 import { newSendKey } from "../../lib/send-key";
 import { runningAgent } from "../credentials/agent-fixture";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
 import { KeymapProvider } from "../shell/KeymapProvider";

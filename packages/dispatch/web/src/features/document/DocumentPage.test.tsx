@@ -20,7 +20,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, GraphEdge, Subscriber, Version } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

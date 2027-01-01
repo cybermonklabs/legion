@@ -74,7 +74,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
-import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { DetailsHistory } from "./details-more";
 import { useHandoffFold } from "./HistoryHandoff";
 import { type AddressedTurn, HISTORY_HEADING_LANDED_EVENT } from "./history-landing";

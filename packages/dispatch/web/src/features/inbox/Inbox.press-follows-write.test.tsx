@@ -21,7 +21,7 @@ import { ApiError, answerAskRequest, api } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, Comment, InboxRow, Issue } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
 import { answerAskInput } from "./answer-ask";

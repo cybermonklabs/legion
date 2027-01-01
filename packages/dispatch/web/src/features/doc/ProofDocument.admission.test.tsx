@@ -44,7 +44,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactText, ArtifactUploadResponse, Ask, AskRead } from "../../api/types";
 import { DeletedDocument } from "../artifacts/DeletedDocument";
 import { AskCard } from "../inbox/AskCard";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { MarginProvider } from "../margin/margin-context";
 import { anchoredAsk, comment } from "../margin/margin-fixture";

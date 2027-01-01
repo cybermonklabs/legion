@@ -64,7 +64,7 @@ import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { stoppedWriteNote } from "../../writes/keyed-write";
-import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../../__tests__/chromium-focus-fixup";
 import { blockedByControlName } from "../details-names";
 import { emptyDetailsReads } from "../details-reads-fixture";
 import {

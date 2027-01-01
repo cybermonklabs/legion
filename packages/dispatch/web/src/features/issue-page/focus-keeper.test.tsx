@@ -11,7 +11,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { userOnFakeClock } from "../../__tests__/user";
 import { focusLossOwnerOf, holdHandOff } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
-import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 

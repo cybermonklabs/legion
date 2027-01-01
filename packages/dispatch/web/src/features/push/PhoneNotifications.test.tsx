@@ -11,7 +11,7 @@ import { pressHeld } from "../../__tests__/held-press";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import * as push from "./browser-push";
 import { PhoneNotifications } from "./PhoneNotifications";

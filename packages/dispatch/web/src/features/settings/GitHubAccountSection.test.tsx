@@ -10,7 +10,7 @@ import { pressHeld } from "../../__tests__/held-press";
 import { lateEndings } from "../../__tests__/late-endings";
 import { ApiError, api } from "../../api/client";
 import type { AuthenticatedUser } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 
