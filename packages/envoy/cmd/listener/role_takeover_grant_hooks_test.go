@@ -3,6 +3,7 @@
 package main
 
 import (
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -32,10 +33,15 @@ func TestTheAskAtTheBackoffBoundaryReachesTheServerPastALateRefusalReport(t *tes
 	if err != nil {
 		t.Fatalf("hold an earlier refusal of the probe's subject: %v", err)
 	}
+	// A failed row still releases the held report, so the client's error handler does not stay blocked.
+	t.Cleanup(func() { _ = deliver() })
+	var deliveredFirst atomic.Bool
 	restore := m.consumers.BeforePublishForTest(func() {
 		if err := deliver(); err != nil {
 			t.Errorf("deliver the earlier refusal as a publish begins: %v", err)
+			return
 		}
+		deliveredFirst.CompareAndSwap(false, true)
 	})
 	defer restore()
 
@@ -46,8 +52,8 @@ func TestTheAskAtTheBackoffBoundaryReachesTheServerPastALateRefusalReport(t *tes
 	if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
 		t.Fatalf("the refused user's answer at the original backoff boundary = %t, %v", holds, err)
 	}
-	if err := deliver(); err != nil {
-		t.Fatalf("deliver the earlier refusal after the ask: %v", err)
+	if !deliveredFirst.Load() {
+		t.Fatal("the ask at the backoff boundary returned before any of its publishes began, so the client never handled the earlier refusal first")
 	}
 	awaitRefusalsLogged(t, m.consumers)
 	if refused := refusedProbes(server); refused != 3 {
