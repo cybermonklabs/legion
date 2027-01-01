@@ -2,7 +2,7 @@
 # usage: zz/faults.sh "package..." "who:fault..." : builds each package of walks once, then runs its walks under each fault alone
 set -u
 R=$PWD; O=$R/zz-out; mkdir -p "$O"; T=internal/dispatch/api/tests; cd packages/envoy || exit 1
-for p in $1; do s=$SECONDS; go test -c -tags testhooks -o "$O/$p.test" "./$T/$p/" || { echo "BUILD $p failed"; exit 1; }; echo "BUILT $p in $((SECONDS - s)) s"; done
+for p in $1; do s=$SECONDS; go test -c -tags testhooks -o "$O/$p.test" "./$T/$p/" || { echo "BUILD $p failed"; continue; }; echo "BUILT $p in $((SECONDS - s)) s"; done
 for f in $2; do for p in $1; do
   s=$SECONDS; L="$O/${f/:/_}.$p.log"; re="^($(paste -sd'|' "$R/zz/walks-$p.list"))\$"
   (cd "$T/$p" && ZZ_FAULT=$f timeout "${LIMIT:-1500}" "$O/$p.test" -test.v -test.timeout "${LIMIT:-1500}s" -test.parallel "${PAR:-12}" -test.run "$re") > "$L" 2>&1; e=$?
