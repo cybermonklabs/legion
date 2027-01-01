@@ -1,0 +1,13 @@
+# nats-duties-two-writers-of-one-key: what the work notes goes past the lease, which knows neither the new revision nor the new value.
+# package: ./internal/catchup/duties/
+# must fail: TestWhatTheWorkNotesKeepsTheLease
+--- a/packages/envoy/internal/catchup/duties/keep.go
++++ b/packages/envoy/internal/catchup/duties/keep.go
+@@ -223,6 +223,7 @@
+ func (h *Held) Note(ctx context.Context, change func(*stores.Duty)) error {
+ 	h.mu.Lock()
+ 	defer h.mu.Unlock()
++	h = &Held{settings: h.settings, name: h.name, end: h.end, expires: h.expires, at: h.at, duty: h.duty}
+ 	return h.settings.on(ctx, leaseTimeout, func(ctx context.Context, store *stores.Store) error {
+ 		err := h.write(ctx, store, change)
+ 		if err != nil && ctx.Err() == nil && !errors.Is(err, errTaken) {

@@ -6,6 +6,8 @@ export const IDENTITY_HEIGHT_PROPERTY = "--issue-identity-height";
 
 export const HEADER_SCROLLS_QUERY = "(max-width: 760px)";
 
+export const DETAILS_IN_VIEW_ROW_QUERY = "(max-width: 479px)";
+
 export const FILTER_ROW_ATTRIBUTE = "data-filter-row";
 
 const CONDENSED_AFTER = 40;
@@ -78,11 +80,11 @@ export function bringOnScreen(element: HTMLElement): void {
   const { clear, floor } = roomOnScreen();
   const box = element.getBoundingClientRect();
   if (box.top >= clear && box.bottom <= floor) return;
+  const spare = floor - clear - box.height;
+  const room = spare >= 0 ? Math.min(CLEARANCE, spare / 2) : CLEARANCE;
   moveTheBox(
     null,
-    box.bottom > floor && box.height <= floor - clear
-      ? box.bottom - floor + CLEARANCE
-      : box.top - clear - CLEARANCE
+    box.bottom > floor && spare >= 0 ? box.bottom - floor + room : box.top - clear - room
   );
 }
 

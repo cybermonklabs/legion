@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -27,7 +28,7 @@ type reportIssue struct {
 	events    []json.RawMessage
 	failPage  bool
 	closeWait map[int]string
-	changes   map[int]dispatch.ArtifactChanges
+	changes   map[int]documents.ArtifactChanges
 }
 
 type reportDispatch struct {
@@ -102,11 +103,11 @@ func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*re
 		}
 		writeReportJSON(w, map[string]any{"number": number, "markdown": markdown})
 	})
-	mux.HandleFunc("GET /api/v1/artifacts/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v2/artifacts/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
 		key, ok := strings.CutPrefix(r.PathValue("id"), "vr-")
-		from, _ := strconv.Atoi(r.URL.Query().Get("from"))
-		to, _ := strconv.Atoi(r.URL.Query().Get("to"))
-		var changes dispatch.ArtifactChanges
+		from, _ := strconv.Atoi(r.URL.Query().Get("version_from"))
+		to, _ := strconv.Atoi(r.URL.Query().Get("version_to"))
+		var changes documents.ArtifactChanges
 		if issue := d.issues[key]; ok && issue != nil && from == to-1 {
 			changes, ok = issue.changes[to]
 		} else {
@@ -157,7 +158,7 @@ type reportLog struct {
 }
 
 func newReportLog(t *testing.T, key string) *reportLog {
-	return &reportLog{t: t, key: key, issue: &reportIssue{closeWait: map[int]string{}, changes: map[int]dispatch.ArtifactChanges{}}}
+	return &reportLog{t: t, key: key, issue: &reportIssue{closeWait: map[int]string{}, changes: map[int]documents.ArtifactChanges{}}}
 }
 
 func (l *reportLog) event(typ string, actor dispatch.Actor, at time.Time, payload map[string]any) {
@@ -214,7 +215,7 @@ func reopenedLog(t *testing.T, key string) *reportLog {
 }
 
 func (l *reportLog) ownerEdit(at time.Time) {
-	l.issue.changes[4] = dispatch.ArtifactChanges{Blocks: []dispatch.BlockChange{{ID: "c-export", Type: "check", Change: dispatch.ChangeAdded}}}
+	l.issue.changes[4] = documents.ArtifactChanges{Blocks: []documents.ArtifactBlockChange{{ID: "c-export", Type: "check", Change: documents.ChangeAdded}}}
 	l.event("artifact.version", dispatch.Actor{Kind: "session", ID: "ses-owner"}, at, map[string]any{"artifact_id": "vr-" + l.key, "version": map[string]int{"number": 4}})
 }
 
