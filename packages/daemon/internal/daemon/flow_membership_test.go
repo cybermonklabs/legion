@@ -42,6 +42,11 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	initial := make([]int64, 0, 6)
 	for _, number := range []int{1, 2, 3, 4, 5, 6} {
 		p.move(number, "todo")
+		if number == 1 {
+			time.Sleep(2 * time.Second)
+			refused, reads := p.tasks.refuseListings(false)
+			t.Logf("CONTROL: the front refused %d listings and served %d reads of FP-1 until 2s after FP-1's move; the daemon logged a refused reconcile listing: %t", refused, reads, strings.Contains(p.d.logs.String(), "the issue reconcile could not read Dispatch's listing"))
+		}
 		key := fmt.Sprintf("FP-%d", number)
 		p.waitSlot(key)
 		initial = append(initial, p.runID(key))
@@ -146,9 +151,10 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	rebindHeldPorts(t, &p.cfg)
 	// While the daemon is down, Dispatch answers again that FP-11 waits on nothing, at a revision that only the
 	// rebooted daemon can read. The boot's admission pass reads FP-11, which holds a slot in implementing, only if
-	// Dispatch lists it (reconcileTaskAdmission); the board lists its issues from the first boot, as Dispatch does.
+	// Dispatch lists it (reconcileTaskAdmission), so the board lists its issues for the boot.
 	p.move(11, "in_progress")
 	fresh, _ := p.board.issueFacts("FP-11")
+	p.board.listing()
 	type bootRead struct {
 		kept   record.VisibleBlockers
 		writer string
@@ -345,8 +351,8 @@ func newFlowLive(t *testing.T, natsURL, project, dsn string, clock *waveClock) *
 	if project == "FQ" {
 		r.board.numbered = liveEventIDs + 1000
 	}
-	r.board.listing()
 	r.tasks = newFlowTaskFront(t, r.board)
+	r.tasks.refuseListings(project == "FP")
 	r.cfg.DispatchURL = r.tasks.url
 	r.boot()
 	return r
@@ -561,6 +567,10 @@ type flowTaskFront struct {
 	takes     []dispatch.TaskTake
 	dropped   *dispatch.WorkflowTaskSlot
 	taking    sync.WaitGroup
+	refusing  bool
+	listings  int
+	refused   int
+	reads     int
 }
 
 func newFlowTaskFront(t *testing.T, board *liveDispatch) *flowTaskFront {
@@ -643,7 +653,35 @@ func (f *flowTaskFront) tookOnce(when string) {
 	f.t.Logf("the daemon read %s's workflow %d times and took its task %s %s: %+v", f.issue, shown, slot.Key, when, takes)
 }
 
+func (f *flowTaskFront) refuses(req *http.Request) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/FP-1" {
+		f.reads++
+	}
+	if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues" || !req.URL.Query().Has("project") {
+		return false
+	}
+	f.listings++
+	if f.refusing && f.listings > 1 {
+		f.refused++
+		return true
+	}
+	return false
+}
+
+func (f *flowTaskFront) refuseListings(on bool) (int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refusing = on
+	return f.refused, f.reads
+}
+
 func (f *flowTaskFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if f.refuses(req) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	f.mu.Lock()
 	issue, held, run := f.issue, f.slot != nil, ""
 	var slot dispatch.WorkflowTaskSlot
