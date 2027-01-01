@@ -515,7 +515,7 @@ async function expectAddPriority(page: Page, issue: string, where: string): Prom
   await withIssuePage(page.context(), "alice");
   await page.goto(`/issues/${issue}/conversation`);
   await expect(page.locator("[data-issue-page]")).toHaveCount(1);
-  await expect(page.getByTestId("issue-column")).toBeVisible();
+  await expect(page.getByTestId("issue-body")).toBeVisible();
   const details = await openDetailsDrawer(page);
   const trigger = details.getByRole("button", { name: `Add a priority to ${issue}` });
   await expect(trigger).toBeVisible();

@@ -21,6 +21,15 @@ export function historyPanel(page: Page): Locator {
   return page.getByTestId("issue-history");
 }
 
+/** Opens Details and the whole history in it, which shows its three newest events at first. */
+export async function openWholeHistory(page: Page): Promise<void> {
+  await openDetails(page);
+  await marginShell(page)
+    .getByRole("button", { exact: true, name: CONTROL_LABELS.show_history })
+    .click();
+  await expect(historyPanel(page), "Details draws no whole history").toBeVisible();
+}
+
 export function historyHeading(page: Page): Locator {
   return historyPanel(page).getByRole("heading", { exact: true, name: CONTROL_LABELS.history });
 }

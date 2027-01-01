@@ -46,6 +46,7 @@ import {
   viewportAt,
   waitingCount,
 } from "./issue-page-p";
+import { settledPlace } from "./issue-views";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -78,10 +79,6 @@ function phoneHead(width: number): boolean {
 
 function drawerNavigation(width: number): boolean {
   return width < 768;
-}
-
-function detailsInViewRow(width: number): boolean {
-  return width < 480;
 }
 
 async function seedHead(): Promise<HeaderSeed> {
@@ -183,6 +180,9 @@ async function openHead(page: Page, path: string, width: number): Promise<void> 
   await page.setViewportSize(viewportAt(width));
   await gotoIssue(page, path);
   await expectHeaderDrawn(page);
+  // Conversation goes to its newest turn once it has read them, so the page is sent up after that.
+  await expect(page.locator("[data-turn]").first(), `${path} draws no turn`).toBeVisible();
+  await settledPlace(page);
   await page.evaluate(() => window.scrollTo(0, 0));
 }
 
@@ -313,9 +313,7 @@ async function expectFirstLineInPlace(
   }
   parts.push(["the path", headPath(page)], ["Pin", pinControl(page)]);
   parts.push(["Close issue", closeControl(page)]);
-  if (detailsInViewRow(width)) {
-    await expect(headDetails(page), `the first line draws Details ${at}`).toHaveCount(0);
-  } else parts.push(["Details", headDetails(page)]);
+  parts.push(["Details", headDetails(page)]);
   parts.push(["Issue actions", actionsControl(page)]);
   const row = await boxOf(identityRow(page), `the first line ${at}`);
   const window = page.viewportSize()?.width ?? width;
@@ -599,7 +597,8 @@ test("the head does not move while its reads come in, at every width", async ({ 
         "/api/v1/me/replies",
         `/api/v1/issues/${seeded.key}/decisions`,
       ]);
-      const opened = page.goto(`/issues/${seeded.key}/conversation`);
+      // Conversation scrolls to its newest turn, which moves the sticky first line; Spec does not.
+      const opened = page.goto(`/issues/${seeded.key}/spec`);
       await expect
         .poll(issueRead.asked, { message: `the page never read the issue ${at}` })
         .toBeGreaterThan(0);

@@ -152,7 +152,7 @@ test("the new issue page loads with no count of what links to the issue, and its
   await phase(browser, seedIssues, (page, seeded) =>
     expectNoCountOnEitherLoad(
       page,
-      { loaded: page.getByTestId("issue-column"), openProperties: openDetails },
+      { loaded: page.getByTestId("issue-body"), openProperties: openDetails },
       seeded,
       [SPEC, CITING]
     )

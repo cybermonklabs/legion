@@ -49,7 +49,7 @@ test("Contents stays within the visible body and reaches its last entry", async 
             client: node.clientHeight,
             height: node.scrollHeight,
           }));
-          const readingWidth = await page.getByTestId("issue-column").evaluate((column) => {
+          const readingWidth = await page.getByTestId("issue-body").evaluate((column) => {
             const style = getComputedStyle(column);
             return (
               column.clientWidth -

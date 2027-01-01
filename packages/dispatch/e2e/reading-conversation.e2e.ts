@@ -16,7 +16,7 @@ import {
 } from "./api";
 import { indexedBlockAsk } from "./editor";
 import { nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
-import { daemonOf, historyItem, historyPanel } from "./issue-page-m";
+import { daemonOf, historyItem, historyPanel, openWholeHistory } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import {
   expectReadsReferences,
@@ -307,7 +307,8 @@ test("issue-page-history-turn: an agents' thread turn in the new page's history 
   );
 
   await withIssuePage(page.context(), READER);
-  await page.goto(`/issues/${world.host.key}/activity`);
+  await page.goto(`/issues/${world.host.key}/conversation`);
+  await openWholeHistory(page);
 
   const body = historyItem(page, turn.id).locator(RENDERED_BODY);
   await expectReadsReferences(body, world, "link");
@@ -327,7 +328,8 @@ test("issue-page-history-handoff-body: a handoff's field of words in the new pag
   );
 
   await withIssuePage(page.context(), READER);
-  await page.goto(`/issues/${world.host.key}/activity`);
+  await page.goto(`/issues/${world.host.key}/conversation`);
+  await openWholeHistory(page);
 
   await expectReadsReferences(
     historyPanel(page).locator('[data-handoff-field="summary"] .dispatch-markdown'),

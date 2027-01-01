@@ -168,7 +168,7 @@ test("issue shell keeps its tooltip callers in keyboard order", async ({ page })
   await withIssuePage(page.context(), "alice");
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(issueConversation);
-  await expect(page.getByTestId("issue-column")).toBeVisible();
+  await expect(page.getByTestId("issue-body")).toBeVisible();
   const open = page.getByRole("button", { name: "Open navigation", exact: true });
   await expect(open).toBeVisible();
   await tabInOrder(page, [{ name: "Open navigation", trigger: open }], undefined, "Shift+Tab");
@@ -233,7 +233,7 @@ test("issue claim keeps its full date visible without a hover surface", async ({
   await withIssuePage(page.context(), "alice");
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(issueConversation);
-  await expect(page.getByTestId("issue-column")).toBeVisible();
+  await expect(page.getByTestId("issue-body")).toBeVisible();
   const claim = page.getByTestId("issue-claim").filter({ visible: true }).first();
   if (!(await claim.isVisible())) await page.keyboard.press("Shift+M");
   await expect(claim).toBeVisible();
