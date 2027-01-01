@@ -25,11 +25,7 @@ import {
   popoverWithMouse,
   seedCompactPopover,
 } from "./compact-popover";
-import {
-  type DesignAudit,
-  designFindings,
-  expectDesignAudits,
-} from "./design-audits";
+import { type DesignAudit, designFindings, expectDesignAudits } from "./design-audits";
 import { auditControlsWithFinger, auditControlsWithMouse } from "./design-audits-controls";
 import { revealStatusMark, showStatusColumns } from "./filters";
 import { withIssuePage } from "./issue-page-option";
