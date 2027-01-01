@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
@@ -33,13 +34,14 @@ var routeCacheControls = map[string]string{
 }
 
 var routesWithTheirOwnValidator = map[string]bool{
-	"GET /api/v2/artifacts/{id}/comments": true,
-	"GET /api/v2/comments/{id}/body":      true,
-	"GET /api/v2/issues/{key}/comments":   true,
-	"GET /api/v2/issues/{key}/events":     true,
-	"GET /api/v2/issues/{key}/references": true,
-	"GET /api/v2/me/inbox":                true,
-	"GET /api/v2/reference-targets":       true,
+	"GET /api/v2/artifacts/{id}/comments":      true,
+	"GET /api/v2/comments/{id}/body":           true,
+	"GET /api/v2/issues/{key}/comments":        true,
+	"GET /api/v2/issues/{key}/comment-threads": true,
+	"GET /api/v2/issues/{key}/events":          true,
+	"GET /api/v2/issues/{key}/references":      true,
+	"GET /api/v2/me/inbox":                     true,
+	"GET /api/v2/reference-targets":            true,
 }
 
 type conditionalRead func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder
@@ -366,7 +368,7 @@ func TestAnAnswerThatCarriesItsOwnETagKeepsIt(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	for _, row := range []core.RouteRowForTest{ownTag, ownCacheControl} {
-		for _, route := range api.MountRowForTest(row) {
+		for _, route := range requestkit.MountRowForTest(row) {
 			if !core.ApiRouteTagsItsAnswersForTest(route) {
 				t.Fatalf("%s %s is no route the conditional-read layer serves, so the test reads no layer", route.Method, route.Pattern)
 			}
@@ -413,7 +415,7 @@ func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 		core.WriteErrorForTest(w, r, apicode.InternalError, "internal server error")
 	}
 	mux := http.NewServeMux()
-	for _, route := range api.MountRowForTest(failing) {
+	for _, route := range requestkit.MountRowForTest(failing) {
 		if !core.ApiRouteTagsItsAnswersForTest(route) {
 			t.Fatalf("%s %s is no route the conditional-read layer serves, so the test reads no layer", route.Method, route.Pattern)
 		}
@@ -569,8 +571,8 @@ func TestAVersionReadAnswers304UnderAQuotedTag(t *testing.T) {
 // holds a typed block that names its id, which keeps it, a typed block that names none, as a
 // version another build stored can, and a paragraph. The upload writes an id into each typed
 // block's opening line, so the test writes that text into version 1's row itself, and inserts a
-// version 2 that holds the same unnamed block in another text: the id a version mints is named
-// from that version's own text, so version 2's is not version 1's.
+// version 2 that holds the same unnamed block in another text: the server derives a block's id
+// from the artifact and the block, so version 2 gives the unchanged block version 1's id.
 func TestAVersionReadGivesEachBlockTheSameIDOnEachRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -649,8 +651,8 @@ func TestAVersionReadGivesEachBlockTheSameIDOnEachRead(t *testing.T) {
 		t.Fatalf("store version 2 with the same task that names no id: %v", err)
 	}
 	second := "/api/v2/artifacts/" + document.ID + "/versions/2?include=blocks"
-	if other := mintedOf(t, apitest.ReadVersionBlocks(t, handler, second), "GET "+second); other == minted {
-		t.Errorf("GET %s gives the task that names no id %s, the id version 1 gives it, want one named from version 2's own text", second, other)
+	if other := mintedOf(t, apitest.ReadVersionBlocks(t, handler, second), "GET "+second); other != minted {
+		t.Errorf("GET %s gives the task that names no id %s, and version 1 gives it %s, want the one id the artifact and the unchanged block derive", second, other, minted)
 	}
 }
 

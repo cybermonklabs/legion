@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -7,10 +9,19 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock/clocktest"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func openSessionTuplesStoreWithDeadlockTimeout(t *testing.T, timeout string) *Store {
+	t.Helper()
+	database, _ := withSessionTuples(t, openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["deadlock_timeout"] = timeout
+	}))
+	return database
+}
 
 type sessionStepResult struct {
 	state SessionTuplesState
@@ -142,7 +153,7 @@ func TestSessionTuplesProof06InsertWaitsForFirstUseThenHoldsOnlyNode(t *testing.
 }
 
 func TestSessionTuplesProof05ChangeWaitsForFinalDeletingStep(t *testing.T) {
-	database, _ := openSessionTuplesStore(t)
+	database := openSessionTuplesStoreWithDeadlockTimeout(t, "1min")
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "final-step", 201, 0, 0)
 	changeRow(t, database, `insert into agent_sessions(id,person) values('final-step','carol')`)
@@ -192,7 +203,7 @@ func TestSessionTuplesProof05ChangeWaitsForFinalDeletingStep(t *testing.T) {
 }
 
 func TestSessionTuplesProof05StepWaitsForChange(t *testing.T) {
-	database, _ := openSessionTuplesStore(t)
+	database := openSessionTuplesStoreWithDeadlockTimeout(t, "1min")
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "step-waits", 201, 0, 0)
 	changeRow(t, database, `insert into agent_sessions(id,person) values('step-waits','carol')`)
@@ -215,7 +226,7 @@ func TestSessionTuplesProof05StepWaitsForChange(t *testing.T) {
 }
 
 func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
-	database, _ := openSessionTuplesStore(t)
+	database := openSessionTuplesStoreWithDeadlockTimeout(t, "8s")
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "circle", 201, 0, 0)
 	sessionTupleUse(t, database, "circle", "ALPHA")
@@ -271,7 +282,7 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 }
 
 func TestSessionTuplesProof16WaitsForConcurrentTupleVersionBySeq(t *testing.T) {
-	database, _ := openSessionTuplesStore(t)
+	database := openSessionTuplesStoreWithDeadlockTimeout(t, "1min")
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "versioned", 201, 0, 0)
 	changeRow(t, database, `insert into agent_sessions(id,person) values('versioned','carol')`)
@@ -308,15 +319,15 @@ func TestSessionTuplesProof16WaitsForConcurrentTupleVersionBySeq(t *testing.T) {
 	requireSessionTupleProject(t, database, "versioned", "ALPHA")
 }
 
-func TestSessionTuplesProof13CommitAcrossPreparingSeesUrgency(t *testing.T) {
+func TestSessionTuplesProof13CommitAcrossALimitingSeesUrgency(t *testing.T) {
 	database, _ := openSessionTuplesStore(t)
 	ctx := testwait.Context(t)
-	sessionTupleSeed(t, database, "preparing", 201, 0, 0)
+	sessionTupleSeed(t, database, "limiting", 201, 0, 0)
 	change, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	if _, err := change.Exec(ctx, sessionTuplePlaceFirst, "preparing"); err != nil {
+	if _, err := change.Exec(ctx, sessionTuplePlaceFirst, "limiting"); err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `insert into project_privacy_preparations(project_key,revision,state,asked_by,asked_at) values('BETA',1,'preparing','carol',now())`)
+	changeRow(t, database, `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`)
 	if err := change.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -326,8 +337,8 @@ func TestSessionTuplesProof13CommitAcrossPreparingSeesUrgency(t *testing.T) {
 	if err := database.DrainSessionTuplesInBackground(ctx, discardLog, clock, func(float64, int64, time.Duration, int64) time.Duration { calls++; return time.Hour }); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 0 || sessionTupleMarked(t, database, "preparing") {
-		t.Fatalf("post-commit preparation: paced=%d mark=%t", calls, sessionTupleMarked(t, database, "preparing"))
+	if calls != 0 || sessionTupleMarked(t, database, "limiting") {
+		t.Fatalf("a mark committed after a person was limited: paced=%d mark=%t", calls, sessionTupleMarked(t, database, "limiting"))
 	}
-	requireSessionTupleProject(t, database, "preparing", "ALPHA")
+	requireSessionTupleProject(t, database, "limiting", "ALPHA")
 }

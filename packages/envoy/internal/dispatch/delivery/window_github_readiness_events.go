@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type windowReadinessReviewRef struct {
@@ -115,7 +115,8 @@ func readinessRunPhase(state string) int {
 }
 
 func lockReadinessChecks(ctx context.Context, tx pgx.Tx, repo, sha string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`, repo, sha)
+	_, err := advisorystore.LockMergeWindowReadinessCheck(repo, sha).Exec(ctx, tx)
+	return err
 }
 
 func writeRecentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, checks []windowReadinessStatus) error {
@@ -227,6 +228,8 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 	return true
 }
 
+// windowReadinessFence holds what review and status events said about a pull request until a
+// GitHub read proves it.
 type windowReadinessFence struct {
 	Head       string                         `json:"head,omitempty"`
 	Review     bool                           `json:"review,omitempty"`
@@ -404,6 +407,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				return err
 			}
 		}
+		if p["action"] == "dismissed" {
+			// GitHub keeps an approval at an earlier commit across pushes, so its dismissal
+			// matters whichever head the event names.
+			sha = ""
+		}
 	case "pr":
 		switch p["action"] {
 		case "opened", "reopened", "synchronize", "edited", "converted_to_draft", "ready_for_review", "closed", "review_requested", "review_request_removed":
@@ -425,7 +433,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], p["after"], envelopeTime(p["pushed_at"])); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
+			_, err := tx.Exec(ctx, `select pg_notify($2, '') where exists (`+windowReadinessLandingMembers+`)`,
 				source.repo, MergeWindowRefreshChannel)
 			return err
 		}
@@ -610,7 +618,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if !changed {
 		return nil
 	}
-	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
+	_, err = tx.Exec(ctx, `select pg_notify($1, ''), pg_notify($2, '')`, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 	return err
 }
 

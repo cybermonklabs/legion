@@ -173,32 +173,63 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 }
 
-func TestAPushWithoutItsBodyThatDeletesABranchMarksItsBaseAsMoved(t *testing.T) {
+// Each push to a branch below, sent as a marker, moves its base at the push time its envelope's
+// fields carry. A deletion of the branch moves it as a confirmed rewrite, whether or not those
+// fields carry the push's force flag: a push that deletes the branch confirms the rewrite by
+// itself. For any other push, where those fields carry the force flag, the move is known; without
+// it, the move is one the window cannot judge. A tag's push marks no base.
+func TestAPushWithoutItsBodyMarksTheBaseOfABranchAndNoneForATag(t *testing.T) {
 	t.Parallel()
-	for format, digits := range map[string]int{"SHA-1": 40, "SHA-256": 64} {
-		t.Run(format, func(t *testing.T) {
-			t.Parallel()
-			r, _, in := windowRepairTestRig(t)
-			body := windowPushBody(strings.Repeat("4", digits), strings.Repeat("0", digits))
-			body["ref"], body["deleted"], body["head_commit"], body["commits"] = "refs/heads/release", true, nil, []any{}
-			input := contracts.GithubEnvelopeInput{Event: "push", Delivery: "delivery-delete", Body: body, EventID: "event-delete", TraceID: "trace-delete"}
-			marker := contracts.GithubBodyMarker(contracts.GithubEnvelope(input), input, 2<<20, "past max_payload")
-			if head := marker.GithubBodyOmitted.HeadSha; head != "" {
-				t.Errorf("the marker of the deletion names head %q, want none", head)
-			}
-			if _, err := in.route(t.Context(), nil, &marker); err != nil {
-				t.Fatalf("route the marker: %v", err)
-			}
-			var moved string
-			if err := r.pool.QueryRow(t.Context(), `
-				select coalesce(string_agg(base_ref || ' uncertain=' || uncertain::text, ', ' order by base_ref), '')
-				from merge_window_base_force_pushes where repo = 'acme/widgets'`).Scan(&moved); err != nil {
-				t.Fatal(err)
-			}
-			if moved != "release uncertain=true" {
-				t.Errorf("bases marked as moved = %q, want release alone, uncertain since a marker carries no force flag", moved)
-			}
-		})
+	const pushedAt = 1788433500
+	for _, tc := range []struct {
+		name, ref, before, after, want string
+		keepFlag                       bool
+	}{
+		{"a branch deleted with its force flag", "refs/heads/release", "4", "0", "release uncertain=false at the push time=true", true},
+		{"a branch deleted without a force flag", "refs/heads/release", "4", "0", "release uncertain=false at the push time=true", false},
+		{"a tag deleted", "refs/tags/release", "4", "0", "", true},
+		{"a tag made", "refs/tags/release", "0", "5", "", true},
+		{"a branch made with its force flag", "refs/heads/release", "0", "5", "release uncertain=false at the push time=true", true},
+		{"a branch moved without a force flag", "refs/heads/release", "4", "5", "release uncertain=true at the push time=true", false},
+		{"a tag moved without a force flag", "refs/tags/release", "4", "5", "", false},
+	} {
+		for format, digits := range map[string]int{"SHA-1": 40, "SHA-256": 64} {
+			t.Run(tc.name+", "+format, func(t *testing.T) {
+				t.Parallel()
+				r, _, in := windowRepairTestRig(t)
+				after := strings.Repeat(tc.after, digits)
+				body := windowPushBody(strings.Repeat(tc.before, digits), after)
+				body["ref"], body["created"] = tc.ref, tc.before == "0"
+				head := after
+				if tc.after == "0" {
+					head = ""
+					body["deleted"], body["head_commit"], body["commits"] = true, nil, []any{}
+				}
+				// A decoded body holds its numbers as float64, the type the envelope reads a push time from.
+				body["repository"].(map[string]any)["pushed_at"] = float64(pushedAt)
+				if !tc.keepFlag {
+					delete(body, contracts.GithubPushForcedField)
+				}
+				input := contracts.GithubEnvelopeInput{Event: "push", Delivery: "delivery-ref", Body: body, EventID: "event-ref", TraceID: "trace-ref"}
+				marker := contracts.GithubBodyMarker(contracts.GithubEnvelope(input), input, 2<<20, "past max_payload")
+				if got := marker.GithubBodyOmitted.HeadSha; got != head {
+					t.Errorf("the marker names head %q, want %q", got, head)
+				}
+				if _, err := in.route(t.Context(), nil, &marker); err != nil {
+					t.Fatalf("route the marker: %v", err)
+				}
+				var moved string
+				if err := r.pool.QueryRow(t.Context(), `
+					select coalesce(string_agg(base_ref || ' uncertain=' || uncertain::text ||
+						' at the push time=' || (pushed_at = to_timestamp($1::bigint))::text, ', ' order by base_ref), '')
+					from merge_window_base_force_pushes where repo = 'acme/widgets'`, pushedAt).Scan(&moved); err != nil {
+					t.Fatal(err)
+				}
+				if moved != tc.want {
+					t.Errorf("bases marked as moved = %q, want %q", moved, tc.want)
+				}
+			})
+		}
 	}
 }
 

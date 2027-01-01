@@ -3,6 +3,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import { cutText } from "@legion/contracts/text-cut";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
@@ -14,7 +15,7 @@ import {
 } from "./dispatch-command";
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
-import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
+import { askOnceWithin, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
@@ -206,7 +207,7 @@ export function fitOutput(
     ...kept,
   ].join("\n");
   const room = limit - after.length - 1;
-  return room >= 0 ? `${text.slice(0, room)}\n${after}` : after.slice(0, limit);
+  return room >= 0 ? `${cutText(text, room)}\n${after}` : cutText(after, limit);
 }
 
 function commandHost(
@@ -547,7 +548,7 @@ export async function runDispatchCli(
           const { url, credential } = resolved.config;
           return new DispatchClient(url, credential, dispatchFetch(credential), {
             signal: deadline,
-            ...askOnceWithinDryRun(deadlineMs),
+            ...askOnceWithin(deadlineMs),
             userAgent: io.userAgent,
           });
         },
@@ -568,8 +569,16 @@ export async function runDispatchCli(
     command: commandName(parsed.tool),
   });
   const wholeJson = WHOLE_JSON_TOOLS.has(parsed.tool) || printsJson(parsed.args);
+  const machineReadable = wholeJson || parsed.tool === "dispatch_api";
+  // A machine-readable answer is never cut: a reader of `dispatch api` takes its standard
+  // output as one JSON value, and a cut body with a notice after it is neither the answer
+  // nor an error. Only a person's view is bounded.
+  const outputMax =
+    (host === "claude" || host === "codex") && !machineReadable
+      ? CLAUDE_OUTPUT_MAX
+      : Number.POSITIVE_INFINITY;
   const note = (line: string): void => {
-    if (wholeJson || parsed.tool === "dispatch_api") io.stderr(`${line}\n`);
+    if (machineReadable) io.stderr(`${line}\n`);
     else print(line);
   };
   if ("problem" in resolved) {
@@ -614,6 +623,7 @@ export async function runDispatchCli(
     }
   }
 
+  let writtenLine = "";
   let topics: Promise<readonly string[] | null> | undefined;
   const readTopics = async (): Promise<readonly string[] | null> => {
     if (session.file === undefined) return null;
@@ -665,6 +675,11 @@ export async function runDispatchCli(
       args,
       ...defined("uploadBytes", pathBytes),
       subscriptions,
+      onWritten: (line) => {
+        if (line.length > outputMax / 2) return;
+        print(line);
+        writtenLine = `${line}\n`;
+      },
       onRunWait: ({ key, withinMs, toldRunning }) => {
         const seconds = Math.ceil(withinMs / 1_000);
         const minutes = Math.floor(seconds / 60);
@@ -735,18 +750,8 @@ export async function runDispatchCli(
       return `not written, ${messageFor(error)}`;
     }
   };
-  const machineReadable = wholeJson || parsed.tool === "dispatch_api";
   if (machineReadable) for (const line of kept) io.stderr(`${line}\n`);
-  print(
-    fitOutput(
-      text,
-      pictures,
-      machineReadable ? [] : kept,
-      (host === "claude" || host === "codex") && !machineReadable
-        ? CLAUDE_OUTPUT_MAX
-        : Number.POSITIVE_INFINITY,
-      writeFull
-    )
-  );
+  const output = fitOutput(text, pictures, machineReadable ? [] : kept, outputMax, writeFull);
+  print(output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output);
   return code;
 }

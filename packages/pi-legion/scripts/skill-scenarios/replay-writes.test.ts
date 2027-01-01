@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { answersOf, instance } from "@legion/envoy-client/test/route-answers";
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
+import { answerErrors, leastAnswerFor, routeOf } from "@legion/envoy-client/test/route-answers";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { blockSchemaRead, stagedBlockSchema } from "./block-schema";
@@ -16,6 +17,7 @@ import {
   type StandInFault,
 } from "./owner-cases-contracts";
 import type { AnsweredWorld } from "./replay-memory";
+import type { Json } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
 import { PLAN_PARSER_CASES } from "./scored-run-fixtures";
 
@@ -34,11 +36,14 @@ const specToken = `sha256:${"a".repeat(64)}`;
 const encoder = new TextEncoder();
 
 function capturedIssue() {
-  const schema = answersOf("GET /api/v1/issues/{key}")[0]?.schema;
-  if (schema === undefined) throw new Error("Dispatch's document declares no issue read");
-  const least = z.record(z.string(), z.unknown()).parse(instance(schema, "least"));
+  const least = leastAnswerFor("GET", "/api/v2/issues/DEMO-21")?.body;
   return {
-    ...least,
+    ...z.record(z.string(), z.unknown()).parse(least),
+    children: [],
+    design_gates: [],
+    open_asks: [],
+    progress: { children: null, tasks: null },
+    referenced_by_count: 0,
     key: "DEMO-21",
     number: 21,
     project: "DEMO",
@@ -227,7 +232,7 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
   const version = `/api/v1/artifacts/${plan.id}/versions/1`;
   const plain = served(writes, version);
   const stored = z.object({ markdown: z.string() }).parse(plain.body).markdown;
-  const program = writes.memory.parser().versionBlocks(stored);
+  const program = writes.memory.parser().versionBlocks(plan.id, stored);
   if (program === undefined || isRefusal(program))
     throw new Error("the tests' parser lists no blocks of the plan's version");
   const later = await uploaded(writes, "# Plan\n\nNo tasks now.\n");
@@ -302,6 +307,7 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
     });
   for (const path of [`${child}/comments`, `${child}/messages`])
     expect(served(writes, path).status).toBe(200);
+  expect(served(writes, `${child}/handoffs`)).toEqual({ status: 200, body: [] });
   for (const path of [
     `${version}?download=true`,
     `${version}?blocks=true&download=true`,
@@ -337,6 +343,13 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
   });
   const answers: [string, number, unknown][] = [];
   try {
+    const handoffs = await fetch(
+      new URL("/api/v2/issues/DEMO-30/handoffs?limit=200&offset=0", server.url)
+    );
+    expect([handoffs.status, await handoffs.json()]).toEqual([
+      200,
+      { items: [], total: 0, limit: 200, offset: 0 },
+    ]);
     for (const path of [
       `${version}?blocks=true`,
       `${version}?download=true`,
@@ -353,6 +366,267 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
     [`${version}?download=true`, 404, "REBUILD_NOT_CAPTURED"],
     [`${child}/comments?order=activity`, 404, "REBUILD_NOT_CAPTURED"],
   ]);
+});
+
+test.each([
+  ["whose writes are answered", true],
+  ["whose writes are not answered", false],
+])(
+  "a case %s answers a captured handoff read at the address dispatch handoff-read asks",
+  async (_, answered) => {
+    const rows = ["review", "plan", "plan"].map((phase, index) => ({
+      id: `handoff-${3 - index}`,
+      issue_key: "DEMO-21",
+      phase,
+      version: 3 - index,
+      author: { kind: "session", id: "ses-owner" },
+      created_at: `2025-12-0${3 - index}T00:00:00Z`,
+    }));
+    const body = { ...rows[2], body: "The captured handoff." };
+    const refusal = { error: "no such issue", code: "NOT_FOUND" };
+    const newestReview = { ...rows[0], body: "The captured newest review." };
+    const reads = [
+      capturedAnswer("/api/v1/issues/DEMO-21/handoffs/review/latest", newestReview),
+      {
+        ...capturedAnswer("/api/v1/issues/DEMO-21/handoffs/test/latest", {
+          error: "issue DEMO-21 has no test handoff",
+          code: "HANDOFF_NOT_FOUND",
+        }),
+        status: 404,
+      },
+      { ...capturedAnswer("/api/v1/issues/DEMO-23/handoffs/plan/latest", refusal), status: 404 },
+      capturedAnswer("/api/v1/issues/DEMO-21/handoffs", rows),
+      capturedAnswer("/api/v1/handoffs/handoff-1", body),
+      capturedAnswer("/api/v1/issues/DEMO-22/handoffs", null),
+      capturedAnswer("/api/v1/issues/DEMO-25/handoffs", [rows[2], { ...rows[1], phase: "review" }]),
+      { ...capturedAnswer("/api/v1/issues/DEMO-23/handoffs", refusal), status: 404 },
+      embeddedSchema,
+    ];
+    const directory = fresh();
+    const server = await dispatchReplayStandIn(directory, {
+      issueReadCounts: true,
+      reads,
+      withheld: ["/api/v1/issues/DEMO-24/handoffs", "/api/v1/issues/DEMO-26/handoffs/plan/latest"],
+      at,
+      session: "ses-owner",
+      ...(answered ? { writes: replay(reads, { at }) } : {}),
+      onFault: unexpectedFault,
+    });
+    const read = async (path: string) => {
+      const answer = await fetch(new URL(path, server.url));
+      return [answer.status, await answer.json()];
+    };
+    try {
+      expect(await read("/api/v2/issues/DEMO-21/handoffs?limit=2&offset=1")).toEqual([
+        200,
+        { items: rows.slice(1), total: 3, limit: 2, offset: 1 },
+      ]);
+      expect(await read("/api/v2/issues/DEMO-21/handoffs?phase=plan&limit=1")).toEqual([
+        200,
+        { items: [rows[1]], total: 2, limit: 1, offset: 0 },
+      ]);
+      expect(await read("/api/v2/issues/DEMO-22/handoffs")).toEqual([
+        200,
+        { items: [], total: 0, limit: 50, offset: 0 },
+      ]);
+      expect(await read("/api/v2/handoffs/handoff-1")).toEqual([200, body]);
+      const newest = (issue: string, phase: string) =>
+        `/api/v2/issues/${issue}/handoffs?phase=${phase}&sort=-version&limit=1&include=body`;
+      expect(await read(newest("DEMO-21", "review"))).toEqual([
+        200,
+        { items: [newestReview], total: 1, limit: 1, offset: 0 },
+      ]);
+      expect(await read(newest("DEMO-25", "plan"))).toEqual([
+        200,
+        { items: [body], total: 1, limit: 1, offset: 0 },
+      ]);
+      for (const none of [
+        newest("DEMO-21", "test"),
+        newest("DEMO-21", "implement"),
+        newest("DEMO-22", "plan"),
+      ]) {
+        expect(await read(none)).toEqual([200, { items: [], total: 0, limit: 1, offset: 0 }]);
+      }
+      for (const refused of [
+        newest("DEMO-23", "plan"),
+        "/api/v2/issues/DEMO-23/handoffs?limit=200&offset=0",
+      ])
+        expect(await read(refused)).toMatchObject([
+          404,
+          { status: 404, code: "ISSUE_NOT_FOUND", detail: refusal.error },
+        ]);
+      expect(await read("/api/v2/issues/DEMO-21/handoffs?sort=version&phase=")).toEqual([
+        200,
+        { items: rows.toReversed(), total: 3, limit: 50, offset: 0 },
+      ]);
+      expect(await read("/api/v2/issues/DEMO-21/handoffs?phase=Plan")).toMatchObject([
+        400,
+        { status: 400, code: "HANDOFF_INPUT" },
+      ]);
+      for (const path of [
+        "/api/v2/issues/DEMO-24/handoffs",
+        "/api/v2/handoffs/handoff-9",
+        "/api/v2/issues/DEMO-21/handoffs?include=body",
+        "/api/v2/issues/DEMO-21/handoffs?phase=review&sort=-version&limit=2&include=body",
+        newest("DEMO-21", "plan"),
+        newest("DEMO-26", "plan"),
+      ]) {
+        expect(await read(path)).toMatchObject([404, { code: "REBUILD_NOT_CAPTURED" }]);
+      }
+    } finally {
+      await server.stop(true);
+    }
+    const lines = readFileSync(join(directory, "dispatch-reads.jsonl"), "utf8").trim().split("\n");
+    expect(lines.map((line) => JSON.parse(line)).filter((line) => !line.captured)).toMatchObject([
+      { path: "/api/v2/issues/DEMO-24/handoffs", withheld: true },
+      { path: "/api/v2/handoffs/handoff-9" },
+      { path: "/api/v2/issues/DEMO-21/handoffs?include=body" },
+      { path: expect.stringContaining("/api/v2/issues/DEMO-21/handoffs?phase=review") },
+      { path: expect.stringContaining("/api/v2/issues/DEMO-21/handoffs?phase=plan") },
+      { path: expect.stringContaining("/api/v2/issues/DEMO-26/handoffs"), withheld: true },
+    ]);
+  }
+);
+
+test("the stand-in answers a Markdown round trip, an upload and a document's blocks under /api/v2 as under /api/v1", async () => {
+  const repliesTo = async (paths: { trip: string; upload: string; blocks: string }) => {
+    const directory = fresh();
+    const server = await dispatchReplayStandIn(directory, {
+      issueReadCounts: true,
+      reads: capture,
+      withheld: [],
+      at,
+      session: "ses-owner",
+      writes: replay(capture, { at }),
+      onFault: unexpectedFault,
+    });
+    const post = async (path: string, body: unknown) => {
+      const answer = await fetch(new URL(path, server.url), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: answer.status, body: z.looseObject({}).parse(await answer.json()) };
+    };
+    try {
+      const trip = await post(paths.trip, { markdown: "*  one\n*  two\n", new_document: true });
+      const upload = await post(paths.upload, { name: "plan.md", content: "# Plan\n", actor });
+      const refused = await post(paths.upload, { name: "plan.md", actor });
+      const blocks = await fetch(new URL(paths.blocks, server.url));
+      const lines = readFileSync(join(directory, "dispatch-writes.jsonl"), "utf8");
+      return {
+        trip,
+        upload,
+        refused,
+        blocks: { status: blocks.status, body: await blocks.json() },
+        written: lines
+          .trim()
+          .split("\n")
+          .map((line) => AnsweredWriteLine.parse(JSON.parse(line)).path),
+      };
+    } finally {
+      await server.stop(true);
+    }
+  };
+  const old = await repliesTo({
+    trip: "/api/v1/markdown/round-trip",
+    upload: uploadRoute,
+    blocks: "/api/v1/artifacts/art-21/blocks",
+  });
+  const uploads = "/api/v2/issues/DEMO-21/artifacts";
+  const moved = await repliesTo({
+    trip: "/api/v2/markdown-round-trips",
+    upload: uploads,
+    blocks: "/api/v2/artifacts/art-21?include=blocks",
+  });
+  expect([old.trip.status, old.upload.status, old.refused.status]).toEqual([200, 201, 400]);
+  expect(moved.trip).toEqual(old.trip);
+  expect(moved.refused).toMatchObject({
+    status: old.refused.status,
+    body: {
+      status: old.refused.status,
+      code: old.refused.body.code,
+      detail: old.refused.body.error,
+    },
+  });
+  const Block = z.looseObject({ id: z.string() });
+  const withoutIds = (blocks: z.infer<typeof Block>[]) =>
+    blocks.map(({ id: _id, ...block }) => block);
+  expect([old.blocks.status, moved.blocks.status]).toEqual([200, 200]);
+  const document = z.looseObject({ id: z.string(), blocks: z.array(Block) });
+  const { id, blocks } = document.parse(moved.blocks.body);
+  expect(id).toBe("art-21");
+  expect(blocks).not.toEqual([]);
+  expect(withoutIds(blocks)).toEqual(withoutIds(z.array(Block).parse(old.blocks.body)));
+  expect(moved.upload.status).toBe(201);
+  const uploadedOf = (answer: unknown) => Uploaded.parse(answer).artifact;
+  expect(uploadedOf(old.upload.body)).toHaveProperty("versions");
+  expect(uploadedOf(moved.upload.body)).not.toHaveProperty("versions");
+  expect(uploadedOf(moved.upload.body)).toMatchObject({ name: "plan.md", issue_key: "DEMO-21" });
+  expect(moved.written).toEqual([uploads, uploads]);
+});
+
+test("the stand-in answers versions=latest on an issue and on its documents from the capture, and no other value", async () => {
+  const server = await dispatchReplayStandIn(fresh(), {
+    issueReadCounts: true,
+    reads: capture,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    onFault: unexpectedFault,
+  });
+  const read = async (path: string) => {
+    const answer = await fetch(new URL(path, server.url));
+    return [answer.status, await answer.json()];
+  };
+  try {
+    for (const [route, body] of [
+      ["/api/v1/issues/DEMO-21", capturedIssue()],
+      ["/api/v1/issues/DEMO-21/artifacts", [specArtifact]],
+    ] as const) {
+      expect(await read(`${route}?versions=latest`)).toEqual([200, body]);
+      expect(await read(`${route}?versions=all`)).toMatchObject([
+        404,
+        { code: "REBUILD_NOT_CAPTURED" },
+      ]);
+    }
+  } finally {
+    await server.stop(true);
+  }
+});
+
+test("a document's blocks under /api/v2 are the capture of the same encoded address under /api/v1", async () => {
+  const path = "/api/v1/artifacts/notes%2Fart/blocks";
+  const blocks = [{ id: "p-1", type: "paragraph", from: 1, to: 12 }];
+  const document = {
+    ...z
+      .record(z.string(), z.unknown())
+      .parse(leastAnswerFor("GET", "/api/v2/artifacts/art-1")?.body),
+    id: "notes/art",
+    kind: "doc",
+  };
+  const reads = [
+    ...capture,
+    capturedAnswer("/api/v1/artifacts/notes%2Fart", document),
+    capturedAnswer(path, blocks),
+  ];
+  const server = await dispatchReplayStandIn(fresh(), {
+    issueReadCounts: true,
+    reads,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes: replay(reads, { at }),
+    onFault: unexpectedFault,
+  });
+  try {
+    const old = await fetch(new URL(path, server.url));
+    expect([old.status, await old.json()]).toEqual([200, blocks]);
+    const moved = await fetch(new URL("/api/v2/artifacts/notes%2Fart?include=blocks", server.url));
+    expect([moved.status, await moved.json()]).toMatchObject([200, { id: "notes/art", blocks }]);
+  } finally {
+    await server.stop(true);
+  }
 });
 
 test("stored upload lines keep each document's canonical plan tasks for scoring", async () => {
@@ -486,6 +760,271 @@ const ListedBlocks = z.array(
     references: z.strictObject({ asks: z.number(), comments: z.number() }),
   })
 );
+
+test("the same writes are answered, stored and logged alike at /api/v1 and /api/v2, each in its own form", async () => {
+  const issue = { ...capturedIssue(), status: "todo", assignee: null };
+  const reads = capture.map((read) =>
+    read.path === "/api/v1/issues/DEMO-21" ? capturedAnswer(read.path, issue) : read
+  );
+  const errors: string[] = [];
+  const written = async (api: "v1" | "v2", reads: readonly CapturedRead[]) => {
+    const directory = fresh();
+    const server = await dispatchReplayStandIn(directory, {
+      issueReadCounts: true,
+      reads,
+      withheld: [],
+      at,
+      session: "ses-owner",
+      writes: replay(reads, { at, filed: ["DEMO-30"] }),
+      onFault: unexpectedFault,
+    });
+    const answers: Json[] = [];
+    let comments: unknown;
+    const ask = async (method: string, path: string, input?: Json) => {
+      const route = `/api/${api}${path}`;
+      const answer = await fetch(new URL(route, server.url), {
+        method,
+        headers: { "content-type": "application/json", [IDEMPOTENCY_KEY_HEADER]: "key-1" },
+        ...(input === undefined ? {} : { body: JSON.stringify({ ...input, actor }) }),
+      });
+      const body = z.record(z.string(), z.unknown()).parse(await answer.json());
+      expect({ route, body, answered: answer.ok }).toEqual({ route, body, answered: true });
+      if (input !== undefined) expect(answer.headers.get(IDEMPOTENCY_KEY_HEADER)).toBe("key-1");
+      if (api === "v2") {
+        const declared = routeOf(method, route.split("?")[0] ?? "") ?? route;
+        for (const error of answerErrors(declared, answer.status, body))
+          errors.push(`${method} ${route} ${error}`);
+      }
+      answers.push(body);
+      return body;
+    };
+    const issueRoute = "/issues/DEMO-21";
+    try {
+      await ask("POST", `${issueRoute}/comments`, { body: "Noted." });
+      await ask("POST", `${issueRoute}/messages`, { body: "Sent." });
+      await ask("POST", `${issueRoute}/artifacts`, { name: "plan.md", content: "# Plan\n" });
+      await ask("POST", "/artifacts/art-21/edits", { ops: [reword], summary: "Reword." });
+      await ask("PATCH", issueRoute, { title: "Renamed" });
+      await ask(api === "v1" ? "POST" : "PUT", `${issueRoute}/claim`, {});
+      await ask("DELETE", `${issueRoute}/claim`, {});
+      await ask("POST", "/issues", { project: "DEMO", title: "A child", parent: "DEMO-21" });
+      await ask("POST", "/artifacts/art-21/approval-requests", { summary: "Reworded." });
+      await ask(
+        "GET",
+        api === "v1" ? issueRoute : `${issueRoute}?include=children,comment_count,open_asks`
+      );
+      await ask("GET", "/artifacts/art-21");
+      await ask("POST", api === "v1" ? "/markdown/round-trip" : "/markdown-round-trips", {
+        markdown: "# Plan",
+      });
+      await ask("POST", api === "v1" ? "/markdown/file-round-trip" : "/markdown-file-round-trips", {
+        file: Buffer.from("# Plan").toString("base64"),
+      });
+      await ask("GET", "/artifacts/art-21/versions/2");
+      comments = await (
+        await fetch(new URL(`/api/${api}${issueRoute}/comments`, server.url))
+      ).json();
+    } finally {
+      await server.stop(true);
+    }
+    const log = (name: string) =>
+      readFileSync(join(directory, name), "utf8")
+        .trim()
+        .split("\n")
+        .map((line): Json => JSON.parse(line));
+    return {
+      answers,
+      comments,
+      writes: log("dispatch-writes.jsonl")
+        .map((line) => AnsweredWriteLine.parse(line))
+        .map(({ at: _at, method, path, ...line }) => ({
+          ...line,
+          request: `${method} ${path}`.replace("PUT ", "POST ").replace("/api/v2/", "/api/v1/"),
+          ...("storedText" in line && line.storedText !== undefined
+            ? { storedText: { ...line.storedText, artifact: "" } }
+            : {}),
+        })),
+      reads: log("dispatch-reads.jsonl").map(({ status, captured, from, approvalPaths }) => ({
+        status,
+        captured,
+        from,
+        approvalPaths,
+      })),
+    };
+  };
+  const v1 = await written("v1", reads);
+  const v2 = await written("v2", reads);
+  expect(errors).toEqual([]);
+  expect(v1.comments).toMatchObject([{ body: "Noted." }]);
+  expect(v2.comments).toMatchObject({
+    items: [{ body: "Noted." }],
+    total: 1,
+    limit: 50,
+    offset: 0,
+  });
+  expect(v2.writes).toEqual(v1.writes);
+  expect(v2.reads).toEqual(v1.reads);
+  expect(v2.answers[10]).toMatchObject({ latest_version: 2, version_count: 2 });
+  expect(v2.answers.slice(11, 13)).toEqual(v1.answers.slice(11, 13));
+  expect(v2.answers[13]).toEqual({ ...v1.answers[13], created_at: expect.any(String) });
+  expect(v2.answers[13]).toMatchObject({ number: 2, summary: "Reword." });
+  expect(v2.reads[0]).toMatchObject({ from: "writes", approvalPaths: ["option-ids"] });
+  expect(v1.answers[2]?.artifact).toMatchObject({ versions: [{ number: 1 }] });
+  expect(v2.answers[2]?.artifact).toMatchObject({ name: "plan.md", latest_version: 1 });
+  expect(v2.answers[2]?.artifact).not.toHaveProperty("versions");
+  const ofRun = {
+    issue: { key: "DEMO-21", title: "Renamed" },
+    last_reply: null,
+    opened_event_id: 0,
+  };
+  expect(v2.answers[8]?.ask).toMatchObject(ofRun);
+  expect(v2.answers[9]).toMatchObject({ comment_count: 1, open_asks: [ofRun] });
+  for (const { answers } of [v1, v2]) {
+    expect(answers[9]).toMatchObject({
+      title: "Renamed",
+      claim: null,
+      children: [{ key: "DEMO-30" }],
+      open_asks: [{ kind: "approval" }],
+    });
+  }
+  expect(v1.answers[10]).toMatchObject({ versions: [{ number: 1 }, { number: 2 }] });
+});
+
+test("the followers, deploys and limits that a capture holds are answered at the addresses the command sends, with and without answered writes", async () => {
+  const follower = {
+    session_id: "ses-reader",
+    title: "A reader",
+    live: true,
+    last_seen: 5,
+    topics: [],
+    removable: true,
+  };
+  const deploy = {
+    id: 7,
+    repo: "acme/widgets",
+    program: "widgets",
+    commit: "c".repeat(40),
+    deployed_at: at,
+    source: "route",
+    run_attempt: null,
+    url: "https://example.com/deploys/7",
+    recorded_at: at,
+    recorded_by: actor,
+  };
+  const limits = {
+    approval_summary_units: 1,
+    ask_options: 2,
+    ask_question_units: 3,
+    ask_units: 4,
+    block_units: 5,
+    document_bytes: 6,
+    event_body_units: 7,
+    handoff_bytes: 8,
+    item_blocks: 9,
+    request_bytes: 10,
+  };
+  const reads = [
+    ...capture,
+    capturedAnswer("/api/v1/issues/DEMO-21/subscribers", [follower]),
+    capturedAnswer("/api/v1/deploys?repo=acme%2Fwidgets", {
+      repo: "acme/widgets",
+      deploys: [deploy],
+    }),
+    capturedAnswer("/api/v1/limits", limits),
+  ];
+  const sent = [
+    "/api/v2/issues/DEMO-21/subscribers?limit=200&offset=0",
+    "/api/v2/deploys?repo=acme%2Fwidgets&limit=200&offset=0",
+    "/api/v2/limit-set",
+  ];
+  const page = (item: Json) => ({ items: [item], total: 1, limit: 200, offset: 0 });
+  for (const writes of [undefined, replay(reads, { at })]) {
+    await using server = await dispatchReplayStandIn(fresh(), {
+      issueReadCounts: true,
+      reads,
+      withheld: [],
+      at,
+      session: "ses-owner",
+      ...(writes === undefined ? {} : { writes }),
+      onFault: unexpectedFault,
+    });
+    const answers = await Promise.all(
+      sent.map(async (path) => (await fetch(new URL(path, server.url))).json())
+    );
+    expect(answers).toEqual([
+      page(follower),
+      page(deploy),
+      { ...limits, file_bytes: 25 * 2 ** 20, file_too_large: expect.any(String) },
+    ]);
+  }
+});
+
+test("a write /api/v2 refuses is refused in its form, and one the stand-in does not answer is told apart from it", async () => {
+  const writes = replay(capture, { at });
+  const issue = "/api/v2/issues/DEMO-21";
+  const file = encoder.encode("# Plan\n");
+  const sent = [
+    await send(writes, "POST", `${issue}/artifacts?name=plan.md`, file, "text/markdown"),
+    await send(writes, "POST", `${issue}/artifacts`, file, "text/markdown"),
+    await send(writes, "POST", "/api/v2/issues", encoder.encode("{}"), "text/plain"),
+    await send(writes, "POST", `${issue}/asks`, encoder.encode("{}"), "text/plain"),
+    await send(writes, "POST", `${issue}/claim`, { actor }),
+    await send(writes, "PATCH", issue, { title: " ", actor }),
+    await send(writes, "POST", "/api/v2/issues/DEMO-99/comments", { body: "Noted.", actor }),
+    await send(writes, "POST", `${issue}/asks`, { question: "Why?", actor }),
+    await send(writes, "PATCH", issue, { title: "Renamed", dry_run: true, actor }),
+    await send(writes, "PATCH", issue, { design_gates_open: [], actor }),
+  ];
+  expect(
+    sent.map(({ status, body, answered, captured, reason }) => [
+      status,
+      body.code,
+      answered,
+      captured,
+      reason,
+    ])
+  ).toEqual([
+    [400, "QUERY_KEY_UNKNOWN", true, true, undefined],
+    [415, "JSON_CONTENT_TYPE", true, true, undefined],
+    [415, "JSON_CONTENT_TYPE", true, true, undefined],
+    [415, "JSON_CONTENT_TYPE", true, true, undefined],
+    [404, "NO_ROUTE", true, true, undefined],
+    [400, "INVALID_ISSUE", true, true, undefined],
+    [
+      404,
+      "REBUILD_NOT_CAPTURED",
+      undefined,
+      false,
+      "the capture holds no read of DEMO-99, so the stand-in cannot answer its comment",
+    ],
+    [
+      403,
+      "REBUILD_WRITE_RECORDED",
+      false,
+      true,
+      `POST ${issue}/asks is not a write the stand-in answers`,
+    ],
+    [
+      403,
+      "REBUILD_WRITE_RECORDED",
+      false,
+      true,
+      "an issue update that gives dry_run is not answered",
+    ],
+    [
+      403,
+      "REBUILD_WRITE_RECORDED",
+      false,
+      true,
+      "an issue update that gives design_gates_open is not answered",
+    ],
+  ]);
+  for (const { outcome, status, body } of sent) {
+    expect(outcome.response.headers.get("content-type")).toBe("application/problem+json");
+    expect(body).toMatchObject({ status, detail: body.error });
+  }
+  expect(writes.memory.read("/api/v1/issues/DEMO-21", new URLSearchParams())).toBeUndefined();
+});
 
 test("a read of a captured document's blocks whose text the case's parser refuses is not answered", () => {
   const url = "/api/v1/artifacts/art-21/blocks";
@@ -697,6 +1236,35 @@ test("a write on a document no captured read holds, or on its uncaptured text or
     `the case's parser (built from ${parser.commit}) reads no document of the captured text of spec.md on DEMO-21: `
   );
 });
+
+test.each([
+  ["POST", "issues/DEMO-21/asks", "issues/DEMO-21/asks"],
+  ["POST", "artifacts/art-21/asks", "artifacts/art-21/asks"],
+  ["PATCH", "asks/ask-1", "asks/ask-1"],
+  ["POST", "asks/ask-1/answer", "asks/ask-1/state"],
+  ["POST", "asks/ask-1/decline", "asks/ask-1/state"],
+  ["POST", "asks/ask-1/resolve", "asks/ask-1/state"],
+  ["POST", "asks/ask-1/instructed-rewrites", "asks/ask-1/instructed-rewrites"],
+  ["PUT", "asks/ask-1/followers/ses-owner", "asks/ask-1/followers/ses-owner"],
+  ["DELETE", "asks/ask-1/followers/ses-owner", "asks/ask-1/followers/ses-owner"],
+] as const)(
+  "the stand-in keeps the ask write %s /api/v1/%s and its /api/v2 successor as not answered",
+  async (method, old, successor) => {
+    const writes = replay(capture, { at });
+    for (const [sent, route] of [
+      [method, `/api/v1/${old}`],
+      [successor.endsWith("/state") ? "PUT" : method, `/api/v2/${successor}`],
+    ] as const) {
+      const answer = await send(writes, sent, route, { actor });
+      expect([answer.status, answer.body.code, answer.answered, answer.reason]).toEqual([
+        403,
+        "REBUILD_WRITE_RECORDED",
+        false,
+        `${sent} ${route} is not a write the stand-in answers`,
+      ]);
+    }
+  }
+);
 
 test("a write refused or answered as not captured leaves each later read as a stand-in that never got it answers it", async () => {
   const afterWrites = async (

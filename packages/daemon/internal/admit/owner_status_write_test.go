@@ -107,25 +107,15 @@ type ownerRig struct {
 	admission *Admission
 	engine    *workflow.Engine
 	mirrored  bool
-	// stopLog is what this rig knows of each issue's own Dispatch event log beyond its record: the
-	// issue.stopped notices Dispatch writes there (writeNotice).
-	stopLog map[string]*issueLog
-}
-
-// issueLog is the part of one issue's own Dispatch event log that its record does not show: the
-// issue.stopped notices Dispatch wrote there, and the newest sequence they took.
-type issueLog struct {
-	notices []intake.StopReached
-	head    int64
+	notices   map[string][]intake.StopReached
+	logHead   map[string]int64
 }
 
 func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig {
 	t.Helper()
 	pool := migratedPool(t)
-	rig := &ownerRig{t: t, pool: pool, admission: newAdmission(t, 10, slog.New(slog.NewTextHandler(io.Discard, nil))),
-		engine: workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
-			ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)}
+	rig := &ownerRig{t: t, pool: pool}
+	rig.restart()
 	issues := map[string]*record.Issue{
 		ownerRoot:       ownedMember(ownerRoot, "", "A", phase.Implementing, "in_progress"),
 		ownerChild:      ownedMember(ownerChild, ownerRoot, "B", phase.Implementing, "in_progress"),
@@ -162,80 +152,63 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 	return rig
 }
 
+func (r *ownerRig) restart() {
+	r.admission = newAdmission(r.t, 10, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	r.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+}
+
 func (r *ownerRig) write(key, status, session string) intake.DispatchIssue {
 	r.t.Helper()
 	return r.writeAt(key, status, session, r.nextSeq(key))
 }
 
-// nextSeq is the sequence of key's next event in its own Dispatch event log: after the record's
-// cursor, and after each notice Dispatch wrote there.
 func (r *ownerRig) nextSeq(key string) int64 {
 	r.t.Helper()
-	seq := issue(r.t, r.pool, key).LastDispatchSeq
-	if log := r.stopLog[key]; log != nil {
-		seq = max(seq, log.head)
-	}
-	return seq + 1
+	return max(issue(r.t, r.pool, key).LastDispatchSeq, r.logHead[key]) + 1
 }
 
-// writeNotice is Dispatch's issue.stopped notice of by's stop (by's own event at bySeq) in key's own
-// log. Dispatch writes one such event for each stop and open descendant, at that descendant's next
-// sequence, in the commit of the stop (dispatch core queueDescendantStops). It answers the notice.
+func (r *ownerRig) unreadEvent(key string) int64 {
+	r.t.Helper()
+	seq := r.nextSeq(key)
+	r.logged(key, seq)
+	return seq
+}
+
+func (r *ownerRig) logged(key string, seq int64) {
+	if r.logHead == nil {
+		r.logHead = map[string]int64{}
+	}
+	r.logHead[key] = max(r.logHead[key], seq)
+}
+
 func (r *ownerRig) writeNotice(key, by string, bySeq int64) intake.StopReached {
 	r.t.Helper()
-	if log := r.stopLog[key]; log != nil {
-		for _, notice := range log.notices {
-			if notice.By == by && notice.BySeq == bySeq {
-				return notice
-			}
+	for _, notice := range r.notices[key] {
+		if notice.By == by && notice.BySeq == bySeq {
+			return notice
 		}
 	}
 	notice := intake.StopReached{Issue: key, By: by, Cause: record.StopBacklog, BySeq: bySeq, Seq: r.nextSeq(key)}
-	r.logged(notice)
+	if r.notices == nil {
+		r.notices = map[string][]intake.StopReached{}
+	}
+	r.notices[key] = append(r.notices[key], notice)
+	r.logged(key, notice.Seq)
 	return notice
 }
 
-func (r *ownerRig) logged(notice intake.StopReached) {
-	if r.stopLog == nil {
-		r.stopLog = map[string]*issueLog{}
-	}
-	log := r.stopLog[notice.Issue]
-	if log == nil {
-		log = &issueLog{}
-		r.stopLog[notice.Issue] = log
-	}
-	if !slices.Contains(log.notices, notice) {
-		log.notices = append(log.notices, notice)
-	}
-	log.head = max(log.head, notice.Seq)
-}
-
-// deliverNotice applies Dispatch's notice of by's stop in key's own log (writeNotice), as the issue
-// worker applies it (noticeAsTheIssueWorker). It answers the notice.
 func (r *ownerRig) deliverNotice(key, by string, bySeq int64) intake.StopReached {
 	r.t.Helper()
 	notice := r.writeNotice(key, by, bySeq)
-	r.noticeAsTheIssueWorker(key, by, bySeq, notice.Seq)
-	return notice
-}
-
-// noticeAsTheIssueWorker applies Dispatch's issue.stopped notice of by's stop on key, carrying
-// by's own event sequence bySeq and the notice's own sequence seq in key's log, as the issue
-// worker applies it (daemon applyStopNotice): the workflow takes the stop, and the notice's
-// sequence then orders the hold against key's todos (issueWorkerHold).
-func (r *ownerRig) noticeAsTheIssueWorker(key, by string, bySeq, seq int64) {
-	r.t.Helper()
-	notice := intake.StopReached{Issue: key, By: by, Cause: record.StopBacklog, BySeq: bySeq, Seq: seq}
-	r.logged(notice)
-	if result, err := applyRankedFact(r.t, r.t.Context(), r.pool, "dispatch", fmt.Sprintf("notice-%s-%s-%d-%d", key, by, bySeq, seq),
+	if result, err := applyRankedFact(r.t, r.t.Context(), r.pool, "dispatch", fmt.Sprintf("notice-%s-%s-%d-%d", key, by, bySeq, notice.Seq),
 		notice, r.engine, r.admission, issueWorkerHold{}); err != nil || result.Refusal != nil {
 		r.t.Fatalf("deliver Dispatch's notice of the stop of %s on %s: refusal %+v, error %v", by, key, result.Refusal, err)
 	}
+	return notice
 }
 
-// issueWorkerHold is the issue worker's write after the workflow takes a stop notice (daemon
-// applyStopNotice): the notice's own sequence becomes the event that holds the issue
-// (record HoldStopSeq), so a todo older than the notice leaves the hold.
 type issueWorkerHold struct{}
 
 func (issueWorkerHold) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -273,20 +246,13 @@ func (r *ownerRig) writeAt(key, status, session string, seq int64) intake.Dispat
 	return fact
 }
 
-// applyEvent delivers fact as the daemon's issue worker hands a Dispatch event to the workflow
-// (daemon applyLifecycleEventShown). A status of a root that began work carries the read of its
-// event log since its record, which found no close (recoverVerifiedCloseBeforeTaskStop,
-// recoverTaskRootReopen); the workflow waits for that read otherwise
-// (workflow.TaskRootStatusWaitsForHistory). The worker's custody write goes first in the same
-// transaction (daemon applyTaskLifecycle, issueWorkerCustody). What the worker and Dispatch write
-// with a stop follows (afterStop).
 func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 	r.t.Helper()
 	if recorded := maybeIssue(r.t, r.pool, fact.Key); recorded != nil && fact.TaskRootHistory == nil && recorded.TaskRootNeedsHistory(fact.Seq) {
 		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
 	}
 	before := r.stopSources()
-	handlers := []intake.Handler{issueWorkerCustody{log: r.stopLog}}
+	handlers := []intake.Handler{issueWorkerCustody{notices: r.notices}}
 	if r.mirrored {
 		handlers = append(handlers, blockers.NewMirror(record.NewStore(), testProject))
 	}
@@ -296,7 +262,6 @@ func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 	r.afterStop(fact, before)
 }
 
-// stopSource is an issue's stop source and the sequence in its own log of the event that holds it.
 type stopSource struct {
 	by  string
 	seq int64
@@ -324,11 +289,6 @@ func (r *ownerRig) stopSources() map[string]stopSource {
 	return sources
 }
 
-// afterStop writes what goes with a stop that fact's apply made. The issue worker records the
-// sequence of the issue's own stop event as the event that holds it (daemon applyTaskLifecycle,
-// HoldStopSeq in the stop's own transaction; this rig writes it right after the apply). Dispatch
-// writes its issue.stopped notice of the stop into the own log of each descendant the walk marked
-// (writeNotice); the issue worker applies it later, or reads it from that log first (existingHold).
 func (r *ownerRig) afterStop(fact intake.DispatchIssue, before map[string]stopSource) {
 	r.t.Helper()
 	after := r.stopSources()
@@ -348,13 +308,17 @@ func (r *ownerRig) afterStop(fact intake.DispatchIssue, before map[string]stopSo
 	}
 }
 
-// issueWorkerCustody is the issue worker's custody write ahead of the workflow (daemon
-// applyTaskLifecycle): an authorized move of a stopped issue back to todo clears the stop
-// (workflow.TodoMoveClearsStop, record ResumeStopped) when the todo is later than the event that
-// holds the issue (record.Issue.TodoClearsHold). Where the record names no such event (StopSeq 0),
-// the worker first proves it from the issue's own log and records it (existingHold); a hold it
-// cannot prove stays.
-type issueWorkerCustody struct{ log map[string]*issueLog }
+func (r *ownerRig) rereadAsTheIssueReconcile(key string, todo int64) {
+	r.t.Helper()
+	recorded := issue(r.t, r.pool, key)
+	reconcileListed(r.t, r.pool, r.admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: key, ResolvedRepo: recorded.Repo,
+		Title: recorded.Title, Status: recorded.DispatchStatus, Parent: recorded.Parent, Rank: recorded.Rank, HandedOver: recorded.HandedOver,
+		LastSeq: recorded.LastDispatchSeq}, todo)}, 1, 1, true)
+}
+
+type issueWorkerCustody struct {
+	notices map[string][]intake.StopReached
+}
 
 func (c issueWorkerCustody) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	move, ok := fact.(intake.DispatchIssue)
@@ -379,22 +343,15 @@ func (c issueWorkerCustody) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fa
 	return intake.Result{}, err
 }
 
-// existingHold is the sequence in held's own log of the event that holds it, as the issue worker
-// reads it where the record names none (daemon existingHoldOf, holdingStopNotice): the newest
-// issue.stopped notice there of the stop that holds it, or of a hidden ancestor where that stop is
-// another project's. For the issue's own stop, which afterStop records, the worker falls back to
-// the record's cursor; zero proves nothing.
 func (c issueWorkerCustody) existingHold(held record.Issue) int64 {
 	if held.StoppedBy == held.Key {
 		return held.LastDispatchSeq
 	}
 	var seq int64
-	if log := c.log[held.Key]; log != nil {
-		for _, notice := range log.notices {
-			hidden := notice.By == record.HiddenAncestor && !claim.KeyOfProject(testProject, held.StoppedBy)
-			if notice.By == held.StoppedBy || hidden {
-				seq = max(seq, notice.Seq)
-			}
+	for _, notice := range c.notices[held.Key] {
+		hidden := notice.By == record.HiddenAncestor && !claim.KeyOfProject(testProject, held.StoppedBy)
+		if notice.By == held.StoppedBy || hidden {
+			seq = max(seq, notice.Seq)
 		}
 	}
 	return seq
@@ -871,14 +828,18 @@ func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 	}
 }
 
+// A person's done on a child after its merge closes it on Dispatch's word: the implementer's session
+// ends, and the merge opened no production check (SAMI-1). A later backlog of the closed child, by a
+// person or by the owning architect's session, keeps it closed (workflow keepClosed; the issue worker
+// takes no stop of an issue closed here) and adds nothing, so the architect's move leaves what a
+// person's leaves.
 func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	type outcome struct {
 		child record.Issue
-		check *record.ProductionCheck
 		rows  []effect
 	}
-	move := func(session string) (outcome, []effect) {
+	move := func(session string) outcome {
 		rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
 			delete(issues, ownerGrandchild)
 			child := issues[ownerChild]
@@ -886,31 +847,40 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		})
 		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
 		rig.takeMerge(ownerChild, 42)
-		rig.write(ownerChild, record.DoneStatus, "")
-		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check == nil || !check.Open() {
-			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
+		beforeDone := effects(t, rig.pool)
+		rig.moveBy(ownerChild, record.DoneStatus, false, "person")
+		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check != nil {
+			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done and no check: this test proves nothing", ownerChild, got.Phase, got.Status, check)
 		}
 		before := effects(t, rig.pool)
-		rig.write(ownerChild, "backlog", session)
-		rows := effects(t, rig.pool)
-		check := rig.check(ownerChild)
-		lookID := check.LookID
-		check.LookID = "<look id>"
-		for i, row := range rows {
-			if start, ok := row.payload.(record.SuperviseRequest); ok && start.LookID == lookID {
-				start.LookID, start.Task = "<look id>", strings.ReplaceAll(start.Task, lookID, "<look id>")
-				rows[i].payload = start
-			}
+		closing := rowsFor(before[len(beforeDone):], ownerChild)
+		if closed := rolesOf(closing, "issue_close"); !slices.Contains(closed, claim.RoleImplementer) {
+			t.Fatalf("the person's done on %s wrote %#v, want the implementer's session closed: "+
+				"the comparison would be of two writes that did nothing", ownerChild, closing)
 		}
-		return outcome{child: withoutMovement(issue(t, rig.pool, ownerChild)), check: check, rows: rows}, rows[len(before):]
+		recorded := issue(t, rig.pool, ownerChild)
+		park := intake.DispatchIssue{Key: ownerChild, ResolvedRepo: recorded.Repo, Seq: rig.nextSeq(ownerChild), Type: "issue.updated", Status: "backlog",
+			Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent), HandedOver: recorded.HandedOver, StatusChanged: true}
+		if session == "" {
+			park.PersonActor = "smoke"
+		} else {
+			park.ActorSession = session
+		}
+		rig.applyEvent(fmt.Sprintf("%s-%d-backlog-by-%q", ownerChild, park.Seq, session), park)
+		rows := effects(t, rig.pool)
+		if added := rows[len(before):]; len(added) != 0 {
+			t.Fatalf("the backlog by %q of %s, closed after its merge, added %#v, want nothing", session, ownerChild, added)
+		}
+		got := issue(t, rig.pool, ownerChild)
+		check := rig.check(ownerChild)
+		if got.Phase != phase.Done || got.Status != record.DoneStatus || got.DispatchStatus != "backlog" || got.StoppedBy != "" || check != nil {
+			t.Fatalf("%s after the backlog by %q = phase %s, status %s, Dispatch's %s, stopped by %q, check %+v; want it kept closed with Dispatch's backlog recorded, no stop and no check",
+				ownerChild, session, got.Phase, got.Status, got.DispatchStatus, got.StoppedBy, check)
+		}
+		return outcome{child: withoutMovement(got), rows: rows}
 	}
-	person, added := move("")
-	if ended := rolesOf(rowsFor(added, ownerChild), "end_session"); !slices.Contains(ended, claim.RoleImplementer) || slices.Contains(ended, claim.RoleTester) ||
-		len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 0 {
-		t.Fatalf("the rows a person's backlog on %s added = %#v, want the implementer's session ended, the tester's claim kept for its running check and no "+
-			"release of the pod: the comparison would be of two writes that did nothing", ownerChild, added)
-	}
-	if owner, _ := move(rootArchitect); !reflect.DeepEqual(owner, person) {
+	person := move("")
+	if owner := move(rootArchitect); !reflect.DeepEqual(owner, person) {
 		t.Fatalf("the owning architect's backlog on %s, which a person closed after its merge before its checks closed it, left %+v, want what a person's left, %+v", ownerChild, owner, person)
 	}
 }

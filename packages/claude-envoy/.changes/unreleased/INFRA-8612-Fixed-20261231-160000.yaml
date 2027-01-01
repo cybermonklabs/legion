@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A Claude Code session that Legion runs and that keeps no host records, for example beside a bridge
+  older than the plugin, no longer shows a message a second time once it is resumed, where a `/clear`
+  or a stop came just after the message.
+time: 2026-12-31T16:00:00Z
+custom:
+  Issue: INFRA-8612

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -59,24 +61,25 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 }
 
 type givenVersion struct {
-	issue      *record.Issue
-	recorded   bool
-	released   bool
-	stored     *record.StoredPlan
-	changed    []string
-	textOnly   []string
-	taskDiff   plan.TaskChanges
-	source     string
-	taken      bool
-	passedOver *record.PlanVersion
-	unread     bool
-	version    record.PlanVersion
-	tasks      []record.PlanTask
-	steps      []record.PlanStep
+	issue       *record.Issue
+	recorded    bool
+	released    bool
+	stored      *record.StoredPlan
+	changed     []string
+	textOnly    []string
+	nextAttempt []string
+	taskDiff    plan.TaskChanges
+	source      string
+	taken       bool
+	passedOver  *record.PlanVersion
+	unread      bool
+	version     record.PlanVersion
+	tasks       []record.PlanTask
+	steps       []record.PlanStep
 }
 
 func (g givenVersion) retextsAlone() bool {
-	return g.stored != nil && len(g.changed) == 0 && len(g.textOnly) > 0
+	return g.stored != nil && len(g.changed) == 0 && len(g.nextAttempt) == 0 && len(g.textOnly) > 0
 }
 
 func (g givenVersion) retakesDefault() bool {
@@ -116,7 +119,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if err != nil {
 			return givenVersion{}, nil, err
 		}
-		if takesNoPlan(group) {
+		if experiment.TakesNoPlan(group) {
 			if refusal != nil || !(given.retextsAlone() || given.retakesDefault()) {
 				return givenVersion{}, intake.PlanRefused([]plan.Refusal{{Reason: "the recorded plan experiment allows only the default work task's text to change"}}), nil
 			}

@@ -46,7 +46,7 @@ const dispatch = Bun.serve({
     if (pathname === "/api/v1/projects/ACME/results") {
       return Response.json(projectStored, { status: 201 });
     }
-    if (pathname === "/api/v1/issues/DSP-1/results") {
+    if (pathname === "/api/v2/issues/DSP-1/results") {
       return Response.json(
         {
           line: "result line",
@@ -266,7 +266,7 @@ describe("result's observed text keeps each NUL and each invalid UTF-8 sequence 
       [...ISSUE, "--commit", SPEC_COMMIT, "--observed", "a\u0000b"],
       "session"
     );
-    const posted = seen.filter(({ route }) => route === "POST /api/v1/issues/DSP-1/results");
+    const posted = seen.filter(({ route }) => route === "POST /api/v2/issues/DSP-1/results");
     const dry = await run([...record, "--observed", "a\u0000b", "--dry-run"]);
     expect(
       {

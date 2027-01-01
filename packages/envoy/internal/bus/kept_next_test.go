@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -423,7 +425,7 @@ func TestAFormerLeadersCountOfOneSkipsNoCopy(t *testing.T) {
 	former := testnats.Connect(t, url)
 	t.Cleanup(former.Close)
 	answered := "test.kept-count." + id.New()
-	answer := fmt.Sprintf(`{"type":"io.nats.jetstream.api.v1.stream_info_response","total":1,"state":{"messages":1,"last_seq":%d,"subjects":{%q:1}},"cluster":{"name":"cluster","leader":"n1","replicas":[{"name":"n2","current":true}]}}`, copies[0], lane)
+	answer := fmt.Sprintf(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":%q},"total":1,"state":{"messages":1,"last_seq":%d,"subjects":{%q:1}},"cluster":{"name":"cluster","leader":"n1","replicas":[{"name":"n2","current":true}]}}`, bus.Stream, copies[0], lane)
 	if _, err := former.Subscribe(answered, func(request *natsgo.Msg) {
 		if err := request.Respond([]byte(answer)); err != nil {
 			t.Errorf("answer the stream info as a former leader that lacks the newest copy: %v", err)
@@ -639,5 +641,390 @@ func TestOneStaleNewestMessageEndsNoSearch(t *testing.T) {
 				t.Error("the search never asked for the lane's newest message, so it met no stale answer")
 			}
 		})
+	}
+}
+
+func TestALimitedSearchFindsWhatLiesInItsReachAndNamesTheRestFar(t *testing.T) {
+	t.Parallel()
+	infos := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
+	reads := bustest.StartUnreadableReads(t, infos.URL())
+	client, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithKeepInterval(time.Hour), bus.WithStreamSubjectsRefresh(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the relays: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const reach = 3
+	lane := bus.KeptRoleSubject(nextKeptRole)
+	ended := keepBody(t, client, lane, `{"copy":"ended"}`)
+	for i := range 2 * reach {
+		keepBody(t, client, bus.KeptRoleSubject("another"), fmt.Sprintf(`{"copy":%d}`, i))
+	}
+	waiting := keepBody(t, client, lane, `{"copy":"waiting"}`)
+	keepBody(t, client, lane, `{"copy":"newest"}`)
+	keepBody(t, client, bus.KeptRoleSubject("another"), `{"copy":"last"}`)
+	ctx := testwait.Context(t)
+	end, leader, err := client.NewestKeptPosition(ctx)
+	if err != nil {
+		t.Fatalf("read the newest kept message: %v", err)
+	}
+	through := func(seq uint64) bus.KeptSearch {
+		return bus.KeptSearch{After: ended, Through: seq, Witness: end, Leader: leader}
+	}
+	recovered := through(waiting - 1)
+	recovered.Leader.Stream = "before its recovery"
+	for _, row := range []struct {
+		name     string
+		searched bus.KeptSearch
+		silent   int
+		far      bool
+	}{
+		{name: "a stretch past the limit", far: true},
+		{name: "a stretch that a search of the stream before its recovery passed most of", searched: recovered, far: true},
+		{name: "a stretch that an earlier search passed most of", searched: through(waiting - 1)},
+		{name: "the same one behind a leader that answers the second question", searched: through(waiting - 1), silent: 1},
+		{name: "an earlier search that passed the lane's newest message and did not see it", searched: through(end.Sequence)},
+	} {
+		infos.Arm(row.silent)
+		before := len(reads.Reads())
+		stored, kept, err := client.NextKeptMessageWithin(ctx, lane, ended, row.searched, reach, math.MaxUint64)
+		searched := len(searchesSince(reads.Reads()[before:])) != 0
+		if row.far && (!errors.Is(err, bus.ErrKeptSearchFar) || searched || kept != bus.KeptSearch{}) {
+			t.Errorf("%s: the search answered the message at %d (%v), kept the progress %+v and searched the kept messages: %t; want bus.ErrKeptSearchFar, no progress and no search", row.name, stored.Sequence, err, kept, searched)
+		}
+		if !row.far && (err != nil || stored.Sequence != waiting) {
+			t.Errorf("%s: the search answered the message at %d (%v), want the one at %d", row.name, stored.Sequence, err, waiting)
+		}
+	}
+}
+
+func TestALimitedSearchYieldsAfterItsKeptMessageBudgetWithoutLosingItsPlace(t *testing.T) {
+	t.Parallel()
+	s := newUnreadableStream(t)
+	lane := bus.KeptRoleSubject(nextKeptRole)
+	ended := s.storeOne(t, lane)
+	for range 5 {
+		s.storeOne(t, bus.KeptRoleSubject("between"))
+	}
+	waiting := s.storeOne(t, lane)
+	s.storeOne(t, lane)
+	before := len(s.reads.Reads())
+
+	stored, searched, err := s.client.NextKeptMessageWithin(testwait.Context(t), lane, ended, bus.KeptSearch{}, 100, 3)
+
+	if !errors.Is(err, bus.ErrKeptSearchYield) || stored.Sequence != 0 || searched.Through != ended+3 {
+		t.Fatalf("the private search answered the message at %d, %+v, %v; want a yield after the three kept messages from %d to %d", stored.Sequence, searched, err, ended+1, ended+3)
+	}
+	if got := len(searchesSince(s.reads.Reads()[before:])); got != 3 {
+		t.Fatalf("the bounded private search sent %d searches, want three", got)
+	}
+	before = len(s.reads.Reads())
+	stored, _, err = s.client.NextKeptMessageWithin(testwait.Context(t), lane, ended, searched, 100, 3)
+	if err != nil || stored.Sequence != waiting {
+		t.Fatalf("the next bounded search answered the message at %d, %v; want the one at %d", stored.Sequence, err, waiting)
+	}
+	if got := searchesSince(s.reads.Reads()[before:]); len(got) != 3 || got[0].Seq != ended+4 {
+		t.Errorf("the resumed search sent %+v; want three reads from %d, past the stretch that the first one crossed", got, ended+4)
+	}
+}
+
+func TestALimitedSearchOfAStretchThatAnotherPassedGoesOnFromItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	s := newUnreadableStream(t)
+	lane, ctx := bus.KeptRoleSubject(nextKeptRole), testwait.Context(t)
+	ended := s.storeOne(t, lane)
+	for range 5 {
+		s.storeOne(t, bus.KeptRoleSubject("between"))
+	}
+	waiting := s.storeOne(t, lane)
+	s.storeOne(t, lane)
+	end, leader, err := s.client.NewestKeptPosition(ctx)
+	if err != nil {
+		t.Fatalf("read the newest kept message: %v", err)
+	}
+
+	stored, searched, err := s.client.NextKeptMessageWithin(ctx, lane, ended, bus.KeptSearch{After: ended, Through: end.Sequence, Witness: end, Leader: leader}, 1, 3)
+	if !errors.Is(err, bus.ErrKeptSearchYield) || searched.Through != ended+3 || !searched.Alone {
+		t.Fatalf("a search behind one that passed the lane's newest message answered the message at %d, %+v, %v; want a yield after the three from %d, on its own", stored.Sequence, searched, err, ended+1)
+	}
+	stored, _, err = s.client.NextKeptMessageWithin(ctx, lane, ended, searched, 1, 3)
+
+	if err != nil || stored.Sequence != waiting {
+		t.Errorf("the next search answered the message at %d (%v), want the one at %d, however far it lies: no other search of the stretch sees it", stored.Sequence, err, waiting)
+	}
+}
+
+func TestAFarSearchBehindALeaderThatAnswersTooLateGoesOnWithNoLimit(t *testing.T) {
+	t.Parallel()
+	const reach, messages, others, asksWanted, manyAsks = 1, 3, 5, 2, 10
+	infos := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO."+bus.Stream)
+	clk := clocktest.New(time.Now())
+	client, err := bus.ConnectOwningStream([]string{infos.URL()}, bus.WithClock(clk), bus.WithKeepInterval(time.Hour), bus.WithStreamSubjectsRefresh(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	lane := bus.KeptRoleSubject(nextKeptRole)
+	ended := keepBody(t, client, lane, `{"copy":"ended"}`)
+	for i := range others {
+		keepBody(t, client, bus.KeptRoleSubject("another"), fmt.Sprintf(`{"copy":%d}`, i))
+	}
+	waiting := keepBody(t, client, lane, `{"copy":"waiting"}`)
+	keepBody(t, client, lane, `{"copy":"newest"}`)
+	infos.Arm(1 << 10)
+	type found struct {
+		stored   bus.StoredMessage
+		searched bus.KeptSearch
+		err      error
+	}
+	searches := make(chan found, 1)
+	ctx := testwait.Context(t)
+	go func() {
+		stored, searched, err := client.NextKeptMessageWithin(ctx, lane, ended, bus.KeptSearch{}, reach, messages)
+		searches <- found{stored, searched, err}
+	}()
+
+	timedOut := 0
+	asked := testwait.Until(t, "the search to end, or to ask its leader without end", func() (int, bool) {
+		sent := infos.Sent()
+		if sent > timedOut {
+			timedOut = sent
+			clk.Advance(time.Second)
+		}
+		return sent, len(searches) != 0 || sent > manyAsks
+	})
+
+	if len(searches) == 0 {
+		t.Fatalf("the search asked a leader that answers too late %d times and went no further, want it to go on after the second", asked)
+	}
+	if got := <-searches; got.err != nil || got.stored.Sequence != waiting || got.searched != (bus.KeptSearch{}) {
+		t.Errorf("behind a leader that answers too late the search ended at %d (%v) with the progress %+v, want the message at %d, past more than %d others, and no progress", got.stored.Sequence, got.err, got.searched, waiting, messages)
+	}
+	if sent := infos.Sent(); sent != asksWanted {
+		t.Errorf("the far search asked a leader that answers too late %d times, want %d", sent, asksWanted)
+	}
+}
+
+func TestALimitThatOneLeaderLiftedHoldsUnderTheNext(t *testing.T) {
+	t.Parallel()
+	const ofTheSearchItself, underTheNext = 1, 2
+	url := testnats.URL(t)
+	infos := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
+	client, err := bus.ConnectOwningStream([]string{infos.URL()}, bus.WithKeepInterval(time.Hour), bus.WithStreamSubjectsRefresh(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	lane, ctx := bus.KeptRoleSubject(nextKeptRole), testwait.Context(t)
+	ended := keepBody(t, client, lane, `{"copy":"ended"}`)
+	for i := range 5 {
+		keepBody(t, client, bus.KeptRoleSubject("another"), fmt.Sprintf(`{"copy":%d}`, i))
+	}
+	keepBody(t, client, lane, `{"copy":"waiting"}`)
+	keepBody(t, client, lane, `{"copy":"newest"}`)
+	end, leader, err := client.NewestKeptPosition(ctx)
+	if err != nil {
+		t.Fatalf("read the newest kept message: %v", err)
+	}
+	next := testnats.Connect(t, url)
+	t.Cleanup(next.Close)
+	answered := "test.next-leader." + id.New()
+	testnats.RespondOn(t, next, answered, fmt.Sprintf(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":%q},"total":1,"state":{"messages":%d,"last_seq":%d,"subjects":{%q:3}},"cluster":{"name":"cluster","leader":"the next one"}}`, bus.Stream, end.Sequence, end.Sequence, lane))
+	infos.Misdirect(ofTheSearchItself, underTheNext, answered)
+
+	stored, kept, err := client.NextKeptMessageWithin(ctx, lane, ended, bus.KeptSearch{After: ended, Through: end.Sequence, Witness: end, Leader: leader}, 1, math.MaxUint64)
+
+	if !errors.Is(err, bus.ErrKeptSearchFar) || kept != (bus.KeptSearch{}) {
+		t.Errorf("a search whose leader changed after it had to go alone answered the message at %d (%v) with the progress %+v, want bus.ErrKeptSearchFar and none: a walk under the next leader can find it", stored.Sequence, err, kept)
+	}
+	if asked := infos.Sent(); asked != ofTheSearchItself+underTheNext {
+		t.Errorf("the search asked %d times who leads the stream, want %d: once as it began, once at its find, and once as it began again", asked, ofTheSearchItself+underTheNext)
+	}
+}
+
+type keptSearchHeld struct {
+	client *bus.Client
+	relay  *testnats.UnansweredRelay
+	kept   uint64
+}
+
+func startKeptSearches(t *testing.T, options ...bus.ConnectOption) *keptSearchHeld {
+	t.Helper()
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream)
+	client, err := bus.ConnectOwningStream([]string{relay.URL()}, append([]bus.ConnectOption{bus.WithClock(clocktest.New(time.Now())),
+		bus.WithKeepInterval(time.Hour), bus.WithStreamSubjectsRefresh(time.Hour)}, options...)...)
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return &keptSearchHeld{client: client, relay: relay, kept: keepBody(t, client, bus.KeptRoleSubject(nextKeptRole), `{"kept":true}`)}
+}
+
+func (h *keptSearchHeld) search(ctx context.Context) error {
+	stored, err := h.client.NextKeptOfAnyRole(ctx, 1)
+	if err == nil && stored.Sequence != h.kept {
+		return fmt.Errorf("the search found the message at %d, want the one at %d", stored.Sequence, h.kept)
+	}
+	return err
+}
+
+func (h *keptSearchHeld) hold(t *testing.T, ctx context.Context) (answer func(), ended <-chan error) {
+	t.Helper()
+	held := make(chan struct{})
+	answer = sync.OnceFunc(func() { close(held) })
+	t.Cleanup(answer)
+	h.relay.HoldNext(held)
+	searched := make(chan error, 1)
+	go func() { searched <- h.search(ctx) }()
+	h.awaitSent(t)
+	return answer, searched
+}
+
+func (h *keptSearchHeld) awaitSent(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the held search to reach the relay", func() (int, bool) {
+		sent := h.relay.Sent()
+		return sent, sent == 1
+	})
+}
+
+func (h *keptSearchHeld) requireAnotherToWait(t *testing.T, ctx context.Context) {
+	t.Helper()
+	waits, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := h.search(waits); !errors.Is(err, context.DeadlineExceeded) || h.relay.Sent() != 1 {
+		t.Errorf("with the first search unanswered another one ended with %v and %d were sent, want it to wait until its context ended, unsent", err, h.relay.Sent())
+	}
+}
+
+func TestSearchesOfTheKeptMessagesTakeTurnsOnlyWhereTheClientSaysSo(t *testing.T) {
+	t.Parallel()
+	for _, inTurn := range []bool{true, false} {
+		t.Run(fmt.Sprintf("in turn %t", inTurn), func(t *testing.T) {
+			t.Parallel()
+			var options []bus.ConnectOption
+			if inTurn {
+				options = append(options, bus.WithKeptSearchesInTurn())
+			}
+			searches := startKeptSearches(t, options...)
+			ctx := testwait.Context(t)
+			answer, first := searches.hold(t, ctx)
+
+			if inTurn {
+				searches.requireAnotherToWait(t, ctx)
+			} else if err := searches.search(ctx); err != nil || searches.relay.Sent() != 2 {
+				t.Errorf("with the first search unanswered the second one ended with %v and %d were sent, want it answered beside the first", err, searches.relay.Sent())
+			}
+
+			answer()
+			if err := testwait.Receive(t, "the first search to end once it is answered", first); err != nil {
+				t.Fatalf("the first search: %v", err)
+			}
+			if err := searches.search(ctx); err != nil {
+				t.Errorf("the search after both: %v", err)
+			}
+		})
+	}
+}
+
+func TestASearchKeepsItsTurnUntilItsAnswerThoughItsCallerHasLeft(t *testing.T) {
+	t.Parallel()
+	searches := startKeptSearches(t, bus.WithKeptSearchesInTurn())
+	ctx := testwait.Context(t)
+	leaves, leave := context.WithCancel(ctx)
+	answer, first := searches.hold(t, leaves)
+	leave()
+	if err := testwait.Receive(t, "the first search to end with its caller", first); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the search whose caller left ended with %v, want context.Canceled", err)
+	}
+
+	searches.requireAnotherToWait(t, ctx)
+
+	answer()
+	if err := searches.search(ctx); err != nil {
+		t.Errorf("the search after the server's answer to the first: %v", err)
+	}
+}
+
+func TestASearchLostWithItsConnectionKeepsItsTurnForTheTimeOfARequest(t *testing.T) {
+	t.Parallel()
+	searches := startKeptSearches(t, bus.WithKeptSearchesInTurn())
+	ctx := testwait.Context(t)
+	_, first := searches.hold(t, ctx)
+	searches.relay.Drop()
+	if err := testwait.Receive(t, "the first search to end with its connection", first); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+		t.Fatalf("the search whose connection was lost ended with %v, want bus.ErrRequestLostWithConnection", err)
+	}
+	if _, err := searches.client.StreamLeader(ctx); err != nil {
+		t.Fatalf("a request that takes no turn, on the next connection: %v", err)
+	}
+
+	searches.requireAnotherToWait(t, ctx)
+
+	if err := searches.search(ctx); err != nil {
+		t.Errorf("the search after the time that the lost one may take: %v", err)
+	}
+}
+
+func TestASearchThatWaitsForItsTurnLetsGoWithItsConnection(t *testing.T) {
+	t.Parallel()
+	const turn, soon = time.Hour, 10 * time.Second
+	searches := startKeptSearches(t, bus.WithRequestWait(turn), bus.WithKeptSearchesInTurn())
+	ctx := testwait.Context(t)
+	searches.hold(t, ctx)
+	waiting := make(chan error, 1)
+	go func() { waiting <- searches.search(bus.WithLockHeld(ctx)) }()
+	testwait.Quiet(t, "the second search's end", waiting, 250*time.Millisecond,
+		"the second search waits for the turn of the first, which no state shows, and synctest does not reach a NATS connection outside its bubble")
+
+	searches.relay.Cut()
+
+	err, ended := testwait.Within(waiting, soon)
+	if !ended || !errors.Is(err, bus.ErrRequestLostWithConnection) || !bus.RequestUnsent(err) {
+		t.Errorf("%s after its connection went, a search that waited for its turn under a lock had ended: %t, with %v; want it ended, unsent, with bus.ErrRequestLostWithConnection", soon, ended, err)
+	}
+}
+
+func TestASearchInTurnIsSentOnceHoweverLongTheServerTakes(t *testing.T) {
+	t.Parallel()
+	const past = 5*time.Second + time.Second/2
+	searches := startKeptSearches(t, bus.WithClock(clock.Real()), bus.WithKeptSearchesInTurn())
+	answer, first := searches.hold(t, testwait.Context(t))
+
+	if ended, early := testwait.Within(first, past); early {
+		t.Fatalf("the unanswered search ended with %v within %s, want it to wait", ended, past)
+	}
+	if sent := searches.relay.Sent(); sent != 1 {
+		t.Errorf("%s after a search went out %d were sent, want one: the server runs each", past, sent)
+	}
+	answer()
+	if err := testwait.Receive(t, "the search to end once it is answered", first); err != nil {
+		t.Errorf("the search answered after %s: %v", past, err)
+	}
+}
+
+func TestTheWaitForATurnCountsInNoSearchsOwnLimit(t *testing.T) {
+	t.Parallel()
+	const limit, held = 4 * time.Second, 5 * time.Second / 2
+	searches := startKeptSearches(t, bus.WithRequestWait(limit), bus.WithKeptSearchesInTurn())
+	ctx := testwait.Context(t)
+	answer, first := searches.hold(t, ctx)
+	waiting := make(chan error, 1)
+	go func() { waiting <- searches.search(context.WithoutCancel(ctx)) }()
+	if err, early := testwait.Within(waiting, held); early {
+		t.Fatalf("with the first search unanswered another one ended with %v, want it to wait", err)
+	}
+	second := make(chan struct{})
+	searches.relay.HoldNext(second)
+	answer()
+	if err := testwait.Receive(t, "the first search to end once it is answered", first); err != nil {
+		t.Fatalf("the first search: %v", err)
+	}
+	searches.awaitSent(t)
+	if err, early := testwait.Within(waiting, held); early {
+		t.Fatalf("a search with no deadline ended with %v once it had waited %s for its turn and less than its limit of %s for its answer, want it to wait on", err, held, limit)
+	}
+	close(second)
+	if err := testwait.Receive(t, "the search with no deadline to end", waiting); err != nil {
+		t.Errorf("a search with no deadline ended with %v after it waited past its limit of %s for its turn and its answer together, want it answered: the limit begins with the turn", err, limit)
 	}
 }

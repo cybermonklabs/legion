@@ -240,10 +240,7 @@ func openDocsAccessFields(line string) (map[string]string, error) {
 		}
 		line = text
 	}
-	if !isJSONLine(line) {
-		return openDocsParseLogfmt(line), nil
-	}
-	return jsonFields(line)
+	return looseLineFields(line)
 }
 
 func openDocsSocketToExtract(s openDocsSocket, rawTS string) openDocsExtractLine {

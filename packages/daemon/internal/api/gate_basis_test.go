@@ -691,48 +691,53 @@ func checkGateRegistrationDispatchReads(t *testing.T) {
 	const (
 		ancestor       = "ACME-1"
 		rootIssue      = "GET /api/v2/issues/LEGION-208?exclude=artifacts"
-		unscopedRoot   = "GET /api/v2/issues/LEGION-208"
 		ancestorIssue  = "GET /api/v2/issues/ACME-1?exclude=artifacts"
-		rootApproval   = "GET /api/v1/artifacts/" + rSpec
-		basisApproval  = "GET /api/v1/artifacts/" + pSpec
-		rootReviews    = rootApproval + "/reviews"
-		basisReviews   = basisApproval + "/reviews"
-		basisBlocks    = basisApproval + "/versions/2?blocks=true"
-		rootBlocks     = rootApproval + "/versions/4?blocks=true"
-		criteriaBlocks = "GET /api/v1/artifacts/" + rVerification + "/versions/1?blocks=true"
-		artifactList   = "GET /api/v1/issues/LEGION-208/artifacts"
+		rootApproval   = "GET /api/v2/artifacts/" + rSpec
+		basisApproval  = "GET /api/v2/artifacts/" + pSpec
+		rootReviews    = rootApproval + "/reviews?limit=200&offset=0"
+		basisReviews   = basisApproval + "/reviews?limit=200&offset=0"
+		basisBlocks    = basisApproval + "/versions/2?include=blocks"
+		rootBlocks     = rootApproval + "/versions/4?include=blocks"
+		criteriaBlocks = "GET /api/v2/artifacts/" + rVerification + "/versions/1?include=blocks"
+		artifactRoute  = "GET /api/v2/issues/LEGION-208/artifacts"
+		artifactList   = artifactRoute + "?limit=200&offset=0"
 		bodyMarker     = "SYNTHETIC-TEST-CREDENTIAL-review-body"
-		codeMarker     = "SYNTHETIC_TEST_CREDENTIAL_FALLBACK_CODE"
+		codeMarker     = "SYNTHETIC_TEST_CREDENTIAL_REFUSAL_CODE"
 		invalidID      = "SYNTHETIC-TEST-CREDENTIAL-document-id"
 		invalidParent  = "SYNTHETIC-TEST-CREDENTIAL-parent-key"
 	)
 	requirements := dispatchtest.VersionBlocksFixture(t, "requirements-holding-lists.json")
 	checks := dispatchtest.VersionBlocksFixture(t, "checks-holding-lists.json")
-	const documents = `[{"id":"` + rSpec + `","kind":"doc","primary":true,"slug":"spec","versions":[{"number":4}]},` +
-		`{"id":"` + rVerification + `","kind":"doc","role":"verification","slug":"verification-md","versions":[{"number":1}]}]`
+	documents := string(dispatchtest.RawPage([]byte(`[{"id":"` + rSpec + `","kind":"doc","primary":true,"slug":"spec","latest_version":4,"version_count":4},` +
+		`{"id":"` + rVerification + `","kind":"doc","role":"verification","slug":"verification-md","latest_version":1,"version_count":1}]`)))
 	for _, row := range []struct {
-		name         string
-		onBasis      bool
-		failGET      string
-		rootFallback bool
-		artifact     string
-		version      int
-		override     map[string]string
-		requests     []string
-		diagnosis    []string
+		name        string
+		onBasis     bool
+		failGET     string
+		rootRefused bool
+		artifact    string
+		version     int
+		override    map[string]string
+		requests    []string
+		diagnosis   []string
 	}{
 		{
 			name:     "valid parent and document IDs record the view",
 			requests: []string{rootIssue, rootApproval, ancestorIssue, basisApproval, basisBlocks, artifactList, rootBlocks, criteriaBlocks},
 		},
 		{
-			name:         "issue fallback keeps the upstream refusal code out of the log",
-			rootFallback: true,
-			failGET:      rootApproval,
-			requests:     []string{rootIssue, unscopedRoot, rootApproval},
-			diagnosis:    []string{regexp.QuoteMeta(rootApproval), `\bversion 4\b`, `\b503\b`},
-			artifact:     rSpec,
-			version:      4,
+			name:        "a refused issue read keeps the upstream refusal code out of the log",
+			rootRefused: true,
+			requests:    []string{rootIssue},
+			diagnosis:   []string{regexp.QuoteMeta(rootIssue), `\b404\b`},
+		},
+		{
+			name:      "root approval fails for the requested version",
+			failGET:   rootApproval,
+			requests:  []string{rootIssue, rootApproval},
+			diagnosis: []string{regexp.QuoteMeta(rootApproval), `\bversion 4\b`, `\b503\b`},
+			artifact:  rSpec,
+			version:   4,
 		},
 		{
 			name:      "basis approval fails for the requested basis version",
@@ -784,7 +789,7 @@ func checkGateRegistrationDispatchReads(t *testing.T) {
 			name:      "the artifact list supplies an invalid document ID",
 			override:  map[string]string{artifactList: strings.Replace(documents, rSpec, invalidID, 1)},
 			requests:  []string{rootIssue, rootApproval, ancestorIssue, basisApproval, basisBlocks, artifactList},
-			diagnosis: []string{regexp.QuoteMeta(artifactList), `(?i)\b((artifact|document)[ _-]+(id|identifier)|UUID)\b`, `(?i)\b(invalid|malformed|not)\b`},
+			diagnosis: []string{regexp.QuoteMeta(artifactRoute), `(?i)\b((artifact|document)[ _-]+(id|identifier)|UUID)\b`, `(?i)\b(invalid|malformed|not)\b`},
 		},
 		{
 			name:      "an ancestor row supplies an invalid parent key",
@@ -800,7 +805,7 @@ func checkGateRegistrationDispatchReads(t *testing.T) {
 				rootApproval:  `{"issue_key":"LEGION-208","primary":true,"slug":"spec","approval":{"state":"draft","latest_version":4}}`,
 				basisApproval: `{"issue_key":"ACME-1","primary":true,"slug":"spec",` +
 					`"approval":{"state":"approved","latest_version":2,"version":2,"by":{"kind":"user","id":"alice"}}}`,
-				rootReviews:    `[]`,
+				rootReviews:    string(dispatchtest.RawPage([]byte("[]"))),
 				basisBlocks:    string(requirements),
 				rootBlocks:     `{"number":4,"markdown":"","blocks":[]}`,
 				criteriaBlocks: string(checks),
@@ -808,9 +813,6 @@ func checkGateRegistrationDispatchReads(t *testing.T) {
 			}
 			for route, body := range row.override {
 				bodies[route] = body
-			}
-			if row.rootFallback {
-				bodies[unscopedRoot] = bodies[rootIssue]
 			}
 			var mu sync.Mutex
 			var requests []string
@@ -825,9 +827,9 @@ func checkGateRegistrationDispatchReads(t *testing.T) {
 				mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
 				switch {
-				case request == rootIssue && row.rootFallback:
+				case request == rootIssue && row.rootRefused:
 					w.WriteHeader(http.StatusNotFound)
-					_, _ = w.Write([]byte(`{"code":"` + codeMarker + `","error":"the scoped issue read is not served"}`))
+					_, _ = w.Write([]byte(`{"code":"` + codeMarker + `","error":"the issue read is not served"}`))
 					return
 				case request == row.failGET:
 					w.WriteHeader(http.StatusServiceUnavailable)
@@ -842,7 +844,7 @@ func checkGateRegistrationDispatchReads(t *testing.T) {
 			})
 			var logged lockedLog
 			log := slog.New(slog.NewTextHandler(&logged, nil))
-			client := dispatch.New(httpServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", httpServer.Client().Transport), dispatch.Logs(log))
+			client := dispatch.New(httpServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", httpServer.Client().Transport))
 			h, facts, _ := newArchitectHarnessGating(t, []record.DesignStep{record.DesignStepSpec}, nil, nil, func(opts *Options) {
 				opts.Dispatch, opts.Log = client, log
 			})
@@ -866,16 +868,8 @@ func checkGateRegistrationDispatchReads(t *testing.T) {
 			if row.diagnosis != nil {
 				refusal := refused(t, answer, http.StatusBadGateway, "DISPATCH_FAILED")
 				warnings := logged.lines("level=WARN")
-				wantWarnings := 1
-				if row.rootFallback {
-					wantWarnings++
-					if len(warnings) > 0 && (!strings.Contains(warnings[0], rootIssue+": HTTP 404") ||
-						!strings.Contains(warnings[0], `next_read="`+unscopedRoot+`"`)) {
-						t.Errorf("fallback warning = %q, want the failed GET and status and the next GET", warnings[0])
-					}
-				}
-				if len(warnings) != wantWarnings {
-					t.Errorf("Dispatch warnings = %d, want %d", len(warnings), wantWarnings)
+				if len(warnings) != 1 {
+					t.Errorf("Dispatch warnings = %d, want 1", len(warnings))
 				}
 				for _, pattern := range append([]string{`\bregister_gate\b`}, row.diagnosis...) {
 					diagnostic := regexp.MustCompile(pattern)
@@ -1037,7 +1031,7 @@ type versionAnswer struct {
 
 func servedBlocks(t *testing.T, answer versionAnswer, artifactID string, version int) ([]dispatch.DocumentBlock, error) {
 	t.Helper()
-	path := "/api/v1/artifacts/" + artifactID + "/versions/" + strconv.Itoa(version)
+	path := "/api/v2/artifacts/" + artifactID + "/versions/" + strconv.Itoa(version)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != path {
 			t.Errorf("request = %s %s, want the one read GET %s", r.Method, r.URL.RequestURI(), path)

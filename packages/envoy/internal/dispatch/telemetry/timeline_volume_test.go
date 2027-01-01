@@ -3,7 +3,6 @@ package telemetry_test
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,7 +32,7 @@ func TestTimelineRefreshKeepsFullBatchMemoryBounded(t *testing.T) {
 }
 
 // TestTheTimelineReadsOneIssueInUnderASecond runs in parts (readsOneIssueParts), in their order, on
-// one store: each part goes on from the store the part before it left (readsOneIssueAt), so each of
+// one store: each part goes on from the store the part before it left (runCasePart), so each of
 // the case's writes, refreshes and checks runs once, as in one case.
 func TestTheTimelineReadsOneIssueInUnderASecondSeeds(t *testing.T) { runReadsOneIssue(t) }
 
@@ -71,10 +70,7 @@ type readsOneIssue struct {
 }
 
 // readsOneIssueParts are the case's parts, in their order, by test name.
-var readsOneIssueParts = []struct {
-	name string
-	run  func(*readsOneIssue)
-}{
+var readsOneIssueParts = []casePart[*readsOneIssue]{
 	{"TestTheTimelineReadsOneIssueInUnderASecondSeeds", (*readsOneIssue).seeds},
 	{"TestTheTimelineReadsOneIssueInUnderASecondStoresTheFirstBatches", (*readsOneIssue).storesTheFirstBatches},
 	{"TestTheTimelineReadsOneIssueInUnderASecondStoresEveryIssue", (*readsOneIssue).storesEveryIssue},
@@ -84,60 +80,18 @@ var readsOneIssueParts = []struct {
 	{"TestTheTimelineReadsOneIssueInUnderASecondReadsWindowsAndPulls", (*readsOneIssue).readsWindowsAndPulls},
 }
 
-// readsOneIssueLeft is the part of TestTheTimelineReadsOneIssueInUnderASecond that ran last in
-// this test binary and passed, the index of the part after it, and how many stores the binary had
-// started then: that part goes on from its store, unless another test has started a store since,
-// which resets the same servers and takes that store away.
-var readsOneIssueLeft struct {
-	v      *readsOneIssue
-	next   int
-	stores uint64
-}
+var readsOneIssueLeft partsLeft[*readsOneIssue]
 
-// runReadsOneIssue runs the part of readsOneIssueParts the test names, and leaves its store to the
-// next part if it passed.
 func runReadsOneIssue(t *testing.T) {
 	t.Helper()
-	at := slices.IndexFunc(readsOneIssueParts, func(part struct {
-		name string
-		run  func(*readsOneIssue)
-	}) bool {
-		return part.name == t.Name()
-	})
-	if at < 0 {
-		t.Fatalf("readsOneIssueParts holds no part %s", t.Name())
-	}
-	v := readsOneIssueAt(t, at)
-	readsOneIssueParts[at].run(v)
-	if !t.Failed() {
-		readsOneIssueLeft.v, readsOneIssueLeft.next = v, at+1
-		readsOneIssueLeft.stores = telemetrytest.StoresStarted()
-	}
-}
-
-// readsOneIssueAt gives the part at index at of readsOneIssueParts. Where the part before it
-// passed in this test binary and no test has started a store since, the part goes on from the
-// store that part left. Otherwise, as when a part runs alone or another case took the servers, it
-// first runs the parts before it, with their checks.
-func readsOneIssueAt(t *testing.T, at int) *readsOneIssue {
-	t.Helper()
-	left := readsOneIssueLeft
-	readsOneIssueLeft.v = nil
-	if left.v != nil && left.next == at && left.stores == telemetrytest.StoresStarted() {
-		began := time.Now()
-		left.v.t = t
-		left.v.store.Continue(t)
-		t.Logf("went on from the store the part before it left in %s", time.Since(began))
-		return left.v
-	}
-	v := &readsOneIssue{t: t}
-	if at > 0 {
-		t.Logf("no part before it passed in this test binary, so it runs parts 0 to %d first", at-1)
-	}
-	for _, part := range readsOneIssueParts[:at] {
-		part.run(v)
-	}
-	return v
+	runCasePart(t, &readsOneIssueLeft, readsOneIssueParts, func(t *testing.T) *readsOneIssue { return &readsOneIssue{t: t} },
+		func(t *testing.T, v *readsOneIssue) {
+			t.Helper()
+			began := time.Now()
+			v.t = t
+			v.store.Continue(t)
+			t.Logf("went on from the store the part before it left in %s", time.Since(began))
+		})
 }
 
 // seeds fills the volume store and checks the tree's reads on it.
@@ -148,7 +102,9 @@ func (v *readsOneIssue) seeds() {
 	// The parts after this one go on with this reader, which saves each of them its start.
 	store.KeepReader(t)
 	waitForVolumeMerges(t, store, "the fill's merges to end")
+	unfinished := false
 	t.Run("IssueRoots", func(t *testing.T) {
+		unfinished = true
 		const at = "2026-12-19 09:00:00"
 		const issues = "P1-%"
 		// On a store that holds its views, this first refresh starts tree_fact_rows_refresh.
@@ -193,7 +149,11 @@ func (v *readsOneIssue) seeds() {
 				t.Errorf("%s as %s read %d rows, want at most %d", bar.query, bar.login.User, read.rows, bound)
 			}
 		}
+		unfinished = false
 	})
+	if unfinished {
+		t.Fatal("the IssueRoots subtest stopped before its end, so its store is not the one the parts after this one go on from")
+	}
 }
 
 // The fill's refreshes run in two parts. With the volume's 2,001 changed issues and a batch of 250,
@@ -287,6 +247,9 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	if written != 1 {
 		t.Errorf("a refresh after one new event of TL-1 wrote %d timeline rows, want one", written)
 	}
+	if stored, live := storedAndLive(t, store); stored != live {
+		t.Errorf("TL's stored visits and segments differ from the live views' after the refresh of TL-1's one new event:\nstored %s\n  live %s", stored, live)
+	}
 	// refreshesFollowTheViews sends TL-2's visit with this same fixture, which keeps TL-1's event:
 	// its send gives the refresh an event it has already stored beside the new one, as the one
 	// case did.
@@ -322,7 +285,7 @@ FROM (SELECT arrayJoin([(mark - INTERVAL 1 MILLISECOND, 'TL-2'),
 		"INSERT INTO events.issue_timeline_rows (project, issue_key) SELECT 'TL', 'TL-1' WHERE false"); err != nil {
 		t.Fatal(err)
 	}
-	_, written := readTimelineRefreshLog(t, store, 1, 2)
+	_, written, _ := readTimelineRefreshLog(t, store, 1, 2)
 	if got := lastComputed("TL-2"); got != behind {
 		t.Errorf("a change behind the global timeline mark rewrote TL-2: computation time went from %s to %s", behind, got)
 	}
@@ -616,11 +579,10 @@ func checkTimelineVolumeFill(t *testing.T, store *telemetrytest.Store, refreshes
 		"WHERE (project, issue_key) NOT IN (SELECT project, issue_key FROM events.issue_timeline_rows FINAL)"); got != 0 {
 		t.Fatalf("%d refreshes left %d changed issues without a stored row", refreshes, got)
 	}
-	peak := refreshPeak(t, store)
+	fill, _, peak := readTimelineRefreshLog(t, store, refreshes, refreshes)
 	if peak <= 0 {
 		t.Fatalf("the query log shows a measured peak of %d bytes for the fill, want a positive peak", peak)
 	}
-	fill, _ := refreshReadCounts(t, store, refreshes)
 	t.Logf("the stored rows filled in %d refreshes, the %d after the first in %s; they read %d rows and a refresh's peak memory was %d bytes", refreshes, refreshes-1, elapsed, fill, peak)
 	if peak > refreshPeakBound {
 		t.Errorf("a refresh of the fill used %d bytes at its peak, want at most %d", peak, refreshPeakBound)
@@ -643,31 +605,32 @@ const refreshLogSinceMark = "AND query_kind = 'Insert' AND query LIKE 'INSERT IN
 
 func refreshReadCounts(t *testing.T, store *telemetrytest.Store, expected int) (readRows, writtenRows int) {
 	t.Helper()
-	return readTimelineRefreshLog(t, store, expected, expected)
+	readRows, writtenRows, _ = readTimelineRefreshLog(t, store, expected, expected)
+	return readRows, writtenRows
 }
 
-func readTimelineRefreshLog(t *testing.T, store *telemetrytest.Store, expectedRefreshes, expectedInserts int) (readRows, writtenRows int) {
+func readTimelineRefreshLog(t *testing.T, store *telemetrytest.Store, expectedRefreshes, expectedInserts int) (readRows, writtenRows, peak int) {
 	t.Helper()
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
-	result := store.Query(t, telemetrytest.Admin, "SELECT count(), "+
-		"countIf(client_name = 'refreshable materialized view' AND query LIKE 'INSERT INTO events.issue_timeline_rows (%'), "+
-		"sum(read_rows), sum(written_rows) FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark)
+	store.FlushLogs(t)
+	result := store.Query(t, telemetrytest.Admin, "SELECT countIf(type = 'QueryFinish'), "+
+		"countIf(type = 'QueryFinish' AND client_name = 'refreshable materialized view' AND query LIKE 'INSERT INTO events.issue_timeline_rows (%'), "+
+		"sumIf(read_rows, type = 'QueryFinish'), sumIf(written_rows, type = 'QueryFinish'), max(memory_usage) "+
+		"FROM system.query_log WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing') "+refreshLogSinceMark)
 	fields := strings.Split(result, "\t")
-	if len(fields) != 4 || fields[1] != strconv.Itoa(expectedRefreshes) {
-		t.Fatalf("UNKNOWN: the query log returned %q (inserts, refresh inserts, read rows, written rows), want %d completed timeline refresh inserts", result, expectedRefreshes)
+	if len(fields) != 5 || fields[1] != strconv.Itoa(expectedRefreshes) {
+		t.Fatalf("UNKNOWN: the query log returned %q (inserts, refresh inserts, read rows, written rows, peak memory), want %d completed timeline refresh inserts", result, expectedRefreshes)
 	}
 	if fields[0] != strconv.Itoa(expectedInserts) {
 		t.Fatalf("the query log holds %s timeline inserts, want %d (%d completed refresh inserts)", fields[0], expectedInserts, expectedRefreshes)
 	}
 	readRows, readErr := strconv.Atoi(fields[2])
 	writtenRows, writeErr := strconv.Atoi(fields[3])
-	if readErr != nil || writeErr != nil {
-		t.Fatalf("UNKNOWN: cannot read the timeline refresh row counts from %q", result)
+	peak, peakErr := strconv.Atoi(fields[4])
+	if readErr != nil || writeErr != nil || peakErr != nil {
+		t.Fatalf("UNKNOWN: cannot read the timeline refresh row counts and peak memory from %q", result)
 	}
 	markRefreshReads(t, store)
-	return readRows, writtenRows
+	return readRows, writtenRows, peak
 }
 
 func markRefreshReads(t *testing.T, store *telemetrytest.Store) {
@@ -677,9 +640,7 @@ func markRefreshReads(t *testing.T, store *telemetrytest.Store) {
 
 func refreshPeak(t *testing.T, store *telemetrytest.Store) int {
 	t.Helper()
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing') "+refreshLogSinceMark)
 }
 

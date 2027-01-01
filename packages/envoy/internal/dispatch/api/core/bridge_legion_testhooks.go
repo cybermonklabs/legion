@@ -13,8 +13,6 @@ import (
 
 var AdmitsDelegationForTest = AdmitsDelegation
 
-var ApplyDelegationPolicyForTest = ApplyDelegationPolicy
-
 var ArtifactMetadataForTest = ArtifactMetadata
 
 type CheckStateCIFieldsForTest struct {
@@ -42,19 +40,11 @@ func DeliveryViewSpecForTest(v *deliveryView) deliveryLiveSpec { return v.spec }
 
 const KindComputationForTest = KindComputationForAPI
 
-var LoadMessageDeliveryAttemptForTest = LoadMessageDeliveryAttempt
-
-type GoingMutationKeyForTest = goingMutationKey
-
-func NewCheckStateCIForTest(f CheckStateCIFieldsForTest) *CheckStateCI {
-	return &CheckStateCI{Ci: f.Ci, Result: f.Result}
-}
+type GoingMutationKeyForTest = GoingMutationKey
 
 var ReadTaskPlanHolderForTest = ReadTaskPlanHolder
 
 const ReportSessionRefusalForTest = reportSessionRefusal
-
-var TaskDependencyContextForTest = TaskDependencyContext
 
 const TelemetryNotConfiguredForTest = telemetryNotConfigured
 
@@ -64,4 +54,9 @@ const ViewReadsLegionForTest = viewReadsLegion
 
 var VisibleArtifactAttributionForTest = VisibleArtifactAttribution
 
+const RaiseOutcomeInputForTest = raiseOutcomeInput
+
 const RaiseOutcomeRefusedForTest = raiseOutcomeRefused
+
+// What the tests of legion alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.

@@ -7,10 +7,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -72,10 +72,10 @@ func requireOwnAgentReplyReadMarks(t *testing.T, f *testserver.OwnDismissFixture
 	apitest.RequireOwnWriteStatus(t, followed, http.StatusCreated)
 	second := apitest.DecodeBody[model.Message](t, followed)
 	otherRoot, otherReply := apitest.AgentThread(t, f.Handler, "btw", "Can you check the canary too?", "Still checking.")
-	state := func() core.UserAgentStateForTest {
-		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/me/agents/state", nil, "alice")
+	state := func() apiMoveInbox.UserAgentStateForTest {
+		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v2/me/marks/agent/s1", nil, "alice")
 		apitest.RequireOwnWriteStatus(t, response, http.StatusOK)
-		return apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, response)["s1"]
+		return apitest.DecodeBody[apiMoveInbox.UserAgentStateForTest](t, response)
 	}
 	before := state()
 	if before.ReadThrough != nil || before.UnreadReplies < 3 {
@@ -116,18 +116,18 @@ func requireOwnAgentReplyReadMarks(t *testing.T, f *testserver.OwnDismissFixture
 func requireOwnDismissalClears(t *testing.T) {
 	t.Helper()
 	f := testserver.NewOwnDismissFixture(t)
-	ask := f.CreateAsk(t, "bob", "v1")
+	ask := f.CreateAsk(t, "bob", "v2")
 	apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{"body": "Do we keep the flag?", "ask_id": ask.ID}, "alice")
 	apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{"body": "One release more.", "ask_id": ask.ID}, "carol")
 	f.RequireInboxThread(t, ask.ID)
 	apitest.AnswerAskForChange(t, f.Handler, ask.ID, "alice", "Ship", nil)
 	testserver.RequireOwnDismissal(t, f, f.AnsweredWrite(t, ask.ID))
-	if changed := testserver.DismissRows(t, f.Handler, f.Database, "carol", api.InboxDismissReplyPrefixForTest+ask.ID); changed != 1 {
+	if changed := testserver.DismissRows(t, f.Handler, f.Database, "carol", apiMoveInbox.InboxDismissReplyPrefixForTest+ask.ID); changed != 1 {
 		t.Fatalf("carol's dismissal changed %d threads, want 1", changed)
 	}
 	root, _ := apitest.AgentThread(t, f.Handler, "btw", "Can you look at the build?", "Looking now.")
 	f.RequireInboxThread(t, root.ID)
-	if changed := testserver.DismissRows(t, f.Handler, f.Database, "alice", api.InboxDismissAgentPrefixForTest+root.ID); changed != 1 {
+	if changed := testserver.DismissRows(t, f.Handler, f.Database, "alice", apiMoveInbox.InboxDismissAgentPrefixForTest+root.ID); changed != 1 {
 		t.Fatalf("alice's dismissal of her Agent row changed %d threads, want 1", changed)
 	}
 	agent := apitest.OwnWrite{Person: "alice", RootID: root.ID, Agent: true}
@@ -187,7 +187,7 @@ func TestAnOwnWriteOnAThreadTheInboxDoesNotListWritesNoDismissal(t *testing.T) {
 		own  func(*testing.T) (rootID, commentsPath, replyField string)
 	}{
 		{"answer", func(t *testing.T) (string, string, string) {
-			ask := f.CreateAsk(t, "bob", "v1")
+			ask := f.CreateAsk(t, "bob", "v2")
 			apitest.AnswerAskForChange(t, f.Handler, ask.ID, "alice", "Ship", nil)
 			return ask.ID, path, "ask_id"
 		}},
@@ -209,7 +209,7 @@ func TestAnOwnWriteOnAThreadTheInboxDoesNotListWritesNoDismissal(t *testing.T) {
 			root, comments, replyField := test.own(t)
 			written := apitest.OwnWrite{Person: "alice", RootID: root}
 			testserver.RequireNoOwnDismissal(t, f, written)
-			if slices.Contains(apitest.ThreadsInState(t, f.Handler, "alice", api.MyRepliesStateInboxForTest), root) {
+			if slices.Contains(apitest.ThreadsInState(t, f.Handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest), root) {
 				t.Errorf("alice's Inbox lists %s before someone else replied", root)
 			}
 			apitest.OwnDismissComment(t, f.Handler, comments, map[string]any{"body": "Thanks.", replyField: root}, "bob")

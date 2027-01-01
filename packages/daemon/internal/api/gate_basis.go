@@ -124,9 +124,9 @@ func (s *server) gateAncestors(ctx context.Context, root dispatch.Issue, visit f
 	for parent := root.Parent; parent != nil && *parent != "" && !seen[*parent]; {
 		key := *parent
 		seen[key] = true
-		above, path, err := dispatch.ReadIssueRowWithPath(ctx, s.dispatch, key)
+		above, err := s.dispatch.IssueRow(ctx, key)
 		if err == nil {
-			err = registrationIssueReadError(above, path)
+			err = registrationIssueReadError(above, dispatch.IssueRowPath(key))
 		}
 		if err != nil {
 			return &readFailure{what: key, err: err}
@@ -307,8 +307,8 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	}
 
 	session := ""
-	if machine, holds := s.claimHolds(grant); holds {
-		session = machine.Claim().Session
+	if held, holds := s.claimHolds(grant); holds {
+		session = held.Session
 	}
 	basis := &record.GateBasis{Issue: ancestor.Key, ArtifactID: basisID, Version: req.BasisVersion, Reason: req.Reason, Session: session}
 	switch {
@@ -466,8 +466,8 @@ type viewBasis struct {
 type viewRefusal struct{ code, message string }
 
 type viewDocument struct {
-	artifact dispatch.Artifact
-	blocks   []dispatch.DocumentBlock
+	dispatch.Artifact
+	blocks []dispatch.DocumentBlock
 }
 
 func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]string, *viewRefusal, error) {
@@ -477,7 +477,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 	}
 	var documents []viewDocument
 	for _, artifact := range artifacts {
-		if !artifact.Document() || artifact.LatestVersion < 1 {
+		if !artifact.Document() || artifact.LatestVersion == 0 {
 			continue
 		}
 		if !validUUID(artifact.ID) {
@@ -489,7 +489,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 			return nil, nil, &readFailure{what: versionNamed(root, artifact.ID, artifact.LatestVersion),
 				err: err, artifact: artifact.ID, version: artifact.LatestVersion}
 		}
-		documents = append(documents, viewDocument{artifact: artifact, blocks: blocks})
+		documents = append(documents, viewDocument{Artifact: artifact, blocks: blocks})
 	}
 	refuse := func(code, format string, args ...any) ([]string, *viewRefusal, error) {
 		return nil, &viewRefusal{code: code, message: fmt.Sprintf(format, args...)}, nil
@@ -497,7 +497,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 
 	verification := -1
 	for index, document := range documents {
-		part := documentPart(document.artifact)
+		part := documentPart(document.Artifact)
 		if part == record.DesignStepCriteria && verification < 0 {
 			verification = index
 		}
@@ -507,7 +507,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		for _, block := range document.blocks {
 			if block.Type == dispatch.RequirementBlockType {
 				return refuse("VIEW_HOLDS_REQUIREMENT", "%s holds requirement block %s; a view on %s holds no requirement of its own, so serve %s's requirements from the Verification document's checks and send a requirement %s does not state to the architect that owns %s",
-					documentNamed(root, document.artifact), block.ID, basis.issue, basis.issue, basis.issue, basis.issue)
+					documentNamed(root, document), block.ID, basis.issue, basis.issue, basis.issue, basis.issue)
 			}
 		}
 	}
@@ -523,7 +523,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 	}
 	if len(checks) == 0 {
 		return refuse("VIEW_NO_CHECK", "%s holds no check block; a view holds at least one check, each serving a requirement block of %s's primary document",
-			documentNamed(root, documents[verification].artifact), basis.issue)
+			documentNamed(root, documents[verification]), basis.issue)
 	}
 	for index, document := range documents {
 		if index == verification {
@@ -532,7 +532,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		for _, block := range document.blocks {
 			if block.Type == record.CheckBlockType {
 				return refuse("VIEW_CHECK_OUTSIDE_VERIFICATION", "%s holds check block %s; a result is recorded only against a check of the Verification document, so a view keeps every check there",
-					documentNamed(root, document.artifact), block.ID)
+					documentNamed(root, document), block.ID)
 			}
 		}
 	}
@@ -542,13 +542,13 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		refs := strings.Fields(check.Attributes[servesAttribute])
 		if len(refs) == 0 {
 			return refuse("VIEW_CHECK_SERVES_NOTHING", "check %s of %s serves no block; each check of a view serves a requirement block of %s's primary document at version %d",
-				check.ID, documentNamed(root, documents[verification].artifact), basis.issue, basis.version)
+				check.ID, documentNamed(root, documents[verification]), basis.issue, basis.version)
 		}
 		for _, ref := range refs {
 			unpinned := blockref.Unpinned(ref)
 			if !strings.HasPrefix(unpinned, primary) || !slices.Contains(basis.requirements, blockref.ID(ref)) {
 				return refuse("VIEW_SERVES_OUTSIDE_BASIS", "check %s of %s serves %s, which is no requirement block of %s's primary document at version %d (it marks %s); each block a view's check serves is one of those",
-					check.ID, documentNamed(root, documents[verification].artifact), ref, basis.issue, basis.version, strings.Join(basis.requirements, ", "))
+					check.ID, documentNamed(root, documents[verification]), ref, basis.issue, basis.version, strings.Join(basis.requirements, ", "))
 			}
 			if pinned := unpinned + "@v" + strconv.Itoa(basis.version); !slices.Contains(serves, pinned) {
 				serves = append(serves, pinned)
@@ -567,12 +567,12 @@ func documentPart(artifact dispatch.Artifact) record.DesignStep {
 	return ""
 }
 
-func documentNamed(issue string, artifact dispatch.Artifact) string {
+func documentNamed(issue string, document viewDocument) string {
 	part := "document"
-	if step := documentPart(artifact); step != "" {
+	if step := documentPart(document.Artifact); step != "" {
 		part = step.Document()
 	}
-	return fmt.Sprintf("%s's %s %s at version %d", issue, part, artifact.Slug, artifact.LatestVersion)
+	return fmt.Sprintf("%s's %s %s at version %d", issue, part, document.Slug, document.LatestVersion)
 }
 
 func chainNames(root dispatch.Issue, chain []dispatch.Issue) string {

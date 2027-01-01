@@ -58,10 +58,6 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			_, _, err := service.heldTree(ctx, artifactID)
 			return err
 		}},
-		{"quote's block", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, err := service.BlockForQuote(ctx, artifactID, "before")
-			return err
-		}},
 		{"suggestion kind", func(ctx context.Context, service *Service, artifactID, _ string) error {
 			_, err := service.SuggestionKind(ctx, artifactID, "absent")
 			return allowing(err, ErrAnchorMissing)
@@ -84,7 +80,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			defer ledger.Discard()
 			_, err = service.prevalidateLiveOperations(joined, tx, artifactID, []model.EditOp{
 				{Op: "delete_row", Block: headingID, Index: json.RawMessage("1")},
-			}, nil, model.Actor{}, notInTransaction)
+			}, &model.EditPrecondition{}, model.Actor{}, notInTransaction)
 			if err == nil {
 				return errors.New("deleting a heading's row was not refused")
 			}

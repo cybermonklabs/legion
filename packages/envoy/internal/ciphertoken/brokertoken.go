@@ -94,25 +94,21 @@ type Caller struct {
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
 	// answers ErrStandingLapsed (Exhausted).
-	NotHeldUntil    time.Time
-	ApproveOnly     bool
-	Delegated       bool
-	ActingSession   string
-	DeploysOnly     bool
-	Approve         bool
-	Cut             time.Time
-	LegionStatus    bool
-	IssueCreate     bool
-	StoredPath      string
-	StoredPathPlace *int64
-	PathProblem     string
-	PathInstall     string
-	ListDiffers     string
-	// SessionUse is what the token stores of the use of Session that it was issued for
-	// (Introspection.SessionUse), and the caller's own copy. It says nothing of what the caller may
-	// do: Person and ProjectScope can spell the same facts otherwise. It is nil where the broker sent
-	// none, and where it sent one that is not this token's.
-	SessionUse *oauthwire.SessionUse `json:"-"`
+	NotHeldUntil      time.Time
+	ApproveOnly       bool
+	Delegated         bool
+	PriorRegistration *oauthwire.PriorRegistration
+	ActingSession     string
+	DeploysOnly       bool
+	Approve           bool
+	Cut               time.Time
+	LegionStatus      bool
+	IssueCreate       bool
+	StoredPath        string
+	StoredPathPlace   *int64
+	PathProblem       string
+	PathInstall       string
+	ListDiffers       string
 
 	IssuedProjects    []string
 	ProjectsCheckedAt int64
@@ -382,6 +378,7 @@ func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, 
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
+	caller.KeyThumbprint = kept.answer.Thumbprint
 	return caller, v.began.Add(kept.deadline), nil
 }
 

@@ -105,21 +105,6 @@ export function CorrectTitle({
     <TitleForm
       busyLabel="Saving…"
       formLabel="Correct title"
-      idle={
-        <Button
-          data-acts-at-once=""
-          onClick={
-            heldPress(false, () => {
-              setTitle(artifact.name);
-              setCorrecting(true);
-            }).onClick
-          }
-          refused={refusal ?? undefined}
-          variant="secondary-compact"
-        >
-          Correct title
-        </Button>
-      }
       onCancel={() => {
         setCorrecting(false);
         setTitle(artifact.name);
@@ -132,7 +117,21 @@ export function CorrectTitle({
       refusal={refusal}
       submitLabel="Save"
       title={title}
-    />
+    >
+      <Button
+        data-acts-at-once=""
+        onClick={
+          heldPress(false, () => {
+            setTitle(artifact.name);
+            setCorrecting(true);
+          }).onClick
+        }
+        refused={refusal ?? undefined}
+        variant="secondary-compact"
+      >
+        Correct title
+      </Button>
+    </TitleForm>
   );
 }
 
@@ -207,7 +206,6 @@ export function RemoveDocument({
       )}
       {confirming ? (
         <ConfirmDialog
-          body={REMOVAL_IS_PERMANENT}
           busyLabel={busy}
           confirmLabel="Delete"
           onCancel={() => setConfirming(false)}
@@ -216,7 +214,9 @@ export function RemoveDocument({
           }
           problem={problem}
           title={`Delete ${artifact.name}?`}
-        />
+        >
+          {REMOVAL_IS_PERMANENT}
+        </ConfirmDialog>
       ) : null}
     </div>
   );
