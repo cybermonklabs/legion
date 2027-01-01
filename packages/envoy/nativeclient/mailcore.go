@@ -114,6 +114,9 @@ func (c *mailCore) listed(number uint64, a *native.SessionCallAnswer[native.Sess
 		switch r := a.Result; r.Status {
 		case native.SessionListStatusStored:
 			c.lost.isStored(c.list.answers, r.List.SessionListBase, c.projects, now)
+			if anyIsTaken(r.Replaced) {
+				c.box.awaitsOthers()
+			}
 		case native.SessionListStatusChanged:
 			c.lost.isChanged(c.list.answers, r.List.SessionListBase, r.Lacks, c.projects, r.ContextID == c.context, now)
 		case native.SessionListStatusNoList:
