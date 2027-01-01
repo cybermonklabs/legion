@@ -8,7 +8,10 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 The loop answers the listener's verify and read requests, in both serving modes ([CI lane controls](/legion/dispatch/server/ci-lane/)).
 It runs in a Dispatch process that has NATS, a GitHub App key and the `worker` role.
-No Dispatch process reads the CI of open heads from GitHub on a timer: where no webhook, request or [CI backfill](/legion/dispatch/server/ci-backfill/) brings a result, the listener's record stays without it.
+No Dispatch process reads the CI of every open head from GitHub on a timer.
+The merge window's readiness sweep asks every 5 minutes for the checks of its merge candidates alone, and writes none of them to the listener's record.
+So where no webhook, request or [CI backfill](/legion/dispatch/server/ci-backfill/) brings a result, that record stays without it.
+The record of a commit ends 7 days after its last write, and then only a new CI run at the commit brings one back.
 
 - **A head that its pull request may have left.**
   Dispatch's stored pull request row does not prove that a commit is still the pull request's head, because the row can lag GitHub.

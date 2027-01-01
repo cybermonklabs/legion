@@ -1195,6 +1195,7 @@ its first reading, and after GitHub no longer has the repository it read before.
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
   intake), `results` (results reads, including check-run listings only in legacy serving),
   `proxy` (the GitHub proxy), `api` (every other route of the API) and `rate_reading` (the reading itself).
+  `ci_compare` (the [comparison](/legion/dispatch/server/ci-backfill/#comparing-the-record-with-github) an operator runs) is 0 on a server.
   A call without an explicit caller is grouped under `source:<function>` when Dispatch can identify the initiating function, or `UNKNOWN` otherwise.
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
   it calls with the App's own credential alone. The merge-group cancel calls with the cancel

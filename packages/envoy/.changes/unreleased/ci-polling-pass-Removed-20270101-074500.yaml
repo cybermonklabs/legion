@@ -2,11 +2,14 @@ kind: Removed
 body: |-
   Dispatch no longer runs the CI reconcile, the loop that read the CI of open heads from GitHub on a
   timer, in either CI serving mode. The CI verify loop stays: it reads only the commits that the webhook
-  listener asks for, so leave `ENVOY_CI_VERIFY` as it is. `envoy-dispatch ci-lane legacy` still restores
-  the readers of the listener's CI record, and no longer restores the CI reconcile: a result whose event
-  was lost can stay wrong there until a later event, a listener's request or a CI backfill has its commit
-  read. To poll GitHub again, run `envoy-dispatch ci-lane legacy` and then roll every Dispatch process
-  back to the release before this one. `/healthz` no longer lists `github.ci_reconcile`, the metric
+  listener asks for, so leave `ENVOY_CI_VERIFY` as it is. The way back from `ci-lane serve` now has two
+  steps: run `envoy-dispatch ci-lane legacy`, which restores the readers of the listener's CI record at
+  once, and then roll every Dispatch process back to the release before this one, which holds the CI
+  reconcile. Between the two, each check at a commit that had no CI message for 7 days reads unknown,
+  because the listener's record of it has ended. That clears with the release before, or for one commit
+  with a new CI run there, and not with a CI backfill. A result whose event was lost can also stay wrong
+  until a later event, a listener's request or a CI backfill has its commit read. The merge window's readiness sweep still asks GitHub every 5
+  minutes for the checks of its merge candidates, in both modes. `/healthz` no longer lists `github.ci_reconcile`, the metric
   `envoy_dispatch_ci_unread_undated_heads` is gone, and while the legacy readers answer
   `envoy_dispatch_ci_oldest_unread_head_seconds` has no sample. A results read asks for no whole read of
   a head any more. The lease `ci-reconcile` is gone, so a process that runs `worker` needs 50 lease

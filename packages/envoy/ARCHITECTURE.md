@@ -2273,8 +2273,10 @@ The four share one module, which pins their dependency versions, and one image; 
   A plan, step or role-holder change can change whether an absent-job result counts.
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
-- No Dispatch process reads the CI of open heads from GitHub on a timer: the CI verify (`internal/dispatch/cireconcile`) reads only the heads that a listener's verify or read request names.
+- No Dispatch process reads the CI of every open head from GitHub on a timer: the CI verify (`internal/dispatch/cireconcile`) reads only the heads that a listener's verify or read request names.
+  Only the merge window's readiness sweep asks GitHub for checks every 5 minutes, those of its merge candidates, in both serving modes.
   While `ci-lane legacy` serves, Dispatch decides by the listener's record, and a result whose event was lost can stay wrong there until a later event, a listener's request or a CI backfill has its commit read.
+  A record that has ended, 7 days after its last write (`bus.CIStateBucketMaxAge`), comes back only with a new CI run at the commit, because the listener folds a backfill's answers only into records that it holds.
   A change of the serving mode still sends the notice `dispatch_ci_serving`, and the table `ci_reconcile_passes` with its route and the columns of a whole read stay, because a Dispatch of the release before, which a rolling deploy or a rollback runs on the same database, reads them.
 
 - The loss recovery asks GitHub for commit statuses 20 to a query (`internal/dispatch/cievents/repair_groups.go`), because a pass has a hundred requests and an outage of hours loses more statuses than that many single reads can fetch.

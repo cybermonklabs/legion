@@ -43,9 +43,11 @@ loop goes on after ci-lane serve, and every listener has the suite-completeness 
 repair reader. Update every listener to a release that may have ENVOY_CI_VERIFY on beside this
 Dispatch, as ci-lane.md says, then turn it on where it is off: the loop that answers it runs in both
 modes. Before a roll back to an older release, run legacy.
-legacy restores the legacy readers without suspending copying or intake. It starts no polling of
-GitHub for the CI of open heads: this release has none. To poll again, run legacy, then roll every
-Dispatch process back to the release before the one that removed the CI reconcile.
+legacy restores the legacy readers without suspending copying or intake. It is the first of two steps
+back. Until the second, each check at a commit that had no CI message for 7 days reads unknown,
+because this release does not poll GitHub for the CI of every open head. The second step is to roll
+every Dispatch process back to the release before the one that removed the CI reconcile. For one
+commit, a new CI run there helps too.
 Opens DATABASE_URL, and for suspend and activate NATS as the server does.
 Exit codes: 0 applied (or already applied), 1 a failure before anything was published, 2 refused
 before anything was published, 3 published and not applied, or not known to be applied.

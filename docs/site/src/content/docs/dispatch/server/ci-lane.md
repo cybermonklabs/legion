@@ -26,7 +26,7 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 
 - Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs when it reads results for an issue.
   This remains the default until `ci-lane serve`.
-  In neither mode does Dispatch poll GitHub for the CI of open heads; the [CI verify loop](/legion/dispatch/server/ci-reconcile/) answers the listeners' requests in both.
+  In neither mode does Dispatch poll GitHub for the CI of every open head; the [CI verify loop](/legion/dispatch/server/ci-reconcile/) answers the listeners' requests in both.
 
 - A control: an activation or a suspension.
   The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
@@ -176,7 +176,7 @@ Before anything turns the copies off, such as a listener rollback or a roll back
 
 1. Run `envoy-dispatch ci-lane legacy` to restore the issue results and merge readers.
    This changes serving only, so copies still arrive and the intake still stores them.
-   It starts no polling of GitHub: [The way back](#the-way-back) says what that leaves out.
+   It starts no polling of GitHub, so some checks turn from passed to unknown: [The way back](#the-way-back) says which, and which release clears them.
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
@@ -220,12 +220,23 @@ When the copies are to carry every delivery again, and every Dispatch process ru
 
 ## The way back
 
-`envoy-dispatch ci-lane legacy` restores the readers of the listener's CI record, and nothing else.
-It does not bring back the CI reconcile, the loop that read the CI of open heads from GitHub on a timer: this release does not hold it.
-In legacy serving a result whose webhook was lost therefore stays missing until a later webhook, a listener's request or a [CI backfill](/legion/dispatch/server/ci-backfill/) has its commit read.
+Go back from `ci-lane serve` in two steps, in this order:
 
-To poll GitHub again, run `envoy-dispatch ci-lane legacy` first, and then roll every Dispatch process back to the release before the one whose changelog says that Dispatch no longer runs the CI reconcile.
-That release polls only while the legacy readers serve.
+1. Run `envoy-dispatch ci-lane legacy`.
+   It restores the readers of the listener's CI record, so a wrong answer from the stored evidence stops at once.
+
+2. Roll every Dispatch process back to the release before the one whose changelog says that Dispatch no longer runs the CI reconcile.
+   That release holds the CI reconcile, the loop that reads the CI of open heads from GitHub on a timer, and runs it only while the legacy readers serve.
+
+Between the two steps, some answers are missing:
+
+- **Each check at a commit that had no CI message for 7 days reads unknown, also one that had passed.**
+  The listener's record of a commit ends 7 days after its last write, and `ci-lane legacy` has the checks of every open pull request settled again.
+  This clears with step 2, or for one commit with a new CI run there.
+  A [CI backfill](/legion/dispatch/server/ci-backfill/) does not help, because the listener takes its answers only into a record that it still holds.
+  Nor does the listener ask for a read of a commit whose record has ended.
+
+- **A result whose webhook was lost stays missing** until step 2, or until a later webhook, a listener's request or a CI backfill has its commit read.
 
 ## Before the first serve
 
@@ -236,7 +247,7 @@ Before that release, each pass of the repair looks for needs at every commit in 
 Before you run `ci-lane serve`, update every listener to a release that [may have `ENVOY_CI_VERIFY` on](/legion/dispatch/server/ci-reconcile/#release-order), then turn it on where it is off.
 Keep it on at these listeners through the switch and after a return to legacy: the CI verify loop, which answers the listeners' verify and read requests, runs in both serving modes.
 
-Three limits hold in both serving modes, because no Dispatch process polls GitHub for the CI of open heads:
+Three limits hold in both serving modes, because no Dispatch process polls GitHub for the CI of every open head:
 
 - A commit gets no result event from the listener if it stopped being its pull request's head while its CI ran (the pull request was closed, or a push moved it on), became the head again, and no new check arrives there.
   A new CI run at the commit brings the event.
