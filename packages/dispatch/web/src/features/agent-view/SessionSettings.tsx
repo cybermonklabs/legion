@@ -1,5 +1,6 @@
 import type { AgentStreamSettingsReported } from "@legion/contracts";
 import {
+  ChipText,
   Icon,
   Select,
   SelectGroup,
@@ -11,8 +12,6 @@ import {
 } from "@legion/design/ui";
 import { type ReactNode, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
-import { pillClassName } from "../../components/Pill";
-import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -134,13 +133,13 @@ export function SessionSettings({
           pending={pending}
         />
       ) : model === undefined ? null : (
-        <span
-          className={`${pillClassName("label")} max-w-56 shrink-0`}
-          data-testid="agent-session-model"
-        >
-          <TruncatedText className="min-w-0" title={model}>
-            {model}
-          </TruncatedText>
+        <span className="flex max-w-56 shrink-0">
+          <ChipText
+            label={model}
+            marks={{ "data-testid": "agent-session-model" }}
+            title={model}
+            tone="muted"
+          />
         </span>
       )}
       {view.reported ? (
@@ -255,13 +254,12 @@ function ThinkingControl({
   }
   if (!offered) {
     return (
-      <span
-        className={`${pillClassName("label")} shrink-0`}
-        data-testid="agent-session-thinking"
+      <ChipText
+        label={thinking.level ?? "model default"}
+        marks={{ "data-testid": "agent-session-thinking" }}
         title="Thinking level"
-      >
-        {thinking.level ?? "model default"}
-      </span>
+        tone="muted"
+      />
     );
   }
   return (

@@ -3,6 +3,7 @@ import {
   Button,
   Checkbox,
   Chip,
+  ChipText,
   CopyWordsButton,
   DisclosureButton,
   XL_CLEARANCE_FOR_28,
@@ -50,7 +51,6 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { PageHeader } from "../../components/PageHeader";
-import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -557,9 +557,7 @@ function AskCountPill({
       title={title}
       to={buildInboxPath({ agent: agent.session_id, assignees })}
     >
-      <LabelPill selected={selected}>
-        {wording} {count}
-      </LabelPill>
+      <ChipText label={`${wording} ${count}`} tone={selected ? "neutral" : "muted"} />
     </Link>
   );
 }
@@ -767,18 +765,14 @@ function AgentRow({
         </span>
         {(agent.roles ?? []).length === 0 ? null : (
           <CappedGroup
-            className={`flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full ${pressClearanceAroundMore}`}
+            className={`flex min-w-0 max-w-full flex-wrap items-center gap-1 ${pressClearanceAroundMore}`}
             label="roles"
             name="roles"
             onOpenChange={onRolesOpen}
             open={rolesOpen}
           >
             {(agent.roles ?? []).map((role) => (
-              <LabelPill key={role}>
-                <TruncatedText className="min-w-0" title={role}>
-                  {role}
-                </TruncatedText>
-              </LabelPill>
+              <ChipText key={role} label={role} title={role} tone="muted" />
             ))}
           </CappedGroup>
         )}

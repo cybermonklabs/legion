@@ -109,7 +109,11 @@ const ON_PAGE = {
   review: pageInkText,
 } as const;
 
-const TONES: Readonly<Record<string, StatedTone>> = {
+type RequestedApproval = ArtifactApproval & {
+  readonly state: Exclude<ArtifactApproval["state"], "draft">;
+};
+
+const TONES: Readonly<Record<RequestedApproval["state"], StatedTone>> = {
   approved: "success",
   awaiting: "waiting",
   changes_requested: "refused",
@@ -131,7 +135,7 @@ export const APPROVAL_NOT_REQUESTED_LABEL = "Not requested";
 
 export function approvalRequested(
   approval: ArtifactApproval | null | undefined
-): approval is ArtifactApproval {
+): approval is RequestedApproval {
   return approval != null && approval.state !== "draft";
 }
 
@@ -195,7 +199,7 @@ export function ApprovalText({
         <ChipText
           label={label ?? page?.CONTROL_LABELS.not_requested ?? APPROVAL_NOT_REQUESTED_LABEL}
           size={size}
-          tone={TONES[state] ?? "draft"}
+          tone={state === "draft" ? "draft" : (TONES[state] ?? "draft")}
           wrap={wrap}
         />
       </PagePalette>
