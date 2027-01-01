@@ -29,11 +29,11 @@ exits 2 $CLI_BINARY slack message send --channel C00000000 --message-file body.t
 stderr '\Aenvoy slack message send was not called: 1 problem\n'
 exits 2 $CLI_BINARY slack message send --message-file body.txt
 ! stdout .
-stderr '\Aenvoy slack message send was not called: 1 problem\n- [^\n]*--channel[^\n]*\n'
+stderr '\Aenvoy slack message send was not called: 1 problem\n- required flag\(s\) "channel" not set\n- Allowed flags: [^\n]+\n- Example: envoy slack message send [^\n]+\n\z'
 exits 2 $CLI_BINARY slack message send --channel C00000000
 ! stdout .
 stderr '\Aenvoy slack message send was not called: 1 problem\n- [^\n]*--message[^\n]*\n'
-exits 2 $CLI_BINARY slack message send
+exits 2 $CLI_BINARY slack message send --channel=
 ! stdout .
 stderr '\Aenvoy slack message send was not called: 2 problems\n- [^\n]+\n- [^\n]+\n- Allowed flags: '
 

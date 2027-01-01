@@ -12,12 +12,15 @@ env FAKE_BROKER=denied
 exits 1 $CLI_BINARY slack message send --channel C00000000 --message hello --json
 stderr '"code":"GRANT_DENIED"'
 stderr 'the secrets broker denied ACME_SLACK_BOT_TOKEN \(agent-secrets: request req-1 was denied\); nothing was posted'
+stderr '"applied":"no"'
 env FAKE_BROKER=unenrolled
 exits 1 $CLI_BINARY slack message send --channel C00000000 --message hello
 stderr '^BROKER_REFUSED: the secrets broker did not release ACME_SLACK_BOT_TOKEN \(agent-secrets: AGENT_SECRETS_URL is required\); nothing was posted$'
+stderr '^Applied: no$'
 env FAKE_BROKER=wrong-variable
 exits 1 $CLI_BINARY slack message send --channel C00000000 --message hello
 stderr '^POSTER_UNSENT: slack_post''s poster did not call Slack: the poster''s environment carries no SLACK_POST_BOT_TOKEN, the token of ACME_SLACK_BOT_TOKEN; nothing was posted$'
+stderr '^Applied: no$'
 env FAKE_BROKER=crash-after-inject
 exits 75 $CLI_BINARY slack message send --channel C00000000 --message hello
 stderr '^POSTER_NO_ANSWER: slack_post''s poster exited 1 without an answer: the message may have been posted, and posting it again may post it twice$'
@@ -26,19 +29,27 @@ stderr '^Applied: unknown$'
 env FAKE_BROKER=granted
 fake-idle slack
 
-# conversations.info says a direct message, or cannot be read: nothing is posted.
+# conversations.info says a direct message or a group direct message, or cannot be read: nothing
+# is posted. The words are today's slack-post.ts (ae66beb1fd56) lines 458 and 463.
 fake-route slack GET /conversations.info im.json
 exits 1 $CLI_BINARY slack message send --channel C00000000 --message hello
 stderr '^DIRECT_MESSAGE: Slack says C00000000 is a direct message: Legion posts only in Slack channels, by the operator''s decision that Legion never sends a person a direct message; nothing was posted$'
+stderr '^Applied: no$'
+fake-route slack GET /conversations.info mpim.json
+exits 1 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt
+! stdout .
+stderr '\ADIRECT_MESSAGE: Slack says C00000000 is a group direct message: Legion posts only in Slack channels, by the operator''s decision that Legion never sends a person a direct message; nothing was posted\nApplied: no\n\z'
 fake-route slack GET /conversations.info refused-read.json
 exits 1 $CLI_BINARY slack message send --channel C00000000 --message hello
 stderr '^CHANNEL_UNREAD: slack_post could not read from Slack''s conversations.info whether C00000000 is a channel \(HTTP 403 with a body that is not Slack''s JSON\), and posts only to a conversation it read as one; nothing was posted$'
+stderr '^Applied: no$'
 
 # A private project's grant, whose read the airlock refuses CHANNEL_NOT_ALLOWED, still posts.
 fake-route slack GET /conversations.info not-allowed.json
 fake-route slack POST /chat.postMessage airlock.json
 exits 1 $CLI_BINARY slack message send --channel C00000000 --message hello
 stderr '^AIRLOCK_REFUSED: the secrets broker''s airlock refused chat\.postMessage \(DIRECT_MESSAGE_REFUSED: airlock: a group direct message \(answer a-1\)\); nothing was posted$'
+stderr '^Applied: no$'
 fake-route slack POST /chat.postMessage not-in-channel.json
 exits 1 $CLI_BINARY slack message send --channel C00000000 --message hello --json
 stderr '"code":"SLACK_REFUSED"'
@@ -47,6 +58,7 @@ stderr '"applied":"no"'
 fake-route slack POST /chat.postMessage made-up.json
 exits 1 $CLI_BINARY slack message send --channel C00000000 --message hello
 stderr '^SLACK_REFUSED: Slack refused chat\.postMessage with an error code slack_post does not pass on$'
+stderr '^Applied: no$'
 fake-route slack POST /chat.postMessage dropped.json
 exits 75 $CLI_BINARY slack message send --channel C00000000 --message hello --json
 ! stdout .
@@ -56,12 +68,19 @@ stderr 'Slack did not answer chat\.postMessage: the message may have been posted
 fake-route slack POST /chat.postMessage echoed-token.json
 exits 75 $CLI_BINARY slack message send --channel C00000000 --message hello
 stderr '^INVALID_ANSWER: chat\.postMessage answered HTTP 502 with a body that is not Slack''s JSON: the message may have been posted, and posting it again may post it twice$'
+stderr '^Applied: unknown$'
 ! stderr xoxb
 
 -- im.json --
 [{"status":200,"body_file":"im-body.json"}]
 -- im-body.json --
 {"ok":true,"channel":{"id":"C00000000","is_im":true,"is_mpim":false}}
+-- mpim.json --
+[{"status":200,"body_file":"mpim-body.json"}]
+-- mpim-body.json --
+{"ok":true,"channel":{"id":"C00000000","is_im":false,"is_mpim":true}}
+-- body.txt --
+hello
 -- refused-read.json --
 [{"status":403,"headers":{"Cipher-Proxy-Code":["DIRECT_MESSAGE_REFUSED"],"Cipher-Proxy-Forwarded":["false"]},"body_file":"airlock-body.txt"}]
 -- not-allowed.json --
