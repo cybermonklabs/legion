@@ -32,10 +32,10 @@ const (
 )
 
 // KeptToken is what a personal token's lookup answered (api's personalTokenActor), as a Cache
-// keeps it: the token's row, with Scopes already the ones its credential acts under (a read-only
-// token's without read), Projects the projects it lists (none for a read-only token), and whether
-// the row was revoked or past its expires_at when the database read it. A revoked or expired
-// answer is kept too, since neither changes back.
+// keeps it: the token's row, with Scopes as the row holds them (a read-only token's with read),
+// Projects the projects it lists (none for a read-only token), and whether the row was revoked or
+// past its expires_at when the database read it. A revoked or expired answer is kept too, since
+// neither changes back.
 //
 // ExpiresBy is the moment, on the cache's clock, when the time the database said was left to
 // ExpiresAt runs out, counted from when the lookup sent the statement that measured it, on a
@@ -49,7 +49,6 @@ type KeptToken struct {
 	ID, Name, Owner string
 	Scopes          []string
 	Projects        []string
-	ReadOnly        bool
 	ExpiresAt       time.Time
 	ExpiresBy       time.Time
 	Revoked         bool
