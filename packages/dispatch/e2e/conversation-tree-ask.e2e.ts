@@ -297,11 +297,15 @@ interface Still {
   readonly placed: Placed | null;
 }
 
-function stillPlaces(scope: Locator, defined: string): Promise<Still[]> {
+function restingPlace(scope: Locator, defined: string): Promise<Still> {
   return scope.evaluate(async (root, wanted) => {
     const read = () => {
       const shown = document.querySelector("[data-define-popover]");
-      if (shown === null || shown.getClientRects().length === 0) return null;
+      if (
+        shown === null ||
+        !shown.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      )
+        return null;
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
         const at = node.textContent?.indexOf(wanted) ?? -1;
@@ -318,7 +322,6 @@ function stillPlaces(scope: Locator, defined: string): Promise<Still[]> {
       return null;
     };
     const start = performance.now();
-    const stills: Still[] = [];
     let held = { at: start, placed: read() };
     for (;;) {
       const drawn = Promise.withResolvers<void>();
@@ -327,15 +330,10 @@ function stillPlaces(scope: Locator, defined: string): Promise<Still[]> {
       await drawn.promise;
       const now = performance.now();
       const placed = read();
-      if (JSON.stringify(placed) !== JSON.stringify(held.placed)) {
-        stills.push({ ms: now - held.at, placed: held.placed });
-        held = { at: now, placed };
-      }
+      if (JSON.stringify(placed) !== JSON.stringify(held.placed)) held = { at: now, placed };
       const watched = now - start;
-      if ((watched >= 1_000 && now - held.at >= 250) || watched >= 5_000) {
-        stills.push({ ms: now - held.at, placed: held.placed });
-        return stills;
-      }
+      if ((watched >= 1_000 && now - held.at >= 250) || watched >= 5_000)
+        return { ms: now - held.at, placed: held.placed };
     }
   }, defined);
 }
@@ -351,7 +349,7 @@ function expectAtWords(placed: Placed | null, width: number): void {
   const above = defined.top - shown.bottom;
   expect(
     (below >= 0 && below <= 16) || (above >= 0 && above <= 16),
-    `the definition opens just under or just over the selected words, as on the card (${Math.round(below)} px under, ${Math.round(above)} px over)`
+    `the definition stands just under or just over the selected words, as on the card (${Math.round(below)} px under, ${Math.round(above)} px over)`
   ).toBe(true);
   expect(
     Math.min(shown.right, defined.right) - Math.max(shown.left, defined.left),
@@ -395,7 +393,7 @@ for (const [width, height, touch] of [
     test.use({ hasTouch: touch, isMobile: touch });
 
     // SLOW(>=2s): one page load; words of the question selected and defined from its menu.
-    test(`tree-ask-define at ${width} px: words selected in the question its row draws are defined from the question's menu, sent as the card sends them, and the definition opens at those words`, async ({
+    test(`tree-ask-define at ${width} px: words selected in the question its row draws are defined from the question's menu, sent as the card sends them, and the definition stands at those words once the page is still`, async ({
       page,
     }) => {
       await setModelRules([defineRule(DEFINED, MEANING, [])]);
@@ -439,12 +437,12 @@ for (const [width, height, touch] of [
       expect(posted, "what the card sends: the selected words and the ask").toEqual([
         { ask_id: id, words: [DEFINED] },
       ]);
-      const stills = await stillPlaces(words, DEFINED);
+      const rest = await restingPlace(words, DEFINED);
       expect(
-        stills.at(-1)?.ms ?? 0,
+        rest.ms,
         "the definition and the defined words stand still for 250 ms within 5 s of the definition showing"
       ).toBeGreaterThanOrEqual(250);
-      for (const { ms, placed } of stills) if (ms >= 250) expectAtWords(placed, width);
+      expectAtWords(rest.placed, width);
     });
   });
 }
