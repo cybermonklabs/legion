@@ -57,6 +57,16 @@
 #   controller-feed            an event of the controller feed while no controller runs: nothing in
 #                              the stream until a session claims the role, then one copy
 #
+# The last three run at DISPATCH_SESSION_DELIVERY=envoy too, where Dispatch reaches sessions through
+# NATS alone. Its ENVOY_URL is then a proxy of the driver's that refuses and records every request
+# but the read of a role's holder, and a recorded request fails the case, as does a message of
+# Dispatch's on the subject of the listener's send route:
+#
+#   native-running             a message, a mention and a followed issue's event: one copy of each
+#   native-stopped             a message to a session that has stopped: one copy once it starts again
+#   native-private             a comment on a private project that mentions two sessions: one copy for
+#                              the one whose token names the project, and none for the other
+#
 # --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
 # p99 of the server's own time of each create, read from the server's own access lines
 # (`dispatch: request`, elapsed_ms). At this checkout's build it holds them to its bounds,
@@ -331,8 +341,9 @@ nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connec
 nats_url=nats://$nats_address
 # Provision the operator-managed buckets so the listener can start serving, and the role service's stores.
 FIXTUREBUCKETS_NKEY_SEED_FILE=$nats_static_seed \
-  provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log" -role-stores
-note "JetStream on $nats_url, holding the operator-managed buckets and the role service's stores"
+  provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log" \
+  -role-stores -dispatch-endpoints
+note "JetStream on $nats_url, holding the operator-managed buckets, the role service's stores and what the listener's endpoints for Dispatch read"
 pass
 
 begin identity
@@ -348,8 +359,8 @@ dispatch_identity_start \
 pass
 
 begin broker
-listener_machine_id=dispatch-delivery-intents
-dispatch_machine_id=dispatch-delivery-intents-server
+# Dispatch asks the endpoints of the listener that has its own machine id.
+machine_id=dispatch-delivery-intents
 printf '{"secrets": []}\n' >"$work/broker-secrets.json"
 start_with_settings broker PATH="$PATH" HOME=/nonexistent TMPDIR="$work" \
   BROKER_DATABASE_URL="$broker_database_url" \
@@ -362,9 +373,9 @@ start_with_settings broker PATH="$PATH" HOME=/nonexistent TMPDIR="$work" \
   BROKER_NATS_ISSUER_SEED_FILE="$callout/issuer.seed" \
   BROKER_NATS_K8S_AUDIENCE="$nats_audience" \
   BROKER_NATS_LEGION_PROJECTS=DIN \
-  BROKER_NATS_LISTENER_MACHINE_IDS="$listener_machine_id $dispatch_machine_id" \
+  BROKER_NATS_LISTENER_MACHINE_IDS="$machine_id" \
   BROKER_NATS_SEED_FILE="$callout/service.seed" \
-  BROKER_NATS_SERVICES="listener/$listener_machine_id/*=$listener_account dispatch/$dispatch_machine_id/*=$dispatch_identity_principal role-service/-/*=$role_service_account role-storage/-/*=$role_service_account" \
+  BROKER_NATS_SERVICES="listener/$machine_id/*=$listener_account dispatch/$machine_id/*=$dispatch_identity_principal role-service/-/*=$role_service_account role-storage/-/*=$role_service_account" \
   BROKER_NATS_URLS="$nats_url" \
   BROKER_NATS_XKEY_SEED_FILE="$callout/xkey.seed" \
   BROKER_PUBLIC_URL=http://127.0.0.1:0 \
@@ -384,16 +395,19 @@ begin listener
 # (lib/rig.sh's start_held). Settings pass through its environment, not process arguments; the
 # helper names descriptor 3 itself.
 set +x
+token_broker_address=${nats_address%:*}:9041
 listener_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 listener_settings=(PATH="$PATH" HOME=/nonexistent TMPDIR="$work"
   XDG_CACHE_HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
-  ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="$listener_machine_id"
+  ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="$machine_id" ENVOY_DISPATCH_ENDPOINTS=on
+  ENVOY_AGENT_SECRETS_URL="http://$token_broker_address"
+  ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/listener-nats-token"
   ENVOY_API_TOKEN="$listener_token" NATS_URLS="$nats_url"
   NATS_SERVICE_TOKEN_FILE="$work/listener-nats-token"
   "${dispatch_identity_listener_env[@]}")
 setting_flags "${listener_settings[@]}"
 start_held listener envoy_port ENVOY_LISTEN_FD "${setting_flags[@]}" \
-  --env 'PORT={port}' -- "$work/bin/envoy-listener"
+  --env 'PORT={port}' --env 'ENVOY_PUBLIC_URL=http://127.0.0.1:{port}' -- "$work/bin/envoy-listener"
 listener_url=http://127.0.0.1:$envoy_port
 await_start listener "$listener_pid" 60 "the Envoy listener to answer /healthz" \
   curl -fsS --max-time 2 "$listener_url/healthz"
@@ -427,7 +441,7 @@ dispatch_url=http://127.0.0.1:$dispatch_port
       DINTENTS_ENVOY_URL="$listener_url" \
       DINTENTS_NATS_URLS="$nats_url" \
       DINTENTS_IDENTITY_ENV="$(printf '%s\n' "${dispatch_identity_dispatch_env[@]}" \
-        ENVOY_MACHINE_ID="$dispatch_machine_id" NATS_SERVICE_TOKEN_FILE="$work/dispatch-nats-token")" \
+        ENVOY_MACHINE_ID="$machine_id" NATS_SERVICE_TOKEN_FILE="$work/dispatch-nats-token")" \
       python3 -c '
 import json, os
 environment = {
@@ -483,6 +497,7 @@ status=0
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=$work/logs/role-service.log \
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=$work/role-service.pid \
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=$work/role-service-nats-token \
+    DELIVERY_INTENTS_E2E_TOKEN_BROKER_ADDRESS=$token_broker_address \
     DELIVERY_INTENTS_E2E_TIMING_BOUNDS=$([ -n "$timing" ] && [ -z "$build_from" ] && echo 1 || echo 0) \
     bun --no-env-file "$driver" "$dispatch_url" "$nats_url" "$listener_url"
 ) || status=$?
