@@ -429,10 +429,14 @@ tool_harness_test(
     ],
     data = [
         ".github/scripts/train-medium-pr.py",
+        ".github/scripts/train-medium.sh",
         ".github/scripts/train_medium_pr_test.py",
     ],
     tags = ["block-network"],
-    tools = ["git"],
+    tools = [
+        "git",
+        "tar",
+    ],
 )
 
 # keep
