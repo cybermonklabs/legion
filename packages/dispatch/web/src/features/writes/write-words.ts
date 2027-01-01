@@ -38,6 +38,12 @@ export function notConfirmedText(what: string, made: string): string {
   return `Dispatch has not confirmed ${what}: it may have been ${made}.`;
 }
 
+export function lastAnswerText(answer: string): string {
+  return answer.trim() === ""
+    ? "Dispatch refused the last try and gave no reason."
+    : `Dispatch's last answer: "${answer}".`;
+}
+
 export const SEND_KIND_WORDS = {
   comment: { label: "Comment", made: "posted", noun: "comment", what: "your comment" },
   message: { label: "Message", made: "delivered", noun: "message", what: "your message" },

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -77,8 +77,7 @@ func (f IssueGitHubFacts) Under(ctx context.Context, issue string) context.Conte
 
 type ComparisonReader struct {
 	*core.GitHubFacts `dispatch:"private"`
-	UsedDefaults      map[string]core.DefaultBranchAnswer     `json:"-" dispatch:"private"`
-	UsedCommits       map[[3]string]core.ComparedBranchCommit `json:"-" dispatch:"private"`
+	Used              core.UsedAnswers `json:"-" dispatch:"private"`
 	server            *core.Server
 	words             CheckWordsMemo
 	ReadOnly          bool `json:"-" dispatch:"private"`
@@ -95,7 +94,6 @@ type ComparisonReader struct {
 	linkedMerges      map[string]linkedMergesAnswer
 	mergeSets         map[[2]string]mergeSet
 	afterMerges       map[[2]string]afterMergeSelection
-	ContainingMerges  map[[2]string][]workflowstore.ContainingMerge `json:"-" dispatch:"private"`
 	landingSets       map[[2]string]mergeSet
 	readThroughs      map[[3]string]struct{}
 	recordedBranches  map[[2]string]core.RecordedBranchHead
@@ -164,10 +162,9 @@ func noBases(reason string) comparison {
 
 func NewComparisonReader(s *core.Server, at string, readOnly bool, repos map[string]core.RepositoryAnswer) *ComparisonReader {
 	reader := &ComparisonReader{
-		GitHubFacts:  NewGitHubFacts(),
-		UsedDefaults: map[string]core.DefaultBranchAnswer{},
-		UsedCommits:  map[[3]string]core.ComparedBranchCommit{},
-		server:       s, ReadOnly: readOnly,
+		GitHubFacts: NewGitHubFacts(),
+		Used:        core.NewUsedAnswers(),
+		server:      s, ReadOnly: readOnly,
 		at: at, repos: repos,
 		bases:          map[comparisonKey]comparison{},
 		issueHeads:     map[string][]delivery.AttributedHead{},
@@ -795,11 +792,9 @@ func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis
 }
 
 func basisAt(bases []model.CheckBasis, stands func(model.CheckBasis) bool) *model.CheckBasis {
-	at := -1
-	for index, basis := range bases {
-		if stands(basis) && (at < 0 || bases[at].Merged && !basis.Merged) {
-			at = index
-		}
+	at := slices.IndexFunc(bases, func(basis model.CheckBasis) bool { return !basis.Merged && stands(basis) })
+	if at < 0 {
+		at = slices.IndexFunc(bases, stands)
 	}
 	if at < 0 {
 		return nil
@@ -819,11 +814,14 @@ func (c *ComparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 	}
 	repo := c.commitRepositoryName(ctx, issueKey, result.CommitRepo)
 	return basisAt(bases, func(basis model.CheckBasis) bool {
+		if !atCommit(basis) {
+			return false
+		}
 		against := basis.Repo
 		if basis.HeadRepo != "" {
 			against = c.commitRepositoryName(ctx, issueKey, &basis.HeadRepo)
 		}
-		return atCommit(basis) && strings.EqualFold(against, repo)
+		return strings.EqualFold(against, repo)
 	})
 }
 
@@ -1155,7 +1153,7 @@ func (c *ComparisonReader) RepositoryOf(ctx context.Context, issueKey string) (*
 
 func (c *ComparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
 	if answer, memoized := c.Defaults[repo]; memoized {
-		c.UsedDefaults[repo] = answer
+		c.Used.Defaults[repo] = answer
 		return answer.Branch, answer.Read
 	}
 	var branch string
@@ -1166,14 +1164,14 @@ func (c *ComparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 		branch, read = c.server.Branches.DefaultBranchOf(ctx, c.server.Deps.ResultsGitHubForAPI(), Of(c.server).BranchWrite(), repo, Of(c.server).ResultsNow())
 	}
 	c.Defaults[repo] = core.DefaultBranchAnswer{Branch: branch, Read: read}
-	c.UsedDefaults[repo] = c.Defaults[repo]
+	c.Used.Defaults[repo] = c.Defaults[repo]
 	return branch, read
 }
 
 func (c *ComparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
 	if compared, memoized := c.Commits[memo]; memoized {
-		c.UsedCommits[memo] = compared
+		c.Used.Commits[memo] = compared
 		return compared.Answer
 	}
 	var carry *delivery.BranchCarry
@@ -1186,7 +1184,7 @@ func (c *ComparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 		carry, repo, branch, sha, Of(c.server).ResultsNow(), c.branchFetches[memo])
 	delete(c.branchFetches, memo)
 	c.Commits[memo] = core.ComparedBranchCommit{Answer: answer, Stored: stored}
-	c.UsedCommits[memo] = c.Commits[memo]
+	c.Used.Commits[memo] = c.Commits[memo]
 	return answer
 }
 

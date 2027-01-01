@@ -69,6 +69,12 @@ test("a small secondary icon button has the box of the small button with words",
   expect(icon.className).toBe(words.className);
 });
 
+test("an icon button's type refuses to fill its place with the small look, which has a size of its own", () => {
+  // @ts-expect-error: the small look does not take the size of its place.
+  const filled = <IconButton fill icon="menu" label="Open navigation" variant="secondary-small" />;
+  expect(filled.props.fill).toBe(true);
+});
+
 test("an icon button's type requires its label", () => {
   // @ts-expect-error: an icon button with no label has no accessible name.
   const unnamed = <IconButton icon="more" />;

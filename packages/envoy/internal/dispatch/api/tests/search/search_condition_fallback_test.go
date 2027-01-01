@@ -73,7 +73,8 @@ func newFallbackWorldTraced(t *testing.T, options testserver.TestServerOptions, 
 type clockAhead struct{ ahead atomic.Int64 }
 
 func (c *clockAhead) clock() clock.Clock {
-	return clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) })
+	start := time.Now()
+	return clocktest.WithNow(clock.Real(), func() time.Time { return start.Add(time.Duration(c.ahead.Load())) })
 }
 
 type firstReadAhead struct {
@@ -328,11 +329,9 @@ func TestABroadenedReadHasAllOfWhatTheFirstReadLeft(t *testing.T) {
 	if search.reads != 2 || !search.answer.Query.Broadened {
 		t.Fatalf("the search made %d bm25 reads and answered broadened %t, want 2 and true", search.reads, search.answer.Query.Broadened)
 	}
-	most := (bound - ahead.by).Milliseconds()
-	least := most - (3 * time.Second).Milliseconds()
-	if limits := ahead.limitsBetweenReads(); len(limits) != 1 || limits[0] < least || limits[0] > most {
-		t.Fatalf("between its two reads the search set the statement timeout to %v ms, want it set once, to all that the first read left of the %s bound, with the server's clock %s ahead at the first read: between %d and %d ms",
-			limits, bound, ahead.by, least, most)
+	if limits, want := ahead.limitsBetweenReads(), []int64{(bound - ahead.by).Milliseconds()}; !slices.Equal(limits, want) {
+		t.Fatalf("between its two reads the search set the statement timeout to %v ms, want %v: once, to all that the first read left of the %s bound, with the server's clock moved %s at the first read alone",
+			limits, want, bound, ahead.by)
 	}
 }
 
@@ -375,16 +374,13 @@ func TestAReadHasAllOfWhatTheLookupOfItsProjectsShareLeft(t *testing.T) {
 				if len(search.answer.Results) == 0 || search.answer.Query.Broadened != row.broadened {
 					t.Fatalf("the search answered %v, broadened %t; want the comments that hold its words, broadened %t", searchRowsOf(search.answer), search.answer.Query.Broadened, row.broadened)
 				}
-				limits, reads := lookup.limitsAfterLookups()
-				if len(limits) != form.lookups || reads != 1 {
-					t.Fatalf("the search made %d lookups of its project's share and %d reads after them, under the statement timeouts %v ms, want %d lookups and one read", len(limits), reads, limits, form.lookups)
+				var want []int64
+				for at := range form.lookups {
+					want = append(want, (bound - time.Duration(at+1)*lookup.by).Milliseconds())
 				}
-				for at, limit := range limits {
-					most := (bound - time.Duration(at+1)*lookup.by).Milliseconds()
-					if least := most - (3 * time.Second).Milliseconds(); limit < least || limit > most {
-						t.Errorf("the statement after lookup %d of %d ran under a statement timeout of %d ms set after it, want all that the lookups left of the %s bound, with the server's clock %s ahead at each: between %d and %d ms",
-							at+1, form.lookups, limit, bound, lookup.by, least, most)
-					}
+				if limits, reads := lookup.limitsAfterLookups(); reads != 1 || !slices.Equal(limits, want) {
+					t.Fatalf("the search made %d reads after its lookups of its project's share, and the statement after each lookup ran under the statement timeouts %v ms set after it, want one read and %v: all that the lookups left of the %s bound, with the server's clock moved %s at each lookup alone",
+						reads, limits, want, bound, lookup.by)
 				}
 			})
 		}
