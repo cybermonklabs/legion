@@ -38,7 +38,9 @@ import (
 // their mean; fake-request-gaps NAME METHOD PATH MINMS MAXMS bounds each gap between two requests
 // to a route; fake-field NAME METHOD PATH POINTER INDEX REGEX matches the JSON Pointer of the
 // INDEXth request body to a route (from 1) with REGEX, and fake-field NAME METHOD PATH POINTER
-// same|distinct says that every request to the route holds the same value there, or each its own.
+// same|distinct says that every request to the route holds the same value there, or each its own;
+// ! fake-field NAME METHOD PATH POINTER INDEX says that the INDEXth request body holds no value
+// there.
 // Commands in params.Cmds are kept beside these.
 func Scripts(t *testing.T, binary string, params testscript.Params) {
 	t.Helper()
@@ -453,7 +455,11 @@ func checkGaps(ts *testscript.TestScript, name string, times []time.Time, least,
 }
 
 func fakeField(ts *testscript.TestScript, neg bool, args []string) {
-	if neg || len(args) < 5 || len(args) > 6 || len(args) == 5 && args[4] != "same" && args[4] != "distinct" {
+	if neg {
+		fakeFieldAbsent(ts, args)
+		return
+	}
+	if len(args) < 5 || len(args) > 6 || len(args) == 5 && args[4] != "same" && args[4] != "distinct" {
 		ts.Fatalf("use fake-field NAME METHOD PATH POINTER INDEX REGEX or fake-field NAME METHOD PATH POINTER same|distinct")
 	}
 	var values []string
@@ -493,6 +499,30 @@ func fakeField(ts *testscript.TestScript, neg bool, args []string) {
 	ts.Check(err)
 	if !pattern.MatchString(values[index-1]) {
 		ts.Fatalf("fake-field %s: %s of request %d to %s %s is %q, want %s", args[0], args[3], index, args[1], args[2], values[index-1], args[5])
+	}
+}
+
+func fakeFieldAbsent(ts *testscript.TestScript, args []string) {
+	if len(args) != 5 {
+		ts.Fatalf("use ! fake-field NAME METHOD PATH POINTER INDEX")
+	}
+	index, err := strconv.Atoi(args[4])
+	ts.Check(err)
+	var bodies []json.RawMessage
+	for _, request := range fixture(ts, args[0]).Requests() {
+		if request.Method == args[1] && request.Path == args[2] {
+			bodies = append(bodies, request.Body)
+		}
+	}
+	if index < 1 || index > len(bodies) {
+		ts.Fatalf("! fake-field %s: %d requests to %s %s, no request %d: UNKNOWN", args[0], len(bodies), args[1], args[2], index)
+	}
+	var body any
+	if err := json.Unmarshal(bodies[index-1], &body); err != nil {
+		ts.Fatalf("! fake-field: request %d to %s %s has no JSON body: %q", index, args[1], args[2], bodies[index-1])
+	}
+	if value, ok := pointer(body, args[3]); ok {
+		ts.Fatalf("! fake-field %s: request %d to %s %s holds %s = %q, want none", args[0], index, args[1], args[2], args[3], value)
 	}
 }
 

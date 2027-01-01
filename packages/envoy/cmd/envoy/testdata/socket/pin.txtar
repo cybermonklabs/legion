@@ -17,8 +17,9 @@ envoy-exit 1 session broadcast --message-file body.txt --invocation-id 0f8fad5b-
 ! stdout .
 stderr '"code":"BROADCAST_INCOMPLETE"'
 stderr '\{"step":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","applied":"yes"'
-stderr '\{"step":"0e9d8c7b-6a59-4847-a635-241302f1e0d9","applied":"no"[^}]*"code":"SESSION_CHANGED"'
-stderr '\{"step":"1c9d8f7e-6b5a-4f3e-9d2c-1b0a9f8e7d6c","applied":"no"[^}]*"code":"SESSION_CHANGED"'
+stderr '\{"step":"0e9d8c7b-6a59-4847-a635-241302f1e0d9","applied":"no","key":"5b3a04d4-5d36-56a2-aa30-25f6a2efa887"\}'
+stderr '\{"step":"1c9d8f7e-6b5a-4f3e-9d2c-1b0a9f8e7d6c","applied":"no","key":"6db6e61e-0d80-5f90-ae82-0b533aa10c9a"\}'
+stderr 'these failed: 0e9d8c7b-6a59-4847-a635-241302f1e0d9: SESSION_CHANGED; 1c9d8f7e-6b5a-4f3e-9d2c-1b0a9f8e7d6c: SESSION_CHANGED\.'
 fake-count listener POST /v1/messages/send 1
 fake-field listener POST /v1/messages/send /target_session 1 '^7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0$'
 fake-field listener POST /v1/messages/send /idempotency_key 1 '^54984824-4698-58c1-8211-4f252df87bac$'

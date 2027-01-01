@@ -60,6 +60,13 @@ func TestWritesScripts(t *testing.T) {
 	kindScripts(t, "writes", standaloneAndSocketKinds())
 }
 
+// TestReplyScripts runs the c-reply scenarios of testdata/reply on the terminal plugin's socket,
+// whose GET /session names reply_address; each scenario gives that member itself.
+func TestReplyScripts(t *testing.T) {
+	t.Parallel()
+	kindScripts(t, "reply", []scenarioKind{{agentsockettest.TerminalSocket.Name, &agentsockettest.TerminalSocket}})
+}
+
 // kindScripts runs the scenarios of testdata/DIR once for each kind. Each scenario sees KIND, the
 // kind's name; ENVOY_AGENT_SOCKET_KIND for the Go harness; ALIAS, the reply address of the task
 // subagent of session A; and SOURCE, the source_session that a direct send of session A names on

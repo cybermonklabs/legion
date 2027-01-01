@@ -45,7 +45,22 @@ fake-count bad POST /subscribe 0
 fake-idle listener
 broker-trades none
 
-# A valid socket session wins over OMP_SESSION_ID; on the terminal socket the alias passes.
+# The same two failures without ENVOY_TOKEN, where a write trades the session's login: no trade.
+env ENVOY_TOKEN=
+socket-dead ENVOY_AGENT_SOCKET
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
+! stdout .
+stderr '"code":"not_connected"'
+fake-start again ENVOY_AGENT_SOCKET unix
+fake-route again GET /session dropped.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
+! stdout .
+stderr '"code":"not_connected"'
+fake-idle listener
+broker-trades none
+
+# A valid socket session wins over OMP_SESSION_ID; on the terminal socket the alias passes. The
+# write names the socket's session (the alias on the terminal socket), and the trade names A.
 fake-start good ENVOY_AGENT_SOCKET unix
 fake-route good GET /session session.route
 envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json

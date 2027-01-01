@@ -15,24 +15,24 @@ fake-route socket GET /session no-mode.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
 ! stdout .
 stderr '"code":"refused"'
-stderr 'the socket did not give a supported turn mode'
+stderr '(?i)the socket did not give a supported turn mode'
 
 fake-route socket GET /session no-grant.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
 ! stdout .
 stderr '"code":"refused"'
-stderr 'the message turn has no complete reply grant'
+stderr '(?i)the message turn has no complete reply grant'
 
 fake-route socket GET /session grant.route
 envoy-exit 1 session send 0e9d8c7b-6a59-4847-a635-241302f1e0d9 --message-file body.txt --json
 ! stdout .
 stderr '"code":"refused"'
-stderr 'the reply grant does not permit this operation and destination'
+stderr '(?i)the reply grant does not permit this operation and destination'
 
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key 0d5db34e-498b-5c79-90c5-d05ccd69cf5d --json
 ! stdout .
 stderr '"code":"refused"'
-stderr 'the supplied key differs from the reply grant.s key'
+stderr '(?i)the supplied key differs from the reply grant.s key'
 
 fake-route socket GET /session over.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json

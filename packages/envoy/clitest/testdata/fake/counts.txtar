@@ -18,6 +18,8 @@ fake-field socket POST /send /key 2 '^k-2$'
 fake-field socket POST /send /key distinct
 fake-field socket POST /send /message same
 fake-field socket POST /send /nested/0/n 1 '^7$'
+! fake-field socket POST /send /absent 1
+! fake-field socket POST /send /nested/1 2
 
 # Gaps between connections and between requests.
 fake-contact-gaps socket 0 60000

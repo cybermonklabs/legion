@@ -40,6 +40,8 @@ func TestFakeChecksFail(t *testing.T) {
 		{"contact gaps", "fake-contact-gaps socket 60000 70000"},
 		{"request gaps", "fake-request-gaps socket POST /send 60000 70000"},
 		{"one instant", "fake-request-gaps socket POST /other 0 70000"},
+		{"present", "! fake-field socket POST /send /key 1"},
+		{"no request", "! fake-field socket POST /send /none 3"},
 		{"refused", "fake-refuse socket 1\nfetch socket POST /send one.json"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
