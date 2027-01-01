@@ -1,22 +1,21 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { ArtifactUploadResponse, Issue, Message } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { realClock } from "../../__tests__/fake-clock";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { lateEndings } from "../../__tests__/late-endings";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { ArtifactUploadResponse, Issue, Message } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { ShellSearch } from "../shell/ShellDialogs";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { searchAnswer } from "./search-fixture";
 
@@ -279,50 +278,58 @@ test("a write refused after the create reports the issue as made and offers to c
   }
 });
 
-test("a create the person stopped says it may have been made, not that it could not be", async () => {
-  const user = userEvent.setup();
-  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
-  try {
-    bar.createIssue.mockRejectedValue(
-      new NetworkError("/api/v1/issues", new TypeError("Failed to fetch"))
-    );
-    const row = await offerFor(user);
-    jest.useFakeTimers();
-    await userOnFakeClock().click(row);
-    await stopTheLateWrite(bar.queryClient);
-    expect(screen.getByTestId("search-new-issue-said").textContent).toBe(
-      stoppedWriteNote("the new issue", "made", {
-        anew: "Pressing Make a new issue again sends it as a new create.",
-      })
-    );
-  } finally {
-    realClock();
-    bar.restore();
+test.each(lateEndings)(
+  "a create %s says it may have been made, not that it could not be",
+  async (_ending, { end, stopped }) => {
+    const user = userEvent.setup();
+    const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+    try {
+      bar.createIssue.mockRejectedValue(
+        new NetworkError("/api/v1/issues", new TypeError("Failed to fetch"))
+      );
+      const row = await offerFor(user);
+      jest.useFakeTimers();
+      await userOnFakeClock().click(row);
+      await end(bar.queryClient, bar.createIssue);
+      expect(screen.getByTestId("search-new-issue-said").textContent).toBe(
+        stoppedWriteNote("the new issue", "made", {
+          anew: "Pressing Make a new issue again sends it as a new create.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      bar.restore();
+    }
   }
-});
+);
 
-test("a write onto the issue the person stopped says it may have landed, not that it was refused", async () => {
-  const user = userEvent.setup();
-  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
-  try {
-    bar.uploadArtifact.mockRejectedValue(
-      new NetworkError("/api/v1/issues/CORE-7/artifacts", new TypeError("Failed to fetch"))
-    );
-    const row = await offerFor(user);
-    jest.useFakeTimers();
-    await userOnFakeClock().click(row);
-    await stopTheLateWrite(bar.queryClient);
-    expect(screen.getByTestId("search-new-issue-said").textContent).toBe(
-      `CORE-7 is made. ${stoppedWriteNote("its first criterion", "made", {
-        anew: "Nothing here makes it again: open CORE-7 to see whether it was.",
-      })}`
-    );
-    expect(bar.patchIssue).not.toHaveBeenCalled();
-  } finally {
-    realClock();
-    bar.restore();
+test.each(lateEndings)(
+  "a write onto the issue %s says it may have landed, not that it was refused",
+  async (_ending, { end, stopped }) => {
+    const user = userEvent.setup();
+    const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+    try {
+      bar.uploadArtifact.mockRejectedValue(
+        new NetworkError("/api/v1/issues/CORE-7/artifacts", new TypeError("Failed to fetch"))
+      );
+      const row = await offerFor(user);
+      jest.useFakeTimers();
+      await userOnFakeClock().click(row);
+      await end(bar.queryClient, bar.uploadArtifact);
+      expect(screen.getByTestId("search-new-issue-said").textContent).toBe(
+        `CORE-7 is made. ${stoppedWriteNote("its first criterion", "made", {
+          anew: "Nothing here makes it again: open CORE-7 to see whether it was.",
+          stopped,
+        })}`
+      );
+      expect(bar.patchIssue).not.toHaveBeenCalled();
+    } finally {
+      realClock();
+      bar.restore();
+    }
   }
-});
+);
 
 async function fileUnderThePreview(answerCard: "off" | "on") {
   const user = userEvent.setup();

@@ -8,6 +8,7 @@ import type {
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
+import { place } from "@legion/envoy-client/host/placed";
 import type { BeginCommand } from "@legion/envoy-client/host/record-delivery";
 import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
 import type { DurableEffect } from "@legion/envoy-client/host/records";
@@ -19,18 +20,15 @@ import {
   type PersonMessage,
   type Placed,
   type SessionMailHarness,
-  type TakenBack,
 } from "@legion/envoy-client/host/session-mail-host";
 import type { AcceptedUserTurnDelivery } from "@legion/pi-shared/accept-user-turn";
 import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn";
 import type { ContentBlock, SideTurn } from "@legion/pi-shared/pi-types";
 import {
+  findAnswer,
   OMP_STOP_NOT_KNOWN,
-  readAttempt,
   STOP_WITHDREW,
   type StoppedUserTurn,
-  StopUnreadError,
-  stopOutcome,
 } from "@legion/pi-shared/stop-told";
 import type { CardDelivery, TurnClaim, UnwrittenFrames } from "./unwritten-frames";
 
@@ -57,7 +55,7 @@ export interface MailHarnessHost {
   readonly records: Pick<RecordRuntime, "answered" | "mayOwnLine" | "took">;
   readonly unwritten: Pick<
     UnwrittenFrames,
-    "sendCard" | "awaitTurn" | "forgetTurn" | "takeBackTagged"
+    "adopt" | "sendCard" | "awaitTurn" | "forgetTurn" | "takeBackTagged"
   >;
   readonly showsEveryEvent: () => boolean;
   readonly requireHere: () => void;
@@ -68,8 +66,13 @@ export interface MailHarnessHost {
   readonly dispatch: (timeoutMs: number) => Promise<DispatchClient | undefined>;
   readonly controllerWord: (rendered: RenderInboundResult) => Promise<ControllerWord | undefined>;
   readonly accept: (
-    rendered: RenderInboundResult & { readonly delivery: DispatchDelivery }
+    rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
+    isNew: () => Promise<boolean>
   ) => Promise<AcceptedUserTurnDelivery | StoppedUserTurn | undefined>;
+  readonly readWhole: (
+    message: Pick<HostMessage, "rendered" | "subject">,
+    whole: WholeBody | undefined
+  ) => Promise<RenderInboundResult>;
   readonly prepareCard: (
     message: HostMessage,
     whole: WholeBody | undefined
@@ -79,55 +82,11 @@ export interface MailHarnessHost {
   readonly picturesShown: (pictures: readonly string[]) => void;
   readonly typeInput: (turn: AcceptedUserTurn, prepared: PreparedContent) => Promise<TypedInputEnd>;
   readonly runShell: (
-    delivery: DispatchDelivery,
+    message: Pick<PersonMessage, "delivery" | "identity">,
     begin: BeginCommand
   ) => Promise<DeliveryReplyArgs>;
   readonly sideTurn: () => SideTurn | undefined;
   readonly sendBeside: (delivery: DispatchDelivery, reply: DeliveryReplyArgs) => Promise<void>;
-}
-
-interface Work<Effect> {
-  isTaken(): boolean;
-  hand(): void;
-  end(effect: Effect): void;
-  fail(error: unknown): void;
-}
-
-function place<Effect>(
-  run: (work: Work<Effect>) => Promise<void>,
-  takeOut: (forStop: boolean) => TakenBack
-): Placed<Effect> {
-  const admitted = Promise.withResolvers<void>();
-  const effect = Promise.withResolvers<Effect>();
-  admitted.promise.catch(() => undefined);
-  effect.promise.catch(() => undefined);
-  let state: "made" | "handed" | "taken" = "made";
-  const hand = (): void => {
-    if (state === "made") state = "handed";
-    admitted.resolve();
-  };
-  const work: Work<Effect> = {
-    isTaken: () => state === "taken",
-    hand,
-    end(value) {
-      hand();
-      effect.resolve(value);
-    },
-    fail(error) {
-      admitted.reject(error);
-      effect.reject(error);
-    },
-  };
-  run(work).catch(work.fail);
-  return {
-    admitted: admitted.promise,
-    effect: effect.promise,
-    async takeBack(forStop = false) {
-      const word = state === "handed" ? takeOut(forStop) : "taken";
-      if (word === "taken") state = "taken";
-      return word;
-    },
-  };
 }
 
 function lineClaim(
@@ -158,14 +117,24 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     identity: HandledIdentity,
     deliverAs: CardDelivery,
     prepare: () => PreparedContent | Promise<PreparedContent>,
-    delivery?: DispatchDelivery
+    delivery?: DispatchDelivery,
+    begin?: () => Promise<void>
   ): Placed<DurableEffect> => {
-    const tag = randomUUID();
+    let tag: string = randomUUID();
     return place(
       async (work) => {
+        const claim = lineClaim(work.end, work.fail);
+        const waiting = unwritten.adopt(identity, claim, tag);
+        if (waiting !== undefined) {
+          tag = waiting;
+          work.hand();
+          await begin?.();
+          return;
+        }
         const { content, pictures } = await prepare();
         if (work.isTaken()) return;
-        const claim = lineClaim(work.end, work.fail);
+        await begin?.();
+        if (work.isTaken()) return;
         const sent = unwritten.sendCard(
           sessionId,
           content,
@@ -180,11 +149,11 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         work.hand();
         host.picturesShown(pictures);
       },
-      (forStop) => unwritten.takeBackTagged(tag, forStop)
+      async (forStop) => unwritten.takeBackTagged(tag, forStop)
     );
   };
 
-  const show = (message: HostMessage): Placed<DurableEffect> => {
+  const show = (message: HostMessage, begin: () => Promise<void>): Placed<DurableEffect> => {
     const { identity, rendered, lines, startsTurn } = message;
     const wanted = rendered.delivery?.mode === "aside" ? "aside" : "card";
     return card(
@@ -203,16 +172,22 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         const { content, pictures } = await host.prepareCard(message, word?.whole);
         return { content: withLines(content, lines), pictures };
       },
-      rendered.delivery
+      rendered.delivery,
+      begin
     );
   };
 
-  const askAside = ({ delivery, rendered }: PersonMessage): Placed<PersonEnd> =>
+  const askAside = ({ delivery, rendered, subject }: PersonMessage): Placed<PersonEnd> =>
     place<PersonEnd>(
       async (work) => {
         const word = await host.controllerWord(rendered);
         if (work.isTaken()) return;
         if (word?.kind === "later") throw new Error(word.reason);
+        const question =
+          word?.kind === "refused"
+            ? rendered
+            : await host.readWhole({ rendered, subject }, word?.whole);
+        if (work.isTaken()) return;
         host.requireHere();
         work.hand();
         const ask = host.sideTurn();
@@ -221,26 +196,26 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
             ? { error: word.error }
             : ask === undefined
               ? { error: "This OMP host does not support BTW delivery" }
-              : await ask({ prompt: delivery.body }).then(
+              : await ask({ prompt: question.delivery?.body ?? delivery.body }).then(
                   ({ replyText }) => ({ body: replyText }),
                   (error: unknown) => ({ error: messageFor(error) })
                 );
         work.end({ kind: "answered-side-question", result });
       },
-      () => "seen"
+      async () => "seen"
     );
 
-  const runShell = ({ delivery }: PersonMessage, begin: BeginCommand): Placed<PersonEnd> =>
+  const runShell = (message: PersonMessage, begin: BeginCommand): Placed<PersonEnd> =>
     place<PersonEnd>(
       async (work) => {
-        const result = await host.runShell(delivery, async (text) => {
+        const result = await host.runShell(message, async (text) => {
           await begin(text);
           if (work.isTaken()) throw new Error("the command was taken back before it began");
           work.hand();
         });
         work.end({ kind: "answered-command", result });
       },
-      () => "seen"
+      async () => "seen"
     );
 
   const typeInput = (
@@ -252,10 +227,12 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     const { id, body } = delivery;
     return place<PersonEnd>(
       async (work) => {
+        const claim = lineClaim((effect) => work.end({ kind: "conversation", effect }), work.fail);
         const { content, pictures } = await host.prepareTurn(delivery);
         if (work.isTaken()) return;
         const isCommand = host.commandKind(body) !== undefined;
         if (isCommand) {
+          host.requireHere();
           await begin(body);
           if (work.isTaken()) return;
         }
@@ -264,7 +241,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         unwritten.awaitTurn(id, {
           sessionID: sessionId,
           identity,
-          claim: lineClaim((effect) => work.end({ kind: "conversation", effect }), work.fail),
+          claim,
           via: "typed",
           delivery,
           mayBeRepeat: lines.length > 0,
@@ -285,13 +262,14 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           throw new NeverShownError(`Oh My Pi handled the input as ${handled ?? "nothing"}`);
         work.end({ kind: "answered-command", result: reply });
       },
-      (forStop) => unwritten.takeBackTagged(id, forStop)
+      async (forStop) => unwritten.takeBackTagged(id, forStop)
     );
   };
 
   const accepted = async (
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
-    signal: AbortSignal
+    signal: AbortSignal,
+    isNew: () => Promise<boolean>
   ): Promise<Acceptance> => {
     const word = await host.controllerWord(rendered);
     signal.throwIfAborted();
@@ -300,7 +278,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       await host.post(rendered.delivery, { error: word.error }, { signal });
       return { kind: "ended", outcome: { kind: "refused", shown: false, reason: word.error } };
     }
-    const answer = await host.accept(rendered);
+    const answer = await host.accept(rendered, isNew);
     if (answer === undefined) return { kind: "card" };
     if ("stopped" in answer) return { kind: "ended", outcome: answer.stopped };
     const { delivery, turn } = answer;
@@ -314,7 +292,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     show,
     note: ({ identity, text }) => card(identity, "notice", () => ({ content: text, pictures: [] })),
     isCommand: (text) => host.commandKind(text) !== undefined,
-    accept: (delivery, signal, rendered) => accepted({ ...rendered, delivery }, signal),
+    accept: (delivery, signal, rendered, isNew) =>
+      accepted({ ...rendered, delivery }, signal, isNew),
     carryOut(message, begin) {
       const { body, mode } = message.delivery;
       host.received(message.rendered);
@@ -323,22 +302,21 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         ? runShell(message, begin)
         : typeInput(message, mode, begin);
     },
-    async findAnswer(delivery) {
-      try {
-        const shown = await readAttempt(host.dispatch, sessionId, delivery);
-        if (shown === undefined) return undefined;
-        const stopped = stopOutcome(shown, sessionId, delivery);
-        if (stopped !== undefined) return stopped;
-        if (shown.delivery.reply_id == null) return undefined;
-        return { kind: "answered-command", shown: false, answer: records.answered(delivery) };
-      } catch (error) {
-        if (error instanceof StopUnreadError && error.refused) return undefined;
-        throw error;
-      }
+    takeOver(identity) {
+      let tag: string | undefined;
+      const waiting = place<DurableEffect>(
+        async (work) => {
+          tag = unwritten.adopt(identity, lineClaim(work.end, work.fail), randomUUID());
+          if (tag !== undefined) work.hand();
+        },
+        async (forStop) => (tag === undefined ? "taken" : unwritten.takeBackTagged(tag, forStop))
+      );
+      return tag === undefined ? undefined : waiting;
     },
+    findAnswer: (delivery) =>
+      findAnswer(host.dispatch, sessionId, delivery, () => records.answered(delivery)),
     post: host.post,
     mayHaveSeen: (identity) => records.mayOwnLine(identity),
     stillHandling: host.stillHandling,
-    wasRead: async () => true,
   };
 }

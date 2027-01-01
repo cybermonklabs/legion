@@ -18,7 +18,7 @@ type AccessGroupEventPayload struct {
 // each one a document of the root issue: its Verification document and its primary document.
 // GatedStepsKnown is the set in the order the gate runs them, which the route checks a published
 // list against. The `decisions` step is gone: no write of this build
-// stores it, and a stored list that holds it reads without it (api's gatedStepsWithout).
+// stores it, and a stored list that holds it reads without it (api's GatedStepsWithout).
 const (
 	GatedStepCriteria = "criteria"
 	GatedStepSpec     = "spec"
@@ -29,7 +29,7 @@ var GatedStepsKnown = []string{GatedStepCriteria, GatedStepSpec}
 const ControllerFeedEventType = "controller.feed"
 
 // StepRecordedEventType and PlanRecordedEventType are the events the steps and plans routes
-// append for each write of a step record or a run's plan that sets a field (api/steps.go,
+// append for each write of a step record or a run's plan that sets a field (api/issues/steps.go,
 // commitRecordWrite). RecordEventTypes lists both, the list a server.started announcement carries
 // as emits and stores in its row (internal/dispatch/startup, Deps.Lists.Emits), so a reader learns
 // which builds publish them.

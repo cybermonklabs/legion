@@ -170,8 +170,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{"version-counts-fill", "person-answers-fill", "workflow-step-order-fill",
-		"workflow-task-attempt-keys-fill", "dashboard-assets"} {
+	for _, pass := range []string{"moved-post-writers-copy", "workflow-step-order-fill", "workflow-task-attempt-keys-fill", "person-nodes-fill", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
@@ -194,61 +193,51 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	}
 }
 
-// TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled holds the release pass
-// issue-last-event-fill: an issue whose events were written before issue_last_event's triggers
-// has no row of that table, and its build's receipt of the pass is missing, so a step-on server
-// is not ready; after `migrate` runs the pass, the server is ready and a changed_after read
-// answers the issue. With the pass out of releasePasses, `migrate` writes neither the row nor the
-// receipt, the server never reads ready, and the test fails.
-func TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled(t *testing.T) {
+func TestAStepOnServerListsWhatTheReleasePassFilledForAPerson(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
 	migrateSQL(t, db, migrateProject+`
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		values ('REL-1', 1, 'issue.created', '{"kind":"session","id":"old"}', '{"key":"REL-1","status":"todo"}', false);
-		delete from issue_last_event where key = 'REL-1';
-		delete from release_pass_receipts where pass = 'issue-last-event-fill';`)
+		insert into comments (id, issue_key, author, body) values ('00000000-0000-4000-8000-000000000002', 'REL-1', '{"kind":"user","id":"operator@example.com"}', 'A remark');
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('person', 'operator@example.com', 'person', 'project', 'live', '{}', now(), '{"kind":"user","id":"operator@example.com"}', 0),
+			('comment', '00000000-0000-4000-8000-000000000002', 'comment', 'project', 'live', '{}', now(), '{"kind":"user","id":"operator@example.com"}', 0)
+		on conflict (kind, id) do nothing;
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('comment', '00000000-0000-4000-8000-000000000002', 'authored_by', 'person', 'operator@example.com', now(), '{"kind":"user","id":"operator@example.com"}', 0, true);
+		set constraints all immediate;
+		delete from person_nodes;
+		delete from person_node_hours;
+		delete from release_pass_receipts where pass = 'person-nodes-fill';`)
 	p := stepProcess(t, db, env)
-	waitReadyz(t, p, "pass issue-last-event-fill")
+	waitReadyz(t, p, "pass person-nodes-fill")
 	releaseResult(t, env, 0, "", "migrate")
 	waitReadyz(t, p)
-	page := builtPage(t, "changed_after=0", p.send(t, http.MethodGet, "/api/v2/issues?changed_after=0", "", asUser("operator@example.com")))
-	if !slices.Contains(page.keys(), "REL-1") {
-		t.Fatalf("changed_after=0 after migrate answered %v, want REL-1, whose event predates the triggers", page.keys())
-	}
-}
-
-func TestAStepOnServerListsThePersonsAnswersThatTheReleasePassFilled(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	env := stepEnvironment(t, db)
-	releaseResult(t, env, 0, "", "migrate")
-	migrateSQL(t, db, migrateProject+`
-		insert into asks (id, issue_key, author, question)
-		values ('00000000-0000-4000-8000-000000000001', 'REL-1', '{"kind":"session","id":"old"}', 'Ship it?');
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		values ('REL-1', 1, 'ask.answered', '{"kind":"user","id":"operator@example.com"}',
-			'{"id":"00000000-0000-4000-8000-000000000001","answer":{"user":"operator@example.com","at":"2026-12-01T00:00:00Z","body":"Yes"}}', false);
-		delete from person_answers;
-		delete from release_pass_receipts where pass = 'person-answers-fill';`)
-	p := stepProcess(t, db, env)
-	waitReadyz(t, p, "pass person-answers-fill")
-	releaseResult(t, env, 0, "", "migrate")
-	waitReadyz(t, p)
-	answer := p.send(t, http.MethodGet, "/api/v1/me/answers", "", asUser("operator@example.com"))
+	answer := p.send(t, http.MethodGet, "/api/v1/people/operator@example.com/nodes", "", asUser("operator@example.com"))
 	var listed struct {
 		Total int
 		Rows  []struct {
-			AskID string `json:"ask_id"`
+			ID string `json:"id"`
 		}
 	}
 	if err := json.Unmarshal(answer.body, &listed); err != nil {
-		t.Fatalf("decode the person's answers %d %s: %v", answer.status, answer.body, err)
+		t.Fatalf("decode the person's list %d %s: %v", answer.status, answer.body, err)
 	}
-	if listed.Total != 1 || len(listed.Rows) != 1 || listed.Rows[0].AskID != "00000000-0000-4000-8000-000000000001" {
-		t.Fatalf("the person's answers after migrate are %d %s, want the one answer stored before the triggers", answer.status, answer.body)
+	if listed.Total != 1 || len(listed.Rows) != 1 || listed.Rows[0].ID != "00000000-0000-4000-8000-000000000002" {
+		t.Errorf("the person's list after migrate is %d %s, want the one comment stored before the triggers", answer.status, answer.body)
+	}
+
+	migrateSQL(t, db, `
+		delete from person_nodes;
+		delete from person_node_hours;
+		update release_pass_receipts set build = 'the-release-before' where pass = 'person-nodes-fill';`)
+	releaseResult(t, env, 0, "", "migrate")
+	if receipts := migrateRead[int](t, db, `select count(*) from release_pass_receipts where pass = 'person-nodes-fill'`); receipts != 2 {
+		t.Errorf("migrate left %d receipts of person-nodes-fill, want the earlier release's and its own", receipts)
+	}
+	if written := migrateRead[int](t, db, `select count(*) from person_nodes`); written != 0 {
+		t.Errorf("migrate wrote %d rows of person_nodes after an earlier release had filled the table, want none: the triggers alone write it from then on", written)
 	}
 }
 
@@ -470,11 +459,12 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	requireStartingRoutes(t, p)
 }
 
+var refreshTokensRetiredLine = logLine("dispatch: retired the refresh tokens stored in plain text")
+
 //nolint:paralleltest // requireReadyz must read /readyz within one second.
 func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
-	seedLegacyBootReviews(t, db, 1)
 	releaseResult(t, env, 0, "", "migrate")
 	unlock := holdServingRegistry(t, db)
 	p := stepProcess(t, db, env)
@@ -482,16 +472,12 @@ func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	requireStartingRoutes(t, p)
 	releaseWaitSnapshot(t, env, 0, "")
 	requireReadyz(t, p.url(""), time.Second, "registry")
-	if !migrateRead[bool](t, db, `select content_sha256 is null from artifact_reviews`) {
-		t.Fatal("the review hash was filled before registration")
+	if p.loggedLine(refreshTokensRetiredLine) {
+		t.Fatal("a boot repair ran before registration")
 	}
 	unlock()
 	waitReadyz(t, p)
-	testwait.Eventually(t, "the boot repair to hash the review after the gate opens", func() bool {
-		return migrateRead[bool](t, db, `
-			select coalesce(content_sha256 = artifact_version_text_sha256(artifact_id, version)
-				and content_sha256_source = 'backfill', false) from artifact_reviews`)
-	})
+	p.awaitLoggedLine(t, refreshTokensRetiredLine)
 }
 
 func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
@@ -710,7 +696,7 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	seedLegacyBootReviews(t, db, 1)
+	seedReleaseFill(t, db, 1)
 	migrateSQL(t, db, `update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`)
 	unlock := holdServingRegistry(t, db)
 	p := stepProcess(t, db, env)
@@ -731,8 +717,8 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Fatalf("%d processes registered without their build's assets", n)
 	}
-	if !migrateRead[bool](t, db, `select content_sha256 is null from artifact_reviews`) {
-		t.Error("the review repair ran while the assets were absent")
+	if p.loggedLine(refreshTokensRetiredLine) {
+		t.Error("a boot repair ran while the assets were absent")
 	}
 	if migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) {
 		t.Error("the BM25 counts fill ran while the assets were absent")
@@ -745,8 +731,7 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 		t.Errorf("registered processes after publish = %d, want 1", n)
 	}
 	testwait.Eventually(t, "the repairs and the BM25 counts fill to run after registration", func() bool {
-		return migrateRead[bool](t, db, `select (select done from search_items_bm25_terms_fill)
-			and exists (select from artifact_reviews where content_sha256_source = 'backfill')`)
+		return migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) && p.loggedLine(refreshTokensRetiredLine)
 	})
 }
 

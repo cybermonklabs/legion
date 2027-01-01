@@ -61,7 +61,7 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	requireWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "First, edited."}, http.StatusOK)
 	requireWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": "Renamed"}, http.StatusOK)
 	requireWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"priority": 1}, http.StatusOK)
-	requireWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": "count-the-events", "title": "Count the events", "description": "Counted."}, http.StatusCreated)
+	requireWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": "count-the-events", "title": "Count the events", "description": "Counted."}, http.StatusCreated)
 	ask := testserver.CreatedID(t, requireWrite(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
 		"question": "Count them?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
 	}, http.StatusCreated))
@@ -131,7 +131,7 @@ func TestARemoveRequestCountsItsEvent(t *testing.T) {
 			t.Cleanup(broker.Count(registry, database.Pool))
 			handler := testserver.SubscribersHandlerOn(t, database, envoyURL, broker)
 
-			requireWrite(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, http.StatusAccepted)
+			requireWrite(t, handler, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", nil, http.StatusAccepted)
 			counts := apitest.CommittedCounts(t, registry)
 			if counts["subscription.remove_requested"] != 1 || counts["subscription.removed"] != 0 {
 				t.Fatalf("counted %v, want subscription.remove_requested 1 and subscription.removed 0", counts)

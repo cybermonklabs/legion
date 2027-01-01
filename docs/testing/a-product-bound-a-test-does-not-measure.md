@@ -43,7 +43,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - Build the DPoP proof store with `dpopreplay.NewArmedDPoPProofs(pool, testwait.BoundArm(t))` when a test spends proofs on its own database and does not measure `proofSpendTimeout`, as `newAgentBearerRigWithCheck` in `internal/dispatch/routes` does.
   The arm replaces the 2 s bound with the test's give-up, so a slow machine is not answered as a store that does not answer.
-  `StubBrokerTokens` in `internal/dispatch/api/apitest`, the delegation and person-identity rigs in `apitest/testserver`, and the judge fixture in `api/tests/rest` build theirs with `dpopreplay.NewPatientDPoPProofsForTest`, which only a build with the `testhooks` tag has, and which gives each spend 20 s in place of the 2 s bound.
+  `StubBrokerTokens` in `internal/dispatch/api/apitest`, the delegation and person-identity rigs in `apitest/testserver`, and the judge fixture in `api/tests/writes` build theirs with `dpopreplay.NewPatientDPoPProofsForTest`, which only a build with the `testhooks` tag has, and which gives each spend 20 s in place of the 2 s bound.
   `TestTheSpendGivesUpAtItsTimeout` and the held-lock case of `TestAProofStoreThatHangsRefusesWithinItsBound` keep the bound itself, with `dpopreplay.NewDPoPProofs`.
 
 - Dispatch's own verifier (`brokerTokenVerifier` in `packages/envoy/cmd/dispatch`) arms both of those waits, the introspection and the proof's spend, from `DISPATCH_TEST_BROKER_TOKEN_GIVE_UP` (`brokerTokenGiveUpArm`).
@@ -91,6 +91,10 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - The in-process legacy CI-polling fixture also sets `boot.CIReconcilePassDeadline` to `clock.DeadlineAt(testwait.GiveUpAt(t))`: its record writes inherit the pass context, so a writer clock cannot extend the pass's deadline.
   The loop keeps its polling interval and mode-read retry spacing; production keeps its interval-bound pass.
+
+- A server test that counts the CI repair's reads of GitHub gives its server a `DISPATCH_TEST_CI_REPAIR_PASS_LIMIT` that no pass reaches, such as a minute.
+  A repair pass otherwise ends one delivery reconcile interval after it starts.
+  With a test's short interval on a busy machine, that end can fall between GitHub's answer and its storing, and the next pass then reads the same object again.
 
 - A test that publishes the events a process consumes, as the listener publishes them, does not measure the bus's publish bound either.
   `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`PublishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.

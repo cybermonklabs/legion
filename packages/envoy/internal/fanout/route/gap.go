@@ -6,19 +6,21 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func gapCopy(end string, judge *ListEntry, reason string, since int64, logID string) (Copy, error) {
-	gap := native.FanoutGap{Reason: reason, Since: uint64(since / 1e6)}
+// Gap is the copy that tells session of gap, under the rights and the change of judge, an entry that holds
+// rights. Route calls it where a list's chain broke, and the slice for the gaps that it owes itself. The
+// same gap under the same log identity and change has the same Envoy-Message-Id, so a retry is one entry.
+func Gap(session string, judge ListEntry, gap native.FanoutGap, logID string) (Copy, error) {
 	body, err := gap.Encode()
 	if err != nil {
 		return Copy{}, err
 	}
 	return Copy{
-		Session:   end,
+		Session:   session,
 		Context:   judge.Rights.Context(),
 		Kind:      KindGap,
-		ListSeq:   firstSeq(judge),
+		ListSeq:   firstSeq(&judge),
 		Change:    judge.Change,
-		MessageID: gapID(end, gap, logID, judge.Change),
+		MessageID: gapID(session, gap, logID, judge.Change),
 		Body:      body,
 	}, nil
 }

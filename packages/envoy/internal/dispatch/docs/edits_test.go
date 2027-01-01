@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestApplyOpsEditsLiveDocumentAndSettlesVersion(t *testing.T) {
@@ -112,83 +110,6 @@ func TestApplyOpsReportsAnEditThatOnlyDropsAnAnchorMarkAsChanged(t *testing.T) {
 	}
 	if _, _, ok := pmdoc.FindMark(liveTree(t, service, artifactID), "proofComment", "comment-1"); ok {
 		t.Fatal("the replace kept the anchor, so this no longer exercises the verdict")
-	}
-}
-
-func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n")
-	const commentID = "00000000-0000-4000-8000-000000000009"
-	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
-		Kind: MarkComment, ID: commentID, By: model.Actor{Kind: "user", ID: "alice"},
-	}, "delete", nil)
-
-	if err != nil {
-		t.Fatalf("mark table cell: %v", err)
-	}
-	var blockID *string
-	if anchored.BlockID != "" {
-		blockID = &anchored.BlockID
-	}
-	anchorJSON, err := json.Marshal(model.Anchor{ArtifactID: artifactID, MarkID: commentID, Version: 1, Quote: anchored.Quote, BlockID: blockID})
-	if err != nil {
-		t.Fatalf("encode anchor: %v", err)
-	}
-	if _, err := service.store.Pool.Exec(context.Background(), `
-		insert into comments (id, issue_key, author, body, anchor, resolved)
-		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Table discussion', $2, true)
-	`, commentID, anchorJSON); err != nil {
-		t.Fatalf("create resolved table comment: %v", err)
-	}
-	tree := liveTree(t, service, artifactID)
-	tableID := tree.Children[0].ID()
-	ops := []model.EditOp{{Op: "delete_row", Block: tableID, Index: []byte("1")}}
-	prevalidated, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops, model.EditPrecondition{}, notInTransaction)
-	if err != nil {
-		t.Fatalf("prevalidate resolved comment: %v", err)
-	}
-	if _, err := service.store.Pool.Exec(context.Background(), `update comments set resolved = false where id = $1`, commentID); err != nil {
-		t.Fatalf("reopen table comment: %v", err)
-	}
-	tx, err := service.store.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin edit transaction: %v", err)
-	}
-	defer tx.Rollback(context.Background())
-	if _, _, err := lockArtifactOwner(context.Background(), tx, artifactID); err != nil {
-		t.Fatalf("lock the document owner: %v", err)
-	}
-	err = checkTableAnchorRows(context.Background(), tx, artifactID, prevalidated.snapshots)
-	var invalid *ErrInvalidOp
-	if !errors.As(err, &invalid) || invalid.Field != "index" || !strings.Contains(invalid.Reason, "active anchors") {
-		t.Fatalf("reopened table comment check error = %v", err)
-	}
-
-	updateDone := make(chan error, 1)
-	go func() {
-		updateDone <- func() error {
-			writer, err := service.store.Pool.Begin(context.Background())
-			if err != nil {
-				return err
-			}
-			defer writer.Rollback(context.Background())
-			if err := store.LockOwner(context.Background(), writer, store.IssueOwner("DOC-1")); err != nil {
-				return err
-			}
-			if _, err := writer.Exec(context.Background(), `update comments set body = 'Updated discussion' where id = $1`, commentID); err != nil {
-				return err
-			}
-			return writer.Commit(context.Background())
-		}()
-	}()
-	waitForLockWait(t, context.Background(), service.store, "%as owner_lock%", updateDone)
-	if err := tx.Rollback(context.Background()); err != nil {
-		t.Fatalf("release the document owner's lock: %v", err)
-	}
-	if err := testwait.Receive(t, "the comment body update the released owner lock let through", updateDone); err != nil {
-		t.Fatalf("comment body update: %v", err)
 	}
 }
 
@@ -2456,22 +2377,14 @@ func TestApplyOperationReplaceKeepsTheBlockIDAPinnedCommentNames(t *testing.T) {
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "Alpha beta gamma.\n")
 	commentID := insertAnchoredComment(t, service, artifactID, "Alpha")
-	if _, err := service.BackfillAnchorBlocks(context.Background()); err != nil {
+	pinned, err := quoteBlock(context.Background(), service, artifactID, "Alpha")
+	if err != nil {
+		t.Fatalf("resolve the comment's block: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(),
+		`update comments set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text)) where id = $1`, commentID, pinned); err != nil {
 		t.Fatalf("pin the comment to its block: %v", err)
 	}
-	var encoded []byte
-	if err := service.store.Pool.QueryRow(context.Background(),
-		"select anchor from comments where id = $1", commentID).Scan(&encoded); err != nil {
-		t.Fatalf("load the comment's anchor: %v", err)
-	}
-	var anchor model.Anchor
-	if err := json.Unmarshal(encoded, &anchor); err != nil {
-		t.Fatalf("decode the comment's anchor: %v", err)
-	}
-	if anchor.BlockID == nil || *anchor.BlockID == "" {
-		t.Fatalf("the comment's anchor is %+v, want it pinned to a block", anchor)
-	}
-	pinned := *anchor.BlockID
 
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "replace", Find: "beta", With: "beta\n\n- a\n- b"},

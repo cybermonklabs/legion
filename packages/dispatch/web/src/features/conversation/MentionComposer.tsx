@@ -18,6 +18,7 @@ import {
   useEffect,
   useEffectEvent,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -27,6 +28,7 @@ import {
 import {
   ApiError,
   apiErrorMessage,
+  canReadAgain,
   isAnchorMissing,
   isCapExceeded,
   isDecisionBlockInBody,
@@ -38,6 +40,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFootInset } from "../../hooks/useFootInset";
 import type { HeldPress } from "../../hooks/useHeldThroughPress";
@@ -93,15 +96,8 @@ import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
-import {
-  endedWithoutVerdict,
-  retryEffect,
-  SendExpiredError,
-  SendInterruptedError,
-  SendStoppedError,
-  stoppedWriteNote,
-} from "../writes/keyed-write";
-import { KEY_HOURS, lastAnswerText, SEND_KIND_WORDS } from "../writes/write-words";
+import { endedWithoutVerdict, retryEffect, SendInterruptedError } from "../writes/keyed-write";
+import { KEY_HOURS, lastAnswerText, type SEND_KIND_WORDS } from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
 import { ComposerAskSettings } from "./ComposerAskSettings";
@@ -202,6 +198,7 @@ import { useUnsentReply } from "./reply-delivery";
 import {
   type Address,
   addressWords,
+  doubtedSendNote,
   heldSeeds,
   KeptEditNotHeldError,
   KeptEditUncheckedError,
@@ -212,11 +209,9 @@ import {
   type SentRequest,
   type StatementAnchor,
   sendKind,
-  sendMethod,
   unedited,
   waitsBesideComment,
 } from "./send-request";
-import { resetTextareaHistory } from "./textarea-history";
 import { useUnsentDrafts } from "./unsent-drafts";
 import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
@@ -294,11 +289,6 @@ function keptCheckLine(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
-function stoppedSendNote(stopped: SendStoppedError, request: SentRequest): string {
-  const words = SEND_KIND_WORDS[sendKind(request)];
-  return stoppedWriteNote(words.what, words.made, { method: sendMethod(request), stopped });
-}
-
 function refusalMessage(
   refusal: Error,
   request: SentRequest | undefined,
@@ -309,12 +299,9 @@ function refusalMessage(
   if (anchorMissing && anchorRefusal !== undefined && anchorRefusal.markId === anchor?.mark_id) {
     return anchorRefusal.text;
   }
-  if (
-    request !== undefined &&
-    refusal instanceof SendStoppedError &&
-    !(refusal instanceof SendMovedError)
-  ) {
-    return stoppedSendNote(refusal, request);
+  if (request !== undefined && !(refusal instanceof SendMovedError)) {
+    const doubted = doubtedSendNote(refusal, request);
+    if (doubted !== undefined) return doubted;
   }
   return anchorMissing ||
     refusal instanceof SendMovedError ||
@@ -362,23 +349,17 @@ export interface OutlineAnswers {
   readonly late: string;
   readonly refusals: ComposerWords["refusals"];
   readonly refused: Readonly<Record<OutlineRefusalCode | "other", string>>;
-  readonly stopped: {
-    readonly expired: string;
+  readonly stopped: OutlineDoubtWords & {
     readonly interrupted: Readonly<Record<keyof typeof SEND_KIND_WORDS, string>>;
     readonly moved: Readonly<
       Record<keyof typeof SEND_KIND_WORDS, { readonly after: string; readonly before: string }>
     >;
-    readonly unconfirmed: { readonly after: string; readonly before: string };
   };
   readonly upload: {
     readonly gone: string;
     readonly other: string;
     readonly refused: Readonly<Record<OutlineUploadRefusalCode, string>>;
-    readonly stopped: {
-      readonly doubted: string;
-      readonly expired: string;
-      readonly unconfirmed: { readonly after: string; readonly before: string };
-    };
+    readonly stopped: OutlineDoubtWords;
   };
 }
 
@@ -392,6 +373,21 @@ function isOutlineRefusalCode(code: string | undefined): code is OutlineRefusalC
   return OUTLINE_REFUSAL_CODES.some((known) => known === code);
 }
 
+interface OutlineDoubtWords {
+  readonly doubted: string;
+  readonly expired: string;
+  readonly unconfirmed: { readonly after: string; readonly before: string };
+}
+
+function outlineDoubt(ending: Error, { doubted, expired, unconfirmed }: OutlineDoubtWords): string {
+  const said = {
+    expired,
+    once: `${unconfirmed.before}${KEY_HOURS}${unconfirmed.after}`,
+    twice: doubted,
+  }[retryEffect(ending)];
+  return ending instanceof ApiError ? `${said} ${lastAnswerText(ending.message)}` : said;
+}
+
 function outlineRefusalMessage(
   refusal: Error,
   request: SentRequest | undefined,
@@ -401,16 +397,11 @@ function outlineRefusalMessage(
     const { after, before } = answers.stopped.moved[sendKind(refusal.stopped)];
     return `${before}${addressWords(refusal.stopped, "to")}${after}`;
   }
-  if (request?.edit !== undefined && refusal instanceof SendStoppedError) {
-    return stoppedSendNote(refusal, request);
-  }
-  if (refusal instanceof SendExpiredError) return answers.stopped.expired;
+  const doubtedEdit = request?.edit === undefined ? undefined : doubtedSendNote(refusal, request);
+  if (doubtedEdit !== undefined) return doubtedEdit;
   if (request !== undefined && refusal instanceof SendInterruptedError)
     return answers.stopped.interrupted[sendKind(request)];
-  if (refusal instanceof SendStoppedError) {
-    const { after, before } = answers.stopped.unconfirmed;
-    return `${before}${KEY_HOURS}${after}`;
-  }
+  if (endedWithoutVerdict(refusal)) return outlineDoubt(refusal, answers.stopped);
   if (refusal instanceof ApiError && isOutlineRefusalCode(refusal.code)) {
     return answers.refused[refusal.code];
   }
@@ -418,15 +409,7 @@ function outlineRefusalMessage(
 }
 
 function outlineUploadMessage(error: Error | null, words: OutlineAnswers["upload"]): string {
-  if (error !== null && endedWithoutVerdict(error)) {
-    const { doubted, expired, unconfirmed } = words.stopped;
-    const said = {
-      expired,
-      once: `${unconfirmed.before}${KEY_HOURS}${unconfirmed.after}`,
-      twice: doubted,
-    }[retryEffect(error)];
-    return error instanceof ApiError ? `${said} ${lastAnswerText(error.message)}` : said;
-  }
+  if (error !== null && endedWithoutVerdict(error)) return outlineDoubt(error, words.stopped);
   if (
     error instanceof ApiError &&
     (error.code === "PRECONDITION_FAILED" || error.code === "PRECONDITION_REQUIRED")
@@ -565,6 +548,7 @@ interface MentionComposerProps {
   readonly anchorRefusal?: AnchorRefusal;
   readonly autoFocus?: boolean;
   readonly box: DispatchWritingBox;
+  readonly closeAsk?: Ref<() => void>;
   readonly closed?: boolean;
   readonly docked?: boolean;
   readonly finishing?: boolean;
@@ -606,6 +590,7 @@ export function MentionComposer({
   anchorRefusal,
   autoFocus = false,
   box,
+  closeAsk,
   closed = false,
   docked = false,
   finishing = false,
@@ -960,6 +945,9 @@ export function MentionComposer({
   endTargetNow.current = endTarget;
   const closeOrAskNow = useRef(() => closeOrAsk("escape"));
   closeOrAskNow.current = () => closeOrAsk("escape");
+  const closeOrAskByPress = useRef(() => closeOrAsk());
+  closeOrAskByPress.current = () => closeOrAsk();
+  useImperativeHandle(closeAsk, () => () => closeOrAskByPress.current(), []);
   const appendToField = useAppendToField(field, setBody, previousBody);
   const offerLeft = useFocusHandOff(() => field.current?.textarea());
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
@@ -1639,11 +1627,16 @@ function ComposerSendStateSection({
       : `${readFailure.words} ${apiErrorMessage(readFailure.error, COMPOSER_WORDS.refused.unanswered)}`;
   const conflictReadRefusal =
     readFailureText === undefined ? null : outline === undefined ? (
-      <QueryError message={readFailureText} onRetry={rereadComment} retrying={false} />
+      <QueryError
+        error={readFailure?.error}
+        message={readFailureText}
+        onRetry={rereadComment}
+        retrying={false}
+      />
     ) : (
       <OutlineRefusal
         message={readFailureText}
-        onRetry={rereadComment}
+        onRetry={canReadAgain(readFailure?.error) ? rereadComment : undefined}
         retryLabel={outline.retry}
         retrying={false}
       />
@@ -1807,7 +1800,10 @@ function OutlineControls({
   const { upload } = homes;
   const targetName = (target: string): string => targetNameOf(target, options, text.sessionShown);
   return (
-    <fieldset className="flex min-w-0 flex-col gap-[3px] border-0 p-0" {...controls.heldFieldset}>
+    <fieldset
+      className="flex min-w-0 flex-col gap-1 border-0 p-0 any-pointer-coarse:gap-2"
+      {...controls.heldFieldset}
+    >
       {outline.target === undefined ? null : (
         <OutlineTargetLine
           clearLabel={outline.cancelReply}

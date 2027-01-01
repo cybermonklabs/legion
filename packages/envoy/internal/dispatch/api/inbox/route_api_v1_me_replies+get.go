@@ -6,13 +6,14 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/me/replies",
-	Caller:  core.CallerRule{Kind: core.CallerPersonForAPI},
-	Sight:   core.SightOpenOnlyForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerPerson},
+	Sight:   routing.SightOpenOnly,
 	Description: "The caller's Inbox threads, of the kinds ?kind= names: reply (the default) lists the threads they take part in by writing or being mentioned, in projects they can read. It leaves out an open ask already listed as waiting on them. " +
 		"agent lists their direct messages to an agent session holding a reply, in conversations they can read, including those taken as a turn except / or ! commands taken as a turn; reply,agent lists both in one order. " +
 		"?state= is unread (the default), which lists the rows somebody else has written in since they read them, newest reply first; inbox, every row in their Inbox, read or not, dismissed ones aside, newest reply first; or dismissed, what they have dismissed out of it, newest dismissal first, 200 rows at a time from ?cursor= (the next_cursor of the page before it; limit and offset are 400 INVALID_QUERY there, and cursor is 400 INVALID_QUERY under any other state). " +
@@ -30,6 +31,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).listMyReplies(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/me/threads"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: displaymodel.MyRepliesResponse{}, Params: apiaccess.MyRepliesQuery{}},
 })

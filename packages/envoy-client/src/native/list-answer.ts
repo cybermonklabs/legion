@@ -10,13 +10,16 @@ import {
   isHostAsked,
   isRecoveryOpen,
   type ListCall,
+  type ListDebts,
   owe,
+  paysFresh,
   paysSignIn,
   signIn,
   type TakenList,
   tell,
   withoutTopics,
 } from "./follows";
+import { keepRights, settleWords } from "./lost-projects";
 import { isNamedByOther, newRemovals, stillTold, type ToldRemovals } from "./removals";
 import { namesAnswered, newLeftOut } from "./replaced-names";
 import { chain, ownFollow, type PendingChange, withWhole, wordsOnceSaved } from "./session-changes";
@@ -203,7 +206,7 @@ export function afterList(state: Follows, taken: TakenList, addsBack: boolean): 
   const isAddedBack = news.takenOn.some(({ topic }) => !list.topics.includes(topic));
   const isOtherLog = state.base !== undefined && state.base.log_id !== list.log_id;
   const known = holdOther(isOtherLog ? signIn(state, "start") : state, taken);
-  const next = tell(adopt(known, list, false), told, removals, list, taken);
+  const next = tell(adopt(known, list, known.firstList), told, removals, list, taken);
   return queueList(next, news, { gap: lossOf(state, taken), holds: isAddedBack ? "list" : "host" });
 }
 
@@ -268,7 +271,14 @@ function takeStored(
   const { list, added } = answer;
   const told = stillTold(state, list, call, call.add);
   const removals = newRemovals(told, list.taken_off);
-  const adopted = tell(adopt(state, list, true), told, removals, list, call);
+  const { own } = state.under;
+  const isFresh = paysFresh(state, call);
+  const { firstList } = state;
+  const isFirst =
+    firstList?.log_id !== list.log_id || (isFresh && list.list_seq > firstList.list_seq);
+  const first = isFirst ? listBase(listAt(list)) : firstList;
+  const adopted = tell(adopt(state, list, first), told, removals, list, call);
+  const settled = isFresh && own ? settleWords(state.projects, own.rights, now) : state.projects;
   const { changes, answered, made } = settle(state, call, answer, now, random);
   const stored = { call, answer };
   const heard = differences(state, list, { told, removals, stored });
@@ -280,13 +290,13 @@ function takeStored(
     now,
     random
   );
-  const isPaid = paysSignIn(state, call);
   const next = queueList(
     projectsBack(
       {
         ...adopted,
         under: holdOwnList(state.under, list, call),
-        debts: isPaid ? {} : { start: state.debts.start },
+        debts: debtsAfter(state, call),
+        projects: own ? keepRights(settled, own.rights, now) : settled,
         changes,
         saved: new Map(
           [...adopted.saved].filter(
@@ -302,7 +312,7 @@ function takeStored(
         names,
         isNew: false,
       },
-      state.under.own,
+      own,
       now
     ),
     {
@@ -318,14 +328,21 @@ function takeStored(
     },
     { gap: lossOf(state, answer), holds: "host" }
   );
-  return isPaid && names.isAllWanted ? signIn(next, "start") : next;
+  return names.isAllWanted && next.debts.start === undefined ? signIn(next, "start") : next;
 }
 
-function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
+function debtsAfter(state: Follows, call: ListCall): ListDebts {
+  const { start, fresh } = state.debts;
+  return {
+    ...(paysSignIn(state, call) ? {} : { start }),
+    ...(fresh === undefined || paysFresh(state, call) ? {} : { fresh }),
+  };
+}
+
+function adopt(state: Follows, list: SessionList, first: SessionListBase | undefined): Follows {
   const { log_id } = list;
   const base = listBase(listAt(list));
   const { firstList, lostList, ...rest } = state;
-  const isFirst = isStored && firstList?.log_id !== log_id;
   const leftOut = newLeftOut(state.names, list);
   return {
     ...rest,
@@ -334,7 +351,7 @@ function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
     askedLogs: new Set([...state.askedLogs].filter((log) => log !== log_id)),
     refusals: withoutTopics(state.refusals, list.topics),
     base,
-    ...(isFirst ? { firstList: base } : firstList === undefined ? {} : { firstList }),
+    ...(first === undefined ? {} : { firstList: first }),
   };
 }
 

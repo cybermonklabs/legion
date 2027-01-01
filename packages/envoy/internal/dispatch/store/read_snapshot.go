@@ -39,11 +39,17 @@ func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapsho
 			return nil, err
 		}
 	}
-	first, classes, err := prepareSnapshotBatch(first)
+	first, classes, err := prepareSnapshotBatch(ctx, first)
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := target.takeReadSnapshot(ctx, AbortedStatementBound, "ReadSnapshot")
+	return restartingViewer(ctx, source, func(ctx context.Context, source TransactionViewerSource) (*ReadSnapshot, error) {
+		return target.openReadSnapshot(ctx, first, classes, viewer, source)
+	})
+}
+
+func (p *Pool) openReadSnapshot(ctx context.Context, first *pgx.Batch, classes []Class, viewer *viewerSettings, source TransactionViewerSource) (*ReadSnapshot, error) {
+	snapshot, err := p.takeReadSnapshot(ctx, AbortedStatementBound, "ReadSnapshot")
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +60,7 @@ func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapsho
 		}
 	}()
 	snapshot.releaseOnEnd = true
-	if err := snapshot.begin(ctx, first, classes, viewer, source); err != nil {
+	if err := snapshot.begin(ctx, first, classes, p.request, viewer, source); err != nil {
 		return nil, err
 	}
 	opened = true
@@ -85,11 +91,11 @@ func (p *Pool) takeReadSnapshot(ctx context.Context, rollbackBound time.Duration
 	return &ReadSnapshot{conn: conn, release: poolguard.Hold(ctx), rollbackBound: rollbackBound}, nil
 }
 
-func prepareSnapshotBatch(first *pgx.Batch) (*pgx.Batch, []Class, error) {
+func prepareSnapshotBatch(ctx context.Context, first *pgx.Batch) (*pgx.Batch, []Class, error) {
 	if err := refuseBatchBegin(first); err != nil {
 		return nil, nil, err
 	}
-	copied := batchOver(first, refusingResults)
+	copied := AttemptFrom(ctx).batch(first)
 	for _, item := range copied.QueuedQueries {
 		item.Arguments = slices.Clone(item.Arguments)
 	}
@@ -102,14 +108,14 @@ func (s *ReadSnapshot) Begin(ctx context.Context, first *pgx.Batch) error {
 	if s.conn == nil || s.tx != nil {
 		return pgx.ErrTxClosed
 	}
-	first, classes, err := prepareSnapshotBatch(first)
+	first, classes, err := prepareSnapshotBatch(ctx, first)
 	if err != nil {
 		return err
 	}
-	return s.begin(ctx, first, classes, nil, nil)
+	return s.begin(ctx, first, classes, nil, nil, nil)
 }
 
-func (s *ReadSnapshot) begin(ctx context.Context, first *pgx.Batch, classes []Class, viewer *viewerSettings, source TransactionViewerSource) error {
+func (s *ReadSnapshot) begin(ctx context.Context, first *pgx.Batch, classes []Class, request *requestPart, viewer *viewerSettings, source TransactionViewerSource) error {
 	opening := &pgx.Batch{}
 	opening.BeginTx(snapshotOptions)
 	if viewer != nil {
@@ -120,16 +126,17 @@ func (s *ReadSnapshot) begin(ctx context.Context, first *pgx.Batch, classes []Cl
 		opening.QueuedQueries = append(opening.QueuedQueries, observation...)
 	}
 	if source == nil {
-		opening.QueuedQueries = append(opening.QueuedQueries, first.QueuedQueries...)
+		opening.QueuedQueries = append(opening.QueuedQueries, AttemptFrom(ctx).faultedBatch(first).QueuedQueries...)
 	}
 	if err := refuseBatchMode(s.conn.Conn(), opening); err != nil {
 		return err
 	}
 	state := newSnapshotState()
-	state.runUnder(viewer)
-	s.tx = newClassedTx(nil, state)
+	state.runUnder(request, viewer)
+	s.tx = newClassedTx(ctx, nil, state)
 	if source == nil {
 		state.recordBatch(first, classes)
+		s.tx.observer.seeBatch(ctx, first)
 		return s.open(ctx, opening)
 	}
 	if err := s.open(ctx, opening); err != nil {
@@ -151,7 +158,9 @@ func (s *ReadSnapshot) open(ctx context.Context, opening *pgx.Batch) error {
 	}()
 	results := s.conn.SendBatch(ctx, opening)
 	s.tx.inner = results.Tx()
-	return results.Close()
+	err := results.Close()
+	state.attempt.refused(err, AtBatchItem)
+	return err
 }
 
 var closedSnapshotTransaction = &classedTx{closed: true}

@@ -17,7 +17,7 @@ go_test(
             "test_membership/sight_walk_*/*",
         ],
         allow_empty = True,
-    ) + API_DATA,  # keep
+    ) + API_DATA + ["//packages/envoy/cmd/listener:testdata/dispatch-frames.json"],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
@@ -33,6 +33,11 @@ go_test(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertest",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/cirecord",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -40,11 +45,6 @@ go_test(
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going/agentwire",
-        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
-        "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/credentialform",
@@ -107,6 +107,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/rerank",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
@@ -114,7 +115,7 @@ go_test(
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/accessrule",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
@@ -140,6 +141,8 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleresolution",
+        "//packages/envoy/roundtrip",
+        "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",

@@ -68,13 +68,13 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 		maxAckPending:           from.maxAckPending,
 		ackLanding:              from.ackLanding,
 		stopBudget:              from.stopBudget,
-		takeDeadline:            from.takeDeadline,
 		clock:                   from.clock,
 		callClock:               from.callClock,
 		headWriteMaxDeliveries:  from.headWriteMaxDeliveries,
 		headWriteRedeliverAfter: from.headWriteRedeliverAfter,
 		createDurable:           from.createDurable,
 		fallbackRetry:           from.fallbackRetry,
+		metrics:                 from.metrics,
 		log:                     from.log,
 	}
 	to.callWait.Store(from.callWait.Load())
@@ -87,8 +87,6 @@ func deliveryTestPool(t *testing.T) (*store.Pool, context.Context) {
 	t.Helper()
 	return storetest.Open(t).Pool, t.Context()
 }
-
-const branchCommitsMigration = 20261107234701
 
 func deliveryTestLeases(t *testing.T, pool *store.Pool) DurableLeases {
 	t.Helper()

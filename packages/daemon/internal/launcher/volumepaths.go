@@ -5,8 +5,10 @@ import "github.com/sjawhar/legion/daemon/internal/leakguard"
 const VolumeRoot = "/legion"
 
 // RoleStateHomeRoot is the directory on the issue volume that holds each role's XDG_STATE_HOME,
-// one directory for each slot. rolestart sets each role's XDG_STATE_HOME to RoleStateHome of its
-// slot, and ProtectedPaths lists it among the paths that the volume trimmer keeps.
+// one directory for each slot: the agent run's journal and saved reports and the agent's
+// conversation. rolestart sets each role's XDG_STATE_HOME to RoleStateHome of its slot,
+// ProtectedPaths lists it among the paths that the volume trimmer keeps, and SavedHolds reads the
+// saved reports under it.
 const RoleStateHomeRoot = VolumeRoot + "/scratch/state"
 
 // RoleStateHome is the XDG_STATE_HOME of the role in slot: its directory under RoleStateHomeRoot.

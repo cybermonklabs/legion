@@ -13,15 +13,15 @@ import (
 // DeletedPostMark reads a post's deleted_at and deleted_by columns into the mark every read of
 // a deleted comment or message carries - the comment and message rows themselves, the event
 // log's payloads, the Inbox's reply rows, a session's answers, the body history, the reference
-// graph's comment and message nodes and their blocks' nodes (refs/graph.go,
+// graph's comment and message nodes and their blocks' nodes (refs/node_loaders.go,
 // refs/item_block_nodes.go), the block a reply quotes (refs.ReplyBlocks), an id prefix's
 // candidates (refs/prefix.go) and a search hit (api.stampSearchPostMarks) - so that one decode
 // stands behind all of them and no read of a deleted post can answer a mark of another shape. A
 // deleted document's mark, the same two columns of its artifacts row, is read through it too: the
 // row itself (docs.ScanArtifact), the document an ask's write would write
-// (api.askServer.RefuseDeleted), a reference's document (api.loadArtifactsByRefKey), an issue
-// summary's document (api/issue_summary.go), a question map's document (refs.QuestionMap) and
-// the reference graph's document nodes (refs/graph.go). Both are nil for a post that stands, the
+// (conversationkit's askServer.RefuseDeleted), a reference's document (issues.loadArtifactsByRefKey), an issue
+// summary's document (api/documents/issue_summary.go), a question map's document (refs.QuestionMap) and
+// the reference graph's document nodes (refs/node_loaders.go). Both are nil for a post that stands, the
 // time is answered in UTC as every other time a read answers is, and an author that deleted the
 // post is read as the actor it was stored as. A mark with no actor stored (deleted_by null, which
 // no delete of this build writes) is the time alone.
@@ -68,21 +68,15 @@ func DeliveryTaken(state string) bool {
 // and an ask's resolution (ask.resolved). Each query that asks it reads this one definition: the
 // rule for the window that the agents' answers read is measured over and its sessions
 // (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery), whose predicates test the
-// type alone and so hold for every ask.resolved, and the predicate of the indexes below with its
-// actor test (PersonWordsSQL). PersonWordsEvent is its Go reading. The
-// predicates of the partial indexes on events that hold these events hold the same list in the
-// same order, written out in their migrations, which Go cannot reach
-// (events_person_words_with_declines, 20261111002444, events_person_words_destinations,
-// 20261125131000, and events_person_words_published, 20261223090103): a change of this list is a
-// new index too.
+// type alone and so hold for every ask.resolved, and the stored publication keys with their actor
+// test (PersonWordsSQL). PersonWordsEvent is its Go reading. event_delivery_schedule and the
+// legacy indexes spell the same list in SQL; a change of this list must update those predicates.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
 
-// PersonWordsSQL is the actor-and-type condition that the partial indexes PersonWordsEventTypesSQL's
-// doc names share, over the events row named alias: a person's event of one of its types
-// (events_person_words_published also requires published_at is not null). It answers false,
-// never null, for an actor with no kind, since event_recipients.person_words is not null. A writer
-// of that column takes the condition from here, so the rows of every writer agree, except store's
-// catch-up pass (store.Store.CatchUpRecipients), which spells it in its own read and says why there.
+// PersonWordsSQL is the actor-and-type condition of PersonWordsEventTypesSQL, over the events row
+// named alias. It answers false, never null, for an actor with no kind, since
+// event_recipients.person_words is not null. Store's recipient catch-up pass spells it in SQL
+// because store cannot import model.
 func PersonWordsSQL(alias string) string {
 	return "(" + alias + ".actor->>'kind' = 'user' and " + alias + ".type in " + PersonWordsEventTypesSQL + ") is true"
 }

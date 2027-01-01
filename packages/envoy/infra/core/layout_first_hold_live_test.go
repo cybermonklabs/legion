@@ -187,7 +187,7 @@ func TestWebhookListenerSharesHandledIDsAcrossHubLayouts(t *testing.T) {
 func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	t.Parallel()
 	writer := &rigStatic{name: "fixture-clients-writer", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}}
-	buckets := []string{topology.PresenceBucket, bus.PrivateProjectsBucket, topology.PrivacyAnswerBucket}
+	buckets := []string{topology.PresenceBucket, bus.PrivateProjectsBucket}
 	streams := []string{bus.Stream}
 	for _, bucket := range buckets {
 		streams = append(streams, "KV_"+bucket)
@@ -361,8 +361,7 @@ type familyWriter struct {
 // there, and is stored (its PubAck names the capturing stream, whose count rises), where the
 // reviewed rows have the family cross from that account (writerSubjects); from every other such
 // account its publish of the family comes back as the server's no-responders status and the
-// capturing stream's count stays. A family no writer publishes from any account at the step, as
-// the control store's catch-up rows are while catch-up's grant names none of their subjects, is
+// capturing stream's count stays. A family no writer publishes from any account at the step is
 // refused from every account on the instance of its pattern. Each writer the table names, a
 // fixture writer under its reviewed grant in its account, a CLIENTS writer under its production
 // grant on its reviewed operations, the intake receiver under its production grant and the held
@@ -573,17 +572,14 @@ var aimedTargets = []aimedTarget{
 	{"kept-daemon", "notifications.envoy.kept.daemon.p.r"},
 	{"agent-input", "notifications.legion.p.input.v1.x"},
 	{"catchup-witness", "notifications.envoy.catchup.witness"},
-	{"control-catchup-visibility", "notifications.envoy.control.catchup.visibility"},
-	{"control-catchup-witness", "notifications.envoy.control.catchup.witness"},
 }
 
 // No answer of a request from CLIENTS lands on a protected family or a barrier: on the first hold's
 // render, with the notification stream, the mailbox stream, a fixture stream of the visibility
-// subject, the witness and the notification barrier, the control store and the roles bucket in
-// JETSTREAM, a client under the non-writer grant reviewed.CutWriters gives at the first hold, which
+// subject, the witness and the notification barrier, and the roles bucket in JETSTREAM, a client under the non-writer grant reviewed.CutWriters gives at the first hold, which
 // allows a direct get of the roles bucket but holds no stream or consumer create, sends a direct
 // get of a roles key, a stored-message get, a stream info, a no_wait pull, an acknowledgement and
-// a stored publish each aimed at each target. Only the published message is added to the five
+// a stored publish each aimed at each target. Only the published message is added to the four
 // streams, and nothing is stored on the target. Its snapshot, its stream creates whose republish
 // or whose sources' transform names a target and its push consumer whose delivery subject is one
 // are each refused by the server's permissions violation, and no such stream or consumer is made.
@@ -605,7 +601,6 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
 	mailboxes := createIn(t, side.Conn, native.MailboxStream, mailboxTestFamily)
 	protected := createIn(t, side.Conn, "LAYOUT_PROTECTED", "notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness", bus.NotificationsHoldBarrier)
-	control := createIn(t, side.Conn, topology.ControlStream, topology.ControlSubjects...)
 	source := createIn(t, side.Conn, "LAYOUT_SOURCE", "layout.source")
 	storeOn(t, side.Conn, "layout.source", "source")
 	roles := createIn(t, side.Conn, kvStream(bus.RoleClaimBucket), "$KV."+bus.RoleClaimBucket+".>")
@@ -619,7 +614,7 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 		require.NoError(t, err)
 	}
 	stored := func() uint64 {
-		return streamMsgs(t, notifications) + streamMsgs(t, mailboxes) + streamMsgs(t, protected) + streamMsgs(t, control) + streamMsgs(t, roles)
+		return streamMsgs(t, notifications) + streamMsgs(t, mailboxes) + streamMsgs(t, protected) + streamMsgs(t, roles)
 	}
 	c := static(t, r.s.url, nonWriter.name, nonWriter.seed)
 	everything := static(t, r.s.url, creator.name, creator.seed)
@@ -661,7 +656,7 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 			}
 			testwait.Span(t, noAnswer, "a refused answer never comes, so the test listens for the wait before it reads what was stored")
 			require.Equal(t, before+1, stored(), "more than the request aimed at %s was stored", target.subject)
-			for _, stream := range []jetstream.Stream{notifications, mailboxes, protected, control, roles} {
+			for _, stream := range []jetstream.Stream{notifications, mailboxes, protected, roles} {
 				_, err := stream.GetLastMsgForSubject(rigContext(t), target.subject)
 				require.ErrorIs(t, err, jetstream.ErrMsgNotFound, "an answer was stored on %s in %s", target.subject, stream.CachedInfo().Config.Name)
 			}
@@ -1053,7 +1048,7 @@ func declaredMutation(step, account, operation, stream, holder string) bool {
 	}
 	switch account {
 	case natslayout.ClientsAccount:
-		reached := stream != kvStream(native.FanoutBucket) && stream != topology.ControlStream && stream != kvStream(native.TransfersBucket) &&
+		reached := stream != kvStream(native.FanoutBucket) && stream != kvStream(native.TransfersBucket) &&
 			!slices.Contains(natsgrant.RoleServiceStores(), stream)
 		switch operation {
 		case "CONSUMER.DELETE":

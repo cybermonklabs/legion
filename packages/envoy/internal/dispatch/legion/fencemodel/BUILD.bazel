@@ -47,7 +47,6 @@ go_model_test(
         "//bazel/go:test2json",
         "//packages/envoy/internal/dispatch/api:server.go",
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/api/core:handler_errors.go",
         "//packages/envoy/internal/dispatch/api/core:legion_fence.go",
         "//packages/envoy/internal/dispatch/api/core:route_callers.go",
         "//packages/envoy/internal/dispatch/api/core:server.go",

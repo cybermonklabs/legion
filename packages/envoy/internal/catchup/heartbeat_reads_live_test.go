@@ -163,8 +163,9 @@ func (h *hub) follow(t *testing.T, session, to string, newest uint64) {
 func startWithoutDuties(t *testing.T, url string) *replica {
 	t.Helper()
 	c := clocktest.New(time.Now())
-	r := &replica{clock: c, waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
+	r := &replica{clock: c, list: clocktest.New(time.Now()), waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
 	r.service = catchup.New(catchup.Values{NATSURLs: strings.Split(url, ","), TokenFile: r.token}, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits)
+	r.service.ListPrivateBy(r.list)
 	r.service.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, _ string, _ duties.Work) { <-ctx.Done() })
 	ctx, end := context.WithCancel(context.Background())
 	r.end = end

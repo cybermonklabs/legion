@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -412,7 +413,7 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	parameters := searchkit.SearchParameters{Text: "cold queue", Limit: searchkit.SearchDefaultLimit, Clock: fake, Viewer: apitest.EveryProjectViewer}
 	q := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{searchkit.MeaningVectorIssueArmForTest, searchkit.MeaningVectorAskArmForTest, searchkit.MeaningVectorMessageArmForTest},
-		nil, fake.Now().Add(time.Minute), "", nil)
+		nil, fake.Now().Add(time.Minute), "")
 	(*searchkit.MeaningQueueColdSpentForTest(q)) = searchkit.MeaningColdBudgetForTest
 	refusing := refusingMeaningTx{err: errors.New("the item was sent, want it dropped")}
 	var dropped [][2]string
@@ -520,7 +521,7 @@ func TestAHelperEndedAtTheBoundEndsTheSearchThere(t *testing.T) {
 	response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", ""))
 	took := time.Since(started)
 	api.ServerDetachedForTest(w.served).Wait()
-	timedOut := response.Code == http.StatusServiceUnavailable && strings.Contains(response.Body.String(), "SEARCH_TIMEOUT")
+	timedOut := response.Code == http.StatusServiceUnavailable && apitest.GateRefusalOf(response).Code == apicode.SearchTimeout.V1Name()
 	fellBack := response.Code == http.StatusOK && armsDegraded(t, response) == contracts.SearchDegradedMeaningTimeout
 	if !timedOut && !fellBack {
 		t.Errorf("with its helper ended at the bound the search answered %d %.200s, want the keyword fallback or 503 SEARCH_TIMEOUT",
@@ -699,7 +700,7 @@ func TestACancelledItemStatementEndsTheSearchUnlessItsOwnShareRanOut(t *testing.
 		{"the search's bound ran out", t.Context(), 10 * time.Second, true},
 		{"the caller left", ended, time.Second, true},
 	} {
-		q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{}, nil, nil, time.Now().Add(time.Minute), "test", nil)
+		q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{}, nil, nil, time.Now().Add(time.Minute), "test")
 		(*searchkit.MeaningQueueRunningForTest(q)) = 1
 		item := searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{
 			Kind: searchkit.MeaningWalkItemForTest, Arm: searchkit.MeaningVectorIssueArmForTest, Project: "SHARE", Cold: true})

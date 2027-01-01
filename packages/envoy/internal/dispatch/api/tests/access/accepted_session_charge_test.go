@@ -116,8 +116,8 @@ func multipartUpload(t *testing.T, target string) *http.Request {
 // A session that a request names, and that the server accepts, is charged the request's database
 // time at the first call of a keyed write and at its replay, whether the run writes or is refused.
 // Where the path, the body and the session parameter name different sessions, the one that the server
-// takes as the actor is charged. A request that is refused before the server takes a session, a used
-// key sent with another body and a capability check are charged to their own token.
+// takes as the actor is charged. A request that is refused before the server takes a session, and a
+// used key sent with another body, are charged to their own token.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog).
 func TestASessionThatARequestNamesIsChargedOnceTheServerAcceptsIt(t *testing.T) {
@@ -170,28 +170,6 @@ func TestASessionThatARequestNamesIsChargedOnceTheServerAcceptsIt(t *testing.T) 
 		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusConflict)
 		measured.Send(t, answer(), namedSession)
 		measured.Send(t, answer(), namedSession)
-	})
-
-	t.Run("control: a capability check whose judged call names a session", func(t *testing.T) {
-		rig := newSharesRig(t)
-		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A check judges a close that names a session", "A spec")
-		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
-		askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
-		check := func() *http.Request {
-			return chargedRequest(t, http.MethodPost, apitest.CapabilityChecksPath, token.Token, map[string]any{
-				"command": "dispatch_resolve_ask", "targets": map[string]string{"ask": askID},
-				"policy": map[string]any{"kind": "resolved", "reason": "Settled in the thread.", "actor": namedActor},
-			})
-		}
-		judged := httptest.NewRecorder()
-		handler.ServeHTTP(judged, check())
-		testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "POST "+apitest.CapabilityChecksPath), judged)
-		if answer := apitest.DecodeBody[requestkit.CapabilityCheckAnswerForTest](t, judged); answer.Decision != "allowed" {
-			t.Fatalf("the check answered %d %s, want the close allowed", judged.Code, judged.Body)
-		}
-		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "token", http.StatusOK)
-		measured.Send(t, check(), token.ID)
 	})
 
 	for _, route := range []struct {

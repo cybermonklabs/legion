@@ -385,15 +385,16 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 	begun := inVisible(person(apitest.SightOutsider, http.MethodPost, "/api/v1/agents/"+askingAgent+"/messages", map[string]any{"body": "Which way?", "delivery": "btw"}))
 	joined := inVisible(serve(broker.Presenting(t, http.MethodPost, "/api/v1/agents/"+askingAgent+"/messages", "token-of-"+apitest.SightHiddenSession,
 		map[string]any{"body": "This way.", "delivery": "btw", "in_reply_to": begun.id}), uuid.NewString()))
+	became := []string{"message.delivery", "message.accepted", "message.withdrawn", "message.of-a-later-release"}
 	for _, message := range []sent{toHidden, joined} {
 		stored, err := f.Rig.Database.Pool.Exec(t.Context(), `
 		insert into events (project_key, issue_key, artifact_id, seq, type, actor, payload, notify)
 		select project_key, issue_key, artifact_id, seq, became.type, actor, jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'btw',
 			'session_id', $2::text, 'target', 'session:' || $2::text, 'title', $3::text, 'state', 'sent', 'accepted_as', 'user_turn', 'turn_id', 'turn'), false
-		from events cross join (values ('message.delivery'), ('message.accepted'), ('message.withdrawn')) became(type)
-		where events.type in ('message.created', 'message.answered') and events.payload->>'id' = $1`, message.id, message.session, title)
-		if err != nil || stored.RowsAffected() != 3 {
-			t.Fatalf("write what became of message %s: %s, %v, want three events", message.id, stored, err)
+		from events cross join unnest($4::text[]) became(type)
+		where events.type in ('message.created', 'message.answered') and events.payload->>'id' = $1`, message.id, message.session, title, became)
+		if err != nil || stored.RowsAffected() != int64(len(became)) {
+			t.Fatalf("write what became of message %s: %s, %v, want %d events", message.id, stored, err, len(became))
 		}
 	}
 
@@ -419,7 +420,6 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 	member := func(path string) *httptest.ResponseRecorder {
 		return person(apitest.SightControl, http.MethodGet, path, nil)
 	}
-	became := []string{"message.delivery", "message.accepted", "message.withdrawn"}
 	eventsOf := func(response *httptest.ResponseRecorder, path string, of sent) []string {
 		t.Helper()
 		apitest.RequireTaken(t, path, response, http.StatusOK)
@@ -483,6 +483,62 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 	testserver.AwaitBackgroundWrites(t, tour.Served)
 	alike("the read by v1")
 
+	waiting := write(apitest.SightHiddenSession)
+	testserver.AwaitBackgroundWrites(t, tour.Served)
+	apitest.SeedExec(t, f.Rig.Database, "let a message to the hidden agent wait still", `
+		update message_deliveries set state = 'pending', error = null, envelope_id = null, claimed_at = now() - interval '1 hour' where message_id = $1`, waiting.id)
+	if resumed, added := reads["one more attempt"](waiting), reads["one more attempt"](toHidden); resumed.Code != http.StatusCreated || aside(resumed.Body.String(), waiting) != aside(added.Body.String(), toHidden) {
+		t.Errorf("one more attempt answers %d %s where the first still waits, and %d %s where it has ended", resumed.Code, resumed.Body.String(), added.Code, added.Body.String())
+	}
+	testserver.AwaitBackgroundWrites(t, tour.Served)
+
+	itself := map[string]any{"kind": "session", "id": askingAgent}
+	for what, probe := range map[string]func(attempt int) *httptest.ResponseRecorder{
+		"the accept of": func(attempt int) *httptest.ResponseRecorder {
+			return asking(http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/%d/accept", toHidden.id, attempt), uuid.NewString(), map[string]any{"actor": itself})
+		},
+		"the state of": func(attempt int) *httptest.ResponseRecorder {
+			return asking(http.MethodPut, fmt.Sprintf("/api/v2/messages/%s/deliveries/%d/state", toHidden.id, attempt), uuid.NewString(), map[string]any{"actor": itself, "state": "accepted"})
+		},
+		"the answer to": func(attempt int) *httptest.ResponseRecorder {
+			return asking(http.MethodPost, "/api/v1/messages/"+toHidden.id+"/reply", uuid.NewString(), map[string]any{"actor": itself, "attempt": attempt, "body": "Mine."})
+		},
+	} {
+		if first := probe(1); first.Code != http.StatusForbidden {
+			t.Errorf("%s the first attempt is refused with %d %s, want 403", what, first.Code, first.Body.String())
+		}
+		stored, missing := probe(2), probe(999)
+		unnamed := func(answer *httptest.ResponseRecorder, attempt string) string {
+			return strings.ReplaceAll(strings.ReplaceAll(answer.Body.String(), toHidden.id, "the message"), attempt, "the attempt")
+		}
+		if stored.Code != http.StatusNotFound || missing.Code != stored.Code || unnamed(missing, "attempt 999") != unnamed(stored, "attempt 2") {
+			t.Errorf("%s the second attempt is refused with %d %s, and of one that there never was with %d %s", what, stored.Code, stored.Body.String(), missing.Code, missing.Body.String())
+		}
+	}
+
+	at := func(who, moment string) string {
+		var cut time.Time
+		if err := f.Rig.Database.Pool.QueryRow(t.Context(), moment, toHidden.id).Scan(&cut); err != nil {
+			t.Fatal(err)
+		}
+		path := "/api/v1/messages/" + toHidden.id + "?as_of=" + cut.UTC().Format(time.RFC3339Nano)
+		response := person(apitest.SightControl, http.MethodGet, path, nil)
+		if who == askingAgent {
+			response = asking(http.MethodGet, path, "", nil)
+		}
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s reads the message at a past time: %d %s", who, response.Code, response.Body.String())
+		}
+		return response.Body.String()
+	}
+	const written, since = `select created_at from messages where id = $1`, `select max(created_at) from events where payload->>'message_id' = $1`
+	if early, late := at(askingAgent, written), at(askingAgent, since); early != late {
+		t.Errorf("the agent reads its message to the hidden agent as it was written as %s\nand as it was once the hidden agent had it as %s", early, late)
+	}
+	if early, late := at(apitest.SightControl, written), at(apitest.SightControl, since); early == late {
+		t.Errorf("the member reads the message at both times as %s, want what became of it in the later one", early)
+	}
+
 	turn := func(visibility string) {
 		t.Helper()
 		if err := pgx.BeginFunc(t.Context(), f.Rig.Database.Pool, func(tx pgx.Tx) error {
@@ -518,7 +574,7 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 		return response, attempt
 	}
 	for path, key := range keys {
-		_, first := retry(path)
+		retry(path)
 		stored, err := f.Rig.Database.Pool.Exec(t.Context(), `
 			update request_keys set response = convert_to((convert_from(response, 'UTF8')::jsonb || jsonb_build_object(
 				'state', 'failed', 'error', $2::text, 'session_id', $3::text, 'envelope_id', 'the-hidden-envelope', 'write_recipients', jsonb_build_object(
@@ -532,13 +588,60 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 		}
 		turn(model.ProjectPrivate)
 		response, again := retry(path)
-		committed := retried{
-			model.MessageDelivery{MessageID: first.MessageID, Attempt: first.Attempt, Delivery: first.Delivery, State: model.DeliveryStatePending, CreatedAt: first.CreatedAt, RequestedBy: first.RequestedBy},
-			&model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: []int64{}},
+		held := keys[path]
+		keys[path] = uuid.NewString()
+		fresh, now := retry(path)
+		keys[path] = held
+		if response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || !reflect.DeepEqual(again, now) || now.Attempt != 1 || len(now.Recipients.Items)+len(now.Recipients.EventIDs) != 0 {
+			t.Errorf("HIDDEN is private again: the repeat by %s answers %s, and another attempt %s, want the first attempt as it was committed and no recipient", path, response.Body.String(), fresh.Body.String())
 		}
-		if response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || !reflect.DeepEqual(again, committed) {
-			t.Errorf("HIDDEN is private again: the repeat by %s answers %s, want the attempt as it was committed and no recipient", path, response.Body.String())
+		if !strings.HasSuffix(response.Body.String(), "}\n") {
+			t.Errorf("HIDDEN is private again: the repeat by %s ends with %q, want the kept answer's end, %q", path, response.Body.String()[max(0, response.Body.Len()-2):], "}\n")
 		}
 		turn(model.ProjectPublic)
+	}
+
+	toHidden, toNobody = write(apitest.SightHiddenSession), write(unknownAgent)
+	testserver.AwaitBackgroundWrites(t, tour.Served)
+	stored, err := f.Rig.Database.Pool.Exec(t.Context(), `
+		with failed as (update message_deliveries set state = 'failed', error = $2::text where message_id = $3)
+		update request_keys set response = convert_to(jsonb_set(convert_from(response, 'UTF8')::jsonb, '{deliveries,0,error}', to_jsonb($2::text))::text || E'\n', 'UTF8')
+		where idempotency_key = $1`, toHidden.key, title+" did not take it", toHidden.id)
+	if err != nil || stored.RowsAffected() != 1 {
+		t.Fatalf("keep a first answer that names the hidden agent: %s, %v, want one", stored, err)
+	}
+	if response := reads["the repeat of the write"](toHidden); !strings.Contains(response.Body.String(), title) {
+		t.Errorf("once HIDDEN is public, the repeat of the write answers %s, want what became of it", response.Body.String())
+	}
+	turn(model.ProjectPrivate)
+	alike("the repeat of the write")
+
+	turn(model.ProjectPublic)
+	broadcast := func() ([]string, *model.WriteRecipients) {
+		t.Helper()
+		response := apitest.PostBroadcastKeyed(t, f.Rig.Handler, map[string]any{"body": "To all.", "delivery": "btw", "session_ids": []string{apitest.TourRecipient}}, apitest.SightOutsider, "the-broadcast-s-key")
+		var made struct {
+			Recipients []struct {
+				SessionID string `json:"session_id"`
+			} `json:"recipients"`
+			Named *model.WriteRecipients `json:"write_recipients"`
+		}
+		if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &made) != nil || made.Named == nil {
+			t.Fatalf("the outsider's broadcast: %d %s, want 201 and its recipients", response.Code, response.Body.String())
+		}
+		var copies []string
+		for _, copied := range made.Recipients {
+			copies = append(copies, copied.SessionID)
+		}
+		return copies, made.Named
+	}
+	broadcast()
+	if copies, named := broadcast(); len(copies) != 1 || len(named.EventIDs) != 1 {
+		t.Errorf("once HIDDEN is public, the repeat of the broadcast names %v and %+v, want its one copy in both", copies, named)
+	}
+	apitest.SeedExec(t, f.Rig.Database, "let the broadcast's agent begin to work on HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, apitest.TourRecipient, apitest.SightHidden)
+	turn(model.ProjectPrivate)
+	if copies, named := broadcast(); len(copies) != 0 || named.Known || len(named.Items)+len(named.EventIDs) != 0 {
+		t.Errorf("HIDDEN is private again: the repeat of the broadcast names %v and %+v, want nobody", copies, named)
 	}
 }

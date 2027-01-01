@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/reference-summary", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/reference-summary", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "The links GET /api/v2/issues/{key}/references lists, both ways, with the mentions cut: {links, linked_from}, " +
 			"each {deliberate, mentions}. deliberate is every node that a link of a kind other than mentions joins to the issue " +
@@ -30,11 +31,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"statements share the 2 s budget of the references read: 503 REFERENCES_TIMEOUT. 404 ISSUE_NOT_FOUND.",
 		Query:    referenceSummaryV2Query{},
 		Handler:  (&Server{Server: s}).getIssueReferenceSummaryV2,
-		Resource: "reference-summary", Kind: core.KindReportForAPI,
+		Resource: "reference-summary", Kind: routing.KindReport,
 		Shape: core.RouteShape{Status: http.StatusOK, Response: referenceSummaryV2{}},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, {Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

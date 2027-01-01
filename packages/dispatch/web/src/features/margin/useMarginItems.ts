@@ -169,7 +169,14 @@ export async function fetchPinnedEvents(
   const events = await Promise.all(
     pinnedEventBatches(ids).map((batch) => listIssueEvents(issueKey, { ids: batch.join(",") }))
   );
-  return shownEvents(events.flat()).sort((left, right) => left.seq - right.seq);
+  return events.flat().sort((left, right) => left.seq - right.seq);
+}
+
+export function pinnedEventQueries(issueKey: string, ids: readonly string[]) {
+  return pinnedEventBatches(ids).map((batch) => ({
+    queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, batch),
+    queryKey: ["events", issueKey, "margin-pinned", batch],
+  }));
 }
 
 function withoutAskThreadReplies(comments: Comment[]): Comment[] {
@@ -434,21 +441,18 @@ export function useMarginItems(
     },
     ...freshness,
   });
-  const commentsError = useFailedRead(commentsQueryKey) !== undefined;
+  const commentsError = useFailedRead(commentsQueryKey)?.error;
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
   const pinnedIds = pinnedEventIds(dismissed);
   const pinned = useQueries({
     queries:
-      issueKey !== undefined && tab === "pinned"
-        ? pinnedEventBatches(pinnedIds).map((batch) => ({
-            queryKey: ["events", issueKey, "margin-pinned", batch],
-            queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, batch),
-          }))
-        : [],
+      issueKey !== undefined && tab === "pinned" ? pinnedEventQueries(issueKey, pinnedIds) : [],
     combine: (reads) => ({
-      events: reads.flatMap(({ data }) => data ?? []).sort((left, right) => left.seq - right.seq),
+      events: shownEvents(reads.flatMap(({ data }) => data ?? [])).sort(
+        (left, right) => left.seq - right.seq
+      ),
       loading: reads.some(({ data, isError }) => data === undefined && !isError),
     }),
   });
@@ -737,12 +741,9 @@ export function useMarginItems(
   const { actionFailures, editComment, mutateItem, pendingActionIds, retryItem } =
     useMarginCommentActions(owner, commentsQueryKey, comments.data);
 
-  const answeredAskError = answeredAsks.error;
-  const retryAnsweredAsk =
-    answeredAskError === undefined ? undefined : () => answeredAskError.refetch();
-
   return {
     actionFailures,
+    answeredAsksFailure: answeredAsks.failure,
     answeredAsksPending: answeredAsks.pending,
     commentsError,
     commentsFetching: comments.isFetching,
@@ -763,7 +764,6 @@ export function useMarginItems(
     pinnedIds,
     resolvedThreads,
     isClosed: owner?.kind === "document" ? false : undefined,
-    retryAnsweredAsk,
     retryComments: () => comments.refetch(),
     retryItem,
     threads,

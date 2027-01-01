@@ -7,6 +7,7 @@ The Go server in `packages/envoy/cmd/dispatch` serves the production build from 
 Run commands from this package:
 
 ```bash
+bun run ui
 bun run dev
 bun run build:web
 bun run typecheck
@@ -15,9 +16,32 @@ bun run test
 bun run test:web web/src/path/to/file.test.tsx
 ```
 
-`bun run build:web` produces `web/dist` for the Dispatch server. `bun run dev`
-runs the Vite development server for interface work. `bun run test:web <file>` runs one unit
-test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
+`bun run ui` draws the dashboard from the working tree in the Vite development server against a
+fake Dispatch API, with no Go server, database, build or commit. It prints the page to open;
+an edit to `web/src` redraws the open page in about a second. The fake answers from a scenario in
+`e2e/fake/scenarios/` (`--scenario <name>`; `shell` by default) with the same endpoints the
+stubbed browser rows use. It answers a request it does not model with 501 and lists it, with any
+answer the API contract does not hold, at the `/__fake/report` address it prints.
+
+A scenario lists its endpoints in order, and the first one whose method and path take a request
+answers it, even where that endpoint then refuses the request's query. To answer with a
+scenario's own endpoint in place of one from a shared group, list
+`...replacing(shellEndpoints, ownInbox)` where the scenario would list `...shellEndpoints`
+(`e2e/fake/hidden.ts`): the scenario's own endpoints come first, and a shared one that answers
+paths they do not take still answers those. The report's `hidden` list names each endpoint that
+never answers because one listed before it takes every request it would, with the position and
+the group or scenario of each and how to fix it; the fake also prints each one when it starts.
+`offContract` also names a successful or 304 answer without a header the page needs and the
+contract does not declare: `Dispatch-As-Of` on `GET /api/v2/me/inbox`, or a strong `ETag` on
+`GET /api/v2/comments/{id}/body`.
+
+`bun run dev` runs the same Vite server against the Dispatch that `DISPATCH_API` names, such as
+the one `bun run dispatch:local` prints; unset, it is `http://127.0.0.1:8766`. The proxy
+(`web/dev-proxy.ts`) keeps the page on the Vite origin: dev sign-in returns there, and the live
+socket connects through it.
+
+`bun run build:web` produces `web/dist` for the Dispatch server. `bun run test:web <file>` runs one
+unit test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`). That file also turns off React's
 development log of each render. The log reads every property of a query result that one
 component passes to another, so React Query would draw the component again for a change that
@@ -97,10 +121,14 @@ docker rmi "legion-dispatchd-test:${acceptance_image_tag}"
 
 ## Accessibility and visual review
 
-`e2e/review-routes.ts` is the list of routes two layers read: the axe scan of
-`e2e/accessibility.e2e.ts` and the visual review
+Each route's review is a `*.review.ts` file in the directory of the module that the route loads
+(`ROUTES` in `web/src/route-data.ts`).
+Two layers read the reviews: the axe scan of `e2e/accessibility.e2e.ts` and the visual review
 of `e2e/visual.e2e.ts`, whose baselines are committed as
-`e2e/__screenshots__/<project>/<route>-<scheme>.png`. An axe finding is fixed in `web/src`.
+`e2e/__screenshots__/<project>/<route>-<scheme>.png`.
+An axe finding is fixed in `web/src`.
+`bun run contributions` renders `e2e/review.generated.ts` from the review files, which
+`e2e/review-routes.ts` reads; install, `typecheck`, the Vite build and the unit tests run it first.
 Use `e2e/visual-run.sh --update-snapshots` to capture baselines in the pinned
 container. The Bazel target `//packages/dispatch:e2e_visual` keeps failed
 comparisons and any newly captured baselines under its test outputs.

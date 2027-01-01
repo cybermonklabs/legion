@@ -455,23 +455,40 @@ type testAuthProviderPlugin struct{}
 func (testAuthProviderPlugin) WrapTransport(rt http.RoundTripper) http.RoundTripper { return rt }
 func (testAuthProviderPlugin) Login() error                                         { return nil }
 
-// callerRecordsKubeconfig writes a kubeconfig whose one user has the lines user, indented under
-// `user:`, and returns its path.
-func callerRecordsKubeconfig(t *testing.T, user string) string {
+// unreachableCluster is the lines of a kubeconfig cluster whose https server no request reaches.
+const unreachableCluster = "    server: https://127.0.0.1:1\n"
+
+// unreachableHTTPCluster is the lines of a kubeconfig cluster whose http server no request
+// reaches. For an http server, client-go leaves the user's exec and auth-provider blocks and its
+// credentials out of the rest.Config, and makes a client that sends no credentials.
+const unreachableHTTPCluster = "    server: http://127.0.0.1:1\n"
+
+// callerRecordsKubeconfig writes a kubeconfig whose one cluster has the lines cluster, indented
+// under `cluster:`, and whose one user has the lines user, indented under `user:`, and returns its
+// path. The path has a directory named command-tests, so a test that requires a refusal not to say
+// "command" must read the refusal after the path, as it would under TMPDIR=/tmp/command-tests.
+func callerRecordsKubeconfig(t *testing.T, cluster, user string) string {
 	t.Helper()
 	body := "apiVersion: v1\nkind: Config\n" +
-		"clusters:\n- name: test\n  cluster:\n    server: https://127.0.0.1:1\n" +
+		"clusters:\n- name: test\n  cluster:\n" + cluster +
 		"users:\n- name: test\n  user:\n" + user +
 		"contexts:\n- name: test\n  context:\n    cluster: test\n    user: test\n" +
 		"current-context: test\n"
-	path := filepath.Join(t.TempDir(), "kubeconfig")
+	dir := filepath.Join(t.TempDir(), "command-tests")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("make the kubeconfig's directory: %v", err)
+	}
+	path := filepath.Join(dir, "kubeconfig")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write the kubeconfig: %v", err)
 	}
 	return path
 }
 
-func TestCallerRecordsClientRefusesAKubeconfigUserThatRunsACredentialCommand(t *testing.T) {
+// TestCallerRecordsClientRefusesAnExecUserAndAnAuthProviderUserAndTakesATokenUser refuses each
+// user for an https and for an http server. For the http server, client-go itself makes a client of
+// both users, so only a refusal that reads the user from the kubeconfig file refuses them.
+func TestCallerRecordsClientRefusesAnExecUserAndAnAuthProviderUserAndTakesATokenUser(t *testing.T) {
 	t.Parallel()
 	if err := registerTestAuthProvider(); err != nil {
 		t.Fatalf("register the auth-provider %s: %v", testAuthProvider, err)
@@ -484,23 +501,35 @@ func TestCallerRecordsClientRefusesAKubeconfigUserThatRunsACredentialCommand(t *
 		})
 	}
 	command := filepath.Join(t.TempDir(), "credential")
-	for _, refused := range []struct{ name, user string }{
+	// The auth-provider refusal must give the auth-provider reason, not the exec user's reason about
+	// a credential command, so its explanation after the kubeconfig path must not say "command".
+	for _, refused := range []struct{ name, user, says, because, never string }{
 		{"exec", "    exec:\n" +
 			"      apiVersion: client.authentication.k8s.io/v1\n" +
 			"      command: " + strconv.Quote(command) + "\n" +
-			"      interactiveMode: Never\n"},
-		{"auth-provider", "    auth-provider:\n      name: " + testAuthProvider + "\n"},
+			"      interactiveMode: Never\n", "its user is an exec user",
+			"client-go does not end that command when a request ends", ""},
+		{"auth-provider", "    auth-provider:\n      name: " + testAuthProvider + "\n", "its user is an auth-provider user (" + testAuthProvider + ")",
+			"client-go does not make an auth-provider plugin end its work when a request ends", "command"},
 	} {
-		kubeconfig := callerRecordsKubeconfig(t, refused.user)
-		kube, err := clientOf(kubeconfig)
-		want := "caller_records.kubeconfig " + kubeconfig + ": its user runs a credential command (" + refused.name + ")"
-		if kube != nil || err == nil || !strings.HasPrefix(err.Error(), want) {
-			t.Errorf("callerRecordsClient of a kubeconfig whose user has an %s block = a client %t, error %v; want no client and a refusal that starts %q",
-				refused.name, kube != nil, err, want)
+		for _, server := range []struct{ scheme, cluster string }{{"https", unreachableCluster}, {"http", unreachableHTTPCluster}} {
+			kubeconfig := callerRecordsKubeconfig(t, server.cluster, refused.user)
+			kube, err := clientOf(kubeconfig)
+			head := "caller_records.kubeconfig " + kubeconfig + ": "
+			explanation, named := "", false
+			if err != nil {
+				explanation, named = strings.CutPrefix(err.Error(), head)
+			}
+			if kube != nil || !named || !strings.HasPrefix(explanation, refused.says) || !strings.Contains(explanation, refused.because) ||
+				(refused.never != "" && strings.Contains(explanation, refused.never)) {
+				t.Errorf("callerRecordsClient of a kubeconfig whose %s server has a user with an %s block = a client %t, error %v; "+
+					"want no client and a refusal that starts %q, then says %q and does not say %q",
+					server.scheme, refused.name, kube != nil, err, head+refused.says, refused.because, refused.never)
+			}
 		}
 	}
 
-	kube, err := clientOf(callerRecordsKubeconfig(t, "    token: kube-test-token\n"))
+	kube, err := clientOf(callerRecordsKubeconfig(t, unreachableCluster, "    token: kube-test-token\n"))
 	if kube == nil || err != nil {
 		t.Errorf("callerRecordsClient of the same kubeconfig whose user has a token = a client %t, error %v; want a client and no error", kube != nil, err)
 	}

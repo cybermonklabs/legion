@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/projects/{key}/default-assignee",
-	Caller:  core.CallerRule{Kind: core.CallerSettingsOrControllerForAPI},
-	Sight:   core.SightProjectSettingsForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSettingsOrController},
+	Sight:   routing.SightProjectSettings,
 	Description: "Move a project's default assignee to another person {assignee} (the email of a person who has signed in): who an issue created without unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question with no recipient on an issue nobody holds reaches. A project always names a person, so an assignee that is absent, null or blank is 400 INVALID_PROJECT and the default cannot be cleared. Needs the settings scope, as every write of a setting does: a credential the deployment configured, the shared token or a pod's, holds none." +
 		" The project default is the last step of the create chain. A question's recipient is its explicitly " +
 		"named person; without one, it follows its issue's assignee or project default. A login that has never " +
@@ -23,7 +24,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPatch, "/projects/{key}"),
-	WriteClass:  core.ScopeProjectForAPI,
+	WriteClass:  routing.ScopeProject,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: projectDefaultAssignee{}, Request: projectDefaultAssigneeInput{},
 	},

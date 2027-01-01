@@ -3400,6 +3400,14 @@ test.each([
       }
       expect(page.asked).toHaveLength(0);
 
+      answerMe(() => Response.json({ code: "FORBIDDEN", error: "no" }, { status: 403 }));
+      await act(() => page.queryClient.refetchQueries({ queryKey: ["me"] }));
+      await waitFor(() => expect(within(refusal).queryByRole("button")).toBeNull());
+      expect(refusal.querySelector("p")).toHaveTextContent(message);
+      answerMe(() => Response.json({ code: "INTERNAL", error: "not now" }, { status: 500 }));
+      await act(() => page.queryClient.refetchQueries({ queryKey: ["me"] }));
+      await within(refusal).findByRole("button", { name: "Retry" });
+
       answerMe(() => Response.json(meAnswer(["person", "approve"])));
       act(() => within(refusal).getByRole("button", { name: "Retry" }).focus());
       await page.user.keyboard("{Enter}");

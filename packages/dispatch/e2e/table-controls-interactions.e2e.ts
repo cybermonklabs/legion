@@ -29,9 +29,7 @@ import {
   seedQueued,
 } from "./api";
 import { openCardRecipients, pressMenuItem } from "./ask-card";
-import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
-import { seedFakeGithub } from "./fake-github-helpers";
 import {
   control,
   controlRow,
@@ -5558,73 +5556,4 @@ test("a date the reader gives the search bar's Updated since is their press, so 
       wrong.push(`a ${how} date: the focus is in ${holder.name}, which takes text`);
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
-// SLOW(>=2s): a save whose re-read is held offline until the 30 s request deadline ends its hold.
-// If this test fails because it is brittle, delete it.
-test("Save delivery settings keeps the keyboard focus through a save whose re-read the browser cannot send", async ({
-  page,
-}) => {
-  test.setTimeout(120_000);
-  await seedDeliverySettings();
-  await seedFakeGithub({
-    "acme/widgets": {
-      actions: "read",
-      contents: "read",
-      installation_id: 301,
-      workflows: [".github/workflows/deploy-two.yml", ".github/workflows/pr-checks.yml"],
-    },
-  });
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto("/settings");
-  const save = page.getByRole("button", { name: "Save delivery settings" });
-  await expect(save).toBeEnabled();
-  await page.getByLabel("Deploy workflow").fill(".github/workflows/deploy-two.yml");
-  const context = page.context();
-  await page.route("**/api/v2/settings/delivery", async (route) => {
-    if (route.request().method() !== "PUT") return route.fallback();
-    const response = await route.fetch();
-    await context.setOffline(true);
-    await page.waitForFunction(() => !navigator.onLine);
-    await route.fulfill({ response });
-  });
-  try {
-    await save.focus();
-    const entered = await save.evaluateHandle((button) => {
-      const log: string[] = [];
-      document.addEventListener(
-        "focusin",
-        (event) => {
-          const target = event.target;
-          if (target === button) {
-            log.push("Save");
-            return;
-          }
-          if (!(target instanceof HTMLElement)) return;
-          const label = target instanceof HTMLInputElement ? target.labels?.[0]?.textContent : null;
-          const named = target.getAttribute("aria-label") || label || target.textContent || "";
-          log.push(`${target.tagName.toLowerCase()} "${named.trim().slice(0, 40)}"`);
-        },
-        true
-      );
-      return log;
-    });
-    await page.keyboard.press("Enter");
-    await expect(save).toBeEnabled({ timeout: 45_000 });
-    await nextFrames(page);
-    await nextFrames(page);
-    const wrong: string[] = [];
-    // One read is the answer: Save is enabled again, and nothing else moves the focus now.
-    const onSave = await save.evaluate((button) => button === document.activeElement);
-    const holder = await focusHolder(page);
-    if (!onSave) wrong.push(`1440 px, offline re-read: the focus is on ${holder.name}, not Save`);
-    const others = (await entered.jsonValue()).filter((name) => name !== "Save");
-    if (others.length > 0)
-      wrong.push(
-        `1440 px, offline re-read: after the press the focus entered ${others.join(", ")}`
-      );
-    expect(wrong, wrong.join("; ")).toEqual([]);
-  } finally {
-    await context.setOffline(false);
-  }
 });

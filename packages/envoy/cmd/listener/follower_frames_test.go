@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,13 +55,27 @@ func edgeFrames(projects ...string) frameJudge {
 	}
 }
 
-func outboxFrame(t *testing.T, name, stored, subject string) []byte {
+func hiddenPayload(t *testing.T, data []byte, secret string, hide func(payload map[string]any)) any {
 	t.Helper()
-	frame := withTopic(t, dispatchFrame(t, name), subject)
-	if _, _, payload := readFrame(t, frame); !reflect.DeepEqual(payload, decodedJSON(t, stored)) {
-		t.Fatalf("%s holds the frame %q with the payload %v, want %s", dispatchOutboxFramesFile, name, payload, stored)
+	_, _, payload := readFrame(t, data)
+	if len(membersThatHold(payload, "", secret)) == 0 {
+		t.Fatalf("the frame's payload names no %s, which this row hides: %s", secret, data)
 	}
-	return frame
+	hide(payload.(map[string]any))
+	if held := membersThatHold(payload, "", secret); len(held) != 0 {
+		t.Fatalf("this row leaves %s in %v", secret, held)
+	}
+	return payload
+}
+
+func withValueReplaced(t *testing.T, value any, old, new string) any {
+	t.Helper()
+	stored := payloadJSON(t, value)
+	shown := strings.ReplaceAll(stored, payloadJSON(t, decodedJSON(t, old)), new)
+	if shown == stored {
+		t.Fatalf("%s holds no %s", stored, old)
+	}
+	return decodedJSON(t, shown)
 }
 
 func readFrame(t *testing.T, data []byte) (envelope, event map[string]any, payload any) {
@@ -90,28 +105,30 @@ func decodedJSON(t *testing.T, text string) any {
 func TestFollowerFramesNameOnlyTheReceivingSessionUnlessEverythingIsPublic(t *testing.T) {
 	t.Parallel()
 	rig := publicSessionRig(t)
-	type row struct{ name, kind, stored, shown, summary string }
-	reply := func(sessions string) string {
-		return `{"id":"reply","ask_id":"question","body":"Readable reply","author":` + personJSON + `,"ask_sessions":` + sessions + `}`
+	type row struct {
+		name, kind string
+		member     string
+		followers  []string
+		hide       func(payload map[string]any)
+		summary    string
+	}
+	followedBy := func(sessions ...any) func(map[string]any) {
+		return func(payload map[string]any) { payload["ask_sessions"] = append([]any{}, sessions...) }
 	}
 	rows := []row{
-		{"the reader and another", "comment.created", reply(`["ses_other_follower","ses_v"]`), reply(`["ses_v"]`), "PUB-1 comment created: Readable reply"},
-		{"another alone", "comment.answered", reply(`["ses_other_follower"]`), reply(`[]`), "PUB-1 comment answered: Readable reply"},
-		{"the reader alone", "comment.created", reply(`["ses_v"]`), reply(`["ses_v"]`), "PUB-1 comment created: Readable reply"},
+		{"the reader and another", "comment.created", "ask_sessions[]", []string{payloadSession, otherFollower}, followedBy(payloadSession), "PUB-1 comment created: Readable reply"},
+		{"another alone", "comment.answered", "ask_sessions[]", []string{otherFollower}, followedBy(), "PUB-1 comment answered: Readable reply"},
+		{"the reader alone", "comment.created", "ask_sessions[]", []string{payloadSession}, nil, "PUB-1 comment created: Readable reply"},
 	}
-	for _, change := range []struct{ kind, item, summary string }{
-		{"ask.follower_added", "ask_id", "PUB-1 ask follower_added"},
-		{"ask.follower_removed", "ask_id", "PUB-1 ask follower_removed"},
-		{"thread.follower_added", "comment_id", "PUB-1 thread follower_added"},
-		{"thread.follower_removed", "comment_id", "PUB-1 thread follower_removed"},
+	for _, change := range []struct{ kind, summary string }{
+		{"ask.follower_added", "PUB-1 ask follower_added"},
+		{"ask.follower_removed", "PUB-1 ask follower_removed"},
+		{"thread.follower_added", "PUB-1 thread follower_added"},
+		{"thread.follower_removed", "PUB-1 thread follower_removed"},
 	} {
-		follow := func(follower string) string {
-			return `{"` + change.item + `":"followed-item",` + follower + `"by":` + personJSON + `}`
-		}
-		own := follow(`"session_id":"ses_v",`)
 		rows = append(rows,
-			row{"the reader", change.kind, own, own, change.summary + ": ses_v"},
-			row{"another", change.kind, follow(`"session_id":"ses_other_follower",`), follow(""), change.summary})
+			row{"the reader", change.kind, "session_id", []string{payloadSession}, nil, change.summary + ": ses_v"},
+			row{"another", change.kind, "session_id", []string{otherFollower}, func(payload map[string]any) { delete(payload, "session_id") }, change.summary})
 	}
 	for _, reader := range []struct {
 		name  string
@@ -131,13 +148,23 @@ func TestFollowerFramesNameOnlyTheReceivingSessionUnlessEverythingIsPublic(t *te
 					"own topic":   contracts.LegacyAgentSubject(payloadSession),
 				} {
 					t.Run(row.kind+"/"+row.name+"/"+route, func(t *testing.T) {
-						data := outboxFrame(t, row.kind+" on PUB-1, followed by "+row.name, row.stored, subject)
+						data := withTopic(t, dispatchFrame(t, row.kind+" on PUB-1, followed by "+row.name), subject)
+						_, _, stored := readFrame(t, data)
+						for _, follower := range []string{payloadSession, otherFollower} {
+							var want []string
+							if slices.Contains(row.followers, follower) {
+								want = []string{row.member}
+							}
+							if held := membersThatHold(stored, "", follower); !slices.Equal(held, want) {
+								t.Fatalf("the frame's payload names %s in %v, want %v: %s", follower, held, want, data)
+							}
+						}
 						verdict := reader.judge(subject, data)
 						if verdict.action != framePass {
 							t.Fatalf("a readable frame was withheld: %+v", verdict)
 						}
 						output := verdict.data(data)
-						if !reader.hides || row.stored == row.shown {
+						if !reader.hides || row.hide == nil {
 							if !bytes.Equal(output, data) {
 								t.Fatalf("the frame changed:\n got %s\nwant %s", output, data)
 							}
@@ -150,7 +177,7 @@ func TestFollowerFramesNameOnlyTheReceivingSessionUnlessEverythingIsPublic(t *te
 						wantEnvelope["payload_summary"] = row.summary
 						envelope, event, payload := readFrame(t, output)
 						if !reflect.DeepEqual(envelope, wantEnvelope) || !reflect.DeepEqual(event, wantEvent) ||
-							!reflect.DeepEqual(payload, decodedJSON(t, row.shown)) {
+							!reflect.DeepEqual(payload, hiddenPayload(t, data, otherFollower, row.hide)) {
 							t.Fatalf("the frame changed beyond the other follower: %s", output)
 						}
 					})
@@ -163,17 +190,18 @@ func TestFollowerFramesNameOnlyTheReceivingSessionUnlessEverythingIsPublic(t *te
 func TestAFrameNamingAnotherFollowerWaitsWhileThePrivateProjectsAreUnread(t *testing.T) {
 	t.Parallel()
 	judge := relayFrames(publicSessionRig(t), newPrivateProjects(nil, logging.New("test")))
-	for _, row := range []struct{ kind, item, payload string }{
-		{"ask.follower_added", "of a question that FOLLOWER follows", `{"ask_id":"question","session_id":"FOLLOWER","by":` + personJSON + `}`},
-		{"thread.follower_removed", "of a thread that FOLLOWER follows", `{"comment_id":"thread","session_id":"FOLLOWER","by":` + personJSON + `}`},
-		{"comment.created", "in the thread of a question that FOLLOWER follows",
-			`{"id":"reply","ask_id":"question","body":"Readable reply","author":` + personJSON + `,"ask_sessions":["FOLLOWER"]}`},
+	for _, row := range []struct{ kind, item string }{
+		{"ask.follower_added", "of a question that FOLLOWER follows"},
+		{"thread.follower_removed", "of a thread that FOLLOWER follows"},
+		{"comment.created", "in the thread of a question that FOLLOWER follows"},
 	} {
 		for follower, want := range map[string]frameAction{otherFollower: frameGiveBack, payloadSession: framePass} {
 			t.Run(row.kind+"/"+follower, func(t *testing.T) {
 				subject := contracts.DispatchIssueSubject("PUB", "PUB-1", row.kind)
-				named := strings.NewReplacer("FOLLOWER", follower)
-				data := outboxFrame(t, row.kind+" on PUB-1, "+named.Replace(row.item), named.Replace(row.payload), subject)
+				data := withTopic(t, dispatchFrame(t, row.kind+" on PUB-1, "+strings.ReplaceAll(row.item, "FOLLOWER", follower)), subject)
+				if _, _, payload := readFrame(t, data); len(membersThatHold(payload, "", follower)) == 0 {
+					t.Fatalf("the frame's payload does not name its follower %s: %s", follower, data)
+				}
 				if verdict := judge(subject, data); verdict.action != want || !bytes.Equal(verdict.data(data), data) {
 					t.Fatalf("action %d with %s, want action %d with the stored bytes", verdict.action, verdict.data(data), want)
 				}
@@ -190,36 +218,24 @@ func TestASessionKeepsItsOwnFollowerIDWhereItsRecordedActIsHidden(t *testing.T) 
 		"a private project": relayFrames(rig, listedCopy("PRIV")),
 		"an edge listener":  edgeFrames("PUB"),
 	} {
-		for _, row := range []struct{ kind, stored, shown, summary string }{
-			{
-				"ask.follower_added",
-				`{"ask_id":"question","session_id":"ses_v","by":` + self + `}`,
-				`{"ask_id":"question","session_id":"ses_v","by":` + systemActorJSON + `}`,
-				"PUB-1 ask follower_added: ses_v",
-			},
-			{
-				"thread.follower_added",
-				`{"comment_id":"thread","session_id":"ses_v","by":` + self + `}`,
-				`{"comment_id":"thread","session_id":"ses_v","by":` + systemActorJSON + `}`,
-				"PUB-1 thread follower_added: ses_v",
-			},
-			{
-				"comment.created",
-				`{"id":"reply","ask_id":"question","body":"Readable reply","author":` + personJSON + `,"ask_sessions":["ses_v"],"approval_followers":{"ses_v":` + self + `}}`,
-				`{"id":"reply","ask_id":"question","body":"Readable reply","author":` + personJSON + `,"ask_sessions":["ses_v"]}`,
-				"PUB-1 comment created: Readable reply",
-			},
+		for _, row := range []struct{ kind, summary string }{
+			{"ask.follower_added", "PUB-1 ask follower_added: ses_v"},
+			{"thread.follower_added", "PUB-1 thread follower_added: ses_v"},
+			{"comment.created", "PUB-1 comment created: Readable reply"},
 		} {
 			t.Run(name+"/"+row.kind, func(t *testing.T) {
 				subject := contracts.DispatchIssueSubject("PUB", "PUB-1", row.kind)
-				data := outboxFrame(t, row.kind+" on PUB-1, by the reader under PRIV", row.stored, subject)
+				data := withTopic(t, dispatchFrame(t, row.kind+" on PUB-1, by the reader under PRIV"), subject)
+				_, _, stored := readFrame(t, data)
+				want := withValueReplaced(t, stored, self, systemActorJSON).(map[string]any)
+				delete(want, "approval_followers")
 				verdict := judge(subject, data)
 				if verdict.action != framePass {
 					t.Fatalf("a readable frame was withheld: %+v", verdict)
 				}
 				envelope, _, payload := readFrame(t, verdict.data(data))
-				if !reflect.DeepEqual(payload, decodedJSON(t, row.shown)) || envelope["payload_summary"] != row.summary {
-					t.Fatalf("summary %q, payload %v, want %q and %s", envelope["payload_summary"], payload, row.summary, row.shown)
+				if !reflect.DeepEqual(payload, want) || envelope["payload_summary"] != row.summary {
+					t.Fatalf("summary %q, payload %v, want %q and %v", envelope["payload_summary"], payload, row.summary, want)
 				}
 			})
 		}
@@ -230,8 +246,7 @@ func TestAFrameWhoseFollowersCannotBeReadIsWithheldUnlessEverythingIsPublic(t *t
 	t.Parallel()
 	rig := publicSessionRig(t)
 	subject := contracts.DispatchIssueSubject("PUB", "PUB-1", "comment.created")
-	data := outboxFrame(t, "comment.created on PUB-1, whose followers are no list",
-		`{"id":"reply","body":"Readable reply","author":`+personJSON+`,"ask_sessions":{"ses_other_follower":true}}`, subject)
+	data := withTopic(t, dispatchFrame(t, "comment.created on PUB-1, whose followers are no list"), subject)
 	for _, reader := range []struct {
 		name  string
 		want  frameVerdict
@@ -250,15 +265,18 @@ func TestAFrameWhoseFollowersCannotBeReadIsWithheldUnlessEverythingIsPublic(t *t
 func TestFramesHideEverySessionActorOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	rig := publicSessionRig(t)
-	rows := []struct{ kind, actor, stored string }{
-		{"comment.created", hiddenWriterJSON, `{"id":"c","body":"Readable","author":` + hiddenWriterJSON + `}`},
-		{"comment.resolved", personJSON, `{"id":"c","body":"Readable","author":` + personJSON + `,"resolved_by":` + hiddenWriterJSON + `}`},
-		{"message.created", hiddenWriterJSON, `{"id":"m","body":"Readable","author":` + hiddenWriterJSON + `,"reply_block":{"node":"message/parent#b1","block_id":"b1","text":"Readable quote","deleted_by":` + hiddenWriterJSON + `}}`},
-		{"ask.opened", hiddenWriterJSON, `{"id":"a","kind":"question","question":"Readable","author":` + hiddenWriterJSON + `}`},
-		{"ask.answered", personJSON, `{"id":"a","kind":"question","question":"Readable","author":` + hiddenWriterJSON + `,"answer":{"actor":` + hiddenWriterJSON + `,"text":"Readable answer"}}`},
-		{"issue.updated", hiddenWriterJSON, `{"key":"PUB-1","title":"Readable","created_by":` + hiddenWriterJSON + `,"claim":{"actor":` + hiddenWriterJSON + `}}`},
-		{"block.repaired", hiddenWriterJSON, `{"block_id":"b1","repairs":[{"by":` + hiddenWriterJSON + `}]}`},
-		{"thread.follower_added", hiddenWriterJSON, `{"comment_id":"thread","session_id":"ses_v","by":` + hiddenWriterJSON + `}`},
+	rows := []struct {
+		kind, actor string
+		written     []string
+	}{
+		{"comment.created", hiddenWriterJSON, []string{"author.id"}},
+		{"comment.resolved", personJSON, []string{"resolved_by.id"}},
+		{"message.created", hiddenWriterJSON, []string{"author.id", "reply_block.deleted_by.id"}},
+		{"ask.opened", hiddenWriterJSON, []string{"author.id"}},
+		{"ask.answered", personJSON, []string{"answer.actor.id", "author.id"}},
+		{"issue.updated", hiddenWriterJSON, []string{"claim.actor.id", "created_by.id"}},
+		{"block.repaired", hiddenWriterJSON, []string{"repairs[].by.id"}},
+		{"thread.follower_added", hiddenWriterJSON, []string{"by.id"}},
 	}
 	for _, reader := range []struct {
 		name  string
@@ -274,7 +292,7 @@ func TestFramesHideEverySessionActorOfAHiddenProject(t *testing.T) {
 		for _, row := range rows {
 			t.Run(reader.name+"/"+row.kind, func(t *testing.T) {
 				subject := contracts.DispatchIssueSubject("PUB", "PUB-1", row.kind)
-				data := outboxFrame(t, row.kind+" on PUB-1, naming a writer of PRIV", row.stored, subject)
+				data := withTopic(t, dispatchFrame(t, row.kind+" on PUB-1, naming a writer of PRIV"), subject)
 				verdict := reader.judge(subject, data)
 				if verdict.action != framePass {
 					t.Fatalf("a readable frame was withheld: %+v", verdict)
@@ -291,9 +309,12 @@ func TestFramesHideEverySessionActorOfAHiddenProject(t *testing.T) {
 						t.Fatalf("the frame names %s: %s", hidden, output)
 					}
 				}
-				wantEnvelope, wantEvent, _ := readFrame(t, data)
+				wantEnvelope, wantEvent, stored := readFrame(t, data)
 				if !reflect.DeepEqual(wantEvent["actor"], decodedJSON(t, row.actor)) {
 					t.Fatalf("the stored event is by %v, want %s", wantEvent["actor"], row.actor)
+				}
+				if written := membersThatHold(stored, "", "private-writer"); !slices.Equal(written, row.written) {
+					t.Fatalf("the stored payload names the writer in %v, want %v", written, row.written)
 				}
 				if row.actor == hiddenWriterJSON {
 					delete(wantEnvelope, "source_session")
@@ -301,7 +322,7 @@ func TestFramesHideEverySessionActorOfAHiddenProject(t *testing.T) {
 				}
 				envelope, event, payload := readFrame(t, output)
 				if !reflect.DeepEqual(envelope, wantEnvelope) || !reflect.DeepEqual(event, wantEvent) ||
-					!reflect.DeepEqual(payload, decodedJSON(t, strings.ReplaceAll(row.stored, hiddenWriterJSON, systemActorJSON))) {
+					!reflect.DeepEqual(payload, withValueReplaced(t, stored, hiddenWriterJSON, systemActorJSON)) {
 					t.Fatalf("the frame changed beyond its hidden actors: %s", output)
 				}
 			})

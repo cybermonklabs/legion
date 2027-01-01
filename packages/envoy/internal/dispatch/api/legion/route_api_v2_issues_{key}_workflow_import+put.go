@@ -21,18 +21,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:       core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:       routing.SightPath,
 		Description: "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work.",
-		Handler:     (&Server{Server: s}).importTaskWorkflow, Resource: "workflow-import", Kind: core.KindItemForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: workflowstore.TaskWorkflowImport{}},
+		Handler:     (&Server{Server: s}).importTaskWorkflow, Resource: "workflow-import", Kind: routing.KindItem,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: workflowstore.TaskWorkflowImport{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		NoCommand: "program-only:workflow-import",
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal,
 			legionkit.RunReportConflictRefusal, issues.GraphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
@@ -253,6 +254,14 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			}
 			facts.ReturnTo = nil
 		}
+		if facts.Verdict == "fail" && workflow.ConvertedMerger(attempt) &&
+			legionkit.ValidateMergerReturn(workflow, attempt, launch.Placement, facts) != nil {
+			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, 0, []string{attempt.ID}, workflowstore.TestingResult{}); err != nil {
+				return nil, err
+			}
+			failed = true
+			continue
+		}
 		result, err := legionkit.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
 		if err != nil {
 			return nil, err
@@ -279,7 +288,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return nil, err
 	}
-	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, append(messages, untraced...))
+	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, legionkit.TaskWorkflowActor, append(messages, untraced...))
 }
 
 func importedReturnTarget(attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt, imported []workflowstore.TaskImportAttempt, place int) string {

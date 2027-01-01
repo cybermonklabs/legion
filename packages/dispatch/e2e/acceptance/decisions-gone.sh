@@ -51,11 +51,9 @@ sweep_grep() {
 }
 
 readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions|DecisionStep|HoldDecisionsStep|[Dd]ecisionsStepInterval|HOLD_DECISIONS_STEP|DECISIONS_STEP_INTERVAL|decisionsReleasePass|PassDecisionsPhase1|decisions-phase-1|decisions_step_owed'
-readonly catalog_migration=packages/envoy/internal/dispatch/store/migrations/20261117093337_decisions_documents.up.sql
-readonly baseline_migration=packages/envoy/internal/dispatch/store/migrations/20261222175100_baseline.up.sql
+readonly baseline_migration=packages/envoy/internal/dispatch/store/migrations/20261231211518_baseline.up.sql
 readonly baseline_migrations='packages/envoy/internal/dispatch/store/migrations/+([0-9])_baseline.up.sql'
 readonly baseline_decisions_predicate="and (a.role = 'decisions' or (a.role is null and a.slug = 'decisions-md'))"
-readonly applied_migration=packages/envoy/internal/dispatch/store/migrations/20261101162254_decision_records.up.sql
 readonly retired_citation='dispatch://[A-Z][A-Z0-9]*-[0-9]+/artifact/([a-z0-9]+-)*decisions-md'
 
 citing_path() {
@@ -76,28 +74,12 @@ while IFS=$'\t' read -r id thing _; do
 done <"$root_deletes"
 [[ "${#kept_items[@]}" -gt 0 ]] || fail literal "read the root's list" "$root_deletes lists no id"
 
-grep -Eqi 'create (or replace )?function decisions_documents' "$root/$catalog_migration" ||
-  fail literal "the kept catalog migration creates decisions_documents()" "$catalog_migration does not"
-grep -Eqi 'create table decision_keeps' "$root/$applied_migration" ||
-  fail literal "the kept applied migration created decision_keeps" "$applied_migration does not"
-
 kept_class() {
   case "$1" in
-    "$catalog_migration") printf 'catalog-only-migration' ;;
     */CHANGELOG.md | CHANGELOG.md | */.changes/*) printf 'changelog' ;;
     tools/moves/registry/*) printf 'move-map' ;;
     *_test.go | *.test.ts | *.test.tsx | */testdata/* | packages/envoy/internal/dispatch/api/apitest/* | packages/dispatch/e2e/acceptance/* | packages/dispatch/e2e/fixtures/*) printf 'test-material' ;;
   esac
-}
-
-header_comment() {
-  local number=0 text
-  while IFS= read -r text; do
-    number=$((number + 1))
-    [[ "$text" == --* ]] || return 1
-    [[ "$number" -lt "$2" ]] || return 0
-  done <"$sweep_root/$1"
-  return 1
 }
 
 kept_comment_id() {
@@ -135,9 +117,6 @@ literal_sweep() {
     fi
     literal_seen=$((literal_seen + 1))
     class="$(kept_class "$path")"
-    if [[ -z "$class" && "$path" == "$applied_migration" ]] && header_comment "$path" "$number"; then
-      class=applied-migration-header
-    fi
     if [[ -n "$class" ]]; then
       kept_paths["$path"]="$class"
       continue
@@ -327,12 +306,12 @@ step_admission() {
   fi
   case "$path" in
     packages/dispatch/web/src/features/issue/issue-tab-list.ts)
-      [[ "$text" != *"{ label: ${dq}Decisions${dq}, value: ${quoted_word} }"* ]] || printf 'the Decisions view' ;;
+      [[ "$text" != *"{ id: ${quoted_word}, label: ${dq}Decisions${dq} }"* ]] || printf 'the Decisions view' ;;
     packages/dispatch/web/src/components/Tabs.test.tsx)
       [[ "$text" != *"{ id: ${quoted_word}, label: ${dq}Decisions${dq} }"* ]] || printf 'test material: the Decisions tab' ;;
     packages/dispatch/web/src/features/issue/IssuePage.tsx)
       [[ "$text" != *"activeTab === ${quoted_word}"* && "$text" != *"activeTab !== ${quoted_word}"* &&
-        "$text" != *"label: ${dq}Decisions view${dq}, tab: ${quoted_word} }"* &&
+        "$text" != *"label: ${dq}Decisions tab${dq}, tab: ${quoted_word} }"* &&
         "$text" != *"treeView(${quoted_word})"* ]] || printf 'the Decisions view' ;;
     packages/dispatch/web/src/features/conversation-tree/views/TreeView.tsx)
       [[ "$bare" != "export type TreeViewName = ${dq}spec${dq} | ${dq}verification${dq} | ${dq}plan${dq} | ${quoted_word};" ]] ||
@@ -558,8 +537,6 @@ step_admission() {
     packages/contracts/src/dispatch-api.generated.ts)
       [[ ! "$text" =~ steps?:\ (null\ \|\ \()?${dq}decisions${dq} ]] ||
         printf 'the generated step types, since the gated-steps write still admits the step (steps-write-admits)' ;;
-    packages/dispatch/e2e/acceptance/seed-decisions.sh)
-      [[ "$text" != *steps* ]] || printf 'test material: the base release'"'"'s gated steps, which must still hold the old step' ;;
   esac
 }
 

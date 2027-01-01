@@ -1,4 +1,18 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
+import type {
+  Agent,
+  Ask,
+  Comment,
+  CommentRead,
+  InboxRow,
+  IssueDetails,
+  Message,
+  MessageDelivery,
+  MessageRead,
+  MyReplyRow,
+  MyReplyThreadRow,
+  ReferenceQuestions,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -22,19 +36,6 @@ import {
   issueQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Agent,
-  Ask,
-  Comment,
-  CommentRead,
-  InboxRow,
-  IssueDetails,
-  Message,
-  MessageRead,
-  MyReplyRow,
-  MyReplyThreadRow,
-  ReferenceQuestions,
-} from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -416,6 +417,86 @@ test("a reply whose accepted attempt failed before Dispatch stored its receipt s
   expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
 });
 
+function readMessageSentAs(...deliveries: readonly Partial<MessageDelivery>[]): void {
+  listed([session]);
+  spy("listAgentMessages", [
+    {
+      message: message("message-1", "Have a look at the build", {
+        deliveries: deliveries.map((attempt, index) => ({
+          ...messageDeliveryFields(),
+          attempt: index + 1,
+          created_at: "2026-10-12T01:00:01Z",
+          delivery: "steer",
+          envelope_id: null,
+          error: null,
+          message_id: "message-1",
+          reply_id: null,
+          session_id: "planner",
+          state: "sent",
+          ...attempt,
+        })),
+      }),
+      replies: [],
+    } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+}
+
+test("a message that failed before the session accepted it says why, as the live view does", async () => {
+  readMessageSentAs({ error: "the session did not answer", state: "failed" });
+
+  expect(await screen.findByTestId("agent-reply-refused")).toHaveTextContent(
+    "Failed: the session did not answer"
+  );
+});
+
+test("another session's attempt leaves no note in this session's thread", async () => {
+  readMessageSentAs(
+    { accepted_as: "user_turn" },
+    { accepted_as: "user_turn", error: "refused", session_id: "builder", state: "failed" }
+  );
+
+  expect(await screen.findByTestId("agent-reply-accepted")).toHaveTextContent(
+    "Accepted as a turn of the live conversation, not yet confirmed in it."
+  );
+  expect(screen.queryByTestId("agent-reply-refused")).not.toBeInTheDocument();
+});
+
+test("another session's answer does not confirm a message in this session's thread", async () => {
+  readMessageSentAs({ accepted_as: "user_turn" }, { reply_id: "reply-1", session_id: "builder" });
+
+  expect(await screen.findByTestId("agent-reply-accepted")).toHaveTextContent(
+    "Accepted as a turn of the live conversation, not yet confirmed in it."
+  );
+});
+
+const KEPT_FOR_ROLE = { session_id: "", state: "queued" } as const;
+
+test.each([
+  {
+    attempt: "was withdrawn",
+    first: { withdrawn_at: "2026-10-12T01:00:02Z" },
+    words: "A stop withdrew this message before it ran.",
+  },
+  {
+    attempt: "was accepted and answered",
+    first: { accepted_as: "user_turn", reply_id: "reply-1" },
+    words: "Accepted as a turn of the live conversation.",
+  },
+  {
+    attempt: "was accepted and failed",
+    first: { accepted_as: "user_turn", error: "the process ended", state: "failed" },
+    words: "Failed: the process ended",
+  },
+] as const)(
+  "a message that $attempt here keeps its note while a later attempt waits for the role",
+  async ({ first, words }) => {
+    readMessageSentAs(first, KEPT_FOR_ROLE);
+
+    expect(await screen.findByText(words, { exact: false })).toBeVisible();
+  }
+);
+
 test("a session the live list no longer holds says so and offers no composer", async () => {
   await warmMarkdownRenderer();
   listed([]);
@@ -464,6 +545,19 @@ test("a listed session whose capabilities hold no delivery mode warns the same w
   expect(screen.getByTestId("agent-takes-no-messages").textContent).toBe(
     "This session advertises no delivery mode, so a message sent here records a failed attempt. None of the capabilities it lists is a delivery mode this Dispatch knows."
   );
+});
+
+test("a listed session known by its record alone, with no capabilities, warns of nothing", async () => {
+  listed([{ ...session, capabilities: [], from_record: true, state: "unresponsive" }]);
+  spy("listAgentMessages", [
+    { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+
+  await screen.findByTestId("inbox-thread-agent");
+  await waitFor(() => expect(document.querySelector("[data-inbox-agent-composer]")).not.toBeNull());
+  expect(screen.queryByText("Takes no messages")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("agent-takes-no-messages")).not.toBeInTheDocument();
 });
 
 test("a comment thread's card draws the quote it is anchored to and the thread whole", async () => {

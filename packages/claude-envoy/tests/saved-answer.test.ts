@@ -5,6 +5,7 @@ import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/deli
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
+import { place } from "@legion/envoy-client/host/placed"
 import type { PersonEnd } from "@legion/envoy-client/host/session-mail-host"
 import {
   MOVED_COMMAND_REFUSAL,
@@ -25,7 +26,6 @@ import { personIdentity } from "../src/claude-record-takeover"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { type ModSession, modSession } from "../src/mod-session"
-import { place } from "../src/placed"
 import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"

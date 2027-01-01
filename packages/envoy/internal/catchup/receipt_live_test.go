@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -356,6 +357,7 @@ func TestARefusalTellsTheSender(t *testing.T) {
 		h.requireHeardOnce(later.Seq, native.DeadLetterFormSession, newer.DeadLetterReason)
 
 		h.private("HIDDEN")
+		r.knowsList(t, visible.ListWhole, "HIDDEN")
 		r.clock.Advance(2 * time.Minute)
 		private := h.keeps(s.id, posted{project: "HIDDEN"})
 		require.Equal(t, native.SessionRefuseStatusRefused, s.refuses(s.id, private.Seq), "a message to the session from a session of a private project")

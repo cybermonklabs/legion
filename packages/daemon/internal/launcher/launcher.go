@@ -43,6 +43,18 @@ import (
 
 const WorkspaceRecreatedVariable = "LEGION_WORKSPACE_RECREATED"
 
+// Config is how Run serves `legion launcher`. With Actor, the launcher is PID 1 of an Agent
+// Substrate actor (`legion launcher --actor`): it reads the actor's name and UID from the SystemInfo
+// files in ActorMetadata in place of a sandbox and a pod UID, says hello on its actor link and for
+// each role with the actor token that ActorTokenURL's token route answers, over TLS that trusts
+// ActorTokenCAFile where it is set, takes its workspace and roles from the daemon's adoption, and
+// takes SIGTERM as a drain it reports on the actor link rather than a stop. It keeps an actor token
+// until two thirds of its life, from its iat to its exp, have passed by the wall clock, so a clock
+// that stood still while the actor was suspended keeps no token past its renewal, and each
+// reconnect fetches a fresh one; each fetch reads ActorTokenCAFile again and follows no redirect.
+// Terms carries the SIGTERMs that the caller caught from the process's start, before Run could,
+// which an actor's launcher reports as drains in place of catching SIGTERM itself; a Go program
+// that has not yet caught SIGTERM dies of it, even as PID 1.
 type Config struct {
 	Connect, Token, Sandbox, Role, PodUID, PrivateDir string
 	StreamCAFile                                      string
@@ -57,11 +69,17 @@ type Config struct {
 	SessionDatabase                                   ompsessions.Database
 	SessionDialer                                     func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error)
 	LeakCheckDir                                      string
+	ProbeAddress                                      string
 	Workspace                                         string
 	StateHome                                         string
 	GHDir                                             string
 	WatchmanDir                                       string
 	Pool                                              bool
+	Actor                                             bool
+	ActorMetadata, ActorTokenURL, ActorTokenCAFile    string
+	Terms                                             <-chan os.Signal
+	actorTokens                                       *actorTokenSource
+	actorSignals                                      func(chan<- os.Signal) func()
 	selfPID                                           int
 
 	// ReapOrphans is for a launcher that has no namespaces for its role. It becomes the parent of every
@@ -94,6 +112,7 @@ type Config struct {
 	forgetCodegraphBuild                                 func(dir, run string) error
 	resumeLookup                                         resumeLookup
 	keeperSaved                                          func()
+	probeServed                                          func(address string)
 	runAgent                                             func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon, agentrun.Dispatch) error
 	leakCheckTag                                         string
 	credentialPoll                                       time.Duration
@@ -115,6 +134,13 @@ func (c Config) cover() RoleCover {
 		cover.AdminDir = vwsAdminDir
 	}
 	return cover
+}
+
+func (c Config) roleStateHomes() string {
+	if c.StateHome != "" {
+		return c.StateHome
+	}
+	return RoleStateHomeRoot
 }
 
 const (
@@ -144,9 +170,23 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.StopGrace < 0 {
 		return errors.New("launcher: stop grace must be positive")
 	}
+	var terms <-chan os.Signal
+	if cfg.Actor {
+		var stopTerms func()
+		terms, stopTerms = cfg.notifyTerm()
+		defer stopTerms()
+		if err := cfg.validateActor(); err != nil {
+			return err
+		}
+		if err := cfg.readActor(); err != nil {
+			return err
+		}
+	}
 	if err := cfg.validate(); err != nil {
 		return err
 	}
+	probe, stopProbe := serveProbe(cfg)
+	defer stopProbe()
 	var address string
 	network := "tcp"
 	var err error
@@ -172,27 +212,49 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	// A warm pod's launcher holds no role's token until the daemon adopts the pod for an issue:
 	// it serves the pool connection first, and builds its managers from the tokens the adoption
-	// wrote, once the adoption's workspace provision has succeeded (servePool). The pool connection
+	// wrote, once the adoption's workspace provision has succeeded (serveUntilReady). The pool connection
 	// stays served for the pod's life, so the daemon's later adoptions rewrite the secrets it
 	// refreshes; it is stopped and waited for when Run returns.
-	if cfg.Pool {
+	var drain *drainer
+	if cfg.Pool || cfg.Actor {
+		var link *poolLink
+		if cfg.Actor {
+			link = newActorLink(cfg, pids)
+		} else if link, err = newPoolLink(cfg, pids); err != nil {
+			return err
+		}
 		poolCtx, stopPool := context.WithCancel(ctx)
-		workspace, served, err := servePool(poolCtx, cfg, address, dial, pids)
+		var drained <-chan struct{}
+		if cfg.Actor {
+			drain = &drainer{link: link, logf: link.logf}
+			drained = drain.serve(poolCtx, terms)
+		}
+		workspace, served, err := link.serveUntilReady(poolCtx, address, dial)
 		defer func() {
 			stopPool()
 			if served != nil {
 				<-served
+			}
+			if drained != nil {
+				<-drained
 			}
 		}()
 		if err != nil {
 			return err
 		}
 		cfg.Workspace = workspace
+		if cfg.Actor {
+			cfg.Roles = link.adoptedRoles()
+		}
 	}
 	cfg.ReapOrphans = cfg.ReapOrphans || cfg.RolesDir == "" && os.Getpid() == 1
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
+	}
+	probe.managers.Store(&managers)
+	if drain != nil {
+		drain.setManagers(managers)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -309,24 +371,51 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	log := &roleLog{stdout: redact.Writer(cfg.Stdout), stderr: redact.Writer(cfg.Stderr)}
 	managers := make([]*manager, 0, len(cfg.Roles))
 	for _, role := range cfg.Roles {
-		file := filepath.Join(cfg.RolesDir, role, RoleLauncherDir, LauncherTokenFile)
-		token, err := os.ReadFile(file)
-		if err != nil {
-			return nil, fmt.Errorf("launcher: role %s launcher token: %v", role, err)
-		}
-		if strings.TrimSpace(string(token)) == "" {
-			return nil, fmt.Errorf("launcher: role %s launcher token %s is empty", role, file)
+		token := ""
+		if !cfg.Actor {
+			var err error
+			if token, err = roleLauncherToken(cfg.RolesDir, role); err != nil {
+				return nil, err
+			}
 		}
 		_, own := log.writers(role)
-		managers = append(managers, &manager{
-			cfg: cfg, role: role, token: strings.TrimSpace(string(token)), namespaced: true,
+		m := &manager{
+			cfg: cfg, role: role, token: token, namespaced: true,
 			private: filepath.Join(cfg.RolesDir, role, RolePrivateDir), launcherID: randomID(),
 			log: log, stderr: own, requests: map[string]request{}, check: check, guard: guard,
 			acknowledged: make(chan struct{}),
 			clock:        cfg.redialClock,
-		})
+		}
+		if cfg.Actor {
+			m.tokens = cfg.actorTokens.get
+		}
+		managers = append(managers, m)
 	}
 	return managers, nil
+}
+
+func roleLauncherToken(rolesDir, role string) (string, error) {
+	file := filepath.Join(rolesDir, role, RoleLauncherDir, LauncherTokenFile)
+	token, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("launcher: role %s launcher token: %v", role, err)
+	}
+	if strings.TrimSpace(string(token)) == "" {
+		return "", fmt.Errorf("launcher: role %s launcher token %s is empty", role, file)
+	}
+	return strings.TrimSpace(string(token)), nil
+}
+
+func (m *manager) helloToken(ctx context.Context) (string, error) {
+	if m.tokens == nil {
+		return m.token, nil
+	}
+	token, err := m.tokens(ctx, m.connects > 0)
+	if err != nil {
+		return "", err
+	}
+	m.connects++
+	return token, nil
 }
 
 func (m *manager) serveUntil(ctx context.Context, address string, dial transport.Dial) error {
@@ -370,6 +459,10 @@ func (m *manager) logf(format string, args ...any) {
 }
 
 func (m *manager) serve(ctx context.Context, address string, dial transport.Dial) (acknowledged bool, err error) {
+	token, err := m.helloToken(ctx)
+	if err != nil {
+		return false, err
+	}
 	conn, err := dial(ctx, address)
 	if err != nil {
 		return false, fmt.Errorf("dial %s: %w", address, err)
@@ -379,9 +472,9 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	defer stopClose()
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
-		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
+		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
-		TaskWorktrees: m.namespaced,
+		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -427,6 +520,8 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	}
 	m.openMemoryReports(writer, carried, ack.AgentKills)
 	commands := newCommandQueue()
+	admissions := m.answerAdmissions(writer)
+	defer admissions.end()
 	go func() {
 		commands.read(reader, m.frameDecoded, m.agentAnswerFrame(calls))
 		m.agentCallsEnded(calls)
@@ -464,6 +559,9 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			continue
 		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact:
 			go m.controllerOrder(ctx, writer, command)
+			continue
+		case shimwire.LauncherAdmission:
+			admissions.take(command)
 			continue
 		default:
 			return true, fmt.Errorf("command: got %T", next.frame)
@@ -575,6 +673,9 @@ func (q *commandQueue) answered(generation uint64, mark startMark) {
 }
 
 func (c Config) validate() error {
+	if err := c.validateActor(); err != nil {
+		return err
+	}
 	switch {
 	case c.Connect == "":
 		return errors.New("launcher: no connect address")
@@ -609,7 +710,7 @@ func (c Config) validate() error {
 	switch {
 	case c.Token != "" || c.Role != "" || c.PrivateDir != "":
 		return errors.New("launcher: a roles directory holds every role's own token and private directory")
-	case len(c.Roles) == 0:
+	case len(c.Roles) == 0 && !c.Actor:
 		return errors.New("launcher: no roles")
 	case !filepath.IsAbs(c.RolesDir):
 		return fmt.Errorf("launcher: roles directory %q is not absolute", c.RolesDir)
@@ -751,6 +852,7 @@ type child struct {
 	output       []io.Writer
 	proxy        *sessionproxy.Proxy
 	keeper       *claudeKeeper
+	newWorkspace time.Time
 	missedSince  time.Time
 	unsaved      *shimwire.LauncherUnsaved
 	stopBy       time.Time
@@ -814,6 +916,8 @@ type manager struct {
 	cfg        Config
 	role       string
 	token      string
+	tokens     func(ctx context.Context, fresh bool) (string, error)
+	connects   int
 	private    string
 	namespaced bool
 	launcherID string
@@ -1008,7 +1112,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d was stopped", command.Generation)}
 	}
-	if m.cfg.PaneDispatch != nil {
+	if m.inPane() {
 		m.paneState = shimwire.EnvValue(command.Env, "XDG_STATE_HOME")
 	}
 	m.mu.Unlock()
@@ -1076,6 +1180,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err != nil {
 		return abandon(err)
 	}
+	command.ResumeFile = claudeResumeInWorkspace(command, env)
 	if command.ResumeSession != "" {
 		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup, m.stderr)
 		if err != nil {
@@ -1119,6 +1224,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		}
 		env = mergeEnv(env, []string{claudeSaveSocketVariable + "=" + visible})
 	}
+	if err := keeper.checkResumed(); err != nil {
+		return abandon(err)
+	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
 	env = testPGEnv(env, m.cfg.TestPostgres, m.cfg.fixedRoot())
@@ -1132,9 +1240,13 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	if command.Agent != nil {
+		made, err := keeper.newWorkspace(ctx, env, m.stderr)
+		if err != nil {
+			return abandon(err)
+		}
 		login = NewAgentLogin(m, command)
 		active := &child{generation: command.Generation, dir: dir, proxy: proxy, keeper: keeper, taskScope: command.TaskScope,
-			login:    login,
+			login: login, newWorkspace: made,
 			unproven: make(chan struct{}), done: make(chan struct{}),
 			agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 		m.mu.Lock()
@@ -1819,18 +1931,22 @@ func resumable(ctx context.Context, env []string, file, clientURL string, lookup
 	if err != nil {
 		return false, nil, err
 	}
+	return !workspaceMadeAfter(written, env, file, log).IsZero(), conn, nil
+}
+
+func workspaceMadeAfter(written time.Time, env []string, file string, log io.Writer) time.Time {
 	dir := shimwire.EnvValue(env, "LEGION_WORKSPACE")
 	if dir == "" {
-		return false, conn, nil
+		return time.Time{}
 	}
 	created, ok, err := workspace.Created(dir)
-	if err != nil {
-		if log != nil {
-			fmt.Fprintf(log, "legion launcher: resume session %q: %v; the workspace is taken as not recreated\n", file, err)
-		}
-		return false, conn, nil
+	if err != nil && log != nil {
+		fmt.Fprintf(log, "legion launcher: resume session %q: %v; the workspace is taken as not recreated\n", file, err)
 	}
-	return ok && written.Before(created), conn, nil
+	if err != nil || !ok || !written.Before(created) {
+		return time.Time{}
+	}
+	return created
 }
 
 func sessionWritten(parent context.Context, sessions sessionDial, file string) (time.Time, *ompsessions.Conn, error) {

@@ -122,6 +122,7 @@ function harness(scheduleHandBack?: (run: () => void) => () => void) {
     refuseWithdraw: false,
     answer: "gone" as "given-back" | "taken" | "gone",
     lines: [] as readonly unknown[],
+    admits: true,
   };
   const asked: string[] = [];
   const written: HandledIdentity[] = [];
@@ -148,6 +149,7 @@ function harness(scheduleHandBack?: (run: () => void) => () => void) {
     hostIsOn: (id) => id === (state.hostSession ?? state.session),
     settled: () => state.settled,
     ...(scheduleHandBack === undefined ? {} : { scheduleHandBack }),
+    admitsTurns: () => state.admits,
     recordsAnswer: () => state.answers,
     handCard: (content, deliverAs, identity, dispatchMessageId, tag) => {
       if (state.refuseHand) throw new Error("the host refused the card");
@@ -641,8 +643,18 @@ describe("an inert card", () => {
     );
 
     expect(handed).toEqual([
-      { content: "late BTW", deliverAs: "inert", identity: held, dispatchMessageId: "message-1" },
-      { content: "card", deliverAs: "card", identity: atOnce, dispatchMessageId: "message-2" },
+      {
+        content: "late BTW",
+        deliverAs: "inert",
+        identity: held,
+        dispatchMessageId: "message-1",
+      },
+      {
+        content: "card",
+        deliverAs: "card",
+        identity: atOnce,
+        dispatchMessageId: "message-2",
+      },
     ]);
   });
 });
@@ -700,7 +712,7 @@ describe("a replay notice", () => {
   test("sent while the host is settled is handed at once", () => {
     const { frames, notices } = harness();
 
-    expect(frames.sendNotice("retention gap")).toBeUndefined();
+    expect(frames.sendNotice("retention gap")).toBe("handed");
 
     expect(notices).toEqual(["retention gap"]);
     frames.handBackWithdrawn();
@@ -773,7 +785,7 @@ describe("a replay notice", () => {
 
   test("is answered stored only once the session file holds it", () => {
     const { frames, state } = harness();
-    expect(frames.sendNotice("handed at once")).toBeUndefined();
+    expect(frames.sendNotice("handed at once")).toBe("handed");
 
     state.settled = false;
     expect(frames.sendNotice("held and recorded")).toBe("stored");
@@ -804,7 +816,11 @@ describe("a replay notice", () => {
     frames.handBackWithdrawn();
 
     expect(notices).toEqual(["retention gap"]);
-    expect(noticeRecords[1]).toEqual({ session: "s1", id: noticeRecords[0]?.id, handed: true });
+    expect(noticeRecords[1]).toEqual({
+      session: "s1",
+      id: noticeRecords[0]?.id,
+      handed: true,
+    });
   });
 
   test("whose record the session file refuses is reported and still held in this process", () => {
@@ -1905,5 +1921,36 @@ describe("a session change", () => {
     await frames.written({ card: kept });
     expect(written).toEqual([kept]);
     expect(keptCard.became).toEqual(["conversation"]);
+  });
+});
+
+describe("a hand-back while turn admission is closed", () => {
+  test("keeps a card that would start a turn for later and hands an inert one", () => {
+    const { frames, state, handed } = harness();
+    state.settled = false;
+    frames.sendCard("s1", "turn card", "card", frameOf(1), notingClaim().claim);
+    frames.sendCard("s1", "inert card", "inert", frameOf(2), notingClaim().claim);
+    expect(handed.map(({ content }) => content)).toEqual(["turn card"]);
+    frames.runAborted();
+    state.settled = true;
+    state.admits = false;
+    frames.handBackWithdrawn();
+    expect(handed.map(({ content }) => content)).toEqual(["turn card", "inert card"]);
+    expect(frames.waiting()).toBe(2);
+    state.admits = true;
+    frames.handBackWithdrawn();
+    expect(handed.map(({ content }) => content)).toEqual(["turn card", "inert card", "turn card"]);
+  });
+
+  test("returns a turn withdrawn before the close to the relay", () => {
+    const { frames, state } = harness();
+    const { claim, became } = notingClaim();
+    frames.awaitTurn("m-1", turnOf(frameOf(3), claim, "text"));
+    expect(frames.waiting()).toBe(1);
+    frames.runAborted();
+    state.admits = false;
+    frames.handBackWithdrawn();
+    expect(became).toEqual(["released"]);
+    expect(frames.waiting()).toBe(0);
   });
 });

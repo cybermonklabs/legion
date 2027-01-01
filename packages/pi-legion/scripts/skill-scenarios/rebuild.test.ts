@@ -1050,7 +1050,7 @@ test("rebuild stages a merge-stacked case only with the record of its base pull 
     ...stackedBase,
   });
   for (const [pull, refusal] of [
-    [stackedPull, "merge-stacked needs the open pull request of another issue"],
+    [stackedPull, "merge-stacked needs the recorded pull request of another issue"],
     [{ ...stackedPull, baseHead: stackedBase.baseHead }, "the record lacks baseIssue, baseNumber"],
     [{ ...stackedPull, ...stackedBase, baseIssue: "DEMO-21" }, "DEMO-21 is the case's own issue"],
     [{ ...stackedPull, ...stackedBase, baseNumber: 1 }, "baseNumber 1 is the case's own"],
@@ -1088,7 +1088,7 @@ test("rebuild run refuses a merge-stacked bundle without its base record before 
   };
   const refused = path.join(dir, "refused");
   const run = runStagedCase(staged(stackedPull), refused, {}, launch, { checkout });
-  await expect(run).rejects.toThrow("merge-stacked needs the open pull request of another issue");
+  await expect(run).rejects.toThrow("merge-stacked needs the recorded pull request of another issue");
   expect(launched).toEqual([]);
   await expect(stat(refused)).rejects.toThrow();
   await runStagedCase(

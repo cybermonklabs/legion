@@ -1,5 +1,6 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
 import {
+  buttonControlLook,
   buttonLook,
   hasSharedLook,
   type SharedLook,
@@ -73,7 +74,7 @@ function pressLook(
 ): string {
   if (hasSharedLook(variant)) {
     const wraps = wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS;
-    return `${buttonLook(variant, square, fill, size)}${wrap ? ` ${wraps}` : ""}`;
+    return `${buttonControlLook(variant, square, fill, size)}${wrap ? ` ${wraps}` : ""}`;
   }
   if (isLink(variant)) return `${TEXT_LINK} ${wrap ? LINK_WRAPS : LINK_FITS} ${LINK_TONE[variant]}`;
   if (variant === "secondary-small") {
@@ -116,17 +117,18 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly corner?: never;
         readonly type?: "button" | "submit";
       } & SquareLook)
-    | {
+    | ({
         readonly square: false;
-        readonly variant?: SharedLook | OwnLookVariant;
         readonly fill?: never;
-        readonly size?: "compact";
         readonly presentation?: never;
         readonly surface?: never;
         readonly wrap?: boolean | "over-a-note";
         readonly corner?: never;
         readonly type?: "button" | "submit";
-      }
+      } & (
+        | { readonly variant?: StandardButtonVariant; readonly size?: "compact" }
+        | { readonly variant: "plain" | OwnLookVariant; readonly size?: never }
+      ))
     | {
         readonly square: false;
         readonly variant: TextVariant;

@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -166,7 +166,7 @@ func closeEventsOf(t *testing.T, rig *testserver.LegionStatusRig, key string) (c
 // unrelated child under the new parent, while the new parent's architect parks the moved child.
 func TestACancellationHeldBeforeItsCommitIsJudgedByTheChildAsItStandsThen(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	daemon := newHeldCaller(t, rig, testserver.LiveDaemonToken)
 	tree := func(t *testing.T) heldCancellation {
 		t.Helper()
@@ -197,12 +197,12 @@ func TestACancellationHeldBeforeItsCommitIsJudgedByTheChildAsItStandsThen(t *tes
 			}},
 		{name: "the old parent's architect is replaced", refusal: &apicode.CloseCallerForbidden,
 			change: func(t *testing.T, f heldCancellation) *httptest.ResponseRecorder {
-				return f.daemon.send(t, rig.Handler, http.MethodPut, "/api/v1/issues/"+f.oldParent+"/role-holders",
+				return f.daemon.send(t, rig.Handler, http.MethodPut, "/api/v2/issues/"+f.oldParent+"/role-holder-set",
 					map[string]any{"holders": []any{testserver.ArchitectOf("ses-replacement-architect")}})
 			}},
 		{name: "the child's architect starts again", refusal: &apicode.CloseRevisionStale, recorded: true,
 			change: func(t *testing.T, f heldCancellation) *httptest.ResponseRecorder {
-				return f.daemon.send(t, rig.Handler, http.MethodPut, "/api/v1/issues/"+f.child+"/role-holders",
+				return f.daemon.send(t, rig.Handler, http.MethodPut, "/api/v2/issues/"+f.child+"/role-holder-set",
 					map[string]any{"holders": []any{testserver.ArchitectOf("ses-child-architect-again")}})
 			}},
 		{name: "control: nothing changes at the barrier"},

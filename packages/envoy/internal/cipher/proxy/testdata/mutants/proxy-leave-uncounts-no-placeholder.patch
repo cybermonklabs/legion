@@ -6,11 +6,11 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -219,9 +219,8 @@
- 	w.mu.Lock()
+@@ -253,9 +253,8 @@
  	defer w.mu.Unlock()
  	call.left = true
--	if call.info.unswapped == "" {
+ 	call.lost.Stop()
+-	if call.info.takesValue() {
 -		call.handled.carrying--
 -	}
 +	// MUTANT: every call that leaves lowers the count.

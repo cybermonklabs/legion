@@ -315,8 +315,8 @@ func (g *ciEventsRows) statusFromAppHook() {
 	}
 
 	posted := time.Now()
-	g.listener.postAs("status", fmt.Sprintf("check-states-status-repository-%d", time.Now().UnixNano()), statusHook(pull, head, status), statesHookTarget{kind: "repository", id: statesRepositoryID})
-	g.note("posted a status %s of context %s at %.12s, sent by %s, as the webhook of repository %d sends it", status.state, status.context, head, status.sender, statesRepositoryID)
+	g.listener.postAs("status", fmt.Sprintf("check-states-status-repository-%d", time.Now().UnixNano()), statusHook(pull, head, status), statesHookTarget{kind: "repository", id: statesRepositoryIDs[liveRepo]})
+	g.note("posted a status %s of context %s at %.12s, sent by %s, as the webhook of repository %d sends it", status.state, status.context, head, status.sender, statesRepositoryIDs[liveRepo])
 	var ignored string
 	if testwait.Holds(statesHold, 100*time.Millisecond, func() bool {
 		switch {

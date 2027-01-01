@@ -122,6 +122,18 @@ func TestARefusedClaimsSentenceTellsOfTheHolderOnlyToWhoMaySeeIt(t *testing.T) {
 			}
 		})
 	}
+	daemon := contracts.LegionDaemonSessionPrefix + apitest.SightHidden
+	w.heldBy(t, daemon)
+	w.listener.set(func(l *reasonListener) {
+		l.titles[daemon] = "the daemon"
+		l.states = map[string]reasonState{daemon: {state: envoy.StateLive, seen: time.Now()}}
+	})
+	w.refusedClaims(t, http.StatusConflict, "ISSUE_CLAIMED", func(what string, told bool, _, sentence string) {
+		if told != strings.HasPrefix(sentence, "session "+daemon) || !told && !strings.HasPrefix(sentence, "system dispatch claimed this issue at ") {
+			t.Errorf("%s, whose holder is the daemon of a hidden project: %q", what, sentence)
+		}
+	})
+	w.heldBy(t, apitest.SightHiddenSession)
 	if count := judged(w, w.outsider); count != 2 {
 		t.Errorf("a refused claim reads which agents its caller sees %d times, want once for its sentence and once for the claim it holds", count)
 	}

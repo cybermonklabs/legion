@@ -41,8 +41,9 @@ import {
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
 import "./kinds";
+import { lastMadeOf, type Write } from "./write-rows";
 import { KEPT_SEND_RESUME_MS, type KeptState, type KeptWrite } from "./write-storage";
-import { defineWriteKind, lastMadeOf, plainWrite, type Write, Writes } from "./write-store";
+import { defineWriteKind, plainWrite, Writes } from "./write-store";
 
 function signedIn(login = "alice"): QueryClient {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
@@ -2017,6 +2018,7 @@ test("the backoff doubles from 1 s and is capped at 30 s", async () => {
 test.each([
   ["SOURCE_NOT_FOUND", "/api/v2/projects/CORE/architecture-sources/legion/arch"],
   ["ARTIFACT_NOT_FOUND", "/api/v1/artifacts/artifact-1"],
+  ["ARTIFACT_NOT_FOUND", "/api/v2/artifacts/artifact-1"],
 ])(
   "a resent DELETE answered 404 %s lands where its route says so of what is gone",
   async (code, path) => {
@@ -2066,6 +2068,13 @@ test.each([
     "a document's deletion",
     "ARTIFACT_NOT_FOUND",
     "/api/v1/artifacts/artifact-1",
+    undefined,
+    "landed",
+  ],
+  [
+    "a document's deletion",
+    "ARTIFACT_NOT_FOUND",
+    "/api/v2/artifacts/artifact-1",
     undefined,
     "landed",
   ],

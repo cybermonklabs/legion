@@ -404,6 +404,8 @@ async function startSession(
     readonly showsSubagentNotices?: boolean;
     readonly heartbeatMs?: number;
     readonly skill?: { readonly name: string; readonly words: string };
+    readonly env?: Readonly<Record<string, string>>;
+    readonly extensions?: readonly string[];
   } = {}
 ): Promise<CardSession> {
   const {
@@ -651,6 +653,7 @@ export default function (pi) {
       await writeFile(teller, subagentNoticeExtension(root, teller));
       loaded.push(teller);
     }
+    loaded.push(...(options.extensions ?? []));
     return loaded;
   };
 
@@ -678,6 +681,7 @@ export default function (pi) {
           ...(options.heartbeatMs === undefined
             ? {}
             : { ENVOY_HEARTBEAT_MS: String(options.heartbeatMs) }),
+          ...options.env,
         },
         args,
         onFrame: (frame) => {

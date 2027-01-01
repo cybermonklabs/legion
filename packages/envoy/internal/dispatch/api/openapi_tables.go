@@ -12,13 +12,13 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
-	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
@@ -59,6 +59,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(apilegion.ProjectPlansRead{}):             "ProjectPlans",
 	reflect.TypeOf(apilegion.FinishedIssueRead{}):            "FinishedIssue",
 	reflect.TypeOf(core.Page[apilegion.FinishedIssueRead]{}): "PageOfFinishedIssue",
+	reflect.TypeOf(legionkit.PlanFactsRead{}):                "PlanFacts",
 
 	reflect.TypeOf(conversations.AcceptedComment{}):      "AcceptSuggestionResponse",
 	reflect.TypeOf(conversations.AcceptedDelivery{}):     "AcceptedMessageDelivery",
@@ -94,9 +95,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(graph.GraphEdgeRead{}):                   "GraphEdgeWithTrees",
 	reflect.TypeOf(displaymodel.GraphNodeWithTree{}):        "GraphNodeWithTrees",
 	reflect.TypeOf(core.RunReportRead{}):                    "ReceiptWithTrees",
-	reflect.TypeOf(apilegion.PlanRecordRead{}):              "PlanRecordWithTrees",
-	reflect.TypeOf(apilegion.PlanTaskRead{}):                "PlanTaskWithTrees",
-	reflect.TypeOf(apilegion.AttemptPlanTaskRead{}):         "AttemptPlanTaskWithTrees",
+	reflect.TypeOf(legionkit.PlanRecordRead{}):              "PlanRecordWithTrees",
+	reflect.TypeOf(legionkit.PlanTaskRead{}):                "PlanTaskWithTrees",
+	reflect.TypeOf(legionkit.AttemptPlanTaskRead{}):         "AttemptPlanTaskWithTrees",
 	reflect.TypeOf(displaymodel.AskRewriteRead{}):           "TextRewriteWithTrees",
 	reflect.TypeOf(displaymodel.RewriteWordingRead{}):       "TextWordingWithTrees",
 	reflect.TypeOf(checks.ArchitectureTreeRead{}):           "ArchitectureTree",
@@ -174,6 +175,10 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "assignee"}:                rawField{Fragment: openAPIPersonEmail, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueDesignGatesInput{}), "open"}:              rawField{Fragment: map[string]any{"type": []any{"null", "boolean"}}},
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "design_gates_open"}:     rawField{Fragment: map[string]any{"type": "boolean"}, Nullable: true},
+	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "check_in"}:              rawField{GoType: apiissues.CheckInInput{}, Nullable: true},
+	{reflect.TypeOf(apiissues.IssueReadV2{}), "check_in"}:                    rawField{GoType: apiissues.CheckInView{}, Nullable: true},
+	{reflect.TypeOf(apiissues.IssueCheckInAnswer{}), "check_in"}:             rawField{GoType: apiissues.CheckInView{}, Nullable: true},
+	{reflect.TypeOf(apiissues.IssueListPageV2{}.Items).Elem(), "check_in"}:   rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "assignee"}:                    rawField{Fragment: openAPIPersonEmail, Nullable: true},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "components"}:              rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "components"}:                  rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
@@ -270,46 +275,3 @@ var (
 			"an artifact is made the issue's spec at issue creation and never by an upload",
 	}}
 )
-
-func MultipartSchema(writesContent bool) map[string]any {
-	properties := map[string]any{
-		"file": map[string]any{
-			"type": "string", "format": "binary",
-			"description": "the uploaded bytes; its kind is read from them, whatever the part declares",
-		},
-		"name": map[string]any{
-			"type":        "string",
-			"description": "the artifact's name, trimmed",
-		},
-		"summary": map[string]any{
-			"type":        "string",
-			"description": "what this version changed, trimmed",
-		},
-		"actor": map[string]any{
-			"type":        "string",
-			"description": "the acting session as one JSON object, as the JSON body's `actor` field",
-		},
-		"precondition": map[string]any{
-			"type": "string",
-			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
-				"`precondition` field",
-		},
-		contracts.DispatchUploadSourceField: map[string]any{
-			"type": "string",
-			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
-				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
-		},
-	}
-	if writesContent {
-		properties["delete_count"] = map[string]any{
-			"type": "integer", "minimum": 0,
-			"description": "the document's count of deletes the file was made at, as the JSON body's " +
-				"`delete_count` field",
-		}
-	}
-	return map[string]any{
-		"type":       "object",
-		"properties": properties,
-		"required":   []any{"file"},
-	}
-}

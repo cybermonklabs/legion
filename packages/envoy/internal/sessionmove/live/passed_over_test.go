@@ -3,6 +3,8 @@ package live_test
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -58,8 +60,10 @@ func TestThePlaceOnThreeServers(t *testing.T) {
 		{name: "it had no mail yet, and the server passed over the mail of others", noMail: true, want: theLast},
 		{name: "the server passed over mail on a stored topic that the consumer lacks",
 			stored: func(s *livetest.Hub) []string { return []string{added(s)} }, later: added, want: rightBefore},
-		{name: "the server passed over such mail, and the leader's first search does not find it", misses: true,
+		{name: "the server passed over such mail, and the leader's first search does not return it", misses: true,
 			stored: func(s *livetest.Hub) []string { return []string{added(s)} }, later: added, want: rightBefore},
+		{name: "the server passed over mail on a subject of the session's own with a literal > under the star",
+			later: func(s *livetest.Hub) string { return native.DispatchAgentPrefix + ">." + s.ID }, want: rightBefore},
 		{name: "the consumer has each stored topic", nobodyAsks: true,
 			stored: func(s *livetest.Hub) []string { return []string{added(s)} }, filters: func(s *livetest.Hub) []string { return []string{added(s)} }, want: theEnd},
 		{name: "the consumer lacks a stored topic without mail", nobodyAsks: true,
@@ -137,7 +141,7 @@ func TestThePlaceOnThreeServers(t *testing.T) {
 			if tc.misses {
 				oneServer, _, _ := strings.Cut(r.URL, ",")
 				reads := bustest.StartUnreadableReads(t, oneServer)
-				reads.Fail(bustest.SinceRead, added(r.Hub), 1)
+				reads.Fail(bustest.NextRead, added(r.Hub), 1)
 				url = reads.URL()
 			}
 			side := open(t, url).OldSide()
@@ -151,6 +155,61 @@ func TestThePlaceOnThreeServers(t *testing.T) {
 				t.Errorf("the look gave %q, %v and %v, want %q, %s", got, err, state.ListErr, want, tc.want)
 			}
 		})
+	}
+}
+
+func TestAMoveDoesNotGoPastMailInABlockThatTheServerCannotOpen(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file without permissions")
+	}
+	s, server := livetest.StartOnDisk(t)
+	blocks := filepath.Join(server.StoreDir(), "jetstream", "$G", "streams", bus.Stream, "msgs")
+	rollTo := func(block string) {
+		t.Helper()
+		for range 8 {
+			if _, err := os.Stat(filepath.Join(blocks, block)); err == nil {
+				return
+			}
+			if _, err := s.JS.Publish(other, make([]byte, 10_000)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Fatalf("the log has not come to block %s", block)
+	}
+	const start, added = 40, topic + "_added"
+	s.Put(t, bus.InterestBucket, store.Interest{SessionID: moved, MachineID: "machine", UpdatedAt: 1, Topics: []string{topic, added}})
+	if _, err := s.JS.AddConsumer(bus.Stream, &nats.ConsumerConfig{
+		Durable: livetest.FixedName(t), FilterSubjects: []string{topic}, AckPolicy: nats.AckExplicitPolicy,
+		DeliverPolicy: nats.DeliverByStartSequencePolicy, OptStartSeq: start,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rollTo("2.blk")
+	time.Sleep(pastTheClocks)
+	mailWithABrokenHeader(t, s, added)
+	first := storedAt(t, s, other) - 1
+	rollTo("3.blk")
+	storedAt(t, s, added)
+	for storedAt(t, s, other) < start {
+	}
+	unopenable := filepath.Join(blocks, "2.blk")
+	server.Stop(t)
+	if err := os.Chmod(unopenable, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unopenable, 0o640) })
+	server.Start(t)
+
+	side := open(t, s.URL).OldSide()
+	if state, err := side.Look(testwait.Context(t), moved); err != nil || state.PlaceErr == nil {
+		t.Errorf("the look gave %q and %v, and message %d lies in a block that the server cannot open", placeText(state), err, first)
+	}
+	if err := os.Chmod(unopenable, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := side.Look(testwait.Context(t), moved); err != nil || placeText(state) != fmt.Sprintf("%d server", first-1) {
+		t.Errorf("the look gave %q and %v once the server can open the block, want the place before message %d", placeText(state), err, first)
 	}
 }
 

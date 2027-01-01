@@ -16,7 +16,7 @@ export async function spendsEachProof(cut: number, answer: unknown) {
   const taken: Taken[] = [];
   const spent = new Set<string>();
   const server = createServer((request, response) => {
-    const proof = String(request.headers.dpop);
+    const proof = String(request.headers["dpop"]);
     const header = request.headers[IDEMPOTENCY_KEY_HEADER.toLowerCase()];
     const key = typeof header === "string" ? header : undefined;
     const outcome = spent.has(proof) ? "refused" : taken.length + 1 === cut ? "cut" : "answered";

@@ -494,13 +494,13 @@ func (c *HTTPClient) Artifacts(ctx context.Context, key string) ([]Artifact, err
 	return wholeList(ctx, c, IssueArtifactsPath(key), func(artifact Artifact) string { return artifact.ID })
 }
 
-func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content string) (string, error) {
+func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content, idempotencyKey string) (string, error) {
 	var response struct {
 		Artifact struct {
 			Slug string `json:"slug"`
 		} `json:"artifact"`
 	}
-	if err := c.request(ctx, http.MethodPost, IssueArtifactsPath(key), struct {
+	if err := c.requestKeyed(ctx, http.MethodPost, IssueArtifactsPath(key), idempotencyKey, struct {
 		documents.ArtifactUpload
 		Actor actor `json:"actor"`
 	}{documents.ArtifactUpload{Name: name, Content: &content}, c.actor(key)}, &response); err != nil {
@@ -770,7 +770,6 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 				if err != nil {
 					return nil, err
 				}
-				// Only the original, unedited post can complete a cut creation event.
 				byWriter = byWriter && read.ID == post.ID && read.EditedAt == nil &&
 					strings.HasPrefix(read.Body, post.Body)
 				body = read.Body

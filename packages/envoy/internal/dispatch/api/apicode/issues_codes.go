@@ -15,7 +15,7 @@ var (
 )
 
 var (
-	AssigneeNotAllowed = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest, "The assignee has not signed in to Dispatch or is not an available assignee on the project, or a project's default assignee is not a full member who has signed in.")
+	AssigneeNotAllowed = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest, "The assignee has not signed in to Dispatch, is not an available assignee on the project or cannot read the project that an ask is about, or a project's default assignee is not a full member who has signed in.")
 )
 
 var (
@@ -106,7 +106,7 @@ var (
 )
 
 var (
-	NearCopyCheckNotFound = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound, "No near-copy check has the id the request names.")
+	NearCopyCheckNotFound = v2Only("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound, "No near-copy check has the id the request names.")
 	NeedsInput            = both("NEEDS_INPUT", http.StatusBadRequest, "The needs list is invalid: for example it is not an array of issue keys, holds more keys than the cap, or names the issue itself or no issue the caller sees.")
 )
 
@@ -133,7 +133,7 @@ var (
 	// too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the issue's log for
 	// the event that carries its UUID, so the two spellings change together: each Go module holds
 	// its own.
-	WriteIDTaken = both("WRITE_ID_TAKEN", http.StatusConflict, "An event, on this issue or another, already carries the marked status write's write_id, and Dispatch stores a UUID on at most one event, so the write wrote nothing.")
+	WriteIDTaken = v2Only("WRITE_ID_TAKEN", http.StatusConflict, "An event, on this issue or another, already carries the marked status write's write_id, and Dispatch stores a UUID on at most one event, so the write wrote nothing.")
 )
 
 var (

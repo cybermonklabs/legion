@@ -63,7 +63,15 @@ interface SentFrame extends RelayFrame {
 
 type SessionExtra = Partial<Pick<ChannelSessionOptions, "handoffPid">> & {
   readonly notifier?: FakeNotifier
+  readonly askedFile?: string
 }
+
+export type ReadFault = (
+  sessionID: string,
+  process: string,
+) => Promise<Awaited<ReturnType<DeliveryRecords["read"]>> | undefined>
+
+export type WriteHold = (process: string, batch: readonly HostRecord[]) => Promise<void> | undefined
 
 export interface ClaudeProcess {
   readonly process: ScheduledProcess
@@ -105,7 +113,12 @@ interface SessionStore {
 }
 
 const openRecords =
-  ({ saved, cards }: SessionStore, shown: readonly string[]): OpenHostRecords =>
+  (
+    { saved, cards }: SessionStore,
+    shown: readonly string[],
+    readFault: (sessionID: string) => ReturnType<ReadFault> | undefined,
+    heldWrite: (batch: readonly HostRecord[]) => Promise<void> | undefined,
+  ): OpenHostRecords =>
   async ({ binding }) => {
     const read = () => projectRecords(binding, saved)
     const view = read()
@@ -118,6 +131,7 @@ const openRecords =
       fence: { kind: "local" },
     })
     const append = async (_binding: Binding, batch: readonly HostRecord[]) => {
+      await heldWrite(batch)
       saved.push(...batch)
       return { kind: "committed", receipt: receiptNow() } as const
     }
@@ -131,7 +145,7 @@ const openRecords =
     }
     const records: DeliveryRecords = {
       capability: "confirmed",
-      read: async () => read(),
+      read: async () => (await readFault(binding.sessionId)) ?? read(),
       findRow,
       findRepeat: findRow,
       confirmRow: async (_binding, row) => ({
@@ -345,7 +359,12 @@ class ScheduledNats extends FakeNats {
 
 export function useScheduledClaude(): (
   listener: ListenerModel,
-  options: { readonly seed: number; readonly product: ClaudeProduct },
+  options: {
+    readonly seed: number
+    readonly product: ClaudeProduct
+    readonly readFault?: ReadFault
+    readonly writeHold?: WriteHold
+  },
 ) => ScheduledClaude {
   let current: Scheduler | undefined
   const realKill = globalThis.process.kill
@@ -356,7 +375,7 @@ export function useScheduledClaude(): (
     simulated.clear()
     globalThis.process.kill = realKill
   })
-  return (listener, { seed, product }) => {
+  return (listener, { seed, product, readFault, writeHold }) => {
     const scheduler = createScheduler({ seed, listener })
     const stores = new Map<string, SessionStore>()
     const mail = createRelayedMail<SentFrame>()
@@ -423,7 +442,12 @@ export function useScheduledClaude(): (
                   ...own,
                   hostRecords: {
                     open: (opening) =>
-                      openRecords(storeOf(opening.binding.sessionId), shown)(opening),
+                      openRecords(
+                        storeOf(opening.binding.sessionId),
+                        shown,
+                        (session) => readFault?.(session, name),
+                        (batch) => writeHold?.(name, batch),
+                      )(opening),
                     file: (session) => `the records of ${session}`,
                   },
                 })

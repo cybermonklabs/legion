@@ -210,7 +210,9 @@ func (s roleClaimStub) EntryState(entry roleresolution.SessionEntry) listenerwir
 	return s.windows.EntryState(entry)
 }
 
-func (roleClaimStub) LastSeen(context.Context, string) int64 { return 0 }
+func (roleClaimStub) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 func (roleClaimStub) TTL() time.Duration { return 5 * time.Minute }
 

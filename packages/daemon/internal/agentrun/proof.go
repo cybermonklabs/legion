@@ -3,6 +3,7 @@ package agentrun
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -26,7 +27,9 @@ func (r *runner) find(id string, t *turn) (shown, read bool) {
 
 func (r *runner) findEarlier() {
 	for _, id := range r.journal.Unfound() {
-		r.find(id, nil)
+		if !r.saved[id] || r.journal.Message(id).State != journal.MessageStarted {
+			r.find(id, nil)
+		}
 	}
 }
 
@@ -69,7 +72,7 @@ func (r *runner) partOf(shown Shown, blocks []acp.ContentBlock) written {
 func (r *runner) prove(id string, t *turn, line written) bool {
 	before := r.journal.Message(id)
 	first := before.State != journal.MessageStarted
-	if first || t != nil && !t.shown {
+	if first || t != nil && !t.shown || !r.saved[id] {
 		line.Delivery, line.Actor, line.At = id, r.writer(id), cmp.Or(before.Went, line.At)
 		if err := r.claim(line); err != nil {
 			r.log.Error("the place of a message in the conversation is not saved", "message", id, "error", err)
@@ -165,7 +168,7 @@ func (r *runner) pointToUnread(steps int) bool {
 		return false
 	}
 	err := r.begin(journal.KindPointing, "", []acp.ContentBlock{acp.TextBlock(unreadNote)})
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrAdmissionClosed) {
 		r.log.Error("the turn for the unread messages did not start", "error", err)
 	}
 	return err == nil

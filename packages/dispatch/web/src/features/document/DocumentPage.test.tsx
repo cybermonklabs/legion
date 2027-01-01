@@ -100,7 +100,7 @@ function renderDocumentPage(
 
 test("renders the header, the document, versions, and Referenced by for an unlinked document", async () => {
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
@@ -173,7 +173,7 @@ test("renders the header, the document, versions, and Referenced by for an unlin
 
 test("Referenced by leaves out an edge whose kind or node kind the page does not render", async () => {
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
@@ -261,7 +261,7 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
       "artifact design-notes (Design notes) was deleted by user alice at 2026-11-30T10:00:00Z, and this Dispatch does not restore documents yet",
   });
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
@@ -338,7 +338,7 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
 test("shows Subscribed agents and requests an unsubscribe after confirming the dialog", async () => {
   const user = userEvent.setup();
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
     version: 1,
@@ -444,7 +444,7 @@ async function unsubscribing(unsubscribe: (subscribers: Subscriber[]) => Promise
   ]);
   const mocks = [
     spyOn(api, "getProjectArtifact").mockResolvedValue(artifact),
-    spyOn(api, "getArtifact").mockResolvedValue(artifact),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
       version: 1,
@@ -635,7 +635,7 @@ test("after a refused unsubscribe, the next document's page shows no refusal and
     spyOn(api, "getProjectArtifact").mockImplementation(async (_project, slug) =>
       slug === releaseNotes.slug ? releaseNotes : artifact
     ),
-    spyOn(api, "getArtifact").mockImplementation(async (id) =>
+    spyOn(api, "getArtifactWithVersions").mockImplementation(async (id) =>
       id === releaseNotes.id ? releaseNotes : artifact
     ),
     spyOn(api, "getArtifactText").mockResolvedValue({
@@ -699,7 +699,7 @@ test("the header's Name version takes the focus back from its dialog cancelled w
   const user = userEvent.setup();
   const mocks = [
     spyOn(api, "getProjectArtifact").mockResolvedValue(artifact),
-    spyOn(api, "getArtifact").mockResolvedValue(artifact),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact),
     spyOn(api, "getArtifactSubscribers").mockResolvedValue([]),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
@@ -810,7 +810,7 @@ for (const { address, saved, shown } of [
       expect(header).toContain(`SHA-256 ${shown}abababa…`);
       expect(inHeader().getByRole("link", { name: "Download" })).toHaveAttribute(
         "href",
-        `/api/v1/artifacts/file-1/versions/${shown}?download=true`
+        `/api/v2/artifacts/file-1/versions/${shown}?download=true`
       );
       expect(screen.queryByRole("heading", { name: "Versions" })).toBeNull();
       expect(screen.getAllByRole("link", { name: /^Download/u })).toHaveLength(1);
@@ -901,7 +901,7 @@ const liveText = {
 function documentReads() {
   return [
     spyOn(api, "getProjectArtifact").mockResolvedValue(fourVersions),
-    spyOn(api, "getArtifact").mockResolvedValue(fourVersions),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(fourVersions),
     spyOn(api, "getArtifactSubscribers").mockResolvedValue([]),
     spyOn(api, "getArtifactText").mockResolvedValue(liveText),
     spyOn(api, "getArtifactVersion").mockImplementation(async (_id, number) => ({
@@ -924,7 +924,7 @@ test("a project's document compares a version with its current text, and the edi
     expect(header.textContent).not.toContain("SHA-256");
     expect(inHeader().getByRole("link", { name: "Download" })).toHaveAttribute(
       "href",
-      "/api/v1/artifacts/artifact-1/versions/4?download=true"
+      "/api/v2/artifacts/artifact-1/versions/4?download=true"
     );
 
     await user.click(inHeader().getByRole("button", { name: "Compare" }));
@@ -969,7 +969,7 @@ test("a comparison with an older version reviews nothing until the reader opens 
     ...fourVersions,
     approval: { carries_version: null, latest_version: 4, state: "awaiting" },
   };
-  for (const read of ["getProjectArtifact", "getArtifact"] as const) {
+  for (const read of ["getProjectArtifact", "getArtifactWithVersions"] as const) {
     spyOn(api, read).mockResolvedValue(waiting);
   }
   const { queryClient, runtime, view } = renderDocumentPage();
@@ -1012,7 +1012,7 @@ test("a comparison with the current text reviews only the version whose text it 
     approval: { carries_version: null, latest_version: latest, state: "awaiting" },
     versions: [...(fourVersions.versions ?? []), savedVersion(5)].slice(0, latest),
   });
-  for (const read of ["getProjectArtifact", "getArtifact"] as const) {
+  for (const read of ["getProjectArtifact", "getArtifactWithVersions"] as const) {
     spyOn(api, read).mockResolvedValue(waitingAt(4));
   }
   spyOn(api, "getArtifactVersion").mockImplementation(async (_id, number) => {
@@ -1049,7 +1049,7 @@ test("a comparison with the current text reviews only the version whose text it 
       await savedFifth.promise;
       return { ...liveText, markdown: "Use Redis\n", version: 5 };
     });
-    for (const read of ["getProjectArtifact", "getArtifact"] as const) {
+    for (const read of ["getProjectArtifact", "getArtifactWithVersions"] as const) {
       spyOn(api, read).mockResolvedValue(waitingAt(5));
     }
     act(() => void queryClient.invalidateQueries());
@@ -1076,7 +1076,7 @@ test("a comparison with the current text reviews only the version whose text it 
 test("the Version menu lists the named versions, and the rest on a press of All versions or for a search", async () => {
   const user = userEvent.setup();
   const mocks = documentReads();
-  for (const read of ["getProjectArtifact", "getArtifact"] as const) {
+  for (const read of ["getProjectArtifact", "getArtifactWithVersions"] as const) {
     spyOn(api, read).mockResolvedValue({
       ...fourVersions,
       approval: { carries_version: null, latest_version: 4, state: "stale", version: 2 },

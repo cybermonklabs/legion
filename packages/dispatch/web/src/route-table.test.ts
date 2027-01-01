@@ -11,10 +11,10 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
-import { INBOX_PATH } from "./app-route-paths";
 import { agentsAddress } from "./features/agents/agent-search";
 import { buildInboxPath } from "./features/inbox/inbox-route";
 import { InboxPage } from "./features/inbox/inbox-surface";
+import { INBOX_PATH } from "./lib/app-route-paths";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { preloadRoute, routeAt } from "./route-loaders";
 import { RouteRedirect } from "./route-redirect";

@@ -147,8 +147,8 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.C
 // is refused, naming the machine, the one 403 a registrar retries, and with the setting unset
 // every registration is. The machine's exchange entry must name a person and give no job list,
 // since a pane's token acts for that person. The session must not be another caller's own: a
-// Legion daemon's, a person's pod's, or one an exchange entry fixes (the machine's own, another
-// machine's or the actor pilot's).
+// Legion daemon's, a person's pod's, or one an exchange entry fixes (the machine's own or another
+// machine's).
 //
 // A session name belongs, for good, to the person the machine that first registered it acted for
 // (oauthstore.Store.RegisterPaneSession). Past the checks above, a machine whose exchange entry

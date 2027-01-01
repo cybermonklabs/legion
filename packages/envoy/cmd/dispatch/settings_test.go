@@ -539,7 +539,7 @@ func errorCode(response *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
-func natsConnect(values map[string]string, url string) error {
+func natsConnect(t testing.TB, values map[string]string, url string) error {
 	env := bootEnvironment(values)
 	boot, err := resolveBootConfig(env)
 	if err != nil {
@@ -549,7 +549,7 @@ func natsConnect(values map[string]string, url string) error {
 	if err != nil {
 		return err
 	}
-	client, err := envoybustest.Connect([]string{url}, envoybustest.WithEnvironment(env.lookup), credential)
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithEnvironment(env.lookup), credential, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err == nil {
 		client.Close()
 	}
@@ -586,7 +586,7 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 	t.Parallel()
 	proxy := testsocks5.StartRefusing(t, 0x05)
 	values := map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": proxy.Addr}
-	if err := natsConnect(values, localNATS); err == nil {
+	if err := natsConnect(t, values, localNATS); err == nil {
 		t.Errorf("ENVOY_NATS_SOCKS5_PROXY=%s: a connect through a proxy that refuses it succeeded", proxy.Addr)
 	}
 	got := proxy.Requests()

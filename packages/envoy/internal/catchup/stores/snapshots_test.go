@@ -69,13 +69,21 @@ func snapshotStore(api *snapshotAPI, places *Places) *Store {
 	return &Store{places: places, api: requests, infoAPI: requests}
 }
 
-func snapshotInfo(stream, identity string, last uint64) []byte {
+func infoAnswer(stream string, metadata map[string]string, state map[string]any) []byte {
 	body, _ := json.Marshal(map[string]any{
-		"config":  map[string]any{"name": stream, "metadata": map[string]string{bus.StreamIDMetadataKey: identity}},
-		"state":   map[string]any{"first_seq": 1, "last_seq": last},
+		"config":  map[string]any{"name": stream, "metadata": metadata},
+		"state":   state,
 		"cluster": map[string]any{"leader": "n1"},
 	})
 	return body
+}
+
+func snapshotInfo(stream, identity string, last uint64) []byte {
+	return infoAnswer(stream, map[string]string{bus.StreamIDMetadataKey: identity}, map[string]any{"first_seq": 1, "last_seq": last})
+}
+
+func listedInfo(stream, subject string) string {
+	return string(infoAnswer(stream, nil, map[string]any{"subjects": map[string]uint64{subject: 1}}))
 }
 
 func snapshotValue(subject string, seq uint64) []byte {

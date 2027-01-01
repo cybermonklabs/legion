@@ -16,10 +16,11 @@ import (
 // OldBehind is how many newer entries make a copy old.
 const OldBehind = 100_000
 
-const (
-	walkFor   = 6 * time.Second
-	rowWithin = 3 * time.Second
-)
+// RowWithin is how old a copy or a handover can be while only fan-out's own note of it is behind, since fan-out writes that
+// up to a second later.
+const RowWithin = 3 * time.Second
+
+const walkFor = 6 * time.Second
 
 // Start is where one mailbox is read from. Began is when the call began: six seconds later the walk ends with what is
 // there. Reach is 0 but for the session's own mailbox. Copies and Bytes are the room that is left in the page. Copies is
@@ -45,9 +46,10 @@ const (
 	Waits    Stop = "waits"
 )
 
-// Why is what a run waits for: the row of fan-out, the answer for a copy, the reader of old copies, or a copy at the
-// row's newest number. A run waits for the row only at a copy that is younger than three seconds, since fan-out writes
-// the row up to a second after the copy.
+// Why is what a run waits for: the row of fan-out, the answer for a copy, the reader of old copies, a copy at the row's
+// newest number, or nothing but more time. A run waits for the row only at a copy that is younger than three seconds,
+// since fan-out writes the row up to a second after the copy. ForTime says that the walk had to end before a server had
+// two seconds for the copy, or the reader the three that it has for a question, so it says nothing of either.
 type Why string
 
 const (
@@ -55,14 +57,19 @@ const (
 	ForCopy   Why = "copy"
 	ForOld    Why = "old"
 	ForNewest Why = "newest"
+	ForTime   Why = "time"
 )
 
 // Run is what follows Start.After, the lowest number first. Lost is empty unless Old has answered. A run of Old can have
 // more copies than Start has room for.
+//
+// Why and At, the number at which the walk ended, stand beside More too where a copy behind Entries got no answer: the
+// next walk would only wait for it again.
 type Run struct {
 	Entries []copies.Entry
 	Stop    Stop
 	Why     Why
+	At      uint64
 	Lost
 }
 
@@ -73,6 +80,8 @@ type Walker struct {
 	Old Old
 	// Took may be nil. It gets each entry that was read, also one for which the run then has no room, and several at once.
 	Took func(copies.Entry)
+	// Elsewhere may be nil. It hears each ErrElsewhere of Old, several at once too.
+	Elsewhere func()
 }
 
 func (w *Walker) took(entries ...copies.Entry) {
@@ -107,7 +116,7 @@ func (w *Walker) walk(ctx context.Context, from leader, s Start) Run {
 	}
 	q := from.question(s, listed, whole)
 	if from.old(listed[0]) {
-		return w.ask(ctx, q)
+		return w.ask(ctx, q, listed[0])
 	}
 
 	c := newChain(s, listed)
@@ -117,6 +126,7 @@ func (w *Walker) walk(ctx context.Context, from leader, s Start) Run {
 		whole = c.fit == 1
 	}
 	w.readsOn(ctx, from, c)
+	why, at := c.unanswered()
 	out := c.fit
 	if out != 0 {
 		if last := listed[out-1]; last != index.Newest && (!behind || last != s.Reach) {
@@ -125,7 +135,7 @@ func (w *Walker) walk(ctx context.Context, from leader, s Start) Run {
 		out = min(out, s.Copies)
 	}
 	if out != 0 {
-		run := Run{Stop: More, Entries: make([]copies.Entry, out)}
+		run := Run{Stop: More, Why: why, At: at, Entries: make([]copies.Entry, out)}
 		for i := range run.Entries {
 			run.Entries[i] = c.reads[i].entry
 		}
@@ -136,11 +146,11 @@ func (w *Walker) walk(ctx context.Context, from leader, s Start) Run {
 	}
 	ended := c.reads[c.fit]
 	switch {
-	case ended.found == "" || ended.found == NoAnswer:
-		return Run{Stop: Waits, Why: ForCopy}
-	case behind && (whole || listed[c.fit] == s.Reach) && !ended.storedAt.IsZero() && w.Clock.Now().Sub(ended.storedAt) < rowWithin:
-		return Run{Stop: Waits, Why: ForRow}
+	case why != "":
+		return Run{Stop: Waits, Why: why, At: at}
+	case behind && (whole || listed[c.fit] == s.Reach) && !ended.storedAt.IsZero() && w.Clock.Now().Sub(ended.storedAt) < RowWithin:
+		return Run{Stop: Waits, Why: ForRow, At: listed[c.fit]}
 	}
 	q.Whole, q.Misfit = whole, whole || ended.found != Here
-	return w.ask(ctx, q)
+	return w.ask(ctx, q, listed[c.fit])
 }

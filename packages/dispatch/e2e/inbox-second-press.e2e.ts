@@ -218,7 +218,7 @@ test("a click beside Approve and one on its other side as soon as the next reque
   const [first, next] = await inListOrder(inboxList(page), asked);
   await selectRow(page, first);
   await expect(paneApprove(page, first)).not.toHaveAttribute("aria-disabled", "true");
-  await page.route("**/api/v1/artifacts/**", async (route) => {
+  await page.route(/\/api\/v[12]\/artifacts\//u, async (route) => {
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     setTimeout(release, DOCUMENT_HELD_MS);
     await held;
@@ -337,7 +337,7 @@ test("a tap on Approve like the tap on Reply that asked back never approves the 
   await page.setViewportSize({ width: 1280, height: 900 });
   await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
   const asked = await approval("Ledger");
-  await page.route("**/api/v1/artifacts/**", async (route) => {
+  await page.route(/\/api\/v[12]\/artifacts\//u, async (route) => {
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     setTimeout(release, DOCUMENT_HELD_MS);
     await held;
@@ -497,7 +497,7 @@ test("the second click beside the Decline dialog never presses the Answer under 
 const CHANGES_REASON = "Name the step.";
 
 const readsTheRequest = (url: URL): boolean =>
-  inboxRead(url) || /^\/api\/v1\/(asks|artifacts)\//.test(url.pathname);
+  inboxRead(url) || /^\/api\/(v1\/asks|v[12]\/artifacts)\//.test(url.pathname);
 
 async function changesRefusedForANewVersion(
   page: Page,

@@ -1,12 +1,11 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { ArchitectureComponentRead } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { ArchitectureComponentRead } from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { architectureQuery } from "./reference-queries";
 import { useReferenceTarget } from "./reference-target";

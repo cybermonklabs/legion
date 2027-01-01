@@ -2,6 +2,7 @@ import type { SessionListResult } from "@legion/contracts/envoy-native";
 import { endSent, isMailHeld } from "./follows";
 import { isAnyRead } from "./other-mailboxes";
 import { hostIsDone } from "./row";
+import { allEntries } from "./session-again";
 import { callReceipt, callRefusals, can, owed } from "./session-calls";
 import { paced } from "./session-refusals";
 import {
@@ -112,7 +113,7 @@ export function callEnds(turn: Turn): void {
       isListForRightsOut(turn.state);
     const isOwing =
       end.awaitsRoles ||
-      (end.awaitsHost && !hostIsDone(turn.state.row)) ||
+      (end.awaitsHost && !hostIsDone(allEntries(turn.state))) ||
       (canSend && owed(turn.state));
     if (!end.awaitsHost && !isOwing) end = soon(end, turn.now);
     update(turn, { end });

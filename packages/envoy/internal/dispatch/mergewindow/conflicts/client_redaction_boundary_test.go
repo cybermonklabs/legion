@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestAConflictWorkerTransportErrorDoesNotExposeACredential(t *testing.T) {
@@ -93,7 +94,7 @@ func TestAConflictWorkerErrorKeepsOnlyStandardContextIdentity(t *testing.T) {
 			t.Run(fmt.Sprintf("answer body=%t/%s", body, end), func(t *testing.T) {
 				t.Parallel()
 				source := fmt.Errorf("worker refused %s: %w", token, end)
-				transport := workerErrorTransport(func(_ *http.Request) (*http.Response, error) {
+				transport := roundtrip.Func(func(_ *http.Request) (*http.Response, error) {
 					if !body {
 						return nil, source
 					}
@@ -151,7 +152,7 @@ func TestAConflictWorkerContextCauseStaysPrivate(t *testing.T) {
 					t.Cleanup(func() { cancel(nil) })
 					ctx, end = canceled, func() { cancel(cause) }
 				}
-				transport := workerErrorTransport(func(_ *http.Request) (*http.Response, error) {
+				transport := roundtrip.Func(func(_ *http.Request) (*http.Response, error) {
 					if !body {
 						end()
 						return nil, cause
@@ -201,7 +202,7 @@ func TestForwardMergesKeepsCustomContextCausesPrivateBeforeARequest(t *testing.T
 				cancel(cause)
 				ctx = canceled
 			}
-			transport := workerErrorTransport(func(_ *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(_ *http.Request) (*http.Response, error) {
 				t.Error("a call whose context had ended sent a worker request")
 				return nil, errors.New("unexpected worker request")
 			})
@@ -229,10 +230,6 @@ func TestForwardMergesKeepsCustomContextCausesPrivateBeforeARequest(t *testing.T
 		})
 	}
 }
-
-type workerErrorTransport func(*http.Request) (*http.Response, error)
-
-func (f workerErrorTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 type workerErrorReader func() error
 

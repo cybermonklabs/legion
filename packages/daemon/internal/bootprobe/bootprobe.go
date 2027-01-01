@@ -137,6 +137,10 @@ const agentModelsMark = "agent-models="
 const extensionsMark = "extensions=discovered"
 
 // VwsdRunnableMark appears on the OK line after the virtual workspace executable check passes.
+// A virtual workspace image must report `vwsd=runnable` between `omp-resume-in-cwd=<state>` and the
+// final `daemon-api-version=<N>` in that record. An older daemon can read a record with the extra
+// virtual workspace mark because the existing fields keep their order and the numeric contract
+// stays last.
 const VwsdRunnableMark = "vwsd=runnable"
 
 const (
@@ -170,6 +174,9 @@ const (
 	OmpFlagUnread OmpFlagState = "unread"
 )
 
+// OKLine: the worker escapes control characters in the Oh My Pi path so the path stays on that one
+// line. ompVersion is the first non-blank line that the image's omp --version prints, without its
+// ANSI control sequences (such as colours), with each run of whitespace in it written as _.
 func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities, modelFallback, ompVersion, sessionIDFlag, resumeInCWDFlag string, marks ...string) string {
 	if ompVersion = strings.Join(strings.Fields(ompVersion), "_"); ompVersion == "" {
 		ompVersion = OmpVersionUnread
@@ -224,6 +231,9 @@ var finalContract = regexp.MustCompile(` daemon-api-version=[0-9]+$`)
 
 var ansiEscape = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
 
+// StripANSI removes ANSI control sequences, such as colours, from s. ParseResult removes them from
+// the record before it checks it, so a record with a coloured omp-version passes, and it refuses a
+// record that holds any other control character.
 func StripANSI(s string) string { return ansiEscape.ReplaceAllString(s, "") }
 
 const natsUserLabel = "probe-image: nats-nkey-user"

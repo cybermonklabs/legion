@@ -595,20 +595,6 @@ select pg_try_advisory_lock(:run_key) \g /dev/null
 select 'storetest-run', 'tried', 'session', 'key=' || :run_key, * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
--- 5a587ea0 internal/dispatch/delivery/window_github_readiness_policy.go:21-28, the lock of a
--- repository's GitHub readiness policy, which a policy write (:45) holds exclusive and a readiness
--- write (window_github_readiness_events.go:438, window_github_readiness_sweep.go:317) holds shared
-begin;
-select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-policy:' || :'repo', 0)) \g /dev/null
-\echo '# captured at 5a587ea0 (internal/dispatch/delivery/window_github_readiness_policy.go:24)'
-select 'merge-window-readiness-policy', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
-rollback;
-begin;
-select pg_advisory_xact_lock_shared(hashtextextended('merge-window-readiness-policy:' || :'repo', 0)) \g /dev/null
-\echo '# captured at 5a587ea0 (internal/dispatch/delivery/window_github_readiness_policy.go:28)'
-select 'merge-window-readiness-policy', 'shared', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
-rollback;
-
 -- 5a587ea0 internal/dispatch/delivery/window_github_readiness_events.go:116-118, the lock of the
 -- recorded readiness check runs of one commit, which a status's write (:134) and a subject's read
 -- of its head and merge commit (:156,160) take
@@ -753,19 +739,24 @@ select pg_catalog.pg_advisory_xact_lock_shared(0x54524545, pg_catalog.hashtext(:
 select 'dependency-tree', 'shared', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
 rollback;
 
--- 6a84389c867c internal/dispatch/delivery/change_mover.go:23, the change log's lock, which a move of
--- the waiting changes tries
-begin;
-select pg_try_advisory_xact_lock(6900, 0) \g /dev/null
-\echo '# captured at 6a84389c867c (source: internal/dispatch/delivery/change_mover.go:23; standalone SQL capture on an isolated database)'
-select 'delivery-change-log', 'tried', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
 -- 77b6bcfc3ada, the lock of one item of the command bar, which that commit's code does not take
 \set item 30000000-0000-4000-8000-000000000001
 begin;
 select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g /dev/null
 \echo '# captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)'
 select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
+rollback;
+
+-- c67bbc91ab6a, the lock of one session and of one person that person_nodes_lock takes
+-- (internal/dispatch/store/migrations/20261231213000_person_nodes.up.sql), which that commit's code
+-- does not take
+begin;
+select pg_advisory_xact_lock(hashtext('person-nodes-session'), hashtext(:'session') & 255) \g /dev/null
+\echo '# captured at c67bbc91ab6a (standalone SQL capture on an isolated database)'
+select 'person-nodes-session', 'exclusive', 'transaction', 'value=' || :'session', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login') & 255) \g /dev/null
+select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
 rollback;
 \endif

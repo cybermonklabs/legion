@@ -334,6 +334,14 @@ func AwaitResponse(t *testing.T, responses <-chan *httptest.ResponseRecorder) *h
 	return testwait.Receive(t, "the concurrent request's answer", responses)
 }
 
+// PreconditionRequiredStatus is the status of PRECONDITION_REQUIRED under a version of the API, "v1" or "v2".
+func PreconditionRequiredStatus(version string) int {
+	if version == "v1" {
+		return http.StatusBadRequest
+	}
+	return http.StatusPreconditionRequired
+}
+
 func DispatchRequest(t testing.TB, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -418,7 +426,8 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			  and a.attname <> all($1::text[])) end
 		from pg_tables t
 		where t.schemaname = 'public'
-		  and t.tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up')
+		  and t.tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up',
+		    'event_delivery_state', 'event_delivery_queue', 'event_delivery_publications', 'event_delivery_rollout')
 	`, eventsUnhashed)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
@@ -458,8 +467,8 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			rows = `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
 				from ` + pgx.Identifier{"public", table}.Sanitize() + ` d) t`
 		case "delivery_intents":
-			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
-				'next_attempt_at'] else to_jsonb(i) end as written from public.delivery_intents i) t`
+			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error', 'holder_at_send',
+				'holder_epoch_at_send', 'next_attempt_at'] else to_jsonb(i) end as written from public.delivery_intents i) t`
 		case slotTable:
 			// Its 65,536 seeded rows make it the dearest table to hash as text. A hash of each row's
 			// slot keyed by its touch count is a 64-bit hash of the whole row, as the hash of its text
@@ -572,6 +581,42 @@ func (FailingLoadStore) LoadDocument(context.Context, string) (docs.LoadedDocume
 
 func (FailingLoadStore) LoadForEdit(context.Context, string, crdt.ClientID) (docs.LoadedDocument, error) {
 	return docs.LoadedDocument{}, errors.New("persistence unavailable")
+}
+
+type SwitchedLoadStore struct {
+	docs.VersionedStore
+	Down *atomic.Bool
+}
+
+func (s SwitchedLoadStore) loads() docs.VersionedStore {
+	if s.Down.Load() {
+		return FailingLoadStore{VersionedStore: s.VersionedStore}
+	}
+	return s.VersionedStore
+}
+
+func (s SwitchedLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	return s.loads().Load(ctx, room)
+}
+
+func (s SwitchedLoadStore) LoadRoom(ctx context.Context, room string) (docs.StoredLoad, error) {
+	return s.loads().LoadRoom(ctx, room)
+}
+
+func (s SwitchedLoadStore) DocumentStamp(ctx context.Context, room string) (docs.DocumentStamp, error) {
+	return s.loads().DocumentStamp(ctx, room)
+}
+
+func (s SwitchedLoadStore) DocumentStamps(ctx context.Context, rooms []string) ([]docs.DocumentStamp, error) {
+	return s.loads().DocumentStamps(ctx, rooms)
+}
+
+func (s SwitchedLoadStore) LoadDocument(ctx context.Context, room string) (docs.LoadedDocument, error) {
+	return s.loads().LoadDocument(ctx, room)
+}
+
+func (s SwitchedLoadStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (docs.LoadedDocument, error) {
+	return s.loads().LoadForEdit(ctx, room, client)
 }
 
 func AgentRequest(t *testing.T, handler http.Handler, method, target string, body any, token string) *httptest.ResponseRecorder {

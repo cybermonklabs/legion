@@ -28,10 +28,14 @@ func TestARatingIsTheDaemonsAlone(t *testing.T) {
 	for _, id := range []string{retro, uuid.NewString()} {
 		path := "/api/v1/issues/" + issue + "/steps/" + id + "/rating"
 		person := apitest.DispatchRequest(t, handler, http.MethodPut, path, apitest.WithFields(apitest.RetroIdentity(nil, 1), rating), "alice")
-		apitest.ExpectRefusal(t, "a person's rating of "+id, person, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
+		t.Run("a person's rating of "+id, func(t *testing.T) {
+			apitest.RequireRefused(t, person, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
+		})
 		for _, session := range []string{core.LegionDaemonSessionPrefixForTest + "OTHER", "ses_agent"} {
 			refused := apitest.PutRating(t, handler, issue, id, apitest.WithFields(apitest.RetroIdentity(map[string]any{"kind": "session", "id": session}, 1), rating))
-			apitest.ExpectRefusal(t, "a rating of "+id+" as "+session, refused, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
+			t.Run("a rating of "+id+" as "+session, func(t *testing.T) {
+				apitest.RequireRefused(t, refused, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
+			})
 		}
 	}
 	if steps := apitest.StepsOf(t, handler, issue); len(steps) != 1 || steps[0].ID != retro || steps[0].Rating != nil || steps[0].RatingReason != nil {
@@ -63,11 +67,11 @@ func TestTheDaemonsIDIsNoWriterButAsASession(t *testing.T) {
 	variant := apitest.WithFields(apitest.StepIdentity(nil), map[string]any{"experiment": "planning", "variant": "b"})
 
 	planned := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/plans/"+plan, apitest.DefaultPlanBody(nil, 1), writer)
-	apitest.ExpectRefusal(t, "a plan of a person named "+writer, planned, http.StatusForbidden, contracts.StepWriterCode, writer, issue)
+	apitest.RequireRefused(t, planned, http.StatusForbidden, contracts.StepWriterCode, writer, issue)
 	rated := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+retro+"/rating", rating, writer)
-	apitest.ExpectRefusal(t, "a rating of a person named "+writer, rated, http.StatusForbidden, contracts.StepWriterCode, writer, issue)
+	apitest.RequireRefused(t, rated, http.StatusForbidden, contracts.StepWriterCode, writer, issue)
 	drawn := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+run+"/experiment", variant, writer)
-	apitest.ExpectRefusal(t, "a variant of a person named "+writer, drawn, http.StatusForbidden, contracts.StepWriterCode, writer, issue)
+	apitest.RequireRefused(t, drawn, http.StatusForbidden, contracts.StepWriterCode, writer, issue)
 	if steps := apitest.StepsOf(t, handler, issue); len(steps) != 0 {
 		t.Fatalf("the refused writes left %d records, want none", len(steps))
 	}
@@ -90,11 +94,11 @@ func TestAPlanWriteIsTheDaemonsAlone(t *testing.T) {
 	path := "/api/v1/issues/" + issue + "/plans/"
 
 	person := apitest.DispatchRequest(t, handler, http.MethodPut, path+uuid.NewString(), apitest.DefaultPlanBody(nil, 1), "alice")
-	apitest.ExpectRefusal(t, "a person's plan", person, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
+	apitest.RequireRefused(t, person, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
 	other := apitest.PutPlanRecord(t, handler, issue, uuid.NewString(), apitest.DefaultPlanBody(map[string]any{"kind": "session", "id": core.LegionDaemonSessionPrefixForTest + "OTHER"}, 1))
-	apitest.ExpectRefusal(t, "another daemon's plan", other, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG")
+	apitest.RequireRefused(t, other, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG")
 	missing := apitest.PutPlanRecord(t, handler, "LEG-999", uuid.NewString(), apitest.DefaultPlanBody(apitest.DaemonSessionOf("LEG"), 1))
-	apitest.ExpectRefusal(t, "a plan of LEG-999", missing, http.StatusNotFound, "ISSUE_NOT_FOUND", "LEG-999")
+	apitest.RequireRefused(t, missing, http.StatusNotFound, "ISSUE_NOT_FOUND", "LEG-999")
 
 	before := apitest.IssueEventTypes(t, handler, issue)
 	id := uuid.NewString()

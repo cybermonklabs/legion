@@ -148,7 +148,7 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 				app, reader = nil, app
 			}
 			NewReconcile(pool, app, events.NewBroker(), NewAttributor()).ReadWithoutApp(reader).
-				ImportPushes(branchPushes{pool}).runOnce(ctx)
+				ImportPushes(branchPushes{}).runOnce(ctx)
 
 			calls.Lock()
 			defer calls.Unlock()
@@ -303,7 +303,7 @@ func TestAKeptEventTooOldIsCountedAndNamed(t *testing.T) {
 
 	var logs logtest.Buffer
 	outcomes := NewEventOutcomes(metrics.New())
-	reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).ImportPushes(branchPushes{pool}).CountOutcomes(outcomes)
+	reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).ImportPushes(branchPushes{}).CountOutcomes(outcomes)
 	reconcile.log = slog.New(slog.NewJSONHandler(&logs, nil))
 	reconcile.runOnce(ctx)
 

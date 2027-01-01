@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -677,6 +678,65 @@ func TestTheRoutersNoRouteAnswerReadsTheSameInEitherForm(t *testing.T) {
 	}
 }
 
+// A report in the workflow snapshot names the time Dispatch received it only from a Dispatch that
+// sends received_at: the snapshot of an older Dispatch has no such key, and the daemon reads the time
+// as absent, never as a zero time. A receipt without the time, such as the daemon builds for an
+// import, encodes no received_at key, so a Dispatch that predates the key reads no new field.
+func TestAReportsReceiptTimeIsAbsentInTheSnapshotOfAnOlderDispatch(t *testing.T) {
+	t.Parallel()
+	received := time.Date(2026, 12, 31, 23, 50, 1, 123456000, time.UTC)
+	const older = `{"id":"7f1c1d52-5a0e-4f4e-9d41-0b6e2d1c3a10","issue":"ACME-1","run":"2b0c6f0e-8f57-4a39-a3b1-5c4c0e9d7f21",` +
+		`"launch":1,"session":"session-tester","status":"accepted","summary":"Test recorded","body":"{}","commit":"abc1234"}`
+	for _, tc := range []struct {
+		name   string
+		report string
+		want   *time.Time
+	}{
+		{name: "an older Dispatch", report: older},
+		{name: "a Dispatch that sends received_at", report: strings.TrimSuffix(older, "}") +
+			`,"received_at":"` + received.Format(time.RFC3339Nano) + `"}`, want: &received},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/ACME-1/workflow" {
+					t.Errorf("the daemon called %s %s, want GET /api/v2/issues/ACME-1/workflow", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				writeJSON(t, w, json.RawMessage(`{"issue":"ACME-1","project":"ACME","revision":3,"open":true,`+
+					`"attempts":[{"id":"2b0c6f0e-8f57-4a39-a3b1-5c4c0e9d7f21","task":"test","current":true,"report":`+tc.report+`}]}`))
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+
+			snapshot, err := client.WorkflowSnapshot(t.Context(), "ACME-1")
+			if err != nil {
+				t.Fatalf("the daemon reads the workflow snapshot: %v", err)
+			}
+			if len(snapshot.Attempts) != 1 || snapshot.Attempts[0].Report == nil || snapshot.Attempts[0].Report.ID != "7f1c1d52-5a0e-4f4e-9d41-0b6e2d1c3a10" {
+				t.Fatalf("the daemon reads the attempts %+v, want the one attempt with its report", snapshot.Attempts)
+			}
+			got := snapshot.Attempts[0].Report.ReceivedAt
+			switch {
+			case tc.want == nil && got != nil:
+				t.Fatalf("the daemon reads received_at %s from a report with none, want it absent", got.Format(time.RFC3339Nano))
+			case tc.want != nil && (got == nil || !got.Equal(*tc.want)):
+				t.Fatalf("the daemon reads received_at %v, want %s", got, tc.want.Format(time.RFC3339Nano))
+			}
+		})
+	}
+
+	encoded := mustJSON(t, report.Receipt{ID: "7f1c1d52-5a0e-4f4e-9d41-0b6e2d1c3a10", Issue: "ACME-1", Status: report.Accepted})
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(encoded), &keys); err != nil {
+		t.Fatal(err)
+	}
+	if value, present := keys["received_at"]; present {
+		t.Fatalf("a receipt without its receipt time encodes received_at %s, want no such key: %s", value, encoded)
+	}
+}
+
 func TestTheClientNamesItself(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -1223,6 +1283,7 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 
 func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *testing.T) {
 	const content = "# The full list\n\n```\nabc first commit\n```\n"
+	const key = "legion-LEGION-outbox-61-document"
 	answers := []func(w http.ResponseWriter){
 		func(w http.ResponseWriter) {
 			writeJSONStatus(t, w, http.StatusCreated, map[string]any{
@@ -1236,6 +1297,9 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 		func(w http.ResponseWriter) {
 			writeJSONStatus(t, w, http.StatusRequestEntityTooLarge, map[string]string{"code": "CAP_EXCEEDED", "error": "a markdown document is at most 1 MiB"})
 		},
+		func(w http.ResponseWriter) {
+			writeJSONStatus(t, w, http.StatusCreated, map[string]any{"artifact": map[string]any{"slug": "rescue-pod-9d3f0c7a"}})
+		},
 	}
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1245,6 +1309,12 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 		assertBearer(t, r)
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
 			t.Fatalf("Content-Type = %q, want application/json, the upload Dispatch reads as a markdown document", got)
+		}
+		if got := r.Header.Get(IdempotencyKeyHeader); got != key {
+			t.Fatalf("%s = %q, want %q", IdempotencyKeyHeader, got, key)
+		}
+		if requests < len(answers)-1 {
+			w.Header().Set(IdempotencyKeyHeader, key)
 		}
 		var body map[string]json.RawMessage
 		decodeJSON(t, r, &body)
@@ -1279,16 +1349,19 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	defer server.Close()
 
 	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-	slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
+	slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key)
 	if err != nil || slug != "rescue-pod-9d3f0c7a" {
 		t.Fatalf("upload = %q, %v; want the slug Dispatch filed the document under", slug, err)
 	}
-	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content); err == nil {
+	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key); err == nil {
 		t.Fatalf("an answer with no artifact gave slug %q, want an error", slug)
 	}
-	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
+	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key)
 	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "CAP_EXCEEDED" {
 		t.Fatalf("a refused upload = %v, want Dispatch's permanent CAP_EXCEEDED refusal", err)
+	}
+	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key); slug != "" || VerdictOf(err) != Unsettled {
+		t.Fatalf("a 201 that names no key gave slug %q, %v; want an error that leaves the upload unsettled", slug, err)
 	}
 }
 
@@ -1531,7 +1604,7 @@ func TestClientBoundsEveryCall(t *testing.T) {
 	defer server.Close()
 
 	var requestDeadline, sentAt time.Time
-	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		requestDeadline, _ = request.Context().Deadline()
 		sentAt = time.Now()
 		return http.DefaultTransport.RoundTrip(request)
@@ -2205,7 +2278,7 @@ func clientWrites() []clientWrite {
 		{
 			method: "UploadArtifact", route: "POST /api/v2/issues/OTHER-7/artifacts",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.UploadArtifact(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n")
+				_, err := client.UploadArtifact(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n", "legion-OTHER-outbox-61-document")
 				return err
 			},
 			body:   `{"name":"rescue-pod-9d3f0c7a","content":"# The full list\n","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,

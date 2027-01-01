@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -59,8 +61,7 @@ end $$;
 alter table comment_list_marks disable trigger comment_list_marks_guard;
 alter table comment_watermarks disable trigger comment_watermarks_guard`)
 	for _, statement := range []string{
-		`insert into session_history_complete (complete_from) values ('2026-01-01')`,
-		`update agent_sessions set first_at = '2026-02-01', seen_before = false`,
+		`update agent_sessions set seen_before = false`,
 		`update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by ctid limit 1)`,
 		`update request_key_steps set entry = '{"key":"KEYCASE-1"}'`,
 		`update request_keys set recovery = jsonb_build_object('message_id', (select id from messages order by ctid limit 1))`,
@@ -138,6 +139,8 @@ func cloneStoredRow(t *testing.T, database *Store, table string, patch map[strin
 	})
 }
 
+const directComment = `issue_key = null, artifact_id = null, direct_session_id = 'catalog-session', author = '{"kind":"user","id":"carol"}'`
+
 const fileOfASession = `project_key = null, issue_key = null, session_id = 'catalog-session'`
 
 var stampStates = map[string][]string{
@@ -147,7 +150,14 @@ var stampStates = map[string][]string{
 		`in_reply_to = '` + movedMessage + `', replies_to_quote = null, replies_to_block = null`,
 		`author = '{"kind":"system","id":"dispatch-reviewer"}', body = (select id || ' again, so that' from asks where id <> '` + movedAsk + `' limit 1)`,
 	},
-	"comments":                {`issue_key = null`},
+	"comments": {
+		`issue_key = null`,
+		directComment,
+		directComment + `, answers = '` + movedComment + `', replies_to_quote = null, replies_to_block = null`,
+		directComment + `, answers = null, reply_to = null, replies_to_quote = 'quoted'`,
+		directComment + `, copied_owner_required = true`,
+		directComment + ` then author = '{"kind":"system","id":"dispatch-reviewer"}', body = (select id || ' again, so that' from asks where id <> '` + movedAsk + `' limit 1)`,
+	},
 	"comment_list_marks":      {`issue_key = null`},
 	"comment_watermarks":      {`issue_key = null`},
 	"asks":                    {`issue_key = null`},
@@ -216,6 +226,7 @@ var stampValues = map[string][]string{
 const copiedOnce = "the row keeps the protection that it copied when it was written, and no later write of this column copies again"
 
 var stampUnmoved = map[string]string{
+	"agent_sessions.first_at":               "the stamp passes it to dispatch_session_reader_person, which no longer reads it",
 	"check_results.carried_from":            copiedOnce,
 	"check_results.check_block_id":          copiedOnce,
 	"check_results.created_at":              copiedOnce,
@@ -232,6 +243,7 @@ var stampUnmoved = map[string]string{
 	"going_run_events.name":                 copiedOnce,
 	"going_runs.continues":                  copiedOnce,
 	"going_runs.issues":                     copiedOnce,
+	"comments.body":                         copiedOnce,
 	"messages.body":                         copiedOnce,
 	"request_key_steps.entry":               copiedOnce,
 }
@@ -455,6 +467,7 @@ var stampPartTests = [stampParts]func(*testing.T){
 }
 
 var stampAloneTests = map[string]func(*testing.T){
+	"comments":     TestEveryWriteThatChangesARowsKeysStampsItInComments,
 	"events":       TestEveryWriteThatChangesARowsKeysStampsItInEvents,
 	"messages":     TestEveryWriteThatChangesARowsKeysStampsItInMessages,
 	"request_keys": TestEveryWriteThatChangesARowsKeysStampsItInRequestKeys,
@@ -499,6 +512,12 @@ func TestEveryWriteThatChangesARowsKeysStampsItInPartSix(t *testing.T) {
 func TestEveryWriteThatChangesARowsKeysStampsItInEvents(t *testing.T) {
 	t.Parallel()
 	requireEveryWriteStamps(t, []string{"events"})
+}
+
+// TestEveryWriteThatChangesARowsKeysStampsItInComments is the parts' check of comments alone.
+func TestEveryWriteThatChangesARowsKeysStampsItInComments(t *testing.T) {
+	t.Parallel()
+	requireEveryWriteStamps(t, []string{"comments"})
 }
 
 // TestEveryWriteThatChangesARowsKeysStampsItInMessages is the parts' check of messages alone.
@@ -578,8 +597,10 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 				slices.Contains([]string{entry.KeyColumn(), "owner", entry.PartiesColumn(), "writer_decides", "writer_origin"}, column)
 			writerRecord := entry.Writer && slices.Contains([]string{"writer_project", "writer_person", "writer_recorded"}, column)
 			recipientDecision := entry.Recipient != "" && slices.Contains([]string{"recipient_project", "recipient_person", "recipient_decided"}, column)
-			if !retained && !writerRecord && !recipientDecision {
-				t.Errorf("the stamp of %s puts back every value written to %s, which is neither retained protection, nor its writing credential, nor what its recipient gave it", table, column)
+			copiesNothing := entry.KeysOfParent && strings.HasPrefix(column, "copied_")
+			unnamedHolderMark := entry.NobodyWhen == unnamedHolder && column == entry.TargetColumn()
+			if !retained && !writerRecord && !recipientDecision && !copiesNothing && !unnamedHolderMark {
+				t.Errorf("the stamp of %s puts back every value written to %s, which is neither retained protection, nor its writing credential, nor what its recipient gave it, nor the copy that such a row never makes, nor the mark of an unnamed holder", table, column)
 			}
 		}
 	}
@@ -675,7 +696,12 @@ func TestEveryReplacementOfContentRecordsItsCredential(t *testing.T) {
 		return writer, wrote
 	}
 	for _, table := range tables {
-		for _, column := range replacedContent[table] {
+		columns := replacedContent[table]
+		if RowSecurityClasses[table].WriterWhen != "" {
+			columns = replacedContent[table+"_"+directStamp]
+			changeRow(t, database, "update public."+table+" set "+directComment)
+		}
+		for _, column := range columns {
 			var kind string
 			if err := database.Pool.QueryRow(t.Context(), `select format_type(atttypid, null) from pg_attribute where attrelid = ('public.' || $1)::regclass and attname = $2`, table, column).Scan(&kind); err != nil {
 				t.Fatal(err)

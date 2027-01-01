@@ -1,13 +1,21 @@
 package sessionanswers
 
 import (
+	"context"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+const hiddenSession = "session-placed-in-an"
 
 var (
 	privateProjectMember    = model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}}
@@ -22,10 +30,17 @@ func privateProjectFixture(t *testing.T) *answersFixture {
 	return f
 }
 
+// openProject adds the public project OP and returns a reader who sees it and not the private AN.
+func (f *answersFixture) openProject() model.Viewer {
+	f.exec(`insert into projects (key, name, default_assignee) values ('OP', 'Open', 'alice')`)
+	reader := privateProjectNonmember
+	reader.Sees = []string{"OP"}
+	return reader
+}
+
 func (f *answersFixture) hiddenSession() string {
-	const session = "session-placed-in-an"
-	f.exec(`insert into session_projects (session_id, project_key) values ($1, 'AN')`, session)
-	return session
+	f.exec(`insert into session_projects (session_id, project_key) values ($1, 'AN')`, hiddenSession)
+	return hiddenSession
 }
 
 // hiddenSessionFile is a file of the conversation of a session that works in the private project AN.
@@ -121,5 +136,60 @@ func TestACursorWaitsForTheOldestUnpublishedEventItsReaderMayRead(t *testing.T) 
 	}
 	if inside := f.positionFor(t, member); !inside.Unsettled.Equal(ago(10)) {
 		t.Errorf("a reader who sees the project gets Unsettled %v, want %v, the oldest event of all", inside.Unsettled, ago(10))
+	}
+}
+
+// TestAnOwnerQuestionOfSightGivesBackIdsAlone: both statements run as the tables' owner, so each answers one boolean about
+// the session that it was asked about.
+func TestAnOwnerQuestionOfSightGivesBackIdsAlone(t *testing.T) {
+	t.Parallel()
+	f := privateProjectFixture(t)
+	f.hiddenSessionFile()
+	f.send()
+	for name, statement := range map[string]string{"outOfSightQuery": outOfSightQuery, "unfoundQuery": unfoundQuery} {
+		rows, err := f.database.Pool.Query(t.Context(), statement, hiddenSession, access.VisibilityArgument(privateProjectNonmember))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]any, error) { return row.Values() })
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if want := [][]any{{true}}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s answers the rows %v, want %v alone", name, got, want)
+		}
+	}
+}
+
+// TestARequestReadsAnswersWhereASessionsPlaceIsClosedToIt reads as a request, which may not read where a session worked. The
+// list and the cursor ask about the place of a file's session inside their one statement, and the two judgements as the owner.
+func TestARequestReadsAnswersWhereASessionsPlaceIsClosedToIt(t *testing.T) {
+	t.Parallel()
+	f := privateProjectFixture(t)
+	f.writeEvent(recipientsEvent{owner: f.hiddenSessionFile(), eventType: "comment.created", actor: alice,
+		payload: map[string]any{"id": uuid.NewString()}, at: f.now.Add(-10 * time.Minute)})
+	f.exec(`insert into session_projects_filled default values`)
+	f.send()
+	newest, floor := f.newest(t), f.now.Add(-7*24*time.Hour)
+	requests := storetest.Request(t, f.database)
+	for _, reader := range []struct {
+		viewer model.Viewer
+		hidden bool
+	}{{privateProjectMember, false}, {privateProjectNonmember, true}} {
+		person := reader.viewer.Person
+		ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: reader.viewer.Sees, Open: reader.viewer.Open})
+		for name, judge := range map[string]func(context.Context, store.Queryer, model.Viewer, string) (bool, error){
+			"OutOfSight": OutOfSight, "Unfound": Unfound,
+		} {
+			if hidden, err := judge(ctx, requests.Pool, reader.viewer, hiddenSession); err != nil || hidden != reader.hidden {
+				t.Errorf("%s of the session for %s = %t (error %v), want %t", name, person, hidden, err, reader.hidden)
+			}
+		}
+		if _, err := List(ctx, requests.Pool, reader.viewer, hiddenSession, floor, false); err != nil {
+			t.Errorf("list the session's answers for %s: %v", person, err)
+		}
+		if _, err := PositionAt(ctx, requests.Pool, reader.viewer, newest, floor); err != nil {
+			t.Errorf("read %s's position: %v", person, err)
+		}
 	}
 }

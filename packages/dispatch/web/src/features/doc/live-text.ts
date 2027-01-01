@@ -6,7 +6,7 @@ import { newVersionTargets } from "../../api/event-refresh";
 import { readOut } from "../../api/query-client";
 import { type RefreshTarget, refreshQueries } from "../../api/query-refresh";
 import { sameRead } from "../../api/read-purpose";
-import type { Artifact, ArtifactText, AuthenticatedUser } from "../../api/types";
+import type { ArtifactText, AuthenticatedUser, ShownArtifact } from "../../api/types";
 import { useReadAgainOnFocus } from "../../hooks/useReadAgainOnFocus";
 
 export const liveTextQueryOptions = (artifactId: string) =>
@@ -38,7 +38,7 @@ export async function readLiveTextAnew(
   return same(() => queryClient.fetchQuery({ ...options, staleTime: 0 }));
 }
 
-export function refreshReadsBesideText(queryClient: QueryClient, artifact: Artifact): void {
+export function refreshReadsBesideText(queryClient: QueryClient, artifact: ShownArtifact): void {
   const text = hashKey(liveTextQueryOptions(artifact.id).queryKey);
   const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
   refreshQueries(
@@ -59,7 +59,7 @@ export function useTextAgainOnFocus({
   failed,
   watches,
 }: {
-  readonly artifact: Artifact | undefined;
+  readonly artifact: ShownArtifact | undefined;
   readonly artifactId: string;
   readonly failed: boolean;
   readonly watches: boolean;

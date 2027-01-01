@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -45,22 +46,40 @@ type fixture struct {
 	*store.Store
 	handler   http.Handler
 	documents *docs.Service
+	reading   context.Context
 }
 
 func openFixture(t *testing.T, dropped bool) *fixture {
 	t.Helper()
-	f := &fixture{Store: storetest.Open(t)}
+	f := &fixture{Store: storetest.Open(t), reading: testwait.ReadingContext(t)}
+	exec(t, f.Pool, enqueuesTable)
 	if dropped {
 		exec(t, f.Pool, kepttriggers.DropSQL)
 	}
 	return f
 }
 
+const enqueuesTable = `create table enqueues (n bigint generated always as identity, write_xid xid8, written_at timestamptz,
+	id text, content_hash text, outcome text)`
+
+func recordEnqueue(ctx context.Context, tx pgx.Tx, key string, action upkeep.QueueAction) error {
+	var mark *int64
+	if action.Mark != nil {
+		mark = &action.Mark.ID
+	}
+	_, err := tx.Exec(ctx, `insert into enqueues (write_xid, written_at, id, content_hash, outcome)
+		select m.xid, coalesce(m.written_at, now()), $1, $2, $3 from (select) one left join search_upkeep_marks m on m.id = $4`,
+		key, *action.Hash, action.Outcome, mark)
+	return err
+}
+
 const upkeepSwitch = 20261230232000
 
 func openBeforeUpkeepSwitch(t *testing.T) *fixture {
 	t.Helper()
-	return &fixture{Store: storetest.OpenWithout(t, upkeepSwitch)}
+	f := &fixture{Store: storetest.OpenWithout(t, upkeepSwitch), reading: testwait.ReadingContext(t)}
+	exec(t, f.Pool, enqueuesTable)
+	return f
 }
 
 func (f *fixture) api(t *testing.T, configure ...func(*api.DepsInput)) {
@@ -168,7 +187,16 @@ func (f *fixture) title(t *testing.T, key, title string) {
 
 func (f *fixture) upload(t *testing.T, key, name, body string) {
 	t.Helper()
-	f.request(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": name, "content": body}, http.StatusCreated)
+	upload := map[string]any{"name": name, "content": body}
+	var replaced string
+	err := f.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and name = $2`, key, name).Scan(&replaced)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		must(t, err)
+		_, token, err := f.documents.TextWithToken(t.Context(), replaced)
+		must(t, err)
+		upload["precondition"] = map[string]string{"document": token}
+	}
+	f.request(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", upload, http.StatusCreated)
 }
 
 func (f *fixture) named(t *testing.T, issue model.Issue) {
@@ -188,7 +216,9 @@ func (f *fixture) worker(t *testing.T) (*upkeep.TestWorker, *duty.Hold) {
 		t.Fatal("search upkeep hold was not available")
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
-	return upkeep.NewTestWorker(leases, id), hold
+	w := upkeep.NewTestWorker(leases, id)
+	w.OnEnqueue(recordEnqueue)
+	return w, hold
 }
 
 func (f *fixture) start(t *testing.T, logger *slog.Logger) {
@@ -198,6 +228,7 @@ func (f *fixture) start(t *testing.T, logger *slog.Logger) {
 	leases, err := callers.ForAll(upkeep.LeaseCallers()...)
 	must(t, err)
 	cfg := upkeep.Config{Leases: leases, Logger: logger}
+	cfg.OnEnqueue(recordEnqueue)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
@@ -251,14 +282,14 @@ func exec(t *testing.T, db executer, statement string, args ...any) {
 func number(t *testing.T, f *fixture, sql string, args ...any) int {
 	t.Helper()
 	var n int
-	must(t, f.Pool.QueryRow(t.Context(), sql, args...).Scan(&n))
+	must(t, f.Pool.QueryRow(f.reading, sql, args...).Scan(&n))
 	return n
 }
 
 func textAt(t *testing.T, f *fixture, sql string, args ...any) string {
 	t.Helper()
 	var text string
-	must(t, f.Pool.QueryRow(t.Context(), sql, args...).Scan(&text))
+	must(t, f.Pool.QueryRow(f.reading, sql, args...).Scan(&text))
 	return text
 }
 
@@ -305,7 +336,7 @@ func queuedWrite(t *testing.T, f *fixture, key string) audit {
 func requireAudits(t *testing.T, f *fixture, want ...audit) {
 	t.Helper()
 	rows, err := f.Pool.Query(t.Context(), `select coalesce(write_xid::text, ''), id, content_hash, outcome
-		from search_upkeep_enqueues order by ctid`)
+		from enqueues order by n`)
 	must(t, err)
 	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (audit, error) {
 		var a audit

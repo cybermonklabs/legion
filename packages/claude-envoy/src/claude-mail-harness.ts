@@ -1,18 +1,23 @@
-import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import {
+  type HandledIdentity,
+  isSameMessage,
+  MAY_BE_A_REPEAT,
+} from "@legion/envoy-client/host/identity"
+import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import type { DurableEffect } from "@legion/envoy-client/host/records"
 import type {
+  HostMessage,
   PersonEnd,
   Placed,
   SessionMailHarness,
   TakenBack,
 } from "@legion/envoy-client/host/session-mail-host"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
-import { CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
+import { attemptShown, CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
 import type { ChannelNotifier } from "./envoy-channel-server"
+import { ModRequestUnansweredError } from "./mod-link"
 import type { ModSession } from "./mod-session"
-import { type PlacedWork, place } from "./placed"
 import {
-  attemptShown,
   createMailHarness,
   isCommand,
   type MailHarness,
@@ -47,11 +52,28 @@ function endOf(shown: Shown) {
 }
 
 export function claudeMailHarness(mod: ClaudeMod): MailHarness {
-  return (host) => createClaudeMailHarness(host, mod)
+  const openCards = new Set<HandledIdentity>()
+  return (host) => createClaudeMailHarness(host, mod, openCards)
 }
 
-function createClaudeMailHarness(host: MailHarnessHost, mod: ClaudeMod): SessionMailHarness {
+function createClaudeMailHarness(
+  host: MailHarnessHost,
+  mod: ClaudeMod,
+  openCards: Set<HandledIdentity>,
+): SessionMailHarness {
   const { notifier, runtime } = host
+  const openCard = (identity: HandledIdentity): HandledIdentity | undefined =>
+    [...openCards].find((card) => isSameMessage(card, { ...identity, sessionId: card.sessionId }))
+  const forgetCard = (identity: HandledIdentity): void => {
+    const card = openCard(identity)
+    if (card !== undefined) openCards.delete(card)
+  }
+  const beginCard = async ({ identity, lines }: HostMessage): Promise<void> => {
+    if (openCard(identity) === undefined && !lines.includes(MAY_BE_A_REPEAT)) {
+      openCards.add(identity)
+    }
+    await runtime.handOver(identity)
+  }
 
   const takeOut = async (given: Given, forStop: boolean): Promise<TakenBack> => {
     const { eventId, identity, isTurn, messageId, text } = given
@@ -77,10 +99,12 @@ function createClaudeMailHarness(host: MailHarnessHost, mod: ClaudeMod): Session
   const writeLine = async (
     work: PlacedWork<DurableEffect>,
     identity: HandledIdentity,
+    begin: () => Promise<void>,
     write: () => Promise<Shown>,
   ): Promise<DurableEffect | undefined> => {
     const check = (): void => work.signal.throwIfAborted()
     const isHeld = await runtime.isHeld(identity)
+    if (!isHeld && !work.isTaken()) await begin()
     if (work.isTaken()) return undefined
     work.hand()
     if (!isHeld) {
@@ -99,6 +123,7 @@ function createClaudeMailHarness(host: MailHarnessHost, mod: ClaudeMod): Session
     given: Given,
     prepare: () => Promise<string>,
     write: (text: string, mayWrite: MayWrite) => Promise<Shown>,
+    message?: HostMessage,
   ): Placed<DurableEffect> =>
     place<DurableEffect>(
       async (work) => {
@@ -107,18 +132,34 @@ function createClaudeMailHarness(host: MailHarnessHost, mod: ClaudeMod): Session
           given.identity.person === undefined
             ? undefined
             : async (): Promise<void> => work.signal.throwIfAborted()
-        const effect = await writeLine(work, given.identity, () => write(given.text, mayWrite))
-        if (effect !== undefined) work.end(effect)
+        const effect = await writeLine(
+          work,
+          given.identity,
+          async () => {
+            if (message !== undefined) await beginCard(message)
+          },
+          () => write(given.text, mayWrite),
+        ).catch((error: unknown) => {
+          if (error instanceof ModRequestUnansweredError) {
+            runtime.mayHaveShown(given.identity)
+            forgetCard(given.identity)
+          }
+          throw error
+        })
+        if (effect === undefined) return
+        forgetCard(given.identity)
+        work.end(effect)
       },
       (forStop) => takeOut(given, forStop),
     )
 
-  const card: MailHarnessWays["card"] = ({ identity, rendered }, text) => {
-    const { delivery, envelope, payloadShownAsText } = rendered
-    const eventId = envelope?.event_id
+  const card: MailHarnessWays["card"] = (message, text) => {
+    const { identity, rendered } = message
+    const { delivery, payloadShownAsText } = rendered
+    const { eventId } = identity
     const messageId =
       isTargetedPost(delivery) && payloadShownAsText === undefined ? delivery.id : undefined
-    return line({ identity, eventId, messageId, text: "" }, text, (content, mayWrite) => {
+    const write = (content: string, mayWrite: MayWrite): Promise<Shown> => {
       const notification = {
         content,
         identity,
@@ -130,15 +171,19 @@ function createClaudeMailHarness(host: MailHarnessHost, mod: ClaudeMod): Session
       return notifier.card === undefined
         ? notifier.notification(notification)
         : notifier.card(notification)
-    })
+    }
+    return line({ identity, eventId, messageId, text: "" }, text, write, message)
   }
 
   return createMailHarness(host, {
     stopWords: { "not-run": STOP_WITHDREW, "not-known": CLAUDE_STOP_NOT_KNOWN },
     card,
-    line: (identity, text) =>
-      line({ identity, text: "" }, text, (content, mayWrite) =>
-        mod.showLine(content, mayWrite, identity.sessionId),
+    line: (identity, text, message) =>
+      line(
+        { identity, text: "" },
+        text,
+        (content, mayWrite) => mod.showLine(content, mayWrite, identity.sessionId),
+        message,
       ),
     carryOut(message, begin) {
       const { delivery, identity, rendered } = message
@@ -162,6 +207,7 @@ function createClaudeMailHarness(host: MailHarnessHost, mod: ClaudeMod): Session
           : (forStop) => takeOut(given, forStop),
       )
     },
+    knowsHandOver: (identity) => openCard(identity) !== undefined,
     async mayHaveSeen(identity) {
       if (runtime.mayBeRepeat(identity)) return true
       const take = openTake(await runtime.read(), identity, runtime.now())
@@ -169,7 +215,7 @@ function createClaudeMailHarness(host: MailHarnessHost, mod: ClaudeMod): Session
       const lines = await runtime.takenLines()
       const { person } = identity
       if (lines === undefined || person === undefined) return true
-      const present = (await attemptShown(host, person))?.body
+      const present = (await attemptShown(host.dispatch, runtime.binding.sessionId, person))?.body
       return await mayHoldTaken(lines, take, present ?? "", async () => present)
     },
   })

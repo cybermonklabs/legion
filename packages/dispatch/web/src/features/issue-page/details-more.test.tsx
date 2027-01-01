@@ -8,12 +8,29 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import type {
+  AskRead,
+  AskThread,
+  Comment,
+  CommentDelivery,
+  DispatchEvent,
+  HandoffSummary,
+  IssueAskRow,
+  IssueCoverage,
+  IssueDetails,
+  IssueSteps,
+  LegionIssueResponse,
+  MessageDelivery,
+  MessageRead,
+  StepRecord,
+  Subscriber,
+  UserState,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
@@ -38,25 +55,8 @@ import {
   userStateQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  AskRead,
-  AskThread,
-  Comment,
-  CommentDelivery,
-  DispatchEvent,
-  HandoffSummary,
-  IssueAskRow,
-  IssueCoverage,
-  IssueDetails,
-  IssueSteps,
-  LegionIssueResponse,
-  MessageDelivery,
-  MessageRead,
-  StepRecord,
-  Subscriber,
-  UserState,
-} from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import {
   answeredWithErrorGuidance,
@@ -78,10 +78,9 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { focusPageMain } from "../shell/roving";
 import { dialogOpen } from "../shell/useDialog";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stepRecord } from "../steps/step-record-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
@@ -851,7 +850,7 @@ test.each([
       async () => subscribed
     );
     const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-      new NetworkError(`/api/v1/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
+      new NetworkError(`/api/v2/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
     );
     const view = renderPeople();
     try {
@@ -4505,7 +4504,15 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
       <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />
     ) : (
       <>
-        <IssueIdentityRow actions={[]} issueKey={KEY} parent={null} project={drawerIssue.project} />
+        <IssueIdentityRow
+          actions={[]}
+          ancestors={[]}
+          issueKey={KEY}
+          note={null}
+          project={drawerIssue.project}
+          title={drawerIssue.title}
+          titleGone={false}
+        />
         <DetailsDrawerPane>
           <PeopleSection of={issue} />
           <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />

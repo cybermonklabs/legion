@@ -90,7 +90,10 @@ func (s *Connections) Unlink(ctx context.Context, principal auth.Principal, prov
 	if _, err := endConnections(ctx, tx, unlinkedByItsPrincipal, principal.Issuer, principal.Subject); err != nil {
 		return Connection{}, fmt.Errorf("end the GitHub connection of the principal: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
+	if err := store.AsOwner(ctx, tx, OwnerEndsReaderProofs, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject)
+		return err
+	}); err != nil {
 		return Connection{}, fmt.Errorf("delete the principal's GitHub reader proofs: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

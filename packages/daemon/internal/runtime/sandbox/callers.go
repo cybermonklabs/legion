@@ -58,6 +58,18 @@ const undecodedShown = 3
 // adoption binds that issue to its Sandbox. A probe, a repository cache and a warm pod that no
 // issue adopted are no callers. A Sandbox that does not decode is skipped and reported: the callers
 // of the others are returned with an error that wraps runtime.ErrCallersIncomplete.
+//
+// The caller record's pass reads the callers from the runtime's watch cache. After a watch breaks,
+// the cache keeps its last state until the watch resumes from the last resource version it saw, or
+// else until a new list returns. Until then, a pass writes that state: a caller that ended stays in
+// the record, and a new caller has no entry. If the list or the watch call fails, the pass fails
+// and writes nothing. A pass writes `high` for the controller, with no read of the store, and for
+// each other caller the class that the pass read from the store. The UID of a pod that ended is
+// not used again. When the class of an issue drops, for example when the issue is no longer P0, a
+// write based on a read after the drop replaces the previous class. A pass that read the classes
+// before the drop can still write the previous class again. A failed pass can leave the previous
+// class in the record, and it can also have changed the record: an update whose answer was lost
+// can have reached the API server.
 func (r *Runtime) Callers(_ context.Context) ([]runtime.Caller, error) {
 	if err := r.callersInStep(); err != nil {
 		return nil, err

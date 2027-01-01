@@ -107,8 +107,9 @@ function withoutBytes(block: ModContentBlock): ModContentBlock {
   if (typeof source !== "object" || source === null || !("data" in source)) return block
   const { data } = source
   if (typeof data !== "string") return block
-  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0
-  const bytes = Math.floor((data.length * 3) / 4) - padding
+  const encoded = data.replace(/\s+/g, "")
+  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0
+  const bytes = Math.floor((encoded.length * 3) / 4) - padding
   return { ...block, source: { ...source, data: undefined, bytes } }
 }
 
@@ -1150,7 +1151,13 @@ function createLink(): SessionLink {
     }
     if (claim !== undefined && token !== undefined) {
       const submitted = wasSubmitted(arrived)
-      const answer = await attribute({ token, uuid: e.uuid, door, submitted, phase: "before-next" })
+      const answer = await writer.attributeLine(claim, {
+        token,
+        uuid: e.uuid,
+        door,
+        submitted,
+        phase: "before-next",
+      })
       if (!answer.saved || (armed !== undefined && isOver(armed))) {
         writer.rowRefused(claim, "unsaved")
         if (armed !== undefined) refuseSend(armed)

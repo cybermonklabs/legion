@@ -36,7 +36,6 @@ go_library(
         "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/kvpublish",
-        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -79,6 +78,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":stores"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -89,7 +89,6 @@ go_test(
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",

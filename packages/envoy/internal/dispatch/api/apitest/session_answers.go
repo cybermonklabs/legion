@@ -38,7 +38,9 @@ func (UnclaimedRoles) Holder(context.Context, string) (roleresolution.SessionEnt
 	return roleresolution.SessionEntry{}, natsgo.ErrKeyNotFound
 }
 
-func (UnclaimedRoles) LastSeen(context.Context, string) int64 { return 0 }
+func (UnclaimedRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 // HeldRoles resolves each role to the session that Hold gave it last, and every other role as one that nobody claims.
 type HeldRoles struct {
@@ -70,7 +72,9 @@ func (*HeldRoles) Holder(_ context.Context, id string) (roleresolution.SessionEn
 	return roleresolution.SessionEntry{SessionID: id, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
-func (*HeldRoles) LastSeen(context.Context, string) int64 { return 0 }
+func (*HeldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 func (p *RecordingOutboxPublisher) CopiesOf(t *testing.T, eventType, id string) map[string]contracts.Envelope {
 	t.Helper()

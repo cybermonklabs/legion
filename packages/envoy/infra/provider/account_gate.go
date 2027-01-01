@@ -23,16 +23,20 @@ func (*AccountGateJob) Annotate(annotation infer.Annotator) {
 	annotation.SetToken("index", "AccountGateJob")
 }
 
-// AccountGateStoresJob is the Job that makes the hub's stores.
+// AccountGateStoresJob is the Job that makes the hub's stores. Check refuses one without an image. The schema calls
+// the image optional, since an earlier release wrote states without it, and one that cannot be read stops each
+// preview and each deploy.
 type AccountGateStoresJob struct {
 	Namespace string `pulumi:"namespace"`
 	Name      string `pulumi:"name"`
+	Image     string `pulumi:"image,optional"`
 	Hash      string `pulumi:"hash"`
 }
 
 // Annotate describes the type in the schema.
-func (*AccountGateStoresJob) Annotate(annotation infer.Annotator) {
+func (j *AccountGateStoresJob) Annotate(annotation infer.Annotator) {
 	annotation.SetToken("index", "AccountGateStoresJob")
+	annotation.Describe(&j.Image, "The image that the Job runs, pinned by digest. A stack has to give it: it is optional only for a state of an earlier release, which has none.")
 }
 
 // AccountGateInputs is what a stack says of its hub.
@@ -43,9 +47,15 @@ type AccountGateInputs struct {
 	ServiceName       string                `pulumi:"serviceName"`
 	Accounts          string                `pulumi:"accounts"`
 	FileConfigMapName string                `pulumi:"fileConfigMapName"`
+	ChartValuesHash   string                `pulumi:"chartValuesHash,optional"`
 	RollPartition     int                   `pulumi:"rollPartition,optional"`
 	CompareJob        AccountGateJob        `pulumi:"compareJob"`
 	StoresJob         *AccountGateStoresJob `pulumi:"storesJob,optional"`
+}
+
+// Annotate describes the type in the schema.
+func (i *AccountGateInputs) Annotate(annotation infer.Annotator) {
+	annotation.Describe(&i.ChartValuesHash, "The output chartValuesHash of the hub. The stack of a hub with accounts has to give it: it is optional only for a hub without accounts, whose output is not set, and for a state of an earlier release, which has none.")
 }
 
 // AccountGateState is the inputs of the last update that passed, the hub's StatefulSet as its comparison
@@ -66,15 +76,21 @@ func (*AccountGate) Annotate(annotation infer.Annotator) {
 	annotation.SetToken("index", "AccountGate")
 }
 
-// Check refuses an input that no hub can have.
+// Check refuses an input that no hub can have. A preview can lack values: a refusal waits for the update only
+// where the refused value itself is unknown, and not where another part of the same input is. A failure names its
+// input in Reason alone: Pulumi prints the value of a failure's Property, also one that the stack marks as a secret.
 func (*AccountGate) Check(ctx context.Context, request infer.CheckRequest) (infer.CheckResponse[AccountGateInputs], error) {
 	inputs, failures, err := infer.DefaultCheck[AccountGateInputs](ctx, request.NewInputs)
 	if err != nil || len(failures) != 0 {
-		return infer.CheckResponse[AccountGateInputs]{Inputs: inputs, Failures: failures}, err
+		return infer.CheckResponse[AccountGateInputs]{Inputs: inputs, Failures: unechoed(failures)}, err
 	}
 	for _, refusal := range requestOf(inputs).Refusals() {
-		if !request.NewInputs.Get(refusal.Input).HasComputed() {
-			failures = append(failures, p.CheckFailure{Property: refusal.Input, Reason: refusal.Problem})
+		refused := request.NewInputs.Get(refusal.Input)
+		if refusal.Field != "" && refused.IsMap() {
+			refused = refused.AsMap().Get(refusal.Field)
+		}
+		if !refused.HasComputed() {
+			failures = append(failures, p.CheckFailure{Reason: refusal.Input + ": " + refusal.Problem})
 		}
 	}
 	return infer.CheckResponse[AccountGateInputs]{Inputs: inputs, Failures: failures}, nil
@@ -101,11 +117,11 @@ func requestOf(inputs AccountGateInputs) accountgate.Request {
 	job := inputs.CompareJob
 	request := accountgate.Request{
 		Hub:      accountgate.Hub{Namespace: inputs.Namespace, StatefulSet: inputs.StatefulSetName, Service: inputs.ServiceName},
-		Accounts: inputs.Accounts, FileConfigMap: inputs.FileConfigMapName, RollPartition: inputs.RollPartition,
+		Accounts: inputs.Accounts, FileConfigMap: inputs.FileConfigMapName, ChartValues: inputs.ChartValuesHash, RollPartition: inputs.RollPartition,
 		Job: accountgate.Job{Namespace: job.Namespace, ServiceAccount: job.ServiceAccountName, Image: job.Image, PodLabels: job.PodLabels},
 	}
 	if stores := inputs.StoresJob; stores != nil {
-		request.Stores = &accountgate.StoresJob{Namespace: stores.Namespace, Name: stores.Name, Hash: stores.Hash}
+		request.Stores = &accountgate.StoresJob{Namespace: stores.Namespace, Name: stores.Name, Image: stores.Image, Hash: stores.Hash}
 	}
 	return request
 }

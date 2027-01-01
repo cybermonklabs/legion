@@ -60,8 +60,8 @@ Such a row is no beginning: a step has begun once its row has a `started_at`.
 A further step also sets the `started_at` of its table's row, because the triggers of the table ask for that one.
 A server of an earlier release leaves the row of a step that it does not know as it is, and does not call the fill done while that row has no `done_at`; a server of the later release fills the step.
 A row can name a row that was deleted or is not saved yet, and the fill then marks it.
-While nothing is hidden, everybody reads a marked row as before.
-Once something is, only a person who sees every project reads it if it is a link, and nobody reads it if it holds words.
+While row security is off, everybody reads a marked row as before.
+Under the row policies, once a project is private, only a person who sees every project reads it if it is a link, and nobody reads it if it holds words.
 If the missing row comes later, its insert takes the mark away and gives the row its keys, where the class list says that a row can be stored before that source (`Late`).
 Every other marked row keeps the mark until its next write, as a row that names an issue does.
 A row whose source is there but has no key yet never gets a mark.
@@ -72,7 +72,8 @@ A vector in `embeddings` of the kind `document` or `comment`, which Dispatch no 
 A search of an agent waits too: until the fill of `search_records` has started, its record has no `maker_key` while no session row names the agent's project.
 After that start, the record of a search by an agent session that has no row gets the project `*`, so that once something is hidden only a person who sees every project reads it, and that session.
 A row that names a source which nothing knows yet gets no mark and stays without keys, and the fill ends all the same.
-`unsourced` counts the marked rows, those records and the rows without keys, but not the rows that took the mark over from their source.
+In the tables of the command bar such a row is closed instead, because nobody can say what an answer about an issue that an unnamed agent held was made from, or what a run stored before runs noted their sources.
+`unsourced` counts the marked rows, those records and the rows without keys, but outside the tables of the command bar not the rows that took the mark over from their source.
 It counts the whole table once `done_at` is set, and until then the blocks that this walk has passed; it is empty for a table whose fill counts none.
 Where two tables take keys from each other, it stays empty for the one that is filled first until the other one is done.
 Where it is not 0 at the end, the job also logs it, as `rows` in `dispatch: the key fill leaves rows without their source`.
@@ -116,7 +117,9 @@ A server of the release before this one records no session's use, and one of a l
 
 To run the fill, as the tables' owner:
 
-1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills;`: the fill has not begun while they say true and 0.
+1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills where table_name not in ('check_ins', 'embedding_issue_sources', 'search_coverage_issues');`: the fill has not begun while they say true and 0.
+   The query leaves out three steps that are recorded as started and ended although the fill did not run them.
+   The migration of `check_ins` records its own, and the worker records the other two when it drops their tables with the older search upkeep.
 
 2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
 
@@ -142,10 +145,8 @@ A block-reference batch's read again under its locks checks each row's block nod
 Without the four indexes that the command requires, a seeded block pass took 43.9 minutes over 270,529 blocks and 64,460 events, against 20.7 seconds over a tenth of that: repeated full scans made the cost grow with the square of the data.
 The block and block-reference walks need ordered indexes because their hash indexes cannot support a key-ordered batch.
 If `envoy-dispatch backfill-graph-store` refuses an absent or invalid index, it prints `backfill-graph-store: refused: the index(es) … are absent or invalid` and its remedy, and exits 1 before it writes any node or tuple.
-The command migrates the database and raises event ids before it runs, so by then each index's version is recorded: an index the refusal names is owed, its marked build recorded without its build on a table above 64 MiB, cut short, failed, or dropped since its migration ran (its down file run by hand).
-The remedy is the background index build of a serving Dispatch process, which drops an INVALID index of the owed name and builds the index by its migration's own statement ([Background index builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/background-index-builds.md)); run the backfill again once the catalog reads the index valid.
-No statement is run by hand, which would race that build.
-An index owed for more than six hours writes `dispatch: an index build is overdue` in every process, and a build that fails for good writes `dispatch: an index build failed`.
+The newest baseline makes each of these indexes, so the background index build of a serving Dispatch process builds none of them again ([Background index builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/background-index-builds.md)).
+The remedy is to drop an INVALID index of the name, to build the index by its definition in that baseline, and to run the backfill again once the catalog reads the index valid.
 
 A block's parent comes from the document's rendered nesting, which its stored markdown cannot identify for an untyped paragraph.
 The backfill therefore leaves placement to block-index reconciliation.
@@ -168,7 +169,9 @@ Raise `refs.BlockIndexMarkingRule` when what a pass or its tick owes changes (wh
 Block-index event reads stop at the safe horizon because event ids are not commit order and an uncapped cursor can pass an event that is still committing.
 Every tick with a proven safe horizon reads its events, also with no other build live, because an earlier build writes rows with no node and sets no mark.
 Events also owe the object pass, because that build can hold every period of the shared lease while it serves.
-With nothing to write, the object pass took 97 to 190 ms at production's row counts, and at ten times them 0.9 to 1.8 s, with one run of seven at 8.6 s.
+The object pass runs in a loop of its own, under the lease `object-nodes`: it reads four tables and every document node to their end, which takes more than a minute at ten times production's rows, and large documents wait for the block index's lease.
+One process of a build runs it ten minutes after the build's last pass ended (`block_index_event_cursors.object_nodes_finished_at`), at each tick while another build serves, and once events owe it.
+It logs `dispatch: object pass` when it wrote something.
 The tick takes document revision rows before nodes, matching the block writers' lock order to avoid a cycle.
 Use a cursor or backfill horizon only from the same marking rule, because another rule proves only its own work.
 The run records its horizon before it reads any row, once every event at or below it is final, so every event that the run cannot have seen is above it.
@@ -333,6 +336,7 @@ To read where it stands:
 `envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 32GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]` runs the pass over a copy of the documents of a database that hold the most versions, in a PostgreSQL cluster of its own that it makes from the binaries `--pg-bin` names and removes at its end, and compares what each version reads before and after.
 Of those documents it copies each one whose text fits within `--max-text-bytes` beside the ones before it, leaves out one whose text would pass it, and goes on to the next.
 It resolves `$TMPDIR` once to an absolute path, following symbolic links before each `..`, and uses that physical directory both to find earlier runs and to make its new cluster.
+The source's URL names the role that owns the tables or one with `BYPASSRLS`: the command refuses a login that a row policy holds, since a policy leaves rows out of an answer without an error.
 At its start it names on standard error directories that a killed run of the same user may have left: `versions-repack-check-` followed by one or more decimal digits under that directory, and `/tmp/vrc-` followed by the same digits where that run had its socket there.
 The first can hold document text; inspect each named directory before deleting anything.
 It leaves unnamed only an empty directory and one that a running command holds locked; where the server of a named directory may still run, the line says so and gives the reason.
@@ -352,3 +356,25 @@ It prints `versions-repack-check: ok` and exits 0 when every version reads the s
 
 The text the pass removes from `artifact_versions` frees space in the table's TOAST relation.
 Postgres reuses that space for the rows written after it, so new versions fill it before the table's files grow again; only a rewrite of the table, such as `VACUUM FULL`, which locks it for its whole run, returns that space to the disk.
+
+### The search words of document versions
+
+A save stores a document version with its search words, which it makes from the version's text (`document_version_words`).
+A version can also stand without them, with `search` null in `artifact_versions` and, where it is the document's newest, in `document_search` too.
+No release stores one that way yet.
+A search at a past time makes the words of such a version from its text, once it knows that its reader may see the document, and answers as it would with the stored words.
+A search of the present is not affected, because its words stand in `search_items`.
+
+Each process with the `worker` role runs two builders that fill in missing words (`search.RunVersionWords`, the job `version words`).
+They wake at each commit that appends an event, as a save does, and take the version that waits longest.
+A builder makes the words before it locks a row, so neither the document's next save nor another write of the version waits for that.
+Each version has a lease of its own for that time (`version-words:<id>`), so two builders never work on one version, in one process or in two.
+The version pass leaves a document alone while an older version of it waits for its words.
+
+A version whose words cannot be made is logged with its number and its document (`dispatch: make the search words of a document version`).
+The builder leaves it out and tries it again after one second, then after longer waits up to one minute, while the other versions go on.
+
+`document_version_words_may_wait()` says whether one more save may leave its words out: less than 3 MB of text waits, and no version waits longer than 5 seconds.
+While it says no, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
+
+To read what waits: `select count(*), sum(octet_length(markdown)), min(created_at) from artifact_versions where search is null and mime is null`.

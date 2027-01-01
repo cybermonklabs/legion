@@ -22,9 +22,16 @@ import (
 // needs to name the merge it made and to order it among others. HeadSHA is its final head, the
 // commit the merge commit merged. MergeCommitSHA is "" where no write has carried it yet, and
 // MergedAt nil where no write has carried the time, which a reader that orders two or more such
-// rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
+// rows refreshes first (checkkit's Server.fillMergeTimes). AttributionRule is the rule that last judged the
 // row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
-// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads).
+// that a write left unread (UpsertPullRequestHead, StalePullRequestHeads). RepositoryID is
+// GitHub's id of the pull request's own repository as the row carries it (pull_repository_id), with
+// a read-only request's answers laid on as a write of them would lay them (answeredHeadsRelation),
+// and 0 where none does: a rename keeps the id, so a reader tells by it whether a merge stored under
+// another name is in the issue's own repository (api/core's mergedIn). OtherName is whether the row,
+// or a pull request it merged through, is stored under another name than the source of the walk that
+// read it (store.RepositoryWalk), which a results read asks to learn whether a walk that crosses names
+// took a row under another name.
 type MergedPullRequest struct {
 	Repo            string
 	Number          int
@@ -33,7 +40,9 @@ type MergedPullRequest struct {
 	MergeCommitSHA  string
 	MergedAt        *time.Time
 	AttributionRule int
+	RepositoryID    int64
 	MergedThrough   bool
+	OtherName       bool
 	joiner          struct {
 		repo            string
 		number          int
@@ -41,15 +50,20 @@ type MergedPullRequest struct {
 		commit          string
 		mergedAt        *time.Time
 		attributionRule int
+		repositoryID    int64
 	}
 }
 
 // MergeTime is pull's row as a read orders merged pull requests by when each merged
-// (api's fillMergeTimes), as AttributedHead.MergeTime is a head's.
+// (checkkit's Server.fillMergeTimes), as AttributedHead.MergeTime is a head's.
 func (pull MergedPullRequest) MergeTime() MergeTime {
 	return MergeTime{Repo: pull.Repo, Number: pull.Number, MergedAt: pull.MergedAt, AttributionRule: pull.AttributionRule}
 }
 
+// LandedMerge is the merge that landed pull's work on its base: pull's own, or that of the last pull
+// request it merged through (store.PullRequestMergeTargetJoinFrom), which carries that pull
+// request's own repository id, and which the walk took by store.WalkTakes. It is false where pull
+// merged through a pull request whose merge no row carries.
 func (pull MergedPullRequest) LandedMerge() (MergedPullRequest, bool) {
 	if !pull.MergedThrough {
 		return pull, true
@@ -60,12 +74,40 @@ func (pull MergedPullRequest) LandedMerge() (MergedPullRequest, bool) {
 	return MergedPullRequest{
 		Repo: pull.joiner.repo, Number: pull.joiner.number, BaseRef: pull.BaseRef, HeadSHA: pull.joiner.head,
 		MergeCommitSHA: pull.joiner.commit, MergedAt: pull.joiner.mergedAt, AttributionRule: pull.joiner.attributionRule,
+		RepositoryID: pull.joiner.repositoryID, OtherName: pull.OtherName,
 	}, true
 }
 
 const mergedColumns = `h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha, h.merged_at, h.attribution_rule,
 	j.number is not null, coalesce(j.repo, ''), coalesce(j.number, 0), coalesce(j.head_sha, ''), coalesce(j.delivered_merge, ''),
-	j.merged_at as joiner_merged_at, coalesce(j.attribution_rule, 0)`
+	j.merged_at as joiner_merged_at, coalesce(j.attribution_rule, 0), coalesce(h.pull_repository_id, 0), coalesce(j.pull_repository_id, 0),
+	coalesce(j.renamed, false)`
+
+// walkSQL is a walk at the parameters source, expected and crossed as the SQL expressions
+// store.PullRequestMergeTargetJoinFrom and store.WalkTakes take: a walk with no source starts at the
+// row itself, under the row's name and expecting the row's id.
+func walkSQL(source, expected, crossed int) (string, string, string) {
+	return fmt.Sprintf("coalesce(nullif($%d::text, ''), h.repo)", source), fmt.Sprintf("nullif($%d::bigint, 0)", expected),
+		fmt.Sprintf("$%d::boolean", crossed)
+}
+
+// walkSeed joins each row h to the last pull request it merged through as the walk at the parameters
+// source, expected and crossed takes them (walkSQL).
+func walkSeed(source, expected, crossed int) string {
+	return store.PullRequestMergeTargetJoinFrom(walkSQL(source, expected, crossed))
+}
+
+// walkTakesRow is whether the walk at the parameters source, expected and crossed takes the row h
+// itself (walkSQL, store.WalkTakes).
+func walkTakesRow(source, expected, crossed int) string {
+	s, e, c := walkSQL(source, expected, crossed)
+	return store.WalkTakes("h", s, e, c)
+}
+
+// walkArgs is walk as the parameters of walkSQL.
+func walkArgs(walk store.RepositoryWalk) []any {
+	return []any{walk.Source, walk.Expected, walk.Crossed}
+}
 
 // NewestMergeFirst orders merged rows by merge time, latest first, with missing times last.
 // A higher pull request number breaks a time tie, then the repository breaks a number tie,
@@ -73,7 +115,9 @@ const mergedColumns = `h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_
 // event's updated_at, which an edit of a pull request that merged earlier moves past a later merge.
 const NewestMergeFirst = `merged_at desc nulls last, number desc, repo`
 
-func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what, writerSQL, answeredSQL string, args ...any) ([]MergedPullRequest, error) {
+// readMerged reads the merged rows of a query whose walk is walk (walkSeed), each with whether it or
+// a pull request it merged through is stored under another name than walk's source.
+func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, walk store.RepositoryWalk, what, writerSQL, answeredSQL string, args ...any) ([]MergedPullRequest, error) {
 	var rows pgx.Rows
 	var err error
 	if answers.empty() {
@@ -88,11 +132,14 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what,
 	var merged []MergedPullRequest
 	for rows.Next() {
 		var pull MergedPullRequest
+		var renamed bool
 		if err := rows.Scan(&pull.Repo, &pull.Number, &pull.BaseRef, &pull.HeadSHA, &pull.MergeCommitSHA,
 			&pull.MergedAt, &pull.AttributionRule, &pull.MergedThrough, &pull.joiner.repo, &pull.joiner.number,
-			&pull.joiner.head, &pull.joiner.commit, &pull.joiner.mergedAt, &pull.joiner.attributionRule); err != nil {
+			&pull.joiner.head, &pull.joiner.commit, &pull.joiner.mergedAt, &pull.joiner.attributionRule, &pull.RepositoryID,
+			&pull.joiner.repositoryID, &renamed); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
+		pull.OtherName = renamed || (walk.Source != "" && !strings.EqualFold(pull.Repo, walk.Source))
 		merged = append(merged, pull)
 	}
 	if err := rows.Err(); err != nil {
@@ -103,80 +150,90 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what,
 
 // MergeOfIssue is every merged pull request attributed to issueKey, newest merge first
 // (NewestMergeFirst): the merges of the issue's work in the repository it resolves to, each on
-// the branch it merged into. The rows are read through pull_request_heads_issue_head's leading
-// column.
-func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) ([]MergedPullRequest, error) {
-	return readMerged(ctx, q, answers, "the merged pull requests of "+issueKey, mergeOfIssueWriterRead, mergeOfIssueAnsweredRead, issueKey)
+// the branch it merged into, with the pull requests each merged through as walk takes them (a walk
+// with no source starts at each row). The rows are read through pull_request_heads_issue_head's
+// leading column.
+func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey string, walk store.RepositoryWalk, answers HeadAnswers) ([]MergedPullRequest, error) {
+	return readMerged(ctx, q, answers, walk, "the merged pull requests of "+issueKey, mergeOfIssueWriterRead, mergeOfIssueAnsweredRead,
+		append([]any{issueKey}, walkArgs(walk)...)...)
 }
 
-const mergeOfIssueQuery = `
+var mergeOfIssueQuery = `
 	select ` + mergedColumns + ` from pull_request_heads h
-	` + store.PullRequestMergeTargetJoin + `
+	` + walkSeed(2, 3, 4) + `
 	where h.issue_key = $1 and h.state = 'merged' and h.read_via is null
 	order by ` + NewestMergeFirst
 
-const mergeOfIssueWriterRead = storedHeadsWith + mergeOfIssueQuery
+var mergeOfIssueWriterRead = storedHeadsWith + mergeOfIssueQuery
 
-var mergeOfIssueAnsweredRead = "with recursive " + answeredHeadsRelation(2, "") + "\n" + mergeOfIssueQuery
+var mergeOfIssueAnsweredRead = "with recursive " + answeredHeadsRelation(5, "") + "\n" + mergeOfIssueQuery
 
 // MergeIn is MergeOfIssue for repoFull, a repository issueKey does not resolve to: every merged
 // pull request the issue's external links name there (linkedPullRequestTerms), newest merge
 // first. A repository the issue resolves to answers none. A pull request two links name is listed
 // once.
-func (a *Attributor) MergeIn(ctx context.Context, q store.Queryer, issueKey, repoFull string, answers HeadAnswers) ([]MergedPullRequest, error) {
-	return readMerged(ctx, q, answers, fmt.Sprintf("the merged pull requests %s links in %s", issueKey, repoFull),
-		mergeInWriterRead, mergeInAnsweredRead, issueKey, repoFull)
+func (a *Attributor) MergeIn(ctx context.Context, q store.Queryer, issueKey, repoFull string, walk store.RepositoryWalk, answers HeadAnswers) ([]MergedPullRequest, error) {
+	return readMerged(ctx, q, answers, walk, fmt.Sprintf("the merged pull requests %s links in %s", issueKey, repoFull),
+		mergeInWriterRead, mergeInAnsweredRead, append([]any{issueKey, repoFull}, walkArgs(walk)...)...)
 }
 
 var (
 	mergeInWriterRead   = "with recursive " + linkedPullRequestTerms() + ",\n\t" + storedHeadsRelation + "\n" + mergeInQuery
-	mergeInAnsweredRead = "with recursive " + linkedPullRequestTerms() + ",\n\t" + answeredHeadsRelation(3, "") + "\n" + mergeInQuery
+	mergeInAnsweredRead = "with recursive " + linkedPullRequestTerms() + ",\n\t" + answeredHeadsRelation(6, "") + "\n" + mergeInQuery
 )
 
-// LandingOf is every merged pull request of repo whose head was branch, newest merge first: the
-// pull requests that landed branch on the base each merged into. A reader that follows an
-// issue's merge on an integration branch to the default branch asks it of that branch, and takes
-// the newest one whose final head holds the merge it follows (api/results_merge.go). repo is
-// compared without case, as HeadStoredAt compares it, since a row an envelope wrote carries
-// GitHub's spelling; the branch is compared as it is, since a git branch name is case-sensitive.
-func LandingOf(ctx context.Context, q store.Queryer, repo, branch string, answers HeadAnswers) ([]MergedPullRequest, error) {
-	return readMerged(ctx, q, answers, fmt.Sprintf("the merged pull requests of %s from %s", repo, branch),
-		landingWriterRead, landingAnsweredRead, repo, branch)
+// LandingOf is every merged pull request whose head was branch, newest merge first, that walk takes
+// (store.WalkTakes): the pull requests that landed branch on the base each merged into. A reader that
+// follows an issue's merge on an integration branch to the default branch asks it of that branch, and
+// takes the newest one whose final head holds the merge it follows. A walk
+// that does not cross names takes a landing under its source's name, and one that crosses names takes
+// only a landing that carries the GitHub id it expects, under any name: a rename keeps a repository's
+// id. The names are compared without case, as HeadStoredAt compares them, since a row an envelope
+// wrote carries GitHub's spelling; the branch is compared as it is, since a git branch name is
+// case-sensitive. The rows are read through pull_request_heads_merged_head_ref and
+// pull_request_heads_merged_repository_head_ref.
+func LandingOf(ctx context.Context, q store.Queryer, walk store.RepositoryWalk, branch string, answers HeadAnswers) ([]MergedPullRequest, error) {
+	return readMerged(ctx, q, answers, walk, fmt.Sprintf("the merged pull requests of %s from %s", walk.Source, branch),
+		landingWriterRead, landingAnsweredRead, walk.Source, branch, walk.Expected, walk.Crossed)
 }
 
-const landingQuery = `
+var landingQuery = `
 	select ` + mergedColumns + ` from pull_request_heads h
-	` + store.PullRequestMergeTargetJoin + `
-	where lower(h.repo) = lower($1) and h.head_ref = $2 and h.state = 'merged'
+	` + walkSeed(1, 3, 4) + `
+	where ` + store.WalkFinds("h", "$1::text", "$3::bigint") + ` and h.head_ref = $2 and h.state = 'merged'
+		and ` + store.WalkTakes("h", "$1::text", "$3::bigint", "$4::boolean") + `
 	order by ` + NewestMergeFirst
 
-const landingWriterRead = storedHeadsWith + landingQuery
+var landingWriterRead = storedHeadsWith + landingQuery
 
-var landingAnsweredRead = "with recursive " + answeredHeadsRelation(3, "") + "\n" + landingQuery
+var landingAnsweredRead = "with recursive " + answeredHeadsRelation(5, "") + "\n" + landingQuery
 
 // MergedPullRequestOf is pull request number of repo as pull_request_heads stores it where it
-// merged, and false where no merged row of it is stored: the read a results read makes of a row
-// it has just refreshed (Attributor.RefreshPullRequestHead, which answers only whether the
-// refresh failed, and nothing where GitHub answered 404 and the row was stamped), to learn the
-// merge commit and the time of merge the refresh stored (api/results_merge.go). repo is compared
-// without case, as LandingOf compares it.
-func MergedPullRequestOf(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (MergedPullRequest, bool, error) {
-	merged, err := readMerged(ctx, q, answers, fmt.Sprintf("the merged pull request %s#%d", repo, number),
-		mergedPullRequestWriterRead, mergedPullRequestAnsweredRead, repo, number)
+// merged and walk takes its row (store.WalkTakes), with the pull requests it merged through as walk
+// takes them, and false where no such row is stored: the read a results read makes of a row it has
+// just refreshed (Attributor.RefreshPullRequestHead, which answers only whether the refresh failed,
+// and nothing where GitHub answered 404 and the row was stamped), to learn the merge commit and the
+// time of merge the refresh stored. A refresh can store a pull request of a
+// repository that later took the name, with another id or none, at the same name and number; a walk
+// that does not take that row reads no merge. A walk with no source takes the row as it is stored.
+// repo is compared without case, as LandingOf compares it.
+func MergedPullRequestOf(ctx context.Context, q store.Queryer, repo string, number int, walk store.RepositoryWalk, answers HeadAnswers) (MergedPullRequest, bool, error) {
+	merged, err := readMerged(ctx, q, answers, walk, fmt.Sprintf("the merged pull request %s#%d", repo, number),
+		mergedPullRequestWriterRead, mergedPullRequestAnsweredRead, append([]any{repo, number}, walkArgs(walk)...)...)
 	if err != nil || len(merged) == 0 {
 		return MergedPullRequest{}, false, err
 	}
 	return merged[0], true, nil
 }
 
-const mergedPullRequestOfQuery = `
+var mergedPullRequestOfQuery = `
 	select ` + mergedColumns + ` from pull_request_heads h
-	` + store.PullRequestMergeTargetJoin + `
-	where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'merged'`
+	` + walkSeed(3, 4, 5) + `
+	where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'merged' and ` + walkTakesRow(3, 4, 5)
 
-const mergedPullRequestWriterRead = storedHeadsWith + mergedPullRequestOfQuery
+var mergedPullRequestWriterRead = storedHeadsWith + mergedPullRequestOfQuery
 
-var mergedPullRequestAnsweredRead = "with recursive " + answeredHeadsRelation(3, "") + "\n" + mergedPullRequestOfQuery
+var mergedPullRequestAnsweredRead = "with recursive " + answeredHeadsRelation(6, "") + "\n" + mergedPullRequestOfQuery
 
 func WithoutContainedMerges(ctx context.Context, q store.Queryer, repo string, pulls []MergedPullRequest) ([]MergedPullRequest, error) {
 	if len(pulls) < 2 {
@@ -205,6 +262,9 @@ func WithoutContainedMerges(ctx context.Context, q store.Queryer, repo string, p
 	}), nil
 }
 
+// headForRefresh is the row of repo's pull request number as the request reads it, which a
+// read-only refresh lays on as the writer's refresh stamps the row (refreshStamp). It carries the
+// row's GitHub ids, so the stamp keeps them as the writer's stamp does, which writes neither.
 func headForRefresh(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (PullRequestHead, bool, error) {
 	var row pgx.Row
 	if answers.empty() {
@@ -215,7 +275,7 @@ func headForRefresh(ctx context.Context, q store.Queryer, repo string, number in
 	var head PullRequestHead
 	err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef,
 		&head.BaseRef, &head.State, &head.IssueKey, &head.EventAt, &head.MergeCommitSHA, &head.MergedAt,
-		&head.AttributionComplete)
+		&head.AttributionComplete, &head.PullRepositoryID, &head.PullRequestID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PullRequestHead{}, false, nil
 	}
@@ -227,7 +287,7 @@ func headForRefresh(ctx context.Context, q store.Queryer, repo string, number in
 
 const headForRefreshQuery = `
 	select repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at,
-		merge_commit_sha, merged_at, attribution_complete
+		merge_commit_sha, merged_at, attribution_complete, coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0)
 	from pull_request_heads where repo = $1 and number = $2`
 
 const headForRefreshWriterRead = storedHeadsWith + headForRefreshQuery

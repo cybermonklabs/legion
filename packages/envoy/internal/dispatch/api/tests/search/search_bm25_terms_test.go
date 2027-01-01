@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -338,7 +337,7 @@ func theReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T, lists
 	}
 	noFallback := strings.Replace(narrow, ", "+searchkit.SearchBM25TextScoreForTest(searchkit.SearchBM25IndexForTest)+")", ")", 1)
 	if lists == oneList {
-		noFallback = strings.ReplaceAll(narrow, core.SearchKeywordListCountedForTest, "select null::text[], null::int[], null::int")
+		noFallback = strings.ReplaceAll(narrow, searchkit.SearchKeywordListCountedForTest, "select null::text[], null::int[], null::int")
 	}
 	if noFallback == narrow {
 		t.Fatal("the narrow read names no text fallback after its counts score, so the control plants nothing")

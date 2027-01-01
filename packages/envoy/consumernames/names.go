@@ -124,12 +124,16 @@ func (s Selection) with(record Record, revision uint64) Selection {
 
 // CreateRequest is how Ensure makes a current that is missing. StartDoubted says that the start in the
 // record can be a number of another stream: then only a last floor of this stream comes before First, and
-// Lower still lowers it.
+// Lower still lowers it. Placed says that First knows the place, and that what the record and the store hold
+// is from before it.
 type CreateRequest struct {
 	Create       CreateFunc
 	First        func(ctx context.Context) (Start, error)
 	Lower        uint64
 	StartDoubted bool
+	Placed       bool
+
+	leavesReplace bool
 }
 
 const MaxConflicts = 16
@@ -168,6 +172,13 @@ func (n *Names) observeErr(op Operation, err error) {
 
 func (n *Names) Select(ctx context.Context, logical string) (Selection, error) {
 	return n.selectRecord(ctx, logical, CreateRequest{}, markMissing)
+}
+
+// SelectStanding is Select for a caller that may not create now, while a later call will. A replace whose
+// candidate the server does not hold stays open with the start that it saved, and the answer is the
+// current that it was to replace: a Select gives the replace up, and that start with it.
+func (n *Names) SelectStanding(ctx context.Context, logical string) (Selection, error) {
+	return n.selectRecord(ctx, logical, CreateRequest{leavesReplace: true}, markMissing)
 }
 
 func (n *Names) SelectExisting(ctx context.Context, logical string, create CreateFunc) (Selection, error) {
@@ -340,6 +351,9 @@ func (n *Names) foundNone(ctx context.Context) {
 }
 
 func (n *Names) missingStart(ctx context.Context, sel Selection, req CreateRequest) (Start, error) {
+	if req.Placed {
+		return req.First(ctx)
+	}
 	if req.StartDoubted {
 		start, known, err := n.lastFloorStart(ctx, sel.Record, sel.Record.Current)
 		switch {
@@ -393,6 +407,9 @@ func (n *Names) Ensure(ctx context.Context, logical string, req CreateRequest) (
 }
 
 func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) (Start, error) {
+	if req.Placed {
+		return req.First(ctx)
+	}
 	if sel.Exists && sel.Record.Start > 0 && !req.StartDoubted {
 		start := sel.Record.Start
 		if req.Lower > 0 && req.Lower < start {

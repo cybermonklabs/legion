@@ -1,9 +1,8 @@
+import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "@legion/contracts";
 import { type MutationKey, type QueryKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { askThreadQuery, whoAmIQuery } from "../../../api/queries";
-import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
 import { useSending } from "../../../hooks/useSending";
@@ -14,6 +13,7 @@ import { deliveryMode } from "../../conversation/delivery";
 import { DashboardAskBody } from "../../dashboard/DashboardAskBody";
 import { placeInView } from "../../doc/readers-place";
 import { threadMentionFailures } from "../../inbox/ThreadMentionFailures";
+import { type MessageAddress, MessageBox } from "../../issue-threads/MessageBox";
 import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-queries";
@@ -25,7 +25,6 @@ import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import { CommentBox, CommentEditBox } from "./CommentBox";
-import { type MessageAddress, MessageBox } from "./MessageBox";
 import { depthStyle, ENTRY_INDENT, EntryActs, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
@@ -277,6 +276,7 @@ export function OpenedRecord({
       onKeyDown={(event) => {
         if (event.key !== "Escape" || inputMethodKey(event)) return;
         if (!(event.target instanceof HTMLElement) || !takesText(event.target)) return;
+        if (!event.currentTarget.contains(event.target)) return;
         event.preventDefault();
         if (
           open?.kind === "reply" &&

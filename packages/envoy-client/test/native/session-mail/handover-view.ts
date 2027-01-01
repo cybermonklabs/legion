@@ -1,5 +1,6 @@
 import type { SessionPlace } from "@legion/contracts/envoy-native";
 import { passedFor } from "./fanout-log";
+import { isAnyGiven } from "./given-again";
 import { newestSeen, readFrom } from "./recovery-view";
 import type { ServiceState, SessionRecord, StoredList } from "./types";
 import { listInForce } from "./view";
@@ -44,6 +45,7 @@ export interface Inherited {
   readonly from: SessionPlace;
   readonly newest: bigint;
   readonly hasGaps: boolean;
+  readonly isGivenAgain: boolean;
   /** @internal Fan-out has passed each handover on the way, so nothing more comes into this mailbox. */
   readonly isPassed: boolean;
   /** @internal Until then the reader's own mail waits for what is still to come here. */
@@ -88,6 +90,7 @@ export function inheritedBy(state: ServiceState, reader: string, now: number): I
       isPassed &&
       hasPassed(own) &&
       record.gaps.length === 0 &&
+      !isAnyGiven(record) &&
       from.seq >= newest
     )
       return [];
@@ -98,6 +101,7 @@ export function inheritedBy(state: ServiceState, reader: string, now: number): I
         from,
         newest,
         hasGaps: record.gaps.length > 0,
+        isGivenAgain: isAnyGiven(record),
         isPassed,
         awaitedUntil: takenAt + INHERITED_WAIT_MS,
       },

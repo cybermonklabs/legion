@@ -1527,6 +1527,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			opts.DispatchURL, opts.Dispatch = brokerDispatchFor(tc.agentSecrets)
 			opts.AgentSecrets = tc.agentSecrets
 			opts.TestPostgres = true
+			opts.NativeNATSURLs = []string{"wss://a.example.com:443"}
 			opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 			opts.GitHubRepositoryCredential = taskRepositoryCredential
 			r, err := configure(opts)
@@ -1550,6 +1551,32 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 				unset = []string{"DISPATCH_URL"}
 			}
 			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned(), unset...)
+		})
+	}
+}
+
+func TestEachAgentOfAPodIsToldTheNativeNATSServersExactlyWhereTheyAreConfigured(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		urls []string
+		want string
+	}{
+		"configured":     {[]string{"wss://a.example.com:443", "wss://b.example.com:443"}, "wss://a.example.com:443,wss://b.example.com:443"},
+		"not configured": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := goldenOptions()
+			opts.NativeNATSURLs = tc.urls
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for role, spec := range map[string]runtime.SpawnSpec{"a worker": workerSpec(t), "a Claude Code worker": claudeWorkerSpec(t), "the controller": controllerSpec(t)} {
+				got, set := envOf(workerOf(t, r, spec))["ENVOY_NATIVE_NATS_URL"]
+				if got != tc.want || set != (tc.want != "") {
+					t.Errorf("%s is told ENVOY_NATIVE_NATS_URL=%q (set: %t), want %q", role, got, set, tc.want)
+				}
+			}
 		})
 	}
 }
@@ -1595,6 +1622,7 @@ func TestAPodIsToldTheIssueKeyItStampsItsCommitsWith(t *testing.T) {
 func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
+	opts.NativeNATSURLs = []string{"wss://a.example.com:443", "wss://b.example.com:443"}
 	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
 	opts.DispatchURL, opts.Dispatch = brokerDispatchFor(opts.AgentSecrets)
 	r, err := configure(opts)
@@ -2113,6 +2141,7 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
+	opts.NativeNATSURLs = []string{"wss://a.example.com:443"}
 	opts.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "anthropic"}
 	opts.TestPostgres = true
 	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
