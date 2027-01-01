@@ -201,7 +201,11 @@ async function whereIs(target: Locator): Promise<string> {
     const x = box.left + Math.min(24, box.width / 2);
     const y = box.top + Math.min(8, box.height / 2);
     const hit = document.elementFromPoint(x, y);
-    if (hit !== null && element.contains(hit)) return "in view";
+    const inText =
+      hit !== null &&
+      hit.contains(element) &&
+      hit.closest("[aria-label='Document editor']") !== null;
+    if (hit !== null && (element.contains(hit) || inText)) return "in view";
     if (hit === null) return `under nothing at ${Math.round(y)} px`;
     const owner = hit.closest("[aria-label], [data-testid], [role], header, nav, footer");
     const ownerName =
@@ -268,18 +272,31 @@ async function quoteTop(quote: Locator): Promise<number> {
   return quote.evaluate((element) => Math.round(element.getBoundingClientRect().top));
 }
 
-async function expectCommentLanded(page: Page, seeded: Seeded, control = false): Promise<string> {
+function commentAddress(seeded: Seeded): string {
+  const plan = buildIssuePath({ key: seeded.key, kind: "artifact", slug: seeded.planSlug });
+  return `${plan}?comment=${seeded.later}`;
+}
+
+async function expectCommentLanded(page: Page, seeded: Seeded, control = false): Promise<number> {
+  await expect
+    .poll(
+      () => {
+        const url = new URL(page.url());
+        return `${url.pathname}?comment=${url.searchParams.get("comment")}`;
+      },
+      { message: "o opened the second comment in the plan" }
+    )
+    .toBe(commentAddress(seeded));
   await expect(documentEditor(page), "the plan is the written document drawn").toContainText(
     PLAN_WORDS
   );
   const quote = markSpan(page, seeded.laterMark);
   const sheet = page.getByRole("dialog", { name: "Thread" });
-  const held = test.info().project.name === "iphone" ? /^(in view|under )/ : /^in view$/;
   await expect
     .poll(async () => ((await sheet.isVisible()) ? "the sheet" : await whereIs(quote)), {
       message: "the second comment's quote stands in view, or its sheet covers the plan",
     })
-    .toMatch(new RegExp(`^the sheet$|${held.source}`));
+    .toMatch(/^(the sheet|in view)$/);
   if (await sheet.isVisible()) {
     await expect(sheet, "the sheet shows the second comment").toContainText(SECOND_COMMENT);
     const under = await quoteTop(quote);
@@ -287,11 +304,21 @@ async function expectCommentLanded(page: Page, seeded: Seeded, control = false):
     await expect(sheet).toHaveCount(0);
     expect(await quoteTop(quote), "closing the sheet scrolled the plan").toBe(under);
   }
-  await sleep(1_000);
-  const where = await whereIs(quote);
-  console.log(`${test.info().project.name}: the second comment's quote lands ${where}`);
-  expect(where, "the second comment's quote a second after it landed").toMatch(held);
+  await expectInView(quote, "the second comment's quote");
+  const top = await quoteTop(quote);
   if (control) {
+    await quote.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const cover = document.createElement("div");
+      cover.setAttribute("data-planted-cover", "");
+      cover.style.cssText = `position:fixed;left:0;right:0;top:${box.top - 8}px;height:${box.height + 16}px;z-index:2147483647;background:white`;
+      document.body.append(cover);
+    });
+    expect(
+      await whereIs(quote),
+      "the check of the second quote passes under a planted cover"
+    ).not.toBe("in view");
+    await page.evaluate(() => document.querySelector("[data-planted-cover]")?.remove());
     await documentEditor(page)
       .getByText(FIRST_QUOTE)
       .first()
@@ -299,9 +326,9 @@ async function expectCommentLanded(page: Page, seeded: Seeded, control = false):
     expect(
       await whereIs(quote),
       "the check of the second quote passes with the first quote in view"
-    ).not.toMatch(held);
+    ).not.toBe("in view");
   }
-  return where.replace(/ at -?\d+ px$/, "");
+  return top;
 }
 
 for (const under of PAGES) {
@@ -456,7 +483,6 @@ for (const under of PAGES) {
     await focusOn(page, replyRowId(seeded.later));
     await page.keyboard.press("o");
     const viaO = await expectCommentLanded(page, seeded, true);
-    const commentAt = `${buildIssuePath({ key, kind: "artifact", slug: seeded.planSlug })}?comment=${seeded.later}`;
     await page.goBack();
     await expectAt(page, threads, "Back returned to the list from the plan");
     await expect(threadsRow(page, replyRowId(seeded.later))).toBeVisible();
@@ -473,10 +499,11 @@ for (const under of PAGES) {
     await page.keyboard.press("o");
     await expect(documentEditor(page)).toContainText(PLAN_WORDS);
 
-    await page.goto(commentAt);
+    await page.goto(commentAddress(seeded));
+    const direct = await expectCommentLanded(page, seeded);
     expect(
-      await expectCommentLanded(page, seeded),
-      "the comment's own link lands where o landed"
-    ).toBe(viaO);
+      Math.abs(direct - viaO),
+      `the comment's own link puts the quote at ${direct} px and o at ${viaO} px`
+    ).toBeLessThanOrEqual(2);
   });
 }
