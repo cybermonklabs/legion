@@ -976,7 +976,8 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 // squash once it ends, with that squash's first parent and tree (spec R6).
 //
 // Fails where the landing stores the lower layer's commit alone: the intent needs the parent and
-// the tree, so the landing owes no run on main.
+// the tree, so the landing owes no run on main. Fails too where the discard that ends the landing
+// writes no intent: the failure post comes before the discard, so it cannot write the intent itself.
 func TestALandingWhoseStackMergedInPartOwesTheMainBuildOfTheLowerLayer(t *testing.T) {
 	t.Parallel()
 	r, g := newLandingRig(t, 2, 3)
