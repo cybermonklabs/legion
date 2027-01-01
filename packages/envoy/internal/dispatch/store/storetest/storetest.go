@@ -1033,9 +1033,10 @@ func OpenFilled(t testing.TB, filled Filled) *store.Store {
 // for any session still ending when it copies the template. If Build returns an error or ends
 // its test, every later caller fails with the template's error.
 type Built struct {
-	Key   string
-	From  *Built
-	Build func(ctx context.Context, databaseURL string) error
+	Key      string
+	From     *Built
+	Build    func(ctx context.Context, databaseURL string) error
+	physical bool
 }
 
 // Template1 is the From of a Built whose template copies template1, an empty database, as
@@ -1046,6 +1047,12 @@ type Built struct {
 // never as the Built a test opens (OpenBuilt) or a TestMain makes (MainEagerBuilt, RunEagerBuilt):
 // it has no Build.
 var Template1 = &Built{Key: emptyTemplate}
+
+// PhysicalTemplate names a database already present in a restored PostgreSQL cluster.
+// Use it as a source for OpenBuilt or for another Built's From.
+func PhysicalTemplate(name string) Built {
+	return Built{Key: name, physical: true}
+}
 
 // OpenBuilt returns a store on a new database cloned from built's template and drops the clone
 // after t ends. Tests clone the state Build wrote instead of running the process again. It skips t
@@ -1149,6 +1156,9 @@ func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
 // it builds and makes nothing, and which no sweep drops. Any other From's template is the binary's
 // own, made first where no caller has, which no sweep drops either.
 func makeBuilt(built Built, end time.Time, bounded bool) (string, error) {
+	if built.physical {
+		return built.Key, nil
+	}
 	fromKey := openKey
 	var from string
 	var again func() (string, error)

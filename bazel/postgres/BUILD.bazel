@@ -264,6 +264,38 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+sh_binary(
+    name = "build_full_margin_templates",
+    testonly = True,
+    srcs = ["build-full-margin-templates.sh"],
+)
+
+_FULL_MARGIN_CLOCK = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate"
+
+_FULL_MARGIN_BUILDER = "//packages/envoy/cmd/dispatch:dispatch_full_margin_fixture_builder"
+
+postgres_snapshot(
+    name = "dispatch_full_margin_snapshot",
+    testonly = True,
+    base = ":dispatch_snapshot",
+    builder = ":build_full_margin_templates",
+    builder_args = ["$(location %s)" % label for label in [
+        _FULL_MARGIN_CLOCK,
+        _FULL_MARGIN_BUILDER,
+    ]],
+    builder_inputs = [
+        _FULL_MARGIN_CLOCK,
+        _FULL_MARGIN_BUILDER,
+    ],
+    builder_tools = [_FULL_MARGIN_BUILDER],
+)
+
+postgres_server(
+    name = "server_dispatch_full_margin",
+    snapshot = ":dispatch_full_margin_snapshot",
+    visibility = ["//visibility:public"],
+)
+
 postgres_server(
     name = "server_dispatch_cold_start",
     snapshot = ":dispatch_cold_start_snapshot",

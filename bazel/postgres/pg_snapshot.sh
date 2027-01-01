@@ -21,6 +21,7 @@ fail() { echo "pg_snapshot.sh: $*" >&2; tail -n 40 -- "$log" >&2; exit 1; }
 # Nothing here may write by the time of day or the machine's load: no background vacuum, no timed
 # checkpoint or log record, no parallel index build, and no hint bit that waits for a later flush.
 LD_PRELOAD=$clock RUNFILES_DIR=$PWD POSTGRES=$postgres LOCALE_CTYPE=$locale PORT=5432 TEST_TMPDIR=$work \
+  PG_SNAPSHOT_TAR=$tar \
   bash "$launcher" -c listen_addresses= -c unix_socket_directories="$work" \
   -c autovacuum=off -c checkpoint_timeout=1d -c max_wal_size=16GB -c wal_level=minimal -c max_wal_senders=0 \
   -c max_parallel_maintenance_workers=0 -c max_parallel_workers_per_gather=0 -c synchronous_commit=on \

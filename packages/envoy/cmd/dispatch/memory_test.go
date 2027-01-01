@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -938,11 +939,15 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 			documentIndexSlot <- struct{}{}
 		}
 	}
+	buildingFixture := part == fullMarginHeaviest && os.Getenv(fullMarginFixtureMode) == "build"
+	readFixture := part == fullMarginHeaviest && os.Getenv(fullMarginFixtureMode) == "restore"
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
-	for _, build := range selected {
+	for index, build := range selected {
 		t.Run(build.name, func(t *testing.T) {
-			t.Parallel()
+			if !buildingFixture {
+				t.Parallel()
+			}
 			if part == fullMarginDelimiters {
 				requireLiveUploadSettles(t)
 			}
@@ -954,8 +959,18 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
 			}
 			shape := admittedShape{name: build.name, markdown: markdown}
-			stored := fullMarginStoredCopy(t, shape, documentIndexSlot)
+			fixtureName := fmt.Sprintf("dispatch_full_margin_%d", index)
+			var stored memoryTemplate[string]
+			if readFixture {
+				stored = restoredFullMarginFixture(t, fixtureName, shape)
+			} else {
+				stored = fullMarginStoredCopy(t, shape, documentIndexSlot)
+			}
 			noMarginDB, artifactID := stored.open(t)
+			if buildingFixture {
+				saveFullMarginFixture(t, fixtureName, shape, noMarginDB, artifactID)
+				return
+			}
 			if documentIndexSlot == nil {
 				dispatchSlots.reserve(t, 2)
 			}

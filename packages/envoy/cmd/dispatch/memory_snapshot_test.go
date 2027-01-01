@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var seededMemoryIssue string
+const seededMemoryIssue = "MEM-1"
 
 var seededMemory = storetest.Built{
 	Key: "cmd/dispatch memory: project MEM and its issue",
@@ -52,7 +52,9 @@ var seededMemory = storetest.Built{
 		if err != nil {
 			return err
 		}
-		seededMemoryIssue = issue.Key
+		if issue.Key != seededMemoryIssue {
+			return fmt.Errorf("seed issue is %q, want %q", issue.Key, seededMemoryIssue)
+		}
 		return nil
 	},
 }
@@ -187,6 +189,7 @@ func createSeedIssue(handler http.Handler, body string) (createdIssue, error) {
 
 type memoryTemplate[T any] struct {
 	built storetest.Built
+	read  func(*testing.T, *store.Store) T
 }
 
 var memorySnapshotResults sync.Map
@@ -215,6 +218,9 @@ func memorySnapshotFromSeed[T any](t *testing.T, key string, build func(*testing
 func (s memoryTemplate[T]) open(t *testing.T) (*memoryHarness, T) {
 	t.Helper()
 	database := storetest.OpenBuilt(t, s.built)
+	if s.read != nil {
+		return harnessOn(database, true), s.read(t, database)
+	}
 	return harnessOn(database, s.built.From != nil), s.result(t)
 }
 
