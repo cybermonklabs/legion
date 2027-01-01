@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -90,8 +91,19 @@ var rehearsalSpecFaults = map[string]struct {
 	// is red without SecondRunBuild's second run (t-second-run-build), so the fault proves something
 	// only once that change is in.
 	"1b-flaky-fails-twice": {specTest1bFlaky, "", []string{"group-lands-whole"}},
-	// GitHub never answers CONFLICTING for #2, so the bot calls the merge of #2.
-	"1c-iv-no-conflict": {specTest1c, "iv-conflicting", []string{"no-merge-call-for-the-conflicting-member"}},
+	// GitHub's squash of #3 also writes a file that #3's staging commit does not, so the change main
+	// gets from #3's merge differs from #3's tested change. The assertion is red without the landing
+	// change (t-landing-wait (2)), where #3 does not merge within the rehearsal's bound, so the
+	// fault proves something only once that change is in.
+	"1c-iii-3-squash-differs": {specTest1c, "iii-unknown-405-twice", []string{"merge-3-holds-its-tested-change"}},
+	// Main does not move after #1's merge, so #2 has no git conflict with the current main, and the
+	// bot calls the merge of #2.
+	"1c-iv-no-conflict": {specTest1c, "iv-git-conflict", []string{"no-merge-call-for-the-conflicting-member", "member-2-leaves-before-any-merge-call"}},
+	// Main moves after #1's merge with a commit that conflicts with #2, so the git conflict is real
+	// besides GitHub's CONFLICTING, and #2 must leave before the call. The assertions are red
+	// without the landing change (t-landing-wait (3)), so the fault proves something only once that
+	// change is in.
+	"1c-iv-git-conflict-real": {specTest1c, "iv-github-conflicting-git-clean", []string{"merge-call-for-2-despite-githubs-conflicting", "member-2-merges"}},
 	// GitHub refuses each merge call of #2, so #2 does not land beside the silent #3.
 	"1d-refuse-2": {specTest1d, "", []string{"earlier-members-land-while-3-is-silent"}},
 	// GitHub's squashes hold the tested trees, so there is no difference to report. The assertion is
@@ -319,20 +331,26 @@ func TestMergeBotRehearsal1bFlakyStopsNothing(t *testing.T) {
 
 // specCase1c is one case of rehearsal 1c: GitHub answers answer for member's mergeable, from the
 // first read after #1 merged (afterFirst) or from before the group's build result, and refuses
-// member's first refuse merge calls with a 405.
+// member's first refuse merge calls with a 405. With conflict, main moves right after GitHub merged
+// #1, by a commit outside the bot that changes member's file another way, so member's tested head
+// has a real git conflict with the current main.
 type specCase1c struct {
 	name       string
 	member     int
 	answer     string
 	afterFirst bool
 	refuse     int
+	conflict   bool
 }
 
 // TestMergeBotRehearsal1cUnknownAndRefusedMerges is rehearsal 1c, plan task t-landing-wait (1) to
-// (4): for the next unit of a landing, UNKNOWN is a reason to wait a minute and then call the
-// merge; a 405 while UNKNOWN gets one more call a minute later; a second refusal makes the member
-// leave as not ready, with its reason on the pull request, in the log and on the linked issue, and
-// the rest staged again; CONFLICTING makes the member leave before any call; a later member's
+// (4) and (7): for the next unit of a landing, UNKNOWN is a reason to wait a minute and then call
+// the merge; a 405 while UNKNOWN gets one more call a minute later; a second refusal makes the
+// member leave as not ready, with its reason on the pull request, in the log and on the linked
+// issue, while the others merge from the same staging, each with its tested change, and nothing is
+// staged again. GitHub's CONFLICTING is no condition: git's own check against the current main
+// decides before each call, so CONFLICTING with a clean git result gets the merge call, and a real
+// git conflict makes the member leave before any call while the others merge. A later member's
 // UNKNOWN holds no earlier unit. The harness's fast setting does not shorten the minute waits.
 // Times come from the stand-in's record of GitHub calls.
 func TestMergeBotRehearsal1cUnknownAndRefusedMerges(t *testing.T) {
@@ -341,7 +359,11 @@ func TestMergeBotRehearsal1cUnknownAndRefusedMerges(t *testing.T) {
 		{name: "i-unknown", member: 2, answer: "UNKNOWN", afterFirst: true},
 		{name: "ii-unknown-405-once", member: 2, answer: "UNKNOWN", afterFirst: true, refuse: 1},
 		{name: "iii-unknown-405-twice", member: 2, answer: "UNKNOWN", afterFirst: true, refuse: specAlways},
-		{name: "iv-conflicting", member: 2, answer: "CONFLICTING", afterFirst: true},
+		// GitHub answers CONFLICTING for #2, but #2's tested head merges cleanly onto the current main.
+		{name: "iv-github-conflicting-git-clean", member: 2, answer: "CONFLICTING", afterFirst: true},
+		// #2's tested head has a real git conflict with the current main. GitHub still answers
+		// MERGEABLE, the stand-in's answer, as an answer read before main moved would.
+		{name: "iv-git-conflict", member: 2, afterFirst: true, conflict: true},
 		{name: "v-later-unknown", member: 3, answer: "UNKNOWN"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -354,13 +376,21 @@ func TestMergeBotRehearsal1cUnknownAndRefusedMerges(t *testing.T) {
 
 func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 	github := newSpecGitHub()
-	if c.afterFirst && fault == "" {
+	if c.afterFirst && c.answer != "" {
 		github.plant(c.member, c.answer, true)
 	}
 	if c.refuse > 0 {
 		github.refuseMerges(c.member, c.refuse)
 	}
-	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "rehearsal-1c-" + c.name, BuildService: true, GitHub: github.serve})
+	conflict := c.conflict && fault != "1c-iv-no-conflict" || fault == "1c-iv-git-conflict-real"
+	if conflict {
+		github.conflictAfter(1, c.member)
+	}
+	scenario := runtimeScenario{Name: "rehearsal-1c-" + c.name, BuildService: true, GitHub: github.serve}
+	if fault == "1c-iii-3-squash-differs" {
+		scenario.SquashTree = specSquashDiffers
+	}
+	h := startMergeBotRuntime(t, "land", scenario)
 	r := &specRun{h: h, github: github}
 	r.builds = &specBuilds{h: h, cause: 2, answered: map[string]bool{}, fails: specNeverFails}
 	check := "rehearsal-1c-" + c.name
@@ -381,7 +411,7 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 	}
 	head := r.pull(c.member).Head
 	var planted time.Time
-	if fault == "" {
+	if c.answer != "" {
 		r.wait(time.Minute, func() bool { return !github.servedAt(c.member).IsZero() })
 		if planted = github.servedAt(c.member); planted.IsZero() {
 			t.Fatalf("no GraphQL answer named #%d within a minute after #1 merged: the planted %s reached no read", c.member, c.answer)
@@ -431,16 +461,49 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 		h.expect("exactly-two-merge-calls", check, nil, len(r.puts(2)) == 2, r.puts(2))
 		h.expect("member-2-leaves-not-ready", check, nil, len(r.departuresWith(2, head, mergebot.LeftNotReady)) > 0, r.departures(2))
 		r.expectReason(check, 2, head, refusal, nil)
-		h.expect("rest-staged-again", check, nil, len(r.restaged(first, 3)) > 0, specSummary(h.stagings()))
+		r.expectNotStagedAgain(check, first, nil, 3)
 		h.expect("member-3-lands", check, nil, r.pull(3).Merged, r.pull(3))
+		r.expectTestedChange(check, first, 3, []string{"1c-iii-3-squash-differs"})
 		h.expect("member-2-not-merged", check, nil, !r.pull(2).Merged, r.pull(2))
-	case "iv-conflicting":
+	case "iv-github-conflicting-git-clean":
+		madeReal := []string{"1c-iv-git-conflict-real"}
+		r.wait(4*time.Minute, func() bool {
+			return r.pull(2).Merged && r.pull(3).Merged || len(r.departuresWith(2, head, "")) > 0 && r.pull(3).Merged
+		})
+		if conflict {
+			r.expectConflictPlanted(check, c.member)
+		}
+		h.expect("merge-call-for-2-despite-githubs-conflicting", check, madeReal, len(r.puts(2)) > 0,
+			map[string]any{"conflicting_served_at": planted, "merge_calls_of_2": r.puts(2), "departures_of_2": r.departures(2)})
+		h.expect("member-2-merges", check, madeReal, r.mergedAt(2, head), map[string]any{"pull": r.pull(2), "merge_calls_of_2": r.puts(2)})
+		p1, p2, p3 := r.pull(1), r.pull(2), r.pull(3)
+		h.expect("all-three-land", check, madeReal, p1.Merged && p2.Merged && p3.Merged, []runtimePull{p1, p2, p3})
+		r.expectNotStagedAgain(check, first, madeReal, 2, 3)
+	case "iv-git-conflict":
+		none := []string{"1c-iv-no-conflict"}
 		r.wait(4*time.Minute, func() bool { return r.pull(2).Merged || len(r.departuresWith(2, head, "")) > 0 && r.pull(3).Merged })
-		h.expect("no-merge-call-for-the-conflicting-member", check, []string{"1c-iv-no-conflict"}, len(r.puts(2)) == 0, r.puts(2))
-		h.expect("member-2-leaves", check, []string{"1c-iv-no-conflict"}, len(r.departuresWith(2, head, "")) > 0, r.departures(2))
-		r.expectReason(check, 2, head, []string{`conflict(s|ing)? with`, `\bconflicting\b`}, []string{"1c-iv-no-conflict"})
-		h.expect("rest-staged-again", check, []string{"1c-iv-no-conflict"}, len(r.restaged(first, 3)) > 0, specSummary(h.stagings()))
-		h.expect("member-3-lands", check, nil, r.pull(3).Merged, r.pull(3))
+		if conflict {
+			r.expectConflictPlanted(check, c.member)
+		}
+		// #1 merged (above), so the landing reached #2's turn: a call for #2 could have come.
+		h.expect("no-merge-call-for-the-conflicting-member", check, none, len(r.puts(2)) == 0,
+			map[string]any{"merge_calls_of_2": r.puts(2), "main_moved": github.conflictState(), "pull_1": r.pull(1)})
+		h.expect("member-2-leaves-before-any-merge-call", check, none, len(r.departuresWith(2, head, "")) > 0 && len(r.puts(2)) == 0,
+			map[string]any{"departures_of_2": r.departures(2), "merge_calls_of_2": r.puts(2)})
+		layers := r.layersAbove(2)
+		left := map[int][]string{}
+		for n := 1; n <= 3; n++ {
+			for _, l := range r.departuresWith(n, r.pull(n).Head, "") {
+				left[n] = append(left[n], l.Reason)
+			}
+		}
+		gone, want := slices.Sorted(maps.Keys(left)), slices.Sorted(slices.Values(append([]int{2}, layers...)))
+		h.expect("only-2-and-its-layers-leave", check, none, slices.Equal(gone, want),
+			map[string]any{"departures_at_the_tested_heads": left, "layers_above_2": layers})
+		r.expectReason(check, 2, head, specConflictWithMain, none)
+		p1, p3 := r.pull(1), r.pull(3)
+		h.expect("others-merge", check, nil, p1.Merged && p3.Merged, []runtimePull{p1, p3})
+		r.expectNotStagedAgain(check, first, nil, 1, 3)
 	default:
 		t.Fatalf("no assertions for case %s", c.name)
 	}
@@ -488,6 +551,172 @@ func (r *specRun) expectReason(check string, number int, head string, patterns, 
 	issue := fmt.Sprintf("ACME-%d", number)
 	h.expect("reason-on-the-linked-issue", check, controls, len(specMentioning(r.issueComments(issue), patterns...)) > 0,
 		map[string]any{"patterns": patterns, "comments": r.issueComments(issue)})
+}
+
+// specConflictWithMain matches a reason that names a git conflict with main. It does not match the
+// merge window's "conflicts with #2", which names a ready pull request of higher rank.
+var specConflictWithMain = []string{"conflict\\w*\\s+with\\s+(the\\s+)?(current\\s+)?`?main\\b", `\bmerge conflict\b`}
+
+// expectNotStagedAgain checks that nothing was staged again after first: no staging started after
+// it, and each of numbers merged by a merge call that names first's run (Train-Run), so from
+// first. A number with no merge call that GitHub took fails, and says so.
+func (r *specRun) expectNotStagedAgain(check string, first mergebot.Staging, controls []string, numbers ...int) {
+	h := r.h
+	var later []mergebot.Staging
+	for _, s := range h.stagings() {
+		if s.ID != first.ID && !s.StartedAt.Before(first.StartedAt) {
+			later = append(later, s)
+		}
+	}
+	ok, from := len(later) == 0, map[int]string{}
+	for _, n := range numbers {
+		took := ""
+		for _, call := range r.puts(n) {
+			if call.Status == http.StatusOK {
+				took = call.Body
+			}
+		}
+		switch {
+		case took == "":
+			from[n], ok = "no merge call that GitHub took", false
+		case !strings.Contains(took, first.ID.String()):
+			from[n], ok = "a merge call that does not name the first staging: "+took, false
+		default:
+			from[n] = "the first staging"
+		}
+	}
+	h.expect("others-not-staged-again", check, controls, ok,
+		map[string]any{"first_staging": first.ID.String(), "stagings_after_it": specSummary(later), "merged_from": from})
+}
+
+// expectTestedChange checks that the change main got from number's merge, its merge commit over
+// its parent, is the change that number's staging commit in s made over its parent: the same
+// paths, modes and blobs (git diff-tree). A side that cannot be read fails, and says which.
+func (r *specRun) expectTestedChange(check string, s mergebot.Staging, number int, controls []string) {
+	h := r.h
+	s = r.latest(s)
+	var merged, tested string
+	var unread []string
+	if p := r.pull(number); !p.Merged || p.MergeCommit == "" {
+		unread = append(unread, fmt.Sprintf("#%d has no merge commit: %+v", number, p))
+	} else if diff, err := h.bareGit("diff-tree", "-r", p.MergeCommit+"^", p.MergeCommit); err != nil {
+		unread = append(unread, fmt.Sprintf("the change of #%d's merge %s: %v", number, p.MergeCommit, err))
+	} else {
+		merged = diff
+	}
+	i := slices.IndexFunc(s.Members, func(m mergebot.Member) bool { return m.Number == number })
+	if i < 0 || i >= len(s.Commits) {
+		unread = append(unread, fmt.Sprintf("staging %s holds no staging commit of #%d: members %v, commits %v", s.ID, number, specNumbers(s), s.Commits))
+	} else if diff, err := h.bareGit("diff-tree", "-r", s.Commits[i]+"^", s.Commits[i]); err != nil {
+		unread = append(unread, fmt.Sprintf("the change of #%d's staging commit %s: %v", number, s.Commits[i], err))
+	} else {
+		tested = diff
+	}
+	if len(unread) == 0 && merged == "" {
+		unread = append(unread, fmt.Sprintf("#%d's merge changes nothing", number))
+	}
+	h.expect(fmt.Sprintf("merge-%d-holds-its-tested-change", number), check, controls, len(unread) == 0 && merged == tested,
+		map[string]any{"merged_change": merged, "tested_change": tested, "unread": unread})
+}
+
+// expectConflictPlanted checks the rehearsal's own instrument: main moved after #1's merge by a
+// commit that git cannot merge with number's tested head.
+func (r *specRun) expectConflictPlanted(check string, number int) {
+	state := r.github.conflictState()
+	r.h.expect(fmt.Sprintf("instrument-main-moved-to-a-conflict-with-%d", number), check, nil,
+		state.Number == number && state.Commit != "" && state.Conflicts && state.Err == "", state)
+}
+
+// specSquashDiffers is fault 1c-iii-3-squash-differs: GitHub's squash of #3 also writes a file
+// that no staging commit holds.
+func specSquashDiffers(h *mergeBotRuntime, p runtimePull, tree string) (string, error) {
+	if p.Number != 3 {
+		return tree, nil
+	}
+	listing, err := h.rehearsalGit("", "ls-tree", tree)
+	if err != nil {
+		return "", err
+	}
+	blob, err := h.rehearsalGit("GitHub wrote a file that #3's staging commit does not hold.\n", "hash-object", "-w", "--stdin")
+	if err != nil {
+		return "", err
+	}
+	var entries []string
+	for line := range strings.Lines(listing) {
+		if line = strings.TrimSuffix(line, "\n"); line != "" {
+			entries = append(entries, line)
+		}
+	}
+	entries = append(entries, "100644 blob "+strings.TrimSpace(blob)+"\tspec-squash-differs.txt")
+	differs, err := h.rehearsalGit(strings.Join(entries, "\n")+"\n", "mktree")
+	return strings.TrimSpace(differs), err
+}
+
+// specMoveMain moves main by a commit outside the bot that writes other text into the file that
+// number changes, and publishes GitHub's push event of main. It gives the commit and whether git
+// finds a conflict between it and number's tested head.
+func specMoveMain(h *mergeBotRuntime, number int) (string, bool, error) {
+	h.mu.Lock()
+	head := h.pulls[number-1].Head
+	h.mu.Unlock()
+	file := h.pullFile(number)
+	dir, name := path.Split(file)
+	dir = strings.TrimSuffix(dir, "/")
+	if dir == "" || strings.Contains(dir, "/") {
+		return "", false, fmt.Errorf("the conflict writes a file one directory deep, not %s", file)
+	}
+	main, err := h.bareGit("rev-parse", "refs/heads/main")
+	if err != nil {
+		return "", false, fmt.Errorf("read main: %w", err)
+	}
+	blob, err := h.rehearsalGit("changed outside the merge bot\n", "hash-object", "-w", "--stdin")
+	if err != nil {
+		return "", false, err
+	}
+	sub, err := specReplaceEntry(h, main+":"+dir, "100644 blob "+strings.TrimSpace(blob)+"\t"+name, name)
+	if err != nil {
+		return "", false, err
+	}
+	root, err := specReplaceEntry(h, main, "040000 tree "+sub+"\t"+dir, dir)
+	if err != nil {
+		return "", false, err
+	}
+	commit, err := h.bareGit("commit-tree", root, "-p", main, "-m", "Change "+file+" outside the merge bot")
+	if err != nil {
+		return "", false, fmt.Errorf("write the commit outside the bot: %w", err)
+	}
+	if _, err := h.bareGit("update-ref", "refs/heads/main", commit, main); err != nil {
+		return "", false, fmt.Errorf("move main to %s: %w", commit, err)
+	}
+	repo := map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
+	h.publish("push", map[string]any{"ref": "refs/heads/main", "before": main, "after": commit, "repository": repo})
+	_, conflict := h.bareGit("merge-tree", "--write-tree", commit, head)
+	return commit, conflict != nil, nil
+}
+
+// specReplaceEntry writes the tree that treeish holds, with its entry named name replaced by entry.
+func specReplaceEntry(h *mergeBotRuntime, treeish, entry, name string) (string, error) {
+	listing, err := h.rehearsalGit("", "ls-tree", treeish)
+	if err != nil {
+		return "", err
+	}
+	var entries []string
+	found := false
+	for line := range strings.Lines(listing) {
+		line = strings.TrimSuffix(line, "\n")
+		if line == "" {
+			continue
+		}
+		if strings.HasSuffix(line, "\t"+name) {
+			line, found = entry, true
+		}
+		entries = append(entries, line)
+	}
+	if !found {
+		return "", fmt.Errorf("%s holds no entry %s", treeish, name)
+	}
+	tree, err := h.rehearsalGit(strings.Join(entries, "\n")+"\n", "mktree")
+	return strings.TrimSpace(tree), err
 }
 
 // TestMergeBotRehearsal1dSilentMemberWarnsAndPages is rehearsal 1d, spec R6 and plan task
@@ -698,8 +927,9 @@ func TestMergeBotRehearsal1aTreeDriftReported(t *testing.T) {
 
 // specGitHub plants the rehearsals' GitHub faults through runtimeScenario.GitHub: a mergeable answer
 // of one member in GraphQL (from the first read after #1 merged, or at once), 405s for a member's
-// merge calls, a 502 for each REST read of a silent member, and the pull request comments that the
-// stand-in does not model.
+// merge calls, a 502 for each REST read of a silent member, a move of main right after one merge
+// that gives a member a real git conflict, and the pull request comments that the stand-in does
+// not model.
 type specGitHub struct {
 	mu          sync.Mutex
 	plants      map[int]specPlant
@@ -708,8 +938,21 @@ type specGitHub struct {
 	refused     map[int]int
 	silent      map[int]bool
 	silenced    map[int]time.Time
+	conflict    *specConflict
 	comments    []specComment
 	nextComment int64
+}
+
+// specConflict is a planned move of main: right after GitHub merged After, a commit outside the bot
+// changes Number's file, and git then finds a conflict (Conflicts) between Number's tested head and
+// main at Commit.
+type specConflict struct {
+	After, Number int
+	Commit        string
+	Conflicts     bool
+	At            time.Time
+	Err           string
+	tried         bool
 }
 
 type specPlant struct {
@@ -726,6 +969,45 @@ type specComment struct {
 func newSpecGitHub() *specGitHub {
 	return &specGitHub{plants: map[int]specPlant{}, served: map[int]time.Time{}, refuse: map[int]int{}, refused: map[int]int{},
 		silent: map[int]bool{}, silenced: map[int]time.Time{}}
+}
+
+// conflictAfter plans the move of main that gives number a real git conflict right after GitHub
+// merged after.
+func (g *specGitHub) conflictAfter(after, number int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.conflict = &specConflict{After: after, Number: number}
+}
+
+// conflictState is the planned move of main as it is now; zero when none is planned.
+func (g *specGitHub) conflictState() specConflict {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.conflict == nil {
+		return specConflict{}
+	}
+	return *g.conflict
+}
+
+// moveMainAfter makes the planned move of main, once, right after GitHub merged merged.
+func (g *specGitHub) moveMainAfter(h *mergeBotRuntime, merged int) {
+	g.mu.Lock()
+	c := g.conflict
+	due := c != nil && c.After == merged && !c.tried
+	if due {
+		c.tried = true
+	}
+	g.mu.Unlock()
+	if !due {
+		return
+	}
+	commit, conflicts, err := specMoveMain(h, c.Number)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	c.Commit, c.Conflicts, c.At = commit, conflicts, time.Now().UTC()
+	if err != nil {
+		c.Err = err.Error()
+	}
 }
 
 func (g *specGitHub) plant(number int, answer string, afterFirst bool) {
@@ -781,6 +1063,10 @@ func (g *specGitHub) serve(h *mergeBotRuntime, r *http.Request, body []byte, nex
 		}
 	}
 	status, answer := next()
+	if number, sub, ok := specPullPath(path); ok && r.Method == http.MethodPut && sub == "merge" && status == http.StatusOK {
+		// Before GitHub's answer reaches the bot, so main has moved when the bot goes on.
+		g.moveMainAfter(h, number)
+	}
 	switch {
 	case status == 0 && strings.HasPrefix(path, runtimeRepoPath+"/issues/"):
 		return g.issueAnswer(r, body)
