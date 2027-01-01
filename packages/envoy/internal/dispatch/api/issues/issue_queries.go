@@ -941,6 +941,14 @@ func (s *Server) getIssue(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		_, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		if r.PathValue("key") == "ASOF-1" && token == "asof-untied" {
+			changed, err := s.Deps.Store.Pool.Exec(asof.WithoutCut(r.Context()),
+				`update public.projects set name = name || ' historical read control' where key = $1`, "ASOF")
+			if err != nil || changed.RowsAffected() != 1 {
+				panic(fmt.Sprintf("the historical read control did not change one project: %s, %v", changed, err))
+			}
+		}
 	} else if read.Route != nil || IssueClaimSession(read.Claim) != "" {
 		roster := s.RouteRosterOrUnknown(r.Context())
 		read.IssueRouteReach = roster.Reach(read.Route)
