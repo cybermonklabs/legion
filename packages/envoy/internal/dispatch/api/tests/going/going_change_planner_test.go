@@ -1192,7 +1192,7 @@ func TestANameThePlannerReadIsReadByWhereItStoodAndWhenItsReaderSawIt(t *testing
 	}
 }
 
-func TestABlockerOrAListedProjectItsReaderCouldSeeNeitherBeforeNorAfterTheReadIsOnlyAMention(t *testing.T) {
+func TestABlockerOrAListedProjectItsReaderCouldSeeNeitherBeforeNorAfterTheReadIsNotNamedToTheRun(t *testing.T) {
 	t.Parallel()
 	for _, seen := range []bool{false, true} {
 		t.Run(fmt.Sprintf("she sees VAULT while the planner reads %t", seen), func(t *testing.T) {
@@ -1235,24 +1235,28 @@ func TestABlockerOrAListedProjectItsReaderCouldSeeNeitherBeforeNorAfterTheReadIs
 				}
 				eachAnswerString(decoded, "", func(field, value string) {
 					if strings.Contains(value, private) {
-						t.Logf("GET %s names %s, which alice cannot see, in %q", read.path, private, field)
-						if !core.GoingAnswerReferenceForTest(field) && !core.GoingAnswerTextForTest(field) {
-							t.Errorf("GET %s names %s, which alice cannot see, in %q, which is neither a reference nor a text field", read.path, private, field)
-						}
+						t.Errorf("GET %s names %s, which alice cannot see, in %q", read.path, private, field)
 					}
 				})
 			}
-			words := waiting + " waits on " + private
-			if err := work.Reply(ctx, words); err != nil {
-				t.Fatal(err)
+			plain, named := waiting+" waits on an issue that you cannot see", waiting+" waits on "+private
+			for _, words := range []string{plain, named} {
+				if err := work.Reply(ctx, words); err != nil {
+					t.Fatal(err)
+				}
 			}
 			endPlanned(t, planner, run, agentwire.StateDone)
 			if seen {
 				w.LeaveVault(t, private)
 			}
-			if _, said := runTells(t, w, path, true); strings.Contains(said, words) == seen {
-				t.Errorf("a run that read %s and %s, whose blocker and parent %s alice could see while it read them %t, tells her %s; want %q shown %t",
-					waiting, under, private, seen, said, words, !seen)
+			_, said := runTells(t, w, path, true)
+			if strings.Contains(said, named) {
+				t.Errorf("a run that read %s and %s, whose blocker and parent %s alice could see while it read them %t, tells her %s; want %q withheld",
+					waiting, under, private, seen, said, named)
+			}
+			if !seen && !strings.Contains(said, plain) {
+				t.Errorf("a run that read %s and %s, whose blocker and parent %s alice never saw, tells her %s; want %q shown",
+					waiting, under, private, said, plain)
 			}
 		})
 	}

@@ -277,14 +277,16 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	}
 	var queued int
 	var followed bool
+	var saved string
 	// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
 	// this also holds if two start transactions began in a different order than they locked.
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksGoingRunLimits, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select (select count(*) from going_runs where author_login = $1 and state = 'queued'),
 			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid),
-			  case when $3::boolean then `+access.ResolveArgumentSQL("$4")+` end
-		`, login, run.Continues, about, credential).Scan(&queued, &followed, &sees)
+			  case when $3::boolean then `+access.ResolveArgumentSQL("$4")+` end,
+			  `+savedModeSQL("$1")+`
+		`, login, run.Continues, about, credential).Scan(&queued, &followed, &sees, &saved)
 	}); err != nil {
 		return Run{}, fmt.Errorf("check the limits on the person's runs: %w", err)
 	}
@@ -324,10 +326,6 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		run.Mode = continuedMode
 	}
 	if run.Mode == "" {
-		saved, err := SavedMode(ctx, tx, model.CanonicalLogin(run.Asker.ID))
-		if err != nil {
-			return Run{}, err
-		}
 		run.Mode = saved
 	}
 

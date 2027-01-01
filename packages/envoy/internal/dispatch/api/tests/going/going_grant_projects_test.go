@@ -4,6 +4,7 @@ package going_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -84,11 +85,12 @@ func TestARunOnAPersonalTokenReadsWhatTheTokenReads(t *testing.T) {
 
 func TestAPlanThatClearsAPriorityIsJudgedWithTheParentThatStays(t *testing.T) {
 	t.Parallel()
-	w := testserver.NewCommandWitness(t)
+	w, _ := testserver.NewAutoReviewWitness(t, map[string]string{"row_0": "yes"})
 	hidden := testserver.CreateTestIssue(t, w.Alice, "VAULT", "At once, in a private project")
 	seen := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "At once, in a public project")
 	apitest.SeedExec(t, w.Db, "give both issues the priority zero", `update issues set priority = 0`)
 	apitest.SeedExec(t, w.Db, "make VAULT private", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, apitest.CommandWitnessAlice)
+	w.SaveMode(t, w.Bob, goingrun.ModeAutoReview)
 	token := apitest.MintPersonalToken(t, w.Bob, "", "a token without p0", []string{model.ScopePerson}).Token
 	for _, row := range []struct {
 		title   string
@@ -105,26 +107,19 @@ func TestAPlanThatClearsAPriorityIsJudgedWithTheParentThatStays(t *testing.T) {
 	} {
 		issue := apitest.CreatedIssue(t, row.title, apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": apitest.CommandWitnessProject, "title": row.title, "parent": row.parent, "priority": 2, "force": true}, "")).Key
-		run, client, err := proposeChange(t, w, token, apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, row.fields))
-		if err != nil {
-			t.Fatalf("%s: propose the plan: %v", row.title, err)
+		r := w.ProposeReviewedByToken(t, token, "clear the priority of "+issue,
+			apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, row.fields))
+		if released := r.Released(); !slices.Equal(released, []int{0}) {
+			t.Fatalf("%s: Auto-review released rows %v, want the change, which the token's own credential writes", row.title, released)
 		}
-		path := apitest.CommandBarRuns + "/" + run
-		read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
-		apitest.RequireTaken(t, "read the plan", read, http.StatusOK)
-		plan := apitest.DecodeBody[goingplan.Plan](t, read)
-		apitest.RequireTaken(t, "approve the plan", apitest.DispatchRequest(t, w.Bob, http.MethodPut, path+"/plan-review", map[string]any{
-			"decision": "approve", "plan": plan.Number, "version": plan.Version, "rows": []apitest.CommandTick{{Row: 0, Tick: true}},
-		}, ""), http.StatusOK)
-		claimed, step := apitest.ClaimCommandRows(t, client, run, []int{0})
-		write := claimed.Rows[0]
-		answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: claimed.ID, LeaseToken: claimed.LeaseToken,
-			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &write.PlanRow, Tool: write.Tool, Arguments: write.Arguments})
+		write := r.Answer.Run[0]
+		answer, err := r.Client.Call(t.Context(), agentwire.CallRequest{Run: r.Request.Run, LeaseToken: r.Request.LeaseToken,
+			Step: 2, Call: 1, Kind: agentwire.KindRoute, Row: &write.PlanRow, Tool: write.Tool, Arguments: write.Arguments})
 		refused := answer.Status == http.StatusForbidden && strings.Contains(string(answer.Body), apicode.OAuthScopeRequired.Name())
 		if err != nil || refused != row.refused || !row.refused && (answer.Status < 200 || answer.Status >= 300) {
-			t.Errorf("%s: the approved row answers %d %s (%v), want it refused for the p0 scope: %t", row.title, answer.Status, answer.Body, err, row.refused)
+			t.Errorf("%s: the released row answers %d %s (%v), want it refused for the p0 scope: %t", row.title, answer.Status, answer.Body, err, row.refused)
 		}
-		apitest.RequireTaken(t, "stop the run", apitest.DispatchRequest(t, w.Bob, http.MethodPut, apitest.CommandBarRuns+"/"+run+"/state",
+		apitest.RequireTaken(t, "stop the run", apitest.DispatchRequest(t, w.Bob, http.MethodPut, r.Path+"/state",
 			map[string]string{"state": "stopped"}, ""), http.StatusOK)
 	}
 }

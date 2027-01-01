@@ -51,6 +51,10 @@ type Request struct {
 	// Credential is required: the authenticated actor facts encoded by access.CredentialArgument.
 	// Each statement resolves project access from these facts in its own database snapshot.
 	Credential []byte
+	// AtOwnSignIn and Writer are access.AtOwnSignIn and access.WriterMark of the credential that reads. A plan
+	// entry is kept only where its run may be read with them and Credential (goingrun.WaitingPlansOf).
+	AtOwnSignIn bool
+	Writer      string
 	// State is StateInbox or StateUnread. It narrows the thread and agent entries; every ask
 	// entry and every plan entry is kept.
 	State string
