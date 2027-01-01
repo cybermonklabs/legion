@@ -177,13 +177,19 @@ func ParseCheckWait(raw string) (time.Duration, error) {
 	return wait, nil
 }
 
-// checkWaits is how long the bot waits in all for a listed check to end: the deployment's wait
-// (CheckWait), twice.
-func (b *Bot) checkWaits() time.Duration {
+// checkWait is the deployment's wait for a listed check to end (Bot.CheckWait), CheckWait where
+// that is zero.
+func (b *Bot) checkWait() time.Duration {
 	if b.CheckWait > 0 {
-		return 2 * b.CheckWait
+		return b.CheckWait
 	}
-	return 2 * CheckWait
+	return CheckWait
+}
+
+// checkWaits is how long the bot waits in all for a listed check to end: the deployment's wait
+// (checkWait), twice.
+func (b *Bot) checkWaits() time.Duration {
+	return 2 * b.checkWait()
 }
 
 // checksJudgement is what the checks of a staging's list at its commit say (spec R21). Failed holds

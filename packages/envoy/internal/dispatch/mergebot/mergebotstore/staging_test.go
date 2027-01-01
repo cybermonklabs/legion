@@ -352,6 +352,23 @@ func TestObserveCancelsKeepsTheCheckWaitOfThePushsFirstLostWork(t *testing.T) {
 	}
 }
 
+// Lost work with no check wait would read as a push given up at once, so the store refuses it and
+// stores nothing; the same lost work under a wait is stored.
+func TestObserveCancelsRefusesLostWorkWithNoCheckWait(t *testing.T) {
+	t.Parallel()
+	s, p, g := pushStaging(t)
+	if _, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"a shard"}, nil, mergebot.PushRunsAgain, 0); ok || err == nil {
+		t.Fatalf("lost work with no check wait = %v, %v; want a refusal", ok, err)
+	}
+	var rows int
+	if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("cancel rows after the refusal = %d, %v; want none", rows, err)
+	}
+	if _, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"a shard"}, nil, mergebot.PushRunsAgain, time.Minute); !ok || err != nil {
+		t.Fatalf("control: the same lost work under a wait = %v, %v", ok, err)
+	}
+}
+
 // A pod of the release before this one stores lost work with its own insert, with no reason and no
 // names, so a push can hold its row beside the recovery a pod of this release stored. The recovery
 // as the staging read gives it is the push's recovery, with the reason it stored, and a call with

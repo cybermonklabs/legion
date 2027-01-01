@@ -32,7 +32,8 @@ const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
  'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
  'CancelReason',coalesce(p.cancel_reason,(select 'outside_cancel' from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n limit 1)),
- 'CancelNamed',p.cancel_named_pull_requests`
+ 'CancelNamed',p.cancel_named_pull_requests,
+ 'CancelCheckWait',(extract(epoch from p.cancel_check_wait)*1000000000)::bigint`
 const stagingSelectSuffix = `) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from
@@ -336,13 +337,18 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // it, and answers how often each work of the staging was lost. The first lost work stored for a
 // push is its recovery: a call with other works, names or reason, as from a pod that read the push
 // before that store, stores nothing and answers false, so the caller reads the stored recovery.
-// The reason and names are the push's own, stored once with that first lost work. Lost work that
-// an earlier build stored has neither: its reason reads as an outside cancel's, and its names as
-// not known.
+// The reason and names are the push's own, stored once with that first lost work, as is checkWait,
+// the wait for a listed check that the bot was under (mergebot.Bot.CheckWait, above zero): a call
+// that resumes the recovery keeps the first wait, whatever wait it passes. Lost work that an
+// earlier build stored has none of the three: its reason reads as an outside cancel's, its names as
+// not known, and its wait as none.
 // A push with a stored timeout has a result, so a call for it stores nothing and answers false,
 // unless a pod of an earlier build, which reads no timeout, stored lost work for it: the caller then
 // goes on with that lost work, which a stop before the next push would otherwise leave standing.
 func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, checkWait time.Duration) (map[string]int, bool, error) {
+	if checkWait <= 0 {
+		return nil, false, errors.New("lost work needs the check wait it was given up under")
+	}
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
 	var counts map[string]int
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
@@ -364,7 +370,7 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 			return false, err
 		}
 		if len(stored) == 0 {
-			if _, err := tx.Exec(ctx, `update merge_bot_staging_pushes set cancel_reason=$4,cancel_named_pull_requests=$5::integer[] where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named); err != nil {
+			if _, err := tx.Exec(ctx, `update merge_bot_staging_pushes set cancel_reason=$4,cancel_named_pull_requests=$5::integer[],cancel_check_wait=$6 where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named, checkWait); err != nil {
 				return false, err
 			}
 		}
