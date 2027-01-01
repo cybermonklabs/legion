@@ -145,6 +145,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":calls"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

@@ -175,6 +175,7 @@ go_test(
         "//tests/models:stall_notice_envoy",  # keep
     ],
     embed = [":mergestate"],
+    shards = 1,  # keep
     shared_inner = True,  # The model supplies its own selector.
     deps = [
         "//packages/envoy/clock",

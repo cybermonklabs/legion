@@ -179,7 +179,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     starts, loaded into its Docker before it runs (bazel/sh/defs.bzl says what the tag gives a
     test). race_memory_limit_kb, a memory cap in kB, wraps it too (the module docstring).
 
-    shards, a count of 2 or more, splits the inner's tests into that many public tests of one inner,
+    shards, a count of 1 or more, splits the inner's tests into that many public tests of one inner,
     compiled and linked once: `<name>_shard_<n>` runs shard n, from 1, each through
     wrapper.sh --shard, which hands rules_go's test main its shard (TEST_SHARD_INDEX and
     TEST_TOTAL_SHARDS), so the binary runs the tests whose place in its list falls to that shard.
@@ -189,7 +189,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     is the suite of everything made from the test: its shards, and each go_test_part and
     go_tagged_test of it, which hold the tests that its own args skip. The tag `part-of:<name>` puts
     a target there (part_of, bazel/go/test_pipeline.bzl). The `of` of go_test_part and
-    go_tagged_test names the test `name`, with or without shards.
+    go_tagged_test names the test `name`, which must have shards: 1 where one target runs its tests.
 
     control_sources = True lets a go_control_run_test (bazel/controls.bzl) whose library is this
     test patch its srcs and embedsrcs, as one whose library is a go_library patches the library's;
@@ -285,9 +285,9 @@ def model_go_case_cap(name, case_caps):
 
 def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None, case_caps = None):
     """Declare one public test, or with shards one a shard; its inner Go test is never independently selected."""
-    if shards != None and (type(shards) != "int" or shards < 2):
-        fail("%s: shards is the count of the test's shards, a whole number of 2 or more, not %r" % (name, shards))
-    if shards != None and "shard_count" in attrs:
+    if shards != None and (type(shards) != "int" or shards < 1):
+        fail("%s: shards is the count of the test's shards, a whole number of 1 or more, not %r" % (name, shards))
+    if (shards or 1) > 1 and "shard_count" in attrs:
         fail("%s: give it shards or shard_count, not both: Bazel would shard each of its shards again" % name)
     docker_images_check("go_test " + _label(name), tags, images, env = attrs.get("env", {}))
     env, env_inherit = _test_service_env(
@@ -321,7 +321,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         data = merge_data(data, native.glob(["*_test.go"], exclude = [".*_test.go"], allow_empty = True))
     inner = name + "_inner"
 
-    keep_inner_args = keep_inner_args and not shards
+    keep_inner_args = keep_inner_args and (shards or 1) == 1
     _go_test_binary(name = inner, data = data, tags = ["ci-inner"], testonly = True, **(attrs if keep_inner_args else {key: value for key, value in attrs.items() if key != "args"}))
 
     public_tests(name, inner, list(attrs.get("args", [])), data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps)
@@ -568,7 +568,8 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
     """Compile `of`'s test sources and dependencies with the selected build tag.
 
     A Bazel test wrapper holds the executable in its data and owns the run. One in `of`'s package
-    takes the tags part_of(of), so that the suite `of` holds it.
+    takes the tags part_of(of), which the executable has too, so that the suite `of` holds it. An
+    executable with a visibility has its wrapper in another package, where that suite does not reach.
     A standalone fixture instead runs through its caller, such as the skill-scenario rig.
 
     Args:
@@ -594,7 +595,7 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
         gc_goopts = build.get("gc_goopts", []),
         gotags = _module_gotags([tag]),
         target_compatible_with = build.get("target_compatible_with", []),
-        tags = [] if standalone else ["ci-inner"],
+        tags = [] if standalone else ["ci-inner"] + ([] if visibility else part_of(of)),
         testonly = True,
         visibility = visibility,
     )
