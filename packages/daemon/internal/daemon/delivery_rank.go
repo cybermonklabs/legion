@@ -257,7 +257,7 @@ func (w *workflowRuntime) applyReadRankFact(ctx, judged context.Context, read bo
 
 // readRankWorkflows reads Dispatch's workflow answers for a rank pass within rankWorkflowReadBound.
 func (w *workflowRuntime) readRankWorkflows(ctx context.Context) (context.Context, error) {
-	reads, cancel := w.rankReadClock().WithTimeout(ctx, rankWorkflowReadBound)
+	reads, cancel := context.WithCancel(ctx) // CONTROL: no bound
 	defer cancel()
 	return w.readOwedTaskAdmissionBy(ctx, reads)
 }

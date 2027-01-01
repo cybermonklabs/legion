@@ -566,7 +566,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	// read has its own bound, so they take no part of the time a recovery's publication has: that
 	// time starts again once they end. They take in the listing too, since a recovery's staged
 	// listing can show an issue the mirror publishes only in the transaction below.
-	read, err := w.readOwedTaskAdmission(parent, listed...)
+	read, err := w.readOwedTaskAdmission(parent) // CONTROL: the listing is not read
 	if err != nil {
 		return nil, nil, err
 	}
