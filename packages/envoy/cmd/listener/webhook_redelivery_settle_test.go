@@ -212,3 +212,16 @@ func TestTheListenerSettlesARedeliveryItsRouteAccepts(t *testing.T) {
 		}
 	}
 }
+
+// githubWebhookSecret is the webhook secret githubWebhookEnv gives the listener, which signs the
+// deliveries the test posts.
+func githubWebhookSecret(t testing.TB) string {
+	t.Helper()
+	for _, setting := range githubWebhookEnv {
+		if value, ok := strings.CutPrefix(setting, "ENVOY_GITHUB_WEBHOOK_SECRET="); ok {
+			return value
+		}
+	}
+	t.Fatal("githubWebhookEnv names no ENVOY_GITHUB_WEBHOOK_SECRET")
+	return ""
+}

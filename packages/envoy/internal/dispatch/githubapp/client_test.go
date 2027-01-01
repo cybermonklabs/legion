@@ -1248,7 +1248,7 @@ func TestAnErrorThatALoopGivesUpOnTellsItsKind(t *testing.T) {
 		{&StatusError{Status: http.StatusForbidden}, githubreads.Refused},
 		{&StatusError{Status: http.StatusBadGateway}, githubreads.NoAnswer},
 		{&StatusError{Status: http.StatusFound}, ""},
-		{&ResponseReadError{Status: http.StatusUnprocessableEntity, err: io.ErrUnexpectedEOF}, githubreads.Refused},
+		{&ResponseReadError{Status: http.StatusUnprocessableEntity, causes: [2]error{io.ErrUnexpectedEOF}}, githubreads.Refused},
 		{&RateLimitError{Status: http.StatusForbidden}, githubreads.RateLimited},
 		{&mintRefusedError{status: http.StatusForbidden}, githubreads.Refused},
 		{&NoFileError{}, githubreads.NotFound},
