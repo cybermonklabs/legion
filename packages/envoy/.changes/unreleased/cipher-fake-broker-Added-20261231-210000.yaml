@@ -10,11 +10,9 @@ body: |-
   answer while it cannot read the keys of a token issuer.
   One table of exchanges is run against the stand-in and the broker, and holds both to the same answers.
   `packages/envoy/cipherfake/accountsession` stands in for the broker, its proxy and the Google identity
-  services as a service's account session meets them. Dispatch's own tests use both packages in place of
-  the broker's implementation.
+  services as a service's account session meets them.
   `cipher-fake` is a program that serves it with `/__fixture` routes that put rows in, and with the
-  session and enrollment routes that a Legion daemon and its pods call. Dispatch's browser suite and the
-  end-to-end scripts start it as their broker.
+  session and enrollment routes that a Legion daemon and its pods call.
 time: 2026-12-31T21:00:00Z
 custom:
   Issue: cipher-fake-broker
