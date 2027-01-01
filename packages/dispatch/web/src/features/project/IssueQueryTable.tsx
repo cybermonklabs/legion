@@ -1,4 +1,4 @@
-import { Button, SortButton } from "@legion/design/ui";
+import { Button, ChipText, PaletteScope, SortButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender } from "@tanstack/react-table";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -14,9 +14,9 @@ import {
 } from "../../components/DataTable";
 import { IssueRow } from "../../components/list/IssueRow";
 import { StatusGlyph } from "../../components/list/status";
-import { Pill } from "../../components/Pill";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
+import { useTooltips } from "../../components/tooltips";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
 import { issueStatuses, statusText } from "./board-model";
@@ -86,6 +86,7 @@ export function IssueQueryTable({
   readonly readAfter?: number;
   readonly stateKey: string;
 }): ReactNode {
+  const palette = useTooltips() ? null : "page";
   const start = useMemo(() => issueQueryStart(query), [query]);
   const { view, setFilters, setPagination, setSorting } = useTableView(
     stateKey,
@@ -256,13 +257,13 @@ export function IssueQueryTable({
     >
       {description === "" ? null : (
         <div className="flex flex-wrap gap-2" ref={layout.attachAbove}>
-          {chips.map(([field, values]) =>
-            values.length === 0 ? null : (
-              <Pill key={field}>
-                {field}: {values.join(", ")}
-              </Pill>
-            )
-          )}
+          <PaletteScope name={palette}>
+            {chips.map(([field, values]) =>
+              values.length === 0 ? null : (
+                <ChipText key={field} label={`${field}: ${values.join(", ")}`} tone="muted" wrap />
+              )
+            )}
+          </PaletteScope>
         </div>
       )}
       {isError ? (
