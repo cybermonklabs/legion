@@ -94,6 +94,12 @@ export interface SessionMessageContent {
   readonly body: string;
 }
 
+/** Why a topic is not followed or read, one of `SESSION_TOPIC_REASONS`, and the topic to name in its place, if any. */
+export interface SessionTopicRefusalReason {
+  readonly reason: string;
+  readonly instead?: string;
+}
+
 const STORE_ID = `1 to ${SESSION_STORE_ID_MAX_BYTES} letters, digits, dots, hyphens and underscores`;
 const DIGEST = `${DIGEST_HEX_LENGTH} lowercase hexadecimal characters`;
 const WORD = `one lowercase word of at most ${SESSION_WORD_MAX_BYTES} bytes`;
@@ -169,6 +175,17 @@ export function messageContentText(message: SessionMessageContent): Field[] {
     ["origin_project", quoted(message.origin_project)],
     ["body", quoted(message.body)],
   ];
+}
+
+export function readTopicReason(reader: RecordReader): SessionTopicRefusalReason {
+  const reason = word(reader, "reason");
+  if (!reader.has("instead")) return { reason };
+  const instead = reader.string("instead");
+  return instead === "" ? reader.fail("instead is empty") : { reason, instead };
+}
+
+export function topicReasonText({ reason, instead }: SessionTopicRefusalReason): Field[] {
+  return [["reason", quoted(reason)], ...present("instead", instead, quoted)];
 }
 
 export function gapsFull(reader: RecordReader): { readonly gaps_full?: true } {

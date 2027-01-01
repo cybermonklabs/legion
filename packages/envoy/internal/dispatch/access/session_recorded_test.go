@@ -69,7 +69,7 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 	if err := storetest.MigrateThrough(ctx, database, historicalSessionRows); err != nil {
 		t.Fatalf("make the rows of the other listed sessions: %v", err)
 	}
-	if err := database.Migrate(ctx); err != nil {
+	if err := storetest.MigrateOlderEvents(ctx, database); err != nil {
 		t.Fatalf("apply the later migrations: %v", err)
 	}
 	exec(`update key_fill_control set paused = false`)

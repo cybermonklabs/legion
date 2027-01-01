@@ -48,7 +48,7 @@ func TestDirectPostKindsRefuseNewlyWaitingBlocksWithoutStoringIndexesOrEvents(t 
 				}
 			case "broadcast":
 				request = func() *httptest.ResponseRecorder {
-					return apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{"body": body, "delivery": "btw", "session_ids": []string{apitest.TourRecipient}}, "alice")
+					return apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{"body": body, "delivery": "btw", "session_ids": []string{apitest.TourRecipient}}, "alice")
 				}
 			case "comment delivery reply":
 				item = tour.MentionedComment(t, issue)
