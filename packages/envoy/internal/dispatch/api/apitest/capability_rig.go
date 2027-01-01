@@ -145,8 +145,12 @@ func RequireCapabilityReadTrace(t *testing.T, command string, statements []Reque
 
 func RequireCapabilityReadOnlyTransaction(t *testing.T, command string, statements []RequestTraceStatement) {
 	t.Helper()
-	for _, fault := range capabilityTransactionFaults(command, statements) {
+	faults := capabilityTransactionFaults(command, statements)
+	for _, fault := range faults {
 		t.Error(fault)
+	}
+	if len(faults) != 0 {
+		t.Logf("the check's statements: %+v", statements)
 	}
 	if CheckBegins(statements) < 0 {
 		t.FailNow()
@@ -164,7 +168,7 @@ func capabilityTransactionFaults(command string, statements []RequestTraceStatem
 	fault := func(format string, arguments ...any) { faults = append(faults, fmt.Sprintf(format, arguments...)) }
 	begun := CheckBegins(statements)
 	if begun < 0 {
-		fault("the check began no transaction: %+v", statements)
+		fault("the check began no transaction")
 		return faults
 	}
 	begin := statements[begun]
@@ -221,10 +225,10 @@ func capabilityTransactionFaults(command string, statements []RequestTraceStatem
 		}
 	}
 	if !visible {
-		fault("the check recorded no healthy caller visibility read inside its transaction: %+v", statements)
+		fault("the check recorded no healthy caller visibility read inside its transaction")
 	}
 	if !ended {
-		fault("the check ended no transaction: %+v", statements)
+		fault("the check ended no transaction")
 	}
 	return faults
 }

@@ -17,6 +17,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a change to `//packages/contracts:api_documents` or a file of it, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
   If no test holds them, the selection fails.
+  A change to a file below `packages/envoy/internal/dispatch/store/migrations` also selects `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test`, which runs the previous release of Dispatch's server on the schema that the migrations make.
   A change in `packages/daemon/internal/core/agentsession` or a package below it also selects `step_agentsession_test` and `step_agentsession_fixed_seed_test` of `//packages/daemon/internal/core/agentsession/lean`, which compare the Go step with its Lean model.
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   A change in `packages/contracts`, `packages/envoy/internal/contracts` or `packages/envoy/steprecord`, or in `packages/daemon`, `packages/envoy/dispatchwire` or a package below one of them, also selects `//packages/daemon/internal/dispatch:api_document_test`.
@@ -64,7 +65,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The key holds each path of the tree with its mode, and the content of the Bazel files, the Go module files, the files that the module files, a module extension or a repository rule name, and `ci-required.py`.
   The graph also records the files that repository rules read, and it serves a commit with its key only where those files match; a Go file that only `@legion_vet_tags` read matches where `bazel/go/vet_tag_matrix.py` reads the same build constraint in it.
   A push to `main` whose inputs a kept graph has starts no Bazel, and keeps that graph under its own key.
-  The selection restores the graph of its comparison base, or else the newest graph of the base's inputs; when none serves the base, it asks Bazel, which takes about two minutes.
+  The selection restores the graph of its comparison base, or else the newest graph of the base's inputs, or else the newest graph of `main`.
+  From a graph of another commit it makes the base's: Bazel reads only the packages of the graph whose `BUILD` file or list of files differs between the two commits, those that load what a repository rule makes of the tree's directories, and those that they bring into the graph.
+  Where the two commits differ in `ci-required.py`, in a `.bzl` file that the graph loads or in a file that Bazel reads outside the packages, it asks Bazel for the whole graph, which takes about two minutes.
+  It does the same where the kept graph is damaged, or where Bazel's answer fails or lacks a package or a target that it should hold.
 
 - `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal.
   The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.

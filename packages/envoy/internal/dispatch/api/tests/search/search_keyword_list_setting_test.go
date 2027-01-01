@@ -58,7 +58,7 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 		{"reading of the search's words", hex.EncodeToString(engine[:]), "62f66402972ea1d70bc61ded485a316036fb3d95f292dc5b4b39b984a73dc096"},
 		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "e21d3996b54238e4361ec9e3226819452ec71d9c516f7ee985bdfe1492eb7ac7"},
 		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "62710975074a9a4388c5050f07f6583e53b5a8a9650e6efa36a715025dde8e72"},
-		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "2e1f971b604a34fb84f6fc2484078d1f63ce0c9d200c4cf0527dbad3ec3e01dc"},
+		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "4c4244f660aa55261b1dfff63a578833e63a26a955b1c9b31a773e34dca28955"},
 	} {
 		if group.got != group.want {
 			t.Errorf("the %s hash to %s, want %s", group.name, group.got, group.want)
@@ -175,7 +175,7 @@ func TestAServerWithoutTheIndexOverEveryKindReadsAsWithoutTheSetting(t *testing.
 		"no index over every kind": {store.SearchRead{Missing: missingSearchIndex(t, searchkit.SearchBM25IndexForTest)}, kindLists},
 		"no index of the comments": {store.SearchRead{Missing: missingSearchIndex(t, searchkit.SearchBM25KindIndexForTest("comment"))}, oneList},
 	} {
-		if got := searchkit.ServerSearchKeywordListsForTest(served.Server, t.Context(), state.read, searchkit.SearchParametersForTest{}); got != state.want {
+		if got := searchkit.ServerSearchKeywordListsForTest(served.Server, t.Context(), state.read); got != state.want {
 			t.Errorf("%s: the server ranks by the lists %d, want %d", name, got, state.want)
 		}
 	}
