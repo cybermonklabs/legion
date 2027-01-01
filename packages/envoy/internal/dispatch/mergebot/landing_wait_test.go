@@ -450,6 +450,28 @@ func TestALandingsLastMemberTimesOutWhenAFormerMemberAnswers(t *testing.T) {
 	}
 }
 
+type lostMergeWithUnreadPull struct{ *landingGitHub }
+
+func (g lostMergeWithUnreadPull) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
+	g.fail[number] = true
+	_, err := g.landingGitHub.SquashMerge(ctx, repo, number, head, message, workflows)
+	delete(g.pulls, number)
+	return "", err
+}
+
+func TestALandingRecordsTheMemberOfAJoinedWait(t *testing.T) {
+	w := newWaitingLanding(t, 1)
+	w.g.failPrepare = true
+	w.step(t)
+	w.g.failPrepare = false
+	w.b.Writes = lostMergeWithUnreadPull{w.g}
+	w.stepAfter(t, time.Minute)
+	wait := w.first(t).LandingWait
+	if wait == nil || wait.Member != 1 || !strings.Contains(wait.Reason, "GitHub gave no answer to the merge call of #1") {
+		t.Fatalf("joined wait = %+v, want no merge answer for member #1", wait)
+	}
+}
+
 // GitHub can answer each read of a pull request and still not give one fact of it. A member that lacks a fact
 // which GitHub gives for another member leaves at the limit. While GitHub gives that fact for no member,
 // nobody leaves.
