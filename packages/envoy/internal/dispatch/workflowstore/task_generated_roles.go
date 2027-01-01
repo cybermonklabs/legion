@@ -526,6 +526,13 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 				add(input)
 			}
 		}
+		if task.ProducesWork() {
+			for _, id := range task.Attests {
+				if input, ok := byID[id]; ok && input.ProducesWork() && !workflow.SeparatelyMerges(input) {
+					add(input)
+				}
+			}
+		}
 		for _, need := range task.QualifiedNeeds {
 			if need.Issue == plan.Issue {
 				if input := plan.TaskByKey(need.TaskKey); input != nil && !workflow.SeparatelyMerges(*input) {
@@ -544,14 +551,14 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 			continue
 		}
 		if slices.ContainsFunc(task.Attests, func(id string) bool { return included[id] }) ||
-			task.Role == "acceptance" && acceptanceNeedsMerge(task, byID, included) {
+			task.Role == "acceptance" && acceptanceNeedsMerge(plan, task, byID, included) {
 			checks = append(checks, task)
 		}
 	}
 	return contributions, checks
 }
 
-func acceptanceNeedsMerge(acceptance PlanTask, byID map[string]PlanTask, included map[string]bool) bool {
+func acceptanceNeedsMerge(plan *Plan, acceptance PlanTask, byID map[string]PlanTask, included map[string]bool) bool {
 	seen := make(map[string]bool)
 	var needs func(PlanTask) bool
 	needs = func(task PlanTask) bool {
@@ -564,6 +571,14 @@ func acceptanceNeedsMerge(acceptance PlanTask, byID map[string]PlanTask, include
 		}
 		for _, id := range taskNeeds(task) {
 			if included[id] || byID[id].Checking() && needs(byID[id]) {
+				return true
+			}
+		}
+		for _, need := range task.QualifiedNeeds {
+			if need.Issue != plan.Issue {
+				continue
+			}
+			if input := plan.TaskByKey(need.TaskKey); input != nil && (included[input.ID] || input.Checking() && needs(*input)) {
 				return true
 			}
 		}

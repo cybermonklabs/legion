@@ -381,18 +381,26 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	checkAttestations := taskForm && holder.Current
-	var priorWorkflow *workflowstore.TaskWorkflow
-	if checkAttestations && previous.TaskForm() && !previous.FixedGroup() {
-		priorWorkflow, err = workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
+	readsPrior := checkAttestations && previous.TaskForm() && !previous.FixedGroup()
+	carries, err := holdsCarriedHeads(ctx, tx, key, previous)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	var priorWorkflow, carried *workflowstore.TaskWorkflow
+	if readsPrior || carries {
+		var read *workflowstore.TaskWorkflow
+		read, err = workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-	}
-	carried, err := readCarriedPlanWorkflow(ctx, tx, key, previous, priorWorkflow)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		if readsPrior {
+			priorWorkflow = read
+		}
+		if carries {
+			carried = read
+		}
 	}
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: planID, Issue: key, Project: &project, Source: input.Source,
