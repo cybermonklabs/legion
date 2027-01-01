@@ -15,8 +15,9 @@ import (
 // holds nobody. Where the window did not read #2's queue place, #1 is Not judged, and its line names
 // the queue of #2 as the fact that decides whether #2 holds it: also where #2's issue is in Backlog,
 // and also where the queue has #2 at an older commit, a place that the replay of unread facts does not
-// try. The line still names it beside a third pull request whose unread checks decide another hold.
-// Where #2 ranks below #1, #2 holds nothing.
+// try, and also where #2 was last read as a draft and its state is not read now either. A known draft
+// whose queue place is not read holds nobody. The line still names the queue of #2 beside a third pull
+// request whose unread checks decide another hold. Where #2 ranks below #1, #2 holds nothing.
 func TestAHigherQueueEntryAtAnOlderCommitLeavesTheSubjectNotJudged(t *testing.T) {
 	t.Parallel()
 	const fact = "the queue of #2"
@@ -26,6 +27,9 @@ func TestAHigherQueueEntryAtAnOlderCommitLeavesTheSubjectNotJudged(t *testing.T)
 	}
 	atOlderHead := func(p *mergewindow.PullRequest) { p.QueueHead = "older" }
 	backlog := func(p *mergewindow.PullRequest) { p.IssueBacklog = true }
+	atHead := func(p *mergewindow.PullRequest) { p.QueueHead = p.Head }
+	draft := func(p *mergewindow.PullRequest) { p.Draft = true }
+	stateUnread := func(p *mergewindow.PullRequest) { p.Draft, p.Unread = true, append(p.Unread, mergewindow.UnreadState) }
 	for _, row := range []struct {
 		name   string
 		change []func(*mergewindow.PullRequest)
@@ -35,7 +39,10 @@ func TestAHigherQueueEntryAtAnOlderCommitLeavesTheSubjectNotJudged(t *testing.T)
 		{"not queued, read, backlog", []func(*mergewindow.PullRequest){backlog}, mergewindow.Free},
 		{"place unread, entry at an older head, backlog", []func(*mergewindow.PullRequest){placeUnread, atOlderHead, backlog}, mergewindow.NotJudged},
 		{"place unread, entry at an older head, no backlog", []func(*mergewindow.PullRequest){placeUnread, atOlderHead}, mergewindow.NotJudged},
-		{"place unread, entry at its head, backlog", []func(*mergewindow.PullRequest){placeUnread, func(p *mergewindow.PullRequest) { p.QueueHead = p.Head }, backlog}, mergewindow.NotJudged},
+		{"place unread, entry at its head, backlog", []func(*mergewindow.PullRequest){placeUnread, atHead, backlog}, mergewindow.NotJudged},
+		{"place unread, entry at its head, last read as draft, state now unread", []func(*mergewindow.PullRequest){placeUnread, atHead, stateUnread}, mergewindow.NotJudged},
+		{"place unread, entry at an older head, last read as draft, state now unread", []func(*mergewindow.PullRequest){placeUnread, atOlderHead, stateUnread}, mergewindow.NotJudged},
+		{"place unread, entry at its head, a known draft", []func(*mergewindow.PullRequest){placeUnread, atHead, draft}, mergewindow.Free},
 	} {
 		for _, place := range []int{10, 40} {
 			s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", place), row.change...))
