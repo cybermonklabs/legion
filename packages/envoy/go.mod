@@ -60,6 +60,7 @@ require (
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
 	github.com/reearth/ygo v1.49.5
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
+	github.com/sjawhar/envoy/internal/dispatch v0.0.0
 	github.com/stretchr/testify v1.12.1
 	github.com/swaggest/jsonschema-go v0.3.78
 	github.com/swaggest/openapi-go v0.2.61
@@ -269,3 +270,5 @@ replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20
 replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
 
 tool github.com/nats-io/nats-server/v2
+
+replace github.com/sjawhar/envoy/internal/dispatch => ../../dispatch

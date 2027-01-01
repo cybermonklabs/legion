@@ -7,7 +7,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/architecture-check",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//dispatch/architecture/notes",
         "//packages/envoy/internal/runnerlog",
     ],
 )
@@ -24,7 +24,7 @@ go_test(
     srcs = ["main_test.go"],
     data = [
         ":architecture-check",  # keep
-        "//packages/envoy/internal/dispatch/architecture/notes:files_testdata_all",  # keep
+        "//dispatch/architecture/notes:files_testdata_all",  # keep
     ],
     embed = [":architecture-check_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
@@ -37,9 +37,9 @@ go_test(
     tags = ["x86_64"],  # keep
     tools = ["source_tree"],  # keep
     deps = [
+        "//dispatch/architecture/notes",
+        "//dispatch/architecture/notes/notestest",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/dispatch/architecture/notes",
-        "//packages/envoy/internal/dispatch/architecture/notes/notestest",
         "//packages/envoy/testcheckout",
     ],
 )

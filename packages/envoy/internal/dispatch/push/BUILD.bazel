@@ -9,7 +9,10 @@ go_library(
         "sender.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/push",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/duty",
@@ -45,9 +48,9 @@ go_test(
     embed = [":push"],
     services = ["postgres_dispatch"],
     deps = [
+        "//dispatch/api/platform",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",

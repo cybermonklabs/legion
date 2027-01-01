@@ -39,8 +39,12 @@ go_library(
         "write_attempts.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/envoy",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/keyshape",
@@ -58,7 +62,6 @@ go_library(
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
-        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelrun",

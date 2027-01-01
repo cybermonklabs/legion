@@ -316,7 +316,7 @@ func requireListenerFrame(t *testing.T, published contracts.Envelope, name strin
 		t.Fatalf("read the frame %q of %s: %v", name, listenerFrames, err)
 	}
 	if got, want := comparableEvent(t, renamed.Replace(published.Payload)), comparableEvent(t, frame.Payload); got != want {
-		t.Errorf("the copy on %s is not the event of the frame %q, which the listener's test of the same name reads:\n got %s\nwant %s\nIf Dispatch is right, correct the frame in listener_fixtures_test.go or listener_fixture_events_test.go of packages/envoy/internal/dispatch/envoy, and run that package's TestTheListenersDispatchFramesAreWhatDispatchWrites with -update.",
+		t.Errorf("the copy on %s is not the event of the frame %q, which the listener's test of the same name reads:\n got %s\nwant %s\nIf Dispatch is right, correct the frame in listener_fixtures_test.go or listener_fixture_events_test.go of dispatch/envoy, and run that package's TestTheListenersDispatchFramesAreWhatDispatchWrites with -update.",
 			published.Topic, name, got, want)
 	}
 }

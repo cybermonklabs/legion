@@ -1768,7 +1768,7 @@ The push sender, the embedding queue and the search upkeep each use two for thei
 ## HNSW heap freezing
 
 Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled.
-The HNSW freeze (`packages/envoy/internal/dispatch/hnswfreeze`) runs independently of NATS and the embedder.
+The HNSW freeze (`dispatch/hnswfreeze`) runs independently of NATS and the embedder.
 
 Its fixed hourly ticker starts at boot in a process with `worker`, under the normal `hnsw-freeze` duty lease.
 Each pass rediscovers every distinct heap with an HNSW index from `pg_index`, the index's `pg_class` row and `pg_am`, in every schema: each table, partition or materialized view, never a partitioned parent or a temporary table.

@@ -71,8 +71,12 @@ go_library(
         "suggestions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/issues",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
@@ -88,7 +92,6 @@ go_library(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/issues",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",

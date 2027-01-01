@@ -44,6 +44,7 @@ filegroup(
         if any([
             package == root or package.startswith(root + "/")
             for root in [
+                "dispatch",
                 "packages/envoy/cmd/dispatch",
                 "packages/envoy/internal/dispatch",
             ]

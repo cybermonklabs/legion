@@ -5,7 +5,7 @@ A remote can accept a request and never answer, so product code bounds issuer IO
 The listener bounds its identity check by `identityBudget` (4 s), so an unavailable issuer produces a 503 before the server's write deadline.
 `packages/envoy/internal/ciphertoken` bounds each introspection of a broker token by `introspectTimeout` (5 s), so a broker that cannot be reached produces a 503 `BROKER_UNAVAILABLE`.
 Dispatch's DPoP proof store (`packages/envoy/internal/dispatch/store/dpopreplay`) bounds each spend of a proof by `proofSpendTimeout` (2 s), so a proof store that does not answer produces a 503 `PROOF_STORE_UNAVAILABLE`.
-Dispatch's listener client (`packages/envoy/internal/dispatch/envoy`) ends each call to the Envoy listener `CallWindow` (5 s) after it starts, so a quiet listener is a receipt timeout; a test that holds a call at its stand-in listener must not mistake a slow machine for a quiet listener.
+Dispatch's listener client (`dispatch/envoy`) ends each call to the Envoy listener `CallWindow` (5 s) after it starts, so a quiet listener is a receipt timeout; a test that holds a call at its stand-in listener must not mistake a slow machine for a quiet listener.
 The claim lease on a delivery attempt (`model.DeliveryClaimLapse`, a minute) rests on that window: nothing renews a claim while its one try is held, and once the claim has lapsed the delivery sweep sends the attempt again.
 A test that measures an issuer's or a broker's answer, not these bounds, must not mistake a slow local issuer or stub broker for an outage.
 

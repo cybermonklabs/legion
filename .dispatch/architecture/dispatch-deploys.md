@@ -16,7 +16,7 @@ depends_on:
   envoy-eventline: build
   envoy-listener: build
 paths:
-  - packages/envoy/internal/dispatch/deliveryaudit
+  - dispatch/deliveryaudit
   - packages/envoy/internal/dispatch/api/apicode/deploys_codes.go
   - packages/envoy/internal/dispatch/api/apicode/deploys_conditions.go
   - packages/envoy/internal/cistore/reader.go

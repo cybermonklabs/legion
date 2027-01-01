@@ -223,6 +223,7 @@ require (
 	github.com/shirou/gopsutil/v4 v4.26.6 // indirect
 	github.com/shopspring/decimal v1.6.0 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
+	github.com/sjawhar/envoy/internal/dispatch v0.0.0 // indirect
 	github.com/sorairolake/lzip-go v0.3.5 // indirect
 	github.com/sourcegraph/conc v0.3.0 // indirect
 	github.com/spf13/afero v1.15.0 // indirect
@@ -295,3 +296,5 @@ replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v
 replace github.com/sjawhar/legion/atefake => ../atefake
 
 replace go.ate.dev/substrate => github.com/sjawhar/substrate v0.0.0-20261222091443-ef10c1dfc027
+
+replace github.com/sjawhar/envoy/internal/dispatch => ../../dispatch

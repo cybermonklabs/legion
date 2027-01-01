@@ -284,8 +284,12 @@ go_library(
         "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/envoy",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus",
@@ -295,7 +299,6 @@ go_library(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/duty",
-        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
@@ -530,6 +533,7 @@ go_test(
     # outbox_alone_test, and outbox_expects_reply_test reuses the shards' compiled binary.
     shards = 2,  # keep
     deps = [
+        "//dispatch/envoy",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
@@ -552,7 +556,6 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
-        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",

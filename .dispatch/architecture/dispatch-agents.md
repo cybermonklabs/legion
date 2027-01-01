@@ -19,7 +19,7 @@ depends_on:
 paths:
   - packages/envoy/internal/dispatch/sessionanswers
   - packages/envoy/internal/dispatch/agentstream
-  - packages/envoy/internal/dispatch/acpview
+  - dispatch/acpview
   - packages/envoy/internal/dispatch/podview
   - packages/envoy/internal/dispatch/model/agents_model.go
   - packages/envoy/internal/dispatch/api/apicode/agents_codes.go

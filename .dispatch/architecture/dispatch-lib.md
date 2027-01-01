@@ -8,8 +8,8 @@ depends_on:
   dispatch-text: build
   weborigin: build
 paths:
-  - packages/envoy/internal/dispatch/blockwire
-  - packages/envoy/internal/dispatch/itemblocks
+  - dispatch/blockwire
+  - dispatch/itemblocks
   - packages/envoy/internal/dispatch/rank
   - packages/envoy/internal/dispatch/bytelru
   - packages/envoy/internal/dispatch/memorybudget
@@ -18,7 +18,7 @@ paths:
   - packages/envoy/internal/dispatch/retry
   - packages/envoy/internal/dispatch/reviewbasis
   - packages/envoy/internal/dispatch/roles
-  - packages/envoy/internal/dispatch/modelpace
+  - dispatch/modelpace
   - packages/envoy/internal/dispatch/modelrun
   - packages/envoy/internal/dispatch/prompttags
   - packages/envoy/internal/dispatch/subjectnames

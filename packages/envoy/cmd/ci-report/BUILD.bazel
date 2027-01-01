@@ -9,9 +9,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/ci-report",
     visibility = ["//visibility:private"],
     deps = [
+        "//dispatch/architecture/notes",
         "//packages/envoy/commitid",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specreport",
         "//packages/envoy/internal/gitblob",
@@ -52,9 +52,9 @@ go_test(
     tags = ["x86_64"],  # keep
     tools = ["source_tree"],  # keep
     deps = [
+        "//dispatch/architecture/notes",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specreport",
         "//packages/envoy/testcheckout",

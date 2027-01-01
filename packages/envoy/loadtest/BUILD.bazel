@@ -216,6 +216,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
+        "//dispatch/api/continuation",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/consumernames",
@@ -226,7 +227,6 @@ go_library(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
@@ -572,6 +572,7 @@ go_test(
         "yq",
     ],  # keep
     deps = [
+        "//dispatch/api/continuation",
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/clock",
@@ -583,7 +584,6 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",

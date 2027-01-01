@@ -52,7 +52,7 @@
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_12
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/api/tests/access:no_database_test
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_4	-	-	moved from //packages/envoy/internal/dispatch/docs:docs_test_shard_64
-//packages/envoy/internal/dispatch/api/tests/github:github_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_14
+//dispatch/api/tests/github:github_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_14
 //packages/envoy/internal/dispatch/api/tests/going:going_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_15
 //packages/envoy/internal/dispatch/api/tests/graph:graph_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_16
 //packages/envoy/internal/dispatch/api/tests/graph:graph_test_shard_2	-	-	moved from //packages/envoy/internal/dispatch/docs:docs_test_shard_63
@@ -66,11 +66,11 @@
 //packages/envoy/internal/dispatch/api/tests/issuelists:issuelists_test	TestNoListingRequestReadsMoreOnTheGenericPlan	300	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test TestNoListingRequestReadsMoreOnTheGenericPlan
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_18
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader
-//packages/envoy/internal/dispatch/api/tests/issuestate:dispatch_cli_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:dispatch_cli_test
-//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_5
-//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	TestAnAgentsReopenOfAClosedChildIsRefused	300	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test TestAnAgentsReopenOfAClosedChildIsRefused
-//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_3	-	-	moved from //packages/envoy/loadtest:loadtest_copy_metadata_test
-//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_4	-	-	moved from //packages/envoy/loadtest:loadtest_pg_wire_test
+//dispatch/api/tests/issuestate:dispatch_cli_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:dispatch_cli_test
+//dispatch/api/tests/issuestate:issuestate_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_5
+//dispatch/api/tests/issuestate:issuestate_test	TestAnAgentsReopenOfAClosedChildIsRefused	300	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test TestAnAgentsReopenOfAClosedChildIsRefused
+//dispatch/api/tests/issuestate:issuestate_test_shard_3	-	-	moved from //packages/envoy/loadtest:loadtest_copy_metadata_test
+//dispatch/api/tests/issuestate:issuestate_test_shard_4	-	-	moved from //packages/envoy/loadtest:loadtest_pg_wire_test
 //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_21
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	-	-	moved from //packages/envoy/internal/dispatch/api/tests/plain:no_database_test
@@ -78,15 +78,15 @@
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_6	-	-	moved from //packages/envoy/internal/dispatch/legion/legiontest:legiontest_test
 //packages/envoy/internal/dispatch/api/tests/plain:norace_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_44
 //packages/envoy/internal/dispatch/api/tests/plain:plain_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_23
-//packages/envoy/internal/dispatch/api/tests/projects:projects_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_7
+//dispatch/api/tests/projects:projects_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_7
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_24
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/api/tests/checks:no_database_test
 //packages/envoy/internal/dispatch/api/tests/rest:write_matrix_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/rest:capability_matrix_issues_test
 //packages/envoy/internal/dispatch/api/tests/rest:write_rows_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/rest:capability_checks_test
-//packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_at_a_cut_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_47
-//packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_46
-//packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_threads_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_45
-//packages/envoy/internal/dispatch/api/tests/roundtrips:roundtrips_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_26
+//dispatch/api/tests/roundtrips:round_trips_at_a_cut_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_47
+//dispatch/api/tests/roundtrips:round_trips_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_46
+//dispatch/api/tests/roundtrips:round_trips_threads_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_45
+//dispatch/api/tests/roundtrips:roundtrips_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_26
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/routes:no_database_test
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestV2RouteTour	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestV2RouteTour

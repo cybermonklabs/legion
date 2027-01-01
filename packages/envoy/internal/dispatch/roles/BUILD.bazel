@@ -9,7 +9,10 @@ go_library(
         "roles.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/roles",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )
 
 go_test(

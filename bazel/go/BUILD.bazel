@@ -256,6 +256,7 @@ exports_files(
 workspace_import_skeleton(
     name = "workspace_import_skeleton",
     srcs = [
+        "//dispatch:go_import_tree",
         "//packages/atefake:go_import_tree",
         "//packages/daemon:go_import_tree",
         "//packages/envoy:go_import_tree",
@@ -302,6 +303,7 @@ tree_files(
     srcs = ["//:tree"],
     name_suffixes = ["Dockerfile"],
     paths = [
+        "dispatch/go.mod",
         "packages/daemon/go.mod",
         "packages/envoy/go.mod",
         "packages/envoy/infra/go.mod",

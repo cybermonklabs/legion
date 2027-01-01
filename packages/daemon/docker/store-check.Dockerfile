@@ -11,10 +11,12 @@ COPY packages/atefake/go.mod packages/atefake/go.sum packages/atefake/
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+COPY dispatch/go.mod dispatch/go.sum /src/dispatch/
 COPY tools/go.mod tools/go.sum tools/
 RUN go work edit -dropuse=./packages/envoy/infra && go mod download
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
+COPY dispatch /src/dispatch/
 WORKDIR /src/packages/daemon
 RUN mkdir -p /out \
     && CGO_ENABLED=0 GOPROXY=off go build -trimpath -o /out/legion-store-check ./cmd/legion-store-check \

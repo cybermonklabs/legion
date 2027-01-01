@@ -107,7 +107,7 @@ func TestFaultCasePackagesAreThePackagesThatDeclareACase(t *testing.T) {
 		t.Fatalf("read the declaration: %v", err)
 	}
 	declared := slices.Sorted(slices.Values(placement.FaultCases))
-	found := faultCasePackages(t, filepath.Join(root, window.EnvoyModule))
+	found := append(faultCasePackages(t, filepath.Join(root, window.EnvoyModule)), faultCasePackages(t, filepath.Join(root, "dispatch"))...)
 	if len(found) == 0 {
 		t.Fatalf("no Go file of %s declares a lastseqfault.Case", window.EnvoyModule)
 	}

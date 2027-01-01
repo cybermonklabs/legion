@@ -73,8 +73,12 @@ go_library(
         "workflow_tasks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/legion",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/issues",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",
@@ -97,7 +101,6 @@ go_library(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/httpanswer",
-        "//packages/envoy/internal/dispatch/issues",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",

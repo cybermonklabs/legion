@@ -14,5 +14,5 @@ depends_on:
   envoy: build
   envoy-listener: build
   pgmigrate: build
-paths: [packages/envoy/internal/dispatch/embedqueue, packages/envoy/internal/dispatch/embed, packages/envoy/internal/dispatch/azurefoundry, packages/envoy/cmd/dispatch/settings_embedder.go, packages/envoy/cmd/dispatch/settings_embedder_test.go, packages/envoy/cmd/dispatch/boot_config_embedqueue.go]
+paths: [dispatch/embedqueue, packages/envoy/internal/dispatch/embed, packages/envoy/internal/dispatch/azurefoundry, packages/envoy/cmd/dispatch/settings_embedder.go, packages/envoy/cmd/dispatch/settings_embedder_test.go, packages/envoy/cmd/dispatch/boot_config_embedqueue.go]
 ---

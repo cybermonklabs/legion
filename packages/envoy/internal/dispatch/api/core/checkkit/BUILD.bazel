@@ -44,8 +44,12 @@ go_library(
         "task_dependent_notices.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/checkapply",
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
@@ -61,7 +65,6 @@ go_library(
         "//packages/envoy/internal/dispatch/api/core/legionkit",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/asof",
-        "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",

@@ -1,8 +1,8 @@
 # nats-loss-redirect-followed: a redirect takes the losses and the account token to another address, whose 204 deletes the notes
-# package: ./internal/dispatch/cipher/
+# package: ../../dispatch/cipher/
 # must fail: TestOnlyA204OfTheBrokerItselfIsAYesToTheLosses
---- a/packages/envoy/internal/dispatch/cipher/client.go
-+++ b/packages/envoy/internal/dispatch/cipher/client.go
+--- a/dispatch/cipher/client.go
++++ b/dispatch/cipher/client.go
 @@ -227,8 +227,7 @@
  	if err != nil {
  		return fmt.Errorf("agent-secrets: encode the losses: %w", err)

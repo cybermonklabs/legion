@@ -8,7 +8,10 @@ go_library(
         "testdata/20261205112557_reference_excerpt_owed.up.sql",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/processes/processestest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",

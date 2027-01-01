@@ -29,6 +29,8 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//dispatch/api/going",
+        "//dispatch/graphcensus",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -46,7 +48,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api/core/conversationkit",
         "//packages/envoy/internal/dispatch/api/core/documentkit",
         "//packages/envoy/internal/dispatch/api/documents",
-        "//packages/envoy/internal/dispatch/api/going",
         "//packages/envoy/internal/dispatch/api/graph",
         "//packages/envoy/internal/dispatch/api/graph/graphkit",
         "//packages/envoy/internal/dispatch/api/issues",
@@ -59,7 +60,6 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
-        "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/conversationnodes",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",

@@ -25,7 +25,7 @@ depends_on:
   pgmigrate: build
 paths:
   - packages/envoy/internal/dispatch/graphstore
-  - packages/envoy/internal/dispatch/graphcensus
+  - dispatch/graphcensus
   - packages/envoy/internal/dispatch/prioritystore
   - packages/envoy/internal/dispatch/workflowstore
   - packages/envoy/internal/dispatch/treelocks

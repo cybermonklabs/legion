@@ -30,6 +30,7 @@ all_files()
     data = [
         "depguard.yml",
         "//:go_work",
+        "//dispatch:go_tree",
         "//packages/envoy:go_tree",
     ] + data,
     test = "//bazel/sh:checkout.sh",
@@ -46,7 +47,10 @@ all_files()
             "GOOS=" + goos,
             "GOARCH=" + goarch,
         ],
-        ["./..."],
+        [
+            "./...",
+            "../../dispatch/...",
+        ],
         [],
     )
     for goos, goarch in [platform.split("/") for platform in PLATFORMS]
@@ -55,7 +59,10 @@ all_files()
         "subject_order_windows_test",
         [],
         ["GOOS=windows"],
-        ["./..."],
+        [
+            "./...",
+            "../../dispatch/...",
+        ],
         [],
     ),
     (
@@ -75,10 +82,14 @@ all_files()
             "--disable=revive",
             "--build-tags=basebuild,e2e,failover,farm,memory,multiprocess,natslive,testhooks,twobuild",
             "./...",
+            "../../dispatch/...",
         ],
         # The whole tree, for the testdata that test files embed: where a go:embed pattern finds no
         # file, golangci-lint reports that alone and no wrong import.
-        ["//packages/envoy:tree"],
+        [
+            "//dispatch:tree",
+            "//packages/envoy:tree",
+        ],
     ),
     # Test support that ships in no build, in the variants that the runs above leave out.
     (
@@ -89,6 +100,7 @@ all_files()
             "--disable=revive",
             "--build-tags=race,testhooks",
             "./...",
+            "../../dispatch/...",
         ],
         [],
     ),
@@ -103,6 +115,7 @@ all_files()
             "--disable=revive",
             "--build-tags=testhooks",
             "./...",
+            "../../dispatch/...",
         ],
         [],
     ),

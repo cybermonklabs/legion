@@ -65,9 +65,11 @@ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
+COPY dispatch/go.mod dispatch/go.sum /dispatch/
 RUN go mod download
 COPY bazel/go/nats_server_stamp.bzl /bazel/go/
 COPY packages/envoy ./
+COPY dispatch /dispatch/
 RUN cd infra && go work init . ..
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go

@@ -4,9 +4,12 @@ go_library(
     name = "listseed",
     srcs = ["listseed.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
-        "//packages/envoy/internal/dispatch/envoy",
+        "//dispatch/envoy",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/listenerwire",

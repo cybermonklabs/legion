@@ -38,6 +38,7 @@ go_test(
         "writer_accounts_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//dispatch:go_tree",  # keep
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
     ],

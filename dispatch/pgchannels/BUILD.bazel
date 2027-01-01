@@ -1,0 +1,43 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
+load("//bazel/go:defs.bzl", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_test(
+    name = "pgchannels_test",
+    size = "small",
+    srcs = [
+        "calls_test.go",
+        "channels_test.go",
+        "outsider_test.go",
+    ],
+    data = [":envoy_go_files"],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# keep
+tree_files(
+    name = "envoy_go_files",
+    srcs = [
+        "//dispatch:go_tree",
+        "//packages/envoy:go_tree",
+    ],
+    exclude_name_suffixes = ["_test.go"],
+    name_suffixes = [".go"],
+)

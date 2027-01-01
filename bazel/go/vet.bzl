@@ -68,7 +68,7 @@ VET_ANALYZERS = [
     "waitgroup",
 ]
 
-_VET_MODULES = ["packages/daemon", "packages/envoy", "packages/envoy/infra"]
+_VET_MODULES = ["dispatch", "packages/daemon", "packages/envoy", "packages/envoy/infra"]
 
 def vet_module(package):
     for module in reversed(_VET_MODULES):

@@ -85,31 +85,31 @@ linters:
         platform:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/indexretirement/**"
-            - "**/internal/dispatch/duty/*.go"
-            - "**/internal/dispatch/store/cmd/classcorpus/**"
-            - "**/internal/dispatch/store/cmd/sqlfunctions/**"
-            - "**/internal/dispatch/store/internal/functionlist/**"
-            - "**/internal/dispatch/store/internal/sqlclass/**"
-            - "**/internal/dispatch/store/internal/sqlparse/**"
-            - "**/internal/dispatch/store/internal/txrecord/**"
-            - "**/internal/dispatch/store/internal/txsample/**"
-            - "**/internal/dispatch/store/storetest/cmd/buildtemplate/**"
-            - "**/internal/dispatch/platform/**"
-            - "**/internal/dispatch/asof/**_test.go"
-            - "**/internal/dispatch/dashboard/**_test.go"
-            - "**/internal/dispatch/duty/**_test.go"
-            - "**/internal/dispatch/events/**_test.go"
-            - "**/internal/dispatch/processes/**_test.go"
-            - "**/internal/dispatch/push/**_test.go"
-            - "**/internal/dispatch/readiness/**_test.go"
-            - "**/internal/dispatch/store/**_test.go"
-            - "**/internal/dispatch/texttrees/**_test.go"
-            - "**/internal/dispatch/horizontest/**"
-            - "**/internal/dispatch/startup/**"
-            - "**/internal/dispatch/testlimits/**"
-            - "**/internal/dispatch/xidwindowtest/**"
-            - "!**/internal/dispatch/store/peoplestore/**"
+            - "**/dispatch/api/indexretirement/**"
+            - "**/dispatch/duty/*.go"
+            - "**/dispatch/store/cmd/classcorpus/**"
+            - "**/dispatch/store/cmd/sqlfunctions/**"
+            - "**/dispatch/store/internal/functionlist/**"
+            - "**/dispatch/store/internal/sqlclass/**"
+            - "**/dispatch/store/internal/sqlparse/**"
+            - "**/dispatch/store/internal/txrecord/**"
+            - "**/dispatch/store/internal/txsample/**"
+            - "**/dispatch/store/storetest/cmd/buildtemplate/**"
+            - "**/dispatch/platform/**"
+            - "**/dispatch/asof/**_test.go"
+            - "**/dispatch/dashboard/**_test.go"
+            - "**/dispatch/duty/**_test.go"
+            - "**/dispatch/events/**_test.go"
+            - "**/dispatch/processes/**_test.go"
+            - "**/dispatch/push/**_test.go"
+            - "**/dispatch/readiness/**_test.go"
+            - "**/dispatch/store/**_test.go"
+            - "**/dispatch/texttrees/**_test.go"
+            - "**/dispatch/horizontest/**"
+            - "**/dispatch/startup/**"
+            - "**/dispatch/testlimits/**"
+            - "**/dispatch/xidwindowtest/**"
+            - "!**/dispatch/store/peoplestore/**"
           deny: &above-platform
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/access$", desc: "platform stands below access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/access/", desc: "platform stands below access"}
@@ -257,17 +257,17 @@ linters:
         platform-ships:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/indexretirement/**"
-            - "**/internal/dispatch/duty/*.go"
-            - "**/internal/dispatch/store/cmd/classcorpus/**"
-            - "**/internal/dispatch/store/cmd/sqlfunctions/**"
-            - "**/internal/dispatch/store/internal/functionlist/**"
-            - "**/internal/dispatch/store/internal/sqlclass/**"
-            - "**/internal/dispatch/store/internal/sqlparse/**"
-            - "**/internal/dispatch/store/internal/txrecord/**"
-            - "**/internal/dispatch/store/internal/txsample/**"
-            - "**/internal/dispatch/store/storetest/cmd/buildtemplate/**"
-            - "**/internal/dispatch/platform/**"
+            - "**/dispatch/api/indexretirement/**"
+            - "**/dispatch/duty/*.go"
+            - "**/dispatch/store/cmd/classcorpus/**"
+            - "**/dispatch/store/cmd/sqlfunctions/**"
+            - "**/dispatch/store/internal/functionlist/**"
+            - "**/dispatch/store/internal/sqlclass/**"
+            - "**/dispatch/store/internal/sqlparse/**"
+            - "**/dispatch/store/internal/txrecord/**"
+            - "**/dispatch/store/internal/txsample/**"
+            - "**/dispatch/store/storetest/cmd/buildtemplate/**"
+            - "**/dispatch/platform/**"
             - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "platform may not reach a subject through dashboard"}
@@ -275,18 +275,18 @@ linters:
         refs-refstest:
           list-mode: lax
           files:
-            - "**/internal/dispatch/refs/refstest/**"
+            - "**/dispatch/refs/refstest/**"
           allow:
             - "github.com/sjawhar/envoy/internal/dispatch/refs/refstest$"
           deny: *above-platform
         access:
           list-mode: lax
           files:
-            - "**/internal/dispatch/access/**"
-            - "**/internal/dispatch/identity/**"
-            - "**/internal/dispatch/auth/**"
-            - "**/internal/dispatch/store/peoplestore/**"
-            - "**/internal/dispatch/privateprojects/**_test.go"
+            - "**/dispatch/access/**"
+            - "**/dispatch/identity/**"
+            - "**/dispatch/auth/**"
+            - "**/dispatch/store/peoplestore/**"
+            - "**/dispatch/privateprojects/**_test.go"
           allow:
             - "github.com/sjawhar/envoy/internal/dispatch/refs/refstest$"
           deny:
@@ -429,23 +429,23 @@ linters:
         access-ships:
           list-mode: lax
           files:
-            - "**/internal/dispatch/access/**"
-            - "**/internal/dispatch/identity/**"
-            - "**/internal/dispatch/auth/**"
-            - "**/internal/dispatch/store/peoplestore/**"
+            - "**/dispatch/access/**"
+            - "**/dispatch/identity/**"
+            - "**/dispatch/auth/**"
+            - "**/dispatch/store/peoplestore/**"
             - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "access may not reach a subject through privateprojects"}
         github:
           list-mode: lax
           files:
-            - "**/internal/dispatch/github/**"
-            - "**/internal/dispatch/githubapi/**"
-            - "**/internal/dispatch/githubapp/**"
-            - "**/internal/dispatch/githuboauth/**"
-            - "**/internal/dispatch/githubreads/**"
-            - "**/internal/dispatch/joblogrefusals/**"
-            - "**/internal/dispatch/githubauthority/**_test.go"
+            - "**/dispatch/github/**"
+            - "**/dispatch/githubapi/**"
+            - "**/dispatch/githubapp/**"
+            - "**/dispatch/githuboauth/**"
+            - "**/dispatch/githubreads/**"
+            - "**/dispatch/joblogrefusals/**"
+            - "**/dispatch/githubauthority/**_test.go"
           # architecture/notes is platform's, though it stands in the folder of a subject above.
           allow:
             - "github.com/sjawhar/envoy/internal/dispatch/refs/refstest$"
@@ -578,13 +578,13 @@ linters:
         search:
           list-mode: lax
           files:
-            - "**/internal/dispatch/textversions/filltest/**"
-            - "**/internal/dispatch/upkeep/**"
-            - "**/internal/dispatch/embed/**_test.go"
-            - "**/internal/dispatch/embedqueue/**_test.go"
-            - "**/internal/dispatch/hnswfreeze/*_test.go"
-            - "**/internal/dispatch/rerank/**_test.go"
-            - "**/internal/dispatch/textversions/**_test.go"
+            - "**/dispatch/textversions/filltest/**"
+            - "**/dispatch/upkeep/**"
+            - "**/dispatch/embed/**_test.go"
+            - "**/dispatch/embedqueue/**_test.go"
+            - "**/dispatch/hnswfreeze/*_test.go"
+            - "**/dispatch/rerank/**_test.go"
+            - "**/dispatch/textversions/**_test.go"
           # refs, a package of graph, is not denied: search reads its list of window kinds there until
           # that list moves below search.
           allow:
@@ -708,8 +708,8 @@ linters:
         search-ships:
           list-mode: lax
           files:
-            - "**/internal/dispatch/textversions/filltest/**"
-            - "**/internal/dispatch/upkeep/**"
+            - "**/dispatch/textversions/filltest/**"
+            - "**/dispatch/upkeep/**"
             - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "search may not reach a subject through embed"}
@@ -717,8 +717,8 @@ linters:
         inbox:
           list-mode: lax
           files:
-            - "**/internal/dispatch/inbox/threads/**"
-            - "**/internal/dispatch/inbox/**_test.go"
+            - "**/dispatch/inbox/threads/**"
+            - "**/dispatch/inbox/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "inbox stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank/", desc: "inbox stands below issues"}
@@ -828,12 +828,12 @@ linters:
         graph:
           list-mode: lax
           files:
-            - "**/internal/dispatch/refs/refsindex/**"
-            - "**/internal/dispatch/treelocks/**"
-            - "**/internal/dispatch/graphcensus/**_test.go"
-            - "**/internal/dispatch/graphstore/**_test.go"
-            - "**/internal/dispatch/pmdoc/schemanodes/**_test.go"
-            - "**/internal/dispatch/refs/**_test.go"
+            - "**/dispatch/refs/refsindex/**"
+            - "**/dispatch/treelocks/**"
+            - "**/dispatch/graphcensus/**_test.go"
+            - "**/dispatch/graphstore/**_test.go"
+            - "**/dispatch/pmdoc/schemanodes/**_test.go"
+            - "**/dispatch/refs/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "graph stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "graph stands below inbox"}
@@ -928,19 +928,19 @@ linters:
         graph-ships:
           list-mode: lax
           files:
-            - "**/internal/dispatch/refs/refsindex/**"
-            - "**/internal/dispatch/treelocks/**"
+            - "**/dispatch/refs/refsindex/**"
+            - "**/dispatch/treelocks/**"
             - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "graph may not reach a subject through pmdoc/schemanodes"}
         issues:
           list-mode: lax
           files:
-            - "**/internal/dispatch/boardrank/**"
-            - "**/internal/dispatch/deliveryrank/**"
-            - "**/internal/dispatch/issues/**"
-            - "**/internal/dispatch/prioritystore/**"
-            - "**/internal/dispatch/issuetree/**_test.go"
+            - "**/dispatch/boardrank/**"
+            - "**/dispatch/deliveryrank/**"
+            - "**/dispatch/issues/**"
+            - "**/dispatch/prioritystore/**"
+            - "**/dispatch/issuetree/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks$", desc: "issues stands below asks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/", desc: "issues stands below asks"}
@@ -1045,19 +1045,19 @@ linters:
         issues-ships:
           list-mode: lax
           files:
-            - "**/internal/dispatch/boardrank/**"
-            - "**/internal/dispatch/deliveryrank/**"
-            - "**/internal/dispatch/issues/**"
-            - "**/internal/dispatch/prioritystore/**"
+            - "**/dispatch/boardrank/**"
+            - "**/dispatch/deliveryrank/**"
+            - "**/dispatch/issues/**"
+            - "**/dispatch/prioritystore/**"
             - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "issues may not reach a subject through issuetree"}
         asks:
           list-mode: lax
           files:
-            - "**/internal/dispatch/asks/**"
-            - "!**/internal/dispatch/asks/rows/**"
-            - "!**/internal/dispatch/asks/routes/**"
+            - "**/dispatch/asks/**"
+            - "!**/dispatch/asks/rows/**"
+            - "!**/dispatch/asks/routes/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/outbox$", desc: "asks stands below conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/outbox/", desc: "asks stands below conversations"}
@@ -1162,7 +1162,7 @@ linters:
         asks-rows:
           list-mode: lax
           files:
-            - "**/internal/dispatch/asks/rows/**"
+            - "**/dispatch/asks/rows/**"
           # asks/followrows holds one select, imports nothing, and stands below asks/rows.
           allow:
             - "github.com/sjawhar/envoy/internal/dispatch/asks/followrows$"
@@ -1300,7 +1300,7 @@ linters:
         asks-routes:
           list-mode: lax
           files:
-            - "**/internal/dispatch/asks/routes/**"
+            - "**/dispatch/asks/routes/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "asks/routes stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "asks/routes stands below app"}
@@ -1338,11 +1338,11 @@ linters:
         conversations:
           list-mode: lax
           files:
-            - "**/internal/dispatch/outbox/**"
-            - "**/internal/dispatch/sessionanswers/**"
-            - "**/internal/dispatch/answerswindow/**_test.go"
-            - "**/internal/dispatch/deliveryaudit/**_test.go"
-            - "**/internal/dispatch/telemetry/telemetrytest/**_test.go"
+            - "**/dispatch/outbox/**"
+            - "**/dispatch/sessionanswers/**"
+            - "**/dispatch/answerswindow/**_test.go"
+            - "**/dispatch/deliveryaudit/**_test.go"
+            - "**/dispatch/telemetry/telemetrytest/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/docs$", desc: "conversations stands below documents"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/docs/", desc: "conversations stands below documents"}
@@ -1441,8 +1441,8 @@ linters:
         conversations-ships:
           list-mode: lax
           files:
-            - "**/internal/dispatch/outbox/**"
-            - "**/internal/dispatch/sessionanswers/**"
+            - "**/dispatch/outbox/**"
+            - "**/dispatch/sessionanswers/**"
             - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "conversations may not reach a subject through answerswindow"}
@@ -1451,10 +1451,10 @@ linters:
         documents:
           list-mode: lax
           files:
-            - "**/internal/dispatch/docs/**"
-            - "**/internal/dispatch/files/**"
-            - "**/internal/dispatch/decisionread/**_test.go"
-            - "**/internal/dispatch/reviewer/**_test.go"
+            - "**/dispatch/docs/**"
+            - "**/dispatch/files/**"
+            - "**/dispatch/decisionread/**_test.go"
+            - "**/dispatch/reviewer/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "documents stands below legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "documents stands below legion"}
@@ -1548,18 +1548,18 @@ linters:
         documents-ships:
           list-mode: lax
           files:
-            - "**/internal/dispatch/docs/**"
-            - "**/internal/dispatch/files/**"
+            - "**/dispatch/docs/**"
+            - "**/dispatch/files/**"
             - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "documents may not reach a subject through reviewer"}
         legion:
           list-mode: lax
           files:
-            - "**/internal/dispatch/issuerecords/**_test.go"
-            - "**/internal/dispatch/legion/**_test.go"
-            - "**/internal/dispatch/podview/**"
-            - "**/internal/dispatch/workflowstore/**_test.go"
+            - "**/dispatch/issuerecords/**_test.go"
+            - "**/dispatch/legion/**_test.go"
+            - "**/dispatch/podview/**"
+            - "**/dispatch/workflowstore/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply$", desc: "legion stands below checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "legion stands below checks"}
@@ -1647,12 +1647,12 @@ linters:
         checks:
           list-mode: lax
           files:
-            - "**/internal/dispatch/checkapply/**"
-            - "**/internal/dispatch/specresults/**"
-            - "**/internal/dispatch/architecture/**"
-            - "**/internal/dispatch/cichecks/**_test.go"
-            - "**/internal/dispatch/specgraph/**_test.go"
-            - "**/internal/dispatch/specreport/**_test.go"
+            - "**/dispatch/checkapply/**"
+            - "**/dispatch/specresults/**"
+            - "**/dispatch/architecture/**"
+            - "**/dispatch/cichecks/**_test.go"
+            - "**/dispatch/specgraph/**_test.go"
+            - "**/dispatch/specreport/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "checks stands below delivery"}
@@ -1735,15 +1735,15 @@ linters:
         delivery:
           list-mode: lax
           files:
-            - "**/internal/dispatch/delivery/**"
-            - "**/internal/dispatch/cievents/**"
-            - "**/internal/dispatch/cireconcile/**"
-            - "**/internal/dispatch/mergewindow/**"
-            - "**/internal/dispatch/mergebot/**"
-            - "**/internal/dispatch/prclose/**"
-            - "**/internal/dispatch/redeliver/**"
-            - "**/internal/dispatch/brokertokens/**"
-            - "**/internal/dispatch/lanerepair/**_test.go"
+            - "**/dispatch/delivery/**"
+            - "**/dispatch/cievents/**"
+            - "**/dispatch/cireconcile/**"
+            - "**/dispatch/mergewindow/**"
+            - "**/dispatch/mergebot/**"
+            - "**/dispatch/prclose/**"
+            - "**/dispatch/redeliver/**"
+            - "**/dispatch/brokertokens/**"
+            - "**/dispatch/lanerepair/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "delivery stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "delivery stands below going"}
@@ -1809,9 +1809,9 @@ linters:
         going:
           list-mode: lax
           files:
-            - "**/internal/dispatch/goingrun/**"
-            - "**/internal/dispatch/goingplan/**"
-            - "**/internal/dispatch/changeplan/**"
+            - "**/dispatch/goingrun/**"
+            - "**/dispatch/goingplan/**"
+            - "**/dispatch/changeplan/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "going stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "going stands below usecases"}
@@ -1875,8 +1875,8 @@ linters:
         usecases:
           list-mode: lax
           files:
-            - "**/internal/dispatch/usecases/**"
-            - "**/internal/dispatch/texttreefill/**_test.go"
+            - "**/dispatch/usecases/**"
+            - "**/dispatch/texttreefill/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "usecases stands below asks/routes"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes/", desc: "usecases stands below asks/routes"}
@@ -1917,14 +1917,14 @@ linters:
         routes:
           list-mode: lax
           files:
-            - "**/internal/dispatch/routes/**"
+            - "**/dispatch/routes/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "routes stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "routes stands below app"}
         api-core:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/core/**"
+            - "**/dispatch/api/core/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/core stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "api/core stands below api/platform"}
@@ -1962,7 +1962,7 @@ linters:
         api-platform:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/platform/**"
+            - "**/dispatch/api/platform/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/platform stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/access$", desc: "api/platform stands below api/access"}
@@ -1998,7 +1998,7 @@ linters:
         api-access:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/access/**"
+            - "**/dispatch/api/access/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/access stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "api/access stands below api/github"}
@@ -2032,7 +2032,7 @@ linters:
         api-github:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/github/**"
+            - "**/dispatch/api/github/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/github stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "api/github stands below api/search"}
@@ -2064,7 +2064,7 @@ linters:
         api-search:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/search/**"
+            - "**/dispatch/api/search/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/search stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph$", desc: "api/search stands below api/graph"}
@@ -2094,7 +2094,7 @@ linters:
         api-graph:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/graph/**"
+            - "**/dispatch/api/graph/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/graph stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "api/graph stands below api/inbox"}
@@ -2122,7 +2122,7 @@ linters:
         api-inbox:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/inbox/**"
+            - "**/dispatch/api/inbox/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/inbox stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/inbox stands below api/issues"}
@@ -2148,7 +2148,7 @@ linters:
         api-issues:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/issues/**"
+            - "**/dispatch/api/issues/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/issues stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "api/issues stands below api/asks"}
@@ -2172,7 +2172,7 @@ linters:
         api-asks:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/asks/**"
+            - "**/dispatch/api/asks/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/asks stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "api/asks stands below api/conversations"}
@@ -2194,7 +2194,7 @@ linters:
         api-conversations:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/conversations/**"
+            - "**/dispatch/api/conversations/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/conversations stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checkins$", desc: "api/conversations stands below api/checkins"}
@@ -2214,7 +2214,7 @@ linters:
         api-checkins:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/checkins/**"
+            - "**/dispatch/api/checkins/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/checkins stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/documents$", desc: "api/checkins stands below api/documents"}
@@ -2232,7 +2232,7 @@ linters:
         api-documents:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/documents/**"
+            - "**/dispatch/api/documents/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/documents stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "api/documents stands below api/legion"}
@@ -2248,7 +2248,7 @@ linters:
         api-legion:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/legion/**"
+            - "**/dispatch/api/legion/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/legion stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "api/legion stands below api/checks"}
@@ -2262,7 +2262,7 @@ linters:
         api-checks:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/checks/**"
+            - "**/dispatch/api/checks/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/checks stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/delivery$", desc: "api/checks stands below api/delivery"}
@@ -2274,7 +2274,7 @@ linters:
         api-delivery:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/delivery/**"
+            - "**/dispatch/api/delivery/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/delivery stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going$", desc: "api/delivery stands below api/going"}
@@ -2284,7 +2284,7 @@ linters:
         api-going:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/going/**"
+            - "**/dispatch/api/going/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/going stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/going stands below api/usecases"}
@@ -2292,191 +2292,192 @@ linters:
         api-usecases:
           list-mode: lax
           files:
-            - "**/internal/dispatch/api/usecases/**"
+            - "**/dispatch/api/usecases/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/usecases stands below api"}
         shared:
           list-mode: lax
           files:
-            - "**/internal/dispatch/**"
-            - "!**/internal/dispatch/answerswindow/**_test.go"
-            - "!**/internal/dispatch/asof/**_test.go"
-            - "!**/internal/dispatch/cichecks/**_test.go"
-            - "!**/internal/dispatch/dashboard/**_test.go"
-            - "!**/internal/dispatch/decisionread/**_test.go"
-            - "!**/internal/dispatch/deliveryaudit/**_test.go"
-            - "!**/internal/dispatch/duty/**_test.go"
-            - "!**/internal/dispatch/embed/**_test.go"
-            - "!**/internal/dispatch/embedqueue/**_test.go"
-            - "!**/internal/dispatch/events/**_test.go"
-            - "!**/internal/dispatch/githubauthority/**_test.go"
-            - "!**/internal/dispatch/graphcensus/**_test.go"
-            - "!**/internal/dispatch/graphstore/**_test.go"
-            - "!**/internal/dispatch/hnswfreeze/*_test.go"
-            - "!**/internal/dispatch/inbox/**_test.go"
-            - "!**/internal/dispatch/issuerecords/**_test.go"
-            - "!**/internal/dispatch/issuetree/**_test.go"
-            - "!**/internal/dispatch/lanerepair/**_test.go"
-            - "!**/internal/dispatch/legion/**_test.go"
-            - "!**/internal/dispatch/pmdoc/schemanodes/**_test.go"
-            - "!**/internal/dispatch/podview/**"
-            - "!**/internal/dispatch/privateprojects/**_test.go"
-            - "!**/internal/dispatch/processes/**_test.go"
-            - "!**/internal/dispatch/push/**_test.go"
-            - "!**/internal/dispatch/readiness/**_test.go"
-            - "!**/internal/dispatch/refs/**_test.go"
-            - "!**/internal/dispatch/rerank/**_test.go"
-            - "!**/internal/dispatch/reviewer/**_test.go"
-            - "!**/internal/dispatch/specgraph/**_test.go"
-            - "!**/internal/dispatch/specreport/**_test.go"
-            - "!**/internal/dispatch/store/**_test.go"
-            - "!**/internal/dispatch/telemetry/telemetrytest/**_test.go"
-            - "!**/internal/dispatch/texttreefill/**_test.go"
-            - "!**/internal/dispatch/texttrees/**_test.go"
-            - "!**/internal/dispatch/textversions/**_test.go"
-            - "!**/internal/dispatch/workflowstore/**_test.go"
-            - "!**/internal/dispatch/api/tests/**_test.go"
-            - "!**/internal/dispatch/horizontest/**"
-            - "!**/internal/dispatch/startup/**"
-            - "!**/internal/dispatch/testlimits/**"
-            - "!**/internal/dispatch/xidwindowtest/**"
-            - "!**/internal/dispatch/api/indexretirement/**"
-            - "!**/internal/dispatch/duty/*.go"
-            - "!**/internal/dispatch/store/cmd/classcorpus/**"
-            - "!**/internal/dispatch/store/cmd/sqlfunctions/**"
-            - "!**/internal/dispatch/store/internal/functionlist/**"
-            - "!**/internal/dispatch/store/internal/sqlclass/**"
-            - "!**/internal/dispatch/store/internal/sqlparse/**"
-            - "!**/internal/dispatch/store/internal/txrecord/**"
-            - "!**/internal/dispatch/store/internal/txsample/**"
-            - "!**/internal/dispatch/store/storetest/cmd/buildtemplate/**"
-            - "!**/internal/dispatch/platform/**"
-            - "!**/internal/dispatch/access/**"
-            - "!**/internal/dispatch/identity/**"
-            - "!**/internal/dispatch/auth/**"
-            - "!**/internal/dispatch/store/peoplestore/**"
-            - "!**/internal/dispatch/github/**"
-            - "!**/internal/dispatch/githubapi/**"
-            - "!**/internal/dispatch/githubapp/**"
-            - "!**/internal/dispatch/githuboauth/**"
-            - "!**/internal/dispatch/githubreads/**"
-            - "!**/internal/dispatch/joblogrefusals/**"
-            - "!**/internal/dispatch/upkeep/**"
-            - "!**/internal/dispatch/inbox/threads/**"
-            - "!**/internal/dispatch/treelocks/**"
-            - "!**/internal/dispatch/boardrank/**"
-            - "!**/internal/dispatch/deliveryrank/**"
-            - "!**/internal/dispatch/issues/**"
-            - "!**/internal/dispatch/prioritystore/**"
-            - "!**/internal/dispatch/asks/**"
-            - "!**/internal/dispatch/outbox/**"
-            - "!**/internal/dispatch/sessionanswers/**"
-            - "!**/internal/dispatch/docs/**"
-            - "!**/internal/dispatch/files/**"
-            - "!**/internal/dispatch/checkapply/**"
-            - "!**/internal/dispatch/specresults/**"
-            - "!**/internal/dispatch/architecture/**"
-            - "!**/internal/dispatch/delivery/**"
-            - "!**/internal/dispatch/cievents/**"
-            - "!**/internal/dispatch/cireconcile/**"
-            - "!**/internal/dispatch/mergewindow/**"
-            - "!**/internal/dispatch/mergebot/**"
-            - "!**/internal/dispatch/prclose/**"
-            - "!**/internal/dispatch/redeliver/**"
-            - "!**/internal/dispatch/brokertokens/**"
-            - "!**/internal/dispatch/goingrun/**"
-            - "!**/internal/dispatch/goingplan/**"
-            - "!**/internal/dispatch/changeplan/**"
-            - "!**/internal/dispatch/usecases/**"
-            - "!**/internal/dispatch/routes/**"
-            - "!**/internal/dispatch/app/**"
-            - "!**/internal/dispatch/accesslog/*.go"
-            - "!**/internal/dispatch/answerswindow/*.go"
-            - "!**/internal/dispatch/api/*.go"
-            - "!**/internal/dispatch/api/access/*.go"
-            - "!**/internal/dispatch/api/allroutes/*.go"
-            - "!**/internal/dispatch/api/apitest/*.go"
-            - "!**/internal/dispatch/api/apitest/issuestest/*.go"
-            - "!**/internal/dispatch/api/apitest/testserver/*.go"
-            - "!**/internal/dispatch/api/asks/*.go"
-            - "!**/internal/dispatch/api/checkins/*.go"
-            - "!**/internal/dispatch/api/checks/*.go"
-            - "!**/internal/dispatch/api/conversations/*.go"
-            - "!**/internal/dispatch/api/core/*.go"
-            - "!**/internal/dispatch/api/core/checkkit/*.go"
-            - "!**/internal/dispatch/api/core/conversationkit/*.go"
-            - "!**/internal/dispatch/api/core/documentkit/*.go"
-            - "!**/internal/dispatch/api/core/legionkit/*.go"
-            - "!**/internal/dispatch/api/core/requestkit/*.go"
-            - "!**/internal/dispatch/api/delivery/*.go"
-            - "!**/internal/dispatch/api/documents/*.go"
-            - "!**/internal/dispatch/api/github/*.go"
-            - "!**/internal/dispatch/api/going/*.go"
-            - "!**/internal/dispatch/api/graph/*.go"
-            - "!**/internal/dispatch/api/graph/graphkit/*.go"
-            - "!**/internal/dispatch/api/inbox/*.go"
-            - "!**/internal/dispatch/api/issues/*.go"
-            - "!**/internal/dispatch/api/issues/issuekit/*.go"
-            - "!**/internal/dispatch/api/legion/*.go"
-            - "!**/internal/dispatch/api/platform/*.go"
-            - "!**/internal/dispatch/api/search/*.go"
-            - "!**/internal/dispatch/api/search/searchkit/*.go"
-            - "!**/internal/dispatch/api/usecases/*.go"
-            - "!**/internal/dispatch/apptest/*.go"
-            - "!**/internal/dispatch/asof/*.go"
-            - "!**/internal/dispatch/benchtime/*.go"
-            - "!**/internal/dispatch/cichecks/*.go"
-            - "!**/internal/dispatch/dashboard/*.go"
-            - "!**/internal/dispatch/decisionread/*.go"
-            - "!**/internal/dispatch/deliveryaudit/*.go"
-            - "!**/internal/dispatch/duty/dutytest/*.go"
-            - "!**/internal/dispatch/embed/*.go"
-            - "!**/internal/dispatch/embedqueue/*.go"
-            - "!**/internal/dispatch/events/*.go"
-            - "!**/internal/dispatch/graphcensus/*.go"
-            - "!**/internal/dispatch/graphstore/*.go"
-            - "!**/internal/dispatch/graphstore/conversationnodes/*.go"
-            - "!**/internal/dispatch/graphstore/graphseedtest/*.go"
-            - "!**/internal/dispatch/hnswfreeze/*.go"
-            - "!**/internal/dispatch/hnswfreeze/freezetest/*.go"
-            - "!**/internal/dispatch/inbox/*.go"
-            - "!**/internal/dispatch/inbox/inboxsql/*.go"
-            - "!**/internal/dispatch/issuerecords/*.go"
-            - "!**/internal/dispatch/issuetree/*.go"
-            - "!**/internal/dispatch/lanerepair/*.go"
-            - "!**/internal/dispatch/legion/*.go"
-            - "!**/internal/dispatch/legion/legionbench/*.go"
-            - "!**/internal/dispatch/legion/legionbench/cmd/*.go"
-            - "!**/internal/dispatch/legion/legiontest/*.go"
-            - "!**/internal/dispatch/pmdoc/schemanodes/*.go"
-            - "!**/internal/dispatch/privateprojects/*.go"
-            - "!**/internal/dispatch/processes/*.go"
-            - "!**/internal/dispatch/processes/processestest/*.go"
-            - "!**/internal/dispatch/push/*.go"
-            - "!**/internal/dispatch/push/pushstore/*.go"
-            - "!**/internal/dispatch/readiness/*.go"
-            - "!**/internal/dispatch/refs/*.go"
-            - "!**/internal/dispatch/refs/refsindex/*.go"
-            - "!**/internal/dispatch/refs/refstest/*.go"
-            - "!**/internal/dispatch/reviewer/*.go"
-            - "!**/internal/dispatch/specgraph/*.go"
-            - "!**/internal/dispatch/store/*.go"
-            - "!**/internal/dispatch/store/accessrule/*.go"
-            - "!**/internal/dispatch/store/cmd/baseline/*.go"
-            - "!**/internal/dispatch/store/cmd/coldmigration/*.go"
-            - "!**/internal/dispatch/store/cmd/connections/*.go"
-            - "!**/internal/dispatch/store/dpopreplay/*.go"
-            - "!**/internal/dispatch/store/projectowners/*.go"
-            - "!**/internal/dispatch/store/storetest/*.go"
-            - "!**/internal/dispatch/store/storetest/hubtest/*.go"
-            - "!**/internal/dispatch/store/storetest/lockstep/*.go"
-            - "!**/internal/dispatch/telemetry/telemetrytest/*.go"
-            - "!**/internal/dispatch/texttreefill/*.go"
-            - "!**/internal/dispatch/texttrees/*.go"
-            - "!**/internal/dispatch/textversions/*.go"
-            - "!**/internal/dispatch/textversions/filltest/*.go"
-            - "!**/internal/dispatch/textversions/textversionstest/*.go"
-            - "!**/internal/dispatch/workflowstore/*.go"
+            - "**/dispatch/**"
+            - "!**/cmd/dispatch/**"
+            - "!**/dispatch/answerswindow/**_test.go"
+            - "!**/dispatch/asof/**_test.go"
+            - "!**/dispatch/cichecks/**_test.go"
+            - "!**/dispatch/dashboard/**_test.go"
+            - "!**/dispatch/decisionread/**_test.go"
+            - "!**/dispatch/deliveryaudit/**_test.go"
+            - "!**/dispatch/duty/**_test.go"
+            - "!**/dispatch/embed/**_test.go"
+            - "!**/dispatch/embedqueue/**_test.go"
+            - "!**/dispatch/events/**_test.go"
+            - "!**/dispatch/githubauthority/**_test.go"
+            - "!**/dispatch/graphcensus/**_test.go"
+            - "!**/dispatch/graphstore/**_test.go"
+            - "!**/dispatch/hnswfreeze/*_test.go"
+            - "!**/dispatch/inbox/**_test.go"
+            - "!**/dispatch/issuerecords/**_test.go"
+            - "!**/dispatch/issuetree/**_test.go"
+            - "!**/dispatch/lanerepair/**_test.go"
+            - "!**/dispatch/legion/**_test.go"
+            - "!**/dispatch/pmdoc/schemanodes/**_test.go"
+            - "!**/dispatch/podview/**"
+            - "!**/dispatch/privateprojects/**_test.go"
+            - "!**/dispatch/processes/**_test.go"
+            - "!**/dispatch/push/**_test.go"
+            - "!**/dispatch/readiness/**_test.go"
+            - "!**/dispatch/refs/**_test.go"
+            - "!**/dispatch/rerank/**_test.go"
+            - "!**/dispatch/reviewer/**_test.go"
+            - "!**/dispatch/specgraph/**_test.go"
+            - "!**/dispatch/specreport/**_test.go"
+            - "!**/dispatch/store/**_test.go"
+            - "!**/dispatch/telemetry/telemetrytest/**_test.go"
+            - "!**/dispatch/texttreefill/**_test.go"
+            - "!**/dispatch/texttrees/**_test.go"
+            - "!**/dispatch/textversions/**_test.go"
+            - "!**/dispatch/workflowstore/**_test.go"
+            - "!**/dispatch/api/tests/**_test.go"
+            - "!**/dispatch/horizontest/**"
+            - "!**/dispatch/startup/**"
+            - "!**/dispatch/testlimits/**"
+            - "!**/dispatch/xidwindowtest/**"
+            - "!**/dispatch/api/indexretirement/**"
+            - "!**/dispatch/duty/*.go"
+            - "!**/dispatch/store/cmd/classcorpus/**"
+            - "!**/dispatch/store/cmd/sqlfunctions/**"
+            - "!**/dispatch/store/internal/functionlist/**"
+            - "!**/dispatch/store/internal/sqlclass/**"
+            - "!**/dispatch/store/internal/sqlparse/**"
+            - "!**/dispatch/store/internal/txrecord/**"
+            - "!**/dispatch/store/internal/txsample/**"
+            - "!**/dispatch/store/storetest/cmd/buildtemplate/**"
+            - "!**/dispatch/platform/**"
+            - "!**/dispatch/access/**"
+            - "!**/dispatch/identity/**"
+            - "!**/dispatch/auth/**"
+            - "!**/dispatch/store/peoplestore/**"
+            - "!**/dispatch/github/**"
+            - "!**/dispatch/githubapi/**"
+            - "!**/dispatch/githubapp/**"
+            - "!**/dispatch/githuboauth/**"
+            - "!**/dispatch/githubreads/**"
+            - "!**/dispatch/joblogrefusals/**"
+            - "!**/dispatch/upkeep/**"
+            - "!**/dispatch/inbox/threads/**"
+            - "!**/dispatch/treelocks/**"
+            - "!**/dispatch/boardrank/**"
+            - "!**/dispatch/deliveryrank/**"
+            - "!**/dispatch/issues/**"
+            - "!**/dispatch/prioritystore/**"
+            - "!**/dispatch/asks/**"
+            - "!**/dispatch/outbox/**"
+            - "!**/dispatch/sessionanswers/**"
+            - "!**/dispatch/docs/**"
+            - "!**/dispatch/files/**"
+            - "!**/dispatch/checkapply/**"
+            - "!**/dispatch/specresults/**"
+            - "!**/dispatch/architecture/**"
+            - "!**/dispatch/delivery/**"
+            - "!**/dispatch/cievents/**"
+            - "!**/dispatch/cireconcile/**"
+            - "!**/dispatch/mergewindow/**"
+            - "!**/dispatch/mergebot/**"
+            - "!**/dispatch/prclose/**"
+            - "!**/dispatch/redeliver/**"
+            - "!**/dispatch/brokertokens/**"
+            - "!**/dispatch/goingrun/**"
+            - "!**/dispatch/goingplan/**"
+            - "!**/dispatch/changeplan/**"
+            - "!**/dispatch/usecases/**"
+            - "!**/dispatch/routes/**"
+            - "!**/dispatch/app/**"
+            - "!**/dispatch/accesslog/*.go"
+            - "!**/dispatch/answerswindow/*.go"
+            - "!**/dispatch/api/*.go"
+            - "!**/dispatch/api/access/*.go"
+            - "!**/dispatch/api/allroutes/*.go"
+            - "!**/dispatch/api/apitest/*.go"
+            - "!**/dispatch/api/apitest/issuestest/*.go"
+            - "!**/dispatch/api/apitest/testserver/*.go"
+            - "!**/dispatch/api/asks/*.go"
+            - "!**/dispatch/api/checkins/*.go"
+            - "!**/dispatch/api/checks/*.go"
+            - "!**/dispatch/api/conversations/*.go"
+            - "!**/dispatch/api/core/*.go"
+            - "!**/dispatch/api/core/checkkit/*.go"
+            - "!**/dispatch/api/core/conversationkit/*.go"
+            - "!**/dispatch/api/core/documentkit/*.go"
+            - "!**/dispatch/api/core/legionkit/*.go"
+            - "!**/dispatch/api/core/requestkit/*.go"
+            - "!**/dispatch/api/delivery/*.go"
+            - "!**/dispatch/api/documents/*.go"
+            - "!**/dispatch/api/github/*.go"
+            - "!**/dispatch/api/going/*.go"
+            - "!**/dispatch/api/graph/*.go"
+            - "!**/dispatch/api/graph/graphkit/*.go"
+            - "!**/dispatch/api/inbox/*.go"
+            - "!**/dispatch/api/issues/*.go"
+            - "!**/dispatch/api/issues/issuekit/*.go"
+            - "!**/dispatch/api/legion/*.go"
+            - "!**/dispatch/api/platform/*.go"
+            - "!**/dispatch/api/search/*.go"
+            - "!**/dispatch/api/search/searchkit/*.go"
+            - "!**/dispatch/api/usecases/*.go"
+            - "!**/dispatch/apptest/*.go"
+            - "!**/dispatch/asof/*.go"
+            - "!**/dispatch/benchtime/*.go"
+            - "!**/dispatch/cichecks/*.go"
+            - "!**/dispatch/dashboard/*.go"
+            - "!**/dispatch/decisionread/*.go"
+            - "!**/dispatch/deliveryaudit/*.go"
+            - "!**/dispatch/duty/dutytest/*.go"
+            - "!**/dispatch/embed/*.go"
+            - "!**/dispatch/embedqueue/*.go"
+            - "!**/dispatch/events/*.go"
+            - "!**/dispatch/graphcensus/*.go"
+            - "!**/dispatch/graphstore/*.go"
+            - "!**/dispatch/graphstore/conversationnodes/*.go"
+            - "!**/dispatch/graphstore/graphseedtest/*.go"
+            - "!**/dispatch/hnswfreeze/*.go"
+            - "!**/dispatch/hnswfreeze/freezetest/*.go"
+            - "!**/dispatch/inbox/*.go"
+            - "!**/dispatch/inbox/inboxsql/*.go"
+            - "!**/dispatch/issuerecords/*.go"
+            - "!**/dispatch/issuetree/*.go"
+            - "!**/dispatch/lanerepair/*.go"
+            - "!**/dispatch/legion/*.go"
+            - "!**/dispatch/legion/legionbench/*.go"
+            - "!**/dispatch/legion/legionbench/cmd/*.go"
+            - "!**/dispatch/legion/legiontest/*.go"
+            - "!**/dispatch/pmdoc/schemanodes/*.go"
+            - "!**/dispatch/privateprojects/*.go"
+            - "!**/dispatch/processes/*.go"
+            - "!**/dispatch/processes/processestest/*.go"
+            - "!**/dispatch/push/*.go"
+            - "!**/dispatch/push/pushstore/*.go"
+            - "!**/dispatch/readiness/*.go"
+            - "!**/dispatch/refs/*.go"
+            - "!**/dispatch/refs/refsindex/*.go"
+            - "!**/dispatch/refs/refstest/*.go"
+            - "!**/dispatch/reviewer/*.go"
+            - "!**/dispatch/specgraph/*.go"
+            - "!**/dispatch/store/*.go"
+            - "!**/dispatch/store/accessrule/*.go"
+            - "!**/dispatch/store/cmd/baseline/*.go"
+            - "!**/dispatch/store/cmd/coldmigration/*.go"
+            - "!**/dispatch/store/cmd/connections/*.go"
+            - "!**/dispatch/store/dpopreplay/*.go"
+            - "!**/dispatch/store/projectowners/*.go"
+            - "!**/dispatch/store/storetest/*.go"
+            - "!**/dispatch/store/storetest/hubtest/*.go"
+            - "!**/dispatch/store/storetest/lockstep/*.go"
+            - "!**/dispatch/telemetry/telemetrytest/*.go"
+            - "!**/dispatch/texttreefill/*.go"
+            - "!**/dispatch/texttrees/*.go"
+            - "!**/dispatch/textversions/*.go"
+            - "!**/dispatch/textversions/filltest/*.go"
+            - "!**/dispatch/textversions/textversionstest/*.go"
+            - "!**/dispatch/workflowstore/*.go"
           # store/sqlstate stands in store's folder and imports nothing of Dispatch.
           allow:
             - "github.com/sjawhar/envoy/internal/dispatch/store/sqlstate$"
@@ -2600,12 +2601,13 @@ linters:
         files-that-ship:
           list-mode: lax
           files:
-            - "**/internal/dispatch/**"
+            - "**/dispatch/**"
+            - "!**/cmd/dispatch/**"
             - "**/dispatchbody/**"
             - "**/dispatchwire/**"
             - "!$test"
             - "!**/*test/**"
-            - "!**/internal/dispatch/store/cmd/connections/**"
+            - "!**/dispatch/store/cmd/connections/**"
           deny:
             - {pkg: "github.com/sjawhar/envoy/clock/clocktest$", desc: "a file that ships may not import test support"}
             - {pkg: "github.com/sjawhar/envoy/internal/alonetest$", desc: "a file that ships may not import test support"}
@@ -2623,15 +2625,15 @@ linters:
         shared-tests:
           list-mode: lax
           files:
-            - "**/internal/dispatch/accesslog/*_test.go"
-            - "**/internal/dispatch/api/*_test.go"
-            - "**/internal/dispatch/api/allroutes/*_test.go"
-            - "**/internal/dispatch/api/apitest/*_test.go"
-            - "**/internal/dispatch/api/apitest/testserver/*_test.go"
-            - "**/internal/dispatch/api/core/*_test.go"
-            - "**/internal/dispatch/apptest/*_test.go"
-            - "**/internal/dispatch/benchtime/*_test.go"
-            - "**/internal/dispatch/hnswfreeze/freezetest/*_test.go"
+            - "**/dispatch/accesslog/*_test.go"
+            - "**/dispatch/api/*_test.go"
+            - "**/dispatch/api/allroutes/*_test.go"
+            - "**/dispatch/api/apitest/*_test.go"
+            - "**/dispatch/api/apitest/testserver/*_test.go"
+            - "**/dispatch/api/core/*_test.go"
+            - "**/dispatch/apptest/*_test.go"
+            - "**/dispatch/benchtime/*_test.go"
+            - "**/dispatch/hnswfreeze/freezetest/*_test.go"
           deny: *every-subject
         wire:
           list-mode: strict
@@ -2681,30 +2683,30 @@ linters:
         lib:
           list-mode: lax
           files:
-            - "**/internal/dispatch/text/**"
-            - "**/internal/dispatch/filetext/**"
-            - "**/internal/dispatch/blockwire/**"
-            - "**/internal/dispatch/itemblocks/**"
-            - "**/internal/dispatch/rank/**"
-            - "**/internal/dispatch/bytelru/**"
-            - "**/internal/dispatch/reponame/**"
-            - "**/internal/dispatch/memorybudget/**"
-            - "**/internal/dispatch/processor/**"
-            - "**/internal/dispatch/retry/**"
-            - "**/internal/dispatch/reviewbasis/**"
-            - "**/internal/dispatch/roles/**"
-            - "**/internal/dispatch/modelpace/**"
-            - "**/internal/dispatch/modelrun/**"
-            - "**/internal/dispatch/prompttags/**"
-            - "**/internal/dispatch/subjectnames/**"
-            - "**/internal/dispatch/writingcheck/plainwords/**"
+            - "**/dispatch/text/**"
+            - "**/dispatch/filetext/**"
+            - "**/dispatch/blockwire/**"
+            - "**/dispatch/itemblocks/**"
+            - "**/dispatch/rank/**"
+            - "**/dispatch/bytelru/**"
+            - "**/dispatch/reponame/**"
+            - "**/dispatch/memorybudget/**"
+            - "**/dispatch/processor/**"
+            - "**/dispatch/retry/**"
+            - "**/dispatch/reviewbasis/**"
+            - "**/dispatch/roles/**"
+            - "**/dispatch/modelpace/**"
+            - "**/dispatch/modelrun/**"
+            - "**/dispatch/prompttags/**"
+            - "**/dispatch/subjectnames/**"
+            - "**/dispatch/writingcheck/plainwords/**"
             - "**/dispatchwire/*.go"
             - "**/dispatchwire/blocks/**"
             - "**/dispatchwire/doctree/**"
             - "**/dispatchwire/events/**"
             - "**/dispatchwire/report/**"
             - "**/dispatchbody/lineending/**"
-            - "**/internal/dispatch/pmdoc/**"
+            - "**/dispatch/pmdoc/**"
             - "!**/dispatchwire/events/agents.go"
             - "!**/dispatchwire/events/architecture.go"
             - "!**/dispatchwire/events/asks.go"
@@ -2721,7 +2723,7 @@ linters:
             - "!**/dispatchwire/events/priorities.go"
             - "!**/dispatchwire/events/projects.go"
             - "!**/dispatchwire/events/search.go"
-            - "!**/internal/dispatch/pmdoc/schemanodes/**"
+            - "!**/dispatch/pmdoc/schemanodes/**"
           deny:
             - {pkg: "github.com/jackc/pgx/", desc: "lib imports no pgx"}
             - {pkg: "net/http$", desc: "lib imports no net/http"}
@@ -2774,30 +2776,30 @@ linters:
         lib-envoy:
           list-mode: lax
           files:
-            - "**/internal/dispatch/text/**"
-            - "**/internal/dispatch/filetext/**"
-            - "**/internal/dispatch/blockwire/**"
-            - "**/internal/dispatch/itemblocks/**"
-            - "**/internal/dispatch/rank/**"
-            - "**/internal/dispatch/bytelru/**"
-            - "**/internal/dispatch/reponame/**"
-            - "**/internal/dispatch/memorybudget/**"
-            - "**/internal/dispatch/processor/**"
-            - "**/internal/dispatch/retry/**"
-            - "**/internal/dispatch/reviewbasis/**"
-            - "**/internal/dispatch/roles/**"
-            - "**/internal/dispatch/modelpace/**"
-            - "**/internal/dispatch/modelrun/**"
-            - "**/internal/dispatch/prompttags/**"
-            - "**/internal/dispatch/subjectnames/**"
-            - "**/internal/dispatch/writingcheck/plainwords/**"
+            - "**/dispatch/text/**"
+            - "**/dispatch/filetext/**"
+            - "**/dispatch/blockwire/**"
+            - "**/dispatch/itemblocks/**"
+            - "**/dispatch/rank/**"
+            - "**/dispatch/bytelru/**"
+            - "**/dispatch/reponame/**"
+            - "**/dispatch/memorybudget/**"
+            - "**/dispatch/processor/**"
+            - "**/dispatch/retry/**"
+            - "**/dispatch/reviewbasis/**"
+            - "**/dispatch/roles/**"
+            - "**/dispatch/modelpace/**"
+            - "**/dispatch/modelrun/**"
+            - "**/dispatch/prompttags/**"
+            - "**/dispatch/subjectnames/**"
+            - "**/dispatch/writingcheck/plainwords/**"
             - "**/dispatchwire/*.go"
             - "**/dispatchwire/blocks/**"
             - "**/dispatchwire/doctree/**"
             - "**/dispatchwire/events/**"
             - "**/dispatchwire/report/**"
             - "**/dispatchbody/lineending/**"
-            - "**/internal/dispatch/pmdoc/**"
+            - "**/dispatch/pmdoc/**"
             - "!**/dispatchwire/events/agents.go"
             - "!**/dispatchwire/events/architecture.go"
             - "!**/dispatchwire/events/asks.go"
@@ -2814,7 +2816,7 @@ linters:
             - "!**/dispatchwire/events/priorities.go"
             - "!**/dispatchwire/events/projects.go"
             - "!**/dispatchwire/events/search.go"
-            - "!**/internal/dispatch/pmdoc/schemanodes/**"
+            - "!**/dispatch/pmdoc/schemanodes/**"
           allow:
             - "github.com/sjawhar/envoy/attributiontext$"
             - "github.com/sjawhar/envoy/clock$"
@@ -2864,7 +2866,7 @@ linters:
         independent-evaluation:
           list-mode: lax
           files:
-            - "**/internal/dispatch/evals/independent/**"
+            - "**/dispatch/evals/independent/**"
           allow:
             - "github.com/sjawhar/envoy/internal/dispatch/evals/independent$"
           deny:
@@ -2895,168 +2897,168 @@ linters:
             - 'github.com/sjawhar/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)(/[^"]*)?'
           exclude:
-            - '~/packages/envoy/(.*/)?(test[^/]*|[^/]*test)/'
-            - '~/packages/envoy/internal/dispatch/(answerswindow|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)/'
+            - '~/(packages/envoy|dispatch)/(.*/)?(test[^/]*|[^/]*test)/'
+            - '~/(packages/envoy/internal/)?dispatch/(answerswindow|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)/'
             - '~/packages/envoy/(fixtureenv|going/eval|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|linequery|skewpostgres|wirecheck))/'
             - '~/packages/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed)/'
-            - '~/packages/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)/'
+            - '~/(packages/envoy/internal/)?dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)/'
   exclusions:
     generated: disable
     rules:
-      - {linters: [depguard], path: "internal/dispatch/access/item_clauses_project_rule_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore' is"}
-      - {linters: [depguard], path: "internal/dispatch/access/item_clauses_project_rule_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest' is"}
-      - {linters: [depguard], path: "internal/dispatch/accesslog/github_calls_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/accesslog/github_calls_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubapp' is"}
-      - {linters: [depguard], path: "internal/dispatch/accesslog/github_calls_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit' is"}
-      - {linters: [depguard], path: "internal/dispatch/accesslog/github_calls_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githuboauth' is"}
-      - {linters: [depguard], path: "internal/dispatch/accesslog/shares_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/api/core/event_trees_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/texttrees' is"}
-      - {linters: [depguard], path: "internal/dispatch/api/core/legion_wait_copies_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/legion' is"}
-      - {linters: [depguard], path: "internal/dispatch/api/core/session_use_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
-      - {linters: [depguard], path: "internal/dispatch/api/core/write_recipients_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
-      - {linters: [depguard], path: "internal/dispatch/apirefusal/logfields_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubapp' is"}
-      - {linters: [depguard], path: "internal/dispatch/architecture/importer_content_failure_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/architecture/importer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/architecture/push_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/architecture/ticker_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/asof/shadows_seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
-      - {linters: [depguard], path: "internal/dispatch/asof/shadows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
-      - {linters: [depguard], path: "internal/dispatch/asof/shadows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
-      - {linters: [depguard], path: "internal/dispatch/auth/forwarded_address_context_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
-      - {linters: [depguard], path: "internal/dispatch/cmd/seed-issue-shape/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/events' is"}
-      - {linters: [depguard], path: "internal/dispatch/cmd/seed-issue-shape/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
-      - {linters: [depguard], path: "internal/dispatch/cmd/seed-issue-shape/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
-      - {linters: [depguard], path: "internal/dispatch/dashboard/dashboard_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/routes' is"}
-      - {linters: [depguard], path: "internal/dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/identity' is"}
-      - {linters: [depguard], path: "internal/dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/routes' is"}
-      - {linters: [depguard], path: "internal/dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/peoplestore' is"}
-      - {linters: [depguard], path: "internal/dispatch/deliveryaudit/deliveryaudit_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/deliveryaudit/deliveryaudit_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/deliveryrank/integration/writers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/deliveryrank/integration/writers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/duty/repair_waits_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/architecture' is"}
-      - {linters: [depguard], path: "internal/dispatch/duty/repair_waits_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/embedqueue/coverage_foreign_rows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/embedqueue/coverage_rows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/embedqueue/window_upgrade_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/graphcensus/census_decisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/asks' is"}
-      - {linters: [depguard], path: "internal/dispatch/graphcensus/census_roles_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/outbox' is"}
-      - {linters: [depguard], path: "internal/dispatch/graphcensus/issue_resolved_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
-      - {linters: [depguard], path: "internal/dispatch/graphcensus/priority_members_deploy_stops_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
-      - {linters: [depguard], path: "internal/dispatch/graphcensus/priority_members_lock_order_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
-      - {linters: [depguard], path: "internal/dispatch/graphcensus/priority_members_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
-      - {linters: [depguard], path: "internal/dispatch/inbox/integration/read_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/inbox/integration/read_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/issuelist/issuelist_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
-      - {linters: [depguard], path: "internal/dispatch/legion/intake_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/legion/intake_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/legion/whole_read_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/mergebot/landing_target_reports_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
-      - {linters: [depguard], path: "internal/dispatch/mergebot/landing_target_reports_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/mergebot/staging_gate_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
-      - {linters: [depguard], path: "internal/dispatch/mergebot/staging_gate_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/mergebot/tells_issue_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
-      - {linters: [depguard], path: "internal/dispatch/mergebot/tells_issue_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/mergewindow/running_holder_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
-      - {linters: [depguard], path: "internal/dispatch/mergewindow/running_holder_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/modelpace/modelpace_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/modeltest' is"}
-      - {linters: [depguard], path: "internal/dispatch/modelpace/modelpace_test.go$", text: "import 'net/http' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/answer_parties_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/answer_parties_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/controller_feed_writes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/controller_feed_writes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_copy_decision_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_expiry_boundary_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_rig_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_rig_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_side_by_side_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/delivery_intents_side_by_side_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/conversations' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/release1_race_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/role_once_dispatch_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/role_orders_world_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/role_schema_transaction_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/role_service_ends_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/role_undelivered_notes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/role_undelivered_notes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/step_recorded_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/step_recorded_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
-      - {linters: [depguard], path: "internal/dispatch/outbox/store_tuples_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes' is"}
-      - {linters: [depguard], path: "internal/dispatch/pgchannels/channels_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
-      - {linters: [depguard], path: "internal/dispatch/pgchannels/channels_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
-      - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/duty' is"}
-      - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/legion' is"}
-      - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/mergewindow' is"}
-      - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel' is"}
-      - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
-      - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
-      - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
-      - {linters: [depguard], path: "internal/dispatch/processes/processes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs/docstest' is"}
-      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/identity' is"}
-      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/routes' is"}
-      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/peoplestore' is"}
-      - {linters: [depguard], path: "internal/dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/platform' is"}
-      - {linters: [depguard], path: "internal/dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/peoplestore' is"}
-      - {linters: [depguard], path: "internal/dispatch/refs/excerpt_statement_plans_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/refs/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/sessionanswers/answers_by_destination_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/sessionanswers/changes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/sessionanswers/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/startup/started_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/embeddings_pending_since_migration_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/embed' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/file_storage_writer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/file_storage_writer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/access' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubreads' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/listener_triggers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/pool_one_trip_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/qualified_need_reader_floor_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/question_map_revisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/question_map_revisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/request_time_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/search_items_file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/storetest/issuelistseed/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/access' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/storetest/issuelistseed/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/storetest/issuelistseed/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/storetest/item_facts_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/asks' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/storetest/item_facts_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/turn_line_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
-      - {linters: [depguard], path: "internal/dispatch/subjectnames/subjectnames_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/model' is"}
-      - {linters: [depguard], path: "internal/dispatch/subjectnames/subjectnames_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
-      - {linters: [depguard], path: "internal/dispatch/upkeep/counts_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/upkeep/counts_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/architecture' is"}
-      - {linters: [depguard], path: "internal/dispatch/upkeep/coverage_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/upkeep/legion_outage_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/upkeep/legion_outage_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/upkeep/mixed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/apitest' is"}
-      - {linters: [depguard], path: "internal/dispatch/upkeep/mixed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/upkeep/testhelpers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/upkeep/testhelpers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/versions/pass_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/versions/pass_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
-      - {linters: [depguard], path: "internal/dispatch/versions/pass_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
-      - {linters: [depguard], path: "internal/dispatch/versions/pass_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/versions/pass_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
-      - {linters: [depguard], path: "internal/dispatch/versions/pass_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
-      - {linters: [depguard], path: "internal/dispatch/versions/repack_check_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
-      - {linters: [depguard], path: "internal/dispatch/versions/repack_check_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
-      - {linters: [depguard], path: "internal/dispatch/versions/repack_check_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
-      - {linters: [depguard], path: "internal/dispatch/versions/text_runs_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
-      - {linters: [depguard], path: "internal/dispatch/versions/text_runs_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
-      - {linters: [depguard], path: "internal/dispatch/versions/versions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
-      - {linters: [depguard], path: "internal/dispatch/versions/versions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
-      - {linters: [depguard], path: "internal/dispatch/workflowstore/review_checks_snapshot_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/cievents' is"}
+      - {linters: [depguard], path: "dispatch/access/item_clauses_project_rule_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore' is"}
+      - {linters: [depguard], path: "dispatch/access/item_clauses_project_rule_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest' is"}
+      - {linters: [depguard], path: "dispatch/accesslog/github_calls_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "dispatch/accesslog/github_calls_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubapp' is"}
+      - {linters: [depguard], path: "dispatch/accesslog/github_calls_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit' is"}
+      - {linters: [depguard], path: "dispatch/accesslog/github_calls_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githuboauth' is"}
+      - {linters: [depguard], path: "dispatch/accesslog/shares_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "dispatch/api/core/event_trees_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/texttrees' is"}
+      - {linters: [depguard], path: "dispatch/api/core/legion_wait_copies_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/legion' is"}
+      - {linters: [depguard], path: "dispatch/api/core/session_use_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "dispatch/api/core/write_recipients_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "dispatch/apirefusal/logfields_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubapp' is"}
+      - {linters: [depguard], path: "dispatch/architecture/importer_content_failure_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "dispatch/architecture/importer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "dispatch/architecture/push_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "dispatch/architecture/ticker_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "dispatch/asof/shadows_seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
+      - {linters: [depguard], path: "dispatch/asof/shadows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
+      - {linters: [depguard], path: "dispatch/asof/shadows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
+      - {linters: [depguard], path: "dispatch/auth/forwarded_address_context_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
+      - {linters: [depguard], path: "dispatch/cmd/seed-issue-shape/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/events' is"}
+      - {linters: [depguard], path: "dispatch/cmd/seed-issue-shape/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "dispatch/cmd/seed-issue-shape/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "dispatch/dashboard/dashboard_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/routes' is"}
+      - {linters: [depguard], path: "dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/identity' is"}
+      - {linters: [depguard], path: "dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/routes' is"}
+      - {linters: [depguard], path: "dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/peoplestore' is"}
+      - {linters: [depguard], path: "dispatch/deliveryaudit/deliveryaudit_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/deliveryaudit/deliveryaudit_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/deliveryrank/integration/writers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/deliveryrank/integration/writers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/duty/repair_waits_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/architecture' is"}
+      - {linters: [depguard], path: "dispatch/duty/repair_waits_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "dispatch/embedqueue/coverage_foreign_rows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "dispatch/embedqueue/coverage_rows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "dispatch/embedqueue/window_upgrade_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/graphcensus/census_decisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/asks' is"}
+      - {linters: [depguard], path: "dispatch/graphcensus/census_roles_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/outbox' is"}
+      - {linters: [depguard], path: "dispatch/graphcensus/issue_resolved_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
+      - {linters: [depguard], path: "dispatch/graphcensus/priority_members_deploy_stops_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
+      - {linters: [depguard], path: "dispatch/graphcensus/priority_members_lock_order_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
+      - {linters: [depguard], path: "dispatch/graphcensus/priority_members_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
+      - {linters: [depguard], path: "dispatch/inbox/integration/read_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/inbox/integration/read_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/issuelist/issuelist_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "dispatch/legion/intake_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "dispatch/legion/intake_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "dispatch/legion/whole_read_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "dispatch/mergebot/landing_target_reports_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
+      - {linters: [depguard], path: "dispatch/mergebot/landing_target_reports_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
+      - {linters: [depguard], path: "dispatch/mergebot/staging_gate_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
+      - {linters: [depguard], path: "dispatch/mergebot/staging_gate_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
+      - {linters: [depguard], path: "dispatch/mergebot/tells_issue_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
+      - {linters: [depguard], path: "dispatch/mergebot/tells_issue_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
+      - {linters: [depguard], path: "dispatch/mergewindow/running_holder_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
+      - {linters: [depguard], path: "dispatch/mergewindow/running_holder_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
+      - {linters: [depguard], path: "dispatch/modelpace/modelpace_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/modeltest' is"}
+      - {linters: [depguard], path: "dispatch/modelpace/modelpace_test.go$", text: "import 'net/http' is"}
+      - {linters: [depguard], path: "dispatch/outbox/answer_parties_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/outbox/answer_parties_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/outbox/controller_feed_writes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/outbox/controller_feed_writes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/outbox/delivery_intents_copy_decision_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/outbox/delivery_intents_expiry_boundary_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/outbox/delivery_intents_rig_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/outbox/delivery_intents_rig_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/outbox/delivery_intents_side_by_side_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/outbox/delivery_intents_side_by_side_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/conversations' is"}
+      - {linters: [depguard], path: "dispatch/outbox/release1_race_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/outbox/role_once_dispatch_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/outbox/role_orders_world_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/outbox/role_schema_transaction_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/outbox/role_service_ends_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/outbox/role_undelivered_notes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/outbox/role_undelivered_notes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/outbox/step_recorded_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
+      - {linters: [depguard], path: "dispatch/outbox/step_recorded_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
+      - {linters: [depguard], path: "dispatch/outbox/store_tuples_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes' is"}
+      - {linters: [depguard], path: "dispatch/pgchannels/channels_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "dispatch/pgchannels/channels_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/duty' is"}
+      - {linters: [depguard], path: "dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/legion' is"}
+      - {linters: [depguard], path: "dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/mergewindow' is"}
+      - {linters: [depguard], path: "dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel' is"}
+      - {linters: [depguard], path: "dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
+      - {linters: [depguard], path: "dispatch/processes/processes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs/docstest' is"}
+      - {linters: [depguard], path: "dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/identity' is"}
+      - {linters: [depguard], path: "dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/routes' is"}
+      - {linters: [depguard], path: "dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/peoplestore' is"}
+      - {linters: [depguard], path: "dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/platform' is"}
+      - {linters: [depguard], path: "dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/peoplestore' is"}
+      - {linters: [depguard], path: "dispatch/refs/excerpt_statement_plans_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "dispatch/refs/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "dispatch/sessionanswers/answers_by_destination_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "dispatch/sessionanswers/changes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "dispatch/sessionanswers/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
+      - {linters: [depguard], path: "dispatch/startup/started_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "dispatch/store/embeddings_pending_since_migration_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/embed' is"}
+      - {linters: [depguard], path: "dispatch/store/file_storage_writer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files' is"}
+      - {linters: [depguard], path: "dispatch/store/file_storage_writer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
+      - {linters: [depguard], path: "dispatch/store/file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files' is"}
+      - {linters: [depguard], path: "dispatch/store/file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
+      - {linters: [depguard], path: "dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/access' is"}
+      - {linters: [depguard], path: "dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
+      - {linters: [depguard], path: "dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubreads' is"}
+      - {linters: [depguard], path: "dispatch/store/listener_triggers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
+      - {linters: [depguard], path: "dispatch/store/pool_one_trip_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
+      - {linters: [depguard], path: "dispatch/store/qualified_need_reader_floor_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
+      - {linters: [depguard], path: "dispatch/store/question_map_revisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore' is"}
+      - {linters: [depguard], path: "dispatch/store/question_map_revisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
+      - {linters: [depguard], path: "dispatch/store/request_time_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
+      - {linters: [depguard], path: "dispatch/store/search_items_file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
+      - {linters: [depguard], path: "dispatch/store/storetest/issuelistseed/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/access' is"}
+      - {linters: [depguard], path: "dispatch/store/storetest/issuelistseed/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/store/storetest/issuelistseed/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
+      - {linters: [depguard], path: "dispatch/store/storetest/item_facts_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/asks' is"}
+      - {linters: [depguard], path: "dispatch/store/storetest/item_facts_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore' is"}
+      - {linters: [depguard], path: "dispatch/store/turn_line_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
+      - {linters: [depguard], path: "dispatch/subjectnames/subjectnames_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/model' is"}
+      - {linters: [depguard], path: "dispatch/subjectnames/subjectnames_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "dispatch/upkeep/counts_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/upkeep/counts_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/architecture' is"}
+      - {linters: [depguard], path: "dispatch/upkeep/coverage_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/upkeep/legion_outage_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/upkeep/legion_outage_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/upkeep/mixed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/apitest' is"}
+      - {linters: [depguard], path: "dispatch/upkeep/mixed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/upkeep/testhelpers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "dispatch/upkeep/testhelpers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/versions/pass_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/versions/pass_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "dispatch/versions/pass_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "dispatch/versions/pass_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/versions/pass_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "dispatch/versions/pass_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "dispatch/versions/repack_check_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "dispatch/versions/repack_check_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "dispatch/versions/repack_check_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "dispatch/versions/text_runs_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "dispatch/versions/text_runs_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "dispatch/versions/versions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
+      - {linters: [depguard], path: "dispatch/versions/versions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
+      - {linters: [depguard], path: "dispatch/workflowstore/review_checks_snapshot_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/cievents' is"}
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

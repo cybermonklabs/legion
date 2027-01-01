@@ -202,11 +202,14 @@ go_library(
         "schema/blocks.json",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/blockwire",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/text",
@@ -473,10 +476,10 @@ go_test(
     tags = ["resources:memory:1600"],  # keep
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep
     deps = [
+        "//dispatch/blockwire",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/pmdoc/genbytealg",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
@@ -920,10 +923,11 @@ filegroup(
     name = "files_testdata_corpus_any_md",
     srcs = glob(["testdata/corpus/*.md"]),
     visibility = [
+        "//dispatch/api:__subpackages__",
+        "//dispatch/itemblocks:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
-        "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
     ],
 )
 

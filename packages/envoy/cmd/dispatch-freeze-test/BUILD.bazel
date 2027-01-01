@@ -9,9 +9,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-freeze-test",
     visibility = ["//visibility:private"],
     deps = [
+        "//dispatch/hnswfreeze/freezetest",
         "//packages/envoy/dispatchlog",
         "//packages/envoy/hosttool",
-        "//packages/envoy/internal/dispatch/hnswfreeze/freezetest",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testpg/testdb",

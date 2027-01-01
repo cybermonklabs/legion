@@ -24,6 +24,7 @@ package=${label#//}
 package=${package%%:*}
 case $package in
   packages/envoy/?*) package=${package#packages/envoy/} ;;
+  dispatch/?*) package=internal/$package ;;
   *)
     say "$label is not a target under packages/envoy"
     exit 2

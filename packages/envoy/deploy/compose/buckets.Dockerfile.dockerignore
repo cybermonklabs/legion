@@ -12,3 +12,8 @@
 packages/envoy/**/*_test.go
 packages/envoy/**/testdata
 packages/envoy/**/node_modules
+!dispatch/go.mod
+!dispatch/go.sum
+!dispatch/**/*.go
+dispatch/**/*_test.go
+dispatch/**/testdata

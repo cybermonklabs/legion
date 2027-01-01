@@ -41,24 +41,24 @@ _PENDING = [
 ]
 
 _PROGRAMS = [
-    "cmd/architecture-check",
-    "cmd/ci-report",
-    "cmd/dispatch",
-    "cmd/event-jobs",
-    "cmd/merge-bot-check",
-    "cmd/merge-groups",
-    "cmd/merge-window",
-    "cmd/merge-window-replay",
-    "cmd/outbox-oldest-sampler",
-    "cmd/spec-check",
-    "internal/dispatch/evals/independent/cmd",
-    "internal/dispatch/store/cmd/sqlfunctions",
+    "packages/envoy/cmd/architecture-check",
+    "packages/envoy/cmd/ci-report",
+    "packages/envoy/cmd/dispatch",
+    "packages/envoy/cmd/event-jobs",
+    "packages/envoy/cmd/merge-bot-check",
+    "packages/envoy/cmd/merge-groups",
+    "packages/envoy/cmd/merge-window",
+    "packages/envoy/cmd/merge-window-replay",
+    "packages/envoy/cmd/outbox-oldest-sampler",
+    "packages/envoy/cmd/spec-check",
+    "dispatch/evals/independent/cmd",
+    "packages/envoy/internal/dispatch/store/cmd/sqlfunctions",
 ]
 
 # keep
 go_srcs(
     name = "program_srcs",
-    deps = ["//packages/envoy/" + program for program in _PROGRAMS],
+    deps = ["//" + program for program in _PROGRAMS],
 )
 
 # keep
@@ -69,7 +69,7 @@ dead_code_report(
         "//:go_work",
     ],
     flags = ["-filter=^github.com/sjawhar/envoy/(cmd/dispatch|internal/dispatch)(/|$)"] +
-            ["./" + program for program in _PROGRAMS],
+            ["../../" + program for program in _PROGRAMS],
     memory = 7000,
     pending = _PENDING,
     tool = "@org_golang_x_tools//cmd/deadcode",
@@ -104,7 +104,7 @@ go_module_seed(
     deps = [
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/dispatch/api/apitest",
-    ] + ["//packages/envoy/" + program for program in _PROGRAMS],
+    ] + ["//" + program for program in _PROGRAMS],
 )
 
 # keep
@@ -115,6 +115,7 @@ dead_code_report(
         "unused.yml",
         ":testonly_srcs",
         "//:go_work",
+        "//dispatch:go_tree",
         "//packages/envoy/cmd/dispatch:go_tree",
         "//packages/envoy/internal/dispatch:go_tree",
     ],
@@ -125,6 +126,7 @@ dead_code_report(
         "--issues-exit-code=0",
         "./cmd/dispatch/...",
         "./internal/dispatch/...",
+        "../../dispatch/...",
     ],
     memory = 5000,
     pending = _PENDING,

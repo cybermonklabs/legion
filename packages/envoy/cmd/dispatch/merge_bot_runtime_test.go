@@ -205,8 +205,8 @@ var runtimeControls = map[string]runtimeControl{
 	}
 	var proved []provedCI`},
 	}},
-	"unnamed-check-nowhere":  {"results-branches", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if !doc.named.Matches(repo, branch) {", "if false {"}}},
-	"named-check-everywhere": {"results-branches", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if c.branches.Matches(repo, branch) {", "if true {"}}},
+	"unnamed-check-nowhere":  {"results-branches", "", "server", []runtimeMutation{{"dispatch/checkapply/checkapply.go", "if !doc.named.Matches(repo, branch) {", "if false {"}}},
+	"named-check-everywhere": {"results-branches", "", "server", []runtimeMutation{{"dispatch/checkapply/checkapply.go", "if c.branches.Matches(repo, branch) {", "if true {"}}},
 	"passing-pull-left-out": {"results-branches", "", "server", []runtimeMutation{{runtimeBot + "ready.go", "\tif defaultBranch == \"\" {\n\t\treturn notRead(LeftOutFactDefaultBranch)\n\t}\n",
 		"\tif defaultBranch == \"\" {\n\t\treturn notRead(LeftOutFactDefaultBranch)\n\t}\n\tif pr.Number == 1 || pr.Number == 5 {\n\t\treturn notPassed(\"go-checks\")\n\t}\n"}}},
 	"first-group-results-failing":          runtimeGroupResultsFault("results", "records", false),

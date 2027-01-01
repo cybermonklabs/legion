@@ -19,7 +19,10 @@ go_library(
         "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/upkeep",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/duty",
@@ -63,8 +66,8 @@ go_test(
         "windows_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//dispatch/embedqueue:testdata/head_coverage_query.sql",  # keep
         "//packages/envoy/cmd/dispatch-seed",  # keep
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",  # keep
     ],
     embed = [":upkeep"],
     embedsrcs = ["testdata/release_before_admit.sql"],
@@ -78,6 +81,9 @@ go_test(
     services = ["postgres"],
     shards = 12,  # keep
     deps = [
+        "//dispatch/architecture",
+        "//dispatch/embedqueue",
+        "//dispatch/itemblocks",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
@@ -85,15 +91,12 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apitest",
-        "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/identity",
-        "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/processes",

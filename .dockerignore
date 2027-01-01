@@ -42,3 +42,4 @@ packages/envoy/infra/
 
 packages/*/.changes/
 plugins/*/.changes/
+dispatch/**/*_test.go

@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "openapifiles",
+    srcs = ["files.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/openapifiles",
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
+)
+
+go_test(
+    name = "openapifiles_test",
+    srcs = ["files_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/openapifiles/openapifiles_test.tsv",
+    tools = ["git"],  # keep
+    deps = [
+        ":openapifiles",
+        "//dispatch/openapifiles/openapifilestest",
+    ],
+)

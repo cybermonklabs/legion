@@ -28,6 +28,7 @@ from pathlib import Path, PurePosixPath
 VETS = {
     'packages/daemon': ('go_vet_darwin', 'go_vet_e2e'),
     'packages/envoy': ('go_vet_darwin', 'go_vet_linux'),
+    'dispatch': ('go_vet_darwin', 'go_vet_linux'),
     'packages/envoy/infra': ('go_vet_darwin', 'go_vet_live'),
 }
 
@@ -210,7 +211,7 @@ MODULE_READERS = {
 E2E_PROGRAM = re.compile(r'scripts/e2e/[^/]+\.ts')
 E2E_PROGRAM_READERS = {'scripts/e2e/lib': TYPECHECK}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS}
-PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
+PATH_READERS[re.compile('(?:' + ENVOY + r'|dispatch)/.+\.go')] = MODULE_READERS
 PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
 PATH_READERS[re.compile(ENVOY + r'/go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
@@ -516,13 +517,13 @@ def within(package, tree):
 
 
 def changes_envoy_module(changed):
-    return any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed)
+    return any(within(name, ENVOY) and not within(name, ENVOY + '/infra') or within(name, 'dispatch') for name in changed)
 
 
 def dead_code_targets(changed):
     if not changes_envoy_module(changed):
         return {}
-    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH))
+    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH, 'dispatch'))
     return {DEAD_CODE: RELATED_TESTS[DEAD_CODE] if server else {'deadcode_test'}}
 
 

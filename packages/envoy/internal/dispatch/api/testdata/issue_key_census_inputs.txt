@@ -12,8 +12,8 @@ packages/envoy/internal/cipher/wire
 packages/envoy/internal/dispatch/asks/routes
 packages/envoy/internal/dispatch/displaymodel
 packages/envoy/internal/dispatch/docs/roombus
-packages/envoy/internal/dispatch/goingplan
+dispatch/goingplan
 packages/envoy/internal/dispatch/graphstore/conversationnodes
-packages/envoy/internal/dispatch/itemblocks
+dispatch/itemblocks
 packages/envoy/internal/dispatch/model
 packages/envoy/internal/dispatch/workflowstore

@@ -26,7 +26,10 @@ go_library(
         "work.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/duty",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/retry",
@@ -76,9 +79,9 @@ go_test(
     embed = [":duty"],
     services = ["postgres_dispatch"],
     deps = [
+        "//dispatch/architecture",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/store",

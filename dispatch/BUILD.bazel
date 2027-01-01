@@ -1,0 +1,50 @@
+load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:vet.bzl", "go_vet", "vet_tag_sources")  # keep
+load("//bazel/go:vet_tag_sets.bzl", "vet_tag_sets")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+# gazelle:prefix github.com/sjawhar/envoy/internal/dispatch
+
+all_files()
+
+workspace_sources(name = "tree")
+
+workspace_sources(
+    name = "go_tree",
+    kind = "go",
+)
+
+workspace_sources(
+    name = "go_import_tree",
+    kind = "imports",
+)
+
+# keep
+exports_files(
+    [
+        "go.mod",
+        "go.sum",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+_VET_TAG_SOURCES = vet_tag_sources(PACKAGES)
+
+_VET_TAG_SETS = vet_tag_sets()
+
+# keep
+go_vet(
+    name = "go_vet_darwin",
+    tag_sources = _VET_TAG_SOURCES,
+    tags = ["x86_64"],
+    variants = {"darwin_arm64": _VET_TAG_SETS},
+)
+
+# keep
+go_vet(
+    name = "go_vet_linux",
+    derived_host = True,
+    tag_sources = _VET_TAG_SOURCES,
+    variants = {"host": [""] + _VET_TAG_SETS},
+)

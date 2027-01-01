@@ -13,7 +13,7 @@ build_test(
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/cipher/wake",
-        "//packages/envoy/internal/dispatch/envoy",
+        "//dispatch/envoy",
         "//packages/envoy/internal/testnats/cmd/refillrig",
     ],
 )

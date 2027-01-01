@@ -390,11 +390,11 @@ nats_plan() {
 			fi
 			value="${line#\# package: }"
 			value="${value%"${value##*[![:space:]]}"}"
-			if [[ ! "$value" =~ ^\./([A-Za-z0-9_-]+/)+$ ]]; then
+			if [[ ! "$value" =~ ^(\.|\.\./\.\./dispatch)/([A-Za-z0-9_-]+/)+$ ]]; then
 				echo "airlock-mutants: $name: invalid header line '$line': a package is a directory of packages/envoy, written ./<dir>/" >&2
 				return 1
 			fi
-			if [[ ! -d "$ENVOY_DIR/${value#./}" ]]; then
+			if [[ ! -d "$ENVOY_DIR/$value" ]]; then
 				echo "airlock-mutants: $name: the patch header's '# package: $value' names no directory of $ENVOY_DIR" >&2
 				return 1
 			fi

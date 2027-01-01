@@ -16,7 +16,10 @@ go_library(
         "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/apirefusal",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -41,9 +44,9 @@ go_test(
     ],
     deps = [
         ":apirefusal",
+        "//dispatch/cipher",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/platform/refusalform",
         "//packages/envoy/internal/logtest",

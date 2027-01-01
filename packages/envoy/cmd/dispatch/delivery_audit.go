@@ -23,7 +23,7 @@ const deliveryAuditUsage = `usage:
 
 Each mode writes CSV to stdout, in the bytes psql --csv writes, read from the database
 DATABASE_URL names in one read-only transaction; it migrates nothing. The columns are in
-packages/envoy/internal/dispatch/deliveryaudit/README.md.
+dispatch/deliveryaudit/README.md.
 `
 
 func deliveryAudit(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {

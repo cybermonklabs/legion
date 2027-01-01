@@ -23,7 +23,7 @@ func writeMutants(root, output string) error {
 	if err != nil {
 		return err
 	}
-	source := filepath.Join(root, "packages/envoy/internal/dispatch/hnswfreeze/freeze.go")
+	source := filepath.Join(root, "dispatch/hnswfreeze/freeze.go")
 	data, err := os.ReadFile(source)
 	if err != nil {
 		return err

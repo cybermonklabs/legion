@@ -122,8 +122,13 @@ go_library(
         "windowed.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/github",
+        "//dispatch/githubsend",
         "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
@@ -146,10 +151,8 @@ go_library(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/github",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubreads",
-        "//packages/envoy/internal/dispatch/githubsend",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
@@ -480,6 +483,10 @@ go_test(
     ],  # keep
     tools = ["git"],  # keep
     deps = [
+        "//dispatch/github",
+        "//dispatch/github/githubtest",
+        "//dispatch/githubsend",
+        "//dispatch/lanerepair",
         "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
@@ -507,14 +514,10 @@ go_test(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/github",
-        "//packages/envoy/internal/dispatch/github/githubtest",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
-        "//packages/envoy/internal/dispatch/githubsend",
-        "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
@@ -668,6 +671,7 @@ exports_files(
         "testdata/dev-only-run-jobs.json",
     ],
     visibility = [
+        "//dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )

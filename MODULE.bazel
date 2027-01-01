@@ -88,6 +88,7 @@ go_sdk_license(name = "image_go_sdk_license")
 
 go_sdk.nogo(
     includes = [
+        "//dispatch:__subpackages__",
         "//packages/atefake:__subpackages__",
         "//packages/daemon:__subpackages__",
         "//packages/envoy:__subpackages__",
@@ -579,7 +580,7 @@ change_base(
         "packages/envoy/internal/alonetest/",
         "packages/envoy/internal/contracts/",
         "packages/envoy/internal/cputest/",
-        "packages/envoy/internal/dispatch/blockwire/",
+        "dispatch/blockwire/",
         "packages/envoy/internal/dispatch/bytelru/",
         "packages/envoy/internal/dispatch/memorybudget/",
         "packages/envoy/internal/dispatch/pmdoc/",

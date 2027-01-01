@@ -47,10 +47,10 @@ go_test(
         "stored_header_block_test.go",
     ],
     data = glob(["testdata/headerblocks/*.json"]) + [
+        "//dispatch/envoy:reads_listenerwire",
         "//packages/contracts:fixtures/envelope-blank-fields.json",
         "//packages/contracts:fixtures/envoy-native/dispatch-endpoints.json",
         "//packages/contracts:fixtures/legion-wake-report/delivery-ready.json",
-        "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",
     ],  # keep
     embed = [":listenerwire"],
     deps = [

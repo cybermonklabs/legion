@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "changeplan",
+    srcs = [
+        "decisions.go",
+        "planner.go",
+        "words.go",
+        "writer.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/changeplan",
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//dispatch/goingplan",
+        "//dispatch/modelpace",
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/dispatch/goingtools",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/text",
+    ],
+)
+
+go_test(
+    name = "changeplan_test",
+    size = "small",
+    srcs = [
+        "planner_test.go",
+        "requests_test.go",
+        "turns_test.go",
+    ],
+    embed = [":changeplan"],
+    deps = ["//packages/envoy/agentloop"],
+)

@@ -9,8 +9,8 @@ answers its own keys and a walk reaches the last page. The offset 0 keeps Postgr
 chunk 713) reads 714 key rows where the second page (place 250, chunk 1) reads 2, and the judge's
 growth verdict names it.
 
---- a/packages/envoy/internal/dispatch/api/continuation/statements.go
-+++ b/packages/envoy/internal/dispatch/api/continuation/statements.go
+--- a/dispatch/api/continuation/statements.go
++++ b/dispatch/api/continuation/statements.go
 @@ -15,6 +15,10 @@
  // chunk. It reads them by a range of the primary key (continuation_id, chunk), so a page of at
  // most ChunkSize keys, which spans at most two chunks, reads at most two rows, whatever its place.

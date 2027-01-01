@@ -108,7 +108,10 @@ go_library(
     ),  # keep
     embedsrcs = glob(["migrations/**"]) + ["busy_tables.txt"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
@@ -180,6 +183,7 @@ go_test(
         "postgresql",
     ],  # keep
     deps = [
+        "//dispatch/eventidtest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/events",
@@ -193,7 +197,6 @@ go_test(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/eventidtest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
@@ -417,6 +420,10 @@ filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/**"]),
     visibility = [
+        "//dispatch/api:__subpackages__",
+        "//dispatch/embedqueue:__pkg__",
+        "//dispatch/graphcensus:__pkg__",
+        "//dispatch/issuetree:__pkg__",
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
@@ -426,10 +433,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/asof:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
-        "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
-        "//packages/envoy/internal/dispatch/graphcensus:__pkg__",
         "//packages/envoy/internal/dispatch/graphstore:__pkg__",
-        "//packages/envoy/internal/dispatch/issuetree:__pkg__",
         "//packages/envoy/internal/dispatch/legion/legionbench:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/dispatch/startup:__pkg__",

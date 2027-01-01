@@ -90,7 +90,7 @@ Change the source and regenerate; never edit these by hand.
   The local `bun run typecheck` script still regenerates the API first.
   Both targets also hold the scripts, so the `include` and `exclude` patterns of each tsconfig find the same files in CI as in a checkout, and CI fails where `bun run typecheck` fails.
   A pattern that names another directory needs that directory in both targets' `data` too.
-  Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles/openapifilestest` package.
+  Go contract tests read entries directly through Dispatch's `dispatch/openapifiles/openapifilestest` package.
 
 - `src/dispatch-api.generated.ts`, `src/dispatch-api-v2.generated.ts`, `src/dispatch-api-internal.generated.ts` and `src/dispatch-api-test-hooks.generated.ts` are rendered from those documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add a route never edit one generated file.
   The default developer root postinstall renders all four; CI installs skip lifecycle scripts and use explicit producers.

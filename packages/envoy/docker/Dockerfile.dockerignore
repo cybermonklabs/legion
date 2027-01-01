@@ -57,3 +57,4 @@ packages/envoy/infra/aws-provider/schema-tools.json
 packages/envoy/infra/aws-provider/schema.jq
 
 packages/*/.changes/
+dispatch/**/*_test.go

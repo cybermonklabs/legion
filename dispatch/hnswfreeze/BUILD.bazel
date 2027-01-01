@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "hnswfreeze",
+    srcs = ["freeze.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze",
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/pgmigrate",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "hnswfreeze_test",
+    srcs = ["freeze_test.go"],
+    case_caps = "//bazel/casecap/fragments:dispatch/hnswfreeze/hnswfreeze_test.tsv",
+    embed = [":hnswfreeze"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//dispatch/horizontest",
+        "//packages/envoy/dispatchlog",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

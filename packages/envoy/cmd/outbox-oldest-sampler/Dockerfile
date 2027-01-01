@@ -9,8 +9,10 @@ RUN case "$BUILDARCH:$TARGETARCH" in \
       *) echo "outbox-oldest-sampler requires a native linux/amd64 or linux/arm64 builder" >&2; exit 1 ;; \
     esac
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
+COPY dispatch/go.mod dispatch/go.sum /dispatch/
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY packages/envoy/ ./
+COPY dispatch /dispatch/
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     test "${#LEGION_COMMIT}" -eq 40 \
     && test -z "$(printf '%s' "$LEGION_COMMIT" | tr -d '0-9a-f')" \

@@ -10,6 +10,6 @@ depends_on:
   dispatch-store: build
   envoy: build
 paths:
-  - packages/envoy/internal/dispatch/hnswfreeze/freezetest
+  - dispatch/hnswfreeze/freezetest
   - packages/envoy/cmd/dispatch-freeze-test
 ---

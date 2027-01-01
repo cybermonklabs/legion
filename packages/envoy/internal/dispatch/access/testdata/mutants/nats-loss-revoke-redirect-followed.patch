@@ -1,10 +1,10 @@
 # nats-loss-revoke-redirect-followed: a redirect takes a revoke and the account token to another address, whose 200 reads as the broker's yes
 # package: ./internal/dispatch/api/tests/access/
 # must fail: TestARevokeThatTheBrokersAddressRedirectsIsNotReportedAsDone
-# package: ./internal/dispatch/cipher/
+# package: ../../dispatch/cipher/
 # must fail: TestOnlyA204OfTheBrokerItselfIsAYesToTheLosses
---- a/packages/envoy/internal/dispatch/cipher/client.go
-+++ b/packages/envoy/internal/dispatch/cipher/client.go
+--- a/dispatch/cipher/client.go
++++ b/dispatch/cipher/client.go
 @@ -21,7 +21,6 @@
  	"github.com/sjawhar/envoy/cipherwire"
  	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"

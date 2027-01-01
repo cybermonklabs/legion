@@ -1268,14 +1268,14 @@
       "file": "architecture.sync_failed-writer.json",
       "event_type": "architecture.sync_failed",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/architecture/importer.go",
+      "source_path": "dispatch/architecture/importer.go",
       "source_symbol": "Importer.recordFailure"
     },
     {
       "file": "architecture.synced-writer.json",
       "event_type": "architecture.synced",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/architecture/importer.go",
+      "source_path": "dispatch/architecture/importer.go",
       "source_symbol": "Importer.project"
     },
     {

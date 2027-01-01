@@ -30,7 +30,7 @@ for package in re.findall(r'//([^\s:]*):\*', pool):
         print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
                                                    'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
 for label, name, sizes in (('//:gazelle_test', 'gazelle', 'attr(size, "^small$"'),
-                           ('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test', 'notes',
+                           ('//dispatch/architecture/notes:notes_front_matter_test', 'notes',
                             'attr(size,')):
     found = Path(__file__).with_name(name)
     if label in pool.split() and sizes in sys.argv[-1] and found.is_file() and found.read_text().strip():
@@ -76,7 +76,7 @@ def selector_text(*failures, always_required=False, demotion_exceptions=()):
     text = assigned(SCRIPT.read_text(), 'KNOWN_FAILURES', '{\n' + ''.join(f'    {label!r},\n' for label in failures) + '}')
     text = assigned(text, 'DEMOTION_EXCEPTIONS', repr(set(demotion_exceptions)))
     text = assigned(text, 'GAZELLE_TEST', repr('//:gazelle_test'))
-    text = assigned(text, 'NOTE_CHECK', repr('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'))
+    text = assigned(text, 'NOTE_CHECK', repr('//dispatch/architecture/notes:notes_front_matter_test'))
     return text if always_required else assigned(text, 'ALWAYS_REQUIRED', 'set()')
 
 
@@ -134,7 +134,7 @@ case "$*" in
                 ;;
         esac
         case "$*" in
-            *'//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'*)
+            *'//dispatch/architecture/notes:notes_front_matter_test'*)
                 if [ -f notes ]; then emit notes; fi
                 ;;
         esac
@@ -156,7 +156,7 @@ exit "${STATUS:-0}"
                      'packages/envoy/infra/sub/BUILD.bazel', 'pkg/old', 'pkg/nested/removed'):
             self.write(path)
         self.results('sh_test rule //:gazelle_test', path='gazelle')
-        notes = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
+        notes = '//dispatch/architecture/notes:notes_front_matter_test'
         self.results(f'sh_test rule {notes}', path='notes')
         self.base = self.commit()
 
@@ -287,7 +287,7 @@ class RequiredTest(RequiredFixture):
 
     def test_an_architecture_notes_label_that_names_no_test_fails_selection(self):
         note = '.dispatch/architecture/dispatch-events.md'
-        label = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
+        label = '//dispatch/architecture/notes:notes_front_matter_test'
         root = 'source file //:BUILD.bazel\n'
         self.write(note)
         self.base = self.commit()
@@ -301,7 +301,7 @@ class RequiredTest(RequiredFixture):
 
     def test_changing_a_note_requires_a_small_notes_test_even_when_the_base_has_no_small_test(self):
         note = '.dispatch/architecture/dispatch-events.md'
-        package = 'packages/envoy/internal/dispatch/architecture/notes'
+        package = 'dispatch/architecture/notes'
         label = f'//{package}:notes_front_matter_test'
         self.write(f'{package}/BUILD.bazel', 'test_suite(name = "notes_front_matter_test")\n')
         (self.root / 'notes').unlink()
@@ -316,7 +316,7 @@ class RequiredTest(RequiredFixture):
         self.assertIn('first merge a selector that names the new test', result.stderr)
 
     def test_renaming_the_notes_test_is_refused_even_when_no_note_changed(self):
-        package = 'packages/envoy/internal/dispatch/architecture/notes'
+        package = 'dispatch/architecture/notes'
         build = f'source file //{package}:BUILD.bazel\n'
         old = f'//{package}:notes_front_matter_test'
         new = f'//{package}:renamed_notes_test'
@@ -333,7 +333,7 @@ class RequiredTest(RequiredFixture):
         self.assertNotIn('DEMOTION_EXCEPTIONS', result.stderr)
 
     def test_a_known_failure_cannot_hide_the_removal_of_the_notes_test(self):
-        package = 'packages/envoy/internal/dispatch/architecture/notes'
+        package = 'dispatch/architecture/notes'
         label = f'//{package}:notes_front_matter_test'
         self.write_selector(known_failures=(label,))
         self.write(f'{package}/BUILD.bazel', '# declares the original test\n')

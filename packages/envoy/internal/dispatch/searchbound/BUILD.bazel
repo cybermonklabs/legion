@@ -4,5 +4,8 @@ go_library(
     name = "searchbound",
     srcs = ["searchbound.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/searchbound",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )

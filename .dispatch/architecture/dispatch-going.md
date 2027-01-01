@@ -17,8 +17,8 @@ depends_on:
   envoy: build
 paths:
   - packages/envoy/going
-  - packages/envoy/internal/dispatch/changeplan
-  - packages/envoy/internal/dispatch/goingplan
+  - dispatch/changeplan
+  - dispatch/goingplan
   - packages/envoy/internal/dispatch/goingrun
   - packages/envoy/internal/dispatch/goingtools
   - packages/envoy/internal/dispatch/toolspec
@@ -29,9 +29,9 @@ paths:
   - packages/envoy/cmd/dispatch/settings_command_bar_test.go
   - packages/envoy/cmd/dispatch/boot_config_going.go
   - packages/envoy/cmd/dispatch/settings_decision_test.go
-  - packages/envoy/internal/dispatch/api/going/deps_going.go
+  - dispatch/api/going/deps_going.go
   - packages/envoy/internal/dispatch/api/core/deps_going.go
-  - packages/envoy/internal/dispatch/api/going/server_going_state.go
+  - dispatch/api/going/server_going_state.go
   - packages/envoy/internal/dispatch/api/core/server_going_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_going.go
   - packages/envoy/internal/dispatch/api/apitest/module_going.go

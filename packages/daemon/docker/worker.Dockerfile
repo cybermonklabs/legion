@@ -317,6 +317,7 @@ COPY go.work go.work.sum ./
 COPY packages/atefake/go.mod packages/atefake/go.sum packages/atefake/
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+COPY dispatch/go.mod dispatch/go.sum /src/dispatch/
 COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
 COPY tools/go.mod tools/go.sum tools/
 RUN go work edit -dropuse=./packages/envoy/infra
@@ -332,6 +333,7 @@ RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
 FROM go-modules AS go-source
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
+COPY dispatch /src/dispatch/
 COPY tools tools
 WORKDIR /src/packages/daemon
 

@@ -11,7 +11,7 @@ The frame can also come while such a write is still open: once every write older
 No fixed deadline bounds how late the frame can be, and a deadline raised to fit the worst run anyone has seen is the same flake on the day a write is held for a minute.
 
 So no wait on the horizon has a clock of its own.
-`horizontest` (`packages/envoy/internal/dispatch/horizontest`) is an ordinary package so that the tests of `internal/dispatch/api` and of `cmd/dispatch`, the two that use its horizon wait, can share it.
+`horizontest` (`dispatch/horizontest`) is an ordinary package so that the tests of `internal/dispatch/api` and of `cmd/dispatch`, the two that use its horizon wait, can share it.
 The event feed's frames are read on a goroutine that sets no read deadline, because a gorilla connection is corrupt after a read timeout.
 `internal/dispatch/routes` instead waits for `events_start` and the replay with `testwait.Receive` over `horizontest.ReadFirstFrame`, and for a persisted horizon with `testwait.Until` over `events.Horizon`'s `Safe` and `Persisted` methods.
 These waits use only the test binary's deadline, with no separate horizon timeout.
