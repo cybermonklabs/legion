@@ -535,7 +535,8 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 			(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome,
 			 first_tried_at, last_try_reason, first_try_unknown)
 		select $1, $2, $3, $4, $5, $6, $7, case when $8 then now() end, case when $8 then $9 end,
-			r.first_tried_at, case when $10 or r.last_try_reason = $11 or r.open_try_at is not null then $11 end, coalesce(r.first_try_unknown, true)
+			r.first_tried_at, case when $10 or r.last_try_reason = $11 or r.open_try_at is not null or $3 = 1 and coalesce(r.first_try_unknown, true) then $11 end,
+			coalesce(r.first_try_unknown, true)
 		from `+roleRowSQL+` and $3 = 1
 		on conflict (event_id, role, keep_attempt) do nothing
 	`, eventID, notice.Role, attempt, int64(notice.Sequence), notice.DedupeKey, keptAt, droppedAt, undelivered, expiryUndelivered,
