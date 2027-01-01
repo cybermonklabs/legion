@@ -205,7 +205,7 @@ func TestAKeptFullServesTwoHoursIntoADispatchOutage(t *testing.T) {
 	first.kindOf(t, keptBob, projectaccess.MemberRestricted, "before the outage")
 	asOf := keptKind(t, st, keptAda, projectaccess.MemberFull, "the last full answer")
 	keptKind(t, st, keptBob, projectaccess.MemberRestricted, "the last restricted answer")
-	if err := st.KeepPersonAnswer(t.Context(), keptCarol, projectaccess.MemberFull, nil, time.Time{}, nil); err != nil {
+	if err := st.KeepPersonAnswer(t.Context(), keptCarol, projectaccess.MemberFull, nil, time.Time{}, nil, 0); err != nil {
 		t.Fatalf("seed a saved full kind with no date: %v", err)
 	}
 	if date := keptKind(t, st, keptCarol, projectaccess.MemberFull, "seeding the undated row"); !date.IsZero() {
