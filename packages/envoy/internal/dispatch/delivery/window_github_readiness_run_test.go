@@ -1874,24 +1874,25 @@ func TestReadinessDoesNotRereadAServedReviewPolicyPullBesideAMissingOne(t *testi
 		case pass > 0 && err != nil:
 			t.Fatalf("repair %d: %v", pass+1, err)
 		}
-		if pass != 0 {
-			continue
-		}
-		var reserved bool
-		if err := r.pool.QueryRow(t.Context(), `select github_readiness_fence->>'head_repair_at' is not null
-			from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&reserved); err != nil || !reserved {
-			t.Fatalf("the first repair reserved no retry for the missing #7: %t, %v", reserved, err)
-		}
-		if _, err := r.pool.Exec(t.Context(), `insert into merge_window_event_gaps (repo, reason, recorded_at)
-			values ('acme/widgets', 'test gap', now())`); err != nil {
-			t.Fatal(err)
-		}
-		next, err := r.readOwedGitHubReadiness(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if wait := next.Sub(r.clock.Now()); wait < 3*time.Minute {
-			t.Fatalf("a gap after the repair set the census %s ahead, want at least 3m: the retry of #7 and the next period of #8", wait)
+		switch pass {
+		case 0:
+			var reserved bool
+			if err := r.pool.QueryRow(t.Context(), `select github_readiness_fence->>'head_repair_at' is not null
+				from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&reserved); err != nil || !reserved {
+				t.Fatalf("the first repair reserved no retry for the missing #7: %t, %v", reserved, err)
+			}
+		case 1:
+			if _, err := r.pool.Exec(t.Context(), `insert into merge_window_event_gaps (repo, reason, recorded_at)
+				values ('acme/widgets', 'test gap', now())`); err != nil {
+				t.Fatal(err)
+			}
+			next, err := r.readOwedGitHubReadiness(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if wait := next.Sub(r.clock.Now()); wait < 3*time.Minute {
+				t.Fatalf("a gap after the second repair set the census %s ahead, want at least 3m: the retry of #7 and the next period of #8", wait)
+			}
 		}
 	}
 	fake.mu.Lock()
