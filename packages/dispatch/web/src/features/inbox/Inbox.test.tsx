@@ -3080,6 +3080,7 @@ test("the Type filter counts Check-ins after their rows have been read", async (
           {
             at: read.asOf,
             kind: "thread",
+            labels: [],
             thread: { ...quiet, issue_status: "todo" },
             type: "thread",
           },
@@ -6278,6 +6279,74 @@ test.each(lateEndings)(
     }
   }
 );
+
+test("a Labels pick keeps the threads carrying every picked label, counts beside each label, and offers no Mark all read", async () => {
+  const user = userEvent.setup();
+  const labeled = (id: string, labels: readonly string[]): MyReplyRow =>
+    ({ ...replyRow(id), labels: [...labels] }) as MyReplyRow;
+  const threads = [
+    labeled("c1", ["Frontend", "ops"]),
+    labeled("c2", ["frontend"]),
+    labeled("c3", ["Backend"]),
+  ];
+  const mocks = [
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    mockAskReads([]),
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 200,
+      offset: 0,
+      rows: threads,
+      total: threads.length,
+    }),
+    spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
+    mockCommentThreadReads([]),
+  ];
+  const bar = () => {
+    const found = document.querySelector<HTMLElement>('[data-control="control-row"]');
+    if (found === null) throw new Error("expected the list's control row");
+    return found;
+  };
+  const markAllOffered = async (): Promise<boolean> => {
+    const more = within(bar()).queryByRole("button", { name: "More" });
+    if (more === null) return false;
+    await user.click(more);
+    const offered = screen.queryByRole("menuitem", { name: "Mark all read" }) !== null;
+    await user.keyboard("{Escape}");
+    return offered;
+  };
+  const labelOptions = async (): Promise<HTMLElement> => {
+    await openFilterFields(user);
+    const trigger = screen.getByRole("button", { name: "Filter by label" });
+    if (trigger.getAttribute("aria-expanded") !== "true") await user.click(trigger);
+    return screen.findByRole("listbox", { name: "Labels options" });
+  };
+  const { unmount } = renderInbox("/?group=none");
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(3));
+    const [first, second] = rowIds();
+    expect(await markAllOffered()).toBe(true);
+
+    let options = await labelOptions();
+    expect(optionNames(options)).toEqual(["Backend1", "Frontend2", "ops1"]);
+    await user.click(within(options).getByRole("option", { name: /^Frontend/ }));
+    await waitFor(() => expect(rowIds()).toEqual([first, second]));
+    expect(filterAddress()).toBe("/?group=none&label=Frontend");
+    options = await labelOptions();
+    expect(optionNames(options)).toEqual(["Backend0", "Frontend2", "ops1"]);
+    await user.click(within(options).getByRole("option", { name: /^ops/ }));
+    await waitFor(() => expect(rowIds()).toEqual([first]));
+    expect(filterAddress()).toBe("/?group=none&label=Frontend&label=ops");
+    expect(screen.getByRole("button", { name: "Filter · 2" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
+
+    expect(await markAllOffered()).toBe(false);
+  } finally {
+    unmount();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
 
 test.each([...OWN_SEND_SIZES])(
   "a Reply from its card in the drawer with %s listed, its thread dismissed elsewhere, leaves the focus on the body as its row goes",
