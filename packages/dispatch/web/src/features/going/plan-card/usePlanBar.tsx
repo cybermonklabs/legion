@@ -72,6 +72,7 @@ import { loadRunView, runViewLoaded, useRunView } from "./run-view-store";
 import {
   errorWords,
   failureKept,
+  RECONNECTING_WORDS,
   type Run,
   type RunLocal,
   STOPPED,
@@ -655,6 +656,10 @@ function replacedRun(run: ChangeRun | undefined): boolean {
   return runReplaced(run.id) || reasonCode(run.stop_reason ?? "") === "SUPERSEDED";
 }
 
+function lostLine(live: Run): string | undefined {
+  return live.lost ?? (live.local.reconnecting ? RECONNECTING_WORDS : undefined);
+}
+
 function footOf(run: ChangeRun | undefined, phase: RunPhase): string | undefined {
   if (run?.state !== "done" || (phase !== "question" && phase !== "result")) return undefined;
   return phase === "question" && asksBack(run.reply ?? "") ? "Waits for your answer" : "Done";
@@ -691,7 +696,7 @@ export function restingModel(
     hint: undefined,
     items: run?.issues ?? NO_ITEMS,
     noteAction: undefined,
-    lost: live.lost,
+    lost: lostLine(live),
     note: local.note,
     phase: live.phase,
     plan,
@@ -1638,7 +1643,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         : local.stuck === "leave"
           ? { label: "Leave this run", run: () => leave() }
           : undefined,
-    lost: live.lost,
+    lost: lostLine(live),
     note: local.note,
     phase: shownPhase,
     plan,
