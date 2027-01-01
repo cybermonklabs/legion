@@ -34,7 +34,7 @@ type forkHistoryEditStore struct {
 }
 
 func (p *forkHistoryEditStore) LoadForEdit(ctx context.Context, _ string, client crdt.ClientID) (LoadedDocument, error) {
-	doc, err := editDocument(memoryUpdates(ctx, [][]byte{p.update}), client, maxUpdateItems)
+	doc, err := editDocument(ctx, memoryUpdates([][]byte{p.update}), client, maxUpdateItems)
 	return LoadedDocument{Doc: doc, Stamp: DocumentStamp{Version: 1}, Generation: p.generation}, err
 }
 
@@ -51,7 +51,7 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 			var err error
 			switch fork {
 			case "warm":
-				forked, err = service.warmFork(write, room)
+				forked, err = service.warmFork(context.Background(), write, room)
 			case "cold":
 				service.persistence = &history
 				forked, err = service.coldFork(context.Background(), write, historyHead{head: 1, generation: history.generation}, 0)

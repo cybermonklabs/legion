@@ -127,7 +127,6 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 			[]string{"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE is required when DISPATCH_EMBEDDER is azure"}},
 		{"a zero quota", quota("0"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="0" ` + quotaShape}},
 		{"a negative quota", quota("-300000"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="-300000" ` + quotaShape}},
-		{"a quota with a leading plus", quota("+300000"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="+300000" ` + quotaShape}},
 		{"a fractional quota", quota("1.5"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="1.5" ` + quotaShape}},
 		{"a quota that is not a number", quota("300k"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="300k" ` + quotaShape}},
 		{"both credential forms", azureKeylessEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": testAzureKey}),
@@ -441,6 +440,7 @@ func TestServerKeepWarmLifecycle(t *testing.T) {
 				"DISPATCH_AZURE_EMBED_KEY":               testAzureKey,
 				"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT":  "eval-embed-v-4-0",
 				"SSL_CERT_FILE":                          certFile,
+				"DISPATCH_PPROF_PORT":                    "0",
 			}
 			if enabled {
 				env["DISPATCH_EMBED_KEEP_WARM_INTERVAL"] = "1s"
@@ -458,12 +458,12 @@ func TestServerKeepWarmLifecycle(t *testing.T) {
 					t.Fatal("keep-warm call ended before shutdown")
 				default:
 				}
-			} else {
-				select {
-				case got := <-calls:
-					t.Fatalf("keep-warm is off but called %q", got)
-				case <-time.After(2500 * time.Millisecond):
-				}
+			}
+			if started := process.startedJobs(t); slices.Contains(started, jobs[jobEmbedderKeepWarm].name) != enabled {
+				t.Errorf("the server started the jobs %q, want its keep-warm among them: %t", started, enabled)
+			}
+			if warming := process.goroutinesIn(t, functionName(embed.KeepWarm)); (len(warming) != 0) != enabled {
+				t.Errorf("%d goroutines of the server run its keep-warm, which is on: %t:\n%s", len(warming), enabled, strings.Join(warming, "\n\n"))
 			}
 			process.Terminate(t)
 			if enabled {

@@ -6,7 +6,9 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -30,6 +32,7 @@ const (
 	jobStartupAnnouncer
 	jobPprof
 	jobNATSStreamPresence
+	jobNATSAccess
 	jobGitHubCallReceipts
 	jobCallerShares
 	jobGitHubRatePublisher
@@ -37,21 +40,26 @@ const (
 	jobDatabaseSampler
 	jobSignIn
 	jobServiceTokens
-	jobKeywordFill
-	jobBM25CountsFill
 	jobGitHubSnippetEvictions
 	jobCommentListWarm
 	jobEmbedderKeepWarm
+	jobSocketAccessRefresh
 	jobSchemaAdmission
 	jobGitHubRateReading
+	jobEventWakes
 	jobHorizonObserver
+	jobKeywordFill
 	jobOutboxPublisher
 	jobEmbeddingQueue
+	jobKeyFill
+	jobSessionTuples
 	jobMeaningVectorsFill
 	jobMeaningVectorIndexBuild
+	jobMeaningVectorPrewarm
 	jobSearchItemsWorker
 	jobFileTextExtractor
-	jobSearchWordCountsWalk
+	jobSearchCounts
+	jobAnchorArtifactSpellingFill
 	jobSearchIndexBuild
 	jobIndexRetirement
 	jobOwedIndexBuild
@@ -77,6 +85,7 @@ const (
 	jobCIVerify
 	jobKeptCounts
 	jobTableSizes
+	jobAccessLosses
 	jobMergeStateReads
 	jobMergeWindowReconcile
 	jobMergeWindow
@@ -95,12 +104,15 @@ const (
 	jobSuggestionOutcomeSweep
 	jobCheckStates
 	jobLegionFacts
+	jobDeliveryChangesAge
 	jobMaintenanceSweep
 	jobDeliveryResume
 	jobRegistryPrune
 	jobEventStoreMigrations
 	jobBootRepairs
 	jobCIIntake
+	jobChangePlanner
+	jobTesterWaitNotices
 )
 
 const (
@@ -121,6 +133,7 @@ var jobs = [...]struct {
 	jobStartupAnnouncer:               {"startup announcer", roles.All, nil, nil},
 	jobPprof:                          {"pprof", roles.All, nil, nil},
 	jobNATSStreamPresence:             {"NATS stream presence", roles.All, nil, nil},
+	jobNATSAccess:                     {"NATS access", workerRole, nil, nil},
 	jobGitHubCallReceipts:             {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
 	jobGitHubRatePublisher:            {"GitHub rate publisher", roles.All, nil, nil},
@@ -128,21 +141,26 @@ var jobs = [...]struct {
 	jobDatabaseSampler:                {"database sampler", roles.All, nil, nil},
 	jobSignIn:                         {"sign-in discovery", apiRole, nil, nil},
 	jobServiceTokens:                  {"service token discovery", apiRole, nil, nil},
-	jobKeywordFill:                    {"keyword fill", apiRole, textversions.LeaseCallers(), []string{"search-text-versions-fill"}},
-	jobBM25CountsFill:                 {"BM25 counts fill", apiRole, []string{"BM25 counts fill"}, []string{"search-items-fill"}},
 	jobGitHubSnippetEvictions:         {"GitHub snippet evictions", apiRole, nil, nil},
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
 	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},
+	jobSocketAccessRefresh:            {"socket access refresh", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
+	jobEventWakes:                     {"event wakes", roles.All, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
+	jobKeywordFill:                    {"keyword fill", workerRole, textversions.LeaseCallers(), []string{textversions.HoldName}},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
+	jobKeyFill:                        {"key fill", workerRole, []string{"key fill"}, []string{"key-fill"}},
+	jobSessionTuples:                  {"session tuples", workerRole, nil, nil},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
+	jobMeaningVectorPrewarm:           {"meaning vector prewarm", workerRole, nil, nil},
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},
 	jobFileTextExtractor:              {"file text extractor", workerRole, nil, nil},
-	jobSearchWordCountsWalk:           {"search word counts walk", workerRole, []string{"search word counts walk"}, []string{"search-word-counts-fill"}},
+	jobSearchCounts:                   {"search counts", workerRole, []string{"search counts"}, []string{search.BM25CountsFillLease, search.SearchWordCountsFillLease}},
+	jobAnchorArtifactSpellingFill:     {"anchor artifact spelling fill", workerRole, []string{"anchor artifact spelling fill"}, []string{"anchor-artifact-spelling-fill"}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
 	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
 	jobOwedIndexBuild:                 {"owed index build", workerRole, nil, nil},
@@ -168,6 +186,7 @@ var jobs = [...]struct {
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	jobKeptCounts:                     {"kept backlink counts", workerRole, nil, nil},
 	jobTableSizes:                     {"table sizes", workerRole, nil, nil},
+	jobAccessLosses:                   {"access losses", workerRole, nil, nil},
 	jobMergeStateReads:                {"merge-state reads", workerRole, nil, []string{mergeStateHold}},
 	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile", "merge window GitHub readiness repair", "merge window GitHub readiness sweep"}, []string{"merge-window-reconcile", "merge-window-github-readiness-repair", "merge-window-github-readiness-sweep"}},
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
@@ -186,12 +205,15 @@ var jobs = [...]struct {
 	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
 	jobCheckStates:                    {"check states settler", workerRole, []string{"check states"}, []string{"check-states:"}},
 	jobLegionFacts:                    {"Legion facts", workerRole, []string{"Legion facts"}, []string{legionfacts.Lease}},
+	jobDeliveryChangesAge:             {"delivery changes age", workerRole, nil, nil},
 	jobMaintenanceSweep:               {"maintenance sweep", workerRole, []string{"maintenance sweep"}, []string{"suggestion-outcomes"}},
-	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}, []string{api.DeliveryResumeLease}},
+	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}, []string{conversations.DeliveryResumeLease}},
 	jobRegistryPrune:                  {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},
 	jobEventStoreMigrations:           {"event store migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
+	jobChangePlanner:                  {"change planner", apiRole, nil, nil},
+	jobTesterWaitNotices:              {"tester wait notices", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {

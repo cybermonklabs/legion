@@ -760,9 +760,9 @@ describe("per-role staging isolation", () => {
     expect(architectSkills).toContain("brainstorming");
   });
 
-  test("every role and host staged with 985406c4 overlay", async () => {
+  describe("every role and host staged with 985406c4 overlay", () => {
     const script = join(REPO_ROOT, "scripts", "install-role-files.sh");
-
+    const hosts: Host[] = ["omp", "claude", "codex"];
     const overlayTable: Record<string, RoleSkills> = {
       ...SKILL_TABLE,
       reviewer: {
@@ -771,82 +771,76 @@ describe("per-role staging isolation", () => {
         "compound-engineering": [],
       },
     };
+    let table: string;
+    let spDir: string;
+    let ceDir: string;
 
-    const tableDir = join(work, "overlay-stage-table");
-    mkdirSync(tableDir, { recursive: true });
-    writeFileSync(join(tableDir, "role-skills.json"), JSON.stringify(overlayTable));
+    beforeAll(() => {
+      const tableDir = join(work, "overlay-stage-table");
+      table = join(tableDir, "role-skills.json");
+      spDir = join(work, "overlay-stage-sp");
+      ceDir = join(work, "overlay-stage-ce");
+      mkdirSync(tableDir, { recursive: true });
+      writeFileSync(table, JSON.stringify(overlayTable));
 
-    const spDir = join(work, "overlay-stage-sp");
-    const ceDir = join(work, "overlay-stage-ce");
-    const allSp = new Set<string>();
-    const allCe = new Set<string>();
-    for (const row of Object.values(overlayTable)) {
-      for (const n of row.superpowers) allSp.add(n);
-      for (const n of row["compound-engineering"]) allCe.add(n);
-    }
-    for (const name of allSp) {
-      mkdirSync(join(spDir, name), { recursive: true });
-      writeFileSync(
-        join(spDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
-      );
-    }
-    for (const name of allCe) {
-      mkdirSync(join(ceDir, name), { recursive: true });
-      const dmi = name === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
-      writeFileSync(
-        join(ceDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`
-      );
-    }
-
-    const stageRoot = join(work, "overlay-stage-root");
-    const roles = Object.keys(overlayTable);
-    const hosts: Host[] = ["omp", "claude", "codex"];
-
-    const jobs: Promise<void>[] = [];
-    for (const role of roles) {
-      for (const host of hosts) {
-        const dest = join(stageRoot, role, host, "skills");
-        mkdirSync(dest, { recursive: true });
-        const proc = Bun.spawn(
-          [
-            "bash",
-            script,
-            "--role",
-            role,
-            "--host",
-            host,
-            "--target-dir",
-            dest,
-            "--skill-table",
-            join(tableDir, "role-skills.json"),
-            "--roles-source",
-            "/nonexistent",
-            "--community-root",
-            `superpowers=${spDir}`,
-            "--community-root",
-            `compound-engineering=${ceDir}`,
-          ],
-          { stdout: "pipe", stderr: "pipe" }
+      const rows = Object.values(overlayTable);
+      for (const name of new Set(rows.flatMap((row) => row.superpowers))) {
+        mkdirSync(join(spDir, name), { recursive: true });
+        writeFileSync(
+          join(spDir, name, "SKILL.md"),
+          `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
         );
-        jobs.push(
-          proc.exited.then((exitCode) => {
-            expect(exitCode).toBe(0);
+      }
+      for (const name of new Set(rows.flatMap((row) => row["compound-engineering"]))) {
+        mkdirSync(join(ceDir, name), { recursive: true });
+        const dmi = name === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
+        writeFileSync(
+          join(ceDir, name, "SKILL.md"),
+          `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`
+        );
+      }
+    });
+
+    for (const [role, row] of Object.entries(overlayTable)) {
+      test(role, async () => {
+        const staged = hosts.map((host) => ({
+          dest: join(work, "overlay-stage-root", role, host, "skills"),
+          host,
+        }));
+        await Promise.all(
+          staged.map(async ({ dest, host }) => {
+            mkdirSync(dest, { recursive: true });
+            const proc = Bun.spawn(
+              [
+                "bash",
+                script,
+                "--role",
+                role,
+                "--host",
+                host,
+                "--target-dir",
+                dest,
+                "--skill-table",
+                table,
+                "--roles-source",
+                "/nonexistent",
+                "--community-root",
+                `superpowers=${spDir}`,
+                "--community-root",
+                `compound-engineering=${ceDir}`,
+              ],
+              { stdout: "pipe", stderr: "pipe" }
+            );
+            expect(await proc.exited).toBe(0);
           })
         );
-      }
-    }
-    await Promise.all(jobs);
 
-    for (const role of roles) {
-      for (const host of hosts) {
-        const dest = join(stageRoot, role, host, "skills");
-        const row = overlayTable[role];
-        const expected = [...row.legion, ...row.superpowers, ...row["compound-engineering"]];
-        const installed = readdirSync(dest).filter((n) => existsSync(join(dest, n, "SKILL.md")));
-        expect(installed.sort()).toEqual(expected.sort());
-      }
+        const expected = [...row.legion, ...row.superpowers, ...row["compound-engineering"]].sort();
+        for (const { dest, host } of staged) {
+          const installed = readdirSync(dest).filter((n) => existsSync(join(dest, n, "SKILL.md")));
+          expect(installed.sort(), host).toEqual(expected);
+        }
+      });
     }
   });
 
@@ -1313,8 +1307,6 @@ describe("launch-time activation", () => {
   const ACTIVATE_SCRIPT = join(REPO_ROOT, "scripts", "activate-role.sh");
   const INSTALL_SCRIPT = join(REPO_ROOT, "scripts", "install-role-files.sh");
 
-  let defaultStagedRoot: string;
-
   const REVIEWER_OVERLAY: Record<string, RoleSkills> = {
     ...SKILL_TABLE,
     reviewer: {
@@ -1323,7 +1315,7 @@ describe("launch-time activation", () => {
       "compound-engineering": [],
     },
   };
-  let overlayStagedRoot: string;
+  let sharedStagedRoot: string;
 
   let proxyInstallScript: string;
 
@@ -1341,38 +1333,32 @@ describe("launch-time activation", () => {
       throw new Error(`prebuild codex-skill-transform.js failed: ${buildResult.logs.join("\n")}`);
     }
     proxyInstallScript = join(proxyDir, "install-role-files.sh");
-
-    const [defaultResult, overlayResult] = await Promise.all([
-      stageAllRoles(join(work, "act-shared-staging")),
-      stageAllRoles(join(work, "act-shared-overlay"), REVIEWER_OVERLAY),
-    ]);
-    defaultStagedRoot = defaultResult.stagedRoot;
-    overlayStagedRoot = overlayResult.stagedRoot;
   });
 
-  async function stageAllRoles(
+  for (const [role, row] of Object.entries(REVIEWER_OVERLAY)) {
+    beforeAll(async () => {
+      const staged = await stageRoleForEachHost(join(work, "act-shared"), role, row);
+      sharedStagedRoot = staged.stagedRoot;
+    });
+  }
+
+  async function stageRoleForEachHost(
     base: string,
-    table?: Record<string, RoleSkills>
+    role: string,
+    row: RoleSkills
   ): Promise<{ stagedRoot: string }> {
-    const useTable = table ?? SKILL_TABLE;
     const stagedRoot = join(base, "staged");
     const spDir = join(base, "sp");
     const ceDir = join(base, "ce");
 
-    const allSp = new Set<string>();
-    const allCe = new Set<string>();
-    for (const row of Object.values(useTable)) {
-      for (const n of row.superpowers) allSp.add(n);
-      for (const n of row["compound-engineering"]) allCe.add(n);
-    }
-    for (const name of allSp) {
+    for (const name of row.superpowers) {
       mkdirSync(join(spDir, name), { recursive: true });
       writeFileSync(
         join(spDir, name, "SKILL.md"),
         `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
       );
     }
-    for (const name of allCe) {
+    for (const name of row["compound-engineering"]) {
       mkdirSync(join(ceDir, name), { recursive: true });
       const dmi = name === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
       writeFileSync(
@@ -1382,46 +1368,40 @@ describe("launch-time activation", () => {
     }
 
     const tableFile = join(base, "role-skills.json");
-    writeFileSync(tableFile, JSON.stringify(useTable));
+    writeFileSync(tableFile, JSON.stringify({ [role]: row }));
 
-    const tasks: Array<() => Promise<void>> = [];
-    for (const role of Object.keys(useTable)) {
-      for (const host of ["omp", "claude", "codex"]) {
+    await Promise.all(
+      ["omp", "claude", "codex"].map(async (host) => {
         const dest = join(stagedRoot, role, host, "skills");
         mkdirSync(dest, { recursive: true });
-        tasks.push(async () => {
-          const args = [
-            "bash",
-            proxyInstallScript,
-            "--role",
-            role,
-            "--host",
-            host,
-            "--target-dir",
-            dest,
-            "--skill-table",
-            tableFile,
-            "--skills-source",
-            join(REPO_ROOT, "skills"),
-            "--roles-source",
-            "/nonexistent",
-            "--community-root",
-            `superpowers=${spDir}`,
-            "--community-root",
-            `compound-engineering=${ceDir}`,
-          ];
-          const proc = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
-          const exitCode = await proc.exited;
-          if (exitCode !== 0) {
-            const stderr = await new Response(proc.stderr).text();
-            throw new Error(`staging failed for ${role}/${host} (exit ${exitCode}): ${stderr}`);
-          }
-        });
-      }
-    }
-    for (let i = 0; i < tasks.length; i += 8) {
-      await Promise.all(tasks.slice(i, i + 8).map((fn) => fn()));
-    }
+        const args = [
+          "bash",
+          proxyInstallScript,
+          "--role",
+          role,
+          "--host",
+          host,
+          "--target-dir",
+          dest,
+          "--skill-table",
+          tableFile,
+          "--skills-source",
+          join(REPO_ROOT, "skills"),
+          "--roles-source",
+          "/nonexistent",
+          "--community-root",
+          `superpowers=${spDir}`,
+          "--community-root",
+          `compound-engineering=${ceDir}`,
+        ];
+        const proc = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
+        const exitCode = await proc.exited;
+        if (exitCode !== 0) {
+          const stderr = await new Response(proc.stderr).text();
+          throw new Error(`staging failed for ${role}/${host} (exit ${exitCode}): ${stderr}`);
+        }
+      })
+    );
     return { stagedRoot };
   }
 
@@ -1492,7 +1472,7 @@ describe("launch-time activation", () => {
   test("activating a role creates symlinks to staged skills", async () => {
     const base = join(work, "act-basic");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = defaultStagedRoot;
+    const stagedRoot = sharedStagedRoot;
 
     const target = join(base, "discovery");
     const proc = activate([
@@ -1526,7 +1506,7 @@ describe("launch-time activation", () => {
     const overlayTable = REVIEWER_OVERLAY;
     const base = join(work, "act-all-overlay");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = overlayStagedRoot;
+    const stagedRoot = sharedStagedRoot;
 
     const jobs: Promise<void>[] = [];
     for (const role of Object.keys(overlayTable)) {
@@ -1568,7 +1548,7 @@ describe("launch-time activation", () => {
     const overlayTable = REVIEWER_OVERLAY;
     const base = join(work, "act-switch");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = overlayStagedRoot;
+    const stagedRoot = sharedStagedRoot;
     const target = join(base, "switch-discovery");
 
     let proc = activate([
@@ -1795,7 +1775,7 @@ describe("launch-time activation", () => {
   test("idempotent: repeat activation preserves link inode", async () => {
     const base = join(work, "act-idempotent");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = defaultStagedRoot;
+    const stagedRoot = sharedStagedRoot;
     const target = join(base, "idempotent-disc");
 
     let proc = activate([
@@ -1840,7 +1820,7 @@ describe("launch-time activation", () => {
   test("interrupted switch heals on repeat", async () => {
     const base = join(work, "act-heal");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = defaultStagedRoot;
+    const stagedRoot = sharedStagedRoot;
     const target = join(base, "heal-disc");
 
     let proc = activate([
@@ -1901,7 +1881,7 @@ describe("launch-time activation", () => {
   test("previous-role links under same staged root are cleaned", async () => {
     const base = join(work, "act-prev-role");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = defaultStagedRoot;
+    const stagedRoot = sharedStagedRoot;
     const target = join(base, "prev-role-disc");
 
     let proc = activate([
@@ -1952,7 +1932,7 @@ describe("launch-time activation", () => {
     const overlayTable = REVIEWER_OVERLAY;
     const base = join(work, "act-same-home");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = overlayStagedRoot;
+    const stagedRoot = sharedStagedRoot;
 
     const pane1Target = join(base, "shared-home", "pane1-skills");
     const pane2Target = join(base, "shared-home", "pane2-skills");
@@ -1998,7 +1978,7 @@ describe("launch-time activation", () => {
   test("concurrent roles: isolated CLAUDE_CONFIG_DIR targets", async () => {
     const base = join(work, "act-concurrent-claude");
     mkdirSync(base, { recursive: true });
-    const stagedRoot = defaultStagedRoot;
+    const stagedRoot = sharedStagedRoot;
 
     const pane1Target = join(base, "pane1-claude", "skills");
     const pane2Target = join(base, "pane2-claude", "skills");
@@ -2093,14 +2073,11 @@ describe("launch-time activation", () => {
   test("no link-review-skills.sh dependency", async () => {
     const base = join(work, "act-no-linker");
     mkdirSync(base, { recursive: true });
-    const overlayTable: Record<string, RoleSkills> = {
-      reviewer: {
-        legion: ["thermonuclear-code-quality", "thermonuclear-deep-review"],
-        superpowers: ["requesting-code-review", "verification-before-completion", "writing-skills"],
-        "compound-engineering": [],
-      },
-    };
-    const { stagedRoot } = await stageAllRoles(base, overlayTable);
+    const { stagedRoot } = await stageRoleForEachHost(base, "reviewer", {
+      legion: ["thermonuclear-code-quality", "thermonuclear-deep-review"],
+      superpowers: ["requesting-code-review", "verification-before-completion", "writing-skills"],
+      "compound-engineering": [],
+    });
 
     for (const host of ["omp", "claude", "codex"] as const) {
       const target = join(base, `d-${host}`);

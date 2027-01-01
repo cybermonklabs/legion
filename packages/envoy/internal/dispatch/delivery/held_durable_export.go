@@ -39,10 +39,6 @@ func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() 
 	return held
 }
 
-func (h *HeldDurable) SetStopBudget(budget time.Duration) {
-	h.tuning.stopBudget = budget
-}
-
 func (h *HeldDurable) Run(ctx context.Context) {
 	h.run(ctx)
 }

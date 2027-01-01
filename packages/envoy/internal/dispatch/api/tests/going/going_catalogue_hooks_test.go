@@ -5,28 +5,30 @@ package going_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2: a call of the /api/v2 catalogue's
+// TestTheV2ClaimFollowAndResolveCallsRunAgainstV2: a call of the /api/v2 catalogue's
 // claim action, at both its rows, of its follow and unfollow of an ask, and of the ask resolve
 // with its fixed state, made against /api/v2 of a running server, sends the row's method to the
 // path its arguments fill, is answered the status the route answers, and sends no body member its
 // route does not declare: the argument that picks the row stays out, and the state is the row's own.
-func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
+func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	contract := testserver.NewTourContract(t)
 	issue := tour.Issue(t)
 	ask := tour.Ask(t, issue)
+	comment := tour.Comment(t, issue)
 	for _, call := range []struct {
 		action    string
 		arguments map[string]any
@@ -40,6 +42,10 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 			"/api/v2/asks/" + ask + "/followers/" + apitest.TourRecipient, http.StatusOK},
 		{"dispatch_unfollow", map[string]any{"ask": ask}, "DELETE /api/v2/asks/{id}/followers/{session_id}",
 			"/api/v2/asks/" + ask + "/followers/" + apitest.TourRecipient, http.StatusNoContent},
+		{"dispatch_follow", map[string]any{"comment": comment}, "PUT /api/v2/comments/{id}/followers/{session_id}",
+			"/api/v2/comments/" + comment + "/followers/" + apitest.TourRecipient, http.StatusOK},
+		{"dispatch_unfollow", map[string]any{"comment": comment}, "DELETE /api/v2/comments/{id}/followers/{session_id}",
+			"/api/v2/comments/" + comment + "/followers/" + apitest.TourRecipient, http.StatusNoContent},
 		{"dispatch_resolve_ask", map[string]any{"ask": ask, "kind": "retracted", "reason": "The tour has its answer elsewhere."},
 			"PUT /api/v2/asks/{id}/state", "/api/v2/asks/" + ask + "/state", http.StatusOK},
 	} {
@@ -73,15 +79,8 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 
 func jsonMembersOf(body core.RequestBodyForTest) map[string]bool {
 	members := map[string]bool{}
-	types := []any{body.Type}
-	for _, arm := range body.Arms {
-		types = append(types, arm)
-	}
-	for _, value := range types {
-		if value == nil {
-			continue
-		}
-		for name := range core.MembersDeclaredByForTest(reflect.TypeOf(value)) {
+	for _, typ := range access.BodyTypesForTest(body) {
+		for name := range core.MembersDeclaredByForTest(typ) {
 			members[name] = true
 		}
 	}
@@ -132,30 +131,30 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 	for _, call := range []struct {
 		name, action string
 		arguments    map[string]any
-		stored       func(core.CommentWriteResponseForTest) *string
+		stored       func(conversationkit.CommentWriteResponseForTest) *string
 		want         string
 	}{
 		{"a comment's quote", "dispatch_comment", map[string]any{"body": "On these words.", "artifact": "spec", "quote": "the tour reads"},
-			func(written core.CommentWriteResponseForTest) *string {
+			func(written conversationkit.CommentWriteResponseForTest) *string {
 				if written.Anchor == nil {
 					return nil
 				}
 				return &written.Anchor.Quote
 			}, "the tour reads"},
 		{"a suggestion's replacement", "dispatch_suggest", map[string]any{"artifact": "spec", "quote": "A passage", "replace_with": "Some words"},
-			func(written core.CommentWriteResponseForTest) *string {
+			func(written conversationkit.CommentWriteResponseForTest) *string {
 				if written.Suggestion == nil {
 					return nil
 				}
 				return &written.Suggestion.ReplaceWith
 			}, "Some words"},
 		{"a reply to an ask", "dispatch_comment", map[string]any{"body": "It goes west.", "reply_to_ask": ask},
-			func(written core.CommentWriteResponseForTest) *string { return written.AskID }, ask},
+			func(written conversationkit.CommentWriteResponseForTest) *string { return written.AskID }, ask},
 	} {
 		t.Run("v2 "+call.name, func(t *testing.T) {
 			call.arguments["issue"] = issue
 			response := perform(t, api.ServerGoingV2ForTest(tour.Served), http.StatusCreated, call.action, call.arguments)
-			if stored := call.stored(apitest.DecodeBody[core.CommentWriteResponseForTest](t, response)); stored == nil || *stored != call.want {
+			if stored := call.stored(apitest.DecodeBody[conversationkit.CommentWriteResponseForTest](t, response)); stored == nil || *stored != call.want {
 				t.Errorf("the stored comment holds no %q; the call answered %s", call.want, response.Body.String())
 			}
 		})

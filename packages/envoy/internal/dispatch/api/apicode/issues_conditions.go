@@ -55,7 +55,7 @@ var (
 
 var (
 	// PriorityZeroWithoutP0Scope is an issue write, a create or a change, that makes the issue's own
-	// priority 0 from a credential that does not hold the p0 scope (refuseP0WithoutScope).
+	// priority 0 from a credential that does not hold the p0 scope (RefuseP0WithoutScope).
 	PriorityZeroWithoutP0Scope = Condition{"issue priority 0 written without the p0 scope"}
 )
 
@@ -115,6 +115,8 @@ var (
 	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
 	// three.
 	StatusWriteInputInvalid = Condition{"marked status write without status, expected sequence or a uuid write id"}
+	// AdmissionCheckUnfenced is an issue patch that sends check_admission without expected_sequence.
+	AdmissionCheckUnfenced = Condition{"issue admission check without an expected sequence"}
 	// WriteIDCarried is a marked status write whose write_id an event already carries, on that
 	// issue or another: the unique key of event_write_ids, which the write's own transaction meets,
 	// refuses it, so the transaction writes no event.
@@ -144,6 +146,6 @@ var (
 	// DependencyLoop is a dependency that would make an issue wait on itself.
 	DependencyLoop = Condition{"dependency loop"}
 	// OpenForeignChild is an acceptance write that asked for the open-child check while a child of
-	// another project is open (refuseOpenForeignChildren, #4884).
+	// another project is open (RefuseOpenForeignChildren, #4884).
 	OpenForeignChild = Condition{"open foreign child"}
 )

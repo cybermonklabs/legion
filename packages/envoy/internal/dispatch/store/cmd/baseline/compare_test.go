@@ -316,7 +316,7 @@ func TestTheProofReadsAVaryingFactAtItsPlaceInItsHistory(t *testing.T) {
 		execOn(t, fresh.URL(), versions+graphFacts+stamped+", "+dated+stamp)
 	}
 	execOn(t, c.URL(), versions+graphFacts+dated+", "+stamped+stamp)
-	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL(), readPlacedTables)
+	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL(), atPlace)
 	if err != nil || problem != "" {
 		t.Fatalf("read the varying cells of the fresh databases: %v %s", err, problem)
 	}
@@ -390,12 +390,12 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 			}
 		}
 		want := []string{"coverage: ok", "migration: ok", "varying: ok", "kind: ok", "assertion: no answer",
-			"rows: not run", "schema: not run", "extensions: not run", "indexes: not run", "sequences: not run", "settings: not run", "versions: not run"}
+			"rows: not run", "schema: not run", "extensions: not run", "indexes: not run", "sequences: not run", "settings: not run", "version rights: not run", "versions: not run"}
 		if !slices.Equal(got, want) {
 			t.Errorf("report prints %q; want %q", got, want)
 		}
 
-		varying, _, err := varyingColumns(ctx, a1.URL(), a2.URL(), readPlacedTables)
+		varying, _, err := varyingColumns(ctx, a1.URL(), a2.URL(), atPlace)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -408,7 +408,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 			{"checkKinds", func() ([]finding, error) { return checkKinds(ctx, [][2]string{{"B", b.URL()}}, varying, kinds) }},
 			{"compareRows", func() ([]finding, error) { return compareRows(ctx, "A1", a1.URL(), "B", b.URL(), varying) }},
 			{"compareSchemas", func() ([]finding, error) { return compareSchemas(ctx, log, "A1", a1.URL(), "B", b.URL()) }},
-			{"compareCatalogs", func() ([]finding, error) { return compareCatalogs(ctx, "A1", a1.URL(), "B", b.URL(), inOIDOrder) }},
+			{"compareCatalogs", func() ([]finding, error) { return compareCatalogs(ctx, log, "A1", a1.URL(), "B", b.URL(), inOIDOrder) }},
 			{"compareIndexUse", func() ([]finding, error) { return compareIndexUse(ctx, "B", b.URL(), "A1", a1.URL()) }},
 			{"compareHistoryVersions", func() ([]finding, error) { return compareHistoryVersions(ctx, log, a1.URL(), b.URL(), baseline) }},
 			{"compareUpgradeVersions", func() ([]finding, error) { return compareUpgradeVersions(ctx, log, b.URL(), a1Rows, head) }},
@@ -437,7 +437,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 				return headSet{}, err
 			}
 			return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error {
-				if err := opened.MigrateSet(ctx, files); err != nil {
+				if err := migrateSet(ctx, opened, files, nil); err != nil {
 					return err
 				}
 				_, err := opened.Pool.Exec(ctx, "drop table schema_migrations")

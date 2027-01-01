@@ -43,7 +43,7 @@ func TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline(t *testing.T) {
 		},
 		{
 			name: "no timeout gives up never",
-			read: "no deadline: Context ends false, GiveUpAt bounded false; Margin 30s, CleanupShare 10s",
+			read: "no deadline: Context shows a deadline true, GiveUpContext ends false, GiveUpAt bounded false; Margin 30s, CleanupShare 10s",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -66,14 +66,14 @@ func TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline(t *testing.T) {
 
 func readTheMarginAsAChild(t *testing.T) {
 	deadline, bounded := t.Deadline()
-	ctx := Context(t)
 	if !bounded {
-		_, ends := ctx.Deadline()
+		_, shows := Context(t).Deadline()
+		_, ends := GiveUpContext(t).Deadline()
 		_, givesUp := GiveUpAt(t)
-		t.Logf("no deadline: Context ends %t, GiveUpAt bounded %t; Margin %s, CleanupShare %s", ends, givesUp, Margin(), CleanupShare())
+		t.Logf("no deadline: Context shows a deadline %t, GiveUpContext ends %t, GiveUpAt bounded %t; Margin %s, CleanupShare %s", shows, ends, givesUp, Margin(), CleanupShare())
 		return
 	}
-	end, _ := ctx.Deadline()
+	end, _ := Context(t).Deadline()
 	t.Logf("Context ends %s before the deadline; Margin %s, CleanupShare %s", deadline.Sub(end), Margin(), CleanupShare())
 	Until(dueNow{t}, "a fact that never holds", func() (struct{}, bool) { return struct{}{}, false })
 }

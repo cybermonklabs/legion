@@ -1100,6 +1100,30 @@ describe("a person's turn a Stop found neither queued nor written", () => {
   });
 });
 
+describe("a person's card that waits at a Stop", () => {
+  test("is told as not known once, is handed again and keeps the message's typed Retry", async () => {
+    const { frames, handed, told, toldAsWithdrawn, withdrawn } = harness();
+    const { claim, became } = notingClaim();
+    const delivery = delivering("m-1", { resource: "message" });
+    frames.sendCard("s1", "card", "card", frameOf(1), claim, delivery, true);
+    frames.sendCard("s1", "mention", "card", frameOf(2), notingClaim().claim, delivery);
+
+    await Promise.all(frames.cardsStopped("s1", saveStop));
+    expect(told).toEqual(["event-1"]);
+    expect(toldAsWithdrawn).toEqual([false]);
+    expect(withdrawn).toEqual([]);
+    expect(became).toEqual(["stop-not-known"]);
+
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    expect(handed.map(({ content }) => content)).toEqual(["card", "mention", "card", "mention"]);
+    expect(frames.cardsStopped("s1", saveStop)).toEqual([]);
+    await frames.written({ card: frameOf(1) });
+    expect(told).toEqual(["event-1"]);
+    expect(became).toEqual(["stop-not-known"]);
+  });
+});
+
 describe("two copies of one attempt that a Stop took back", () => {
   const copies = () => {
     const first = notingClaim();

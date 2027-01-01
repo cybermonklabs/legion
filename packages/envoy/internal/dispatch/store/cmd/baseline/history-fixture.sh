@@ -14,7 +14,9 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/baseline-history.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/home" "$out"
 export HOME="$work/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0
+phase() { printf 'baseline history: %s at %ss\n' "$1" "$SECONDS" >&2; }
 
+phase "fetching $depth commits of history without blobs"
 repo=$work/repo
 upstream=$work/upstream
 "$git" init -q --bare --template= "$upstream"
@@ -23,6 +25,7 @@ upstream=$work/upstream
 export GIT_NO_LAZY_FETCH=1
 "$git" init -q --bare --template= "$repo"
 
+phase 'listing the objects of the pinned trees'
 {
   "$git" -C "$upstream" rev-list "$main"
   for pin in "${@%%=*}"; do
@@ -36,12 +39,11 @@ export GIT_NO_LAZY_FETCH=1
     "$git" -C "$upstream" ls-tree --object-only "$pin:packages" -- .gitattributes
     "$git" -C "$upstream" rev-parse "$pin:packages/envoy"
     "$git" -C "$upstream" ls-tree -r -t --format='%(objecttype) %(objectname)' "$pin:packages/envoy" |
-      while read -r type oid; do
-        if [[ $type != commit ]]; then printf '%s\n' "$oid"; fi
-      done
+      awk '$1 != "commit" { print $2 }'
   done
 } | LC_ALL=C sort -u > "$work/needed"
 
+phase 'fetching the blobs of the pinned trees'
 # Fetch the archive blobs as one batch; downloading history alone needs only commits and trees.
 "$git" -C "$upstream" cat-file --batch-all-objects --batch-check='%(objectname)' --unordered |
   LC_ALL=C sort -u > "$work/present"
@@ -50,6 +52,7 @@ if [[ -s "$work/missing" ]]; then
   "$git" -C "$upstream" -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head \
     --recurse-submodules=no --filter=blob:none --stdin origin < "$work/missing"
 fi
+phase 'packing the pinned objects'
 "$git" -C "$upstream" pack-objects --stdout --threads=1 --no-reuse-object < "$work/needed" |
   "$git" -C "$repo" index-pack --stdin
 cp "$upstream/shallow" "$repo/shallow"
@@ -57,20 +60,21 @@ cp "$upstream/shallow" "$repo/shallow"
 
 check_archive() {
   local commit=${1%%=*} sum=${1#*=}
-  if ! "$git" -C "$repo" -c tar.umask=0002 archive --format=tar "$commit" -- packages/envoy |
+  if ! "$git" -C "$repo" --attr-source="$commit" -c tar.umask=0002 archive --worktree-attributes --format=tar "$commit" -- packages/envoy |
     sha256sum --check --status <(printf '%s  -\n' "$sum"); then
     printf 'baseline history: packages/envoy archive of %s does not match SHA-256 %s\n' "$commit" "$sum" >&2
     exit 1
   fi
 }
+phase 'checking the pinned archives'
 for pin in "$@"; do check_archive "$pin"; done
 
 tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/repo.tar" repo
 
 for pin in "${@%%=*}"; do
-  mkdir -p "$work/module/$pin"
-  for file in go.mod go.sum; do
-    "$git" -C "$repo" show "$pin:packages/envoy/$file" > "$work/module/$pin/$file"
-  done
-  bash "$downloader" "$go" "$pinned" "$work/module/$pin" "$out/goproxy/$pin" baseline_history released
+  mkdir -p "$work/sums/$pin"
+  "$git" -C "$repo" show "$pin:packages/envoy/go.sum" > "$work/sums/$pin/go.sum"
 done
+phase 'downloading the Go modules every pinned go.sum names'
+bash "$downloader" "$go" "$pinned" "$work/sums" "$out/goproxy" baseline_history sums
+phase finished

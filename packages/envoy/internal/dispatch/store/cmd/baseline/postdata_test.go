@@ -37,7 +37,10 @@ func TestTheRecomputeStatementsFollowTheRunOfIndexes(t *testing.T) {
 		}
 	}
 	entries := func(lines ...string) string { return comments.String() + strings.Join(lines, "\n") + "\n" }
-	builders, rest, err := splitPostData(string(list), built)
+	lists, err := splitPostData(string(list)+
+		"237; 1255 16439 FUNCTION public late() postgres\n"+
+		"3477; 0 0 ACL public FUNCTION late() postgres\n"+
+		"2073; 826 16440 DEFAULT ACL public DEFAULT PRIVILEGES FOR TABLES postgres\n", built)
 	if err != nil {
 		t.Fatalf("splitPostData refuses the list: %v", err)
 	}
@@ -47,8 +50,8 @@ func TestTheRecomputeStatementsFollowTheRunOfIndexes(t *testing.T) {
 		"3295; 1259 16792 INDEX public t_b postgres",
 		"3300; 2606 16803 CONSTRAINT public u u_pkey postgres",
 		"3302; 2606 16810 CONSTRAINT public u u_t_unique postgres",
-	); builders != want {
-		t.Errorf("the builders' list is:\n%s\nwant:\n%s", builders, want)
+	); lists.builders != want {
+		t.Errorf("the builders' list is:\n%s\nwant:\n%s", lists.builders, want)
 	}
 	if want := entries(
 		"3294; 2606 16793 CHECK CONSTRAINT public t t_a_check postgres",
@@ -56,14 +59,18 @@ func TestTheRecomputeStatementsFollowTheRunOfIndexes(t *testing.T) {
 		"3452; 2618 16797 RULE public t t_keep postgres",
 		"3304; 2620 16796 TRIGGER public t t_touch postgres",
 		"3303; 2606 16804 FK CONSTRAINT public u u_t_fkey postgres",
-	); rest != want {
-		t.Errorf("the other entries' list is:\n%s\nwant:\n%s", rest, want)
+		"237; 1255 16439 FUNCTION public late() postgres",
+	); lists.rest != want {
+		t.Errorf("the other entries' list is:\n%s\nwant:\n%s", lists.rest, want)
+	}
+	if want := entries("3477; 0 0 ACL public FUNCTION late() postgres"); lists.rights != want {
+		t.Errorf("the rights' list is:\n%s\nwant:\n%s", lists.rights, want)
 	}
 	for _, line := range []string{
 		"3294 2606 16793 CHECK CONSTRAINT public t t_a_check postgres",
 		"3294; CHECK CONSTRAINT public t t_a_check postgres",
 	} {
-		if _, _, err := splitPostData(comments.String()+line+"\n", built); err == nil {
+		if _, err := splitPostData(comments.String()+line+"\n", built); err == nil {
 			t.Errorf("splitPostData reads the entry line %q", line)
 		}
 	}
@@ -102,15 +109,10 @@ func TestTheCutPutsItsUpdatesBetweenTheIndexBuildersAndEveryOtherEntry(t *testin
 			repo := newScratchRepo(t)
 			commit := repo.commit(set)
 			repo.setMain(commit)
-			out := filepath.Join(t.TempDir(), "baseline.sql")
-			if code, _, _ := runCommand(t, cutArgs(server, repo.dir, commit, commit, 1, cutVersion, out)...); code != exitDone {
-				t.Fatalf("cut exited %d; want %d", code, exitDone)
-			}
-			written, err := os.ReadFile(out)
+			text, err := cutOf(t, server, repo.dir, commit, commit, 1, cutVersion)
 			if err != nil {
 				t.Fatal(err)
 			}
-			text := string(written)
 			post := strings.Split(text[strings.LastIndex(text, "\nINSERT INTO ")+1:], "\n")
 			var updates []int
 			for at, line := range post {

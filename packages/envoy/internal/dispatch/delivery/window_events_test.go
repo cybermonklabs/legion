@@ -30,21 +30,60 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestAQueueMoveWhoseTimeCannotBeReadIsJournalledWithItsRecordedTime(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedWindowRepository(t, ctx, pool)
+	logs := captureIntakeLogs(t)
+	fake := newFakeGitHub(t)
+	fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+	})
+	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	in.windowRepos = []string{deliveryRepo}
+	const row = "acme/widgets #24 added_to_merge_queue head=head-24 github: at=recorded"
+	for i, step := range []struct{ name, delivery, want string }{
+		{"an entry", "entry-1", row},
+		{"the same delivery again", "entry-1", row},
+		{"a later entry at the same head", "entry-2", row + "\n" + row},
+	} {
+		envelope := mergeGroupEnvelope(t, step.delivery, map[string]string{"kind": "pr", "action": "enqueued", "repo": deliveryRepo, "number": "24",
+			"head_sha": "head-24", "head_ref": "feature-24", "base_ref": "main", "state": "open", "draft": "false", "stack_read": "true",
+			"updated_at": "2026-01-01T00:55:00Z"})
+		envelope.Topic = contracts.GithubResourceSubject("acme", "widgets", "pr", "24")
+		if _, failures := in.route(ctx, nil, envelope); failures != nil {
+			t.Fatalf("%s: route returned the failures %v", step.name, failures)
+		}
+		if got := journalRowsSince(t, ctx, pool, 0); got != step.want {
+			t.Errorf("%s: the journal holds\n%s\nwant\n%s", step.name, got, step.want)
+		}
+		if i == 0 {
+			var lines []map[string]any
+			for _, line := range logs() {
+				if line["level"] == "WARN" || line["level"] == "ERROR" {
+					lines = append(lines, line)
+				}
+			}
+			if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["number"] != float64(24) || lines[0]["action"] != "enqueued" || lines[0]["error"] == nil {
+				t.Errorf("an entry whose time GitHub does not answer logged %v, want one WARN that names it", lines)
+			}
+		}
+	}
+}
+
 // The intake journals each GitHub event of a window repository in merge_window_events (source
 // github) as route takes its envelope, with GitHub's own time and identity where the payload
 // carries them: a pull request's push (opened, synchronize; source_id the head), close, reopen,
 // draft change, label change and change of base branch at pull_request.updated_at; a queue entry
 // and exit at the createdAt of the pull request's newest timeline event of that move, read from
-// GitHub as the envelope arrives, and none where that read fails; an approval and a request for
+// GitHub as the envelope arrives; an approval and a request for
 // changes, each at its review's submitted_at under its review id; a dismissal under its review id
 // at the time Dispatch recorded it, since the payload carries no time of the dismissal; and a push
 // to the default branch as number 0 under its sha at the payload's pushed_at. An edit that keeps
 // the base, a review that only comments and a push of another branch write none. The check runs of
 // a required check come from the CI intake (TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck).
 // Each event delivered again writes no second row, and the same event of a repository outside the
-// window writes none. It fails at the intake before the journal, which writes no row at all, where
-// a request for changes writes none, and where a queue move's row takes pull_request.updated_at or
-// the time recorded.
+// window writes none.
 func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -138,7 +177,6 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 			want: []string{"acme/widgets #7 added_to_merge_queue head=head-7 github: at=2026-01-01T00:07:30Z"}},
 		{name: "a queue exit", event: pr(8, "dequeued", "head-8", "main", "open", "2026-01-01T00:08:00Z"),
 			want: []string{"acme/widgets #8 removed_from_merge_queue head=head-8 github: at=2026-01-01T00:08:30Z"}},
-		{name: "a queue entry whose timeline GitHub does not answer", event: pr(24, "enqueued", "head-24", "main", "open", "2026-01-01T00:55:00Z")},
 		{name: "a label added", event: pr(9, "labeled", "head-9", "main", "open", "2026-01-01T00:09:00Z"),
 			want: []string{"acme/widgets #9 labeled head=head-9 github: at=2026-01-01T00:09:00Z"}},
 		{name: "a label removed", event: pr(10, "unlabeled", "head-10", "main", "open", "2026-01-01T00:10:00Z"),
@@ -560,8 +598,8 @@ func TestMergeWindowEventsJournalHoldsNoRowOfAMalformedEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice","head_sha":"h1","submitted_at":"2026-01-01T00:00:00Z"}`}); !errors.Is(err, errWindowMalformed) || handled {
-		t.Fatalf("route of an approval the journal cannot record = %t, %v; want not handled and malformed", handled, err)
+	if handled, failures := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice","head_sha":"h1","submitted_at":"2026-01-01T00:00:00Z"}`}); !errors.Is(joined(failures), errWindowMalformed) || handled {
+		t.Fatalf("route of an approval the journal cannot record = %t, %v; want not handled and malformed", handled, failures)
 	}
 	if gaps := windowGapsRecorded(t, ctx, pool); gaps != 0 {
 		t.Fatalf("%d gaps recorded before settling the malformed approval, want none", gaps)
@@ -587,7 +625,7 @@ func openJournalCIStore(t *testing.T, ctx context.Context) (*cirecordtest.Store,
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, err := cirecord.OpenReader(conn, js)
+	records, err := cirecord.OpenReader(ctx, conn, js)
 	if err != nil {
 		t.Fatalf("open a reader of the CI record bucket: %v", err)
 	}

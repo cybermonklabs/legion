@@ -1382,7 +1382,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "ygo's format cleanup commit", run: func(t *testing.T) classifiedRow {
+		{name: "a browser's deletion under a mark it never saw", run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, "# Format\n\nFormat me now.\n")
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
@@ -1415,10 +1415,10 @@ func liveCommitRows() []liveCommitRow {
 				return browser, browser >= 2
 			})
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
-				touches: []touchExpect{{blocks: []string{ids[1]}}, {blocks: []string{ids[1]}}, {blocks: []string{ids[1]}}, {blocks: []string{ids[0]}}},
-				touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}, {{ID: ids[1], Kind: "changed"}}, {{ID: ids[1], Kind: "changed"}}, {{ID: ids[0], Kind: "changed"}}},
+				touches: []touchExpect{{blocks: []string{ids[1]}}, {blocks: []string{ids[1]}}, {blocks: []string{ids[0]}}},
+				touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}, {{ID: ids[1], Kind: "changed"}}, {{ID: ids[0], Kind: "changed"}}},
 				both: func(t *testing.T) {
-					room.stream.requireOrigins(t, from, originApply, originPeer, "<nil>", originPeer)
+					room.stream.requireOrigins(t, from, originApply, originPeer, originPeer)
 				}}
 		}},
 		{name: "a commit that only guards a browser's update", run: func(t *testing.T) classifiedRow {
@@ -1982,15 +1982,15 @@ func parkedInDocumentWrite(id uint64) bool {
 }
 
 func awaitParkedInDocumentWrite(t *testing.T, id uint64, done <-chan error) error {
-	ctx := testwait.Context(t)
-	for !parkedInDocumentWrite(id) {
-		if len(done) > 0 {
-			return errors.New("the writer's commit ended without waiting on the document's write lock, so the fork read did not hold it off")
-		}
-		if ctx.Err() != nil {
-			return errors.New("the writer's goroutine never parked in the document's write lock")
-		}
-		time.Sleep(time.Millisecond)
+	var parked bool
+	if err := testwait.InHelper(t.Name(), "the writer's goroutine to park in the document's write lock", func() bool {
+		parked = parkedInDocumentWrite(id)
+		return parked || len(done) > 0
+	}); err != nil {
+		return err
+	}
+	if !parked {
+		return errors.New("the writer's commit ended without waiting on the document's write lock, so the fork read did not hold it off")
 	}
 	return nil
 }

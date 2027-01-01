@@ -1,0 +1,423 @@
+//go:build testhooks
+
+package going_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestCommandBarClosesAnIssueOnceTheNewerElementOfItsDocumentIsGone(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "newer.md", "content": "before\n"}, "")
+	apitest.RequireCommandStatus(t, "attach a document", created, http.StatusCreated)
+	document := apitest.DecodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, created).Artifact.ID
+	apitest.RequireCommandStatus(t, "ask on the issue", apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+issue+"/asks", map[string]any{
+		"question": "Ship it?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
+	}, ""), http.StatusCreated)
+	service := api.ServerDepsForTest(w.Server).Docs.(testserver.ContentWriteRecorder).Service
+	if err := service.InjectUnknownElementForTest(t.Context(), document); err != nil {
+		t.Fatalf("write an element a newer build knows: %v", err)
+	}
+	path := w.ApproveClose(t, issue)
+	before := w.Issues(t)
+	w.PlannerCarriesOut(t, 0)
+	w.RequireStillApproved(t, path, before, "DOC_NEWER_CONTENT")
+
+	if err := service.Evict(t.Context(), document); err != nil {
+		t.Fatal(err)
+	}
+	if err := docs.AppendStoredChangeForTest(t.Context(), w.Db, document, func(tx *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+		fragment.Delete(tx, fragment.Len()-1, 1)
+		return nil
+	}); err != nil {
+		t.Fatalf("remove the newer element: %v", err)
+	}
+	w.PlannerCarriesOut(t, 0)
+	w.RequireClosedOnce(t, path, issue)
+}
+
+func TestCommandBarClosesAnIssueOnceItsParentHoldsStill(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	keys := []string{testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.FileIssue(t, "Harbour work"),
+		w.FileIssue(t, "Pier work"), w.FileIssue(t, "Hull work")}
+	rows, err := w.Db.Pool.Query(ctx, `select key from unnest($1::text[]) as key order by hashtext('issue:' || key)`, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordered, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second, third, child := ordered[0], ordered[1], ordered[2], ordered[3]
+	apitest.SeedExec(t, w.Db, "give the child a parent", `update issues set parent_key = $1 where key = $2`, first, child)
+	path := w.ApproveClose(t, child)
+
+	childGate, err := w.Db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer childGate.Rollback(ctx)
+	if err := store.LockOwner(ctx, childGate, store.IssueOwner(child)); err != nil {
+		t.Fatal(err)
+	}
+	done := w.PlannerCarriesOutAside(t, time.Hour)
+	apitest.WaitForDatabaseLocks(t, childGate, 1)
+	parentGate, err := w.Db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parentGate.Rollback(ctx)
+	if err := store.LockOwner(ctx, parentGate, store.IssueOwner(second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := childGate.Exec(ctx, `update issues set parent_key = $1 where key = $2`, second, child); err != nil {
+		t.Fatal(err)
+	}
+	if err := childGate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	apitest.WaitForDatabaseLocks(t, parentGate, 1)
+	if _, err := parentGate.Exec(ctx, `update issues set parent_key = $1 where key = $2`, third, child); err != nil {
+		t.Fatal(err)
+	}
+	if err := parentGate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the planner to carry out the close", done)
+	w.RequireClosedOnce(t, path, child)
+}
+
+var approverStarts = []struct {
+	name    string
+	approve func(w testserver.CommandWitness, t *testing.T, issue string) string
+}{
+	{"a run started with a personal token", testserver.CommandWitness.ApproveTokenClose},
+	{"a run started in the browser", testserver.CommandWitness.ApproveClose},
+}
+
+func TestCommandBarWritesAnApprovedChangeOnceTheApproversMembershipIsConfirmedAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range approverStarts {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+			path := tc.approve(w, t, issue)
+			w.LapseMembershipInWrites(t, 1)
+			answers := w.RecordWrites()
+			w.PlannerCarriesOut(t, time.Hour)
+			w.RequireClosedOnce(t, path, issue)
+			if told := answers(); len(told) != 2 || told[0] != "503 "+apicode.SigninUnavailable.Name() || told[1] != "200 " {
+				t.Fatalf("the route answered %q, want 503 %s and then 200", told, apicode.SigninUnavailable.Name())
+			}
+		})
+	}
+}
+
+func TestCommandBarLeavesAChangeApprovedWhenTheApproversMembershipCannotBeConfirmedInsideItsLastTry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range approverStarts {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+			path := tc.approve(w, t, issue)
+			before := w.Issues(t)
+			apitest.SeedExec(t, w.Db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
+			w.LapseMembershipInWrites(t, 2)
+			answers := w.RecordWrites()
+			w.PlannerCarriesOut(t, 0)
+			refused := "503 " + apicode.SigninUnavailable.Name()
+			w.RequireStillApproved(t, path, before, refused)
+			if told := answers(); len(told) != 2 || told[0] != refused || told[1] != refused {
+				t.Fatalf("the route answered %q, want %s on both tries", told, refused)
+			}
+		})
+	}
+}
+
+func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		inside  bool
+		browser bool
+	}{
+		{"before the write", false, false},
+		{"inside the write's transaction", true, false},
+		{"before the write of a run started in the browser", false, true},
+		{"inside the write's transaction of a run started in the browser", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, w := t.Context(), testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+			path := ""
+			if tc.browser {
+				path = w.ApproveClose(t, issue)
+			} else {
+				path = w.ApproveTokenClose(t, issue)
+			}
+			before := w.Issues(t)
+			answers := w.RecordWrites()
+			end := func() {
+				t.Helper()
+				if err := api.ServerDepsForTest(w.Server).Identity.(identity.CookieIdentity).Sessions.RevokeSessions(ctx, apitest.CommandWitnessAlice); err != nil {
+					t.Fatalf("sign the approver out: %v", err)
+				}
+			}
+			if tc.inside {
+				gate, err := w.Db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer gate.Rollback(ctx)
+				if err := store.LockOwner(ctx, gate, store.IssueOwner(issue)); err != nil {
+					t.Fatal(err)
+				}
+				done := w.PlannerCarriesOutAside(t, time.Hour)
+				apitest.WaitForDatabaseLocks(t, gate, 1)
+				end()
+				if err := gate.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Receive(t, "the planner to stop", done)
+			} else {
+				planner, run := w.PlannerClaims(t, time.Hour)
+				end()
+				going.AgentListenerWorkChangeForTest(planner, ctx, apitest.PlannerWitness, run)
+			}
+			w.Unchanged(t, before)
+			var state, reason, row string
+			var landings int
+			if err := w.Db.Pool.QueryRow(ctx, `select r.state, coalesce(r.stop_reason, ''),
+				(select state from going_plan_rows where run_id = r.id and plan = 1 and row = 0),
+				(select count(*) from going_plan_landings where run_id = r.id)
+				from going_runs r where r.id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&state, &reason, &row, &landings); err != nil {
+				t.Fatal(err)
+			}
+			wantState, wantReason := "failed", apicode.AgentWriteNotApproved.FrameName()
+			if tc.browser {
+				wantState, wantReason = "stopped", going.GoingGrantSessionEndedForTest
+			}
+			if state != wantState || !strings.HasPrefix(reason, wantReason) || row != "approved" || landings != 0 {
+				t.Fatalf("the run is %s %q, its change %s with %d landings; want it %s %s, the change unwritten",
+					state, reason, row, landings, wantState, wantReason)
+			}
+			if told := answers(); slices.Contains(told, "503 "+apicode.SigninUnavailable.Name()) {
+				t.Fatalf("the route answered %q; an ended sign-in is no sign-in that could not be confirmed", told)
+			}
+		})
+	}
+}
+
+func TestARowCheckTellsAnApprovalTheIssuerCannotConfirmFromAnEndedSignIn(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	run := strings.TrimPrefix(w.ApproveClose(t, issue), apitest.CommandBarRuns+"/")
+	check := func() *apirefusal.AgentRefusal {
+		if err := going.ServerConfirmGoingApprovalForTest(w.Server.Server, ctx, w.Db.Pool, run, 1, apitest.CommandWitnessAlice); err != nil {
+			return going.ServerGoingRowCheckRefusalForTest(w.Server.Server, run, "the reviewer's sign-in is no longer current", err)
+		}
+		return nil
+	}
+	if refusal := check(); refusal != nil {
+		t.Fatalf("a standing approval answers %v", refusal)
+	}
+	apitest.SeedExec(t, w.Db, "lapse the approver's membership", `update people set confirmed_at = now() - interval '2 hours' where email = $1`, apitest.CommandWitnessAlice)
+	if refusal := check(); refusal == nil || refusal.Code != apicode.AgentSignInUnavailable.FrameName() {
+		t.Fatalf("an approval the issuer cannot confirm now answers %v, want %s", refusal, apicode.AgentSignInUnavailable.FrameName())
+	}
+	if err := api.ServerDepsForTest(w.Server).Identity.(identity.CookieIdentity).Sessions.RevokeSessions(ctx, apitest.CommandWitnessAlice); err != nil {
+		t.Fatal(err)
+	}
+	if refusal := check(); refusal == nil || refusal.Code != apicode.AgentWriteNotApproved.FrameName() {
+		t.Fatalf("an approval whose sign-in ended answers %v, want %s", refusal, apicode.AgentWriteNotApproved.FrameName())
+	}
+}
+
+func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("x", 2*agentwire.CallBodyLimit)
+	for _, tc := range []struct {
+		name, words string
+		code        apicode.Code
+		state, told string
+	}{
+		{"DOC_NEWER_CONTENT", "a newer build wrote an element of the document", apicode.DocNewerContent, "approved", ""},
+		{"DOC_NEWER_CONTENT with a cut body", long, apicode.DocNewerContent, "approved", ""},
+		{"PARENT_CONTENDED", "the parent moved at each attempt", apicode.ParentContended, "approved", ""},
+		{"PARENT_CONTENDED with a cut body", long, apicode.ParentContended, "approved", ""},
+		{"RANK_CONTENDED", "the neighbours moved", apicode.RankContended, "approved", ""},
+		{"CLAIM_CONTENDED", "the claim moved twice", apicode.ClaimContended, "approved", ""},
+		{"ROUTE_CHANGED", "the delivery route moved", apicode.RouteChanged, "approved", ""},
+		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "approved", ""},
+		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", ""},
+		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed"},
+		{"ISSUE_CLAIMED", "session s-1 (the sealed rewrite) claimed this issue", apicode.IssueClaimed, "failed", "the issue's claim is held by someone else"},
+		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", going.GoingRowRefusedWordsForTest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+			path := w.ApproveClose(t, issue)
+			before := w.Issues(t)
+			writes := w.AnswerFirstWrite(tc.code, tc.words)
+			w.PlannerCarriesOut(t, 0)
+			if row := w.ReadPlan(t, path).Rows[0]; row.State != tc.state || row.Reason != tc.told || writes.Load() != 1 {
+				t.Fatalf("after %s the change is %s %q after %d writes, want %s %q after one", tc.code.Name(), row.State, row.Reason, writes.Load(), tc.state, tc.told)
+			}
+			w.Unchanged(t, before)
+			if tc.state == "approved" {
+				w.PlannerCarriesOut(t, 0)
+				w.RequireClosedOnce(t, path, issue)
+			}
+		})
+	}
+}
+
+func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
+	t.Parallel()
+	for _, refusal := range []struct {
+		name, words string
+		code        apicode.Code
+		reason      string
+	}{
+		{"a refusal that passes by itself", "a newer build wrote an element of the document", apicode.DocNewerContent, "a newer build wrote an element of the document"},
+		{"a fault of the server", "internal server error", apicode.InternalError, "internal server error"},
+		{"a holder that could not be asked", "whether session s-1 (the sealed rewrite) is still working", apicode.EnvoyUnavailable, going.GoingRowRefusedWordsForTest},
+	} {
+		for _, behind := range []struct {
+			name, state, reason string
+			needs               []int
+			closed              int
+		}{
+			{"before an unrelated change", "done", "", nil, 1},
+			{"before a change that needs it", "skipped", "Change 1 was not made, and this one needs it.", []int{0}, 0},
+		} {
+			t.Run(refusal.name+" "+behind.name, func(t *testing.T) {
+				t.Parallel()
+				w := testserver.NewCommandWitness(t)
+				first, second := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.FileIssue(t, "Harbour work")
+				later := apitest.GoingClose(t, second)
+				later.Needs = behind.needs
+				path, _ := w.Propose(t, "close both", apitest.GoingClose(t, first), later)
+				apitest.RequireCommandStatus(t, "approve both closes", w.Review(t, path, w.ReadPlan(t, path),
+					apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+				before := w.Issues(t)
+				w.AnswerWritesTo(first, refusal.code, refusal.words)
+				for range 2 {
+					w.PlannerCarriesOut(t, 0)
+					if rows := w.ReadPlan(t, path).Rows; rows[0].State != "approved" || rows[1].State != "approved" {
+						t.Fatalf("before the last try the changes are %s and %s, want both approved", rows[0].State, rows[1].State)
+					}
+					w.Unchanged(t, before)
+				}
+				w.PlannerCarriesOut(t, 0)
+				rows := w.Reaches(t, path, "done").Plan.Rows
+				if rows[0].State != "failed" || rows[0].Reason != refusal.reason || rows[1].State != behind.state || rows[1].Reason != behind.reason {
+					t.Fatalf("after the last try the changes are %s %q and %s %q, want failed %q and %s %q",
+						rows[0].State, rows[0].Reason, rows[1].State, rows[1].Reason, refusal.reason, behind.state, behind.reason)
+				}
+				var closedFirst, closedSecond int
+				if err := w.Db.Pool.QueryRow(t.Context(), `select
+					count(*) filter (where issue_key = $2), count(*) filter (where issue_key = $3)
+					from events where type = 'issue.closed' and actor->'act'->>'run' = $1`,
+					strings.TrimPrefix(path, apitest.CommandBarRuns+"/"), first, second).Scan(&closedFirst, &closedSecond); err != nil {
+					t.Fatal(err)
+				}
+				if closedFirst != 0 || closedSecond != behind.closed {
+					t.Fatalf("the run closed %s %d times and %s %d times, want 0 and %d", first, closedFirst, second, closedSecond, behind.closed)
+				}
+			})
+		}
+	}
+}
+
+func TestCommandBarLeavesAChangeApprovedWhileTheApproversSignInCannotBeConfirmed(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	path := w.ApproveClose(t, issue)
+	before := w.Issues(t)
+	apitest.SeedExec(t, w.Db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
+	w.AnswerWritesTo(issue, apicode.SigninUnavailable, "the sign-in could not be confirmed")
+	w.PlannerCarriesOut(t, 0)
+	w.RequireStillApproved(t, path, before, apicode.SigninUnavailable.Name())
+}
+
+func TestCommandBarKeepsAChangeItWroteThoughTheAnswerOfItsLastTryWasLost(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	path := w.ApproveClose(t, issue)
+	apitest.SeedExec(t, w.Db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
+	routes, losing, writes := *api.ServerGoingWritesForTest(w.Server), http.NewServeMux(), new(atomic.Int32)
+	losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		if writes.Add(1) > 1 {
+			routes.ServeHTTP(httptest.NewRecorder(), r)
+		}
+		core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
+	})
+	*api.ServerGoingWritesForTest(w.Server) = losing
+	w.PlannerCarriesOut(t, 0)
+	w.RequireClosedOnce(t, path, issue)
+	if writes.Load() != 2 {
+		t.Fatalf("the planner sent %d writes, want a refused one and the last", writes.Load())
+	}
+}
+
+// A change that names the issue an earlier change creates is skipped with the plan's own words
+// where that change is done and made none.
+func TestCommandBarSkipsAChangeWhoseEarlierCreateMadeNoIssue(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
+	child := w.NewChild(t, "Put the fare chart at the gangway", parent)
+	path, _ := w.Propose(t, "Create a beacon test, then move the fare chart under it",
+		agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
+			"project": apitest.CommandWitnessProject, "parent": parent, "title": "Test the navigation beacon"})},
+		agentwire.PlanChange{Tool: "dispatch_issue_update", Needs: []int{0},
+			Arguments: apitest.CommandJSON(t, map[string]string{"issue": child, "parent": "$0"})})
+	apitest.RequireCommandStatus(t, "approve both changes", w.Review(t, path, w.ReadPlan(t, path),
+		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	before := w.Issues(t)
+	apitest.SeedExec(t, w.Db, "end the create with no issue", `update going_plan_rows set state = 'done' where run_id = $1::uuid and row = 0`,
+		strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
+	w.PlannerCarriesOut(t, 0)
+	const want = "required create row 0 did not create an issue"
+	if row := w.Reaches(t, path, "done").Plan.Rows[1]; row.State != "skipped" || row.Reason != want {
+		t.Errorf("the change that needs the issue is %s %q, want it skipped with %q", row.State, row.Reason, want)
+	}
+	w.Unchanged(t, before)
+}

@@ -273,13 +273,13 @@ export class Relay {
     );
   }
   async ensureIssue(projectKey: string, title: string): Promise<string> {
-    const created = await fetch(`${this.rig.dispatch}/api/v1/projects`, {
+    const created = await fetch(`${this.rig.dispatch}/api/v2/projects`, {
       method: "POST",
       headers: { "content-type": "application/json", "X-Dispatch-User": "host-records-proof" },
       body: JSON.stringify({ key: projectKey, name: `Host records ${projectKey}` }),
       signal: AbortSignal.timeout(30_000),
     });
-    assert(created.ok || created.status === 409, `POST /api/v1/projects: HTTP ${created.status}`);
+    assert(created.ok || created.status === 409, `POST /api/v2/projects: HTTP ${created.status}`);
     const issue = await this.post(
       this.rig.dispatch,
       "/api/v1/issues",

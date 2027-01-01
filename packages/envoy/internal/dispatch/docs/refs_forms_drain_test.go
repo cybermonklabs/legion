@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -186,6 +189,171 @@ func TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst(t *testing.T) {
 		t.Fatalf("the forms queue holds %v after this drain indexed the notes, want none", owed)
 	}
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
+}
+
+func TestADocumentIndexedWhileTheFormsPassRunsStaysIndexed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T, database *store.Store, service *Service, formsPass func() error)
+	}{
+		{name: "before the forms pass comes to it", run: func(t *testing.T, _ *store.Store, service *Service, formsPass func() error) {
+			if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
+				t.Fatalf("the block index pass = %#v, want the notes indexed", tick)
+			}
+			if err := formsPass(); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "in a transaction that the forms pass waits on", run: indexWhileTheFormsPassWaits},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			ctx := context.Background()
+			notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
+			if err := oweDocumentIndex(ctx, database.Pool, notes, service.markingRule); err != nil {
+				t.Fatal(err)
+			}
+			source, document := listedFormsDocument(t, database, service, notes)
+
+			row.run(t, database, service, func() error {
+				_, err := service.drainFormsDocument(ctx, source, document, false, newFormsLiveAhead())
+				return err
+			})
+
+			if at := blockIndexAt(t, database, notes); at == nil || *at != 1 {
+				t.Errorf("the notes owe their block index again after the forms pass, though another pass indexed them")
+			}
+			if owed := formsOwedRows(t, database); len(owed) != 0 {
+				t.Errorf("the forms queue holds %v after both passes, want it empty", owed)
+			}
+		})
+	}
+}
+
+func indexWhileTheFormsPassWaits(t *testing.T, database *store.Store, service *Service, formsPass func() error) {
+	t.Helper()
+	ctx := context.Background()
+	written, commit := make(chan struct{}), make(chan struct{})
+	letCommit := sync.OnceFunc(func() { close(commit) })
+	defer letCommit()
+	reached := sync.OnceFunc(func() { close(written) })
+	service.afterBlockIndexWrite = func(string) error {
+		reached()
+		<-commit
+		return nil
+	}
+	indexed, passed := make(chan error, 1), make(chan error, 1)
+	go func() {
+		tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+		if err == nil && tick.Documents != 1 {
+			err = fmt.Errorf("the block index pass = %#v, want the notes indexed", tick)
+		}
+		indexed <- err
+	}()
+	testwait.Receive(t, "the block index pass to write the notes' index", written)
+	go func() { passed <- formsPass() }()
+	waitForLockWait(t, ctx, database, "%insert into document_block_versions (artifact_id, store_owed_at%", passed)
+	letCommit()
+	if err := testwait.Receive(t, "the block index pass to end", indexed); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the forms pass to end", passed); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAFormsPassThatEndsMidwayLosesNoOwedDocument(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		marked bool
+		hold   func(ctx context.Context, tx pgx.Tx, document string) error
+	}{
+		{name: "at the mark", hold: func(ctx context.Context, tx pgx.Tx, document string) error {
+			_, err := tx.Exec(ctx, `select from document_block_versions where artifact_id = $1::uuid for update`, document)
+			return err
+		}},
+		{name: "between the mark and the check of its queue row", hold: func(ctx context.Context, tx pgx.Tx, _ string) error {
+			_, err := tx.Exec(ctx, `lock table refs_forms_owed in access exclusive mode`)
+			return err
+		}},
+		{name: "between the mark and the index", marked: true, hold: func(ctx context.Context, tx pgx.Tx, _ string) error {
+			return store.LockOwner(ctx, tx, store.IssueOwner("CORE-1"))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			ctx := context.Background()
+			notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
+			source, document := listedFormsDocument(t, database, service, notes)
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			if err := row.hold(ctx, holder, notes); err != nil {
+				t.Fatalf("hold the forms pass %s: %v", row.name, err)
+			}
+			passCtx, end := context.WithCancel(ctx)
+			defer end()
+			passed := make(chan error, 1)
+			go func() {
+				_, err := service.drainFormsDocument(passCtx, source, document, false, newFormsLiveAhead())
+				passed <- err
+			}()
+			waiters := func() int {
+				waiting, err := storetest.LockWaiters(ctx, holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return waiting
+			}
+			testwait.UntilBeforeAnswer(t, "the forms pass to wait behind the held lock", "the forms pass", passed, func() (int, bool) {
+				waiting := waiters()
+				return waiting, waiting == 1
+			})
+			end()
+			if err := testwait.Receive(t, "the ended forms pass to return", passed); !errors.Is(err, context.Canceled) {
+				t.Fatalf("the ended forms pass returned %v, want its context's end", err)
+			}
+			testwait.Until(t, "the ended pass's statement to leave the lock queue", func() (int, bool) {
+				waiting := waiters()
+				return waiting, waiting == 0
+			})
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if marked := blockIndexAt(t, database, notes) == nil; marked != row.marked {
+				t.Fatalf("the notes are marked to be indexed: %t after a pass that ended %s, want %t", marked, row.name, row.marked)
+			}
+			if citesIssue(t, database, "artifact", notes, "CORE-2") {
+				t.Fatal("the notes cite CORE-2 though the pass that would index them ended first")
+			}
+
+			next := reconcileRefsForms(t, service)
+
+			if at := blockIndexAt(t, database, notes); next.Documents != 1 || next.OwedTexts != 0 || at == nil || *at != 1 {
+				t.Fatalf("the next forms pass = %#v and the notes' block index is at %v, want the notes indexed at version 1", next, at)
+			}
+			assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
+		})
+	}
+}
+
+func listedFormsDocument(t *testing.T, database *store.Store, service *Service, artifactID string) (refs.Owed, owedDocument) {
+	t.Helper()
+	listed, err := refs.ListOwedAfter(context.Background(), database.Pool, refs.RefsFormsOwed, refs.Owed{}, blockIndexItemBatch)
+	if err != nil || len(listed) != 1 || listed[0].ID != artifactID {
+		t.Fatalf("the forms queue lists %v, %v, want document %s alone", listed, err, artifactID)
+	}
+	document, retired, err := service.latestDocumentVersion(context.Background(), artifactID)
+	if err != nil || retired {
+		t.Fatalf("read the latest version of %s: retired %t, %v", artifactID, retired, err)
+	}
+	return listed[0], document
 }
 
 func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service, document, record string, arguments ...any) RefsFormsTick {

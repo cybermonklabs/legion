@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,20 +94,24 @@ type Caller struct {
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
 	// answers ErrStandingLapsed (Exhausted).
-	NotHeldUntil    time.Time
-	ApproveOnly     bool
-	Delegated       bool
-	ActingSession   string
-	DeploysOnly     bool
-	Approve         bool
-	Cut             time.Time
-	LegionStatus    bool
-	IssueCreate     bool
-	StoredPath      string
-	StoredPathPlace *int64
-	PathProblem     string
-	PathInstall     string
-	ListDiffers     string
+	NotHeldUntil      time.Time
+	ApproveOnly       bool
+	Delegated         bool
+	PriorRegistration *oauthwire.PriorRegistration
+	ActingSession     string
+	DeploysOnly       bool
+	Approve           bool
+	Cut               time.Time
+	LegionStatus      bool
+	IssueCreate       bool
+	StoredPath        string
+	StoredPathPlace   *int64
+	PathProblem       string
+	PathInstall       string
+	ListDiffers       string
+
+	IssuedProjects    []string
+	ProjectsCheckedAt int64
 	// SessionHeldByAnother is the answer's member of that name. A kept answer can be older than a
 	// handover of the session's name, whichever way the name went, so a holder of this Caller asks
 	// the broker again (RecheckCurrent) before it decides by it.
@@ -127,14 +132,15 @@ type Options struct {
 	AddressLimit ratelimit.Limit
 	// No deadline is ever an instant the broker wrote: an answer's 'exp' and not_held_until
 	// describe it and time nothing.
-	Now               func() time.Time
-	Logger            *slog.Logger
-	ServesReadOnly    bool
-	ServesResults     bool
-	ServesApproveOnly bool
-	ServesDelegation  bool
-	ServesDeploys     bool
-	AsksStoredPath    bool
+	Now                 func() time.Time
+	Logger              *slog.Logger
+	ServesReadOnly      bool
+	ServesResults       bool
+	ServesApproveOnly   bool
+	ServesDelegation    bool
+	ServesDeploys       bool
+	AsksStoredPath      bool
+	AsksCurrentProjects bool
 }
 
 type Verifier struct {
@@ -158,12 +164,13 @@ type Verifier struct {
 	began time.Time
 	arm   WaitArm
 
-	servesReadOnly    bool
-	servesResults     bool
-	servesApproveOnly bool
-	servesDelegation  bool
-	servesDeploys     bool
-	asksStoredPath    bool
+	servesReadOnly      bool
+	servesResults       bool
+	servesApproveOnly   bool
+	servesDelegation    bool
+	servesDeploys       bool
+	asksStoredPath      bool
+	asksCurrentProjects bool
 }
 
 type proofOrigin struct {
@@ -237,12 +244,13 @@ func New(options Options) (*Verifier, error) {
 		elapsed:   func() time.Duration { return now().Sub(began) },
 		began:     began,
 
-		servesReadOnly:    options.ServesReadOnly,
-		servesResults:     options.ServesResults,
-		servesApproveOnly: options.ServesApproveOnly,
-		servesDelegation:  options.ServesDelegation,
-		servesDeploys:     options.ServesDeploys,
-		asksStoredPath:    options.AsksStoredPath,
+		servesReadOnly:      options.ServesReadOnly,
+		servesResults:       options.ServesResults,
+		servesApproveOnly:   options.ServesApproveOnly,
+		servesDelegation:    options.ServesDelegation,
+		servesDeploys:       options.ServesDeploys,
+		asksStoredPath:      options.AsksStoredPath,
+		asksCurrentProjects: options.AsksCurrentProjects,
 	}, nil
 }
 
@@ -374,6 +382,7 @@ func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, 
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
+	caller.KeyThumbprint = kept.answer.Thumbprint
 	return caller, v.began.Add(kept.deadline), nil
 }
 
@@ -439,7 +448,17 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	if answer.Thumbprint == "" {
 		return Caller{}, ErrKeyMismatch
 	}
-	shape, run := shapeOf(answer)
+	issued := answer
+	if answer.IssuedProjects != nil {
+		if answer.Projects == nil {
+			return Caller{}, ErrNotASession
+		}
+		if slices.ContainsFunc(answer.Projects, func(project string) bool { return !slices.Contains(answer.IssuedProjects, project) }) {
+			return Caller{}, ErrNotASession
+		}
+		issued.Projects = answer.IssuedProjects
+	}
+	shape, run := shapeOf(issued)
 	named := oauthwire.BaseProjectScope(answer.ProjectScope) == ProjectScopeNamed
 	jobScope := answer.ProjectScope == ProjectScopeNamed || answer.ProjectScope == ProjectScopePublic
 	cut, cutErr := cutOf(answer)
@@ -448,10 +467,10 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 		(shape == shapeResults && !servesResults) || (shape == shapeApproveOnly && !servesApproveOnly) ||
 		(shape == shapeDelegated && !servesDelegation) ||
 		(shape == shapeDeploys && !servesDeploys) ||
-		(named && len(answer.Projects) > 1) ||
-		(named && answer.Person == "" && len(answer.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
-		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope && shape != shapeDelegated) ||
-		oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
+		(named && len(issued.Projects) > 1) ||
+		(named && answer.Person == "" && len(issued.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
+		(answer.Person == "" && len(issued.Projects) > 0 && !jobScope && shape != shapeDelegated) ||
+		oauthwire.ValidProjects(issued.Projects) != nil || oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
 		return Caller{}, ErrNotASession
 	}
 	return callerOf(answer, shape, run, cut), nil

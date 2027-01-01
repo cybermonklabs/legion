@@ -4,7 +4,6 @@ package testserver
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -37,7 +36,7 @@ func NewAsOfThreadWorldOn(t *testing.T, project, envoyURL string) (*AsOfThreadWo
 	t.Helper()
 	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{EnvoyURL: envoyURL, Clock: clock.Real(), Relay: true})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Threads at a cut"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee", map[string]any{"assignee": "alice"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_assignee": "alice"}, "alice")
 	world := &AsOfThreadWorld{Handler: handler, Served: served}
 	world.Issue = apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Threads read at a cut"}).Key
 	cut := func() asof.Cut {
@@ -117,13 +116,8 @@ func (r *EventReads) ReadAtTheCut(t *testing.T, handler http.Handler, database *
 			t.Fatalf("explain %s: %v", statement.Sql, err)
 		}
 		plan := explaintest.OnePlan(t, explained)
-		var whole struct {
-			TempWrittenBlocks float64 `json:"Temp Written Blocks"`
-		}
-		if err := json.Unmarshal(plan, &whole); err != nil {
-			t.Fatalf("read the plan of %s: %v", statement.Sql, err)
-		}
-		took.Temporary += whole.TempWrittenBlocks
+		temporary, _ := apitest.PlanSpills(t, plan)
+		took.Temporary += temporary
 		for _, scan := range explaintest.ScanReads(t, plan) {
 			if (len(tables) == 0 || slices.Contains(tables, scan.Relation)) && scan.RowsRead > 0 {
 				took.Rows += scan.RowsRead

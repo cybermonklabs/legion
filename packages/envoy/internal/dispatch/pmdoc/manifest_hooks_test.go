@@ -94,7 +94,7 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 
 	_, err = ParseForWrite(markdown, nil)
 	refusesFuture(t, "write markdown holding future", err)
-	_, err = ParseFragment(markdown, false, NewWriteBudget())
+	_, err = ParseFragment(markdown, NewWriteBudget())
 	refusesFuture(t, "write a fragment holding future", err)
 	plain, err := Parse("Question?\n")
 	if err != nil {
@@ -198,8 +198,12 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.
 	if got := SchemaVersion(); got != raises {
 		t.Errorf("SchemaVersion() = %d, want %d", got, raises)
 	}
-	if got := SchemaCreatable(); got != raises {
-		t.Errorf("SchemaCreatable() = %d, want %d, the since of the image's link this build creates", got, raises)
+	branches, declared := Element{Kind: AttributeElement, Block: "check", Name: "branches"}.Versions()
+	if !declared {
+		t.Fatal("this build declares no check branches")
+	}
+	if got := SchemaCreatable(); got != branches.Since {
+		t.Errorf("SchemaCreatable() = %d, want %d, the since of check's branches: it leaves out the image's link, which this build creates from %d", got, branches.Since, raises)
 	}
 	linked, err := ParseForWrite(linkedImageMarkdown, nil)
 	if err != nil {
@@ -237,12 +241,8 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.
 	if versions, declared := (Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}).Versions(); declared {
 		t.Errorf("a build at version %d declares the image's link at %+v, which version %d adds", raises-1, versions, raises)
 	}
-	role, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: "role"}.Versions()
-	if !declared {
-		t.Fatalf("a build at version %d declares no plan_task role", raises-1)
-	}
-	if got := SchemaCreatable(); got != role.Since {
-		t.Errorf("a build at version %d creates up to %d, want %d, the since of plan_task's role", raises-1, got, role.Since)
+	if got := SchemaCreatable(); got != branches.Since {
+		t.Errorf("a build at version %d creates up to %d, want %d as this build does, which adds the image's link alone", raises-1, got, branches.Since)
 	}
 	if got := LiveDocumentSince(linked); got != 1 {
 		t.Errorf("a build at version %d: LiveDocumentSince(a linked image) = %d, want 1: it declares no image attribute", raises-1, got)
@@ -250,30 +250,37 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.
 	restore()
 }
 
+// A node's attribute counts toward the creatable version where this build creates it. A picture's
+// link and link title are left out whether it creates them or not, and no other attribute of an
+// image is.
+//
 //nolint:paralleltest // it installs the process-wide manifest.
-func TestANodeAttributeCountsTowardTheCreatableVersionOnlyWhereCreated(t *testing.T) {
+func TestANodeAttributeCountsTowardTheCreatableVersionWhereCreatedButForAPicturesLink(t *testing.T) {
 	version := SchemaVersion()
-	role, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: "role"}.Versions()
-	if !declared || role.Since >= version || role.CreatableSince > version {
-		t.Fatalf("plan_task role = %+v, %t; want it declared, read before version %d and created by it", role, declared, version)
-	}
-	if got := SchemaCreatable(); got != version {
-		t.Fatalf("SchemaCreatable() of the shipped manifest = %d, want its version %d", got, version)
+	branches, declared := Element{Kind: AttributeElement, Block: "check", Name: "branches"}.Versions()
+	if !declared || branches.Since >= version || branches.CreatableSince > version {
+		t.Fatalf("check branches = %+v, %t; want it declared, read before version %d and created by it", branches, declared, version)
 	}
 	held, err := ParseForWrite(linkedImageMarkdown, nil)
 	if err != nil {
 		t.Fatalf("this build writes a linked image: %v", err)
 	}
 	for _, c := range []struct {
-		name   string
-		change func(map[string]BlockElementVersions) map[string]BlockElementVersions
-		staged bool
+		name      string
+		change    func(map[string]BlockElementVersions) map[string]BlockElementVersions
+		creatable int
+		refused   bool
 	}{
-		{name: "the image gives no attribute versions", change: func(map[string]BlockElementVersions) map[string]BlockElementVersions { return nil }},
-		{name: "the image's link and link title are created from the next version", staged: true, change: func(held map[string]BlockElementVersions) map[string]BlockElementVersions {
+		{name: "the image gives no attribute versions", creatable: branches.Since, change: func(map[string]BlockElementVersions) map[string]BlockElementVersions { return nil }},
+		{name: "the image's link and link title are created from this version", creatable: branches.Since, change: func(held map[string]BlockElementVersions) map[string]BlockElementVersions { return held }},
+		{name: "the image's link and link title are created from the next version", creatable: branches.Since, refused: true, change: func(held map[string]BlockElementVersions) map[string]BlockElementVersions {
 			for name := range held {
 				held[name] = BlockElementVersions{Since: version, CreatableSince: version + 1}
 			}
+			return held
+		}},
+		{name: "another attribute of the image is created from this version", creatable: version, change: func(held map[string]BlockElementVersions) map[string]BlockElementVersions {
+			held["width"] = BlockElementVersions{Since: version, CreatableSince: version}
 			return held
 		}},
 	} {
@@ -283,19 +290,19 @@ func TestANodeAttributeCountsTowardTheCreatableVersionOnlyWhereCreated(t *testin
 				t.Fatalf("install the manifest: %v", err)
 			}
 			t.Cleanup(restore)
-			if got := SchemaCreatable(); got != role.Since {
-				t.Errorf("SchemaCreatable() = %d, want %d, the since of plan_task's role", got, role.Since)
+			if got := SchemaCreatable(); got != c.creatable {
+				t.Errorf("SchemaCreatable() = %d, want %d", got, c.creatable)
 			}
 			if _, err := ParseForWrite(plainImageMarkdown, nil); err != nil {
 				t.Errorf("a write of a plain image = %v, want it taken", err)
 			}
 			_, err = ParseForWrite(linkedImageMarkdown, nil)
 			refusal := "this Dispatch build reads " + (Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}).String() + " but cannot write it yet"
-			if c.staged && (!errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal)) {
+			if c.refused && (!errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal)) {
 				t.Errorf("a write of a linked image into no document = %v, want ErrSchema saying %q", err, refusal)
 			}
-			if !c.staged && err != nil {
-				t.Errorf("a write of a linked image where the image declares no attribute = %v, want it taken", err)
+			if !c.refused && err != nil {
+				t.Errorf("a write of a linked image into no document = %v, want it taken", err)
 			}
 			if _, err := ParseForWrite(linkedImageMarkdown+"\nMore.\n", held); err != nil {
 				t.Errorf("a write into a document that holds the linked image already = %v, want it taken", err)
@@ -998,7 +1005,7 @@ func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 		name, value string
 	}{
 		{"skills", "[&#x22;developing-ci&#x22;]"},
-		{"docs", "[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]"},
+		{"docs", "[&#x22;README.md&#x22;,&#x22;CONTRIBUTING.md&#x22;]"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			element := Element{Kind: AttributeElement, Block: "plan_task", Name: row.name}
@@ -1191,7 +1198,7 @@ func TestAStoredPlanTaskSizeIsKeptBeforeTheRaise(t *testing.T) {
 		edited, err := SetBlockAttributes(live, "task", map[string]any{"skills": []string{"testing-tasks"}})
 		holds("an edit of the skills", edited, err)
 		for _, spelling := range []string{count, count + "m"} {
-			written, read, err := ParseWritten(plan(` size="`+spelling+`"`, ""), live)
+			written, _, read, err := ParseWritten(plan(` size="`+spelling+`"`, ""), live)
 			holds("a write of the whole document giving it size="+spelling, written, err)
 			if err == nil && !strings.Contains(read.Markdown, "{#task"+storedForm+"}") {
 				t.Errorf("the write giving size=%s stores %q, want the size written back as%s", spelling, read.Markdown, storedForm)

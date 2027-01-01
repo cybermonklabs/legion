@@ -1,13 +1,19 @@
+//go:build testhooks
+
 package cistore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -505,6 +511,469 @@ func TestUnreadPendingJobsAreNotMissingOrReplaced(t *testing.T) {
 	if err != nil || pending.Jobs[6802] != 2 || pending.Jobs[6803] != 2 {
 		t.Errorf("the healed pending entry = %+v (%v), want both attempts", pending, err)
 	}
+}
+
+type rewatchRig struct {
+	t      *testing.T
+	proxy  *testnats.Proxy
+	conn   *nats.Conn
+	store  *Store
+	writer *Store
+	job    contracts.JobAttempt
+}
+
+func newRewatchRig(t *testing.T) *rewatchRig {
+	t.Helper()
+	return newRewatchRigOver(t, testnats.URL(t))
+}
+
+func newRewatchRigOver(t *testing.T, url string) *rewatchRig {
+	t.Helper()
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	proxy := testnats.StartProxy(t, url)
+	conn := bustest.Connect(t, proxy.URL())
+	t.Cleanup(conn.Close)
+	r := &rewatchRig{
+		t: t, proxy: proxy, conn: conn, store: openStore(t, conn), writer: openStore(t, direct),
+		job: contracts.JobAttempt{Owner: "example-org", Repo: "example-repo", SHA: heldCommit, JobID: 7301, Attempt: 2},
+	}
+	r.store.StopWatch()
+	return r
+}
+
+func (r *rewatchRig) putRecords() []head {
+	r.t.Helper()
+	heads := []head{{r.job.Owner, r.job.Repo, "131", r.job.SHA}, {r.job.Owner, r.job.Repo, "132", r.job.SHA}}
+	for _, h := range heads {
+		putRecord(r.t, r.writer, h, func(*State) {})
+	}
+	return heads
+}
+
+func (r *rewatchRig) withholdList() *testnats.Withheld {
+	return r.proxy.Withhold("$JS.API.STREAM.INFO.KV_"+bus.CIStateBucket, "*.*.*."+r.job.SHA)
+}
+
+func (r *rewatchRig) withholdRead(key string) *testnats.Withheld {
+	return r.proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, testnats.KVSubject(bus.CIStateBucket, key))
+}
+
+func (r *rewatchRig) noteUntilHeld(open *testnats.Withheld) <-chan error {
+	r.t.Helper()
+	return r.untilHeld(open, func(ctx context.Context) error {
+		_, err := r.store.NoteJobAttempt(ctx, r.job)
+		return err
+	})
+}
+
+func (r *rewatchRig) recordUntilHeld(open *testnats.Withheld, h head) <-chan error {
+	r.t.Helper()
+	return r.untilHeld(open, func(ctx context.Context) error {
+		_, err := r.store.Record(ctx, pendingRun(h, "b", r.job.JobID))
+		return err
+	})
+}
+
+func (r *rewatchRig) untilHeld(open *testnats.Withheld, call func(ctx context.Context) error) <-chan error {
+	r.t.Helper()
+	ctx, answered := testwait.Context(r.t), make(chan error, 1)
+	go func() { answered <- call(ctx) }()
+	testwait.Receive(r.t, "the call to the CI store to be held", open.Held())
+	return answered
+}
+
+func (r *rewatchRig) moveStore(open *testnats.Withheld, conn *nats.Conn) {
+	r.t.Helper()
+	open.Drop()
+	if err := r.store.Rewatch(testwait.Context(r.t), conn); err != nil {
+		r.t.Fatalf("rewatch the store: %v", err)
+	}
+}
+
+func (r *rewatchRig) rewatch(open *testnats.Withheld, noted <-chan error) {
+	r.t.Helper()
+	next := bustest.Connect(r.t, r.proxy.URL())
+	r.t.Cleanup(next.Close)
+	r.moveStore(open, next)
+	if err := testwait.Receive(r.t, "the note to return", noted); err != nil {
+		r.t.Fatalf("the note whose call to the CI store a rewatch ended = %v, want no error", err)
+	}
+}
+
+func (r *rewatchRig) goOnElsewhere(open, left *testnats.Withheld, answered <-chan error) {
+	r.t.Helper()
+	next, cleanup := connectNATS(r.t)
+	r.t.Cleanup(cleanup)
+	r.moveStore(open, next)
+	r.requireLeft(left, answered)
+}
+
+func (r *rewatchRig) requireLeft(left *testnats.Withheld, answered <-chan error) {
+	r.t.Helper()
+	r.t.Cleanup(left.Release)
+	select {
+	case err := <-answered:
+		if err != nil {
+			r.t.Fatalf("the call to the CI store that a rewatch ended = %v, want no error", err)
+		}
+	case <-left.Held():
+		r.t.Fatal("the call went out on the connection that the store had left")
+	case <-testwait.Context(r.t).Done():
+		r.t.Fatal("the call neither returned nor went out on the connection that the store had left")
+	}
+}
+
+func (r *rewatchRig) requireNoted(heads []head) {
+	r.t.Helper()
+	for _, h := range heads {
+		if got := getRecord(r.t, r.writer, h.key()).state.JobAttempts[checkRunID(r.job.JobID)]; got != r.job.Attempt {
+			r.t.Errorf("the record of pull request %s has the job in attempt %d, want %d", h.number, got, r.job.Attempt)
+		}
+	}
+}
+
+func (r *rewatchRig) requirePending() {
+	r.t.Helper()
+	pending, err := r.writer.readPending(testwait.Context(r.t), r.job.Owner, r.job.Repo, r.job.SHA)
+	if got := pending.Jobs[checkRunID(r.job.JobID)]; err != nil || got != r.job.Attempt {
+		r.t.Errorf("the pending entry has the job in attempt %d (%v), want %d", got, err, r.job.Attempt)
+	}
+}
+
+func (r *rewatchRig) lastSequence() uint64 {
+	r.t.Helper()
+	state, err := r.writer.kv().ReadStreamState(testwait.Context(r.t))
+	if err != nil {
+		r.t.Fatalf("read the state of the CI store's stream: %v", err)
+	}
+	return state.LastSeq
+}
+
+func TestAJobAttemptListsItsRecordsAgainAfterARewatch(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	heads := r.putRecords()
+	list := r.withholdList()
+	noted := r.noteUntilHeld(list)
+	r.goOnElsewhere(list, r.withholdList(), noted)
+	r.requireNoted(heads)
+}
+
+func TestAJobAttemptReadsOnlyTheOpenRecordAgainAfterARewatch(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	heads := r.putRecords()
+	read := r.withholdRead(heads[1].key())
+	noted := r.noteUntilHeld(read)
+	list := r.withholdList()
+	t.Cleanup(list.Release)
+	r.rewatch(read, noted)
+	r.requireNoted(heads)
+	if list.Requests() != 0 {
+		t.Error("the note listed the commit's records again, want only the read of the open record sent again")
+	}
+}
+
+// TestAJobAttemptIsRefusedWhereItsBucketWasReplaced: the note's pending entry went with the old bucket, and the new one
+// has no record yet, so a note that answers success loses the attempt for the record that is made later.
+func TestAJobAttemptIsRefusedWhereItsBucketWasReplaced(t *testing.T) {
+	t.Parallel()
+	list := func(r *rewatchRig, _ []head) *testnats.Withheld { return r.withholdList() }
+	read := func(r *rewatchRig, heads []head) *testnats.Withheld { return r.withholdRead(heads[1].key()) }
+	for _, row := range []struct {
+		name string
+		open func(r *rewatchRig, heads []head) *testnats.Withheld
+		made bool
+	}{
+		{"before the list is answered", list, true},
+		{"at the read of a listed record", read, true},
+		{"at the read of a listed record, with no new bucket to read", read, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRewatchRig(t)
+			open := row.open(r, r.putRecords())
+			noted := r.noteUntilHeld(open)
+			next, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			js := deleteBucket(t, next)
+			if row.made {
+				makeBucket(t, js)
+			}
+			open.Drop()
+			if err := r.store.Rewatch(testwait.Context(t), next); (err == nil) != row.made {
+				t.Fatalf("rewatch the store = %v, with a bucket to watch %t", err, row.made)
+			}
+			if err := testwait.Receive(t, "the note to return", noted); !errors.Is(err, errKVRewatched) {
+				t.Errorf("the note whose bucket was replaced = %v, want %v", err, errKVRewatched)
+			}
+			if !row.made {
+				return
+			}
+			r.writer = openStore(t, next)
+			later := head{r.job.Owner, r.job.Repo, "137", r.job.SHA}
+			putRecord(t, r.writer, later, func(*State) {})
+			if _, err := r.store.NoteJobAttempt(testwait.Context(t), r.job); err != nil {
+				t.Fatalf("the redelivered note = %v, want no error", err)
+			}
+			r.requireNoted([]head{later})
+		})
+	}
+}
+
+// TestAJobAttemptIsRefusedWhereItsBucketWasReplacedWithNoRewatch: the bucket is made anew after the note's pending
+// entry was stored and before the note lists the commit's records.
+func TestAJobAttemptIsRefusedWhereItsBucketWasReplacedWithNoRewatch(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	stored := r.proxy.WithholdPublishAck("KV_"+bus.CIStateBucket, r.lastSequence()+1)
+	noted := r.noteUntilHeld(stored)
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	makeBucket(t, deleteBucket(t, direct))
+	stored.Release()
+	if err := testwait.Receive(t, "the note to return", noted); !errors.Is(err, errKVRewatched) {
+		t.Fatalf("the note whose bucket was replaced = %v, want %v", err, errKVRewatched)
+	}
+	r.writer = openStore(t, direct)
+	later := head{r.job.Owner, r.job.Repo, "137", r.job.SHA}
+	putRecord(t, r.writer, later, func(*State) {})
+	if _, err := r.store.NoteJobAttempt(testwait.Context(t), r.job); err != nil {
+		t.Fatalf("the redelivered note = %v, want no error", err)
+	}
+	r.requireNoted([]head{later})
+}
+
+func TestAJobAttemptReadsItsPendingEntryAgainAfterARewatch(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	read := r.withholdRead(pendingJobsKey(r.job.Owner, r.job.Repo, r.job.SHA))
+	r.rewatch(read, r.noteUntilHeld(read))
+	r.requirePending()
+}
+
+// TestAJobAttemptWhoseWriteLandedBeforeARewatchIsWrittenOnce: a rewatch ends the wait for a write that the
+// stream may already hold, so the note reads the entry before it writes again.
+func TestAJobAttemptWhoseWriteLandedBeforeARewatchIsWrittenOnce(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	landed := r.lastSequence() + 1
+	write := r.proxy.WithholdPublishAck("KV_"+bus.CIStateBucket, landed)
+	r.rewatch(write, r.noteUntilHeld(write))
+	r.requirePending()
+	if last := r.lastSequence(); last != landed {
+		t.Errorf("the CI store's stream ends at sequence %d, want %d, the note's one write", last, landed)
+	}
+}
+
+// TestTheNotedAttemptsAreNotReadOnTheHandleThatARewatchReplaced: the rewatch comes just after the read took its handle.
+func TestTheNotedAttemptsAreNotReadOnTheHandleThatARewatchReplaced(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	ctx := testwait.Context(t)
+	if err := r.writer.notePending(ctx, r.job); err != nil {
+		t.Fatalf("note the job's attempt: %v", err)
+	}
+	left := r.withholdRead(pendingJobsKey(r.job.Owner, r.job.Repo, r.job.SHA))
+	next, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	var once sync.Once
+	current := r.store.kv
+	r.store.kv = func() bus.KeyValue {
+		kv := current()
+		once.Do(func() {
+			if err := r.store.Rewatch(ctx, next); err != nil {
+				t.Errorf("rewatch the store: %v", err)
+			}
+		})
+		return kv
+	}
+	read := make(chan error, 1)
+	go func() {
+		pending, err := r.store.readPending(ctx, r.job.Owner, r.job.Repo, r.job.SHA)
+		if got := pending.Jobs[checkRunID(r.job.JobID)]; err == nil && got != r.job.Attempt {
+			err = fmt.Errorf("the job is in attempt %d, want %d", got, r.job.Attempt)
+		}
+		read <- err
+	}()
+	r.requireLeft(left, read)
+}
+
+func TestAnUnreadPendingEntryRefusesACreateAcrossARewatch(t *testing.T) {
+	t.Parallel()
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	r := newRewatchRigOver(t, unread.URL())
+	if err := r.writer.notePending(testwait.Context(t), r.job); err != nil {
+		t.Fatalf("note the job's attempt: %v", err)
+	}
+	pending := pendingJobsKey(r.job.Owner, r.job.Repo, r.job.SHA)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, pending), -1)
+	h := head{r.job.Owner, r.job.Repo, "133", r.job.SHA}
+	check := r.withholdRead(pending)
+	wrote := r.recordUntilHeld(check, h)
+	r.moveStore(check, r.conn)
+	if err := testwait.Receive(t, "the write to return", wrote); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("the write whose check of an unread pending entry a rewatch ended = %v, want the unread error", err)
+	}
+	if _, err := r.writer.kv().GetFromLeader(testwait.Context(t), h.key()); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Errorf("the read of the refused write's record = %v, want no record", err)
+	}
+}
+
+// TestACreateGoesOutOnTheHandleThatARewatchInstalled: the connection that the store leaves can be closed for good,
+// and a write on a closed connection is not tried again.
+func TestACreateGoesOutOnTheHandleThatARewatchInstalled(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	h := head{r.job.Owner, r.job.Repo, "134", r.job.SHA}
+	left := r.proxy.Withhold(testnats.KVSubject(bus.CIStateBucket, h.key()), "")
+	check := r.withholdRead(pendingJobsKey(r.job.Owner, r.job.Repo, r.job.SHA))
+	r.goOnElsewhere(check, left, r.recordUntilHeld(check, h))
+	if got := getRecord(t, r.writer, h.key()).state; len(got.Checks) != 1 {
+		t.Errorf("the record holds the checks %v, want the one written", got.Checks)
+	}
+}
+
+// TestACreateWhoseAnswerARewatchEndedTakesInTheNotedAttempts: the stream holds the record, so the write's next try
+// finds it there and makes none.
+func TestACreateWhoseAnswerARewatchEndedTakesInTheNotedAttempts(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	if err := r.writer.notePending(testwait.Context(t), r.job); err != nil {
+		t.Fatalf("note the job's attempt: %v", err)
+	}
+	h := head{r.job.Owner, r.job.Repo, "135", r.job.SHA}
+	create := r.proxy.WithholdPublishAck("KV_"+bus.CIStateBucket, r.lastSequence()+1)
+	wrote := r.recordUntilHeld(create, h)
+	r.moveStore(create, r.conn)
+	if err := testwait.Receive(t, "the write to return", wrote); err != nil {
+		t.Fatalf("the write whose create a rewatch left unanswered = %v, want no error", err)
+	}
+	r.requireNoted([]head{h})
+}
+
+// TestAWriteReadsAgainWhereItsBucketWasReplaced: after a write's read, the bucket is made anew, another writer's entry
+// stands there at the revision that the write read, and the store moves to a new connection.
+func TestAWriteReadsAgainWhereItsBucketWasReplaced(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "136", heldCommit}
+	for _, entry := range []struct {
+		name  string
+		key   string
+		write func(ctx context.Context, s *Store, id uint64) error
+		held  func(ctx context.Context, t *testing.T, s *Store) []string
+	}{
+		{"record", h.key(), func(ctx context.Context, s *Store, id uint64) error {
+			_, err := s.Record(ctx, pendingRun(h, fmt.Sprint(id), id))
+			return err
+		}, func(_ context.Context, t *testing.T, s *Store) []string {
+			return slices.Sorted(maps.Keys(getRecord(t, s, h.key()).state.Checks))
+		}},
+		{"note", pendingJobsKey(h.owner, h.repo, h.sha), func(ctx context.Context, s *Store, id uint64) error {
+			return s.notePending(ctx, contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: id, Attempt: 2})
+		}, func(ctx context.Context, t *testing.T, s *Store) []string {
+			pending, err := s.readPending(ctx, h.owner, h.repo, h.sha)
+			if err != nil {
+				t.Fatalf("read the pending entry: %v", err)
+			}
+			var ids []string
+			for _, id := range slices.Sorted(maps.Keys(pending.Jobs)) {
+				ids = append(ids, fmt.Sprint(id))
+			}
+			return ids
+		}},
+	} {
+		for _, closed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/closed=%t", entry.name, closed), func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				left, cleanup := connectNATS(t)
+				t.Cleanup(cleanup)
+				s := openStore(t, left)
+				if err := entry.write(ctx, s, 1); err != nil {
+					t.Fatalf("write %s: %v", entry.key, err)
+				}
+				var other *Store
+				s.casHook = func(string) {
+					s.casHook = nil
+					other = replaceBucket(ctx, t, s, entry.key, func(other *Store) error { return entry.write(ctx, other, 2) })
+					if closed {
+						left.Close()
+					}
+				}
+				if err := entry.write(ctx, s, 3); err != nil {
+					t.Errorf("the write of %s after its bucket was replaced = %v, want no error", entry.key, err)
+				}
+				if got := entry.held(ctx, t, other); !slices.Equal(got, []string{"2", "3"}) {
+					t.Errorf("%s in the new bucket holds %v, want the other writer's 2 beside 3", entry.key, got)
+				}
+			})
+		}
+	}
+}
+
+func replaceBucket(ctx context.Context, t *testing.T, s *Store, key string, write func(other *Store) error) *Store {
+	t.Helper()
+	read := revisionOf(ctx, t, s, key)
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	makeBucket(t, deleteBucket(t, direct))
+	other := openStore(t, direct)
+	if err := write(other); err != nil {
+		t.Fatalf("write %s into the new bucket: %v", key, err)
+	}
+	if there := revisionOf(ctx, t, other, key); there != read {
+		t.Fatalf("%s is at revision %d of the new bucket and %d of the old one: the test needs one revision", key, there, read)
+	}
+	next, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	if err := s.Rewatch(ctx, next); err != nil {
+		t.Fatalf("rewatch the store: %v", err)
+	}
+	return other
+}
+
+func deleteBucket(t *testing.T, conn *nats.Conn) nats.JetStreamContext {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
+		t.Fatalf("delete the bucket: %v", err)
+	}
+	return js
+}
+
+func makeBucket(t *testing.T, js nats.JetStreamContext) {
+	t.Helper()
+	testnats.RecreateKeyValue(t, js, &nats.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: time.Hour})
+}
+
+func revisionOf(ctx context.Context, t *testing.T, s *Store, key string) uint64 {
+	t.Helper()
+	entry, err := s.kv().GetFromLeader(ctx, key)
+	if err != nil {
+		t.Fatalf("read %s: %v", key, err)
+	}
+	return entry.Revision()
+}
+
+func TestACallOnAHandleThatARewatchReplacedIsNotSent(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		rewatched, sent := make(chan struct{}), false
+		close(rewatched)
+		_, err := kvCall(t.Context(), logging.New("test"), rewatched, func() (uint64, error) {
+			sent = true
+			return 1, nil
+		})
+		synctest.Wait()
+		if sent || !errors.Is(err, errKVRewatched) {
+			t.Errorf("the call was sent %t and answered %v, want none sent and %v", sent, err, errKVRewatched)
+		}
+	})
 }
 
 // Pending job attempts that would take a new record past its bound give way as a note does: the

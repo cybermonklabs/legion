@@ -19,10 +19,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
@@ -79,7 +79,7 @@ func (f *senderTest) config() Config {
 	return Config{
 		DB: f.db, Leases: f.db, Clock: f.clock,
 		WaitingPairs: func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
-			rows, err := api.WaitingPairs(ctx, q, logins, now)
+			rows, err := platform.WaitingPairs(ctx, q, logins, now)
 			out := make([]WaitingPair, len(rows))
 			for i, pair := range rows {
 				out[i] = WaitingPair{AskID: pair.AskID, Login: pair.Login, ProjectKey: pair.ProjectKey,
@@ -88,7 +88,7 @@ func (f *senderTest) config() Config {
 			}
 			return out, err
 		},
-		AskWaitsOn: api.AskWaitsOn, Key: f.key, Client: f.service.Client(),
+		AskWaitsOn: platform.AskWaitsOn, Key: f.key, Client: f.service.Client(),
 		CanonicalOrigin: canonical, ServedOrigins: []string{served}, FormerOrigins: []string{former}, EndpointOrigins: []string{f.service.URL()},
 	}
 }
@@ -122,7 +122,7 @@ func (f *senderTest) ask(question string) string {
 
 func (f *senderTest) answer(id string) {
 	f.t.Helper()
-	f.exec(`update asks set state = 'answered', answer = '{"text":"yes"}' where id = $1`, id)
+	f.exec(`select by_hand.settle($1, 'answered', '{"text":"yes"}')`, id)
 }
 
 func (f *senderTest) device(origin string, generation int64) pushstore.Subscription {
@@ -148,7 +148,7 @@ func (f *senderTest) put(s pushstore.Subscription) {
 func (f *senderTest) storeDevice(ctx context.Context, s pushstore.Subscription) error {
 	return pushstore.Put(ctx, f.db, s, canonical, []string{former},
 		func(ctx context.Context, q store.Queryer, login string, now time.Time) ([]string, error) {
-			pairs, err := api.WaitingPairs(ctx, q, []string{login}, now)
+			pairs, err := platform.WaitingPairs(ctx, q, []string{login}, now)
 			if err != nil {
 				return nil, err
 			}
@@ -234,12 +234,12 @@ func TestSenderSendsOnePushForEachWait(t *testing.T) {
 		f.pass()
 		f.requests(2)
 		f.answer(id)
-		f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
+		f.exec(`select by_hand.settle($1, 'open')`, id)
 		f.pass()
 		f.requests(2)
 		f.answer(id)
 		f.pass()
-		f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
+		f.exec(`select by_hand.settle($1, 'open')`, id)
 		f.pass()
 		f.requests(4)
 
@@ -631,7 +631,7 @@ func TestTwoServersSendOnePush(t *testing.T) {
 		beforeSend <- struct{}{}
 		select {
 		case <-release:
-			return api.AskWaitsOn(ctx, q, askID, login, now)
+			return platform.AskWaitsOn(ctx, q, askID, login, now)
 		case <-ctx.Done():
 			return false, ctx.Err()
 		}
@@ -691,7 +691,7 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 	f.pass()
 	hub, listen := f.hub()
 	cfg := f.config()
-	cfg.Events = hub.Wake(core.EventsChannel)
+	cfg.Events = hub.Wake(events.EventsChannel)
 	cfg.Clock = clocktest.TimeoutsAtGiveUp(t, f.clock)
 	type receipt struct {
 		ask string
@@ -990,7 +990,7 @@ func (f *senderTest) sendWhileTheWaitStartsAnew(id string) {
 		f.answer(id)
 		f.reconcile()
 		f.clock.Advance(time.Second)
-		f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
+		f.exec(`select by_hand.settle($1, 'open')`, id)
 		f.reconcile()
 	})}
 	cfg.Client = &client

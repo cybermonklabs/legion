@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/expiry_access.go
++++ b/packages/envoy/cmd/listener/expiry_access.go
+@@ -128,6 +128,9 @@
+ 	if m.private == nil && !facts.PrivateRecord {
+ 		return framePasses()
+ 	}
++	if facts.OriginFamily == "" {
++		facts.OriginFamily = string(visible.OtherOrigin)
++	}
+ 	asks := facts.Asks
+ 	if asks == nil {
+ 		asks = &session.ExpiryAsks{Results: []string{""}}

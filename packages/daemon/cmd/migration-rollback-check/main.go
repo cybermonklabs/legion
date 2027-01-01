@@ -5,6 +5,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -12,6 +13,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -21,16 +25,27 @@ const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql
 func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
+	records := flag.Bool("records", false, "check only that the candidate has the file of each accepted-migration record")
+	release := flag.Bool("release", false, "with --records: the candidate is a release of main, so a record whose file it lacks fails the check")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--replay] PREVIOUS_RELEASE CANDIDATE")
+		fmt.Fprintln(os.Stderr, "       migration-rollback-check --records [--release] CANDIDATE")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if *apply != "" && flag.NArg() == 0 && !*replay {
+	if *apply != "" && flag.NArg() == 0 && !*replay && !*records && !*release {
 		exitOnError(applyReplayMigrations(context.Background(), os.Stdout, *apply))
 		return
 	}
-	if flag.NArg() != 2 || *apply != "" {
+	if *records {
+		if flag.NArg() != 1 || *replay || *apply != "" {
+			flag.Usage()
+			os.Exit(2)
+		}
+		exitOnError(checkRecords(os.Stdout, flag.Arg(0), *release))
+		return
+	}
+	if flag.NArg() != 2 || *apply != "" || *release {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -88,19 +103,32 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	var targets []columnChange
 	var indexes []indexCheck
 	var problems []error
-	for filename := range strings.SplitSeq(string(bytes.TrimSuffix(paths, []byte{0})), "\x00") {
-		if filename == "" {
-			continue
-		}
+	var accepted strings.Builder
+	var lasting string
+	var checked map[column]string
+	for _, filename := range migrationOrder(strings.Split(string(bytes.TrimSuffix(paths, []byte{0})), "\x00")) {
 		sql, err := git("show", candidate+":"+filename)
 		if err != nil {
 			return err
 		}
-		part, err := classifyMigration(string(sql))
-		if err != nil {
-			problems = append(problems, fmt.Errorf("migration %s: %w", filename, err))
+		part, err := classifyMigrationAfter(string(sql), lasting, checked)
+		if lasting == "" && part.lasting != "" {
+			lasting = part.lasting + " in " + filename
+		}
+		if part.checked != nil {
+			checked = make(map[column]string, len(part.checked))
+			for c, origin := range part.checked {
+				if origin == "" {
+					origin = filename
+				}
+				checked[c] = origin
+			}
 		}
 		part.path = filename
+		part.record = recordFor(&accepted, filename, sql, previous)
+		if err != nil {
+			problems = append(problems, part.refuseStatements(&accepted, err))
+		}
 		loaded = append(loaded, part)
 		targets = append(targets, part.changes...)
 		for _, index := range part.indexes {
@@ -109,8 +137,9 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		}
 	}
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
+	fmt.Fprint(out, accepted.String())
 	if len(targets) > 0 {
-		problems = append(problems, checkReferences(previous, loaded, targets))
+		problems = append(problems, checkReferences(out, previous, loaded, targets))
 	}
 	if replay {
 		if err := errors.Join(problems...); err != nil || len(loaded) == 0 {
@@ -129,13 +158,35 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	return errors.Join(problems...)
 }
 
-type migration struct {
-	path    string
-	changes []columnChange
-	indexes []indexCheck
+// migrationOrder sorts migration paths by the number their file name starts with, the version in
+// whose order Migrate applies them, whatever order git listed them in.
+func migrationOrder(paths []string) []string {
+	paths = slices.DeleteFunc(slices.Clone(paths), func(p string) bool { return p == "" })
+	version := func(p string) int {
+		digits, _, _ := strings.Cut(path.Base(p), "_")
+		number, _ := strconv.Atoi(digits)
+		return number
+	}
+	slices.SortStableFunc(paths, func(a, b string) int { return cmp.Or(cmp.Compare(version(a), version(b)), strings.Compare(a, b)) })
+	return paths
 }
 
-func checkReferences(previous string, loaded []migration, targets []columnChange) error {
+type migration struct {
+	path     string
+	record   *recordMatch
+	changes  []columnChange
+	indexes  []indexCheck
+	refusals []statementRefusal
+	// lasting names the first refused statement, other than a CREATE TRIGGER or a SET, whose effect
+	// can last into later migrations.
+	lasting string
+	// checked maps each column that the candidate's new migrations through this one add with a
+	// CHECK, under its name after this one, to the path of the migration that adds it, or to "" for
+	// this one.
+	checked map[column]string
+}
+
+func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange) error {
 	sources, err := daemonSources(previous)
 	if err != nil {
 		return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
@@ -147,12 +198,16 @@ func checkReferences(previous string, loaded []migration, targets []columnChange
 	var problems []error
 	for _, m := range loaded {
 		for _, change := range m.changes {
-			source := reads[change.column]
-			if source != "" {
-				problems = append(problems, fmt.Errorf("%s: %s (previous release uses it at %s)", m.path, change.description(), source))
-			} else if change.risk != "" {
-				problems = append(problems, fmt.Errorf("%s: %s", m.path, change.description()))
+			problem := change.description()
+			if source := reads[change.column]; source != "" {
+				problem += fmt.Sprintf(" (previous release uses it at %s)", source)
+			} else if change.risk == "" {
+				continue
 			}
+			if change.finding != "" {
+				problem += "\nrecord finding: " + change.finding
+			}
+			problems = append(problems, m.refuse(out, change.finding, fmt.Errorf("%s: %s", m.path, problem)))
 		}
 	}
 	return errors.Join(problems...)
