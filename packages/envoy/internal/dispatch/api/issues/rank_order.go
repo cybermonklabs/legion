@@ -157,7 +157,7 @@ func (s *Server) publishRankOrder(ctx context.Context, pending pendingRankOrder)
 			var newest int64
 			if err := tx.QueryRow(ctx, `select coalesce((select (payload #>> '{rank_order,revision}')::bigint
 				from events where project_key = $1 and type = 'project.updated' and jsonb_typeof(payload->'rank_order') = 'object'
-				order by seq desc limit 1), 0)`, pending.project).Scan(&newest); err != nil || pending.order.Revision <= newest {
+				order by seq desc limit 1), 0)`, pending.project).Scan(&newest); err != nil {
 				return err
 			}
 			event, err := issuekit.Of(s.Server).RankOrderEvent(ctx, tx, pending.project, model.Actor{Kind: "system", ID: "dispatch"}, pending.order)
