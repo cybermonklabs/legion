@@ -225,7 +225,6 @@ const (
 	ownerProject    = `coalesce(i.project_key, oa.project_key)`
 	documentSession = `oa.session_id`
 
-	// The key is computed before projects is searched: a request's role searches the index by no key that is built in the test.
 	ownerAssignee = `(select (select p.default_assignee from projects p where p.key = named_owner.project_key)
 		from (select ` + ownerProject + ` as project_key offset 0) named_owner)`
 )

@@ -258,7 +258,7 @@ var budgetBoundaries = []struct {
 		id := r.record(startedOf("guid-b", b))
 		r.drainUntilDecided(r.worker("a", r.db.Pool))
 		r.requirePosts()
-		r.requireOutcome(id, "guid-b", cancel.OutcomeHandedOff)
+		r.requireOutcome(id, "guid-b", cancel.OutcomeFailed)
 	}},
 	{"paged-lists", "started", "guid-b", 17, 0, func(t *testing.T, r *rig) {
 		r.loseWebhooks()

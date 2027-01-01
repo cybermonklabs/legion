@@ -45,7 +45,7 @@ func (s *Server) ClaimSideQuestion(ctx context.Context, id string) (SideQuestion
 	claim := SideQuestionClaim{id: id}
 	var at *time.Time
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
-		with `+access.HiddenProjectsCTE+`, claimed as (
+		with `+access.HiddenProjectsCTE+`, `+access.LimitedPeopleCTE+`, claimed as (
 			update definitions set question_owed = false, side_question_claimed_at = clock_timestamp()
 			where id = $1::uuid and agent_answer is null and created_at + $2::interval > now()
 			  and `+SideQuestionClaimable+`
@@ -53,12 +53,13 @@ func (s *Server) ClaimSideQuestion(ctx context.Context, id string) (SideQuestion
 		)
 		select coalesce(d.writer, ''), coalesce(d.agent_question, ''), coalesce(d.project, ''), `+access.PrivateProjectSQL("d.project")+`,
 			claimed.at, d.agent_answer is null and (d.question_owed or d.side_question_claimed_at is not null),
-			`+access.ProtectedProjectsSQL("d.subject_project", "d.owner", "d.target_project_keys", "d.copied_project_keys")+`
+			`+access.ProtectedProjectsSQL("d.subject_project", "d.owner", "d.target_project_keys", "d.copied_project_keys")+`,
+			`+access.LoginProjectsSQL("array[public.user_threads_login(d.person)]", "d.subject_project")+`
 		from definitions d left join claimed on true
 		where d.id = $1::uuid`,
 		id, conversationkit.IntervalOf(core.SideQuestionWait), conversationkit.IntervalOf(SideQuestionClaimBound)).
 		Scan(&claim.writer, &claim.question, &claim.project, &claim.private, &at, &claim.waits,
-			&claim.protected.Keys, &claim.protected.Undecided)
+			&claim.protected.Keys, &claim.protected.Undecided, &claim.protected.Login)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return claim, nil
 	}

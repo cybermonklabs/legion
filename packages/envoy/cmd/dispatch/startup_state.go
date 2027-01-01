@@ -92,7 +92,7 @@ type startupState struct {
 	privateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	roleSender         rolesend.Sender
 
-	database                  *store.Store
+	database, requests        *store.Store
 	mergeWindow               []string
 	attributor                *delivery.Attributor
 	webDistDir                string

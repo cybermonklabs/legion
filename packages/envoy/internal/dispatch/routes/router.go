@@ -120,7 +120,7 @@ type AppContextOptions struct {
 	SignIn                   *oidc.CodeFlow
 	SignInRule               identity.SignInRule
 	GitHubLink               GitHubLink
-	Store                    *store.Store
+	Store, System, Requests  *store.Store
 	AgentTokens              *auth.SharedAgentTokens
 	ServerURL                string
 	ServedOrigins            []string
@@ -224,6 +224,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
+		System:                   opts.System,
+		Requests:                 opts.Requests,
 		Identity:                 opts.Identity,
 		IdentityCache:            opts.IdentityCache,
 		AgentTokens:              opts.AgentTokens,
