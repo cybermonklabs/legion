@@ -205,7 +205,7 @@ func (w *AsOfWorld) SeedAnsweredThenResolved(t *testing.T, handler http.Handler,
 		Actor: model.Actor{Kind: "user", ID: "alice"}, At: apitest.DatabaseClock(t, database)}
 	payload["state"], payload["answer"], payload["resolution"] = asks.StateResolved, nil, resolution
 	apitest.AppendAskEventAsAnEarlierRelease(t, database, w.Parent, "ask.resolved", payload)
-	change := asks.Recorded(asks.StateResolved, nil, &resolution)
+	change := asks.Change{State: asks.StateResolved, Resolution: &resolution}
 	change.Who, change.At, change.Event = resolution.Actor, resolution.At, graphstore.NoEvent
 	apitest.SettleAskAsRecorded(t, database, w.resolved, change)
 }
