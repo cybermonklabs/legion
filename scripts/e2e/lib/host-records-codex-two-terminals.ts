@@ -13,6 +13,8 @@ const TOLD_BY_MS = 420_000;
 const TOLD_FROM_MS = 240_000;
 const QUIET_MS = 45_000;
 const HEARTBEATS_MS = 20_000;
+/** Codex unloads a session that no terminal shows after 60 s. Until then another process cannot open it. */
+const UNLOADED_BY_MS = 80_000;
 const ARRIVAL_MS = 120_000;
 /** One slow or failed answer of the listener says nothing about a role. */
 async function answerOf(url: string): Promise<{ status: number; body: Json }> {
@@ -34,8 +36,10 @@ async function answerOf(url: string): Promise<{ status: number; body: Json }> {
 const GONE_BY_MS = 360_000;
 
 /**
- * A session with a role is open in two terminals. In the first one a person types /new. The older session runs on in the second
- * terminal, so it keeps the role, and the agent of the new session is told so once. Then the second terminal ends, and the role comes along.
+ * A person types /new in a session with a role and no prompt yet. Codex lets go of the older session after a minute, and the
+ * person resumes it in a second terminal. Then comes the first prompt of the new session, with which Codex tells its plugin of it.
+ * The older session runs on, so it keeps the role, and the agent of the new session is told so once. Then the second terminal ends,
+ * and the role comes along.
  */
 export async function codexOlderSessionRunsOnElsewhere(scenarios: CodexScenarios, dir: string): Promise<void> {
   const { relay, rig } = scenarios;
@@ -61,27 +65,41 @@ export async function codexOlderSessionRunsOnElsewhere(scenarios: CodexScenarios
     };
     const byTheFirst = (await registered(older)).by;
     premise(byTheFirst, "The listener does not name the process that registered the older session");
-    second = scenarios.host(join(dir, "second"), "no-daemon", first);
-    second.thread = older;
-    await asSetup(second.resume(false));
-    const beside = second;
-    await asSetup(until("the second terminal's plugin server", () => beside.pluginProcesses().length > 0 ? true : undefined, 60_000));
-    await Bun.sleep(HEARTBEATS_MS);
     const servers = (host: CodexHost): number[] => host.pluginProcesses().map(({ pid }) => pid);
+    const beside = (): CodexHost => {
+      if (second === undefined) throw new Refusal("The second terminal never started");
+      return second;
+    };
     const standing = async (): Promise<Json> => ({
-      holder: await holder(), older: await registered(older), servers: { first: servers(first), second: servers(beside) },
+      holder: await holder(), older: await registered(older), servers: { first: servers(first), second: second === undefined ? [] : servers(second) },
     });
-    note("both-terminals-on-the-older-session", { older, role: role.name, ...(await asSetup(standing())) });
-    premise((await holder()) === older, "The older session lost its role before the /new");
-    premise(servers(beside).length > 0, "The second terminal has no plugin server before the /new");
-
-    const newer = await asSetup(first.newSession());
+    const resumedElsewhere = async (): Promise<void> => {
+      await Bun.sleep(UNLOADED_BY_MS);
+      note("before-the-second-terminal", await standing());
+      second = scenarios.host(join(dir, "second"), "no-daemon", first);
+      second.thread = older;
+      try {
+        await second.resume(false);
+      } catch (error) {
+        note("the-second-terminal-took-no-prompt", { error: String(error), screen: await second.screen().catch(String), ...(await standing()) });
+        throw error;
+      }
+      await until("the second terminal to register the older session", async () => {
+        const { status, by } = await registered(older);
+        return status === 200 && by && by !== byTheFirst ? true : undefined;
+      }, 90_000);
+      await role.heldBy(older);
+      await Bun.sleep(HEARTBEATS_MS);
+      note("the-older-session-in-the-second-terminal", { older, role: role.name, ...(await standing()) });
+      premise((await holder()) === older, "The older session lost its role before the new session's first prompt");
+    };
+    const newer = await asSetup(first.newSession(true, resumedElsewhere));
     const leftAt = Date.now();
     note("after-the-new-session", { newer, ...(await standing()) });
     await Bun.sleep(HEARTBEATS_MS);
     const runsOn = await registered(older);
     note("the-older-session-a-while-after", { byTheFirst, runsOn });
-    premise(servers(beside).length > 0 && runsOn.status === 200 && runsOn.by && runsOn.by !== byTheFirst,
+    premise(servers(beside()).length > 0 && runsOn.status === 200 && runsOn.by && runsOn.by !== byTheFirst,
       `The second terminal did not register the older session, so this row shows nothing: ${JSON.stringify({ byTheFirst, runsOn })}`);
     const inTheNewer = (words: string): string[] =>
       shownRows(first.allRollouts().filter(({ thread }) => thread === newer), words).map(({ text }) => text);
@@ -120,7 +138,7 @@ export async function codexOlderSessionRunsOnElsewhere(scenarios: CodexScenarios
     if (toldAfterMs !== null && toldAfterMs < TOLD_FROM_MS) faults.push(`the new session's agent was told after ${toldAfterMs} ms already`);
     if (atTheWait.shownIn.some((thread) => thread !== older)) faults.push("the role's message shows in the new session");
 
-    await beside.kill();
+    await beside().kill();
     const endedAt = Date.now();
     let cameAfterMs: number | null = null;
     while (Date.now() - endedAt < GONE_BY_MS) {
