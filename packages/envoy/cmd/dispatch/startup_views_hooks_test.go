@@ -117,8 +117,9 @@ func TestAViewReachesAnAgentOnEitherSetOfServers(t *testing.T) {
 	if !slices.Equal(boot.NativeNATSURLs, []string{native.URL()}) {
 		t.Fatalf("the set of native agents is %q, want %q", boot.NativeNATSURLs, native.URL())
 	}
-	streams := []*natsgo.Conn{testnats.Connect(t, first.AdminURL), testnats.Connect(t, native.AdminURL)}
-	dial, closeViews, err := agentViews(boot, []string{first.URL()}, []func() bool{streams[0].IsConnected, streams[1].IsConnected}, env, slog.New(slog.DiscardHandler))
+	plugins := agentstream.NewPair(clock.Real(), agentstream.NewNATS(testnats.Connect(t, first.AdminURL)), agentstream.NewNATS(testnats.Connect(t, native.AdminURL)))
+	testwait.Eventually(t, "the plugins' stream reaches both sets", func() bool { return plugins.Up(0) && plugins.Up(1) })
+	dial, closeViews, err := agentViews(boot, []string{first.URL()}, []func() bool{func() bool { return plugins.Up(0) }, func() bool { return plugins.Up(1) }}, env, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
