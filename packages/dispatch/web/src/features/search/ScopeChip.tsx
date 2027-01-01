@@ -1,6 +1,7 @@
+import { Chip } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { bgTransparent, focusWithinBorder, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -45,17 +46,22 @@ export function ScopeChip({
   }
   const widen = chip.widen;
   return (
-    <Chip
-      aria-label={`Act on the whole project, not ${scopeWords(chip.scope)}`}
-      onClick={() => {
-        widen();
-        onWiden();
-      }}
-      removable
-      size="compact"
-      title={scopeWords(chip.scope)}
-    >
-      {words}
-    </Chip>
+    <span className="inline-flex min-w-0 items-center">
+      <span className="sr-only" data-testid="search-scope" id={describes}>
+        Acting on {scopeWords(chip.scope)}
+      </span>
+      <Chip
+        aria-label={`Act on the whole project, not ${scopeWords(chip.scope)}`}
+        data-control={CONTROL.chip}
+        label={scopeWords(chip.scope)}
+        onClick={() => {
+          widen();
+          onWiden();
+        }}
+        removable
+        size="compact"
+        title={scopeWords(chip.scope)}
+      />
+    </span>
   );
 }
