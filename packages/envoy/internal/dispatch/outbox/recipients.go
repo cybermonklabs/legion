@@ -126,6 +126,7 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 	if event.marked {
 		return nil
 	}
+	reachedByBatchAlone := event.reachedByBatchAlone()
 	var rows []eventRecipient
 	for index, dest := range event.destinationsOf {
 		if dest.intent != nil || dest.reason == "" {
@@ -136,7 +137,7 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 			continue
 		}
 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread,
-			Place: index + 1, Batched: event.reachedByBatchAlone(dest)}
+			Place: index + 1, Batched: reachedByBatchAlone(dest)}
 		if dest.role == "" {
 			session, ok := subjectnames.AgentSession(dest.subject)
 			if !ok {
@@ -156,11 +157,18 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 	return rows
 }
 
-func (e *batchEvent) reachedByBatchAlone(dest destination) bool {
-	return reachedAddressee(e.outcome.batched, dest) && !reachedAddressee(e.destinations, dest) &&
-		!slices.ContainsFunc(e.outcome.reached, func(subject string) bool {
-			return !slices.Contains(e.outcome.batched, subject) && reachedAddressee([]string{subject}, dest)
-		})
+// reachedByBatchAlone returns the function that reports whether only the fast batch reached a
+// destination of e. Call it once for each event: it goes through the event's subjects, and the whole
+// batch waits for the event's rows.
+func (e *batchEvent) reachedByBatchAlone() func(dest destination) bool {
+	batched := make(map[string]bool, len(e.outcome.batched))
+	for _, subject := range e.outcome.batched {
+		batched[subject] = true
+	}
+	outside := slices.DeleteFunc(slices.Clone(e.outcome.reached), func(subject string) bool { return batched[subject] })
+	return func(dest destination) bool {
+		return reachedAddressee(e.outcome.batched, dest) && !reachedAddressee(e.destinations, dest) && !reachedAddressee(outside, dest)
+	}
 }
 
 // reachedAddressee reports whether subjects hold a form of dest's own subject (subjectnames.OldForm)

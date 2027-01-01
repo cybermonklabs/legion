@@ -20,6 +20,7 @@ ALONE = [
     "TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle",
     "TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop",
     "TestTheOutboxDoesNotScanWhileIdle",
+    "TestTheRowsOfAnEventWithManyRecipientsDoNotHoldUpItsBatch",
 ]
 
 # The one test of outbox_test that reads source files outside this package:

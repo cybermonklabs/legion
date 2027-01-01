@@ -15,8 +15,8 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v81.0.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
-An earlier release does not know the recipients that a write records.
+Before deploying this version, deploy `legion-envoy-v90.0.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
+A release before `legion-envoy-v81.0.0` does not know the recipients that a write records.
 One before `legion-envoy-v65.6.0` can also lack the room bus, the room state row or the owner fence, which the document rooms of two builds need to stay in step.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
