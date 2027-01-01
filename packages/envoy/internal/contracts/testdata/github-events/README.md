@@ -5,7 +5,7 @@ No authorized delivery record exists to read: the Dispatch App (`legion-envoy`, 
 
 ## Bodies
 
-Each `*.provider-example.json` is a byte-for-byte copy of a payload example of octokit/webhooks, pinned at commit `aa80c24a3f55354465b8b1438d33dd5602956d0d` (its `main` when read, 2026-12-08T18:00:38Z):
+Each `*.provider-example.json` is a byte-for-byte copy of a payload example of octokit/webhooks, pinned at commit `aa80c24a3f55354465b8b1438d33dd5602956d0d` (its `main` when read, 2026-12-08T18:00:38Z, and again when the four installation grant bodies were copied, 2027-01-01T00:04Z):
 
 ```sh
 git ls-remote https://github.com/octokit/webhooks refs/heads/main      # aa80c24a3f55354465b8b1438d33dd5602956d0d
@@ -27,6 +27,10 @@ curl -sS -o <file> "https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3
 | installation coverage removed | `installation.deleted.provider-example.json` | `installation/deleted.payload.json` |
 | installation coverage suspended | `installation.suspend.provider-example.json` | `installation/suspend.payload.json` |
 | authorization revoked | `github_app_authorization.revoked.provider-example.json` | `github_app_authorization/revoked.payload.json` |
+| installation created | `installation.created.provider-example.json` | `installation/created.payload.json` |
+| installation permissions accepted | `installation.new_permissions_accepted.provider-example.json` | `installation/new_permissions_accepted.payload.json` |
+| installation unsuspended | `installation.unsuspend.provider-example.json` | `installation/unsuspend.payload.json` |
+| installation coverage added | `installation_repositories.added.provider-example.json` | `installation_repositories/added.payload.json` |
 
 `repository.deleted.mutated.json` is **made by hand**: `jq '.action = "deleted"' repository/privatized.payload.json`.
 octokit/webhooks has never held a `repository/deleted` example (`gh api 'repos/octokit/webhooks/commits?path=payload-examples/api.github.com/repository/deleted.payload.json'` lists no commit), and GitHub's REST description (`x-webhooks["repository-deleted"]`, commit `b92256ce`) gives its schema, `webhook-repository-deleted`, with no example: required `action` (`deleted`), `repository` and `sender`, and optional `enterprise`, `installation` and `organization`.
@@ -39,11 +43,12 @@ What the examples show, for the normalizer:
 - `repository.renamed` carries `changes.repository.name.from`; `repository.transferred` carries `changes.owner.from` (a `user` or an `organization`).
 - An App's delivery carries `installation` (`renamed`, `transferred.with-installation`); the privatized and publicized examples have none.
 - `installation_repositories.removed` lists `repositories_removed` (`id`, `node_id`, `name`, `full_name`, `private`); `installation.deleted` lists the installation's `repositories`.
-- Every repository id in these bodies is octokit's example data (`186853002`, `186853261`, `1296269`), not a real repository of any Theorem account.
+- `installation_repositories.added` lists `repositories_added`, and an empty `repositories_removed`; `installation.created` and `installation.new_permissions_accepted` list the installation's `repositories`; `installation.suspend` and `installation.unsuspend` list none.
+- Every repository id in these bodies is octokit's example data (`186853002`, `186853007`, `186853261`, `1296269`), not a real repository of any Theorem account.
 
 ## Delivery headers: generated
 
-Beside each body, `<body>.delivery-headers.generated.json` holds the headers of one delivery of that body, **all generated**:
+Beside each body but the four installation grant bodies, `<body>.delivery-headers.generated.json` holds the headers of one delivery of that body, **all generated**:
 
 | Header | Value | From |
 | --- | --- | --- |
@@ -63,5 +68,6 @@ A test must send the body file's bytes unchanged for its signature to verify.
 `repository.privatized.provider-example.delivery-headers.wrong-secret.generated.json` signs the same body with another throwaway secret (`linux-3130-another-throwaway-secret`), for the refusal row.
 GitHub's signature covers the body alone, not `X-GitHub-Delivery`, `X-GitHub-Event` or the two target headers, so no header here says which App sent a delivery.
 
-`../tools/mkevents.sh` copied the bodies from a scratch fetch of the pinned files, made the mutated body and wrote the 13 `delivery-headers.generated.json` files; its last loop recomputed each signature from the file and printed `signature ok` for all 13. The wrong-secret file was made after it, with `openssl dgst -sha256 -hmac 'linux-3130-another-throwaway-secret' -r repository.privatized.provider-example.json`.
+`packages/dispatch/e2e/testdata/github-provider/tools/mkevents.sh` copied the 12 example bodies other than the four installation grant bodies from a scratch fetch of the pinned files, made the mutated body and wrote the 13 `delivery-headers.generated.json` files; its last loop recomputed each signature from the file and printed `signature ok` for all 13. The wrong-secret file was made after it, with `openssl dgst -sha256 -hmac 'linux-3130-another-throwaway-secret' -r repository.privatized.provider-example.json`.
 That check shows only that each body file is the one its signature was made over.
+The four installation grant bodies were copied later, with the `curl` line above, and have no delivery headers.

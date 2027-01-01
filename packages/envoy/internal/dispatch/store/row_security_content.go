@@ -124,47 +124,10 @@ const unnamedHolderWaits = `t.kind = 'issue' and t.target_project_keys is null a
 // GoingRunShapeWithSources is the first shape of a stored run (goingrun.Shape) whose run row names the projects of
 // everything that the run has read, before the run stores what it made from it. Nothing says where the steps, frames and
 // plans of an earlier shape come from, so their keys stay unfinished. No server works on a run of a later shape than its
-// own, so none adds such rows to a run of this shape. No server notes the sources of a run yet, so this shape is above
-// each shape that a server stores, Auto-review's (goingrun.AutoReviewShape, 2) too. Migrations 20261229080210 and
-// 20261231231143 named shape 2 here, and 20270101045622 renders those stamps again at this shape.
-const GoingRunShapeWithSources = 3
+// own, so none adds such rows to a run of this shape.
+const GoingRunShapeWithSources = 2
 
 var goingRunRecords = []string{"going_run_steps", "going_run_events", "going_plans"}
-
-func beforeAutoReview(classes RowSecurityList) RowSecurityList {
-	for _, name := range goingRunRecords {
-		table := classes[name]
-		table.shapeWithSources = 2
-		classes[name] = table
-	}
-	return classes
-}
-
-// RowSecurityGoingAutoReviewSQL renders the stamps of the steps, events and plans of a run at GoingRunShapeWithSources,
-// for migration 20270101045622. Migrations 20261229080210 and 20261231231143 rendered them at shape 2, the shape of an
-// Auto-review run.
-func RowSecurityGoingAutoReviewSQL() (string, error) {
-	return goingRunStampsSQL(RowSecurityClasses)
-}
-
-// RowSecurityGoingAutoReviewDownSQL renders the stamps of the steps, events and plans of a run as migration
-// 20261231231143_primary_key_stamp_read left them, for the down file of 20270101045622.
-func RowSecurityGoingAutoReviewDownSQL() (string, error) {
-	return goingRunStampsSQL(beforeAutoReview(maps.Clone(RowSecurityClasses)))
-}
-
-func goingRunStampsSQL(classes RowSecurityList) (string, error) {
-	var sql strings.Builder
-	for _, name := range goingRunRecords {
-		stamp, err := classes.stampSQL(name)
-		if err != nil {
-			return "", err
-		}
-		function, _, _ := strings.Cut(stamp, "\ncreate or replace trigger ")
-		sql.WriteString(strings.TrimRight(function, "\n") + "\n")
-	}
-	return sql.String(), nil
-}
 
 func init() {
 	for _, name := range contentRelations {
@@ -344,7 +307,7 @@ func init() {
 	}
 	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
 	markOnePlan(RowSecurityClasses, true)
-	markPrimaryKeyRead(RowSecurityClasses, true)
+	markPrimaryKeyRead(RowSecurityClasses)
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {

@@ -15,10 +15,20 @@ const Divisor = 16
 const cgroupMemoryMax = "/sys/fs/cgroup/memory.max"
 
 func Limit() int64 {
+	if limit, set := limitForTest(); set {
+		return limit
+	}
 	return limitOf(debug.SetMemoryLimit(-1), readCgroupMemoryMax)
 }
 
 func readCgroupMemoryMax() ([]byte, error) { return os.ReadFile(cgroupMemoryMax) }
+
+func containerLimit(readCgroup func() ([]byte, error)) int64 {
+	if limit, set := limitForTest(); set {
+		return limit
+	}
+	return limitOf(math.MaxInt64, readCgroup)
+}
 
 // AgentCeilingMost is the largest memory ceiling of the agent process, in bytes: its server kills
 // it above its ceiling.
@@ -50,16 +60,16 @@ func SplitOf(container int64) Split {
 	return split
 }
 
-// SetFromContainer reads the container's memory limit (cgroup v2 memory.max) and shares it with
-// SplitOf. It sets the server's Go memory limit to the split's Server where GOMEMLIMIT sets none;
-// where GOMEMLIMIT is set, it sets nothing and the split's Server is 0, as it is with no
-// container limit.
+// SetFromContainer reads the container's memory limit (cgroup v2 memory.max, or in a testhooks
+// build the limit that LimitEnv sets) and shares it with SplitOf. It sets the server's Go memory
+// limit to the split's Server where GOMEMLIMIT sets none; where GOMEMLIMIT is set, it sets nothing
+// and the split's Server is 0, as it is with no container limit.
 func SetFromContainer() Split {
 	return setFromContainer(os.Getenv, debug.SetMemoryLimit, readCgroupMemoryMax)
 }
 
 func setFromContainer(getenv func(string) string, setLimit func(int64) int64, readCgroup func() ([]byte, error)) Split {
-	split := SplitOf(limitOf(math.MaxInt64, readCgroup))
+	split := SplitOf(containerLimit(readCgroup))
 	if getenv("GOMEMLIMIT") != "" {
 		split.Server = 0
 	}

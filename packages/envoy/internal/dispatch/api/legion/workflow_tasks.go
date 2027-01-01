@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -37,7 +36,7 @@ type IssueWorkflowRead struct {
 
 type workflowAttemptRead struct {
 	report.TaskAttempt
-	Report *apiMoveCore.RunReportRead `json:"report,omitempty"`
+	Report *core.RunReportRead `json:"report,omitempty"`
 }
 
 func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +82,6 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
-	s.holdProductionTasks(r.Context(), answer.TaskWorkflow)
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
@@ -144,10 +142,9 @@ func (s *Server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, personA
 }
 
 func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *taskTeam, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter, string) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.mutateTeamTask(w, r, team, personAllowed, lock, run)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.mutateTeamTask(w, r, team, personAllowed, lock, run)
+	}) {
 		return
 	}
 	writer, err := s.RequestWriter(r, nil)
@@ -314,10 +311,6 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 			}
 			return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, *definition)
 		})
-		if err == nil && changed && workflowstore.IsGeneratedProductionTask(slot.Key) {
-			// A new grant needs a check to run. An exact retry (changed false) returns its saved grant.
-			err = s.confirmProductionTake(ctx, tx, workflow.Issue, slot.Key)
-		}
 		if err == nil && tookNativePlan {
 			if !changed {
 				return nil, false, workflowstore.ErrTaskStale

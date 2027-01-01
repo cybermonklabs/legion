@@ -480,7 +480,6 @@ func registerProcessMetrics(met *metrics.Registry) {
 		}
 	}
 	met.NewGaugeFunc("envoy_dispatch_api_goroutines", "Goroutines in this server process.", read("/sched/goroutines:goroutines"))
-	met.NewGaugeFunc("envoy_dispatch_api_heap_live_bytes", "Bytes of live heap in this server process at its last collection.", read("/gc/heap/live:bytes"))
 	met.NewGaugeFunc("envoy_dispatch_api_memory_total_bytes", "Bytes of memory that this server process's Go runtime holds from the system.", read("/memory/classes/total:bytes"))
 	met.NewGaugeFunc("envoy_dispatch_api_memory_limit_bytes", "This server process's Go memory limit in bytes.", read("/gc/gomemlimit:bytes"))
 	met.NewGaugeFunc("envoy_dispatch_api_start_time_seconds", "Unix time in seconds when this server process started.", func() int64 { return processStarted.Unix() })

@@ -33,7 +33,7 @@ func documentLock(issue turnLock, name string) turnLock {
 }
 
 func (p *documentPlay) come(step bool, documents ...turnLock) *documentTurn {
-	turn := &documentTurn{turn: p.queue.join(nil, nil), documents: documents, came: p.now, works: 1, round: p.now}
+	turn := &documentTurn{turn: p.queue.join(nil, 0, nil), documents: documents, came: p.now, works: 1, round: p.now}
 	turn.step = step
 	if len(documents) == 1 {
 		turn.checks = 3 + p.rng.IntN(playLongCheck-2)
@@ -189,7 +189,7 @@ func TestManyEditsWaitBehindAWriteOfTwoDocuments(t *testing.T) {
 	queue, issue := newTurnQueue(TurnLimits{Places: 8}), playLock('i')
 	free, checked := documentLock(issue, "free"), documentLock(issue, "checked")
 	come := func(documents ...turnLock) (*turn, bool) {
-		write := queue.join(nil, nil)
+		write := queue.join(nil, 0, nil)
 		if queue.claim(write, []turnLock{issue}, turnExclusive, true, 0) && (len(documents) == 0 || queue.claim(write, documents, turnExclusive, false, 0)) {
 			queue.grant(write)
 			return write, true
@@ -227,7 +227,7 @@ func TestManyEditsWaitBehindAWriteOfTwoDocuments(t *testing.T) {
 func TestTheQueueAnswersWhileManyEditsWaitForADocumentBesideACheck(t *testing.T) {
 	t.Parallel()
 	queue, issue := newTurnQueue(TurnLimits{Places: 8}), playLock('i')
-	checks := queue.join(nil, nil)
+	checks := queue.join(nil, 0, nil)
 	if !queue.claim(checks, []turnLock{issue}, turnExclusive, true, 0) || !queue.claim(checks, []turnLock{documentLock(issue, "checked")}, turnExclusive, false, 0) {
 		t.Fatal("the first write of the issue may not go")
 	}
@@ -238,7 +238,7 @@ func TestTheQueueAnswersWhileManyEditsWaitForADocumentBesideACheck(t *testing.T)
 	load := TurnLoad{Owner: issue.owner, Key: "edited"}
 	edits := make([]*turn, 40)
 	for index := range edits {
-		edits[index] = queue.join(nil, &load)
+		edits[index] = queue.join(nil, 0, &load)
 		if goes := queue.claimKnown(edits[index], false); goes != (index == 0) {
 			t.Fatalf("edit %d may go = %t, want the first alone", index+1, goes)
 		}

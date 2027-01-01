@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
@@ -153,6 +154,30 @@ func TestACommandBarBlockEditIsUndoneByTheEditItsRouteDeclares(t *testing.T) {
 	}
 	if after := f.Document(t); after.Markdown != before.Markdown {
 		t.Fatalf("after Undo the document reads %q, want the text from before the run %q", after.Markdown, before.Markdown)
+	}
+}
+
+func TestARefusedRowThatQuotesItsDocumentNotesItsProject(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	path, client := f.Propose(t, testserver.CommandDocumentWords, f.EditChange(t))
+	plan := f.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the document plan", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	edited := apitest.DispatchRequest(t, f.Alice, http.MethodPost, "/api/v2/artifacts/"+f.Artifact+"/edits", map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": "North gate opens at eight.", "with": "North gate is closed."}},
+	}, "")
+	apitest.RequireCommandStatus(t, "change the edited text before the worker starts", edited, http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+	apitest.SeedExec(t, f.Db, "the run has noted nothing yet", `update going_runs set copied_project_keys = '{}' where id = $1`, run.ID)
+	row := run.Rows[0]
+	_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	apitest.RequireAgentCode(t, err, apicode.AgentWriteNotApproved.FrameName())
+	if !strings.Contains(err.Error(), "North gate is closed.") || strings.Contains(err.Error(), f.Issue) {
+		t.Fatalf("the refusal is %v, want it to quote the document and not to name its issue", err)
+	}
+	if noted := apitest.CountRows(t, f.Db, `select count(*) from going_runs where id = $1 and $2 = any(copied_project_keys)`, run.ID, apitest.CommandWitnessProject); noted != 1 {
+		t.Error("the run does not note the project of the document that the refusal quotes")
 	}
 }
 

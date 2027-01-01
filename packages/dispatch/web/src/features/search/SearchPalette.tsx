@@ -4,7 +4,6 @@ import {
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
 } from "@legion/contracts/dispatch-api-constants";
-import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { Button, Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -67,13 +66,11 @@ import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, issueKeyPattern } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
-import { cutScope } from "../refs/task-comments";
-import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
 import { DIALOG_SCOPE, type KeymapAction, MOD_KEY_LABEL, useKeymap } from "../shell/keymap";
@@ -107,6 +104,7 @@ import {
   optionId,
   searchOperators,
   searchResultKind,
+  searchResultProse,
   snippetCut,
   stepActive,
 } from "./search-model";
@@ -135,6 +133,7 @@ const SECOND_ROW_NAMES: Readonly<Record<string, string>> = {
 };
 const ISSUE_KEY_LEAD = /^([A-Z][A-Z0-9]*-[1-9][0-9]*) (.+)$/u;
 const BAND = `flex min-w-0 items-center border-y px-3 py-1 text-xs font-semibold first:border-t-0 ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`;
+const TYPED_ISSUE_KEY = new RegExp(`^${issueKeyPattern}$`, "iu");
 
 interface ActionRow {
   action: KeymapAction;
@@ -340,20 +339,11 @@ function HitOption({
   onSelect: (press: Press) => void;
   result: SearchResult;
 }): ReactNode {
-  const source = snippetSegments(result.snippet)
-    .map((segment) => segment.text)
-    .join("");
+  const prose = searchResultProse(result);
   const kind = searchResultKind(result.kind);
-  const record = textSourceOf(
-    textSourceKind(result.kind),
-    result.id,
-    result.owner.kind === "issue" ? result.owner.key : undefined,
-    result.question_document,
-    result.author?.kind
-  );
   const deleted = postDeletion(result);
   const cut = snippetCut(result.snippet_tree);
-  const said = plainWords(source);
+  const said = plainWords(prose.markdown);
   const repeats =
     head !== undefined &&
     deleted === null &&
@@ -380,7 +370,7 @@ function HitOption({
         }
       >
         <span className="shrink-0 font-medium">
-          {kind === undefined ? result.kind : kindLabel(kind)}
+          {kindLabel(result.kind)}
         </span>
         {result.artifact === undefined ? null : (
           <span className="max-w-40 shrink-0 truncate">{result.artifact.name}</span>
@@ -393,10 +383,10 @@ function HitOption({
             lead={cut.start ? "…" : undefined}
             lines={1}
             linkLook="text"
-            markdown={source}
-            source={record}
+            markdown={prose.markdown}
+            source={prose.source}
             surface="search-result"
-            taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
+            taskComments={prose.taskComments}
             trail={cut.end ? "…" : undefined}
             tree={result.snippet_tree}
             wholeText
@@ -407,7 +397,7 @@ function HitOption({
       </div>
       {result.ask === undefined ? null : (
         <div className="pl-6">
-          <AskHitStatus ask={result.ask} linkLook="text" muted={muted} source={record} />
+          <AskHitStatus ask={result.ask} linkLook="text" muted={muted} source={prose.source} />
         </div>
       )}
     </PaletteOption>
@@ -757,7 +747,7 @@ function PaletteDialog({
   const degraded = search.data?.degraded;
   const lifted = exactHits(results, searchText);
   const groups = groupResults([...lifted, ...results.filter((result) => !lifted.includes(result))]);
-  const typedKey = /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText);
+  const typedKey = TYPED_ISSUE_KEY.test(searchText);
   const keyOrTitle = typedKey || lifted.length > 0;
   const login = whoAmI.data?.login;
   const capabilityRead = useQuery(goingCapabilityQuery());

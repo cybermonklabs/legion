@@ -24,7 +24,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the new run's plan is those changes, read again, to be approved again, or judged by Auto-review in that mode; and where a Continue of that run was already queued, " +
 			"the answer is that run, with status 200, not a new one. " +
 			"mode, ask or auto_review, sets the run's approval mode; with none, the run takes the mode of the run it continues, " +
-			"else the caller's saved approval mode (GET /api/v2/me/approval-mode).",
+			"else the caller's saved approval mode (GET /api/v2/me/approval-mode). " +
+			"Once a project is private, a context that names a project or an issue which doesn't exist, or which the caller doesn't see, gets 404 PROJECT_NOT_FOUND or 404 ISSUE_NOT_FOUND and records nothing. " +
+			"A limited member is held to this while every project is public too.",
 		Handler: (&Server{Server: s}).createGoingRun, Resource: "going-runs", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingRunInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: goingrun.Run{}},

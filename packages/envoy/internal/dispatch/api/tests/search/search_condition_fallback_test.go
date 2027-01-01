@@ -73,7 +73,8 @@ func newFallbackWorldTraced(t *testing.T, options testserver.TestServerOptions, 
 type clockAhead struct{ ahead atomic.Int64 }
 
 func (c *clockAhead) clock() clock.Clock {
-	return clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) })
+	start := time.Now()
+	return clocktest.WithNow(clock.Real(), func() time.Time { return start.Add(time.Duration(c.ahead.Load())) })
 }
 
 type firstReadAhead struct {
@@ -328,11 +329,9 @@ func TestABroadenedReadHasAllOfWhatTheFirstReadLeft(t *testing.T) {
 	if search.reads != 2 || !search.answer.Query.Broadened {
 		t.Fatalf("the search made %d bm25 reads and answered broadened %t, want 2 and true", search.reads, search.answer.Query.Broadened)
 	}
-	most := (bound - ahead.by).Milliseconds()
-	least := most - (3 * time.Second).Milliseconds()
-	if limits := ahead.limitsBetweenReads(); len(limits) != 1 || limits[0] < least || limits[0] > most {
-		t.Fatalf("between its two reads the search set the statement timeout to %v ms, want it set once, to all that the first read left of the %s bound, with the server's clock %s ahead at the first read: between %d and %d ms",
-			limits, bound, ahead.by, least, most)
+	if limits, want := ahead.limitsBetweenReads(), []int64{(bound - ahead.by).Milliseconds()}; !slices.Equal(limits, want) {
+		t.Fatalf("between its two reads the search set the statement timeout to %v ms, want %v: once, to all that the first read left of the %s bound, with the server's clock moved %s at the first read alone",
+			limits, want, bound, ahead.by)
 	}
 }
 
@@ -375,16 +374,13 @@ func TestAReadHasAllOfWhatTheLookupOfItsProjectsShareLeft(t *testing.T) {
 				if len(search.answer.Results) == 0 || search.answer.Query.Broadened != row.broadened {
 					t.Fatalf("the search answered %v, broadened %t; want the comments that hold its words, broadened %t", searchRowsOf(search.answer), search.answer.Query.Broadened, row.broadened)
 				}
-				limits, reads := lookup.limitsAfterLookups()
-				if len(limits) != form.lookups || reads != 1 {
-					t.Fatalf("the search made %d lookups of its project's share and %d reads after them, under the statement timeouts %v ms, want %d lookups and one read", len(limits), reads, limits, form.lookups)
+				var want []int64
+				for at := range form.lookups {
+					want = append(want, (bound - time.Duration(at+1)*lookup.by).Milliseconds())
 				}
-				for at, limit := range limits {
-					most := (bound - time.Duration(at+1)*lookup.by).Milliseconds()
-					if least := most - (3 * time.Second).Milliseconds(); limit < least || limit > most {
-						t.Errorf("the statement after lookup %d of %d ran under a statement timeout of %d ms set after it, want all that the lookups left of the %s bound, with the server's clock %s ahead at each: between %d and %d ms",
-							at+1, form.lookups, limit, bound, lookup.by, least, most)
-					}
+				if limits, reads := lookup.limitsAfterLookups(); reads != 1 || !slices.Equal(limits, want) {
+					t.Fatalf("the search made %d reads after its lookups of its project's share, and the statement after each lookup ran under the statement timeouts %v ms set after it, want one read and %v: all that the lookups left of the %s bound, with the server's clock moved %s at each lookup alone",
+						reads, limits, want, bound, lookup.by)
 				}
 			})
 		}
@@ -394,26 +390,30 @@ func TestAReadHasAllOfWhatTheLookupOfItsProjectsShareLeft(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestABroadenedReadPastItsBoundFailsTheSearch(t *testing.T) {
 	t.Parallel()
-	w := newFallbackWorld(t, testserver.TestServerOptions{})
+	recorder := &storetest.StatementRecorder{}
+	cut := &secondReadCut{StatementRecorder: recorder}
+	w := newFallbackWorldTraced(t, testserver.TestServerOptions{Tracer: cut}, recorder)
 	ctx := t.Context()
 	apitest.CreateSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
 	apitest.DrainSearchItems(t, ctx, w.database)
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 	for _, row := range []struct {
 		name      string
-		bound     time.Duration
+		cut       bool
 		broadened bool
 	}{
-		{"within its bound", time.Minute, true},
-		{"past its bound", time.Millisecond, false},
+		{"within its bound", false, true},
+		{"past its bound", true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			cut.on.Store(row.cut)
+			cut.reads.Store(0)
 			tx, err := api.ServerBeginKeywordReadForTest(w.served, ctx, parameters, time.Minute)
 			if err != nil {
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			read, err := searchkit.ReadBM25ForTest(ctx, tx, parameters, row.bound)
+			read, err := searchkit.ReadBM25ForTest(ctx, tx, parameters, time.Minute)
 			if !row.broadened {
 				if !searchkit.SearchStatementEnded(err) {
 					t.Fatalf("the read answered %v, error %v; want the error of a statement that ran out of time", searchkit.SearchBM25ReadIdsForTest(&read), err)
@@ -428,6 +428,19 @@ func TestABroadenedReadPastItsBoundFailsTheSearch(t *testing.T) {
 			}
 		})
 	}
+}
+
+type secondReadCut struct {
+	*storetest.StatementRecorder
+	on    atomic.Bool
+	reads atomic.Int64
+}
+
+func (c *secondReadCut) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, searchBM25ReadMark) && c.reads.Add(1) == 2 && c.on.Load() {
+		_, _ = conn.PgConn().Exec(ctx, "set local statement_timeout = '1ms'").ReadAll()
+	}
+	return c.StatementRecorder.TraceQueryStart(ctx, conn, data)
 }
 
 type slowBroadenedSearch struct {
@@ -555,19 +568,6 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestSearchAnswersAParagraphWhosePhraseAnItemHoldsByItsCondition(t *testing.T) {
-	t.Parallel()
-	w := newFallbackWorld(t, testserver.TestServerOptions{})
-	search := w.Search(t, apitest.Keywords(fallbackParagraph(fallbackHeldPhrase)))
-	if len(search.answer.Results) == 0 || search.answer.Results[0].Kind != "comment" || search.answer.Results[0].ID != w.held {
-		t.Fatalf("results = %v, want first the comment %s, which holds the phrase", searchRowsOf(search.answer), w.held)
-	}
-	if search.answer.Query.Broadened || search.record.Broadened {
-		t.Fatalf("the answer's broadened is %t and the record's %t, want false: the condition matched", search.answer.Query.Broadened, search.record.Broadened)
-	}
-	requireRecordedAsAnswered(t, "the phrase that matched", search)
 }
 
 func TestSearchAnswersAQueryWhoseConditionMatchesOrThatWritesNoneAsBefore(t *testing.T) {

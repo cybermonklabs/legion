@@ -4,6 +4,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type GitHubFacts struct {
@@ -18,6 +20,22 @@ type GitHubFacts struct {
 	Carried        delivery.BranchCarry                `json:"-" dispatch:"private"`
 	AskedPulls     map[[2]string]bool                  `json:"-" dispatch:"private"`
 	Messages       delivery.CommitMessageReads         `json:"-" dispatch:"private"`
+}
+
+// UsedAnswers are the answers that one issue's reader took, for the confirmation of its close. The
+// facts it shares with other readers can hold more.
+type UsedAnswers struct {
+	Commits    map[[3]string]ComparedBranchCommit            `json:"-" dispatch:"private"`
+	Defaults   map[string]DefaultBranchAnswer                `json:"-" dispatch:"private"`
+	Containing map[[2]string][]workflowstore.ContainingMerge `json:"-" dispatch:"private"`
+}
+
+func NewUsedAnswers() UsedAnswers {
+	return UsedAnswers{
+		Commits:    map[[3]string]ComparedBranchCommit{},
+		Defaults:   map[string]DefaultBranchAnswer{},
+		Containing: map[[2]string][]workflowstore.ContainingMerge{},
+	}
 }
 
 type RepositoryAnswer struct {

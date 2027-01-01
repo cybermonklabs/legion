@@ -92,7 +92,7 @@ func TestARefusalIsReportedOnceWhateverTheSessionsEntrySaid(t *testing.T) {
 			}
 			awaitFanoutFinished(t, rig, durable, second.Sequence)
 
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			waitForRelayEvent(t, standIn, later)
 			reasons := deliveryExceptionsFor(t, rig.harness.client, exceptions, topic, relayed)
 			if len(reasons) != 1 || reasons[0] != "delivery_failed" {

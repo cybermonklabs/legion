@@ -90,8 +90,8 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 	}
 	testserver.EndSearchStatementsAt(t, w.served, 12*time.Hour)
 	query := url.Values{"q": {searchAtCutQuery}}
-	wantNames := []string{"bm25_read", "statement_count", "statement_round_1", "statement_slowest_walk", "statement_slowest_exact",
-		"statement_round_2", "statement_page", "statement_helpers", "statement"}
+	wantNames := []string{"bm25_read", "statement_round_1", "statement_slowest_walk", "statement_slowest_exact",
+		"statement_round_2", "statement_page", "statement_count", "statement_helpers", "statement"}
 	search := func(t *testing.T) (map[string]time.Duration, int) {
 		t.Helper()
 		target := armsTarget("/api/v1/search", query)
@@ -183,7 +183,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 	t.Run("the arms off", func(t *testing.T) {
 		parts.armed.Store(false)
 		(*api.ServerDepsForTest(w.served)).MeaningVectorArms = false
-		wantNames = []string{"bm25_read", "statement_count", "statement_page", "statement"}
+		wantNames = []string{"bm25_read", "statement_page", "statement_count", "statement"}
 		search(t)
 
 		apitest.SearchComment(t, w.handler, w.issue, "bob", "The "+searchAtCutQuery+" is moored.")
@@ -410,7 +410,7 @@ func TestAKeywordSearchRecordsItsReadCountAndPage(t *testing.T) {
 			}
 			testserver.EndSearchStatementsAt(t, served, 12*time.Hour)
 			parts.armed.Store(true)
-			countedApart := []string{"bm25_read", "statement_count", "statement_page", "statement"}
+			countedApart := []string{"bm25_read", "statement_page", "statement_count", "statement"}
 			everyProject := countedApart
 			if ranker.oneList {
 				everyProject = []string{"bm25_read", "statement_page", "statement"}

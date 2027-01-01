@@ -1,4 +1,5 @@
 import { SEARCH_OPERATORS, SEARCH_RESULT_KINDS } from "@legion/contracts/dispatch-api-constants";
+import { snippetPlainText } from "@legion/contracts/dispatch-snippet";
 import type {
   DisplayTree,
   SearchOperator,
@@ -6,6 +7,8 @@ import type {
   SearchResult,
   SearchResultKind,
 } from "../../api/types";
+import { cutScope, type TaskCommentScope } from "../refs/task-comments";
+import { type TextSource, textSourceKind, textSourceOf } from "../refs/text-references";
 
 export function searchResultKind(value: string): SearchResultKind | undefined {
   return SEARCH_RESULT_KINDS.find((known) => known === value);
@@ -39,6 +42,24 @@ export function exactHits(results: readonly SearchResult[], words: string): Sear
   if (titled === undefined) return [];
   const named = results.filter((hit) => namesIssue(words, hit));
   return named.includes(titled) ? named : [...named, titled];
+}
+
+export function searchResultProse(hit: SearchResult): {
+  readonly markdown: string;
+  readonly source: TextSource | undefined;
+  readonly taskComments: TaskCommentScope;
+} {
+  return {
+    markdown: snippetPlainText(hit.snippet),
+    source: textSourceOf(
+      textSourceKind(hit.kind),
+      hit.id,
+      hit.owner.kind === "issue" ? hit.owner.key : undefined,
+      hit.question_document,
+      hit.author?.kind
+    ),
+    taskComments: cutScope(hit.snippet_tree_task_comments ?? []),
+  };
 }
 
 export function snippetCut(tree: DisplayTree | undefined): { start: boolean; end: boolean } {
@@ -94,7 +115,7 @@ export function stepActive(index: number, delta: 1 | -1, count: number): number 
   return count === 0 ? 0 : (index + delta + count) % count;
 }
 
-export function kindLabel(kind: SearchResultKind): "issue" | "doc" | "comment" | "ask" | "message" {
+export function kindLabel(kind: string): string {
   return kind === "document" ? "doc" : kind;
 }
 

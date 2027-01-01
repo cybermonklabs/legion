@@ -65,8 +65,8 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 }
 
 // TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument: the schema of each tool of the
-// going table, one that awaits its /api/v2 route among them, accepts the call the tool spec
-// carries, and refuses that call with any one required argument left out.
+// going table accepts the call the tool spec carries, and refuses that call with any one required
+// argument left out.
 func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.T) {
 	t.Parallel()
 	table := goingtools.WritesV2()

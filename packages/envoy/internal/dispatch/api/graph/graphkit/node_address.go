@@ -3,7 +3,8 @@ package graphkit
 import (
 	"cmp"
 	"context"
-
+	"errors"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -21,25 +22,79 @@ func NodeNotFound(key, id string) error {
 }
 
 func DecodeNodeAddress(id string) (kind, address string, ok bool) {
+	target, _, ok := decodeNodeRef(id)
+	return target.Kind, target.ID, ok
+}
+
+func decodeNodeRef(id string) (target refs.Target, pinned, ok bool) {
 	if strings.HasPrefix(id, "dispatch://") {
 		ref, parsed := text.ParseRef(id, text.Origins{})
 		if !parsed {
-			return "", "", false
+			return refs.Target{}, false, false
 		}
 		target, targeted := refs.TargetOf(ref)
-		return target.Kind, target.ID, targeted && refs.ResolvesNodeKind(target.Kind)
+		return target, ref.Pin != 0, targeted && refs.ResolvesNodeKind(target.Kind)
 	}
 	if strings.Contains(id, "#") {
 		if item, _, _, isItemBlock := refs.ParseItemBlockNode(id); isItemBlock {
-			return item.BlockKind(), id, true
+			return refs.Target{Kind: item.BlockKind(), ID: id}, false, true
 		}
-		return graphstore.AddressKind(refs.BlockNodeKind, id), id, true
+		return refs.Target{Kind: graphstore.AddressKind(refs.BlockNodeKind, id), ID: id}, false, true
 	}
 	kind, address, named := strings.Cut(id, "/")
 	if !named || address == "" || !refs.ResolvesNodeKind(kind) {
-		return "", "", false
+		return refs.Target{}, false, false
 	}
-	return kind, address, true
+	return refs.Target{Kind: kind, ID: address}, false, true
+}
+
+// SplitOwedBlocks reads each block among targets whose document owes its block index as OwedBlock
+// reads it, after one probe of which of their documents owe it, and returns the other targets, for
+// one refs.Nodes read. unread holds each such block that OwedBlock does not find: with its
+// BLOCK_INDEX_OWED refusal where the owed version does not state the block, and nil where the
+// caller may not see the document.
+func SplitOwedBlocks(ctx context.Context, q store.Queryer, who model.Actor, targets []refs.Target) (indexed []refs.Target, unread map[refs.Target]error, err error) {
+	var documents []string
+	for _, target := range targets {
+		if document, addressed := blockDocument(target); addressed && !slices.Contains(documents, document) {
+			documents = append(documents, document)
+		}
+	}
+	var owing []string
+	if len(documents) > 0 {
+		if owing, err = refs.OwedDocuments(ctx, q, documents); err != nil {
+			return nil, nil, err
+		}
+	}
+	indexed = make([]refs.Target, 0, len(targets))
+	unread = map[refs.Target]error{}
+	for _, target := range targets {
+		if document, addressed := blockDocument(target); !addressed || !slices.Contains(owing, document) {
+			indexed = append(indexed, target)
+			continue
+		}
+		_, found, isOwed, err := OwedBlock(ctx, q, who, "", target.ID)
+		var refusal *apicode.Refused
+		switch {
+		case errors.As(err, &refusal) && refusal.Code == apicode.BlockIndexOwed:
+			unread[target] = refusal
+		case err != nil:
+			return nil, nil, err
+		case !isOwed:
+			indexed = append(indexed, target)
+		case !found:
+			unread[target] = nil
+		}
+	}
+	return indexed, unread, nil
+}
+
+func blockDocument(target refs.Target) (document string, addressed bool) {
+	if target.Kind != refs.BlockNodeKind {
+		return "", false
+	}
+	document, _, addressed = strings.Cut(target.ID, "#")
+	return document, addressed
 }
 
 func NodeOf(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, bool, error) {
@@ -59,14 +114,6 @@ func documentBlockNode(ctx context.Context, q store.Queryer, who model.Actor, ke
 	return node, found, false, err
 }
 
-func BlockIndexOwed(document, block string, version int) error {
-	refusal := core.Errorf(apicode.BlockIndexOwed,
-		"the block index of %s is owed: version %d of it is not indexed, so %s cannot answer now. Nothing was written. Retry after %d seconds as a new request: a write sent again under the same Idempotency-Key gets this answer again. While the index stays owed, the server can refuse the new request too",
-		document, version, block, core.BlockIndexOwedRetryAfter)
-	refusal.RetryAfter = core.BlockIndexOwedRetryAfter
-	return refusal
-}
-
 func OwedBlock(ctx context.Context, q store.Queryer, who model.Actor, key, address string) (node model.GraphNode, found, owed bool, err error) {
 	block, owed, err := refs.OwedBlockNode(ctx, q, who, address)
 	if err != nil || !owed {
@@ -78,7 +125,7 @@ func OwedBlock(ctx context.Context, q store.Queryer, who model.Actor, key, addre
 	}
 	if !block.Stated {
 		refKey, _, _ := strings.Cut(address, "#")
-		return model.GraphNode{}, false, true, BlockIndexOwed(cmp.Or(node.Document, refKey), cmp.Or(node.Ref, address), block.Version)
+		return model.GraphNode{}, false, true, core.BlockIndexOwed(ctx, cmp.Or(node.Document, refKey), cmp.Or(node.Ref, address), block.Version)
 	}
 	return node, true, true, nil
 }

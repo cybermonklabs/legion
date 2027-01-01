@@ -9,6 +9,7 @@ go_library(
         "carry.go",
         "execution_store.go",
         "kept.go",
+        "kept_words.go",
         "observation_values.go",
         "observe.go",
         "plan.go",
@@ -23,6 +24,7 @@ go_library(
     deps = [
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/goingapi",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
         "@com_github_jackc_pgx_v5//:pgx",

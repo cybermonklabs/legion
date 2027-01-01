@@ -11,7 +11,8 @@ import { useEffect, useRef } from "react";
 
 import { api, isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
-import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-queries";
+import { askQuery, commentQuery } from "../../refs/reference-target";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 
 export type ThreadLookup =

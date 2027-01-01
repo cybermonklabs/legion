@@ -268,8 +268,14 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		if err := reader.ReleaseForAPI(ctx, plan); err != nil {
 			return err
 		}
-		body, err = json.Marshal(goingPlanCallAnswer(plan))
-		return err
+		if body, err = json.Marshal(goingPlanCallAnswer(plan)); err != nil {
+			return err
+		}
+		rows, err := json.Marshal(plan.Rows)
+		if err != nil {
+			return err
+		}
+		return goingrun.NoteSources(ctx, tx, request.Run, request.LeaseToken, caller.Actor, reader.viewer, sourcesShownIn(rows))
 	})
 	if err != nil {
 		return nil, err

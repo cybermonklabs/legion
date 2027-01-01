@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,13 +20,15 @@ import (
 
 // The persisted shapes of a run. A build claims the runs whose shape is at most its Shape.
 const (
-	// AskShape is the shape of a run in Ask: each row of its plans waits for the person.
-	AskShape = 1
+	// AskShape is the shape of a run in Ask: each row of its plans waits for the person. It is
+	// store.GoingRunShapeWithSources: the run row notes the projects of what the run is given
+	// (NoteSources).
+	AskShape = store.GoingRunShapeWithSources
 	// AutoReviewShape is the shape of a run in Auto-review: a plan of it can hold rows Auto-review
 	// approved beside rows that wait for the person, which a build that claims only AskShape runs
-	// would end as done, so only a build that knows Auto-review claims it. It is below
-	// store.GoingRunShapeWithSources, since no server notes the sources of a run yet.
-	AutoReviewShape = 2
+	// would end as done, so only a build that knows Auto-review claims it. Its run row notes its
+	// sources as an AskShape run's does.
+	AutoReviewShape = AskShape + 1
 )
 
 const (
@@ -46,10 +49,13 @@ const (
 )
 
 // visibleRun holds every read and lock of a run for a caller, whose parameters readBy binds. A run answers with all that
-// the credential which started it may read, whichever project it was asked in. So once a project is private, the run goes
-// only to its person at their own sign-in and to the agent or the personal token that asked it, and only while they see
-// each project that it, or a run that it continues, names. Its reply can hold the words of a project that nothing names,
-// so an agent or a token also loses it while its own list names a project that it doesn't see.
+// the credential which started it may read, whichever project it was asked in. So once a project is private, and always
+// for a limited member, the run goes only to its person at their own sign-in and to the agent or the personal token that
+// asked it, and only while they see each project that it, or a run that it continues, names or was given something of
+// (NoteSources). An agent or a token also loses a run while its own list names a project
+// that it doesn't see. A run of an earlier shape than store.GoingRunShapeWithSources can lack projects of what it was
+// given, since a server of that shape notes none. What it names and notes still holds it for a full member, and a limited
+// member gets neither such a run nor one that continues it.
 var visibleRun = keptRun + ` and (
 	with recursive reading as materialized (
 		select ` + access.ResolveArgumentSQL("$4") + ` as viewer
@@ -58,19 +64,23 @@ var visibleRun = keptRun + ` and (
 	from reading)`
 
 const conversationContexts = `conversation as (
-		select r.continues, r.context, true as stored
+		select r.continues, r.context, r.copied_project_keys, r.shape, true as stored
 		union all
-		select earlier.continues, earlier.context, earlier.id is not null
+		select earlier.continues, earlier.context, earlier.copied_project_keys, earlier.shape, earlier.id is not null
 		from conversation left join going_runs earlier on earlier.id = conversation.continues
 		where conversation.continues is not null
 	)`
 
 func runSeenBy(viewer, atOwnSignIn, writer string) string {
-	return `not ` + access.ViewerFlag(viewer, "private") + ` or ((` + atOwnSignIn + `::boolean
+	return access.SeesEveryRowClause(viewer) + ` or ((` + atOwnSignIn + `::boolean
 			or (r.asked_by = ` + writer + `::text and not ` + access.MissesListedProjectClause(viewer) + `)) and not exists (
 		select 1 from conversation where not conversation.stored
+			or (not ` + access.OpenClause(viewer) + `
+				and (conversation.shape >= ` + strconv.Itoa(store.GoingRunShapeWithSources) + `) is not true)
 			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", viewer) + `
-			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", viewer) + `))`
+			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", viewer) + `
+			or exists (select 1 from unnest(conversation.copied_project_keys) as noted(key)
+				where noted.key is not null and not ` + access.ProjectClause("noted.key", viewer) + `)))`
 }
 
 func seenRun(viewer, atOwnSignIn, writer string) string {
@@ -135,11 +145,12 @@ func Repeated(ctx context.Context, tx pgx.Tx, run NewRun, within time.Duration) 
 }
 
 // requireSeen holds what a run is about, each empty where it names none, to what its asker sees, once a project is
-// private. A name that nobody made counts as unseen: a run about a hidden project isn't there for its own asker, and one
-// about a project that nobody made would be, so an asker of both could tell which of them exists.
+// private, and always for a limited member. A name that nobody made counts as unseen: a run about a hidden project isn't
+// there for its own asker, and one about a project that nobody made would be, so an asker of both could tell which of them
+// exists.
 func requireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, project, issue string) error {
 	switch {
-	case !viewer.AnyPrivate:
+	case access.SeesEveryRow(viewer):
 		return nil
 	case project != "" && !viewer.Reads(project):
 		return ErrProjectUnseen
@@ -277,14 +288,15 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	}
 	var queued int
 	var followed bool
+	var at time.Time
 	// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
 	// this also holds if two start transactions began in a different order than they locked.
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksGoingRunLimits, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select (select count(*) from going_runs where author_login = $1 and state = 'queued'),
-			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid),
+			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid), now(),
 			  case when $3::boolean then `+access.ResolveArgumentSQL("$4")+` end
-		`, login, run.Continues, about, credential).Scan(&queued, &followed, &sees)
+		`, login, run.Continues, about, credential).Scan(&queued, &followed, &at, &sees)
 	}); err != nil {
 		return Run{}, fmt.Errorf("check the limits on the person's runs: %w", err)
 	}
@@ -339,19 +351,19 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		}
 		chip = encoded
 	}
+	if err := writeGoingRunInteraction(ctx, tx, run.ID, login, project, conversation, at); err != nil {
+		return Run{}, err
+	}
 	written, err := scanRun(tx.QueryRow(ctx, `
-		insert into going_runs as r (id, author_login, words, context, conversation_id, continues, kind, level, mode,
+		insert into going_runs as r (id, author_login, created_at, conversation_id, words, context, continues, kind, level, mode,
 		  line, state, shape, client, caller_kind, caller_id, asked_by)
-		values ($1::uuid, $2, $3, $4::jsonb, $5::uuid, $6::uuid, nullif($7, ''), $8, $9, nullif($10, ''),
-		  'queued', $11, $12, $13, $14, nullif($15, ''))
+		values ($1::uuid, null, null, null, $2, $3::jsonb, $4::uuid, nullif($5, ''), $6, $7, nullif($8, ''),
+		  'queued', $9, $10, $11, $12, nullif($13, ''))
 		returning `+runColumns,
-		run.ID, login, run.Words, chip, conversation, run.Continues, run.Kind, run.Level, run.Mode, run.Line, shapeOf(run.Mode),
+		run.ID, run.Words, chip, run.Continues, run.Kind, run.Level, run.Mode, run.Line, shapeOf(run.Mode),
 		run.Origin.Client(), run.Origin.CallerKind(), run.Origin.CallerID(), access.WriterMark(run.Asker)))
 	if err != nil {
 		return Run{}, fmt.Errorf("record the run: %w", err)
-	}
-	if err := writeGoingRunInteraction(ctx, tx, written.ID, login, project, written.Conversation, written.CreatedAt); err != nil {
-		return Run{}, err
 	}
 	if err := store.AsOwner(ctx, tx, store.OwnerRecordsGoingRunGrant, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
