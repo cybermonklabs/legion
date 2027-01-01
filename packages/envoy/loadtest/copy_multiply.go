@@ -866,7 +866,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			return err
 		}
 	}
-	if err := mp.vacuumLarge(ctx, logger); err != nil {
+	if err := mp.vacuumLarge(ctx, logger, cmp.Or(opts.VacuumFrom, copyWriteShardBytes)); err != nil {
 		return err
 	}
 	if err := mp.renewStatistics(ctx, copyStepStatistics, logger); err != nil {

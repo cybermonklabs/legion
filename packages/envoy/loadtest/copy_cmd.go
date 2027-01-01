@@ -75,6 +75,7 @@ type copyOptions struct {
 	SearchShardRows   int
 	TextShardBlocks   int64
 	RowShardBlocks    int64
+	VacuumFrom        int64
 	TitleCheckAccept  []string
 	EndBy             time.Time
 	IndexAllowance    time.Duration
