@@ -526,6 +526,61 @@ func (r *reader) argv(ws []word, p place, scripts func(int) bool) {
 	}
 }
 
+// commandFields holds the fields of one object that can name its command: command, args and
+// entrypoint, each under the key that its reader gives it. A later field replaces an earlier one
+// with the same key.
+type commandFields[V any] map[string]V
+
+// keep holds value when key names a command field.
+func (f commandFields[V]) keep(key string, value V) {
+	switch key {
+	case "command", "args", "entrypoint":
+		f[key] = value
+	}
+}
+
+// readCommand reads the command that an object's fields name, for the YAML and literal readers
+// alike: command with args, then entrypoint with command, each pair joined into one command object
+// where both values decode and the first has words, and a lone command field as an argument list.
+// value decodes a field's value into its words and the function that reads a shell script among
+// them (nil: argv reads it), or gives false for a value that is not a string or a list of strings.
+// lone gives the text of a lone command field that is a string holding envoy, or false.
+func (f commandFields[V]) readCommand(r *reader, value func(V) ([]word, func(int) bool, bool), lone func(V) (span, bool)) {
+	pair := func(a, b string) {
+		first, ok := f[a]
+		second, ok2 := f[b]
+		if !ok || !ok2 {
+			return
+		}
+		ws, scripts, ok := value(first)
+		rest, restScripts, ok2 := value(second)
+		if ok && ok2 && len(ws) > 0 {
+			r.argv(append(ws, rest...), commandObject, joinScripts(scripts, len(ws), restScripts))
+		}
+	}
+	pair("command", "args")
+	pair("entrypoint", "command")
+	if c, ok := f["command"]; ok && len(f) == 1 {
+		if t, ok := lone(c); ok {
+			r.argv(splitWords(t), argumentList, nil)
+		}
+	}
+}
+
+// joinScripts reads a script among the words of two values joined, the first value's n words
+// first, with the function of the value that holds it (nil: argv reads it).
+func joinScripts(first func(int) bool, n int, second func(int) bool) func(int) bool {
+	if first == nil && second == nil {
+		return nil
+	}
+	return func(script int) bool {
+		if script < n {
+			return first != nil && first(script)
+		}
+		return second != nil && second(script-n)
+	}
+}
+
 func splitWords(t span) []word {
 	sw := &shellWalk{r: &reader{}, t: shellText(t, argumentList), p: argumentList}
 	var ws []word
@@ -728,44 +783,33 @@ func (r *reader) yamlNode(t span, lines []int, n *yaml.Node) {
 }
 
 func (r *reader) yamlKeyed(t span, lines []int, content []*yaml.Node) {
-	values := map[string]*yaml.Node{}
+	fields := commandFields[*yaml.Node]{}
 	for k := 0; k+1 < len(content); k += 2 {
-		switch key := content[k].Value; key {
-		case "command", "args", "entrypoint":
-			values[key] = content[k+1]
-		}
+		fields.keep(content[k].Value, content[k+1])
 	}
-	read := func(n *yaml.Node) ([]word, bool) {
+	value := func(n *yaml.Node) ([]word, func(int) bool, bool) {
 		switch n.Kind {
 		case yaml.ScalarNode:
-			return splitWords(yamlSpan(t, lines, n)), true
+			return splitWords(yamlSpan(t, lines, n)), nil, true
 		case yaml.SequenceNode:
 			var ws []word
 			for _, c := range n.Content {
 				if c.Kind != yaml.ScalarNode {
-					return nil, false
+					return nil, nil, false
 				}
 				ws = append(ws, yamlWord(t, lines, c))
 			}
-			return ws, true
+			return ws, nil, true
 		}
-		return nil, false
+		return nil, nil, false
 	}
-	pair := func(a, b string) {
-		if values[a] == nil || values[b] == nil {
-			return
+	lone := func(c *yaml.Node) (span, bool) {
+		if c.Kind != yaml.ScalarNode || !strings.Contains(c.Value, "envoy") {
+			return span{}, false
 		}
-		ws, ok := read(values[a])
-		rest, ok2 := read(values[b])
-		if ok && ok2 && len(ws) > 0 {
-			r.argv(append(ws, rest...), commandObject, nil)
-		}
+		return yamlSpan(t, lines, c), true
 	}
-	pair("command", "args")
-	pair("entrypoint", "command")
-	if c := values["command"]; c != nil && len(values) == 1 && c.Kind == yaml.ScalarNode && strings.Contains(c.Value, "envoy") {
-		r.argv(splitWords(yamlSpan(t, lines, c)), argumentList, nil)
-	}
+	fields.readCommand(r, value, lone)
 }
 
 func yamlStart(t span, lines []int, n *yaml.Node) int {

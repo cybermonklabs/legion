@@ -559,33 +559,21 @@ func (x *tokenReader) value(e [2]int) ([]word, []*lexToken, bool) {
 }
 
 func (x *tokenReader) keyed(f *frame) {
-	values := map[string][2]int{}
+	fields := commandFields[[2]int]{}
 	for _, e := range f.elems {
-		if !keyedElem(x.toks, e) {
-			continue
-		}
-		key := strings.ToLower(x.toks[e[0]].text)
-		if key == "command" || key == "args" || key == "entrypoint" {
-			values[key] = [2]int{e[0] + 2, e[1]}
+		if keyedElem(x.toks, e) {
+			fields.keep(strings.ToLower(x.toks[e[0]].text), [2]int{e[0] + 2, e[1]})
 		}
 	}
-	pair := func(a, b string) {
-		first, ok1 := values[a]
-		second, ok2 := values[b]
-		if !ok1 || !ok2 {
-			return
-		}
-		ws, refs, ok := x.value(first)
-		rest, restRefs, ok2 := x.value(second)
-		if ok && ok2 && len(ws) > 0 {
-			x.r.argv(append(ws, rest...), commandObject, x.script(append(refs, restRefs...)))
-		}
+	value := func(e [2]int) ([]word, func(int) bool, bool) {
+		ws, refs, ok := x.value(e)
+		return ws, x.script(refs), ok
 	}
-	pair("command", "args")
-	pair("entrypoint", "command")
-	if e, ok := values["command"]; ok && len(values) == 1 {
+	lone := func(e [2]int) (span, bool) {
 		if tk := x.single(e); tk != nil && tk.envoy {
-			x.r.argv(splitWords(tk.lit), argumentList, nil)
+			return tk.lit, true
 		}
+		return span{}, false
 	}
+	fields.readCommand(x.r, value, lone)
 }
