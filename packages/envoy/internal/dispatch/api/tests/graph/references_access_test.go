@@ -358,7 +358,7 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 				t.Errorf("%s answers the first reader with an ETag: %t on the seed, want %t", read.Name, fullTagged, read.FirstReaderTagged)
 			}
 			firstReaderReads++
-			if !alike {
+			if !bytes.Equal(fullAnswer, withoutAnswer) {
 				firstReaderDiffers++
 			}
 			continue
