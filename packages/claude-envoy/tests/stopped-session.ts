@@ -87,7 +87,7 @@ export type Harness =
   | "wrote it as a step began"
   | "wrote it as a step began and has not named its row"
   | "wrote it behind a busy reply"
-  | "never answers its write"
+  | "answers its write late"
   | "fails its write"
 
 const running = new Set<{ readonly kill: () => Promise<void> }>()
@@ -317,6 +317,7 @@ interface Claude {
   readonly changeMod?: () => void
   readonly passModTime?: () => void
   readonly reachLimit?: () => void
+  readonly answersLate?: () => void
   readonly writeLostRow: () => Promise<void>
   readonly nextPlugin?: (around: Around) => Claude
   readonly refreshStopState?: () => void
@@ -573,7 +574,8 @@ function terminal(around: Around): Claude {
   const prompted = Promise.withResolvers<Entered>()
   let isOnItsWay = false
   const sleeping: (() => void)[] = []
-  const limits = new Set<() => void>()
+  const limits = new Set<() => Promise<void>>()
+  const late = Promise.withResolvers<void>()
   const savePrompt = async (text: string): Promise<void> => {
     const content = [{ type: "text", text }]
     const claim = writer.claimRow(content)
@@ -604,9 +606,9 @@ function terminal(around: Around): Claude {
       const harness = around.harness()
       if (harness === "refuses its row") return { deny: "Claude Code refused the row" }
       if (harness === "fails its write") throw new Error("the session is busy")
-      if (harness === "never answers its write") {
+      if (harness === "answers its write late") {
         takenAs = harness
-        return await Promise.withResolvers<never>().promise
+        await late.promise
       }
       const uuid = crypto.randomUUID()
       if (harness === "left its row out") takenAs = harness
@@ -617,7 +619,12 @@ function terminal(around: Around): Claude {
     async submit({ text }) {
       around.prompts.push(text)
       prompted.resolve("a prompt that waits")
-      if (around.savesPrompts()) await savePrompt(text)
+      const isLate = around.harness() === "answers its write late"
+      if (isLate) {
+        takenAs = around.harness()
+        await late.promise
+      }
+      if (isLate || around.savesPrompts()) await savePrompt(text)
       return { text }
     },
     rowStands: async (uuid) =>
@@ -704,8 +711,10 @@ function terminal(around: Around): Claude {
                 () => "failed",
               )
               const limit = Promise.withResolvers<never>()
-              const reach = (): void =>
+              const reach = async (): Promise<void> => {
+                if ((await options?.isStillAtWork?.()) === true) return
                 limit.reject(new ModRequestLateError("the mod did not answer in time"))
+              }
               limits.add(reach)
               return await Promise.race([answered, limit.promise]).finally(() =>
                 limits.delete(reach),
@@ -818,8 +827,9 @@ function terminal(around: Around): Claude {
     reachLimit() {
       const [oldest] = limits
       if (oldest === undefined) throw new Error("the mod has no open message request")
-      oldest()
+      void oldest()
     },
+    answersLate: () => late.resolve(),
     async writeLostRow() {
       if (lost === undefined) throw new Error("the terminal lost no row")
       await machine.row(identity.id, lost.uuid, lost.content)
@@ -1014,6 +1024,10 @@ export async function claudeProcess(
     reachLimit(): void {
       if (claude.reachLimit === undefined) throw new Error("only a terminal has a mod")
       claude.reachLimit()
+    },
+    answersLate(): void {
+      if (claude.answersLate === undefined) throw new Error("only a terminal has a mod")
+      claude.answersLate()
     },
     savePrompts(): void {
       savesPrompts = true

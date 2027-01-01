@@ -187,6 +187,10 @@ export interface DeliveredMessage {
 
 type RowEnd = "taken" | "let go" | "given back" | "unsure"
 
+type WriteAnswer = ModCallResults["session.message"] & {
+  readonly late?: Promise<ModCallResults["session.message"]>
+}
+
 interface WrittenMessage {
   readonly message: ModUnreadMessage | ModStatusMessage
   readonly content: readonly ModContentBlock[]
@@ -532,39 +536,59 @@ export function modSession(options: ModSessionOptions): ModSession {
     serverVerifiedAbsent,
     recordName,
     sessionId = options.sessionId?.(),
-  }: WrittenMessage): Promise<ModCallResults["session.message"]> => {
+  }: WrittenMessage): Promise<WriteAnswer> => {
+    const name = eventId ?? recordName
+    const messageId = dispatchIdOf(message)
     const addressed = {
       ...(recordName === undefined ? {} : { recordName }),
       ...(sessionId === undefined ? {} : { sessionId }),
     }
-    try {
-      return await link.request(
-        "session.message",
-        {
-          content,
-          message,
-          ...(eventId === undefined ? {} : { eventId }),
-          ...(attributionToken === undefined ? {} : { attributionToken }),
-          ...(serverVerifiedAbsent === true ? { serverVerifiedAbsent: true as const } : {}),
-          ...addressed,
-        },
-        { timeoutMs: showMs, taken: (olderEnds) => taken(endsSeen + olderEnds), takenBy },
-      )
-    } catch (error) {
-      const name = eventId ?? recordName
+    const late = Promise.withResolvers<undefined>()
+    const isStillAtWork = async (): Promise<boolean> => {
       const isRecorded = recordName !== undefined || attributionToken !== undefined
-      if (error instanceof ModRequestLateError && name !== undefined && isRecorded) {
-        const messageId = dispatchIdOf(message)
-        const end = await askBack({
-          eventId: name,
-          ...(messageId === undefined ? {} : { messageId }),
-          ...addressed,
-          forRepeat: true,
-        }).catch(() => "not-known" as const)
-        if (end === "seen" && message.kind === "person") return { as: "prompt", waits: true }
-      }
-      throw error
+      if (name === undefined || !isRecorded) return false
+      const end = await askBack({
+        eventId: name,
+        ...(messageId === undefined ? {} : { messageId }),
+        ...addressed,
+        forRepeat: true,
+      }).catch(() => "not-known" as const)
+      if (end === "seen") late.resolve(undefined)
+      return end === "seen"
     }
+    const answered = link.request(
+      "session.message",
+      {
+        content,
+        message,
+        ...(eventId === undefined ? {} : { eventId }),
+        ...(attributionToken === undefined ? {} : { attributionToken }),
+        ...(serverVerifiedAbsent === true ? { serverVerifiedAbsent: true as const } : {}),
+        ...addressed,
+      },
+      {
+        timeoutMs: showMs,
+        taken: (olderEnds) => taken(endsSeen + olderEnds),
+        takenBy,
+        isStillAtWork,
+      },
+    )
+    const inTime = await Promise.race([answered, late.promise])
+    return inTime ?? { as: "prompt", waits: true, late: answered }
+  }
+
+  const followLate = (message: OpenMessage, late: WriteAnswer["late"]): void => {
+    void late?.then(
+      (answer) => {
+        if (answer.withdrawn === true) close(message, "withdrawn")
+        else if (answer.deny !== undefined) fail(message, new NoteRefused(answer.deny))
+        else if (answer.as === "prompt" && answer.mayBeSeen === true) endRow(message, "unsure")
+        else if (answer.waits !== true) close(message, "taken")
+        else if (answer.as === "row" && message.row === undefined) waitForRow(message, answer.uuid)
+      },
+      (error: unknown) =>
+        fail(message, error instanceof ModRequestUnansweredError ? error : new MessageUnsure()),
+    )
   }
 
   return {
@@ -693,6 +717,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       card.endsBefore = endsBefore
       if (taker !== undefined) card.taker = taker
       if (answer.as === "row") waitForRow(card, answer.uuid)
+      followLate(card, answer.late)
       endIfGivenUp(card)
       return { ...as, end: card.end.promise }
     },
@@ -739,6 +764,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       line.endsBefore = endsBefore
       if (taker !== undefined) line.taker = taker
       if (answer.as === "row") waitForRow(line, answer.uuid)
+      followLate(line, answer.late)
       endIfGivenUp(line)
       return { end: line.end.promise }
     },
@@ -785,7 +811,7 @@ export function modSession(options: ModSessionOptions): ModSession {
           save: attribute,
         })
       if (token !== undefined) message.token = token
-      let answer: ModCallResults["session.message"]
+      let answer: WriteAnswer
       try {
         answer = await written({
           message: {
@@ -875,6 +901,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         return row
       }
       if (answer.as === "row" && message.row === undefined) waitForRow(message, answer.uuid)
+      followLate(message, answer.late)
       return { ...row, end: message.end.promise }
     },
     modGivenUp() {

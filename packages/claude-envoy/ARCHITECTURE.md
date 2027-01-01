@@ -563,11 +563,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A failed write in a process that lives adds no line, since that process knows that the message was not shown.
   On the native path that holds for a card after a `/clear` too: the harness keeps the cards that it has begun and not shown for every session of the process (`knowsHandOver`).
   Where the mod that took a message is gone, no one knows whether it showed, so it comes again with the line in the same process as well.
-  The same holds where a living mod gave no answer within 30 s (`SHOW_TIMEOUT_MS`), and where Claude Code took the message as a prompt and no line of it came within 2 s (`MessageUnsure` in `src/mod-session.ts`).
-  After those 30 s the host first asks the mod whether it still has the message (`forRepeat`).
-  A message that the mod still follows stays with it, and a repeat joins that first copy.
-  A write that Claude Code never answered is let go, so the rows behind it go on (`underWay` in `hooks/mod-writer.ts`).
-  Claude Code has no call that takes such a write or a prompt back, so the first copy can still come after the repeat, without the line.
+  The same holds where Claude Code took the message as a prompt and no line of it came within 2 s (`MessageUnsure` in `src/mod-session.ts`).
+  A step of Claude Code that is still open keeps its message, however long it takes, since a busy Claude Code answers late and no call takes the step back: a repeat would show the message twice.
+  After 30 s (`SHOW_TIMEOUT_MS`) the host therefore asks the mod whether it still has the message (`forRepeat`).
+  Where it has, the request stays open and its late answer counts (`isStillAtWork` in `src/mod-link.ts`), a repeat joins that first copy, and the writes behind it go on (`openWrites` in `hooks/mod-writer.ts`).
+  A step that never ends keeps its message open until the process ends.
   A prompt that leaves no line a second time stays open until the process ends: another plugin can change a prompt's words, and each repeat would show them once more (`goesBackUnseen`).
   A row that goes back although a quote or an earlier line of it can stand comes with the line too (`mayStand`).
   A message that a Stop has ended does not come back in this way, and a command is not sent again.
