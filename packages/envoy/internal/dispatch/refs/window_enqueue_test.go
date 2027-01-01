@@ -48,8 +48,7 @@ func createEachWindowFunction(t *testing.T, database *store.Store, name string, 
 
 func writeEachWindow(t *testing.T, tx pgx.Tx, function, owner string, windows []itemblocks.Window) error {
 	t.Helper()
-	kept := windowsOf(owner, windows)
-	statement, args, err := windowsStatement(DocumentWindowKind, owner, kept, testBlockState)
+	statement, args, ids, err := windowsStatement(DocumentWindowKind, owner, windows, testBlockState)
 	if err != nil {
 		return err
 	}
@@ -65,7 +64,7 @@ func writeEachWindow(t *testing.T, tx pgx.Tx, function, owner string, windows []
 		b.Queue("write each window of "+owner, statement, args...)
 		b.Queue("delete the dropped queued windows of "+owner, `
 			delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2 and id <> all($3::text[])
-		`, DocumentWindowKind, owner, kept.ids)
+		`, DocumentWindowKind, owner, ids)
 		return nil
 	})
 }

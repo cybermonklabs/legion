@@ -199,7 +199,7 @@ func (s *Service) writeSourceWindows(ctx context.Context, source *windowSource, 
 			return false, err
 		}
 		if !ahead {
-			return true, windows.WriteLast(ctx, source.tx)
+			return true, refs.WriteDocumentWindows(ctx, source.tx, artifactID, source.text.markdown, source.text.blocks)
 		}
 		if s.overtaken(artifactID, source.schema) {
 			return false, nil
