@@ -339,6 +339,8 @@ test("the box draws two kinds, and none with a target or on a closed issue", asy
     { kind: "comment", name: CONTROL_LABELS.composer_comment, pressed: "true" },
     { kind: "ask", name: CONTROL_LABELS.composer_question, pressed: "false" },
   ]);
+  const signs = [...composerBox().querySelectorAll("[data-composer-kind] svg")];
+  expect(signs.map((sign) => sign.getAttribute("data-sign"))).toEqual(["comment", "question"]);
   const send = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
   for (const chip of composerBox().querySelectorAll("[data-composer-kind]")) {
     expect(chip.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -1,3 +1,4 @@
+import { Sign } from "@legion/design/forms";
 import type { ReactNode } from "react";
 
 import { Chip } from "../../components/Chip";
@@ -23,7 +24,7 @@ export function OutlineKindChips({
       pageShape={{ composerKind: choice.kind }}
       selected={kind === choice.kind}
     >
-      <span aria-hidden="true">{choice.label.mark}</span>
+      <Sign sign={choice.label.sign} />
       <span {...page?.pageChrome}>{choice.label.words}</span>
     </Chip>
   ));

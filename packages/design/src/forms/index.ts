@@ -1,7 +1,7 @@
 export { IssueStatus, type IssueStatusProps } from "./IssueStatus";
 export { appendIssueRing, issueRing } from "./issue-ring";
 export { Kind, type KindProps } from "./Kind";
-export { isSignName } from "./kind-signs";
+export { isSignName, type SignName } from "./kind-signs";
 export {
   IssueLink,
   type IssueLinkProps,

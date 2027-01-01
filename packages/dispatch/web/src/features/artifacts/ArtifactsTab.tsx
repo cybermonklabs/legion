@@ -56,6 +56,7 @@ import {
 import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
+import { ARTIFACT_SIGNS } from "./artifact-signs";
 import {
   CLOSED_ISSUE_DOCUMENT_REFUSAL,
   DocumentForm,
@@ -71,16 +72,20 @@ import {
 import { formatArtifactBytes } from "./file-words";
 import { artifactVersionUrl } from "./version-address";
 
+const ARTIFACT_WORDS = {
+  doc: "Document artifact",
+  file: "File artifact",
+  image: "Image artifact",
+} as const satisfies Readonly<Record<Artifact["kind"], string>>;
+
 function ArtifactKindIcon({ kind }: { kind: Artifact["kind"] }): ReactNode {
-  const [sign, words] =
-    kind === "doc"
-      ? (["document", "Document artifact"] as const)
-      : kind === "image"
-        ? (["image", "Image artifact"] as const)
-        : (["file", "File artifact"] as const);
   return (
-    <span aria-hidden="true" className={`shrink-0 ${textSecondaryOnSurface}`} title={words}>
-      <Sign className="size-5" sign={sign} />
+    <span
+      aria-hidden="true"
+      className={`shrink-0 ${textSecondaryOnSurface}`}
+      title={ARTIFACT_WORDS[kind]}
+    >
+      <Sign className="size-5" sign={ARTIFACT_SIGNS[kind]} />
     </span>
   );
 }
