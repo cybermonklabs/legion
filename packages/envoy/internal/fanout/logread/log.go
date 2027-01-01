@@ -519,6 +519,9 @@ func (r *Reader) api(request string) string {
 
 func (r *Reader) place(ctx context.Context) error {
 	if r.durable {
+		if _, err := r.js.Consumer(ctx, r.stream, r.consumer); err != nil {
+			return err
+		}
 		body := strconv.AppendUint([]byte(`{"seq":`), r.next, 10)
 		reset, err := ask(ctx, r, func(ctx context.Context) (*jetstream.ConsumerResetResponse, error) {
 			return r.js.ResetConsumerToSequence(ctx, r.stream, r.consumer, r.next)
