@@ -2117,6 +2117,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         dist_read = ("dist-check", dist_tag, signer, run.sha)
         reserve_end = max(map(rows.index, run.ledger("reserve")))
         self.assertLess(reserve_end, min(map(rows.index, run.ledger("consume"))))
+        self.assertLess(reserve_end, min(map(rows.index, run.ledger("index"))))
         order = [max(map(rows.index, run.ledger("npm")))] + [rows.index(row) for row in (
             ("attest", WORKER_IMAGE), *expected_effects(run.sha)["worker"], *expected_effects(run.sha)["worker_version"],
             ("attest", "assets/*.tar.gz"), *expected_effects(run.sha)["legion_release"],
@@ -2275,8 +2276,6 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                 "Tag the verified worker image with the Legion version": "publish_worker", "Publish Legion": "publish_worker",
             },
             "release-envoy-listener.yaml": {
-                "Publish the Listener index": "publish_indexes", "Publish the merge-window index": "publish_indexes",
-                "Publish the intake-receiver index": "publish_indexes", "Publish the intake backlog index": "publish_indexes",
                 "Tag the attested commit indexes": "publish_indexes",
                 "Tag the verified Listener image": "publish",
                 "Publish the Listener archives and grants": "publish", "Advance the latest Listener image": "publish",
@@ -2298,6 +2297,29 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
         for step in worker[order.index("worker_version"):]:
             if step.get("id") in ("worker_version", "legion_attest") or step.get("name") == "Publish Legion":
                 self.assertIn("steps.legion_source.outputs.current == 'true'", step["if"], step)
+
+    def test_listener_index_publishers_run_after_reservation_without_a_signer_queue(self):
+        filename = "release-envoy-listener.yaml"
+        listener = load_workflow(filename)
+        publishers = {
+            name: job for name, job in listener["jobs"].items()
+            if any("release-publish-index.sh" in step.get("run", "") for step in job.get("steps", []))
+        }
+        self.assertTrue(publishers, f"{filename} has no index publisher")
+        self.assertNotIn("concurrency", listener, filename)
+        for name, job in publishers.items():
+            self.assertNotIn("concurrency", job, f"{filename}/{name}")
+
+        callers = {
+            name: job for name, job in load_workflow("release.yaml")["jobs"].items()
+            if job.get("uses") == f"./.github/workflows/{filename}"
+        }
+        self.assertTrue(callers, f"release.yaml does not call {filename}")
+        for name, job in callers.items():
+            with self.subTest(caller=name):
+                self.assertNotIn("concurrency", job)
+                needs = job.get("needs", [])
+                self.assertIn("plan_and_reserve", [needs] if isinstance(needs, str) else needs)
 
     def test_backfill_dispatch_is_separate_from_each_release_run(self):
         config = load_workflow("dispatch-grant-backfill.yaml")["concurrency"]
