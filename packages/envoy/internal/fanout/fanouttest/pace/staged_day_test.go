@@ -40,7 +40,7 @@ func writeStagedDay(t *testing.T, path string, sessions []string, records ...fan
 		end.Messages++
 		end.Copies += int64(len(r.Message.To))
 	}
-	all := append([]fanouttest.ReplayRecord{{Header: &fanouttest.ReplayHeader{Form: fanouttest.ReplayForm, From: stagedFrom, To: stagedFrom.Add(24 * time.Hour), LogFirstSeq: 7, LogEndSeq: 8, Sessions: sessions}}}, records...)
+	all := append([]fanouttest.ReplayRecord{{Header: &fanouttest.ReplayHeader{Form: fanouttest.ReplayForm, From: stagedFrom, To: stagedFrom.Add(24 * time.Hour), Sessions: sessions}}}, records...)
 	encoder := json.NewEncoder(packed)
 	for _, r := range append(all, fanouttest.ReplayRecord{End: &end}) {
 		if err := encoder.Encode(r); err != nil {

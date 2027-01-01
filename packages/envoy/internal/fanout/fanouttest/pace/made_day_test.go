@@ -24,9 +24,6 @@ const (
 	movers     = madeIssues - 3
 )
 
-// madeMinute is a day of made-up mail, all of it in its first minute. Who is owed a message follows from the
-// numbers by which the day is made, so that no rule of the replica decides what the test asks of it. A message
-// without a source is stored as no envelope at all, and nobody is owed a copy of it.
 func madeMinute(t *testing.T, path string) string {
 	t.Helper()
 	sessions := make([]string, madeSessions)
@@ -98,6 +95,9 @@ func madeMinute(t *testing.T, path string) string {
 				}
 			}
 		case 2:
+			if k == madeChange+2 {
+				m.DataBytes = fanouttest.MostBodyBytes + 10_000
+			}
 			direct(sessions[one])
 		case 3:
 			direct("subagent~" + base64.RawURLEncoding.EncodeToString([]byte(sessions[one])) + "~helper")
@@ -111,14 +111,7 @@ func madeMinute(t *testing.T, path string) string {
 			m.DataBytes = 40_000
 			direct(sessions[one])
 		case 7:
-			m.Source = ""
-			direct(sessions[one])
-		}
-		if k == madeChange+2 {
-			m.Source, m.DataBytes = "", fanouttest.MostBodyBytes+10_000
-		}
-		if m.Source == "" {
-			m.To = []int32{}
+			m.Subject, m.Source = "notifications.agent."+sessions[one], ""
 		}
 		for _, session := range m.To {
 			owed[topology.FanoutSliceOf(sessions[session])]++
