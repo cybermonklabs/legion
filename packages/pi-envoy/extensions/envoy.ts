@@ -7761,11 +7761,12 @@ function installAgentStream(
     storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
   });
   const agentStreamWork = new SessionWork({
-    publish: (plan, subagents) => {
+    publish: (plan, subagents, children = []) => {
       const session = vars.sessionID;
       if (session === "") return;
       const ring = agentStreamOf(session);
       ring.setPlan(agentStreamFramesSubject(session), plan);
+      ring.noteSubagents(children);
       ring.setSubagents(agentStreamFramesSubject(session), subagents);
     },
     sessionFile,
@@ -7773,7 +7774,7 @@ function installAgentStream(
     failed: (action, error) =>
       logger.warn(
         action === "read"
-          ? "envoy: could not read the session's to-do list for the agent stream"
+          ? "envoy: could not read the session's to-do list and subagents for the agent stream"
           : "envoy: could not publish the agent stream's to-do list and subagents",
         { error: messageFor(error), sessionID: vars.sessionID }
       ),
@@ -7782,6 +7783,7 @@ function installAgentStream(
       agentStreamChildren.clear();
       subagentTranscripts.clear();
     },
+    agents: () => hostAgentRoster().filter(({ kind }) => kind === "sub"),
   });
   later.agentStreamWork = agentStreamWork;
   const rereadPlanSoon = (context: SessionContext): void => {

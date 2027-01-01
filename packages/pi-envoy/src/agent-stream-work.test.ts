@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import type { AgentStreamSubagent } from "@legion/contracts/agent-stream";
-import { latestPlan, SessionSubagents, SessionWork } from "./agent-stream-work";
+import { latestPlan, recordedEnd, SessionSubagents, SessionWork } from "./agent-stream-work";
 
 const PARENT = "/sessions/2026-12-28T20-22-40-349Z_parent.jsonl";
 
@@ -388,6 +388,117 @@ describe("a session's to-do list and subagents together", () => {
     session.stop();
     expect(published.at(-1)?.subagents.map(({ state }) => state)).toEqual(["incomplete"]);
   });
+
+  test("read from the records, a sync task call's children take their ends from its results, and a cancelled job reads incomplete", () => {
+    const { published, session } = work();
+    const task = (toolCallId: string, details: unknown) => ({
+      type: "message",
+      timestamp: "2026-12-18T08:00:00.000Z",
+      message: { role: "toolResult", toolName: "task", toolCallId, details },
+    });
+    session.restore(
+      () => [
+        { type: "message", message: { role: "user", content: "Go." } },
+        task("call-sync", {
+          progress: [{ id: "a", agent: "task", description: "First", status: "completed" }],
+          results: [
+            { id: "a", exitCode: 0 },
+            { id: "b", exitCode: 1 },
+            { id: "c", exitCode: 0, aborted: true },
+          ],
+        }),
+        task("call-async", { progress: [{ id: "d", status: "pending" }], results: [] }),
+        {
+          type: "custom_message",
+          customType: "async-result",
+          timestamp: "2026-12-18T08:05:00.000Z",
+          details: { jobs: [{ jobId: "d", status: "cancelled" }] },
+        },
+      ],
+      true
+    );
+    const ended = Date.parse("2026-12-18T08:00:00.000Z");
+    expect(
+      published
+        .at(-1)
+        ?.subagents.map(({ endedAt, id, state, title, toolCallId }) => [
+          id,
+          state,
+          title,
+          toolCallId,
+          endedAt,
+        ])
+    ).toEqual([
+      ["a", "completed", "First", "call-sync", ended],
+      ["b", "failed", "b", "call-sync", ended],
+      ["c", "incomplete", "c", "call-sync", ended],
+      ["d", "incomplete", "d", "call-async", Date.parse("2026-12-18T08:05:00.000Z")],
+    ]);
+  });
+
+  test("a recorded end names its child by agent id, else job id, else id, and maps each end state", () => {
+    expect(
+      [
+        { agentId: "Agent", jobId: "job", id: "id", status: "completed" },
+        { jobId: "job", id: "id", status: "failed" },
+        { id: "id", status: "cancelled" },
+        { id: "id", status: "aborted" },
+        { id: "id", status: "running" },
+        { status: "completed" },
+      ].map(recordedEnd)
+    ).toEqual([
+      { id: "Agent", state: "completed" },
+      { id: "job", state: "failed" },
+      { id: "id", state: "incomplete" },
+      { id: "id", state: "incomplete" },
+      undefined,
+      undefined,
+    ]);
+  });
+
+  test("a task result's details are read once per process, and a job's only while a child runs", () => {
+    const reads = new Map<string, number>();
+    const stored = (name: string, holder: Record<string, unknown>, details: unknown) =>
+      Object.defineProperty(holder, "details", {
+        enumerable: true,
+        get: () => {
+          reads.set(name, (reads.get(name) ?? 0) + 1);
+          return details;
+        },
+      });
+    const shellJob = stored(
+      "shell job",
+      { type: "custom_message", customType: "async-result" },
+      {
+        jobs: [{ id: "bg_1", type: "bash", status: "completed" }],
+      }
+    );
+    const task = {
+      type: "message",
+      message: stored(
+        "task",
+        { role: "toolResult", toolName: "task", toolCallId: "call" },
+        {
+          progress: [{ id: "a", status: "pending" }],
+        }
+      ),
+    };
+    const childJob = stored(
+      "child job",
+      { type: "custom_message", customType: "async-result" },
+      {
+        jobs: [{ agentId: "a", jobId: "a", type: "task", status: "completed" }],
+      }
+    );
+    const person = () => ({ type: "message", message: { role: "user", content: "Go." } });
+    const { published, session } = work();
+    session.restore(() => [person(), shellJob, task, childJob], true);
+    session.restore(() => [person(), shellJob, task, childJob], false);
+    expect(published.at(-1)?.subagents.map(({ id, state }) => `${id}:${state}`)).toEqual([
+      "a:completed",
+    ]);
+    expect(Object.fromEntries(reads)).toEqual({ "child job": 1, task: 1 });
+  });
 });
 
 function lifecycle(id: string, status: string, extra: Record<string, unknown> = {}) {
@@ -599,15 +710,14 @@ describe("a session's subagents", () => {
     }
   });
 
-  test("clearing lists none at once, and drops the progress waiting", () => {
+  test("forgetting lists none, and drops the progress waiting", () => {
     jest.useFakeTimers();
     const { published, subagents } = tracker();
     subagents.lifecycle(lifecycle("s", "started"));
     subagents.progress(progress("s", { toolCount: 1 }));
-    subagents.clear();
-    expect(published.map((list) => list.length)).toEqual([1, 0]);
-    jest.advanceTimersByTime(2_000);
-    expect(published.map((list) => list.length)).toEqual([1, 0]);
+    subagents.forget();
     expect(subagents.list()).toEqual([]);
+    jest.advanceTimersByTime(2_000);
+    expect(published.map((list) => list.length)).toEqual([1]);
   });
 });
