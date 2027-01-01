@@ -959,6 +959,27 @@ func TestTheDoneReleaseLogsWhatItReleasedAndWhatItKept(t *testing.T) {
 		map[string]string{workerTask.key: "stopped"}, nil)
 }
 
+// TestTheDoneReleaseLineNamesAProductionCheckThatContinues: a done issue keeps a production check whose current
+// attempt continues after the close (taskgraph.Slot.ContinueAfterClose), and the release line names it among the
+// tasks it kept, with why. A cancel of that check still releases it, and the line gives the cancel as why.
+func TestTheDoneReleaseLineNamesAProductionCheckThatContinues(t *testing.T) {
+	t.Parallel()
+	const team, continuing, cancelled = "team-1", "generated/production/1/default/continuing", "generated/production/1/default/cancelled"
+	facts := taskgraph.Issue{Closed: true, TeamRun: team, Slots: []taskgraph.Slot{
+		{Key: continuing, Attempt: "attempt-1", TeamRun: team, Role: "production", ContinueAfterClose: true},
+		{Key: cancelled, Attempt: "attempt-2", TeamRun: team, Role: "production", ContinueAfterClose: true, Cancelled: true},
+		{Key: builderTask.key, Attempt: "attempt-3", TeamRun: team, Role: "implementer"},
+	}}
+	released, kept := closedTaskDecision(facts, taskgraph.Decide(facts), nil)
+	wantReleased := []string{cancelled + " (Dispatch cancelled the task)", builderTask.key + " (the issue is done)"}
+	if !slices.Equal(released, wantReleased) {
+		t.Errorf("released %q, want %q", released, wantReleased)
+	}
+	if wantKept := []string{continuing + " (its production check continues after the close)"}; !slices.Equal(kept, wantKept) {
+		t.Errorf("kept %q, want %q", kept, wantKept)
+	}
+}
+
 // TestAFailedReadOfTheOpenRetrosReleasesNoRetroWorker: a done issue's reconcile that cannot read its open
 // retros returns the error and does not release the retro's worker; the next reconcile decides as usual.
 func TestAFailedReadOfTheOpenRetrosReleasesNoRetroWorker(t *testing.T) {
