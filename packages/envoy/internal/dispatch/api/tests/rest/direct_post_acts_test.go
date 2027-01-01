@@ -209,6 +209,26 @@ func TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses(t *testing.T)
 			accepted.AcceptedAs == nil || *accepted.AcceptedAs != "user_turn" || accepted.Body != text {
 			t.Errorf("the take answered %s, want attempt 1 of %s accepted as user_turn with the stored body", took.Body.String(), post)
 		}
+		read := func(session string) *httptest.ResponseRecorder {
+			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v2/comments/"+post+"?session="+session, nil)
+		}
+		rig.Listener.NameSuccessors(apitest.DirectSession, apitest.ReadAsBeforeSuccessors{Successors: []string{apitest.SuccessorSession}})
+		for _, reader := range []string{apitest.DirectSession, apitest.SuccessorSession} {
+			var comment struct {
+				Body       string                  `json:"body"`
+				Deliveries []model.CommentDelivery `json:"deliveries"`
+			}
+			answer := read(reader)
+			if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &comment) != nil || comment.Body != text || len(comment.Deliveries) != 1 {
+				t.Errorf("%s's read after S's take: status=%d body=%s, want the text and one attempt", reader, answer.Code, answer.Body.String())
+				continue
+			}
+			if got := comment.Deliveries[0]; got.Attempt != 1 || got.AcceptedAt == nil || got.AcceptedAs == nil || *got.AcceptedAs != "user_turn" ||
+				got.SessionID == nil || *got.SessionID != apitest.DirectSession {
+				t.Errorf("%s's read after S's take: %s, want attempt 1 accepted as user_turn by S", reader, answer.Body.String())
+			}
+		}
+		apitest.RequireDirectRefusal(t, "T's read of the post S took", read(apitest.StrangerSession), http.StatusForbidden, "THREAD_FORBIDDEN", text)
 		events := commentEvents(t, rig.Database, "comment.accepted", post)
 		if len(events) != 1 || events[0].issue != nil || events[0].payload["direct_session_id"] != apitest.DirectSession ||
 			events[0].payload["session_id"] != apitest.DirectSession || events[0].payload["attempt"] != float64(1) ||
