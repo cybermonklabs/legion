@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { CountSignalLine } from "./CountSignal";
 import { CONTROL, type ControlSize } from "./control-names";
 import type { DisplayChoicesProps } from "./DisplayChoices";
-import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
+import { type BarAppearance, type ItemAppearance, PanelTrigger } from "./PanelTrigger";
 import { usePanelParts } from "./panel-parts-store";
 
 export interface DisplayMenuOption {
@@ -22,8 +22,6 @@ export interface DisplayMenuSection {
 }
 
 export interface DisplayMenuProps {
-  readonly appearance?: PanelTriggerAppearance;
-  readonly children?: ReactNode;
   readonly closeOnChoice?: boolean;
   readonly label: string;
   readonly onOpenChange: (open: boolean) => void;
@@ -31,8 +29,19 @@ export interface DisplayMenuProps {
   readonly openOnArrow?: boolean;
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
-  readonly triggerClassName?: string;
 }
+
+export type DisplayMenuLook =
+  | {
+      readonly appearance?: BarAppearance | ItemAppearance;
+      readonly children?: undefined;
+      readonly triggerClassName?: undefined;
+    }
+  | {
+      readonly appearance?: undefined;
+      readonly children?: ReactNode;
+      readonly triggerClassName: string;
+    };
 
 function LoadedChoices(props: DisplayChoicesProps): ReactNode {
   const parts = usePanelParts();
@@ -50,18 +59,15 @@ export function DisplayMenu({
   sections,
   size,
   triggerClassName,
-}: DisplayMenuProps): ReactNode {
+}: DisplayMenuProps & DisplayMenuLook): ReactNode {
+  const look =
+    triggerClassName === undefined
+      ? appearance
+      : ({ className: triggerClassName, kind: "class" } as const);
   const face =
-    appearance?.kind === "bar"
-      ? { appearance, label }
-      : {
-          appearance:
-            appearance ??
-            (triggerClassName === undefined
-              ? undefined
-              : ({ className: triggerClassName, kind: "class" } as const)),
-          label: children ?? label,
-        };
+    look === undefined || look.kind === "bar"
+      ? { appearance: look, label }
+      : { appearance: look, label: children ?? label };
   return (
     <PanelTrigger
       align={appearance?.kind === "item" ? "right" : "left"}

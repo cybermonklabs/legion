@@ -108,7 +108,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), sessionID)
+	seen, err := s.SeesAgent(r.Context(), w, sessionID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -199,7 +199,7 @@ func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.
 	ctx, _, err := s.ViewerAfterWait(ctx)
 	var seen bool
 	if err == nil {
-		seen, err = s.SeesAgent(ctx, sessionID)
+		seen, err = s.SeesAgent(ctx, w, sessionID)
 	}
 	switch {
 	case err != nil:

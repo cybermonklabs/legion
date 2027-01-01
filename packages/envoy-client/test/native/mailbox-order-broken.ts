@@ -117,7 +117,8 @@ class Forgetter extends MailboxLibrary {
   override recovers(): void {}
 }
 
-const looksOf = ({ gap_id: _id, ...gap }: SessionMailPageGap): string => JSON.stringify(gap);
+const looksOf = ({ gap_id: _id, last_lost: _last, ...gap }: SessionMailPageGap): string =>
+  JSON.stringify(gap);
 
 class Looker extends MailboxLibrary {
   readonly #seen = new Map<string, string>();
