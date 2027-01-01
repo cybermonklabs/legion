@@ -134,7 +134,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         work.hand();
         host.picturesShown(pictures);
       },
-      (forStop) => unwritten.takeBackTagged(tag, forStop)
+      async (forStop) => unwritten.takeBackTagged(tag, forStop)
     );
   };
 
@@ -181,7 +181,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
                 );
         work.end({ kind: "answered-side-question", result });
       },
-      () => "seen"
+      async () => "seen"
     );
 
   const runShell = ({ delivery }: PersonMessage, begin: BeginCommand): Placed<PersonEnd> =>
@@ -194,7 +194,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         });
         work.end({ kind: "answered-command", result });
       },
-      () => "seen"
+      async () => "seen"
     );
 
   const typeInput = (
@@ -238,7 +238,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           throw new NeverShownError(`Oh My Pi handled the input as ${handled ?? "nothing"}`);
         work.end({ kind: "answered-command", result: reply });
       },
-      (forStop) => unwritten.takeBackTagged(id, forStop)
+      async (forStop) => unwritten.takeBackTagged(id, forStop)
     );
   };
 

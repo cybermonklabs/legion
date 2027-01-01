@@ -19,7 +19,7 @@ export interface PlacedWork<Effect> {
 
 export function place<Effect>(
   run: (work: PlacedWork<Effect>) => Promise<void>,
-  takeOut: (forStop: boolean) => TakenBack | Promise<TakenBack>
+  takeOut: (forStop: boolean) => Promise<TakenBack>
 ): Placed<Effect> {
   const admitted = Promise.withResolvers<void>();
   const effect = Promise.withResolvers<Effect>();

@@ -30,7 +30,7 @@ import {
   settleUntil,
   withPacedReads,
 } from "../test/extension-harness";
-import { inRow } from "../test/listener-stand-in";
+import { inRow, natsState } from "../test/listener-stand-in";
 import { NEXT_SESSION, start, startAgain, useNativeRows } from "../test/native-rows";
 import {
   holdRequest,
@@ -930,15 +930,19 @@ describe("a move from the relay to the native path", () => {
         host.relay(1, raw);
         await until(
           "the side question to wait",
-          rowProbe(() => host.dispatch.reads.length + journal.waiting().length > 0)
+          rowProbe(() => (held === "read" ? host.dispatch.reads : journal.waiting()).length > 0)
         );
         await envoy.moveToNative();
+        await until(
+          "the relay to end",
+          rowProbe(() => natsState.closedNames.length > 0)
+        );
+        journal.release();
         await until(
           "the session to open its mail",
           rowProbe(() => envoy.libraries.length > 0)
         );
 
-        journal.release();
         reading.resolve();
         expect(await envoy.library.give("m-1", raw)).toBe("handled");
         await settle();

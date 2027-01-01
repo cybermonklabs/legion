@@ -1273,6 +1273,9 @@ describe("what the agent reads of a role's silence", () => {
 
 describe("since when mail may be missing", () => {
   const storedAt = (first_at: number) => ({ mail: { first_at } });
+  const toProto = (first_at: number) => ({
+    mail: { first_at, origin_subject: `notifications.agent.${PROTO}` },
+  });
   const openGap = (hours: number, fields: Parameters<typeof gap>[0] = {}) =>
     gap({ since: T0 + hours * HOUR, open_start: true, ...fields });
   const since = (time: string) => expect.stringContaining(` since ${time} may be missing.`);
@@ -1424,7 +1427,7 @@ describe("since when mail may be missing", () => {
       const process = await world.start();
       const known = T0 + HOUR + 5 * MINUTE;
       world.mailTimes = { listConfirmedAt: known, nothingMissingAt: new Map([[session, known]]) };
-      await process.handle(message("m-1", "own", storedAt(T0 + 5 * MINUTE)));
+      await process.handle(message("m-1", "own", toProto(T0 + 5 * MINUTE)));
       await process.handle(openGap(5, { session: PROTO }));
       expect(world.read.at(-1)).toEqual(since(time));
     }
@@ -1434,7 +1437,7 @@ describe("since when mail may be missing", () => {
     const own = new ProtoWorld();
     const process = await own.start();
     own.mailTimes = { listConfirmedAt: T0 + 4 * HOUR };
-    await process.handle(message("m-1", "own", storedAt(T0 + HOUR + 5 * MINUTE)));
+    await process.handle(message("m-1", "own", toProto(T0 + HOUR + 5 * MINUTE)));
     await (await own.start()).handle(openGap(5, { session: PROTO }));
     expect(own.read.at(-1)).toEqual(since(ONE));
 
@@ -2145,7 +2148,7 @@ describe("the order before the agent", () => {
     const world = new World();
     const process = await world.start();
     const instruction = agentInputSubject("acme", SESSION, "instruction");
-    const subagent = `${OWN_TOPIC}.task-1`;
+    const subagent = `notifications.agent.${taskSubagentAddress(SESSION, "task-1")}`;
     const verified = { mail: { origin_subject: instruction, origin_project: "ACME" } };
     await process.handle(message("m-1", "do it", verified));
     await process.handle(message("m-2", instruction));

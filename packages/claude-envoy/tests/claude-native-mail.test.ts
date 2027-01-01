@@ -84,7 +84,7 @@ async function endsOf(machine: Machine): Promise<Readonly<Record<string, string>
 interface CardPath {
   readonly path: string
   readonly start: (machine: Machine) => Promise<NativeRun>
-  readonly give: (run: NativeRun, raw: string, time?: number) => () => Promise<string>
+  readonly give: (run: NativeRun, raw: string, time?: number) => () => Promise<unknown>
   readonly shown: string
   readonly givenBack: string
 }
