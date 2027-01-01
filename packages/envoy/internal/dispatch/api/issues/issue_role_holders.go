@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -347,6 +348,13 @@ func putIssueRoleHoldersFrom[A any](
 			return
 		}
 		changed = append(changed, event)
+		// A close judges a result that no CI proves by the role holders of the issue it is for,
+		// which may be another issue than the one whose check holds it.
+		if err := store.RunWrite(r.Context(), tx, store.OweCloseInputs(r.Context(), store.CloseInputs{Input: model.CloseInputAttester,
+			ResultIssues: []string{issue}})); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)

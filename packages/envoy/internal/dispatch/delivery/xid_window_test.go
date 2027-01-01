@@ -65,7 +65,8 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 			"the write phase's two parts: the write of the row's read inputs and the lock of both issues' owners, "+
 			"split before the owner retake is prepared, then one batch appending both "+
 			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
-			"the write of the delivery row's issue, and the COMMIT"))
+			"one batch writing the delivery row's issue and owing the refused closes of the pull request a "+
+			"close-inputs mark, and the COMMIT"))
 }
 
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).

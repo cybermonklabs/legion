@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -74,6 +75,10 @@ func SetServing(ctx context.Context, pool *store.Pool, generation int64, event b
 			return err
 		}
 		if err := MarkOpenHeadsOwed(ctx, tx); err != nil {
+			return err
+		}
+		// Every close reads whether the lane serves (ci_lane_serving).
+		if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputCIEvidence, Everywhere: true})); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `select pg_notify(channel, '') from unnest($1::text[]) channel`, append(wakes, ServingChannel)); err != nil {

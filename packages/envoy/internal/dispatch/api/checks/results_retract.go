@@ -120,6 +120,13 @@ func (s *Server) retractCheckResultAs(
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
+	// The event moves the revision of the issue that holds the check; the issue the result is for may
+	// be another, whose refused close reads the result too.
+	if err := store.RunWrite(r.Context(), tx, store.OweCloseInputs(r.Context(), store.CloseInputs{Input: model.CloseInputCheckResult,
+		Issues: []string{result.IssueKey, result.CheckIssueKey}})); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return model.CheckResultRetraction{}, false
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false

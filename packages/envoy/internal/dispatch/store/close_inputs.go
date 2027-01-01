@@ -16,24 +16,27 @@ import (
 //   - RepoWide: each issue in one of these repositories, or with a pull request in one;
 //   - PullRepos and PullNumbers, where PullRepos[i] holds PullNumbers[i]: each issue that a pull
 //     request is attributed to, and each issue whose external links name it;
+//   - ResultIssues: each issue whose check holds a result recorded for one of these issues: its close
+//     judges a result that no CI proves by that issue's plan, runs and role holders;
 //   - Everywhere: each issue, for a write that every close reads, as the CI lane's state.
 type CloseInputs struct {
-	Input       string
-	Projects    []string
-	Issues      []string
-	Subtrees    []string
-	Artifacts   []string
-	Repos       []string
-	Commits     []string
-	RepoWide    []string
-	PullRepos   []string
-	PullNumbers []int
-	Everywhere  bool
+	Input        string
+	Projects     []string
+	Issues       []string
+	Subtrees     []string
+	Artifacts    []string
+	Repos        []string
+	Commits      []string
+	RepoWide     []string
+	PullRepos    []string
+	PullNumbers  []int
+	ResultIssues []string
+	Everywhere   bool
 }
 
 func (c CloseInputs) empty() bool {
 	return !c.Everywhere && len(c.Projects) == 0 && len(c.Issues) == 0 && len(c.Subtrees) == 0 && len(c.Artifacts) == 0 &&
-		len(c.Commits) == 0 && len(c.RepoWide) == 0 && len(c.PullNumbers) == 0
+		len(c.Commits) == 0 && len(c.RepoWide) == 0 && len(c.PullNumbers) == 0 && len(c.ResultIssues) == 0
 }
 
 type closingIssuesKey struct{}
@@ -79,7 +82,8 @@ func OweCloseInputs(ctx context.Context, changed CloseInputs) func(*WriteBatch) 
 		}
 		b.Queue("owe a close-inputs mark of "+changed.Input+" to the refused closes it reaches", oweCloseInputsStatement,
 			changed.Input, closing, changed.Projects, changed.Issues, changed.Subtrees, changed.Artifacts, changed.Repos,
-			changed.Commits, changed.RepoWide, changed.PullRepos, changed.PullNumbers, CloseRefusedCodes, changed.Everywhere)
+			changed.Commits, changed.RepoWide, changed.PullRepos, changed.PullNumbers, CloseRefusedCodes, changed.Everywhere,
+			changed.ResultIssues)
 		return nil
 	}
 }
@@ -128,6 +132,8 @@ const oweCloseInputsStatement = `
 				or exists (select 1 from issue_external_links l join pulls
 					on lower(l.url) = 'https://github.com/' || pulls.repo || '/pull/' || pulls.number
 					where l.issue_key = refused.key)))
+			or (cardinality($14::text[]) > 0 and exists (select 1 from artifacts a join check_results c on c.check_artifact_id = a.id
+				where a.issue_key = refused.key and c.issue_key = any($14::text[])))
 		returning 1
 	)
 	select pg_notify('dispatch_check_states_owed', '') from (select 1 from marked limit 1) one`

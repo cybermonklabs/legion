@@ -25,7 +25,9 @@ import { inheritedPriorityWords, issuePriority } from "./issue-priority";
 import { unsubscribeEventLine } from "./unsubscribe-words";
 
 const CLOSE_INPUT_WORDS: Readonly<Record<string, string>> = {
+  attester: "the plan, runs or role holders of an issue a result is for",
   branch_answer: "a branch answer",
+  check_result: "a check result",
   ci_checks_map: "the repository's CI checks map",
   ci_evidence: "CI evidence",
   commit_hold: "whether a commit holds a merge",

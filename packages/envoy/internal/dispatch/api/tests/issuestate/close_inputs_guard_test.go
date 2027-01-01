@@ -79,6 +79,7 @@ var (
 	closeViewCTE   = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s*(?:\([^()]*\))?\s+as\s+(?:not\s+)?(?:materialized\s+)?\(`)
 	closeWrite     = regexp.MustCompile(`(?is)\b(insert\s+into|update|delete\s+from)\s+(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\b`)
 	closeUpdateSet = regexp.MustCompile(`(?is)^\s+(?:(?:as\s+)?[a-z_][a-z0-9_]*\s+)?set\b`)
+	versioned      = regexp.MustCompile(`^v[0-9]+$`)
 )
 
 // closeViewTables is every table that the close view statement names in a from or a join, as the
@@ -212,12 +213,23 @@ func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string
 	for _, f := range files {
 		pkgDirs[pathpkg.Dir(f.path)] = f.ast.Name.Name
 	}
+	// imported maps each import name of f to its directory for a package of this scan; an import of
+	// another module maps to "", so a call through it is a call of no function here.
 	imported := func(f file) map[string]string {
 		dirs := map[string]string{}
 		for _, spec := range f.ast.Imports {
 			importPath, _ := strconv.Unquote(spec.Path.Value)
 			dir, ok := strings.CutPrefix(importPath, closeInputsModule+"/")
 			if !ok {
+				name := pathpkg.Base(importPath)
+				if versioned.MatchString(name) {
+					name = pathpkg.Base(pathpkg.Dir(importPath))
+				}
+				name, _, _ = strings.Cut(strings.TrimPrefix(name, "go-"), ".")
+				if spec.Name != nil {
+					name = spec.Name.Name
+				}
+				dirs[name] = ""
 				continue
 			}
 			name, known := pkgDirs[dir]
@@ -273,6 +285,7 @@ func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string
 		holder bool
 		own    map[string]bool
 		names  map[string]bool
+		calls  map[string]bool
 	}
 	var units []*unit
 	methods := map[string]int{}
@@ -292,7 +305,7 @@ func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string
 					methods[decl.Name.Name]++
 				}
 				units = append(units, &unit{file: f.path, name: name, key: key, holder: builds(decl),
-					own: literalWrites(decl), names: usedNames(dir, imports, decl.Body)})
+					own: literalWrites(decl), names: usedNames(dir, imports, decl.Body), calls: calledNames(dir, imports, decl)})
 			case *ast.GenDecl:
 				for _, spec := range decl.Specs {
 					value, ok := spec.(*ast.ValueSpec)
@@ -349,7 +362,7 @@ func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string
 			if _, owes := via[u.key]; owes || u.holder || !unique(u.key) {
 				continue
 			}
-			for _, name := range slices.Sorted(mapKeys(u.names)) {
+			for _, name := range slices.Sorted(mapKeys(u.calls)) {
 				if _, owes := via[name]; owes && name != u.key {
 					via[u.key], changed = name, true
 					break
@@ -372,7 +385,7 @@ func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string
 		if u.holder {
 			continue
 		}
-		for name := range u.names {
+		for name := range u.calls {
 			if name != u.key && functions[name] && unique(name) {
 				callers[name] = append(callers[name], u.key)
 			}
@@ -412,8 +425,19 @@ func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string
 			}
 		}
 		site := closeInputSite{}
-		if _, owes := via[u.key]; owes && unique(u.key) {
-			site = closeInputSite{owes: true, why: "calls " + chain(u.key)}
+		through := ""
+		for _, name := range slices.Sorted(mapKeys(u.calls)) {
+			if _, owes := via[name]; owes && name != u.key {
+				through = name
+				break
+			}
+		}
+		if through != "" {
+			hops := []string{strings.ReplaceAll(strings.TrimPrefix(through, "\x00"), "\x00", ".")}
+			if rest := chain(through); rest != "" {
+				hops = append(hops, rest)
+			}
+			site = closeInputSite{owes: true, why: "calls " + strings.Join(hops, " -> ")}
 		} else if covered[u.key] && unique(u.key) {
 			var names []string
 			for _, caller := range slices.Sorted(slices.Values(callers[u.key])) {
@@ -448,7 +472,9 @@ func usedNames(dir string, imports map[string]string, node ast.Node) map[string]
 		case *ast.SelectorExpr:
 			if x, ok := n.X.(*ast.Ident); ok {
 				if other, ok := imports[x.Name]; ok {
-					names[other+"\x00"+n.Sel.Name] = true
+					if other != "" {
+						names[other+"\x00"+n.Sel.Name] = true
+					}
 					return false
 				}
 			}
@@ -459,6 +485,94 @@ func usedNames(dir string, imports map[string]string, node ast.Node) map[string]
 			return false
 		case *ast.Ident:
 			names[dir+"\x00"+n.Name] = true
+		}
+		return true
+	})
+	return names
+}
+
+// calledNames returns the functions that decl calls, each as closeInputWriteSites keys them: a call
+// of a name of package dir that no parameter, result or local variable of decl takes, a call through
+// an import of a package of this scan, and a method call on any other value, named by its method.
+// A call through an import of another module calls no function of the scan. A function named as a
+// value and not called, as a handler in a table, is no call.
+func calledNames(dir string, imports map[string]string, decl *ast.FuncDecl) map[string]bool {
+	locals := map[string]bool{}
+	declare := func(fields *ast.FieldList) {
+		if fields == nil {
+			return
+		}
+		for _, field := range fields.List {
+			for _, name := range field.Names {
+				locals[name.Name] = true
+			}
+		}
+	}
+	declare(decl.Recv)
+	declare(decl.Type.Params)
+	declare(decl.Type.Results)
+	ast.Inspect(decl.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			if n.Tok == token.DEFINE {
+				for _, left := range n.Lhs {
+					if ident, ok := left.(*ast.Ident); ok {
+						locals[ident.Name] = true
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for _, name := range n.Names {
+				locals[name.Name] = true
+			}
+		case *ast.RangeStmt:
+			for _, bound := range []ast.Expr{n.Key, n.Value} {
+				if ident, ok := bound.(*ast.Ident); ok {
+					locals[ident.Name] = true
+				}
+			}
+		case *ast.FuncLit:
+			declare(n.Type.Params)
+			declare(n.Type.Results)
+		}
+		return true
+	})
+	names := map[string]bool{}
+	ast.Inspect(decl.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		fun := call.Fun
+		for {
+			switch inner := fun.(type) {
+			case *ast.ParenExpr:
+				fun = inner.X
+				continue
+			case *ast.IndexExpr:
+				fun = inner.X
+				continue
+			case *ast.IndexListExpr:
+				fun = inner.X
+				continue
+			}
+			break
+		}
+		switch fun := fun.(type) {
+		case *ast.Ident:
+			if !locals[fun.Name] {
+				names[dir+"\x00"+fun.Name] = true
+			}
+		case *ast.SelectorExpr:
+			if x, ok := fun.X.(*ast.Ident); ok && !locals[x.Name] {
+				if other, imported := imports[x.Name]; imported {
+					if other != "" {
+						names[other+"\x00"+fun.Sel.Name] = true
+					}
+					return true
+				}
+			}
+			names["\x00"+fun.Sel.Name] = true
 		}
 		return true
 	})

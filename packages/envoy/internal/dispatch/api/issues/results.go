@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -591,6 +592,12 @@ func (s *Server) recordResultUnderOwnerLocks(
 	result.EventSeq = &seq
 	result.CreatedAt = event.CreatedAt
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
+		return recordedCheckResult{}, err
+	}
+	// The event moves the revision of the issue that holds the check; the issue the result is for may
+	// be another, whose refused close reads the result too.
+	if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputCheckResult,
+		Issues: []string{issueKey, check.IssueKey}})); err != nil {
 		return recordedCheckResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

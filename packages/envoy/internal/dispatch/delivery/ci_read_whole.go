@@ -3,6 +3,8 @@ package delivery
 import (
 	"context"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // CIWholeRead is one whole-read request: pull request Number of Repo, named in any case, at the
@@ -46,15 +48,30 @@ func RequestCIWholeReads(ctx context.Context, q dbWriter, reads []CIWholeRead) e
 
 // ClearCIWholeRead clears the whole-read request of pull request number of repo, named in any
 // case, where the winning row's request names sha and the row counts asks requests, the count that
-// the caller read before the read that answers the request began. It writes nothing elsewhere: a
-// request that a later head's settle set, or one made since for the same commit, stays for the
-// reconcile.
-func ClearCIWholeRead(ctx context.Context, q dbWriter, repo string, number int, sha string, asks int64) error {
-	if _, err := q.Exec(ctx, `
+// the caller read before the read that answers the request began. A request that a later head's
+// settle set, or one made since for the same commit, stays for the reconcile. It runs in a
+// transaction of db's, a savepoint where db is one, and a request it clears owes the refused closes
+// of the pull request a close-inputs mark there (owePullRequestInputs).
+func ClearCIWholeRead(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, repo string, number int, sha string, asks int64) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	cleared, err := tx.Exec(ctx, `
 		update pull_request_heads h set ci_read_whole_sha = null
 		where lower(h.repo) = lower($1) and h.number = $2 and h.ci_read_whole_sha = $3 and h.ci_read_whole_asks = $4
-		  and `+HeadWinsItsSpellings, repo, number, sha, asks); err != nil {
+		  and `+HeadWinsItsSpellings, repo, number, sha, asks)
+	if err != nil {
 		return fmt.Errorf("clear the whole CI read of %s#%d at %s: %w", repo, number, sha, err)
 	}
-	return nil
+	// A close reads the head's pending whole read, so a cleared one can lift a refused close.
+	if cleared.RowsAffected() > 0 {
+		if err := owePullRequestInputs(ctx, tx, repo, []int{number}); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -216,10 +217,18 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 			closedAt = now
 		}
 		prefixResolved := !reading.metadataOnly || reading.firstSeq <= finding.position.lastAppliedSeq+1
-		if _, err := tx.Exec(ctx, `update ci_event_gaps set closed_at = $1
+		closed, err := tx.Exec(ctx, `update ci_event_gaps set closed_at = $1
 			where closed_at is null and (stream_epoch <> $2 or $3)
-				and ($4::bigint[] is null or stream_epoch = any($4))`, closedAt, reading.epoch, prefixResolved, gapEpochs); err != nil {
+				and ($4::bigint[] is null or stream_epoch = any($4))`, closedAt, reading.epoch, prefixResolved, gapEpochs)
+		if err != nil {
 			return ciGapFinding{}, nil, err
+		}
+		// An open gap leaves the CI evidence of every head unanswered, so a closed one can lift any
+		// refused close (store.OweCloseInputs).
+		if closed.RowsAffected() > 0 {
+			if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputCIEvidence, Everywhere: true})); err != nil {
+				return ciGapFinding{}, nil, err
+			}
 		}
 	}
 	if finding.first {

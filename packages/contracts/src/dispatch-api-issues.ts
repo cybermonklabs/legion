@@ -271,7 +271,9 @@ export const IssueCloseInputsChangedEventPayloadSchema = /* @__PURE__ */ lazySch
         key: z.string(),
         inputs: z.array(
           z.enum([
+            "attester",
             "branch_answer",
+            "check_result",
             "ci_checks_map",
             "ci_evidence",
             "commit_hold",

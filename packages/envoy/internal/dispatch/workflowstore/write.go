@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	// Named so, since the closure text of StepWrite.attributes would hide the package.
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -466,6 +467,13 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []st
 	}
 	if node.newest, err = appendTuples(ctx, tx, write.kind, write.id, tuples, writer, write.at); err != nil {
 		return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
+	}
+	// A close judges a result that no CI proves by the plan and runs of the issue it is for.
+	if write.issue != "" {
+		if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputAttester,
+			ResultIssues: []string{write.issue}})); err != nil {
+			return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
+		}
 	}
 	return node, set, nil
 }
