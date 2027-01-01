@@ -77,7 +77,7 @@ func (checkpoint *retirementCheckpoint) valid() bool {
 	default:
 		return false
 	}
-	return checkpoint.Reason == "time-cap" && checkpoint.CheckedFiles > 0 &&
+	return checkpoint.Reason == "time-cap" && (checkpoint.CheckedFiles > 0 || checkpoint.CheckedFiles == 0 && checkpoint.First != nil) &&
 		checkpoint.Cursor != "" && len(checkpoint.Cursor) <= 256 &&
 		strings.IndexFunc(checkpoint.Cursor, func(r rune) bool {
 			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.')
@@ -99,7 +99,18 @@ func retirementTimeCapWithoutProgress(status retirementStatus) bool {
 	checkpoint := status.VerificationCheckpoint
 	return status.Mode == "shared" && status.State == "ready" &&
 		(status.ContentCheck == "pending" || status.ContentCheck == "unknown") && len(status.Unreadable) == 0 &&
+		len(status.SandboxOnly) == 0 && !readerCheckpointFault(status) &&
 		checkpoint != nil && checkpoint.Reason == "time-cap" && checkpoint.CheckedFiles == 0
+}
+
+func retirementKeepCheckpoint(resume *retirementCheckpoint, reply retirementStatus) retirementVerdict {
+	checkpoint := *resume
+	return retirementVerdict{action: retirementYield, indexPath: reply.IndexPath, checkpoint: &checkpoint}
+}
+
+func retirementTimeCapAt(reply retirementStatus) retirementVerdict {
+	checkpoint := *reply.VerificationCheckpoint
+	return retirementVerdict{action: retirementYield, indexPath: reply.IndexPath, checkpoint: &checkpoint}
 }
 
 type retirementVerificationYield struct {
@@ -280,6 +291,9 @@ func decideRetirementVerdict(request retirementRequest, resume *retirementCheckp
 			}
 			return retirementVerdict{next: request}
 		}
+		if phase == "" && resume != nil && retirementTimeCapWithoutProgress(*local) {
+			return retirementKeepCheckpoint(resume, *local)
+		}
 		return singleRetirementVerdict(request, *local)
 	}
 
@@ -296,6 +310,9 @@ func decideRetirementVerdict(request retirementRequest, resume *retirementCheckp
 	if first.ContentCheck != "sandbox-required" {
 		if len(first.SandboxOnly) != 0 {
 			return retirementPending("the native reader gave a final pass before the in-sandbox reader read its paths", retirementPrivatePaths(first.SandboxOnly))
+		}
+		if resume != nil && retirementTimeCapWithoutProgress(*first) {
+			return retirementKeepCheckpoint(resume, *first)
 		}
 		verdict := singleRetirementVerdict(request, *first)
 		if verdict.action == retirementYield {
@@ -365,6 +382,14 @@ func decideRetirementVerdict(request retirementRequest, resume *retirementCheckp
 		if verdict := sameReading(*local); verdict.action != "" || verdict.restart {
 			return verdict
 		}
+		if retirementTimeCapWithoutProgress(*local) {
+			if phase == retirementPhaseSandbox {
+				return retirementKeepCheckpoint(resume, *local)
+			}
+			if verdict := stopAt(retirementTimeCapAt(*local), retirementPhaseSandbox, ""); verdict.checkpoint.valid() {
+				return verdict
+			}
+		}
 		verdict := retirementReaderVerdict(*local)
 		if verdict.action == retirementYield {
 			return stopAt(verdict, retirementPhaseSandbox, "")
@@ -394,9 +419,13 @@ func decideRetirementVerdict(request retirementRequest, resume *retirementCheckp
 	if verdict := sameReading(*final); verdict.action != "" || verdict.restart {
 		return verdict
 	}
-	if phase == retirementPhaseNativeFinal && retirementTimeCapWithoutProgress(*final) {
-		checkpoint := *resume
-		return retirementVerdict{action: retirementYield, indexPath: final.IndexPath, checkpoint: &checkpoint}
+	if retirementTimeCapWithoutProgress(*final) {
+		if phase == retirementPhaseNativeFinal {
+			return retirementKeepCheckpoint(resume, *final)
+		}
+		if verdict := stopAt(retirementTimeCapAt(*final), retirementPhaseNativeFinal, sandboxVerdict); verdict.checkpoint.valid() {
+			return verdict
+		}
 	}
 	verdict := retirementReaderVerdict(*final)
 	if verdict.action == retirementYield {
