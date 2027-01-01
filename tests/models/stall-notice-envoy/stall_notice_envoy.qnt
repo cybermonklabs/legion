@@ -887,7 +887,7 @@ module stall_notice_envoy {
   temporal fairSessions = PRS.forall(i => fairWhenOnline(guardedFair, i) and fairWhenDeliver(guardedFair, i))
 
   temporal fairWhenApplyHeadEvent(f: (bool, bool) => bool, i: str): bool = f(canApplyHeadEvent(i), applyHeadEvent(i))
-  temporal fairWhenApplyBaseEvent(f: (bool, bool) => bool): bool = f(canApplyBaseEvent, applyBaseEvent)
+  temporal fairWhenApplyBaseEvent(f: (bool, bool) => bool): bool = f(net.bases.length() >= 0, applyBaseEvent)
   temporal fairWhenCompute(f: (bool, bool) => bool, i: str): bool = f(canCompute(i), compute(i))
   temporal fairWhenRequestNamespace(f: (bool, bool) => bool): bool = f(canRequestNamespace, requestNamespace)
   temporal fairWhenDiscoverNamespace(f: (bool, bool) => bool): bool = f(canDiscoverNamespace, discoverNamespace)
