@@ -79,7 +79,9 @@ func MessagePartiesSQL(idExpr string) string {
 func postPartiesSQL(kind, table, answers, addressed, idExpr string) string {
 	post := `post.` + answers + ` as answers, post.author, ` + addressed + ` as addressed`
 	return `(select case when coalesce(cardinality(post_node.parties), 0) = 0
-				or not (select public.dispatch_privacy_active())
+				or not (select (exists (select from public.projects where visibility is distinct from 'public')
+    or exists (select from (select distinct on (project_key) state from public.project_privacy_preparations order by project_key, revision desc) newest
+                where newest.state is distinct from 'cancelled')))
 			then post_node.parties
 			else post_node.parties || array(
 				with recursive above as (
@@ -107,7 +109,9 @@ func postPartiesSQL(kind, table, answers, addressed, idExpr string) string {
 // the id of the conversation's first message. The agent that wrote it reads that message, and stands here without the exemption.
 func ConversationPartiesSQL(rootIDExpr string) string {
 	return `(select case when coalesce(cardinality(root_node.parties), 0) = 0
-				or not (select public.dispatch_privacy_active())
+				or not (select (exists (select from public.projects where visibility is distinct from 'public')
+    or exists (select from (select distinct on (project_key) state from public.project_privacy_preparations order by project_key, revision desc) newest
+                where newest.state is distinct from 'cancelled')))
 			then root_node.parties
 			else root_node.parties || array(
 				select distinct stands.party from messages began
