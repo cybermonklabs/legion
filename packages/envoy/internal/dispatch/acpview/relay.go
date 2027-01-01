@@ -17,7 +17,7 @@ import (
 
 const (
 	answersACP          = "acp"
-	registrationTimeout = time.Second
+	registrationTimeout = 5 * time.Second
 )
 
 // Sessions reads the registration of a live session.
