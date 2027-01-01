@@ -5,7 +5,7 @@ it refuses `runtime: kubernetes` at config load (LEGION-286);
 its sources were deleted on 2026-10-03 (commit `ed00df8b2`, "Legion runs on the Go daemon alone"), so the section names no live directory of its own and is kept for reference until someone removes it
 — except its "Operator configuration" subsection and that subsection's "Network shares", which describe the pods Legion runs today.
 With `runtime: kubernetes`, the daemon runs the tree's root architects and phase workers as one Kubernetes pod per process, on one disk volume per issue tree.
-The controller always remains an interactive tmux pane on the daemon host: `runtime: kubernetes` selects where roots and workers run, never the controller.
+A controller that a person starts remains an interactive tmux pane on the daemon host: for that one `runtime: kubernetes` selects only where roots and workers run.
 Attach with `tmux -L legion-<project> attach -t legion-<project>`.
 LEGION-25 Part B (`legion controller start`, [Operator-launched controller](operator-launched-controller.md#operator-launched-controller)) is unaffected and optional.
 
