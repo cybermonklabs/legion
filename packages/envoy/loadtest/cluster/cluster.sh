@@ -5713,13 +5713,15 @@ copy_fill_counts_check() {
 }
 
 COPY_SETS_LATE_HOURS=30 COPY_SETS_POLL_SECONDS=300
-COPY_SETS_BEGAN="" COPY_SETS_DUE=0 COPY_SETS_NEXT=0 COPY_SETS_SAID=0 COPY_SETS_OLD=0
-COPY_SETS_SED='s/^.*\(replica [0-9]* took .*\)$/\1/p; s/^.*\(step .* ended in [0-9.]* s\)$/\1/p'
+COPY_SETS_BEGAN="" COPY_SETS_DUE=0 COPY_SETS_NEXT=0 COPY_SETS_SAID=0 COPY_SETS_OLD=0 COPY_SETS_STOP=0
+COPY_SETS_SED='s/^.*\(replica [0-9]* took .*\)$/\1/p; s/^.*\(step .* ended in [0-9.]* s\)$/\1/p; s/^.*\(the [0-9]* index builds left and .*\)$/\1/p'
 
 # copy_sets_say: the multiply's log stays in the runner until the multiply ends, a day on a large copy, and whoever
 # reads the Job's log alone must see each set and each step of a minute or more as it ends, and that the sets are late.
+# The multiply never stops for the forecast of its index builds, so the newest one is said beside the time at which
+# prepare stops the multiply: whoever reads it decides.
 copy_sets_say() {
-  local lines line seconds i late="" last="" left=""
+  local lines line seconds i late="" last="" left="" forecast="" over
   (($(now) >= COPY_SETS_NEXT)) || return 0
   COPY_SETS_NEXT=$(($(now) + COPY_SETS_POLL_SECONDS))
   mapfile -t lines < <(kube_read exec "$RUNNER_POD" -c runner -- sed -n "$COPY_SETS_SED" /work/logs/copy-multiply.log 2>/dev/null)
@@ -5729,12 +5731,23 @@ copy_sets_say() {
       last=$line seconds=${line% s}
       seconds=${seconds##* }
       ((${seconds%.*} >= 60)) || continue
+    elif [[ $line == the\ * ]]; then
+      ((i < COPY_SETS_SAID)) || forecast=$line
+      continue
     else
       late+="${late:+; }${line%%;*}" left=${line#*; }
     fi
     ((i < COPY_SETS_SAID)) || note "copy: $line"
   done
   COPY_SETS_SAID=${#lines[@]}
+  if [ -n "$forecast" ]; then
+    note "copy: $forecast"
+    if [[ $forecast =~ \ built\ at\ about\ ([0-9-]+T[0-9:]+Z), ]]; then
+      over=$(($(date -u -d "${BASH_REMATCH[1]}" +%s) - COPY_SETS_STOP))
+      ((over <= 0)) ||
+        note "!!!!! copy: THE INDEXES ARE BUILT TOO LATE: at about ${BASH_REMATCH[1]}, but prepare stops the multiply at $(hold_at "$COPY_SETS_STOP"), $((over / 3600)).$((over % 3600 / 360)) hours before that; the instance is deleted at ${OPT[delete-after]}"
+    fi
+  fi
   if [ -n "$late" ] && [ -z "$last" ] && ((COPY_SETS_OLD == 0)); then
     COPY_SETS_OLD=1
     note "copy: the multiply's log holds no line 'step ... ended in ... s', so its program is older than that form: only whole sets are said here"
@@ -5896,7 +5909,7 @@ copy_run() {
   [ -z "$COPY_DEADLOCK_INSTANCE" ] || scratch_deadlock "$COPY_DEADLOCK_INSTANCE" 10s
   started=$(utc_ms)
   bound=$(copy_step_bound) || exit 1
-  COPY_SETS_DUE=0 COPY_SETS_NEXT=0 COPY_SETS_SAID=0
+  COPY_SETS_DUE=0 COPY_SETS_NEXT=0 COPY_SETS_SAID=0 COPY_SETS_STOP=$(($(now) + bound))
   if [ "$CMD" = prepare ]; then
     COPY_SETS_BEGAN=$(state .restore.build_started_at)
     COPY_SETS_DUE=$(($(date -u -d "$COPY_SETS_BEGAN" +%s) + COPY_SETS_LATE_HOURS * 3600))
@@ -5905,6 +5918,7 @@ copy_run() {
     "$(copy_multiply_script copy-multiply "$(copy_multiple_flags)" "$private" "$COPY_DIR" "$source_flags$write_targets$COPY_MULTIPLY_FLAGS")" "$delete_words"
   sets=$(sed -n "$COPY_SETS_SED" "$RUN_DIR/logs/copy-multiply.log" | awk '
     /^step / { print $(NF - 1) "\t" $0 >"/dev/stderr"; next }
+    /^the / { next }
     { sub(/;.*/, ""); printf "%s%s", sep, $0; sep = "; " }' 2>"$RUN_DIR/logs/copy-steps.tsv") || sets=""
   [ -z "$sets" ] || note "copy: every set of the copy is written: $sets$(sort -rn -- "$RUN_DIR/logs/copy-steps.tsv" | awk -F '\t' 'NR <= 20 { printf "%s%s", NR == 1 ? "; the longest steps: " : "; ", $2 }')"
   copy_step multiply "$started"

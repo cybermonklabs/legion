@@ -312,6 +312,8 @@ If its meaning-graph build reaches five minutes before that time, preparation st
 After each replica of the copy's own multiply, `loadgen copy` posts the time at which the multiply will end.
 It stops there where that time leaves less than `-after-multiply` (10 hours, for prepare's later steps) and the hours that the copy's runs take before its delete time.
 `-index-allowance` (15 hours) is what that forecast adds for the multiply's own steps after the last replica.
+Before each index build but the first ones, `loadgen copy` logs when the builds left will end, and stops for none.
+`prepare` repeats the newest of these lines, with a line that begins with `!!!!!` where that time is after its own stop of the multiply.
 The campaign refuses a `-run-life` that ends before a shape's planned steps do.
 For a run that `run-job` starts by hand, start its `end-run` Job with it.
 With `run-job --own-names`, output-file frames use the Job's name, which `job-files-fetch -run` takes; the generated run ID still labels the workloads for teardown.
