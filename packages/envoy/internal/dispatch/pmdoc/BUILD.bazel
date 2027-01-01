@@ -117,6 +117,7 @@ go_library(
         "manifest.go",
         "manifest_testhooks.go",
         "mark_identity.go",
+        "mark_ranges.go",
         "markers.go",
         "marks.go",
         "marks_order.go",

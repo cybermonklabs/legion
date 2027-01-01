@@ -878,13 +878,12 @@ type changedAskRig struct {
 	lockWaited     int
 }
 
-func (r *changedAskRig) settleUnderABusyCopyLock(t *testing.T, document string) {
+func settleUnderABusyCopyLock(t *testing.T, service *Service, document string) (waited bool) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	editAsPeer(t, r.service, document, appendUnidentifiedBlocks(t, "Closing note.\n"))
-	awaitRoomAppends(t, r.service, document, "reach persistence", r.service.waitForPendingUpdates)
-	awaitRoomAppends(t, r.service, document, "become durable", r.service.waitForDurableAppends)
-	holder, err := r.service.store.Pool.Begin(ctx)
+	awaitRoomAppends(t, service, document, "reach persistence", service.waitForPendingUpdates)
+	awaitRoomAppends(t, service, document, "become durable", service.waitForDurableAppends)
+	holder, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the copy lock's holder: %v", err)
 	}
@@ -895,23 +894,22 @@ func (r *changedAskRig) settleUnderABusyCopyLock(t *testing.T, document string) 
 	settled := make(chan struct{})
 	go func() {
 		defer close(settled)
-		settleNow(r.service, document)
+		settleNow(service, document)
 	}()
-	if testwait.Until(t, "the settlement to end or to wait for the copy lock", func() (waits, reached bool) {
+	waited = testwait.Until(t, "the settlement to end or to wait for the copy lock", func() (waits, reached bool) {
 		select {
 		case <-settled:
 			return false, true
 		default:
 		}
-		waits = lockWaits(t, ctx, r.service.store, copyLockWait) > 0
+		waits = lockWaits(t, ctx, service.store, copyLockWait) > 0
 		return waits, waits
-	}) {
-		r.lockWaited++
-	}
+	})
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release DOC's copy lock: %v", err)
 	}
 	testwait.Receive(t, "the settlement to end", settled)
+	return waited
 }
 
 func newChangedAskRig(t *testing.T) *changedAskRig {
@@ -1081,7 +1079,7 @@ func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string)
 	if err := r.service.store.Pool.QueryRow(context.Background(), "select coalesce(max(id), 0) from events").Scan(&since); err != nil {
 		t.Fatalf("read the last event before the settlement: %v", err)
 	}
-	judge := func(when string, service *Service) {
+	judge := func(when string, service *Service, again bool) {
 		judged := &judgedChange{
 			decided: states[0], left: states[len(states)-1], states: states,
 			settled: readChanged(persistedProofTree(t, service.store, document), answered, nil),
@@ -1090,7 +1088,7 @@ func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string)
 		}
 		judged.rows, judged.published = r.commentRows(t, document, since)
 		judged.judge(openAsksOf(t, service, document))
-		if !strings.HasPrefix(when, "once") {
+		if !again {
 			for what := range judged.reached {
 				r.reached[what]++
 				if made.lockBusy {
@@ -1107,7 +1105,7 @@ func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string)
 			faults = append(faults, when+": "+fault)
 		}
 		for limit, example := range judged.limits {
-			if !strings.HasPrefix(when, "once") {
+			if !again {
 				r.limited[limit]++
 			}
 			if _, known := r.limits[limit]; !known {
@@ -1116,14 +1114,17 @@ func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string)
 		}
 	}
 	if made.lockBusy {
-		r.settleUnderABusyCopyLock(t, document)
+		editAsPeer(t, r.service, document, appendUnidentifiedBlocks(t, "Closing note.\n"))
+		if settleUnderABusyCopyLock(t, r.service, document) {
+			r.lockWaited++
+		}
 	} else {
 		settleCurrentGeneration(t, r.service, document)
 	}
-	judge("after the settlement", r.service)
+	judge("after the settlement", r.service, false)
 	typeWord(newRoomPeer(t, r.again, document, 2, typist, nil), "Closing words.", "words", "lines")
 	settleCurrentGeneration(t, r.again, document)
-	judge("once the room is loaded again", r.again)
+	judge("once the room is loaded again", r.again, true)
 	return faults
 }
 

@@ -19,10 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const twoPlacesText = "A blue sky.\n\nIntro.\n\nA blue sky.\n\nOther.\n\nTail.\n"
@@ -558,29 +556,6 @@ func TestAPagesFirstEditDoesNotWaitForTheCloseOfItsOwnRoom(t *testing.T) {
 	})
 }
 
-func settleWhileTheCopyLockIsBusy(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	holder, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the copy lock's holder: %v", err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := advisorystore.LockProjectCopies("DOC").Exec(ctx, holder); err != nil {
-		t.Fatalf("take DOC's copy lock: %v", err)
-	}
-	settled := make(chan error, 1)
-	go func() {
-		settleNow(service, artifactID)
-		settled <- nil
-	}()
-	waitForLockWait(t, ctx, service.store, copyLockWait, settled)
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release DOC's copy lock: %v", err)
-	}
-	testwait.Receive(t, "the settlement to end", settled)
-}
-
 func TestASettlementThatRunsAgainKeepsThePlacesItDecided(t *testing.T) {
 	t.Parallel()
 	const asking = "\n:::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
@@ -614,7 +589,9 @@ func TestASettlementThatRunsAgainKeepsThePlacesItDecided(t *testing.T) {
 			settleCurrentGeneration(t, service, d.artifactID)
 			d.peerEdits(t, row.edit, func(_ *testing.T, tree *pmdoc.Node) { tree.Children = tree.Children[:len(tree.Children)-1] })
 
-			settleWhileTheCopyLockIsBusy(t, service, d.artifactID)
+			if !settleUnderABusyCopyLock(t, service, d.artifactID) {
+				t.Fatal("the settlement ended without a wait for the copy lock")
+			}
 
 			d.require(t, row.want)
 		})
@@ -663,7 +640,9 @@ func TestACommentOnADecidedOptionThatComesBackKeepsItsRow(t *testing.T) {
 				tree.Children = tree.Children[:len(tree.Children)-1]
 			})
 			if row.busy {
-				settleWhileTheCopyLockIsBusy(t, service, d.artifactID)
+				if !settleUnderABusyCopyLock(t, service, d.artifactID) {
+					t.Fatal("the settlement ended without a wait for the copy lock")
+				}
 			} else {
 				settleCurrentGeneration(t, service, d.artifactID)
 			}

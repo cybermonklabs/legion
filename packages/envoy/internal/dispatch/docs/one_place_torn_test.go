@@ -262,7 +262,9 @@ func TestTornWordsAreWholeAgainAfterAWriteThatLeftTheirQuoteAlone(t *testing.T) 
 		}},
 		{"the copy lock is busy", asking, func(t *testing.T, d *onePlaceDocument) {
 			d.peerEdits(t, cutBlock(6, new(*pmdoc.Node)), cutBlock(2, new(*pmdoc.Node)))
-			settleWhileTheCopyLockIsBusy(t, d.service, d.artifactID)
+			if !settleUnderABusyCopyLock(t, d.service, d.artifactID) {
+				t.Fatal("the settlement ended without a wait for the copy lock")
+			}
 		}},
 		{"a release that does not know the part writes the quote", "", func(t *testing.T, d *onePlaceDocument) {
 			onPage(changeWords(1, "blue", "azure"))(t, d)

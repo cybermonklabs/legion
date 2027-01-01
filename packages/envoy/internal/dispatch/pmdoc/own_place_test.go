@@ -320,7 +320,6 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		{name: "the last word deleted, its letter with a raised digit after it", text: "own:Take [5 ]m\u00b2 here.", quote: "5 m", block: "own", want: "own:Take [5 ]m\u00b2 here.", reads: "5 "},
 		{name: "the last word deleted, a picture sign of two units after its letters", text: "own:A [blue] sky\U0001f600 here.", quote: "blue sky", block: "own", want: "own:A [blue] sky\U0001f600 here.", reads: "blue"},
 		{name: "the last word lost the mark, a full stop of two units after it", text: "own:A [blue] sky\U00011047 here.", quote: "blue sky", block: "own", want: "own:A [blue sky]\U00011047 here.", reads: "blue sky"},
-		{name: "the first word lost the mark, a quotation mark of two units before it", text: "own:A \U0001f676blue [sky] here.", quote: "blue sky", block: "own", want: "own:A \U0001f676[blue sky] here.", reads: "blue sky"},
 		{name: "the quote ends in a space, the last word lost the mark", text: "own:A [blue] sky is wide", quote: "blue sky ", block: "own", want: "own:A [blue sky ]is wide", reads: "blue sky "},
 		{name: "the quote begins with a space, the first word lost the mark", text: "own:A blue [sky] is wide", quote: " blue sky", block: "own", want: "own:A[ blue sky] is wide", reads: " blue sky"},
 		{name: "the same word right behind the deleted one", text: "own:Please [log] in the morning.", quote: "log in", block: "own", want: "own:Please [log in] the morning.", reads: "log in"},

@@ -153,6 +153,28 @@ func TestAnAcceptTakesTheWholePhraseWhicheverWordLostTheMark(t *testing.T) {
 	}
 }
 
+type acceptAfterDeletion struct {
+	name, text, quote, deleted, left string
+	kind                             onePlaceKind
+}
+
+func (row acceptAfterDeletion) run(t *testing.T, service *Service) {
+	t.Helper()
+	for _, settled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("%s, settled before the accept %t", row.name, settled), func(t *testing.T) {
+			d := newOnePlaceDocument(t, service, row.text, row.quote, row.kind)
+			d.peerEdits(t, deleteWords(1, row.deleted))
+			if settled {
+				d.settle(t)
+			}
+			if err := d.accept(model.Actor{Kind: "user", ID: "bob"}); err != nil {
+				t.Fatalf("accept %s: %v", row.kind.name, err)
+			}
+			d.requireDrawnUntilSettled(t, "after the accept", row.left)
+		})
+	}
+}
+
 func TestNoWordsOfTheNextParagraphAreTheComments(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
@@ -165,19 +187,7 @@ func TestNoWordsOfTheNextParagraphAreTheComments(t *testing.T) {
 		{onePlaceReplace, "Intro. | A green | skyline report. | Tail."},
 		{onePlaceDelete, "Intro. | A  | skyline report. | Tail."},
 	} {
-		for _, settled := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, settled before the accept %t", kind.name, settled), func(t *testing.T) {
-				d := newOnePlaceDocument(t, service, text, "blue sky", kind.onePlaceKind)
-				d.peerEdits(t, deleteWords(1, " sky"))
-				if settled {
-					d.settle(t)
-				}
-				if err := d.accept(bob); err != nil {
-					t.Fatalf("accept %s: %v", kind.name, err)
-				}
-				d.requireDrawnUntilSettled(t, "after the accept", kind.left)
-			})
-		}
+		acceptAfterDeletion{kind.name, text, "blue sky", " sky", kind.left, kind.onePlaceKind}.run(t, service)
 	}
 	t.Run("comments and asks", func(t *testing.T) {
 		d := newOnePlaceDocument(t, service, text, "blue sky", onePlaceOpenComment, onePlaceOpenAsk)
@@ -199,7 +209,6 @@ func TestNoWordsOfTheNextParagraphAreTheComments(t *testing.T) {
 func TestAnAcceptCutsNoWordInTwo(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
-	bob := model.Actor{Kind: "user", ID: "bob"}
 	const text = "Intro.\n\nA blue sky skyline.\n\nTail.\n"
 	for _, kind := range []struct {
 		onePlaceKind
@@ -208,19 +217,7 @@ func TestAnAcceptCutsNoWordInTwo(t *testing.T) {
 		{onePlaceReplace, "Intro. | A green skyline. | Tail."},
 		{onePlaceDelete, "Intro. | A  skyline. | Tail."},
 	} {
-		for _, settled := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, settled before the accept %t", kind.name, settled), func(t *testing.T) {
-				d := newOnePlaceDocument(t, service, text, "blue sky", kind.onePlaceKind)
-				d.peerEdits(t, deleteWords(1, " sky"))
-				if settled {
-					d.settle(t)
-				}
-				if err := d.accept(bob); err != nil {
-					t.Fatalf("accept %s: %v", kind.name, err)
-				}
-				d.requireDrawnUntilSettled(t, "after the accept", kind.left)
-			})
-		}
+		acceptAfterDeletion{kind.name, text, "blue sky", " sky", kind.left, kind.onePlaceKind}.run(t, service)
 	}
 	t.Run("comments and asks", func(t *testing.T) {
 		d := newOnePlaceDocument(t, service, text, "blue sky", onePlaceOpenComment, onePlaceOpenAsk)
@@ -234,19 +231,7 @@ func TestAnAcceptCutsNoWordInTwo(t *testing.T) {
 		{"a raised digit after the letter", "Take 5 m m\u00b2 here.", "5 m", "m ", "Take m\u00b2 here."},
 		{"a hard line break before the word", "A blue sky\\\nsky is grey.", "blue sky", " sky", "A ⏎sky is grey."},
 	} {
-		for _, settled := range []bool{false, true} {
-			t.Run(fmt.Sprintf("a deletion beside %s, settled before the accept %t", row.name, settled), func(t *testing.T) {
-				d := newOnePlaceDocument(t, service, "Intro.\n\n"+row.line+"\n\nTail.\n", row.quote, onePlaceDelete)
-				d.peerEdits(t, deleteWords(1, row.deleted))
-				if settled {
-					d.settle(t)
-				}
-				if err := d.accept(bob); err != nil {
-					t.Fatalf("accept the delete: %v", err)
-				}
-				d.requireDrawnUntilSettled(t, "after the accept", "Intro. | "+row.left+" | Tail.")
-			})
-		}
+		acceptAfterDeletion{"a deletion beside " + row.name, "Intro.\n\n" + row.line + "\n\nTail.\n", row.quote, row.deleted, "Intro. | " + row.left + " | Tail.", onePlaceDelete}.run(t, service)
 	}
 }
 
