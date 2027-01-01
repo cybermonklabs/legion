@@ -24,10 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -169,7 +171,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 			return parameter.In == "header" && parameter.Name == contracts.IdempotencyKeyHeader && parameter.Required
 		})
 		if !mounted || !requiredKey {
-			t.Fatalf("%s must be mounted with a required Idempotency-Key header", reportWriteRow)
+			t.Fatalf("%s must be mounted with a required Idempotency-Key header", callerfixture.ReportWriteRow)
 		}
 		oldPath := strings.TrimPrefix(apitest.LatestReportReadRow, "GET ")
 		if _, mounted := operations[oldPath]["put"]; mounted {
@@ -342,7 +344,7 @@ func readThroughPrivateCache(handler http.Handler, held *[]privateHTTPAnswer, re
 			continue
 		}
 		matches := true
-		for _, line := range answer.header.Values("Vary") {
+		for _, line := range answer.Header.Values("Vary") {
 			for field := range strings.SplitSeq(line, ",") {
 				field = strings.TrimSpace(field)
 				if field == "*" || !slices.Equal(answer.request.Values(field), request.Header.Values(field)) {
@@ -358,7 +360,7 @@ func readThroughPrivateCache(handler http.Handler, held *[]privateHTTPAnswer, re
 	response := httptest.NewRecorder()
 	if previous != nil {
 		fresh, revalidate := false, false
-		for _, line := range previous.header.Values("Cache-Control") {
+		for _, line := range previous.Header.Values("Cache-Control") {
 			for directive := range strings.SplitSeq(line, ",") {
 				name, value, _ := strings.Cut(directive, "=")
 				switch strings.ToLower(strings.TrimSpace(name)) {
@@ -371,19 +373,19 @@ func readThroughPrivateCache(handler http.Handler, held *[]privateHTTPAnswer, re
 			}
 		}
 		if fresh && !revalidate {
-			maps.Copy(response.Header(), previous.header.Clone())
+			maps.Copy(response.Header(), previous.Header.Clone())
 			response.WriteHeader(http.StatusOK)
 			_, _ = response.Write(previous.body)
 			return response, 0
 		}
-		if tag := previous.header.Get("ETag"); tag != "" {
+		if tag := previous.Header.Get("ETag"); tag != "" {
 			request.Header.Set("If-None-Match", tag)
 		}
 	}
 	handler.ServeHTTP(response, request)
 	status := response.Code
 	if status == http.StatusNotModified && previous != nil {
-		header := previous.header.Clone()
+		header := previous.Header.Clone()
 		maps.Copy(header, response.Header())
 		response = httptest.NewRecorder()
 		maps.Copy(response.Header(), header)
@@ -459,9 +461,9 @@ func TestPrivateHTTPCachesKeepEachRequestsCallerOnFilesAndOpenAPI(t *testing.T) 
 			}
 			for index, login := range []string{"alice", "bob"} {
 				if signIn == "cookie" {
-					credentials[index+1].header.Set("Cookie", cookies[login].String())
+					credentials[index+1].Header.Set("Cookie", cookies[login].String())
 				} else {
-					credentials[index+1].header.Set(identity.UserHeader, login)
+					credentials[index+1].Header.Set(identity.UserHeader, login)
 				}
 			}
 			for _, path := range []string{
@@ -475,7 +477,7 @@ func TestPrivateHTTPCachesKeepEachRequestsCallerOnFilesAndOpenAPI(t *testing.T) 
 					for _, index := range []int{0, 3, 4, 1, 2, 0, 3, 4, 1, 2} {
 						credential := credentials[index]
 						request := httptest.NewRequest(http.MethodGet, path, nil)
-						request.Header = credential.header.Clone()
+						request.Header = credential.Header.Clone()
 						response, _ := readThroughPrivateCache(handler, &held, request)
 						wantStatus := http.StatusOK
 						if index == 0 && path != requestkit.OpenAPIV2Path {
@@ -574,7 +576,7 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 			}
 			var reads []cachedPublicRead
 			for _, route := range api.ServerRoutesForTest(served) {
-				if route.Method != http.MethodGet || route.Caller.Kind != core.CallerNoneForTest {
+				if route.Method != http.MethodGet || route.Caller.Kind != routing.CallerNone {
 					continue
 				}
 				t.Run(route.Pattern+" anonymous", func(t *testing.T) {
