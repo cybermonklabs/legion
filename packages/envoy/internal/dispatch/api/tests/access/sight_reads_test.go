@@ -30,7 +30,7 @@ func (w *sightWalk) refusals(route core.ApiRouteForTest) {
 		}
 		for _, reader := range w.some(w.restricted, w.outsider) {
 			rule := answersEveryBrowserItsRule(route)
-			if !rule && !sightWalkWant(route, reader.login, w.world.hiddenPrivate()) {
+			if !rule && !sightWalkWant(route, reader.login, true) {
 				continue
 			}
 			w.judge.searches(reader.who, call.Target)
@@ -107,7 +107,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 					requests = append(requests, func() { one.hiddenAgent = w.read(w.hiddenAgent, route, call, headers) })
 				}
 				for at, reader := range readers {
-					if one.atHidden && reader.login != "" && (answersEveryBrowserItsRule(route) || sightWalkWant(route, reader.login, w.world.hiddenPrivate())) {
+					if one.atHidden && reader.login != "" && (answersEveryBrowserItsRule(route) || sightWalkWant(route, reader.login, true)) {
 						continue
 					}
 					requests = append(requests, func() { one.answers[at] = w.read(reader, route, call, headers) })

@@ -1,20 +1,2 @@
 # route	field	reader	the issue that repairs it: what a limited member, whom HIDDEN's list does not name, still gets of HIDDEN while no project is private
-*	an agent's title	*	INFRA-10019
-PATCH /api/v1/comments/{id}	write_recipients.items[].id	limited	INFRA-10021
-PATCH /api/v2/comments/{id}	write_recipients.items[].id	limited	INFRA-10021
-POST /api/v1/asks/{id}/decline	write_recipients.items[].id	limited	INFRA-10021
-POST /api/v1/asks/{id}/decline	write_recipients.items[].id	limited-agent	INFRA-10021
-POST /api/v1/asks/{id}/resolve	write_recipients.items[].id	limited	INFRA-10021
-POST /api/v1/asks/{id}/resolve	write_recipients.items[].id	limited-agent	INFRA-10021
-POST /api/v1/comments/{id}/reopen	write_recipients.items[].id	limited	INFRA-10021
-POST /api/v1/comments/{id}/resolve	write_recipients.items[].id	limited	INFRA-10021
-POST /api/v1/issues/{key}/claim	write_recipients.items[].id	limited	INFRA-10021
-POST /api/v1/issues/{key}/claim	write_recipients.items[].id	limited-agent	INFRA-10021
-POST /api/v1/issues/{key}/comments	write_recipients.items[].id	limited	INFRA-10021
-POST /api/v2/issues/{key}/comments	write_recipients.items[].id	limited	INFRA-10021
-PUT /api/v2/asks/{id}/state	write_recipients.items[].id	limited	INFRA-10021
-PUT /api/v2/asks/{id}/state	write_recipients.items[].id	limited-agent	INFRA-10021
-PUT /api/v2/comments/{id}/body	write_recipients.items[].id	limited	INFRA-10021
-PUT /api/v2/comments/{id}/state	write_recipients.items[].id	limited	INFRA-10021
-PUT /api/v2/issues/{key}/claim	write_recipients.items[].id	limited	INFRA-10021
-PUT /api/v2/issues/{key}/claim	write_recipients.items[].id	limited-agent	INFRA-10021
+*	an agent's title, folder or machine	*	INFRA-10019

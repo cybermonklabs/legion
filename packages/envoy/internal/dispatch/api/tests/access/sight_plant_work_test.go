@@ -100,8 +100,8 @@ func (p sightPlanter) plantAgentsPriority() {
 		return
 	}
 	title := "A priority that an agent wrote." + p.f.PlantOf(sightPriorityKind, sightPriorityWord, "the title of a strategic priority that an agent at work in HIDDEN wrote", "priority_nodes")
-	p.wrote("a priority that an agent at work in HIDDEN wrote", p.f.ServeAgent(p.t, testserver.TourCaller{Token: session, Broker: caller}, http.MethodPost, "/api/v1/priorities",
-		map[string]any{"id": "a-priority-an-agent-wrote", "title": title, "actor": map[string]any{"kind": "session", "id": session}}, uuid.NewString()), http.StatusCreated)
+	p.wrote("a priority that an agent at work in HIDDEN wrote", p.f.ServeAgent(p.t, testserver.TourCaller{Token: session, Broker: caller}, http.MethodPost, "/api/v2/priorities",
+		map[string]any{"id": "a-priority-an-agent-wrote", "title": title}, uuid.NewString()), http.StatusCreated)
 }
 
 func (p sightPlanter) plantDefinitions() {

@@ -135,8 +135,20 @@ func (w *sightWalk) admit() {
 	w.f.Rig.Handler = w.overseer
 	if w.world == sightWhilePublic {
 		w.admitLimited()
-		return
+	} else {
+		w.admitUnlisted()
 	}
+	var admitted []string
+	for _, caller := range w.some(w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing) {
+		admitted = append(admitted, caller.who)
+	}
+	if want := w.world.readers(); !slices.Equal(admitted, want) {
+		w.t.Fatalf("the walk admits %q, want each reader of its world, %q", admitted, want)
+	}
+}
+
+func (w *sightWalk) admitUnlisted() {
+	w.t.Helper()
 	noList := testserver.NewBrokerCaller(w.t)
 	answer := apitest.PersonScopedTokenAnswer(noList.Jkt)
 	answer.Person, answer.Session = apitest.SightControl, "session-of-control-no-list"
@@ -168,7 +180,6 @@ func (w *sightWalk) admit() {
 	w.token = sightCaller{who: sightTokenReader, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, apitest.SightControl, model.ScopePerson)}
 }
 
-// some leaves out the readers that the walk's world does not have.
 func (w *sightWalk) some(callers ...sightCaller) []sightCaller {
 	return slices.DeleteFunc(callers, func(caller sightCaller) bool { return caller.who == "" })
 }

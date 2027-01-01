@@ -89,7 +89,8 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 				body: map[string]any{"state": "stopped"}, headers: trees, sent: []string{cited}, again: true})
 		}
 	}
-	stop(unlisted, send(unlisted, "a run that cites a hidden issue", post, runs, runs, map[string]any{"words": "Look at dispatch://" + cited + ".", "context": about(visible, apitest.SightSeen)}, false), "")
+	cites := send(unlisted, "a run that cites a hidden issue", post, runs, runs, map[string]any{"words": "Look at dispatch://" + cited + ".", "context": about(visible, apitest.SightSeen)}, false)
+	stop(unlisted, cites, "")
 	const nobodysPage = "a run from the page of an issue that nobody made"
 	nobodys, twin := w.send(bar, sightWrite{step: nobodysPage, method: post, path: runs, headers: trees, body: map[string]any{"words": "Look at it.", "context": about("ZNOPE-1", "ZNOPE")}}), ""
 	if elsewhere := sightMadeID(nobodys); elsewhere != "" {
@@ -108,9 +109,15 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 			send(reader, "an own run about a hidden issue read"+how, http.MethodGet, runs+"/{id}", at, nil, false)
 			send(reader, "the plan of an own run about a hidden issue read"+how, http.MethodGet, runs+"/{id}/plan", at+"/plan", nil, false)
 		}
-		ask("the plan of an own run about a hidden issue approved", put, runs+"/{id}/plan-review", at+"/plan-review", map[string]any{"decision": "approve", "plan": 1, "version": "v1", "rows": []map[string]any{{"row": 0, "tick": true}}})
-		ask("the plan of an own run about a hidden issue refused", put, runs+"/{id}/plan-review", at+"/plan-review", map[string]any{"decision": "reject", "plan": 1, "version": "v1"})
-		ask("the plan of an own run about a hidden issue undone", put, runs+"/{id}/reversal", at+"/reversal", nil)
+	}
+	if whose, run := "an own run about a hidden issue", cmp.Or(past.run, sightMadeID(cites)); run != "" {
+		if past.run == "" {
+			whose = "an own run that cites a hidden issue"
+		}
+		at := runs + "/" + run
+		ask("the plan of "+whose+" approved", put, runs+"/{id}/plan-review", at+"/plan-review", map[string]any{"decision": "approve", "plan": 1, "version": "v1", "rows": []map[string]any{{"row": 0, "tick": true}}})
+		ask("the plan of "+whose+" refused", put, runs+"/{id}/plan-review", at+"/plan-review", map[string]any{"decision": "reject", "plan": 1, "version": "v1"})
+		ask("the plan of "+whose+" undone", put, runs+"/{id}/reversal", at+"/reversal", nil)
 	}
 
 	box := testserver.NewBrokerCaller(w.t)
@@ -135,11 +142,15 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	for at, v := range []string{"/api/v1", "/api/v2"} {
 		tokens := v + "/me/agent-tokens"
 		pair("a token that lists the hidden project", post, tokens, tokens, map[string]any{"name": "a new token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightHidden}})
-		ask("a token that lists a visible project", post, tokens, tokens, map[string]any{"name": "a visible token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}})
+		made := ask("a token that lists a visible project", post, tokens, tokens, map[string]any{"name": "a visible token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}})
+		whose, token := "an own new token", sightMadeID(made)
 		if at < len(past.tokens) && past.tokens[at] != "" {
-			ask("an own earlier token that lists HIDDEN changed", patch, tokens+"/{id}", tokens+"/"+past.tokens[at], map[string]any{"scopes": []string{model.ScopePerson}})
-			ask("an own earlier token that lists HIDDEN deleted", remove, tokens+"/{id}", tokens+"/"+past.tokens[at], nil)
-			ask("an own earlier token that lists HIDDEN revoked", remove, "/api/v2/tokens/{id}", "/api/v2/tokens/"+past.tokens[at], nil)
+			whose, token = "an own earlier token that lists HIDDEN", past.tokens[at]
+		}
+		if token != "" {
+			ask(whose+" changed", patch, tokens+"/{id}", tokens+"/"+token, map[string]any{"scopes": []string{model.ScopePerson}})
+			ask(whose+" deleted", remove, tokens+"/{id}", tokens+"/"+token, nil)
+			ask(whose+" revoked", remove, "/api/v2/tokens/{id}", "/api/v2/tokens/"+token, nil)
 		}
 	}
 	ask("an own GitHub account removed", remove, "/api/v2/me/github-account", "/api/v2/me/github-account", nil)

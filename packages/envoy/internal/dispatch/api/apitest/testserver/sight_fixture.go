@@ -65,11 +65,15 @@ func (f *SightFixture) Plant(word, what, where string) string {
 }
 
 func (f *SightFixture) PlantOf(kind, word, what, where string) string {
+	f.IsOf(kind, word)
+	return f.Plant(word, what, where)
+}
+
+func (f *SightFixture) IsOf(kind string, words ...string) {
 	if f.kinds == nil {
 		f.kinds = map[string][]string{}
 	}
-	f.kinds[kind] = append(f.kinds[kind], word)
-	return f.Plant(word, what, where)
+	f.kinds[kind] = append(f.kinds[kind], words...)
 }
 
 // HiddenAgents is each hidden agent of the fixture. OfKind leaves out of its agents those that did nothing on a visible thing.

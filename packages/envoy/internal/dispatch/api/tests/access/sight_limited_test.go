@@ -4,7 +4,7 @@ package access_test
 
 import (
 	"net/http"
-	"regexp"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -114,6 +114,13 @@ func (world sightWorld) tests() []func(*testing.T) {
 	}
 }
 
+func (world sightWorld) readers() []string {
+	if world == sightWhilePrivate {
+		return []string{sightMember, sightHiddenAgentReader, sightOutsiderReader, sightRestrictedReader, sightAgentReader, sightNoListReader, sightTokenReader, sightSharedReader, sightUnseeingReader}
+	}
+	return []string{sightMember, sightHiddenAgentReader, sightLimitedReader, sightLimitedAgentReader, sightLimitedNoListReader, sightLimitedTokenReader, sightLimitedUnseeingReader}
+}
+
 func (world sightWorld) fixture(t *testing.T, rig *testserver.BrokerTokenRig, seed func(*testserver.SightFixture)) *testserver.SightFixture {
 	t.Helper()
 	if world == sightWhilePrivate {
@@ -121,8 +128,6 @@ func (world sightWorld) fixture(t *testing.T, rig *testserver.BrokerTokenRig, se
 	}
 	return testserver.SightFixtureWhilePublicOn(t, rig, seed)
 }
-
-func (world sightWorld) hiddenPrivate() bool { return world == sightWhilePrivate }
 
 // agentsPerson is the person for whom the agents among the readers work.
 func (world sightWorld) agentsPerson() string {
@@ -153,94 +158,45 @@ func (world sightWorld) knownFile() (string, []string) {
 	return limitedKnownRowsFile, []string{"route", "field", "reader", "the issue that repairs it"}
 }
 
-// sightLimitedKinds are the kinds of decided entry that pass for a limited member
-// (dispatch://INFRA-7181/comment/aa4daf14-7aa3-4787-910e-1904f0e87f7e). A person's name and a
-// repository's rows are decided for readers who see people and repositories that a limited member
-// never gets.
 var sightLimitedKinds = []string{"agent", "collaborator", sightItemKind, sightCountedKind}
 
-// lets says whether a decided entry of the kind passes for the world's readers.
-func (world sightWorld) lets(kind string) bool {
-	return world == sightWhilePrivate || slices.Contains(sightLimitedKinds, kind)
+const limitedDecidedFile = "testdata/limited_decided.tsv"
+
+func (world sightWorld) decided(t *testing.T) []sightDecided {
+	t.Helper()
+	decided := readSightDecided(t, sightDecidedFile)
+	if world == sightWhilePrivate {
+		return decided
+	}
+	decided = slices.DeleteFunc(decided, func(one sightDecided) bool { return !slices.Contains(sightLimitedKinds, one.kind) })
+	return append(decided, readSightDecided(t, limitedDecidedFile)...)
 }
 
-// sightAgentTitleKind is the one entry of limitedKnownRowsFile that stands for a form rather than a
-// row: "*<TAB>an agent's title<TAB>*<TAB>issue" lists every agent's title that a reader of the world
-// gets, wherever it stands (sightIsAgentTitle). A part whose member gets an agent's title while no
-// reader of it does fails, so the entry goes once nothing needs it.
-const sightAgentTitleKind = "an agent's title"
-
-var (
-	sightAgentTitleField = regexp.MustCompile(`(^|\.)origin\.session_title$|^(agents|followers)\[\]\.title$`)
-	// sightNamedAgentTitle is the words that name an agent by its id, which may be blank, and its
-	// title: in a refused claim, and in why a delivery to the agent failed.
-	sightNamedAgentTitle = regexp.MustCompile(`session \S* \([^)]*planted\w+\) (claimed|does not advertise)`)
-	sightDeliveryError   = regexp.MustCompile(`(^|\.)deliveries\[\]\.(error|resolve_error)$`)
-	// sightSessionTitle is the whole of a session title that a hidden agent carried when it acted.
-	sightSessionTitle = regexp.MustCompile(`"An agent at work planted\w+"`)
+const (
+	sightAgentWordKind  = "an agent's title, folder or machine"
+	sightAgentWordAt    = "GET /api/v2/issues/{key}/comments"
+	sightTypedAgentKind = "a typed agent"
 )
 
-// sightIsAgentTitle says whether a row shows an agent's title: an origin's session_title, the title
-// in a list of agents, collaborators or followers, the title of the session that an event's payload
-// names, or the words of a refused claim or of a failed delivery, which name the agent with its title.
-func sightIsAgentTitle(route, field, evidence string) bool {
-	if strings.HasPrefix(field, "(") {
-		_, field, _ = strings.Cut(field, ") ")
+var sightAgentWords = []string{
+	"planted05sessiontitle", "planted05sessionfolder", "planted05sessionmachine",
+	"planted17sessiontitle", "planted17sessionfolder", "planted17sessionmachine",
+	"planted70folder", "planted70machine",
+	"planted90sessiontitle", "planted90sessionfolder", "planted90sessionmachine",
+	"planted125title", "planted125folder", "planted125machine",
+	sightActorTitle, "planted126title",
+}
+
+func (j *sightJudge) typesAgentAlone(call apitest.SightCall) bool {
+	address, _, _ := strings.Cut(call.Target, " (")
+	if plain, err := url.QueryUnescape(address); err == nil {
+		address = plain
 	}
-	switch {
-	case sightAgentTitleField.MatchString(field):
-		return true
-	case field == "items[].title":
-		return strings.HasSuffix(route, "/collaborators")
-	case field == "error" || field == "detail":
-		return strings.HasSuffix(route, "/claim") && sightNamedAgentTitle.MatchString(evidence)
-	case sightDeliveryError.MatchString(field):
-		return sightNamedAgentTitle.MatchString(evidence)
-	case strings.HasSuffix(field, "payload.title"):
-		return strings.HasSuffix(route, "/events") && sightSessionTitle.MatchString(evidence)
+	rest := address
+	for _, agent := range j.f.HiddenAgents() {
+		rest = apitest.WithoutEcho(rest, agent)
 	}
-	return false
-}
-
-// sightAgentTitleWord says whether a planted word is the title of an agent's session.
-func sightAgentTitleWord(planted testserver.SightPlanted) bool {
-	return strings.Contains(planted.What, "session title") || strings.Contains(planted.What, "title of the") && strings.Contains(planted.What, "session")
-}
-
-// sightLimitedAgentIDs are the rows where a reader of the world gets an agent's id, which is of the
-// kind agent, in a field that sight_decided.tsv does not name because no reader of the private
-// world gets it there (dispatch://INFRA-7181, the architect's answer of 2027-01-01 05:57Z).
-var sightLimitedAgentIDs = map[string][]string{
-	"GET /api/v1/issues/{key}/events": {"[].payload.ask_sessions[]"},
-	"GET /api/v2/issues/{key}/events": {"items[].payload.ask_sessions[]"},
-	"GET /api/v1/settings/new-issue":  {"session"},
-	"GET /api/v2/settings/new-issue":  {"session"},
-}
-
-// sightLimitedSourceless are the routes that answer a limited member as a project without an
-// architecture source: what comes from a repository is open to no limited member.
-var sightLimitedSourceless = []string{
-	"POST /api/v1/projects/{key}/architecture-source/sync",
-	"POST /api/v1/projects/{key}/architecture-sources/sync",
-	"POST /api/v2/projects/{key}/architecture-syncs",
-}
-
-// letsLimited says whether a row that a reader of the world where no project is private gets stands
-// as the architect of INFRA-7181 let it: an agent's id (sightLimitedAgentIDs); a refusal of the kind
-// of sightLimitedSourceless; and a 403 in place of the answer at a made-up agent, at an id that the
-// caller typed, which tells only that an agent exists to somebody who already holds its id.
-func (world sightWorld) letsLimited(route, field, evidence string) bool {
-	switch {
-	case world == sightWhilePrivate:
-		return false
-	case slices.Contains(sightLimitedAgentIDs[route], field):
-		return true
-	case field == "(status 404 SOURCE_NOT_FOUND)":
-		return slices.Contains(sightLimitedSourceless, route)
-	}
-	_, target, _ := strings.Cut(evidence, "\t")
-	typed := strings.Contains(target, "session-of-") || strings.Contains(target, sightAskedByOutsider) || sightID.MatchString(target)
-	return strings.HasPrefix(field, "(tells) status 403, not ") && typed
+	return rest != address && !slices.ContainsFunc(j.markers, func(marker string) bool { return marker != "" && strings.Contains(rest, marker) })
 }
 
 // admitLimited gives the readers of the world where no project is private: the limited member

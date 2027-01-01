@@ -153,7 +153,7 @@ class DroppedRequiredTest(RequiredFixture):
     def test_a_change_of_the_api_selects_each_part_of_the_sight_walk(self):
         api = 'packages/envoy/internal/dispatch/api'
         access = api + '/tests/access'
-        names = [f'sight_walk_{part}_test' for part in range(1, 13)]
+        names = [f'{world}_walk_{part}_test' for world in ('sight', 'limited') for part in range(1, 13)]
         parts = sorted(f'//{access}:{name}' for name in names)
         probes = {
             f'{api}/graph/route_api_v2_references+get.go': parts,

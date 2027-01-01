@@ -44,36 +44,35 @@ func (l sightLeak) asked() string {
 func (l sightLeak) String() string { return l.route + "\t" + l.field + "\t" + l.reader }
 
 type sightJudge struct {
-	t         *testing.T
-	f         *testserver.SightFixture
-	world     sightWorld
-	place     string
-	markers   []string
-	witnesses []string
-	known     map[sightLeak]bool
-	found     map[sightLeak]string
-	asked     map[string]map[string]bool
-	seen      map[string]map[string]bool
-	kinds     map[string]map[string]bool
-	proving   map[string]bool
-	shown     map[string]map[string]bool
-	searching sync.Mutex
-	searched  map[string]map[string]bool
-	steps     map[string]string
-	own       map[string]map[string]bool
-	echoed    map[string]bool
-	strict    bool
-	decided   []sightDecided
-	let       map[sightDecided]map[string]bool
-	// titles is whether the known file lists sightAgentTitleKind.
-	titles bool
+	t          *testing.T
+	f          *testserver.SightFixture
+	world      sightWorld
+	place      string
+	markers    []string
+	witnesses  []string
+	known      map[sightLeak]bool
+	found      map[sightLeak]string
+	asked      map[string]map[string]bool
+	seen       map[string]map[string]bool
+	kinds      map[string]map[string]bool
+	proving    map[string]bool
+	shown      map[string]map[string]bool
+	searching  sync.Mutex
+	searched   map[string]map[string]bool
+	steps      map[string]string
+	own        map[string]map[string]bool
+	echoed     map[string]bool
+	strict     bool
+	decided    []sightDecided
+	let        map[sightDecided]map[string]bool
+	agentWords []string
 }
 
 func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *sightJudge {
 	t.Helper()
 	j := &sightJudge{t: t, f: f, world: world, markers: f.HiddenMarkers(), known: map[sightLeak]bool{}, found: map[sightLeak]string{},
 		asked: map[string]map[string]bool{}, seen: map[string]map[string]bool{}, kinds: map[string]map[string]bool{}, proving: map[string]bool{}, shown: map[string]map[string]bool{}, searched: map[string]map[string]bool{}, steps: map[string]string{},
-		own: map[string]map[string]bool{}, echoed: map[string]bool{}, strict: sightStrict(t), decided: readSightDecided(t), let: map[sightDecided]map[string]bool{}}
+		own: map[string]map[string]bool{}, echoed: map[string]bool{}, strict: sightStrict(t), decided: world.decided(t), let: map[sightDecided]map[string]bool{}}
 	j.witnesses = slices.DeleteFunc(slices.Clone(j.markers), func(marker string) bool { return marker == apitest.SightHidden })
 	file, cells := world.knownFile()
 	lines, err := os.ReadFile(file)
@@ -89,10 +88,10 @@ func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *
 			t.Fatalf("%s:%d holds %d cells, want %s: %q", file, at+1, len(held), strings.Join(cells, ", "), line)
 		}
 		switch {
-		case held[0] == "*" && world != sightWhilePrivate && held[1] == sightAgentTitleKind && held[2] == "*":
-			j.titles = true
+		case held[0] == "*" && world != sightWhilePrivate && held[1] == sightAgentWordKind && held[2] == "*":
+			j.agentWords = append(f.OfKind(sightAgentWordKind), sightAgentWords...)
 		case held[0] == "*":
-			t.Fatalf("%s:%d stands for no form that the walk knows, want %q: %q", file, at+1, "*\t"+sightAgentTitleKind+"\t*", line)
+			t.Fatalf("%s:%d stands for no form that the walk knows, want %q: %q", file, at+1, "*\t"+sightAgentWordKind+"\t*", line)
 		default:
 			j.known[sightLeak{held[0], held[1], held[2]}] = true
 		}
@@ -188,13 +187,10 @@ func noteSight(into map[string]map[string]bool, name, value string) {
 func (j *sightJudge) leak(route core.ApiRouteForTest, field, reader, evidence string) {
 	leak := sightLeak{sightRouteName(route), j.place + field, reader}
 	for _, kind := range sightTellingKinds {
-		if one := (sightDecided{kind, leak.route, leak.field}); slices.Contains(j.decided, one) && j.world.lets(kind) {
+		if one := (sightDecided{kind, leak.route, leak.field}); slices.Contains(j.decided, one) {
 			j.lets(one, reader)
 			return
 		}
-	}
-	if j.world.letsLimited(leak.route, leak.field, evidence) {
-		return
 	}
 	if held, found := j.found[leak]; !found || !strings.HasPrefix(held, "planted") && strings.HasPrefix(evidence, "planted") {
 		j.found[leak] = evidence
@@ -335,7 +331,12 @@ func (j *sightJudge) bare(response *httptest.ResponseRecorder) string {
 func (j *sightJudge) tells(route core.ApiRouteForTest, reader string, call apitest.SightCall, response, nobodys *httptest.ResponseRecorder) {
 	j.t.Helper()
 	if response.Code != nobodys.Code {
-		j.leak(route, fmt.Sprintf("(tells) status %d, not %d", response.Code, nobodys.Code), reader, "as at a made-up name\t"+call.Target)
+		field := fmt.Sprintf("(tells) status %d, not %d", response.Code, nobodys.Code)
+		if j.world == sightWhilePublic && response.Code == http.StatusForbidden && j.typesAgentAlone(call) {
+			j.lets(sightDecided{sightTypedAgentKind, sightRouteName(route), j.place + field}, reader)
+			return
+		}
+		j.leak(route, field, reader, "as at a made-up name\t"+call.Target)
 		return
 	}
 	here, there := sightFlat(j.bare(response)), sightFlat(j.bare(nobodys))
@@ -431,13 +432,10 @@ func (j *sightJudge) words(part int, mine map[string]bool) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(planted)) {
 		home, named := sightShownAt[name]
-		// The hidden agent answers a direct message by somebody who does not see HIDDEN, whom the
-		// world where no project is private does not hold beside its limited readers, who may not send it.
-		if j.world != sightWhilePrivate && name == sightDirectAnswer {
+		if _, nobody := sightNotWhilePublic[name]; nobody && j.world == sightWhilePublic {
 			continue
 		}
 		if reason, never := sightNeverShown[name]; never {
-			// What no route shows of a private project, its member neither, a public HIDDEN shows.
 			for _, route := range slices.Sorted(maps.Keys(j.shown)) {
 				if j.world == sightWhilePrivate && j.shown[route][planted[name]] {
 					j.t.Errorf("%q stands in sightNeverShown (%s), yet %s shows it to the member", name, reason, route)
@@ -494,41 +492,12 @@ func (j *sightJudge) leaks() []string { return j.finds("LEAK", j.strict) }
 func (j *sightJudge) finds(word string, known bool) []string {
 	var finds []string
 	for leak, evidence := range j.found {
-		if known || !j.known[leak] && !j.titled(leak, evidence) {
+		if known || !j.known[leak] {
 			finds = append(finds, word+"\t"+leak.String()+"\t"+evidence)
 		}
 	}
 	slices.Sort(finds)
 	return finds
-}
-
-// titled says whether the known file lists the form of an agent's title and the row shows one.
-func (j *sightJudge) titled(leak sightLeak, evidence string) bool {
-	return j.titles && sightIsAgentTitle(leak.route, leak.field, evidence)
-}
-
-// titlesUnneeded names the form of an agent's title where the known file lists it, the member of
-// this part gets an agent's title, and no reader of the part gets one.
-func (j *sightJudge) titlesUnneeded() bool {
-	if !j.titles {
-		return false
-	}
-	for leak, evidence := range j.found {
-		if j.titled(leak, evidence) {
-			return false
-		}
-	}
-	for _, planted := range j.f.Planted {
-		if !sightAgentTitleWord(planted) {
-			continue
-		}
-		for _, held := range j.shown {
-			if held[planted.Word] {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (j *sightJudge) report(routes map[string]core.ApiRouteForTest) {
@@ -581,8 +550,10 @@ func (j *sightJudge) report(routes map[string]core.ApiRouteForTest) {
 		file, _ := j.world.knownFile()
 		j.t.Errorf("%s lists %d rows that are right now, so take them out:\n%s", file, len(gone), strings.Join(gone, "\n"))
 	}
-	if j.titlesUnneeded() {
+	shown := slices.ContainsFunc(slices.Collect(maps.Keys(j.let)), func(one sightDecided) bool { return one.kind == sightAgentWordKind && one.route == sightAgentWordAt })
+	if len(j.agentWords) > 0 && !j.strict && len(j.asked[sightAgentWordAt]) > 0 && !shown {
 		file, _ := j.world.knownFile()
-		j.t.Errorf("%s lists %q, yet the member of this part gets an agent's title and none of its readers does, so take it out", file, sightAgentTitleKind)
+		j.t.Errorf("%s shows no reader an agent's title, folder or machine any more: let sightAgentWordAt name another route of the KNOWN lines that the parts print, or take %q out of %s where no part prints one",
+			sightAgentWordAt, sightAgentWordKind, file)
 	}
 }

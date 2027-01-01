@@ -197,6 +197,10 @@ var sightShownAt = map[string]string{
 	"the repository of HIDDEN's architecture and specs":           "GET /api/v1/events/log",
 }
 
+var sightNotWhilePublic = map[string]string{
+	sightDirectAnswer: "the hidden agent answers a direct message by somebody who does not see HIDDEN, and while no project is private only limited members do not, who may not send one",
+}
+
 var sightNeverShown = map[string]string{
 	"planted46outsiderword": "the outsider alone reads the words they looked up; the seeds hold that they do while HIDDEN is public",
 	"planted111stage":       "the board shows nobody a stage of a private project, its member neither, and says so in its note",
