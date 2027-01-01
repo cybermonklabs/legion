@@ -338,7 +338,11 @@ const LATER_REPLY = "Monday it is.";
 async function seedInboxItems(seeded: Seeded): Promise<{ readonly approval: string }> {
   await createComment(seeded.key, { body: LATER_REPLY, reply_to: seeded.later }, asSession());
   const requested = withOpenedAsk(
-    await requestApproval(seeded.planId, { summary: "The plan of the rollout." }, asSession())
+    await requestApproval(
+      seeded.specId,
+      { summary: "The rollout as the spec says it." },
+      asSession()
+    )
   );
   return { approval: requested.ask.id };
 }
@@ -365,7 +369,7 @@ test("with nothing stored the Inbox's o opens the document at the item for a dec
   const seeded = await seed();
   const { approval } = await seedInboxItems(seeded);
   const spec = buildIssuePath({ key: seeded.key, kind: "spec" });
-  const planPage = buildIssuePath({ key: seeded.key, kind: "artifact", slug: seeded.planSlug });
+  const specWords = "Paragraph 12 of the spec";
 
   await pressOInInbox(page, seeded.far);
   await expectLandedAt(
@@ -385,11 +389,11 @@ test("with nothing stored the Inbox's o opens the document at the item for a dec
         const url = new URL(page.url());
         return `${url.pathname}?ask=${url.searchParams.get("ask")}`;
       },
-      { message: `the Inbox's o on the plan's approval at ${width} px` }
+      { message: `the Inbox's o on the spec's approval at ${width} px` }
     )
-    .toBe(`${planPage}?ask=${approval}`);
-  await expect(documentEditor(page), "the plan is the written document drawn").toContainText(
-    PLAN_WORDS
+    .toBe(`${spec}?ask=${approval}`);
+  await expect(documentEditor(page), "the spec is the written document drawn").toContainText(
+    specWords
   );
 });
 
