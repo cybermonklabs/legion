@@ -221,7 +221,7 @@ make_project() {
 tree() {
   project="D${stamp}$(printf '%02d' "$number")"
   make_project "$project"
-  send POST "/api/v1/issues" "$(jq -cn --arg t "Document delete: $row" --arg p "$project" \
+  send POST "/api/v2/issues" "$(jq -cn --arg t "Document delete: $row" --arg p "$project" \
     --argjson w "$(writer)" '{project: $p, title: $t, spec: ("The spec of " + $t + ".\n"), force: true, actor: $w}')"
   want_status 201 "$row" "create the issue of $row"
   key="$(jq -er '.key' "$work/body")" || fail "$row" "create the issue of $row" "no key: $(body)"
@@ -229,7 +229,7 @@ tree() {
 }
 
 set_status() {
-  request person PATCH "/api/v1/issues/$key" "$(jq -cn --arg s "$1" '{status: $s}')"
+  request person PATCH "/api/v2/issues/$key" "$(jq -cn --arg s "$1" '{status: $s}')"
   want_status 200 "$row" "$2"
   pass "$row" "$2"
 }
@@ -965,10 +965,7 @@ walk_reaching() {
       '{body: "A comment the walk anchors.", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
   route "PATCH /api/v1/asks/{id} of its block ask" agent PATCH "/api/v1/asks/$ask" \
     "$(jq -cn --argjson w "$w" '{question: "Which store keeps the walk'"'"'s records, reworded?", actor: $w}')"
-  route "POST /api/v1/asks/{id}/rewrites of its block ask" person POST "/api/v1/asks/$ask/rewrites"
   route "POST /api/v2/asks/{id}/rewrites of its block ask" person POST "/api/v2/asks/$ask/rewrites"
-  route "POST /api/v1/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
-    "/api/v1/asks/$anchored_ask/rewrites"
   route "POST /api/v2/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
     "/api/v2/asks/$anchored_ask/rewrites"
   for version in v1 v2; do

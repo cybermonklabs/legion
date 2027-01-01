@@ -92,7 +92,7 @@ const READS: Readonly<Record<string, unknown>> = {
   "/api/v1/whoami": WHOAMI_NO_CUT,
   "/api/v1/issues/DSP-1/events": [],
   "/api/v1/issues/DSP-1/references": { members: [], truncated: false },
-  "/api/v2/issues/DSP-1/coverage": {
+  "/api/v1/issues/DSP-1/coverage": {
     issue: "DSP-1",
     spec_artifact_id: null,
     has_plan: false,
@@ -109,9 +109,9 @@ function dispatchAnswer(call: FakeDispatchCall): Response {
   if (call.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
     return Response.json(READ_ONLY_REFUSAL, { status: 403 });
   }
-  if (call.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
+  if (call.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
     return Response.json(
-      routeAnswer("POST /api/v1/issues/{key}/messages", {
+      routeAnswer("POST /api/v2/issues/{key}/messages", {
         id: "message-1",
         issue_key: "DSP-1",
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },

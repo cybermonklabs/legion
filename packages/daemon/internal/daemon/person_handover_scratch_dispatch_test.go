@@ -413,9 +413,9 @@ func newProjectRigOn(t *testing.T, scratch *scratchDispatch, natsURL, project, r
 
 func scratchProject(t *testing.T, baseURL, project, repository string) {
 	t.Helper()
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A person's handover " + project}, nil)
-	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
-		map[string]any{"repo": repository}, nil)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "A person's handover " + project}, nil)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/projects/"+project,
+		map[string]any{"default_repository": repository}, nil)
 }
 
 func (r *personHandoverRig) boot() {

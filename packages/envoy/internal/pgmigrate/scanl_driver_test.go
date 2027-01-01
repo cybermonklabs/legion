@@ -13,8 +13,8 @@ import (
 	"testing"
 )
 
-func lexSQLReference(text string, standardConformingStrings bool, emit func(sqlToken), hooks *lexHooks) int {
-	l := &lexer{text: text, standardConformingStrings: standardConformingStrings, emit: emit, failAt: -1, hooks: hooks}
+func lexSQLReference(text string, standardConformingStrings bool, emit func(sqlToken)) int {
+	l := &lexer{text: text, standardConformingStrings: standardConformingStrings, emit: emit, failAt: -1}
 	for l.pos < len(text) {
 		if l.state == lexXQS {
 			if n := matchQuotecontinue(l, l.pos); n > 0 {
@@ -173,8 +173,8 @@ func driverTexts(t *testing.T) (texts []driverText, migrations, statements, alph
 
 func driverDisagreement(text string, standardConformingStrings bool) string {
 	var fast, reference []sqlToken
-	fastFailure := lexSQL(text, standardConformingStrings, func(token sqlToken) { fast = append(fast, token) }, nil)
-	referenceFailure := lexSQLReference(text, standardConformingStrings, func(token sqlToken) { reference = append(reference, token) }, nil)
+	fastFailure := lexSQL(text, standardConformingStrings, func(token sqlToken) { fast = append(fast, token) })
+	referenceFailure := lexSQLReference(text, standardConformingStrings, func(token sqlToken) { reference = append(reference, token) })
 	for i := range max(len(fast), len(reference)) {
 		if i >= len(fast) || i >= len(reference) || fast[i] != reference[i] {
 			return fmt.Sprintf("token %d is %s, and the reference driver reads %s", i, tokenAt(text, fast, i), tokenAt(text, reference, i))
@@ -293,3 +293,7 @@ func firstByteMiss(text string, standardConformingStrings bool) string {
 	}
 	return ""
 }
+
+func (r lexRule) match(l *lexer, i int) int { return r.matcher.match(l, i) }
+
+func (r lexRule) act(l *lexer, i, n int) { r.action.act(l, i, n) }

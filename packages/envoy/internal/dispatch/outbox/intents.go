@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/poolguard"
@@ -76,8 +77,8 @@ func intentRole(intent model.DeliveryIntent) string {
 }
 
 // intentKey is the ordering destination key of intent: the addressee's agent subject for a
-// session target, or the resolved holder's agent subject for a role target (falling back to the
-// role topic when no holder is named).
+// session target, or the resolved holder's agent subject for a role target (falling back to the old
+// form of the role's topic, which names no project, when no holder is named).
 func intentKey(intent model.DeliveryIntent, roleHolder string) string {
 	if role := intentRole(intent); role != "" {
 		if roleHolder != "" {
@@ -247,10 +248,17 @@ func intervalOf(bound time.Duration) string {
 // An event's intents map is populated for every event_id that has at least one delivery_intents
 // row (pending or settled), so an event with none is one of a build that wrote no intents, or one
 // that names nobody.
-func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, found *lookups) error {
+//
+// It also reads which intents had a try whose answer nobody knows (eventIntent.answerLost). One that a
+// stopped process left looks in its row as one that is on its way. So the batch reads this before
+// its own tries, and an intent that relaying holds, which the intent pass sends now, counts as it was
+// before that send.
+func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingIntents, eventIDs []int64, found *lookups) error {
 	if len(eventIDs) == 0 {
 		return nil
 	}
+	sending := map[string]model.DeliveryIntent{}
+	relaying.addTo(sending)
 	rows, err := db.Query(ctx, `
 		select `+intentSelectColumns+`,
 		       (`+newerPendingIntentSQL+` or `+overtakenIntentOf("d")+`) as left_to_later, `+intentPastBoundOf("d")+` as past_bound,
@@ -280,7 +288,21 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 			laterRelease: laterRelease,
 		})
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	relaying.addTo(sending)
+	for _, id := range eventIDs {
+		for index := range found.eventIntents[id] {
+			one := &found.eventIntents[id][index]
+			before, sent := sending[one.intent.ID]
+			if !sent {
+				before = one.intent
+			}
+			one.answerLost = before.State == model.IntentPending && rolesend.EarlierCause(before) == rolesend.UnconfirmedCause
+		}
+	}
+	return nil
 }
 
 // eventIntent is one delivery_intents row loaded for an event in a batch, with whether a later
@@ -289,6 +311,9 @@ type eventIntent struct {
 	intent       model.DeliveryIntent
 	leftToLater  bool
 	laterRelease bool
+	// answerLost is whether a try before this read may have arrived: its answer was lost, or the
+	// process stopped before it recorded one.
+	answerLost bool
 }
 
 // intentPassWorkers bounds how many lanes the intent pass relays side by side: concurrentBatches,

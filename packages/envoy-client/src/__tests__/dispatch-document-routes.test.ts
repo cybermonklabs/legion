@@ -335,6 +335,14 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
   };
   const rename = (dispatch: DispatchClient) =>
     dispatch.renameArtifact("runbook-3", { name: "guide.md", actor });
+  const message = (dispatch: DispatchClient) =>
+    dispatch.message("DSP-1", { body: "It shipped.", actor });
+  const corrections = {
+    "an edit of a message": (dispatch: DispatchClient) =>
+      dispatch.editMessage("message-1", { body: "It ships at noon.", actor }),
+    "a delete of a message": (dispatch: DispatchClient) =>
+      dispatch.deleteMessage("message-1", actor),
+  };
   const refusals: (readonly [
     string,
     (dispatch: DispatchClient) => Promise<unknown>,
@@ -386,6 +394,38 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       "ISSUE_NOT_FOUND: issue not found",
     ],
     [
+      "a message on no issue",
+      message,
+      [404, "ISSUE_NOT_FOUND", "no issue DSP-1"],
+      "NOT_FOUND: not found",
+    ],
+    [
+      "a message on no issue in the words that stay",
+      message,
+      [404, "ISSUE_NOT_FOUND", "issue not found"],
+      "ISSUE_NOT_FOUND: issue not found",
+    ],
+    ...Object.entries(corrections).flatMap(([name, call]) => [
+      [
+        `${name} that is not there`,
+        call,
+        [404, "MESSAGE_NOT_FOUND", "no message has the id message-1"],
+        "NOT_FOUND: not found",
+      ] as const,
+      [
+        `${name} that is not there, whose words stay`,
+        call,
+        [404, "MESSAGE_NOT_FOUND", "message not found"],
+        "NOT_FOUND: message not found",
+      ] as const,
+      [
+        `${name} that is deleted, whose words are the same`,
+        call,
+        [409, "POST_DELETED", "this message is deleted"],
+        "POST_DELETED: this message is deleted",
+      ] as const,
+    ]),
+    [
       "a lens",
       (dispatch) =>
         dispatch.invokeLens("DSP-1", { kind: "pre-mortem", on: "dispatch://DSP-1/spec", actor }),
@@ -434,21 +474,53 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
     expect(await refusalOf(call(client()))).toBe(printed);
   });
 
-  test("so is the refusal of a retry after an answer that was lost, which keeps its path and its key", async () => {
-    answers.push((request) => {
-      if (request.method === "GET") return undefined;
-      return routes("PATCH ").length === 1
-        ? new Response("<html>502</html>", {
-            status: 502,
-            headers: { "Content-Type": "text/html" },
-          })
-        : problemAnswer(409, { code: "RUN_REPORT_CONFLICT", error: "the plan moved" });
-    });
+  test.each([
+    [
+      "a rename",
+      rename,
+      "PATCH /api/v2/artifacts/runbook-3",
+      [409, "RUN_REPORT_CONFLICT", "the plan moved"],
+      "STATE_STALE: the plan moved",
+    ],
+    [
+      "a message on no issue",
+      message,
+      "POST /api/v2/issues/DSP-1/messages",
+      [404, "ISSUE_NOT_FOUND", "no issue DSP-1"],
+      "NOT_FOUND: not found",
+    ],
+    [
+      "an edit of a message that is not there",
+      corrections["an edit of a message"],
+      "PATCH /api/v2/messages/message-1",
+      [404, "MESSAGE_NOT_FOUND", "message not found"],
+      "NOT_FOUND: message not found",
+    ],
+    [
+      "a delete of a message that is not there",
+      corrections["a delete of a message"],
+      "DELETE /api/v2/messages/message-1",
+      [404, "MESSAGE_NOT_FOUND", "no message has the id message-1"],
+      "NOT_FOUND: not found",
+    ],
+  ] as const)(
+    "so is the refusal of a retry after an answer that was lost, which keeps its path and its key: %s",
+    async (_name, call, route, [status, code, error], printed) => {
+      answers.push((request) => {
+        if (request.method === "GET") return undefined;
+        return routes(route).length === 1
+          ? new Response("<html>502</html>", {
+              status: 502,
+              headers: { "Content-Type": "text/html" },
+            })
+          : problemAnswer(status, { code, error });
+      });
 
-    expect(await refusalOf(rename(client()))).toBe(
-      "DispatchWriteUnsettledError: STATE_STALE: the plan moved (the last of 2 attempts), and an earlier attempt of the write may have reached Dispatch, so it may or may not have taken effect. Dispatch finishes an attempt it received whatever this command does, so read the write back before you send it again: a new command sends it under a new key."
-    );
-    expect(routes("PATCH ")).toEqual(Array(2).fill("PATCH /api/v2/artifacts/runbook-3"));
-    expect(new Set(sent.map(({ key }) => key)).size).toBe(1);
-  });
+      expect(await refusalOf(call(client()))).toBe(
+        `DispatchWriteUnsettledError: ${printed} (the last of 2 attempts), and an earlier attempt of the write may have reached Dispatch, so it may or may not have taken effect. Dispatch finishes an attempt it received whatever this command does, so read the write back before you send it again: a new command sends it under a new key.`
+      );
+      expect(sent.map((request) => request.route)).toEqual([route, route]);
+      expect(new Set(sent.map(({ key }) => key)).size).toBe(1);
+    }
+  );
 });

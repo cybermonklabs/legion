@@ -647,25 +647,53 @@ func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
 	for _, row := range []struct {
-		name, natsMemory, memory, goMemLimit string
+		name, natsMemory, memory, goMemLimit, claimSize string
+		diskSizeGb                                      *int
 	}{
-		{"default natsMemory", "", "5Gi", "4096MiB"},
-		{"natsMemory 4.5Gi", "4.5Gi", "4.5Gi", "3686MiB"},
+		{"default natsMemory", "", "5Gi", "4096MiB", "53Gi", nil},
+		{"natsMemory 4.5Gi", "4.5Gi", "4.5Gi", "3686MiB", "53Gi", nil},
+		{"preallocated disk", "", "5Gi", "4096MiB", "90Gi", pulumi.IntRef(90)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
 			args.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
+			args.DiskSizeGb = row.diskSizeGb
 			if row.natsMemory != "" {
 				args.NatsMemory = pulumi.StringRef(row.natsMemory)
 			}
 			want := wantChartValues(t, s.AuthConf)
 			want["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"] = map[string]any{
-				"pvc": map[string]any{"size": "53Gi"}, "maxSize": "47Gi",
+				"pvc": map[string]any{"size": row.claimSize}, "maxSize": "47Gi",
 			}
 			want["container"].(map[string]any)["resources"] = appResources("1", row.memory)
 			want["container"].(map[string]any)["env"] = map[string]any{"GOMEMLIMIT": row.goMemLimit}
 			podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = "47Gi"
 			require.Equal(t, want, chartValues(t, runClusteredHub(t, args)))
+		})
+	}
+}
+
+func TestClusteredNatsHubChartValuesKeepTheClaimWhenStoreGrows(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		storeGb   int
+		wantStore string
+	}{
+		{"existing quota", 47, "47Gi"},
+		{"increased quota", 74, "74Gi"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := clusteredArgs()
+			args.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
+			args.DiskSizeGb = pulumi.IntRef(90)
+			args.MaxFileStoreGb = pulumi.IntRef(row.storeGb)
+
+			values := chartValues(t, runClusteredHub(t, args))
+			fileStore := dig(t, values, "config", "jetstream", "fileStore")
+			require.Equal(t, "90Gi", dig(t, fileStore, "pvc", "size"))
+			require.Equal(t, row.wantStore, dig(t, fileStore, "maxSize"))
+			require.Equal(t, row.wantStore, podAnnotations(values)["envoy-infra.sjawhar.dev/max-file-store"])
 		})
 	}
 }
@@ -830,7 +858,7 @@ func TestClusteredNatsHubStaticPublishDenyChangesAuthConfAndRollsThePods(t *test
 func TestClusteredNatsHubProtectsTheStatefulSetAlone(t *testing.T) {
 	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())
-	require.Len(t, m.One(t, chartType).RPC.GetTransforms(), 1)
+	require.Len(t, m.One(t, chartType).RPC.GetTransforms(), 2)
 
 	props := pulumi.Map{"metadata": pulumi.Map{"name": pulumi.String("envoy-nats")}}
 	got := gcp.ProtectClusteredHubStatefulSet(context.Background(), &pulumi.ResourceTransformArgs{
@@ -948,33 +976,6 @@ func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 			}},
 		},
 	}, r.Inputs.Mappable())
-}
-
-func TestClusteredNatsHubWaitingItemsMetricsWiring(t *testing.T) {
-	t.Parallel()
-	args := clusteredArgs()
-	args.WaitingItemsMetricsImage = "example.invalid/envoy@sha256:" + strings.Repeat("3", 64)
-	m := runClusteredHub(t, args)
-	values := chartValues(t, m)
-	patches := dig(t, values, "podTemplate", "patch").([]any)
-	require.Len(t, patches, 1)
-	require.Equal(t, "add", dig(t, patches[0], "op"))
-	require.Equal(t, "/spec/containers/-", dig(t, patches[0], "path"))
-	container := dig(t, patches[0], "value").(map[string]any)
-	require.Equal(t, args.WaitingItemsMetricsImage, container["image"])
-	require.Equal(t, []any{"/usr/local/bin/envoy-infra"}, container["command"])
-	require.Equal(t, []any{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--account", "$G", "--listen", ":7778"}, container["args"])
-	require.Equal(t, appResources("25m", "64Mi"), container["resources"])
-	require.Equal(t, []any{map[string]any{"name": "waiting-metrics", "containerPort": 7778.0}}, container["ports"])
-	require.NotContains(t, container, "env")
-	require.NotContains(t, container, "volumeMounts")
-	monitor := m.Named(t, podMonitoringType, "envoy-nats").Inputs.Mappable()
-	endpoints := dig(t, monitor, "spec", "endpoints").([]any)
-	require.Len(t, endpoints, 2)
-	require.Equal(t, map[string]any{"port": "waiting-metrics", "interval": "30s"}, endpoints[1])
-	rules := clusteredPolicyRules(t, m)
-	require.Contains(t, rules, namespaceRule(7778, "gmp-system", "gke-gmp-system"))
-	require.Contains(t, rules, namespaceRule(7777, "gmp-system", "gke-gmp-system"))
 }
 
 // The hub registers its chart only from values the JetStream domain rule passes

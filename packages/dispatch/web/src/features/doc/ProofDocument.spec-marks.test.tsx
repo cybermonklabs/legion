@@ -182,7 +182,7 @@ function stubReads(readVersion: number | null, decisionsRead: IssueDecisions = d
   };
 }
 
-test("the Spec tab marks stale and changed blocks through the editor, names the changed sections, then records the version it shows", async () => {
+test("the Spec view marks stale and changed blocks through the editor, names the changed sections, then records the version it shows", async () => {
   jest.useFakeTimers();
   const reads = stubReads(2);
   const { editors, sync, view } = renderProofDocument({
@@ -228,7 +228,7 @@ test("the Spec tab marks stale and changed blocks through the editor, names the 
   }
 });
 
-test("with no read version the Spec tab shows no line and marks no changed block, and still records its read", async () => {
+test("with no read version the Spec view shows no line and marks no changed block, and still records its read", async () => {
   const reads = stubReads(null);
   const { editors, sync, view } = renderProofDocument({
     document: spec,

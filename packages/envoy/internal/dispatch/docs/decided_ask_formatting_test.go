@@ -217,6 +217,43 @@ func TestAnAnsweredAskGetsBackWhatTypingTook(t *testing.T) {
 	}
 }
 
+// A paragraph that comes back brings the link around its picture, whether or not the document holds
+// another linked picture by then. An option that still has its decided words stays as it stands,
+// also where somebody took the link off its picture.
+func TestAnAnsweredAskGetsALinkedPictureBackWithItsLink(t *testing.T) {
+	t.Parallel()
+	const (
+		platformMap = "![the platform map](https://trains.example/map.png)"
+		yard        = "![the yard](https://trains.example/yard.png)"
+		linkedYard  = "[" + yard + "](https://trains.example/yard)"
+	)
+	markdown := strings.NewReplacer(platformMap, "["+platformMap+"](https://trains.example/platforms)", "Leaves at six.", "Leaves at six: "+linkedYard).Replace(parcelsDocument)
+	withoutTheMap := func(ask *pmdoc.Node) { ask.Children = slices.Delete(ask.Children, 1, 2) }
+	for name, test := range map[string]struct {
+		change func(ask *pmdoc.Node)
+		stands string
+	}{
+		"the document holds no other": {
+			change: func(ask *pmdoc.Node) {
+				unlinked, _ := pmdoc.WithoutImageLinks(ask)
+				ask.Children = unlinked.Children
+				withoutTheMap(ask)
+			},
+			stands: yard,
+		},
+		"the document holds another": {change: withoutTheMap, stands: linkedYard},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, document, _ := answeredParcelsIn(t, markdown)
+			want := storedAsk(t, service, document)
+			want.markdown = strings.Replace(want.markdown, linkedYard, test.stands, 1)
+			onAsk(test.change)(newRoomPeer(t, service, document, 1, typist, nil))
+			settleTwiceBackTo(t, service, document, want)
+		})
+	}
+}
+
 func TestAnAnsweredAskGetsBackADeletedOptionUnderANewItem(t *testing.T) {
 	t.Parallel()
 	service, document, _ := answeredParcels(t)

@@ -16,6 +16,7 @@ import (
 )
 
 func TestTaskCutoverImportKeepsExactlyOneMergeOfADoneTask(t *testing.T) {
+	t.Parallel()
 	const generation = 2
 	const merger, retro = "generated/merger/2/default/work", "generated/retro/2/default/work"
 	importDoneWork := func(t *testing.T, delivered bool) (testserver.TaskSettlementFixture, string) {
@@ -84,6 +85,7 @@ func TestTaskCutoverImportKeepsExactlyOneMergeOfADoneTask(t *testing.T) {
 	}
 
 	t.Run("pending", func(t *testing.T) {
+		t.Parallel()
 		f, _ := importDoneWork(t, false)
 		view := f.Workflow(t)
 		slot := slotOf(view, merger)
@@ -104,6 +106,7 @@ func TestTaskCutoverImportKeepsExactlyOneMergeOfADoneTask(t *testing.T) {
 	})
 
 	t.Run("delivered", func(t *testing.T) {
+		t.Parallel()
 		f, work := importDoneWork(t, true)
 		view := f.Workflow(t)
 		if got := apitest.TaskAttemptIn(t, view, work); !got.Delivered {

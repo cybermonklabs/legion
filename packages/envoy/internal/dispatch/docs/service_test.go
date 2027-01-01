@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -43,6 +44,16 @@ import (
 )
 
 var testSigningKey = auth.SingleSigningKey("signing-key")
+
+var testRoomSeal = roomSealOf(testSigningKey)
+
+func roomSealOf(keys auth.SigningKeys) envoybus.RoomSeal {
+	seal, err := envoybus.NewRoomSeal(keys.Derive(roombus.KeysInfo))
+	if err != nil {
+		panic(err)
+	}
+	return seal
+}
 
 var testOrigins = text.NewOrigins("https://dispatch.example")
 
@@ -80,6 +91,7 @@ func testServiceDeps(database *store.Store) Deps {
 		Origins:  testOrigins,
 		Settle:   20 * time.Millisecond,
 		Rooms:    signalWireOf(database),
+		RoomSeal: testRoomSeal,
 	}
 }
 
@@ -489,9 +501,14 @@ func respellLatestVersion(t *testing.T, database *store.Store, artifactID, markd
 	t.Helper()
 	var number int
 	if err := database.Pool.QueryRow(context.Background(), `
-		update artifact_versions set markdown = $2, renderer_version = $3
-		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
-		returning number
+		with respelled as (
+			update artifact_versions set markdown = $2, renderer_version = $3
+			where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
+			returning id, number
+		), unnamed as (
+			update artifact_version_forms form set schema_digest = '' from respelled where form.version_id = respelled.id
+		)
+		select number from respelled
 	`, artifactID, markdown, renderer).Scan(&number); err != nil {
 		t.Fatalf("store renderer version %d's spelling as the latest version: %v", renderer, err)
 	}
@@ -611,7 +628,7 @@ func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 		t.Fatalf("encode answer: %v", err)
 	}
 	if _, err := service.store.Pool.Exec(context.Background(), `
-		update asks set state = 'answered', answer = $2 where id = $1
+		select by_hand.settle($1, 'answered', $2)
 	`, askID, answerJSON); err != nil {
 		t.Fatalf("answer indexed ask: %v", err)
 	}
@@ -3441,7 +3458,7 @@ func answerIndexedAsk(t *testing.T, service *Service, artifactID, blockID string
 		t.Fatalf("encode answer: %v", err)
 	}
 	if _, err := service.store.Pool.Exec(context.Background(), `
-		update asks set state = 'answered', answer = $3 where block_artifact_id = $1 and block_id = $2
+		select by_hand.settle(id, 'answered', $3) from asks where block_artifact_id = $1 and block_id = $2
 	`, artifactID, blockID, answerJSON); err != nil {
 		t.Fatalf("answer indexed ask: %v", err)
 	}
@@ -3644,14 +3661,12 @@ func resolveOpenAsksUnder(t *testing.T, service *Service, artifactID string, ask
 				return
 			}
 			if _, err := service.store.Pool.Exec(context.Background(), `
-				update asks
-				set state = 'resolved', answer = null,
-				    resolution = jsonb_build_object(
+				select by_hand.settle(id, 'resolved', null, jsonb_build_object(
 				      'kind', 'resolved',
 				      'reason', 'repaired by the delete the refusal names',
 				      'actor', jsonb_build_object('kind', 'user', 'id', 'alice'),
 				      'at', now()
-				    )
+				    )) from asks
 				where block_artifact_id = $1 and block_id = $2 and state = 'open'
 			`, artifactID, decision); err != nil {
 				t.Fatalf("resolve the open ask of the decision %q the delete drops: %v", decision, err)

@@ -200,6 +200,9 @@ func TestDrainingOneCoreSubscriptionKeepsTheOtherAcrossConnectionReplacement(t *
 	if client.CoreSubOK("roles.send") {
 		t.Fatal("recovery rebound the drained subject")
 	}
+	if err := client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	publisher := testnats.Connect(t, uri)
 	t.Cleanup(publisher.Close)
 	if err := publisher.Publish("roles.read", nil); err != nil {

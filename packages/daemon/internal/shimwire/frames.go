@@ -140,6 +140,7 @@ type LauncherHello struct {
 	CredentialWait     bool     `json:"credentialWait,omitempty"`
 	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool     `json:"pool,omitempty"`
+	NestedFiles        bool     `json:"nestedFiles,omitempty"`
 	AgentPrograms      []string `json:"agentPrograms,omitempty"`
 	// Orders names the orders of the controller that this launcher takes, such as
 	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
@@ -205,9 +206,8 @@ type LauncherHelloAck struct {
 	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
 	KernelKills bool                 `json:"kernelKills,omitempty"`
 	AgentKills  bool                 `json:"agentKills,omitempty"`
-	// AgentRuns says that this daemon takes launcher_start_task, launcher_turn_ended and
-	// launcher_saved_report. A launcher sends none of them without it, because an unknown frame ends the
-	// connection.
+	// AgentRuns says that this daemon takes launcher_start_task and launcher_turn_ended. A launcher sends
+	// neither without it, because an unknown frame ends the connection.
 	AgentRuns bool `json:"agentRuns,omitempty"`
 	// DeclaredWaits says that this daemon takes the waits that an agent saved. Without it the launcher
 	// keeps each one and the runner goes on with the ends of its turns.
@@ -348,9 +348,26 @@ type LauncherExit struct {
 const LauncherExitSetupFailed = -2
 const LauncherExitMissingCheckout = -3
 
+// LauncherState is what the launcher says of its child. UnsentReports counts the reports that the agent
+// saved and that have no final answer, and UnsentReportsUnknown is true when the launcher could not list them.
 type LauncherState struct {
-	Child    *LauncherChild `json:"child,omitempty"`
-	LastExit *LauncherExit  `json:"lastExit,omitempty"`
+	Child                *LauncherChild `json:"child,omitempty"`
+	LastExit             *LauncherExit  `json:"lastExit,omitempty"`
+	UnsentReports        int            `json:"unsentReports,omitempty"`
+	UnsentReportsUnknown bool           `json:"unsentReportsUnknown,omitempty"`
+
+	LateReports []LauncherLateReport `json:"lateReports,omitempty"`
+}
+
+// LauncherLateReport is a report that the launcher still sends and that has no final answer 30 minutes after the
+// agent saved it. Why is what came of the last try.
+type LauncherLateReport struct {
+	Key     string    `json:"key"`
+	Issue   string    `json:"issue"`
+	Attempt string    `json:"attempt"`
+	Launch  uint64    `json:"launch"`
+	SavedAt time.Time `json:"savedAt"`
+	Why     string    `json:"why"`
 }
 
 type LauncherStart struct {
@@ -402,6 +419,10 @@ type LauncherStartResult struct {
 	RunningGeneration uint64         `json:"runningGeneration,omitempty"`
 	Error             string         `json:"error,omitempty"`
 	Session           SessionRefusal `json:"session,omitempty"`
+
+	// WaitsFor says which report of the run before has no answer of Dispatch yet. The order was not wrong, and
+	// the daemon gives it again.
+	WaitsFor string `json:"waitsFor,omitempty"`
 }
 
 type LauncherStop struct {
@@ -1121,8 +1142,8 @@ func (f LauncherStart) Validate() error {
 		return fmt.Errorf("%w: launcher_start claim %q is not a single path element", ErrMalformedFrame, f.Claim)
 	}
 	for name := range f.Files {
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
-			return fmt.Errorf("%w: launcher_start file name %q is not a plain file name", ErrMalformedFrame, name)
+		if name == "." || strings.ContainsRune(name, 0) || !filepath.IsLocal(filepath.FromSlash(name)) || path.Clean(name) != name {
+			return fmt.Errorf("%w: launcher_start file name %q is no path under the generation's directory", ErrMalformedFrame, name)
 		}
 	}
 	if credential := f.GitHubCredential; credential != nil {
@@ -1407,10 +1428,6 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherTurnEnded](trimmed)
 	case TypeLauncherTurnEndedAnswer:
 		return decodeInto[LauncherTurnEndedAnswer](trimmed)
-	case TypeLauncherSavedReport:
-		return decodeInto[LauncherSavedReport](trimmed)
-	case TypeLauncherSavedReportAnswer:
-		return decodeInto[LauncherSavedReportAnswer](trimmed)
 	case TypeLauncherCancelTurn:
 		return decodeInto[LauncherCancelTurn](trimmed)
 	case TypeLauncherCancelTurnAnswer:

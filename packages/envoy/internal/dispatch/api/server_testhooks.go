@@ -17,7 +17,7 @@ func everyRouteDeps() core.Deps { return core.Deps{TestHooks: core.TestHooks{Ena
 // the post alone.
 func (s *server) wireDeliveryCommitHook() {
 	if hook := s.Deps.TestHooks.BeforeDeliveryCommit; hook != nil {
-		s.BeforeDeliveryCommit = func(ctx context.Context, _ pgx.Tx, write core.DeliveryWrite) error {
+		s.Hooks.BeforeDeliveryCommit = func(ctx context.Context, _ pgx.Tx, write core.DeliveryWrite) error {
 			return hook(ctx, write.PostKind, write.PostID)
 		}
 	}

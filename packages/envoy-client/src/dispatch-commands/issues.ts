@@ -12,6 +12,7 @@ import type {
 } from "@legion/contracts";
 import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf, overCapMessage } from "@legion/contracts";
 import { ISSUE_LABEL_MAX, MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
+import type { VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
@@ -20,6 +21,7 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  writeOutcomeUnknown,
 } from "../dispatch-http";
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
@@ -50,9 +52,9 @@ import {
   type ClosingNote,
   closeAccount,
   dispatchAnswered,
-  endedSentence,
   refusalWithCode,
   searchNotRun,
+  unansweredDryRun,
   unsettledWithAccount,
   withAccount,
   writeMayHaveLanded,
@@ -90,10 +92,12 @@ function ownRepoLabel(issue: Pick<IssueDetails, "labels" | "external_links">): s
   return (issue.labels ?? []).map(labelKey).find((label) => linked.includes(label));
 }
 
-function labelProblems(labels: readonly string[], own: string | undefined): string[] {
+const isRepoLabel = (key: string) => key.startsWith(REPO_LABEL);
+
+function labelProblems(labels: readonly string[], isExempt: (key: string) => boolean): string[] {
   const flag = fieldFlag("dispatch_issue_update", "labels");
   const others = labels.flatMap((label, index) =>
-    labelKey(label) === own ? [] : [{ text: goTrimSpace(label), item: `${flag}[${index}]` }]
+    isExempt(labelKey(label)) ? [] : [{ text: goTrimSpace(label), item: `${flag}[${index}]` }]
   );
   return [
     ...others.flatMap(({ text, item }) => {
@@ -107,29 +111,46 @@ function labelProblems(labels: readonly string[], own: string | undefined): stri
   ];
 }
 
+function unreadIssueVerdict(
+  context: DryRunContext,
+  labels: readonly string[],
+  error: unknown
+): DryRunVerdict {
+  const unread = (then: string) =>
+    unansweredDryRun(context, `read ${stringArg(context.args, "issue")}`, messageFor(error), then);
+  const refused = (problems: readonly string[]): DryRunVerdict => ({
+    kind: "refused",
+    refusal: new ToolInputError(context.tool, problems),
+  });
+  const certain = labelProblems(labels, isRepoLabel);
+  if (certain.length > 0) {
+    return refused([
+      ...certain,
+      unread("It checked no repo: label, since the issue's own is exempt from the limits."),
+    ]);
+  }
+  const fitsAsOwn = labels
+    .map(labelKey)
+    .find((own) => isRepoLabel(own) && labelProblems(labels, (key) => key === own).length === 0);
+  return fitsAsOwn === undefined
+    ? refused([unread("The call refuses these labels, since it exempts one repo: label at most.")])
+    : {
+        kind: "passed",
+        warning: `dispatch: warning: ${unread(`The call refuses these labels unless ${fitsAsOwn} is the issue's own repository label.`)}`,
+      };
+}
+
 export async function issueUpdateDryRun(context: DryRunContext): Promise<DryRunVerdict> {
-  const { tool, args, client, deadline, deadlineMs } = context;
+  const { tool, args, client } = context;
   const labels = optionalStringArray(args, "labels") ?? [];
-  if (labelProblems(labels, undefined).length === 0) return { kind: "passed" };
-  const issueKey = stringArg(args, "issue");
+  if (labelProblems(labels, () => false).length === 0) return { kind: "passed" };
   let own: string | undefined;
   try {
-    own = ownRepoLabel(await client().getIssue(issueKey));
+    own = ownRepoLabel(await client().getIssue(stringArg(args, "issue")));
   } catch (error) {
-    const fitsAsOwn = labels
-      .map(labelKey)
-      .find((label) => label.startsWith(REPO_LABEL) && labelProblems(labels, label).length === 0);
-    if (fitsAsOwn !== undefined) {
-      const why = deadline.aborted
-        ? `Dispatch gave no answer within ${deadlineMs / 1000} s`
-        : messageFor(error);
-      return {
-        kind: "passed",
-        warning: `dispatch: warning: the dry run could not read ${issueKey}: ${endedSentence(why)} The call refuses these labels unless ${fitsAsOwn} is the issue's own repository label.`,
-      };
-    }
+    return unreadIssueVerdict(context, labels, error);
   }
-  const problems = labelProblems(labels, own);
+  const problems = labelProblems(labels, (key) => key === own);
   return problems.length === 0
     ? { kind: "passed" }
     : { kind: "refused", refusal: new ToolInputError(tool, problems) };
@@ -361,6 +382,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     : undefined;
   const removeExternalLink = optionalString(args, "remove_external_link");
   const options = issueStatusOptionsOf(args);
+  if (args["ended"] === true) {
+    return await endedCloseCommand(context, issueKey, reason, expectedSequence);
+  }
   let before: IssueDetails;
   try {
     before = await client.getIssue(issueKey);
@@ -387,13 +411,30 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       `${issueKey} closed at ${before.closed_at}, so the reason was not posted and the close was not sent`
     );
   }
-  const problems = labelProblems(labels ?? [], ownRepoLabel(before));
+  const own = ownRepoLabel(before);
+  const problems = labelProblems(labels ?? [], (key) => key === own);
   if (problems.length > 0) throw new ToolInputError("dispatch_issue_update", problems);
   const issuesBefore =
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
-  if (issuesBefore !== undefined && reason !== undefined) await checkStatusChange(context, options);
+  const linked = existingLinks.map((link) => link.url);
+  const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
+  const sentLinks =
+    remainingLinks ??
+    (requestedLinks === undefined
+      ? undefined
+      : requestedLinks.length === 0
+        ? []
+        : [...existingLinks, ...newLinks.map((url) => ({ url }))]);
+  const closeBasis = {
+    ...defined("external_links", sentLinks),
+    ...defined("repo", repo === "" ? null : repo),
+    ...defined("parent", parent === "" ? null : parent),
+  };
   let closingNote: ClosingNote | undefined;
+  // A fold posts no reason message ahead of its write, so only a close that posts one is checked
+  // first. A fold never comes with include_children or unlink_children: the command refuses that.
   if (reason !== undefined && foldedInto === undefined) {
+    await checkStatusChange(context, options, closeBasis);
     try {
       const message = await client.message(issueKey, { body: reason, actor });
       closingNote = {
@@ -419,15 +460,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   if (issuesBefore !== undefined) {
     return statusChangeCommand(context, before, options, issuesBefore, closingNote);
   }
-  const linked = existingLinks.map((link) => link.url);
-  const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
-  const sentLinks =
-    remainingLinks ??
-    (requestedLinks === undefined
-      ? undefined
-      : requestedLinks.length === 0
-        ? []
-        : [...existingLinks, ...newLinks.map((url) => ({ url }))]);
   const rank =
     rankBefore === undefined && rankAfter === undefined
       ? undefined
@@ -447,12 +479,10 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...(priority === undefined ? {} : { priority }),
       ...(assignee === undefined ? {} : { assignee }),
       ...(route === undefined ? {} : { route }),
-      ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
+      ...closeBasis,
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
-      ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
       ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
-      ...(sentLinks === undefined ? {} : { external_links: sentLinks }),
       ...(rank === undefined ? {} : { rank }),
       ...defined("expected_sequence", fence),
       actor,
@@ -577,6 +607,54 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   return withWriteRecipients(result, after, {
     additional: closingNote ? [closingNote.answer] : [],
   });
+}
+
+async function endedCloseCommand(
+  context: CommandContext,
+  issueKey: string,
+  reason: string | undefined,
+  expectedSequence: number | undefined
+): Promise<DispatchToolResult> {
+  if (reason === undefined || expectedSequence === undefined) {
+    throw new Error(
+      "--ended closes the issue through Dispatch's reasoned close and needs --status done, --reason and --expected-sequence"
+    );
+  }
+  let record: VerifiedCloseRecord;
+  try {
+    record = await context.client.closeIssue(issueKey, {
+      request_id: crypto.randomUUID(),
+      expected_revision: expectedSequence,
+      reason,
+    });
+  } catch (error) {
+    if (error instanceof DispatchWriteLandedError) throw error;
+    const told = `the close of ${issueKey} may already have taken effect. Read the issue: if it is not closed, run the command again, which sends a new request_id`;
+    if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, told);
+    if (writeOutcomeUnknown(error)) throw withAccount(error, told);
+    throw refusalWithCode(error, `${issueKey} was not closed`);
+  }
+  let disposition: "verified" | "cancelled" | undefined;
+  let told = "was already closed, so this close changed nothing";
+  if (record.outcome === "closed" && record.reason !== "") {
+    disposition = "cancelled";
+    told =
+      "closed as cancelled: Dispatch recorded the reason on the cancelled close, recorded no pass, and kept the check results";
+  } else if (record.outcome === "closed") {
+    disposition = "verified";
+    told =
+      "closed as verified: nothing blocked a verified close, so Dispatch recorded a verified close and kept the reason on the close request";
+  }
+  return {
+    text: `${issueKey} ${told} (request ${record.request_id}, revision ${record.revision}).`,
+    details: {
+      issue: issueKey,
+      request_id: record.request_id,
+      outcome: record.outcome,
+      ...defined("disposition", disposition),
+      revision: record.revision,
+    },
+  };
 }
 
 export async function claimCommand(context: CommandContext): Promise<DispatchToolResult> {

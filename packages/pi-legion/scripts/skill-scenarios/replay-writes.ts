@@ -12,6 +12,8 @@ import {
   type RoundTripAnswer,
 } from "./dispatch-blocks";
 import { artifactSlug, modelString } from "./dispatch-model";
+import { isV2, refusedAtV2 } from "./dispatch-v2";
+import { v1Write, v2WriteAnswer } from "./dispatch-v2-writes";
 import { chosenComponents, chosenDependencies, filedIssue } from "./filed-issue";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
@@ -139,16 +141,6 @@ const ISSUE_PATCH_MEMBERS = {
   external_links: { form: "links", copied: true },
 } as const satisfies Record<string, { form: "pointer" | "raw" | "links"; copied: boolean }>;
 
-const ADDED_PATCH_MEMBERS = [
-  "include_children",
-  "unlink_children",
-  "include_parent",
-  "dry_run",
-  "design_gates",
-];
-
-const CLAIM_METHODS = { v1: "POST", v2: "PUT" };
-
 function refuseClosedUpdate(issue: Json, input: Json, status: string | undefined): void {
   const links = Array.isArray(input.external_links) ? input.external_links : undefined;
   const heldLinks = Array.isArray(issue.external_links) ? issue.external_links.filter(isJson) : [];
@@ -165,19 +157,6 @@ function refuseClosedUpdate(issue: Json, input: Json, status: string | undefined
     (status === undefined && input.rank == null && !("components" in input) && links === undefined)
   )
     refuseClosed(issue);
-}
-
-function withoutVersions(answer: Answer): Answer {
-  const { artifact, ...body } = answer.body as { readonly artifact: Json };
-  const { versions: _versions, ...document } = artifact;
-  return new Answer(
-    answer.status,
-    { ...body, artifact: document },
-    answer.brokenPointers,
-    answer.uncheckedCheckBlocks,
-    answer.storedText,
-    answer.dispatchRefusal
-  );
 }
 
 export class ReplayWrites {
@@ -199,7 +178,24 @@ export class ReplayWrites {
     return this.#parser.roundTrip(route, body);
   }
 
-  async write(request: WriteRequest): Promise<WriteOutcome> {
+  async write(sent: WriteRequest): Promise<WriteOutcome> {
+    const { pathname } = sent.url;
+    if (!isV2(pathname) || goPathSegments(pathname) === undefined) return this.#write(sent);
+    const key = sent.headers.get(IDEMPOTENCY_KEY_HEADER);
+    const headers: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
+    const at = v1Write(sent);
+    if ("refused" in at) return { response: at.refused, answered: true };
+    if ("reason" in at)
+      return {
+        response: await refusedAtV2(pathname, recordedWriteRefusal("dispatch", headers)),
+        answered: false,
+        reason: at.reason,
+      };
+    const outcome = await this.#write(at.request);
+    return { ...outcome, response: await v2WriteAnswer(sent.url, outcome.response, this.memory) };
+  }
+
+  async #write(request: WriteRequest): Promise<WriteOutcome> {
     const segments = goPathSegments(request.url.pathname);
     if (segments === undefined) return { response: badRequestPath(), answered: true };
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
@@ -249,38 +245,24 @@ export class ReplayWrites {
     reads: BodyReads
   ): Promise<Answer> {
     const { method, url } = request;
-    const [api, version, kind, id, sub, ...rest] = segments;
+    const [api, v1, kind, id, sub, ...rest] = segments;
     const route = `${method} ${url.pathname}`;
-    if (api !== "api" || (version !== "v1" && version !== "v2") || rest.length > 0)
+    if (api !== "api" || v1 !== "v1" || rest.length > 0)
       throw new NotAnswered(`${route} is not a write the stand-in answers`);
-    if (kind === "issues" && id !== undefined && sub === "artifacts" && method === "POST") {
-      const answer = await this.#upload(id, request, met);
-      return version === "v1" ? answer : withoutVersions(answer);
-    }
     const json = (pattern: string) =>
       jsonBody(this.#parser, `${method} ${pattern}`, request.bytes, reads);
     if (kind === "issues" && id === undefined && method === "POST")
-      return this.#fileIssue(json(`/api/${version}/issues`), met);
+      return this.#fileIssue(json("/api/v1/issues"), met);
     if (kind === "issues" && id !== undefined) {
-      if (sub === undefined && method === "PATCH") {
-        const input = json(`/api/${version}/issues/{key}`);
-        const added = version === "v2" && ADDED_PATCH_MEMBERS.find((member) => input[member]);
-        if (added) throw new NotAnswered(`an update's ${added} is not answered`);
-        return this.#updateIssue(id, input);
-      }
-      if (sub === "claim" && (method === "DELETE" || method === CLAIM_METHODS[version]))
-        return this.#claim(
-          id,
-          actorOf(json(`/api/${version}/issues/{key}/claim`)),
-          method === "DELETE"
-        );
-    }
-    if (version === "v2") throw new NotAnswered(`${route} is not a write the stand-in answers`);
-    if (kind === "issues" && id !== undefined) {
+      if (sub === undefined && method === "PATCH")
+        return this.#updateIssue(id, json("/api/v1/issues/{key}"));
+      if (sub === "claim" && (method === "POST" || method === "DELETE"))
+        return this.#claim(id, actorOf(json("/api/v1/issues/{key}/claim")), method === "DELETE");
       if (sub === "comments" && method === "POST")
         return postComment(this.memory, this.#parser, id, json("/api/v1/issues/{key}/comments"));
       if (sub === "messages" && method === "POST")
         return postMessage(this.memory, id, json("/api/v1/issues/{key}/messages"));
+      if (sub === "artifacts" && method === "POST") return this.#upload(id, request, met);
     }
     if (kind === "artifacts" && id !== undefined && method === "POST") {
       if (sub === "edits") return this.#edit(id, request.bytes, met, reads);

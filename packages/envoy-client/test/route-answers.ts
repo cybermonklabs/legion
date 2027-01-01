@@ -98,7 +98,12 @@ function stringOf(schema: Schema): string {
   }
 }
 
-export function instance(raw: Schema, extent: Extent, depth = 0, held = document): unknown {
+export function instance(
+  raw: Schema,
+  extent: Extent,
+  depth: number,
+  held: OpenApiDocument
+): unknown {
   const schema = resolved(raw, held);
   if ("const" in schema) return schema.const;
   const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;

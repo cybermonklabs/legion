@@ -5,6 +5,8 @@ const REPO = "acme-robotics/warehouse-picking-controller-firmware";
 const OWN = `repo:${REPO}`;
 const LONGEST_REPO = `${"o".repeat(39)}/${"r".repeat(100)}`;
 const UNLINKED = `repo:example/${"u".repeat(60)}`;
+const SECOND_REPO = "acme-robotics/conveyor-belt-controller-firmware";
+const SECOND = `repo:${SECOND_REPO}`;
 const others = (count: number): string[] =>
   Array.from({ length: count }, (_, index) => `label-${index + 1}`);
 const linkTo = (repo: string) => [{ url: `https://github.com/${repo}/issues/7`, kind: "issue" }];
@@ -16,6 +18,10 @@ const { run, calls, forget, patchBody } = useIssueUpdateCli("dispatch-own-repo-l
 const longest = useIssueUpdateCli("dispatch-own-repo-label-longest", {
   labels: [`repo:${LONGEST_REPO}`],
   external_links: linkTo(LONGEST_REPO),
+});
+const twoLinked = useIssueUpdateCli("dispatch-own-repo-label-two-linked", {
+  labels: [OWN, SECOND],
+  external_links: [...linkTo(SECOND_REPO), ...linkTo(REPO)],
 });
 const pullRequestOnly = useIssueUpdateCli("dispatch-own-repo-label-pull-request", {
   labels: [OWN],
@@ -89,6 +95,19 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
     }
   });
 
+  test("exempts only the first of two repo: labels that its links both name", async () => {
+    const first = await twoLinked.run(updateArgv([OWN]));
+    expect(first.code, first.stdout).toBe(0);
+    twoLinked.forget();
+
+    const both = await twoLinked.run(updateArgv([OWN, SECOND]));
+    expect(both.code).toBe(2);
+    expect(both.stdout).toStartWith(
+      `dispatch issue-update was not called: 1 problem\n- --label[1] is ${SECOND.length - 40} characters over the 40-character limit (${SECOND.length}/40)\n`
+    );
+    expect(twoLinked.calls()).toEqual(["GET /api/v1/issues/DSP-1"]);
+  });
+
   test("a link to a pull request exempts no label", async () => {
     const { code, stdout } = await pullRequestOnly.run(updateArgv([OWN]));
 
@@ -133,19 +152,49 @@ describe("dispatch issue-update --label --dry-run", () => {
     expect(calls()).toEqual([]);
   });
 
-  test("without an answer, warns about a label that can be the issue's own and refuses any other", async () => {
+  describe("when the issue cannot be read", () => {
     const unread = (labels: readonly string[]) =>
       run(["issue-update", "--issue", "DSP-9", ...labelFlags(labels), "--dry-run"]);
+    const COULD_NOT_READ =
+      "the dry run could not read DSP-9: HTTP_500: unexpected GET /api/v1/issues/DSP-9.";
 
-    const own = await unread([OWN]);
-    expect(own.code, own.stdout).toBe(0);
-    expect(own.stderr).toContain("the dry run could not read DSP-9");
-    expect(own.stderr).toContain(`unless ${OWN} is the issue's own repository label`);
+    test("warns about a label that can be the issue's own", async () => {
+      const { code, stdout, stderr } = await unread([OWN]);
 
-    const other = await unread([OWN, "x".repeat(41)]);
-    expect(other.code).toBe(2);
-    expect(other.stdout).toContain(
-      "--label[1] is 1 characters over the 40-character limit (41/40)"
+      expect(code, stdout).toBe(0);
+      expect(stderr).toBe(
+        `dispatch: warning: ${COULD_NOT_READ} The call refuses these labels unless ${OWN} is the issue's own repository label.\n`
+      );
+    });
+
+    test("refuses only the label that is wrong whatever the issue holds, and says that the read failed", async () => {
+      const { code, stdout } = await unread([OWN, "x".repeat(41)]);
+
+      expect(code).toBe(2);
+      expect(stdout).toStartWith(
+        `dispatch issue-update was not called: 2 problems\n- --label[1] is 1 characters over the 40-character limit (41/40)\n- ${COULD_NOT_READ} It checked no repo: label, since the issue's own is exempt from the limits.\n`
+      );
+      expect(stdout).not.toContain("--label[0]");
+    });
+
+    test("refuses two long repo: labels without saying which is wrong", async () => {
+      const { code, stdout } = await unread([OWN, UNLINKED]);
+
+      expect(code).toBe(2);
+      expect(stdout).toStartWith(
+        `dispatch issue-update was not called: 1 problem\n- ${COULD_NOT_READ} The call refuses these labels, since it exempts one repo: label at most.\n`
+      );
+      expect(stdout).not.toMatch(/--label\[\d\]/);
+    });
+  });
+
+  test("its help says that the dry run can read the issue", async () => {
+    const { code, stdout } = await run(["issue-update", "--help"]);
+
+    expect(code).toBe(0);
+    expect(stdout.replaceAll(/\s+/g, " ")).toContain(
+      "If --label breaks a label limit, the dry run reads the issue"
     );
+    expect(stdout).not.toContain("without sending the request");
   });
 });

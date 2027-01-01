@@ -239,12 +239,12 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 
 func requireNoEligiblePartialPullRequests(t *testing.T, pool *store.Pool, when string) {
 	t.Helper()
-	partials, err := delivery.ListPartialPullRequests(testwait.Context(t), pool)
-	if err != nil {
+	var partials int
+	if err := pool.QueryRow(testwait.Context(t), `select count(*) from delivery_pull_requests where partial and unfetchable_at is null`).Scan(&partials); err != nil {
 		t.Fatalf("%s, read eligible partial pull requests: %v", when, err)
 	}
-	if len(partials) > 0 {
-		t.Fatalf("%s, %d eligible partial pull requests leave the reconcile's counted handling producer active, so no handling snapshot can be taken", when, len(partials))
+	if partials > 0 {
+		t.Fatalf("%s, %d eligible partial pull requests leave the reconcile's counted handling producer active, so no handling snapshot can be taken", when, partials)
 	}
 }
 

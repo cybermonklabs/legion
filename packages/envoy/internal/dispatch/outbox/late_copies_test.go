@@ -10,11 +10,14 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -36,6 +39,11 @@ func (h *endingHold) Deadline() time.Time {
 func copiedComment(number int) model.Event {
 	return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: fmt.Sprintf("00000000-0000-0000-0009-%012d", number), Body: "copied"}}}
+}
+
+func copiedMessage(number int) model.Event {
+	return model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: "copied"}}}
 }
 
 func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int, start func()) (written []model.Event, answer func()) {
@@ -297,6 +305,134 @@ func TestACopyOfAnEventThatAnEarlierHolderPublishedFirstNamesItsSession(t *testi
 	}
 }
 
+func (s *laneScene) listedToTheReader(t *testing.T) []string {
+	t.Helper()
+	items, err := sessionanswers.List(t.Context(), s.database.Pool, *model.ServerViewer, laneReader, time.Now().Add(-time.Hour), false)
+	if err != nil {
+		t.Fatalf("read the session's answers: %v", err)
+	}
+	listed := make([]string, len(items))
+	for index, item := range items {
+		listed[index] = item.ID
+	}
+	slices.Sort(listed)
+	return listed
+}
+
+func (s *laneScene) catchUpTheRecipientsPast(t *testing.T, eventID int64) {
+	t.Helper()
+	testwait.Until(t, "the recipients' catch-up pass to go by the last event", func() (struct{}, bool) {
+		if _, err := s.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+			t.Fatalf("catch up the recipients: %v", err)
+		}
+		var passed bool
+		if err := s.database.Pool.QueryRow(t.Context(), `
+			select exists (
+				select from event_recipients_catch_up k join events e on (k.published_at, k.event_id) >= (e.published_at, e.id) where e.id = $1
+			)
+		`, eventID).Scan(&passed); err != nil {
+			t.Fatalf("read whether the catch-up pass went by event %d: %v", eventID, err)
+		}
+		return struct{}{}, passed
+	})
+}
+
+func TestALateCopyIsListedThoughTheCatchUpPassWentByItsEvent(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	var run *laneScan
+	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
+	var copied []string
+	for _, event := range written {
+		comment, _ := commentOf(event)
+		copied = append(copied, comment.ID)
+		if _, err := scene.database.Pool.Exec(t.Context(), `
+			insert into comments (id, issue_key, author, body) values ($1, 'T-1', '{"kind":"user","id":"alice"}', $2)
+		`, comment.ID, comment.Body); err != nil {
+			t.Fatalf("write the comment of event %d: %v", event.ID, err)
+		}
+	}
+	scene.takeTheRouteAway(t)
+	lapseHold(t, scene.database, scene.outbox.instance)
+	next, hold := scene.successorOffTheProxy(t)
+	next.publishAsTheNextHolder(t, hold, written)
+	scene.catchUpTheRecipientsPast(t, written[len(written)-1].ID)
+	if listed := scene.listedToTheReader(t); len(listed) != 0 {
+		t.Fatalf("setup: before its late copies are recorded the session's answers list %v, want none", listed)
+	}
+	answer()
+	scene.requireFenced(t, run)
+	scene.recordLate(t)
+	if listed := scene.listedToTheReader(t); !slices.Equal(listed, copied) {
+		t.Errorf("the session's answers list %v, want the comments whose copies it got, %v", listed, copied)
+	}
+}
+
+func TestALateCopyLeavesOneRowOfAPersonsWordsWhereItsWriteRecordedNone(t *testing.T) {
+	t.Parallel()
+	database, broker := storetest.Open(t), events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	deps := New(Deps{Store: database}).deps
+	atCommit := storetest.RecipientRow{Kind: model.RecipientKindRole, Addressee: "reviewer", Reason: model.RecipientReasonRoute, Place: 1}
+	atCommitStored := atCommit
+	atCommitStored.PersonWords, atCommitStored.AtCommit = true, true
+	late := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: laneReader, Reason: model.RecipientReasonFollower, Place: 2, PersonWords: true, FollowsThread: true}
+	standing := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: laneReader, Reason: model.RecipientReasonRoute, Place: 1, PersonWords: true}
+	reader := []string{laneReaderSubject()}
+	for index, row := range []struct {
+		name            string
+		byAgent, marked bool
+		settled         []storetest.RecipientRow
+		published       []string
+		refused         map[string]string
+		names           []string
+		want            []storetest.RecipientRow
+	}{
+		{name: "a person's comment", names: reader, want: []storetest.RecipientRow{late}},
+		{name: "a person's comment that names the session already", published: reader, names: reader, want: []storetest.RecipientRow{late}},
+		{name: "a person's comment whose later copy was refused", refused: map[string]string{laneReaderSubject(): "too large"}, want: []storetest.RecipientRow{late}},
+		{name: "a person's comment whose recipients another holder settled", settled: []storetest.RecipientRow{standing}, names: reader, want: []storetest.RecipientRow{standing}},
+		{name: "a person's comment whose write recorded its recipients", marked: true, names: reader, want: []storetest.RecipientRow{atCommitStored}},
+		{name: "an agent's comment", byAgent: true, names: reader},
+	} {
+		comment := copiedComment(index + 1)
+		if row.byAgent {
+			comment.Actor = model.Actor{Kind: "session", ID: "lane-writer"}
+		}
+		event := appendEvent(t, database, broker, comment)
+		if row.marked {
+			storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{atCommit})
+		}
+		if row.settled != nil {
+			storetest.SettleWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, row.settled)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `
+			update events set published_at = now(), published_destinations = coalesce($2::text[], '{}'), refused_destinations = nullif($3::jsonb, 'null') where id = $1
+		`, event.ID, row.published, row.refused); err != nil {
+			t.Fatalf("%s: publish the event: %v", row.name, err)
+		}
+		sent := &batchEvent{
+			pendingEvent: pendingEvent{event: event, marked: row.marked},
+			destinationsOf: []destination{
+				{subject: contracts.RoleSubject("T", "reviewer"), role: "reviewer", reason: model.RecipientReasonRoute},
+				{subject: laneReaderSubject(), reason: model.RecipientReasonFollower, followsThread: true},
+			},
+			outcome: outcome{reached: reader},
+		}
+		sent.outcome.recipients = deps.lookupPathRecipients(sent)
+		deps.late.keep([]*batchEvent{sent}, false, nil)
+		if err := deps.late.record(t.Context()); err != nil {
+			t.Fatalf("%s: record the late copy: %v", row.name, err)
+		}
+		if _, _, reached := eventState(t, database, event.ID); !slices.Equal(reached, row.names) {
+			t.Errorf("%s: the event names %v, want %v", row.name, reached, row.names)
+		}
+		if got := storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID]; !slices.Equal(got, row.want) {
+			t.Errorf("%s: the event has the rows %+v, want %+v", row.name, got, row.want)
+		}
+	}
+}
+
 func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 	t.Parallel()
 	database, broker := storetest.Open(t), events.NewBroker()
@@ -312,6 +448,8 @@ func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 		published     []string
 		refused       map[string]string
 		gone          bool
+		message       bool
+		fails         bool
 		want          []string
 		deliveries    int
 	}{
@@ -322,8 +460,14 @@ func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 			want:    []string{laneReaderSubject()}, deliveries: 1},
 		{name: "of a session whose id is past the graph's bound", session: unfit, want: []string{contracts.LegacyAgentSubject(unfit)}},
 		{name: "of an event that is gone", session: laneReader, gone: true},
+		{name: "of a message, whose deliveries the graph does not hold", session: laneReader, message: true, want: []string{laneReaderSubject()}},
+		{name: "after a write of it that failed", session: laneReader, fails: true, want: []string{laneReaderSubject()}, deliveries: 1},
 	} {
-		event := appendEvent(t, database, broker, copiedComment(index+1))
+		copied := copiedComment
+		if row.message {
+			copied = copiedMessage
+		}
+		event := appendEvent(t, database, broker, copied(index+1))
 		if _, err := database.Pool.Exec(t.Context(), `
 			update events set published_at = now(), published_destinations = coalesce($2::text[], '{}'), refused_destinations = nullif($3::jsonb, 'null') where id = $1
 		`, event.ID, row.published, row.refused); err != nil {
@@ -337,6 +481,13 @@ func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 		late.keep([]*batchEvent{{pendingEvent: pendingEvent{event: event}, outcome: outcome{reached: []string{contracts.LegacyAgentSubject(row.session)}}}}, false, nil)
 		if len(late.kept) != 1 {
 			t.Fatalf("%s: %d copies are kept, want the one", row.name, len(late.kept))
+		}
+		if row.fails {
+			failing := &failingRead{fragment: "update events e set published_destinations", failed: make(chan struct{})}
+			late.store = tracedStore(t, database, failing)
+			if err := late.record(t.Context()); err == nil {
+				t.Fatalf("setup: %s: the write went through", row.name)
+			}
 		}
 		if err := late.record(t.Context()); err != nil {
 			t.Fatalf("%s: record the late copy: %v", row.name, err)
@@ -353,6 +504,9 @@ func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 		comment, _ := commentOf(event)
 		if delivered := history(t, database, graphstore.KindComment, comment.ID, graphstore.TupleDeliveredTo); len(delivered) != row.deliveries {
 			t.Errorf("%s: the comment has the deliveries %+v, want %d", row.name, delivered, row.deliveries)
+		}
+		if caused := tuplesUnder(t, database, event.ID); caused != row.deliveries {
+			t.Errorf("%s: the event caused %d tuples of the graph, want %d", row.name, caused, row.deliveries)
 		}
 	}
 }

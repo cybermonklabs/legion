@@ -222,6 +222,9 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	for _, line := range webhookAppLines(state.Repositories.WithoutWebhookApp) {
 		fmt.Fprintln(stdout, line)
 	}
+	if line := keptVolumesLine(state.KeptVolumes); line != "" {
+		fmt.Fprintln(stdout, line)
+	}
 	fmt.Fprintln(stdout, consumerNamesLine(state.Settings))
 	for _, line := range consumerLines(state.Consumers, state.Daemon.StartedAt, time.Now()) {
 		fmt.Fprintln(stdout, line)
@@ -230,6 +233,16 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 		fmt.Fprintln(stdout, line)
 	}
 	return 0
+}
+
+func keptVolumesLine(kept *api.KeptVolumesView) string {
+	if kept == nil {
+		return ""
+	}
+	if kept.Limit == nil {
+		return fmt.Sprintf("kept claims %d, no limit", kept.Claims)
+	}
+	return fmt.Sprintf("kept claims %d of limit %d; %d kept volumes refused at the limit since the daemon started", kept.Claims, *kept.Limit, kept.Refusals)
 }
 
 func blockedSummary(blocked []api.BlockedIssue) string {

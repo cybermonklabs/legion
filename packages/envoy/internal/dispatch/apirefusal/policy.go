@@ -29,15 +29,6 @@ func (s Scope) String() string {
 	return "layer"
 }
 
-// Violation is a refusal the writer wrote, or would not send, that its route's policy does not
-// allow: the route, the scope the write was made in, the code and the reason in words.
-type Violation struct {
-	Route  string
-	Scope  Scope
-	Code   apicode.Code
-	Detail string
-}
-
 // RoutePolicy is the set of codes a route's refusals may carry, by scope: HandlerCodes for a
 // write inside the route's handler, LayerCodes for a write by a layer. A route that mounts one
 // puts it on its requests' context (WithRoutePolicy), and the writer checks each code it writes
@@ -47,22 +38,19 @@ type Violation struct {
 // name, since two codes may share a name.
 //
 // A write of a code outside its scope's set is a violation: the writer still answers it
-// unchanged, and reports it. Where Report is set it is the report, and the writer logs nothing;
-// where it is nil the writer logs one ERROR line that names the route, the scope and the code.
-// Beside the route's report, the writer hands the violation to the receiver of the request it
-// belongs to, where its context carries one (WithViolationReport).
+// unchanged, and logs one ERROR line that names the route, the scope and the code.
 type RoutePolicy struct {
 	Route        string
 	HandlerCodes apicode.Set
 	LayerCodes   apicode.Set
 	CheckLayer   bool
-	Report       func(Violation)
+	Hooks        PolicyHooks
 }
 
 type (
-	policyKey          struct{}
-	handlerScopeKey    struct{}
-	violationReportKey struct{}
+	policyKey         struct{}
+	handlerScopeKey   struct{}
+	heldViolationsKey struct{}
 )
 
 // WithRoutePolicy is ctx with policy as the policy of the request it belongs to, in a layer's
@@ -73,12 +61,31 @@ func WithRoutePolicy(ctx context.Context, policy *RoutePolicy) context.Context {
 	return context.WithValue(context.WithValue(ctx, handlerScopeKey{}, false), policyKey{}, policy)
 }
 
-// WithViolationReport is ctx with report as the receiver of each violation a write for the
-// request it belongs to makes, which the writer calls beside its route's Report. The route's
-// Report hears every request the route serves at once; this hears the one request, so a test that
-// sends it learns of that request's violations alone.
-func WithViolationReport(ctx context.Context, report func(Violation)) context.Context {
-	return context.WithValue(ctx, violationReportKey{}, report)
+type heldViolations struct{ reports []func() }
+
+func (held *heldViolations) take(report func()) {
+	if held == nil {
+		report()
+		return
+	}
+	held.reports = append(held.reports, report)
+}
+
+func heldViolationsOf(ctx context.Context) *heldViolations {
+	held, _ := ctx.Value(heldViolationsKey{}).(*heldViolations)
+	return held
+}
+
+// HoldViolations is ctx with each undeclared code that a write for the request it belongs to
+// answers held back, and the call that reports those held. A caller that buffers an answer it may
+// drop for another makes that call only for the answer it sends.
+func HoldViolations(ctx context.Context) (context.Context, func()) {
+	outer, held := heldViolationsOf(ctx), &heldViolations{}
+	return context.WithValue(ctx, heldViolationsKey{}, held), func() {
+		for _, report := range held.reports {
+			outer.take(report)
+		}
+	}
 }
 
 // WithHandlerScope is ctx marked as the context of the route's own handler: a refusal written for
@@ -124,20 +131,10 @@ func checkDeclared(r *http.Request, code apicode.Code) {
 	if declared.Has(code) {
 		return
 	}
-	if report(r, policy, Violation{Route: policy.Route, Scope: scope, Code: code, Detail: "the code is not declared by its route"}) {
-		return
-	}
-	slog.Error("dispatch: refusal code not declared by its route",
-		"route", policy.Route, "scope", scope.String(), "code", code.String())
-}
-
-func report(r *http.Request, policy *RoutePolicy, violation Violation) bool {
-	if receive, _ := r.Context().Value(violationReportKey{}).(func(Violation)); receive != nil {
-		receive(violation)
-	}
-	if policy.Report == nil {
-		return false
-	}
-	policy.Report(violation)
-	return true
+	heldViolationsOf(r.Context()).take(func() {
+		policy.Hooks.aroundUndeclaredLog(r, policy.Route, scope, code, func() {
+			slog.Error("dispatch: refusal code not declared by its route",
+				"route", policy.Route, "scope", scope.String(), "code", code.String())
+		})()
+	})
 }

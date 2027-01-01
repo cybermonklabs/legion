@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { MessageType } from "@hocuspocus/provider";
+import { until } from "@legion/test-fixtures/wait";
 import { IDBObjectStore } from "fake-indexeddb";
 import {
   createEncoder,
@@ -8,9 +9,10 @@ import {
   writeVarString,
   writeVarUint,
 } from "lib0/encoding";
-import { writeSyncStep2 } from "y-protocols/sync";
+import { writeSyncStep2, writeUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
+import { FRAGMENT_NAME } from "../src/roots";
 import { createDocumentConnection, type DocumentConnection } from "../src/transport";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import { artifactId, closeStores } from "./pending-fixture";
@@ -58,17 +60,22 @@ afterEach(() => {
   closeStores();
 });
 
-function connectionOf(artifact: string, reconnectDelay = 60_000): DocumentConnection {
+function connectionOf(
+  artifact: string,
+  reconnectDelay = 60_000,
+  onSynced: () => void = () => {}
+): DocumentConnection {
   const connection = createDocumentConnection({
     artifactId: artifact,
     callbacks: {
       deleteCount: undefined,
       onAdmission: () => {},
+      onBusy: () => {},
       onDeletedSinceOpened: () => {},
       onOutsideSchema: () => {},
       onPending: () => {},
       onStatus: () => {},
-      onSynced: () => {},
+      onSynced,
       onUpdateRefused: () => {},
       schemaCreatable: 1,
       schemaVersion: 1,
@@ -229,3 +236,54 @@ for (const goodbye of [true, false]) {
     }
   });
 }
+
+async function admittedPage(onSynced: () => void) {
+  const artifact = artifactId();
+  const index = sockets.length;
+  const { doc } = connectionOf(artifact, 60_000, onSynced);
+  while (sockets.length <= index) await socketMade.promise;
+  const socket = sockets[index] as unknown as SilentSocket;
+  socket.readyState = SilentSocket.OPEN;
+  socket.dispatchEvent(new Event("open"));
+  socket.dispatchEvent(admission(artifact));
+  return {
+    end: () => socket.dispatchEvent(wholeAnswer(artifact)),
+    piece: (update: Uint8Array) =>
+      socket.dispatchEvent(
+        serverFrame(artifact, MessageType.Sync, (encoder) => writeUpdate(encoder, update))
+      ),
+    shown: () => doc.getXmlFragment(FRAGMENT_NAME).toString(),
+  };
+}
+
+test("a page hears of its document once the answer has ended, not while a list item still waits for its paragraph", async () => {
+  const server = new Y.Doc();
+  const item = new Y.XmlElement("list_item");
+  server.getXmlFragment(FRAGMENT_NAME).insert(0, [item]);
+  const itemAlone = Y.encodeStateAsUpdate(server);
+  const held = Y.encodeStateVector(server);
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText("Words")]);
+  item.insert(0, [paragraph]);
+  const itsParagraph = Y.encodeStateAsUpdate(server, held);
+
+  const heard: string[] = [];
+  const page = await admittedPage(() => {
+    heard.push(page.shown());
+  });
+  page.piece(itemAlone);
+  expect(page.shown()).toBe("<list_item></list_item>");
+
+  let laterPageHeard = false;
+  const laterPage = await admittedPage(() => {
+    laterPageHeard = true;
+  });
+  laterPage.end();
+  await until("a page that opened later hears of its document", () => laterPageHeard);
+  expect(heard, "while the list item has no paragraph").toEqual([]);
+
+  page.piece(itsParagraph);
+  page.end();
+  await until("the page hears of its document", () => heard.length > 0);
+  expect(heard).toEqual(["<list_item><paragraph>Words</paragraph></list_item>"]);
+});
