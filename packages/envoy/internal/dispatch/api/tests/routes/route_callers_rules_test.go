@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -292,7 +293,7 @@ var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, 
 	routing.CallerServiceAlone: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		credential := call.Credential()
 		service := call.actor.Service != nil && *call.actor.Service != "" && call.actor.Owner == nil && call.actor.Credential != nil &&
-			(credential.ServiceAccount || credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(credential.Projects) == 0)
+			(credential.ServiceAccount || credential.ProjectScope == cipheroauth.ProjectScopeNamed && len(credential.Projects) == 0)
 		return callerExpect(service, false)
 	},
 	routing.CallerUnscoped: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
@@ -332,7 +333,7 @@ var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, 
 	routing.CallerExclusionRosterReader: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		credential, reader := call.Credential(), callerfixture.CallerExclusionRosterReaders[call.path["key"]]
 		listed := reader != "" && call.actor.Owner == nil && call.actor.Service != nil && *call.actor.Service == reader &&
-			credential.ReadOnly && !credential.ServiceAccount && credential.ProjectScope == ciphertoken.ProjectScopeNone &&
+			credential.ReadOnly && !credential.ServiceAccount && credential.ProjectScope == cipheroauth.ProjectScopeNone &&
 			credential.Session == reader
 		return callerExpect(listed, true)
 	},

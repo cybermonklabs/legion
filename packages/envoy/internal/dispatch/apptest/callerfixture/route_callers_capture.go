@@ -20,6 +20,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -203,10 +204,10 @@ var CapturedCallers = sync.OnceValue(func() []CapturedCaller {
 				workflowRef := callerResultsRepo + "/" + apitest.SpecResultsWorkflowPath + "@refs/heads/main"
 				return w.Says(ciphertoken.Introspection{
 					Active: true, Session: fmt.Sprintf("ci-run:%s#%d", callerResultsRepo, apitest.SpecResultsCheckRun), Person: "alice",
-					ProjectScope: ciphertoken.ProjectScopeResults, Projects: []string{target.Project},
-					Scope: ciphertoken.ScopeResults, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
-					ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.Key.Jkt,
-					CI: &ciphertoken.CIRun{
+					ProjectScope: cipheroauth.ProjectScopeResults, Projects: []string{target.Project},
+					Scope: cipheroauth.ScopeResults, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
+					ClientID: cipheroauth.ExchangeClientID, Thumbprint: w.Key.Jkt,
+					CI: &cipheroauth.CIRun{
 						Repository: callerResultsRepo, WorkflowRef: workflowRef, Ref: "refs/heads/main", SHA: apitest.SpecResultsCommit,
 						JobWorkflowSHA: apitest.SpecResultsCommit, EventName: "push", RunID: "42", RunAttempt: "1",
 						RunnerEnvironment: "github-hosted", CheckRunID: fmt.Sprint(apitest.SpecResultsCheckRun),
@@ -222,7 +223,7 @@ var CapturedCallers = sync.OnceValue(func() []CapturedCaller {
 		{Id: "daemon-other", Credential: core.AuthBrokerTokenForTest, What: "the broker token of another project's Legion daemon: session " + core.LegionDaemonSessionPrefixForTest + CallerOtherProject +
 			", legion-status, acting for alice, named scope [" + CallerOtherProject + "]",
 			Present: CallerBrokered(func(_ *testing.T, w *CallerWorld, _ CallerTarget) string {
-				return w.SessionToken(core.LegionDaemonSessionPrefixForTest+CallerOtherProject, ciphertoken.ScopeLegionStatus, []string{CallerOtherProject})
+				return w.SessionToken(core.LegionDaemonSessionPrefixForTest+CallerOtherProject, cipheroauth.ScopeLegionStatus, []string{CallerOtherProject})
 			})},
 		{Id: "service-account-listed", Credential: core.AuthServiceTokenForTest, What: "a verified service-account token whose subject Deps.ProjectRepositoryReaders, Deps.AccessAccounts and Deps.SessionMoveConsumers list, which names a service and no person",
 			Present: CallerPresentsBearer(func(_ *testing.T, w *CallerWorld, _ CallerTarget) string { return w.ServiceListed })},
@@ -273,7 +274,7 @@ var CapturedCallers = sync.OnceValue(func() []CapturedCaller {
 		{Id: "daemon", Credential: core.AuthBrokerTokenForTest, What: "the broker token of the Legion daemon of the request's project: session " + core.LegionDaemonSessionPrefixForTest +
 			"<project>, legion-status, acting for alice, named scope [<project>]",
 			Present: CallerBrokered(func(_ *testing.T, w *CallerWorld, target CallerTarget) string {
-				return w.SessionToken(core.LegionDaemonSessionPrefixForTest+target.Project, ciphertoken.ScopeLegionStatus, []string{target.Project})
+				return w.SessionToken(core.LegionDaemonSessionPrefixForTest+target.Project, cipheroauth.ScopeLegionStatus, []string{target.Project})
 			})},
 	}
 })

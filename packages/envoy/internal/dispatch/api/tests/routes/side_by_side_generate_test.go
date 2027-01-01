@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -80,9 +81,9 @@ var sideBySideCallers = sync.OnceValue(func() []callerfixture.CapturedCaller {
 		{Id: "broker-other-key", What: "the broker token of the request's session, bound to another key than the one that signs its proof",
 			Present: callerfixture.CallerBrokered(func(_ *testing.T, w *callerfixture.CallerWorld, target callerfixture.CallerTarget) string {
 				return w.Says(ciphertoken.Introspection{
-					Active: true, Session: cmp.Or(target.Session, w.Session), Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed,
+					Active: true, Session: cmp.Or(target.Session, w.Session), Person: "alice", ProjectScope: cipheroauth.ProjectScopeNamed,
 					Projects: []string{target.Project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
-					ClientID: ciphertoken.ExchangeClientID, Thumbprint: strings.Repeat("A", 43),
+					ClientID: cipheroauth.ExchangeClientID, Thumbprint: strings.Repeat("A", 43),
 				})
 			})},
 		{Id: "broker-unknown", What: "a broker token the broker does not know",

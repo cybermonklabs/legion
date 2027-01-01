@@ -385,6 +385,9 @@ The four share one module, which pins their dependency versions, and one image; 
   The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
+  Dispatch's code in `cmd/dispatch`, `internal/dispatch` and `dispatchwire` imports Cipher only through the public `cipher*` packages at this module's root, never through `internal/cipher`, `internal/cipherclient` or `internal/ciphertoken`.
+  The test of `internal/dispatch/access/losshttp` alone imports them, because it runs the broker itself beside the listener's program.
+  Those three internal Cipher packages import no package of Dispatch.
   Access-token issuance, stored expiry, advertised lifetime, validation and introspection share wall time by default.
   A fixture can select one semantic access-lifecycle clock across those owners without moving proof time, unrelated grant lifetimes, database maintenance or I/O cancellation.
   Existing policy, acting-machine admission and subject-token bounds remain separate and apply before the token is stored.
@@ -1673,19 +1676,39 @@ The four share one module, which pins their dependency versions, and one image; 
 - A merger that the import converted from the older workflow waits for the producer whose result binds its pull request.
   At each of its launches that producer's pass must stand, and no task whose result binds the pull request may be under way again or released with no result: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, a release can leave the producer's fix to the next take, and two writers must not work on one branch.
   While that is not so, the merger's task says that it cannot launch, so the daemon waits for the producer and does not launch the merger again.
-  While its task is open and its launch is live, a converted merger holds that producer's work as a generated merger does, so a required check that fails starts no separate fix of that work until the launch ends or the merger returns the work.
-  A write that can release held work settles the result of each task once (`SettleHeldCI`), so a failure that the merger held starts its fix once the hold has ended: the retirement of the merger's launch, the open of a closed task with its launches' end proof, a plan write, such as one that removes the merger, adds it again or stops the producer from merging by itself, and the merger's own report.
-  The close of the merger's task ends the hold too, but it settles nothing: the open of that task, or the next settlement of the check, starts the fix.
-  A required check that failed at the head of a released task's kept result starts one fix of that task too, and the release leaves that fix to the next take: so the failure still starts its fix when the producer's task was released before the hold ended, whichever of the two tasks opens first.
+  A converted merger holds that producer's work as a generated merger holds the work it merges, as the next item says.
   The next take of the task holds the released fix: the new attempt has its failed check and its findings, the failure names the new attempt, and the new attempt's pass ends the failure round, as for a fix that its team held and then released.
-  A converted merger reports the merge commit of its pull request as a generated merger does, and its failing report for a required check that failed returns that producer's work once, as a generated merger's does.
-  Every failing report of a generated or a converted merger asks for that return, and a return names the pull request's head and no pull request: Dispatch refuses another shape with `400`.
+  A converted merger reports the merge commit of its pull request as a generated merger does, and its failing report for a required check that failed, or for a merge conflict at the pull request's current base, returns that producer's work once, as a generated merger's does.
+  Every failing report of a converted merger, and of a generated merger launched on a pull request, asks for that return, and a return names the pull request's head and no pull request: Dispatch refuses another shape with `400`.
   When that producer's launch recorded no GitHub ids of the pull request, as the daemon's import writes it, no observation delivers the producer; the merger's report of the merge commit stands when the merged head holds the producer's report, and the producer stays undelivered.
   A converted merger with no such producer has no work to return, and Dispatch refuses its failing report with that reason.
   The import decides an undecided failing report of a live converted merger by the same rule, its shape included: when the rule refuses the return, the import records the failure of the merger's own attempt alone, without the general rule for task reports, and the producer keeps its pass.
   The import asks that rule before it reads the tasks that the report names, so it takes a report that names the merger's own task, or two producers of one pull request, and fails only the merger for it.
-  The import turns the older workflow's positional return (`return_to`) of a converted merger into the task it names before it asks the rule: with a required check that failed at the pull request's unchanged head, the producer's work goes back and its fix starts, and otherwise only the merger fails; a live report with `return_to` still gets `400`.
+  The import turns the older workflow's positional return (`return_to`) of a converted merger into the task it names before it asks the rule: with a required check that failed at the pull request's unchanged head, or a merge conflict at its current base, the producer's work goes back, a failed check also starts its fix, and otherwise only the merger fails; a live report with `return_to` still gets `400`.
   An attempt that follows a converted merger's attempt of the same task, after a return, a retake or a release, is a converted merger too.
+
+- A generated merger holds the work it merges, and a merger that the import converted holds the work of the producer whose result binds its pull request, from the merger's launch until its worker has stopped.
+  While the hold lasts, a required check that fails on that work starts no separate fix of it, unless the merger returns the work.
+  The hold does not end when a release closes the merger's task, because the release closes the task before it stops the merger's worker, and that worker can still write to the branch.
+  A merger's pass does not end the hold while its worker runs either, because a converted merger can pass with no merge commit and still push to the branch.
+  A merger with no report holds the work until Dispatch retires its launch, also after a recorded end of the launch, so a failing report that the merger sends before the retirement still returns the work while its task is open.
+  After a release closed the merger's task, a report of the merger is historical and returns nothing, and the hold lasts until the retirement or the open of the task with the launch's end proof.
+  When the merger's pass stands, or a plan cancelled its task, no report of the merger can return the work, and the recorded end of its launch (its `ended_at` or its scope end) ends the hold too.
+  The daemon retires no launch whose report stands, and a plan write does not stop a worker, so for such a merger the recorded end, or the open of its closed task with the launch's end proof, tells Dispatch that the worker stopped.
+  A merger that returned the work holds nothing.
+  Each write that can end the hold settles the held work once (`SettleHeldCI`), so the failure that the merger held starts its fix at the write that ends the hold: the retirement of the launch, the open of a closed task with its end proof, the record of the launch's end, the merger's own report, a plan write, such as one that cancels or removes the merger, and the reopen of the issue.
+  A merger's report reads the hold before the report is recorded, because the report itself can end it.
+  That write tells each running task that depends on the work which fix is active, as a failure that starts its fix at once does.
+  A required check that failed at the head of a released task's kept result starts one fix of that task too, and the release leaves that fix to the next take: so the failure still starts its fix when the producer's task was released before the hold ended, whichever of the two tasks opens first.
+  A required check that fails at the same head before that take goes to the released fix too, and the take holds the fix of each failure.
+  A taken fix that passes at the unchanged head is still the failure's fix: the issue's architect hears that it reported no change, and a checker's pass of the work stands, as for a fix that its team held.
+  A checker that a release took out of a failure round is replaced there by its task's next attempt, also when that attempt checks the repaired work, so the round ends when that attempt reports.
+  A closed issue starts no fix, so a failure that a merger held, or that a required check reported while the issue was closed, starts its fix when the issue, or an ancestor that the write reopens, opens again.
+
+- One rule decides a merger's hold on the work it merges (`HeldWork`), and the workflow read gives its answer on each merger's attempt (`held_work`): the id of the work that the merger holds now, or empty when it holds none.
+  For a converted merger that work is the producer whose result binds its pull request, also after a plan stops that producer from merging by itself, since the merger's worker still writes to that branch.
+  The daemon holds back its CI notice for a pull request only while `held_work` names work on that pull request, by the pull request that the work's report names, else its latest launch's placement, else its plan binding, and while the merger's launch is live there; work that names no pull request holds back nothing.
+  From an older Dispatch that sends no `held_work`, the daemon holds as before: while the merger's current attempt has no report and its launch is live on the pull request.
 
 - A write of the wait graph (a parent, a blocker, a plan's needs, a create, a close, a reopen, a priority) locks the issue trees that it reads, shared, and those that it changes, exclusive (`internal/dispatch/treelocks`).
   A tree is a root issue and every issue below it, and its lock is keyed by the root.
@@ -4932,7 +4955,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.
   `TestAnImagePieceIsAHistoryPageTheRelayPasses` fails if the check starts to refuse such a piece.
 
-- Each writer of Dispatch's `deploys` table keeps the pair's `current` row of `deploys` in the same transaction, under the deploy writer lock of that repository and program (`lockDeployProgram` in `internal/dispatch/delivery`), and clears the old row before it marks the new one, since `deploys_current_pair` allows one current row to a pair: the deploys routes with an Apply receipt (`RecordReceiptDeploy`) and without one (`RecordDeploy`), the delivery reconciler (`RecordProductionDeploys`), and `KeepDeployPointer` for any other writer.
+- Each writer of Dispatch's `deploys` table keeps the pair's `current` row of `deploys` in the same transaction, under the deploy writer lock of that repository and program (`lockDeployProgram` in `internal/dispatch/delivery`), and clears the old row before it marks the new one, since `deploys_current_pair` allows one current row to a pair: the deploys routes with an Apply receipt (`RecordReceiptDeploy`) and without one (`RecordDeploy`), and the delivery reconciler (`RecordProductionDeploys`).
+  `linearhistory.ShipLinearly`, which makes the deploys of a test's or a benchmark's repository, inserts them first and marks the newest of each pair in a second transaction (`SwitchDeployPointer`).
   A receipt is stored in the receipt columns of its own `deploys` row, and `deploys_receipt_key` holds one row to each durable key.
   Until an operator runs `envoy-dispatch deploy-pointer switch`, every read of current takes the greatest `(deployed_at, id)` of a pair and receipts are refused; the switch, the row of `release_pass_receipts` under the pass `deploy-pointer-switch` that names the build that threw it, turns on reads of `deploys.current` and receipts together, for every server at once.
   Each read of current tests the switch as a one-time condition of its statement, so PostgreSQL runs only the branch it selects: the list of a repository (`currentDeploysOfRepository`) reads `deploys_current_pair` after the switch and the `distinct on` of today's read before it, where a test of the switch inside a per-row `case` would cost one lookup for each stored row.

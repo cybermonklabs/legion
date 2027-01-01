@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -692,16 +693,16 @@ type CallerTarget struct {
 
 func (w *CallerWorld) SessionToken(session, scope string, projects []string) string {
 	return w.Says(ciphertoken.Introspection{
-		Active: true, Session: session, Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: projects,
-		Scope: scope, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.Key.Jkt,
+		Active: true, Session: session, Person: "alice", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: projects,
+		Scope: scope, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(), ClientID: cipheroauth.ExchangeClientID, Thumbprint: w.Key.Jkt,
 	})
 }
 
 func (w *CallerWorld) PersonSessionToken(session, person string, projects []string, personPod bool) string {
 	return w.Says(ciphertoken.Introspection{
-		Active: true, Session: session, Person: person, ProjectScope: ciphertoken.ProjectScopePerson, Projects: projects,
+		Active: true, Session: session, Person: person, ProjectScope: cipheroauth.ProjectScopePerson, Projects: projects,
 		Scope: "dispatch.write", PersonPod: personPod, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
-		ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.Key.Jkt,
+		ClientID: cipheroauth.ExchangeClientID, Thumbprint: w.Key.Jkt,
 	})
 }
 
