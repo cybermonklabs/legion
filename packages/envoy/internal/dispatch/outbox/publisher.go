@@ -622,7 +622,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			}
 			updated = append(updated, recorded...)
 			for _, result := range outcomes {
-				if result.marks(holds) {
+				if result.marks(true) {
 					done.published++
 					deps.prior.recorded(result.id)
 				}
