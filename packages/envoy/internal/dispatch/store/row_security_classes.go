@@ -1155,7 +1155,6 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_event_stream":                {Class: RowSecurityNone},
 	"merge_window_file_bootstrap_budget":       {Class: RowSecurityNone},
 	"outbox_kept_expiry_cursor":                {Class: RowSecurityNone},
-	"passkey_accounts":                         {Class: RowSecurityNone},
 	"passkey_ceremonies":                       {Class: RowSecurityNone},
 	"passkey_links":                            {Class: RowSecurityNone},
 	"passkeys":                                 {Class: RowSecurityNone},

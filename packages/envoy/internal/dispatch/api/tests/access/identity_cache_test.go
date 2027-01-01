@@ -868,9 +868,9 @@ func (p *revocationProcess) retireAnEarlierReleasesToken(t *testing.T) {
 // that counts its checks and answers that the address's invitation no longer stands.
 func (p *revocationProcess) holdALapsedPasskey(t *testing.T, checks *atomic.Int32) {
 	t.Helper()
-	if _, err := p.raw.Pool.Exec(t.Context(), `insert into passkey_accounts (email, user_handle, signed_in_at, confirmed_at)
-		values ($1, decode(repeat('ab', 16), 'hex'), now() - interval '2 hours', now() - interval '2 hours')`, revokedPerson); err != nil {
-		t.Fatalf("give the address a passkey account confirmed two hours back: %v", err)
+	if tag, err := p.raw.Pool.Exec(t.Context(), `update people set passkey_handle = decode(repeat('ab', 16), 'hex'),
+		passkey_signed_in_at = now() - interval '2 hours', passkey_confirmed_at = now() - interval '2 hours' where email = $1`, revokedPerson); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("give the address a passkey account confirmed two hours back: %v (%v), want one row", tag, err)
 	}
 	p.membership.Passkeys = passkeyCheck(func(context.Context, string) error {
 		checks.Add(1)

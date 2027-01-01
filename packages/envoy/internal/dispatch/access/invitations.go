@@ -54,10 +54,11 @@ func withdrawUnlistedLinks(ctx context.Context, tx pgx.Tx, email string) error {
 // (accessrule.RecordReachedProjects), and an access write that withdraws the person's links
 // (withdrawUnlistedLinks) takes their link rows before that lock, so the enrollment takes its link
 // row before that lock too. The locks of an enrollment, in order: the address's passkey lock; for
-// a person with no passkey account, their machine-login approvals lock and the owner lock of each
-// project they see as a full member (lockRestrictedMemberWrite); their people row; the link's row
-// (lock); their sessions' lock, where a full member is made restricted; then, in EnrollTx, the
-// passkey account's row, the link's row again, and user_sessions. Each other writer takes the
+// a person with no passkey account (no passkey handle in their people row), their machine-login
+// approvals lock and the owner lock of each project they see as a full member
+// (lockRestrictedMemberWrite); their people row; the link's row (lock); their sessions' lock, where
+// a full member is made restricted; then, in EnrollTx, their people row again, which holds the
+// passkey account, the link's row again, and user_sessions. Each other writer takes the
 // locks it shares with this one in the same order: an access write takes owner locks, the
 // approvals lock and people rows, then the email's links lock, then link rows, then the sessions'
 // lock; a link's creation (store.MakeLinkTx) takes the links lock, then link rows; a passkey
@@ -130,4 +131,4 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 	return true, nil
 }
 
-const passkeyAccountExistsSQL = `select exists (select 1 from passkey_accounts where email = $1)`
+const passkeyAccountExistsSQL = `select exists (select 1 from people where email = $1 and passkey_handle is not null)`

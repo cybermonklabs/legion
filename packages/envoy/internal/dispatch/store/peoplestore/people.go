@@ -300,7 +300,7 @@ func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email st
 	var age, passkeyAge *time.Duration
 	membership := auth.PersonMembership{}
 	err := q.QueryRow(ctx, `select refresh_token, clock_timestamp() - confirmed_at, coalesce(sub, ''),
-		(select clock_timestamp() - a.confirmed_at from passkey_accounts a where a.email = people.email)
+		clock_timestamp() - passkey_confirmed_at
 		from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject, &passkeyAge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil

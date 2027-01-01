@@ -479,8 +479,8 @@ func (h *passkeyHarness) requireEnded(t *testing.T, email string, generation int
 func (h *passkeyHarness) requireRenewed(t *testing.T, email string) {
 	t.Helper()
 	var renewed bool
-	if err := h.database.Pool.QueryRow(testwait.Context(t), `select coalesce(confirmed_at > now() - interval '1 minute', false)
-		from passkey_accounts where email = $1`, email).Scan(&renewed); err != nil || !renewed {
+	if err := h.database.Pool.QueryRow(testwait.Context(t), `select coalesce(passkey_confirmed_at > now() - interval '1 minute', false)
+		from people where email = $1`, email).Scan(&renewed); err != nil || !renewed {
 		t.Fatalf("%s's passkey confirmation was renewed=%t (%v), want it renewed by the recheck", email, renewed, err)
 	}
 }
@@ -503,7 +503,8 @@ func (h *passkeyHarness) endedAccount(t *testing.T, email string) endedAccount {
 	t.Helper()
 	ended := endedAccount{Generation: h.generation(t, email)}
 	if err := h.database.Pool.QueryRow(testwait.Context(t), `select
-		coalesce((select account::text from passkey_accounts account where email = $1), ''),
+		coalesce((select jsonb_build_object('handle', passkey_handle, 'signed_in_at', passkey_signed_in_at,
+			'confirmed_at', passkey_confirmed_at)::text from people where email = $1), ''),
 		coalesce((select string_agg(link::text, ';' order by link.token_sha256) from passkey_links link where email = $1), '')`,
 		email).Scan(&ended.Account, &ended.Links); err != nil {
 		t.Fatalf("read %s's ended account: %v", email, err)

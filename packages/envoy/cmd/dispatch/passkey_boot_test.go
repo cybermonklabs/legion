@@ -247,9 +247,15 @@ func TestPasskeyIPOriginsKeepOrdinarySignInAndRefuseCeremonies(t *testing.T) {
 func bootPasskeyCounts(t *testing.T, database *store.Store) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
-	for _, table := range []string{"passkey_links", "passkeys", "passkey_accounts", "passkey_ceremonies", "user_sessions"} {
+	for table, query := range map[string]string{
+		"passkey_links":      "select count(*) from passkey_links",
+		"passkeys":           "select count(*) from passkeys",
+		"passkey handles":    "select count(*) from people where passkey_handle is not null",
+		"passkey_ceremonies": "select count(*) from passkey_ceremonies",
+		"user_sessions":      "select count(*) from user_sessions",
+	} {
 		var count int64
-		if err := database.Pool.QueryRow(testwait.Context(t), "select count(*) from "+table).Scan(&count); err != nil {
+		if err := database.Pool.QueryRow(testwait.Context(t), query).Scan(&count); err != nil {
 			t.Errorf("count %s on this boot's database: %v", table, err)
 			continue
 		}

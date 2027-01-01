@@ -240,7 +240,6 @@ const tables = [
 ];
 
 const tablesIfPresent = [
-  "passkey_accounts",
   "passkey_ceremonies",
   "passkey_links",
   "passkeys",

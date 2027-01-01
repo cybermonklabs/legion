@@ -306,7 +306,6 @@ new_issue_settings server issues
 outbox_kept_expiry_cursor none content
 outbox_role_copy_expiries owned content
 outbox_role_undelivered_notes server content
-passkey_accounts none issues
 passkey_ceremonies none issues
 passkey_links none issues
 passkeys none issues

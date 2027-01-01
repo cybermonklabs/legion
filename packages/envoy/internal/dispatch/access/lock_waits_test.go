@@ -174,8 +174,8 @@ func (tx *signInBeforeTheRead) QueryRow(ctx context.Context, sql string, args ..
 // (withdrawUnlistedLinks) and queues behind the enrollment. Neither answers a deadlock (SQLSTATE
 // 40P01): the enrollment takes the link's row before her sessions' lock, the order the removal
 // takes them in. The removal commits, and the two leave one whole outcome: the enrollment stored
-// (an account, its passkey, the link used, carol restricted) or refused (none of those, the link
-// withdrawn, carol still full).
+// (a passkey handle in her people row, her passkey, the link used, carol restricted) or refused
+// (none of those, the link withdrawn, carol still full).
 func TestAFirstEnrollmentNeverDeadlocksWithARemovalFromAList(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -267,7 +267,7 @@ func TestAFirstEnrollmentNeverDeadlocksWithARemovalFromAList(t *testing.T) {
 	var used, withdrawn bool
 	var kind string
 	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from passkey_accounts where email = $1), (select count(*) from passkeys where email = $1),
+		select (select count(*) from people where email = $1 and passkey_handle is not null), (select count(*) from passkeys where email = $1),
 			l.used_at is not null, l.withdrawn, (select member_kind from people where email = $1)
 		from passkey_links l where l.token_sha256 = $2
 	`, carol, link[:]).Scan(&accounts, &passkeys, &used, &withdrawn, &kind); err != nil {
@@ -276,7 +276,7 @@ func TestAFirstEnrollmentNeverDeadlocksWithARemovalFromAList(t *testing.T) {
 	stored := accounts == 1 && passkeys == 1 && used && !withdrawn && kind == string(model.MemberRestricted)
 	refused := accounts == 0 && passkeys == 0 && !used && withdrawn && kind == string(model.MemberFull)
 	if (enrolled == nil && !stored) || (enrolled != nil && !refused) {
-		t.Errorf("after the enrollment answered %v and the removal nil: %d passkey accounts, %d passkeys, the link used %t and withdrawn %t, carol %s; want the enrollment stored whole or refused whole",
+		t.Errorf("after the enrollment answered %v and the removal nil: %d passkey handles, %d passkeys, the link used %t and withdrawn %t, carol %s; want the enrollment stored whole or refused whole",
 			enrolled, accounts, passkeys, used, withdrawn, kind)
 	}
 	if listed, err := Listed(ctx, database.Pool, carol); err != nil || listed {
