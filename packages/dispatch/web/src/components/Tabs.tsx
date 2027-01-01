@@ -7,6 +7,7 @@ export interface TabDefinition<Id extends string> {
   id: Id;
   label: string;
   count?: number;
+  countRoom?: boolean;
 }
 
 export function tabButtonId(idPrefix: string, id: string): string {
@@ -62,10 +63,18 @@ export function Tabs<Id extends string>({
             value={tab.id}
           >
             {tab.label}
-            {tab.count === undefined ? null : (
+            {tab.count === undefined && tab.countRoom !== true ? null : (
               <>
                 {" "}
-                <Pill>{tab.count}</Pill>
+                <span
+                  className={
+                    tab.countRoom === true
+                      ? "inline-flex min-w-[calc(2ch+1rem)] text-xs font-medium"
+                      : "contents"
+                  }
+                >
+                  {tab.count === undefined ? null : <Pill>{tab.count}</Pill>}
+                </span>
               </>
             )}
           </Tab>

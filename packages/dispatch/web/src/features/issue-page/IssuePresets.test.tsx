@@ -27,14 +27,10 @@ function address(): string {
   return screen.getByRole("status", { name: "address" }).textContent ?? "";
 }
 
-function drawRow(
-  at: string,
-  active: Preset,
-  { counted = true, counts = COUNTS }: { counted?: boolean; counts?: PresetCounts } = {}
-) {
+function drawRow(at: string, active: Preset, { counts = COUNTS }: { counts?: PresetCounts } = {}) {
   return render(
     <MemoryRouter initialEntries={[at]}>
-      <IssuePresets active={active} counted={counted} counts={counts} issueKey="CORE-1" />
+      <IssuePresets active={active} counts={counts} issueKey="CORE-1" />
       <Address />
     </MemoryRouter>
   );
@@ -75,9 +71,9 @@ test("the row is eight tabs in the page's order, the address's tab selected, eac
         preset === "spec" ? "true" : "false"
       );
     }
-    expect(tabNamed("spec").textContent).toBe("Spec 2");
-    expect(tabNamed("decisions").textContent).toBe("Decisions");
-    expect(tabNamed("artifacts").textContent).toBe("Artifacts 3");
+    expect(tabNamed("spec").textContent?.trim()).toBe("Spec 2");
+    expect(tabNamed("decisions").textContent?.trim()).toBe("Decisions");
+    expect(tabNamed("artifacts").textContent?.trim()).toBe("Artifacts 3");
     expect(screen.queryByRole("combobox", { name: CONTROL_LABELS.presets })).toBeNull();
   } finally {
     view.unmount();
@@ -107,22 +103,56 @@ test("an arrow moves the focus along the tabs without opening one, and Enter or 
   }
 });
 
-test("pressing the open tab does nothing at its own address, and from a deeper address of its view goes to the view's own address", async () => {
+test("pressing the open tab by click, Enter or Space changes nothing at any address of its view", async () => {
   const user = userEvent.setup();
   const restore = stubViewport(DESKTOP_WIDTH);
-  const own = drawRow(`${presetPath("CORE-1", "spec")}?comment=c1`, "spec");
-  try {
-    await user.click(tabNamed("spec"));
-    expect(address()).toBe(`${presetPath("CORE-1", "spec")}?comment=c1`);
-  } finally {
-    own.unmount();
+  for (const [at, active] of [
+    [`${presetPath("CORE-1", "spec")}?comment=c1`, "spec"],
+    ["/issues/CORE-1/artifact/notes-md?v=2", "artifacts"],
+    ["/issues/CORE-1/threads/0b6f3c1e-58a4-4d6e-9c41-7f2d8e1a9b30", "threads"],
+  ] as const) {
+    const view = drawRow(at, active);
+    try {
+      await user.click(tabNamed(active));
+      expect(address(), `a click on ${active}`).toBe(at);
+      act(() => tabNamed(active).focus());
+      await user.keyboard("{Enter}");
+      expect(address(), `Enter on ${active}`).toBe(at);
+      await user.keyboard(" ");
+      expect(address(), `Space on ${active}`).toBe(at);
+    } finally {
+      view.unmount();
+    }
   }
-  const deeper = drawRow("/issues/CORE-1/artifact/notes-md", "artifacts");
+  restore();
+});
+
+test("Home and End move the focus to the first and last tab, an arrow with a modifier is left alone, and Tab back into the row lands on the open tab", async () => {
+  const user = userEvent.setup();
+  const restore = stubViewport(DESKTOP_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
+      <button type="button">before the row</button>
+      <IssuePresets active="spec" counts={COUNTS} issueKey="CORE-1" />
+      <Address />
+    </MemoryRouter>
+  );
   try {
-    await user.click(tabNamed("artifacts"));
-    expect(address()).toBe(presetPath("CORE-1", "artifacts"));
+    act(() => tabNamed("spec").focus());
+    await user.keyboard("{End}");
+    expect(document.activeElement?.id).toBe("issue-artifacts-tab");
+    await user.keyboard("{Home}");
+    expect(document.activeElement?.id).toBe("issue-dashboard-tab");
+    for (const modifier of ["Alt", "Control", "Meta", "Shift"]) {
+      await user.keyboard(`{${modifier}>}{ArrowRight}{/${modifier}}`);
+      expect(document.activeElement?.id, `${modifier} with an arrow`).toBe("issue-dashboard-tab");
+    }
+    await user.click(screen.getByRole("button", { name: "before the row" }));
+    await user.tab();
+    expect(document.activeElement?.id).toBe("issue-spec-tab");
+    expect(address()).toBe(presetPath("CORE-1", "spec"));
   } finally {
-    deeper.unmount();
+    view.unmount();
     restore();
   }
 });
@@ -163,21 +193,34 @@ test("where the eight tabs do not fit on one line the row is one Select of the e
   }
 });
 
-test("the row stays hidden in its place until its counts are read, so a count that arrives moves no tab", () => {
+function countRooms(): string[] {
+  return screen
+    .getAllByRole("tab")
+    .filter((tab) => tab.querySelector(".min-w-\\[calc\\(2ch\\+1rem\\)\\]") !== null)
+    .map((tab) => tab.id);
+}
+
+test("the tabs are drawn and pressed before the counts are read, and each tab that can carry a count holds its room, so a count that arrives moves no tab", async () => {
+  const user = userEvent.setup();
   const restore = stubViewport(DESKTOP_WIDTH);
-  const view = drawRow(presetPath("CORE-1", "spec"), "spec", { counted: false, counts: {} });
+  const view = drawRow(presetPath("CORE-1", "spec"), "spec", { counts: {} });
   try {
-    const row = screen.getByTestId("issue-presets").parentElement;
-    expect(row?.className.split(" ")).toContain("invisible");
-    view.rerender(
-      <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
-        <IssuePresets active="spec" counted counts={COUNTS} issueKey="CORE-1" />
-        <Address />
-      </MemoryRouter>
+    const rooms = ["spec", "verification", "decisions", "plan", "threads", "artifacts"].map(
+      (preset) => `issue-${preset}-tab`
     );
+    expect(countRooms()).toEqual(rooms);
     expect(screen.getByTestId("issue-presets").parentElement?.className.split(" ")).not.toContain(
       "invisible"
     );
+    view.rerender(
+      <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
+        <IssuePresets active="spec" counts={COUNTS} issueKey="CORE-1" />
+        <Address />
+      </MemoryRouter>
+    );
+    expect(countRooms()).toEqual(rooms);
+    await user.click(tabNamed("plan"));
+    expect(address()).toBe(presetPath("CORE-1", "plan"));
   } finally {
     view.unmount();
     restore();

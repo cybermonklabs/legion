@@ -85,12 +85,7 @@ export function ArtifactRouteBody({
           <p className={dangerText} {...{ elementtiming: "issue-panel-empty" }}>
             No artifact {artifactRoute.slug} on {artifactRoute.key}.
           </p>
-          <Link
-            className={`font-medium underline ${linkText} ${linkHoverText}`}
-            to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
-          >
-            View artifacts
-          </Link>
+          <ArtifactsListLink issueKey={artifactRoute.key} />
           <KeptEditsNotFound owner={{ issue: artifactRoute.key }} slug={artifactRoute.slug} />
         </section>
       </DeletedDocumentRoute>
@@ -123,5 +118,16 @@ export function ArtifactRouteBody({
       </ArtifactHeader>
       <ArtifactDetails artifact={artifact} />
     </div>
+  );
+}
+
+export function ArtifactsListLink({ issueKey }: { issueKey: string }): ReactNode {
+  return (
+    <Link
+      className={`font-medium underline ${linkText} ${linkHoverText}`}
+      to={buildIssuePath({ key: issueKey, kind: "artifacts" })}
+    >
+      View artifacts
+    </Link>
   );
 }

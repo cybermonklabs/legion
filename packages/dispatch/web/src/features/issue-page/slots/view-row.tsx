@@ -9,7 +9,7 @@ import { pageLineBorder } from "../../../theme/shell-classes";
 import { type TreeCounts, treeCountsOf } from "../../conversation-tree/tree-counts";
 import type { TreeViewsDrawn } from "../../conversation-tree/tree-here";
 import { conversationTreeQuery } from "../../conversation-tree/useConversationTree";
-import { useThreadsWaitingRead } from "../../issue-threads/waiting";
+import { useThreadsWaiting } from "../../issue-threads/waiting";
 import { parseIssuePath } from "../../refs/page-routes";
 import { PAGE_INSET } from "../contents-frame";
 import { standingDetailsControl } from "../DetailsControl";
@@ -64,12 +64,11 @@ const ViewRowCounts = memo(function ViewRowCounts({
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const { views } = useIssueConversationPage(issue);
-  const treeRead = useQuery({
+  const tree = useQuery({
     ...conversationTreeQuery(issue.key),
     enabled: views === "tree" || views === "both",
     select: treeCountsOf,
-  });
-  const tree = treeRead.data;
+  }).data;
   const written = useMemo(
     () =>
       readsHeld && viewer !== undefined && (namesHeld || filter === "")
@@ -78,7 +77,7 @@ const ViewRowCounts = memo(function ViewRowCounts({
     [filter, namesHeld, readsHeld, root, viewer]
   );
   const signals = useMemo(() => viewSignals(views, tree, written), [tree, views, written]);
-  const threads = useThreadsWaitingRead(issue.key, true);
+  const threads = useThreadsWaiting(issue.key, true);
   const counts = useMemo<PresetCounts>(
     () => ({
       artifacts: issue.artifact_count ?? issue.artifacts?.length,
@@ -90,20 +89,13 @@ const ViewRowCounts = memo(function ViewRowCounts({
     }),
     [issue.artifact_count, issue.artifacts?.length, signals, threads]
   );
-  const counted =
-    views !== "wait" &&
-    written !== undefined &&
-    (views === "today" || tree !== undefined || treeRead.isError) &&
-    threads !== undefined;
-  return <ViewRowControls counted={counted} counts={counts} issue={issue} />;
+  return <ViewRowControls counts={counts} issue={issue} />;
 });
 
 function ViewRowControls({
-  counted,
   counts,
   issue,
 }: Pick<SlotProps, "issue"> & {
-  readonly counted: boolean;
   readonly counts: PresetCounts;
 }): ReactNode {
   const { hash, pathname, search } = useLocation();
@@ -123,13 +115,7 @@ function ViewRowControls({
       className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-(--layer-page-bar)`}
       ref={row}
     >
-      <IssuePresets
-        active={active}
-        counted={counted}
-        counts={counts}
-        issueKey={issue.key}
-        takePress={takePress}
-      />
+      <IssuePresets active={active} counts={counts} issueKey={issue.key} takePress={takePress} />
     </div>
   );
 }

@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 
 import type { Artifact } from "../../../api/types";
 import { ArtifactDocument } from "../../artifacts/ArtifactDocument";
-import { ArtifactRouteBody } from "../../artifacts/ArtifactRoutePanel";
+import { ArtifactRouteBody, ArtifactsListLink } from "../../artifacts/ArtifactRoutePanel";
 import type { DocumentToolbar } from "../../doc/ProofDocument";
 import { PANEL_CONTENT } from "../../issue-documents/panel-content";
 import { useRouteDocument } from "../../issue-documents/route-document";
@@ -41,7 +41,10 @@ export function ViewArtifactsSlot({ issue, onAddressDrawn, route }: ViewSlotProp
     navigate(buildReferencePath(documentRoute(chosen, version ?? undefined)));
   };
   return (
-    <div data-view-artifacts="">
+    <div className="space-y-3" data-view-artifacts="">
+      {shown.kind === "artifact" && artifact !== undefined ? (
+        <ArtifactsListLink issueKey={issue.key} />
+      ) : null}
       <ArtifactRouteBody
         artifact={artifact}
         artifactFailure={artifactFailure}
