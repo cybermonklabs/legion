@@ -33,15 +33,16 @@ type owedPassTimer struct {
 	clock owedPassClock
 	apply func(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error)
 
-	mu         sync.Mutex
-	owed, paid uint64
-	floor      time.Duration
-	last       admit.PassReport
-	ended      time.Time
-	cycle      []time.Time
-	sum        time.Duration
-	workEnded  time.Time
-	moved      chan struct{}
+	mu          sync.Mutex
+	owed, paid  uint64
+	paidByOther uint64
+	floor       time.Duration
+	last        admit.PassReport
+	ended       time.Time
+	cycle       []time.Time
+	sum         time.Duration
+	workEnded   time.Time
+	moved       chan struct{}
 }
 
 func newOwedPassTimer() *owedPassTimer {
@@ -60,6 +61,9 @@ func (o *owedPassTimer) Passed(report admit.PassReport) {
 	took := report.Ended.Sub(report.Began)
 	o.mu.Lock()
 	o.paid = max(o.paid, report.Paid)
+	if !report.Owed {
+		o.paidByOther = max(o.paidByOther, report.Paid)
+	}
 	o.count(report.Began, now.Add(-took), took)
 	if !report.Began.Before(o.last.Began) {
 		o.last, o.ended = report, now
@@ -100,20 +104,21 @@ func (o *owedPassTimer) wake() {
 }
 
 type owedPassDue struct {
-	count uint64
-	paid  uint64
-	since time.Time
-	ended time.Time
-	rest  time.Duration
+	count       uint64
+	paid        uint64
+	paidByOther uint64
+	since       time.Time
+	ended       time.Time
+	rest        time.Duration
 }
 
 func (o *owedPassTimer) due() (owedPassDue, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.owed <= o.paid {
-		return owedPassDue{paid: o.paid}, false
+		return owedPassDue{paid: o.paid, paidByOther: o.paidByOther}, false
 	}
-	return owedPassDue{count: o.owed, paid: o.paid, since: o.last.Began, ended: o.ended, rest: o.rest()}, true
+	return owedPassDue{count: o.owed, paid: o.paid, paidByOther: o.paidByOther, since: o.last.Began, ended: o.ended, rest: o.rest()}, true
 }
 
 func (d owedPassDue) eventID(project, boot string) string {
@@ -232,7 +237,7 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 	for {
 		var at time.Time
 		due, owed := o.due()
-		if failures > 0 && due.paid >= failedOn {
+		if failures > 0 && due.paidByOther >= failedOn {
 			w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "another pass")
 			failures, lastErr, capped = 0, nil, false
 		}
@@ -246,12 +251,7 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 						capped = true
 						w.log.Error(owedPassCappedLine, "error", lastErr, "failures", failures, "every", wait)
 					}
-					if retry := failed.Add(wait); retry.After(at) {
-						at = retry
-					}
-					if longest := failed.Add(owedPassBackoffCap); at.After(longest) {
-						at = longest
-					}
+					at = failed.Add(wait)
 				}
 				if !at.After(o.clock.Now()) {
 					timer.Stop()
@@ -261,7 +261,7 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 						if ctx.Err() != nil {
 							return
 						}
-						if after, _ := o.due(); failures > 0 && after.paid >= failedOn {
+						if after, _ := o.due(); failures > 0 && after.paidByOther >= failedOn {
 							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "another pass")
 							failures, capped = 0, false
 						}
@@ -275,7 +275,11 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 						}
 					} else {
 						if failures > 0 {
-							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "the owed pass")
+							by := "the owed pass"
+							if after, _ := o.due(); after.paidByOther >= failedOn {
+								by = "another pass"
+							}
+							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", by)
 						}
 						answered, failures, lastErr, capped = eventID, 0, nil, false
 					}

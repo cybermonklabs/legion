@@ -2810,13 +2810,13 @@ A person can end the repeated line with an edit or move that writes the issue's 
   A pass whose transaction rolled back writes no line.
 - **`admission: the owed pass failed; the pass stays owed`** (a warning with `error` and `failures`).
   The daemon could not apply its owed admission pass: `error` says why. The daemon writes this line once, at the first failure in a row.
-  The pass stays owed. Each try waits the rest after the failure, doubled for each failure in a row before it, and never more than five minutes after the failure, even where the rest is longer. The rest counts the time the failed apply took as it counts a committed pass's `duration`; a pass owed with no failure before it waits the whole rest.
+  The pass stays owed. Each try comes the rest after the failure, doubled for each failure in a row before it, and never more than five minutes after the failure, even where the rest is longer; a pass of another fact that pays nothing it failed on moves no try. The rest counts the time the failed apply took as it counts a committed pass's `duration`; a pass owed with no failure before it waits the whole rest.
   While the owed pass fails no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
 - **`admission: the owed pass keeps failing; it tries again at its longest wait until a try applies`** (an error with `error`, `failures` and `every`).
   The wait between tries of the owed pass reached its longest: `every` (integer nanoseconds in the JSON log) is five minutes.
   The daemon writes this line once in a run of failures, and keeps trying at that wait while the pass stays owed.
 - **`admission: the owed admission work applied after the owed pass failed`** (an info line with `failures` and `by`).
-  The owed pass's failures in a row ended. `by` is `the owed pass` where its own try applied, or `another pass` where the pass of another fact paid the count the owed pass failed on, also while a try of a newer count ran.
+  The owed pass's failures in a row ended. `by` is `the owed pass` where its own try applied, or `another pass` where the pass of another fact paid the count the owed pass failed on first, also while a try of a newer count ran, whether that try failed or applied.
   The next owed pass waits the plain rest again.
 - **`admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass`** (a warning with `issue`, `seq`, `failures`, `limit` and `error`).
   The owed pass applies each listing that admission held for it on its own, and this one failed: `error` says why.
