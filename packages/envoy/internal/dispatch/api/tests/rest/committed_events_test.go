@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,7 +35,9 @@ func requireWrite(t *testing.T, handler http.Handler, method, target string, bod
 // of at least ten types, each type's count equals the rows it gained in the events table. A write
 // whose commit fails after it appended its event (a deferred trigger refuses the comment at commit)
 // adds neither a row nor a count, and a second server on the same database, whose relay carries
-// every one of those events to its subscribers, counts none of them.
+// every one of those events to its subscribers, counts none of them. The controller feeds the
+// database's trigger writes in the same commits are rows no writer appended, so they are counted
+// apart: the writes gain at least one, and the process counts none.
 func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -83,11 +86,17 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	}
 
 	var gained map[string]int64
+	var feeds int64
 	testwait.Until(t, "each type's count to equal the rows it gained", func() (string, bool) {
 		gained = apitest.GainedSince(before, apitest.EventTypeRows(t, database))
+		feeds = gained[model.ControllerFeedEventType]
+		delete(gained, model.ControllerFeedEventType)
 		counted := apitest.CommittedCounts(t, registry)
-		return fmt.Sprintf("rows gained %v, counted %v", gained, counted), maps.Equal(gained, counted)
+		return fmt.Sprintf("rows gained %v beside %d controller feeds, counted %v", gained, feeds, counted), maps.Equal(gained, counted)
 	})
+	if feeds == 0 {
+		t.Fatalf("the writes gained no controller feed, want the one the issue's creation gives its project")
+	}
 	if len(gained) < 10 {
 		t.Fatalf("the writes committed events of %d types (%v), want at least 10", len(gained), slices.Sorted(maps.Keys(gained)))
 	}
