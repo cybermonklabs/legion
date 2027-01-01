@@ -302,11 +302,11 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if result, ok := answer.(taskReturnDecision); ok {
-			result.EventID = event.ID
-			if _, err := tx.Exec(ctx, `update workflow_task_return_answers
-				set decision = $3 where issue_key = $1 and request_id = $2`,
-				key, result.requestID, result); err != nil {
+		if returned, ok := answer.(taskReturnGrant); ok {
+			if _, err := tx.Exec(ctx, `insert into workflow_task_take_requests
+				(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt, return_digest, event_id)
+				values ($1, $2, $3, $4, $5, 0, $6, $7, $8)`, key, returned.requestID, returned.Task,
+				returned.TeamRun, writer.CallerProject, returned.Attempt, returned.digest, event.ID); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -327,21 +327,21 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if result, ok := answer.(taskReturnDecision); ok {
-		if result.Code != "" {
-			code, ok := apicode.ByName(result.Code)
-			if !ok {
-				s.WriteHandlerError(w, r, fmt.Errorf("unknown task return refusal code %q", result.Code))
-				return
-			}
-			s.WriteHandlerError(w, r, &apicode.Refused{Code: code, Message: result.Reason, Input: result.Input,
-				StatusOverride: result.Status, RetryAfter: result.RetryAfter, Scope: result.Scope})
+	switch result := answer.(type) {
+	case taskReturnRefusal:
+		code, ok := apicode.ByName(result.Code)
+		if !ok {
+			s.WriteHandlerError(w, r, fmt.Errorf("unknown task return refusal code %q", result.Code))
 			return
 		}
+		s.WriteHandlerError(w, r, &apicode.Refused{Code: code, Message: result.Reason, Input: result.Input,
+			StatusOverride: result.Status, RetryAfter: result.RetryAfter, Scope: result.Scope})
+		return
+	case taskReturnGrant:
 		if !changed {
-			events.ObserveCommittedID(ctx, result.EventID)
+			events.ObserveCommittedID(ctx, result.eventID)
 		}
-		answer = result.Grant
+		answer = result.TaskGrant
 	}
 	s.Publish(ctx, appending...)
 	core.WriteJSON(w, http.StatusOK, answer)
@@ -414,48 +414,62 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-type taskReturnDecision struct {
-	Digest     string           `json:"digest"`
-	Grant      report.TaskGrant `json:"grant"`
-	Code       string           `json:"code,omitempty"`
-	Reason     string           `json:"reason,omitempty"`
-	Input      string           `json:"input,omitempty"`
-	Status     int              `json:"status,omitempty"`
-	RetryAfter int              `json:"retry_after,omitempty"`
-	Scope      string           `json:"scope,omitempty"`
-	EventID    int64            `json:"event_id,omitempty"`
-	requestID  string
+type taskReturnGrant struct {
+	report.TaskGrant
+	requestID string
+	digest    string
+	eventID   int64
+}
+
+type taskReturnRefusal struct {
+	Code       string `json:"code"`
+	Reason     string `json:"reason,omitempty"`
+	Input      string `json:"input,omitempty"`
+	Status     int    `json:"status,omitempty"`
+	RetryAfter int    `json:"retry_after,omitempty"`
+	Scope      string `json:"scope,omitempty"`
 }
 
 func retryHeldTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow,
 	task string, input report.TaskTake,
 ) (any, bool, error) {
-	encoded, err := json.Marshal(input)
+	encoded, err := json.Marshal(struct {
+		Task string
+		Body report.TaskTake
+	}{task, input})
 	if err != nil {
 		return nil, false, err
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(encoded))
-	var saved *taskReturnDecision
-	var matches bool
-	err = tx.QueryRow(ctx, `select decision, task_key = $3 and team_project = $4
-		from workflow_task_return_answers where issue_key = $1 and request_id = $2
-		union all
-		select null::jsonb, false from workflow_task_take_requests where issue_key = $1 and request_id = $2`,
-		workflow.Issue, input.RequestID, task, writer.CallerProject).Scan(&saved, &matches)
-	if err == nil {
-		if !matches || saved == nil || saved.Digest != digest {
+	kept := taskReturnGrant{TaskGrant: report.TaskGrant{TeamRun: input.TeamRun}}
+	var storedDigest, previous string
+	var refusal *taskReturnRefusal
+	var matchesTeam bool
+	err = tx.QueryRow(ctx, `select r.task_key, coalesce(r.attempt::text, ''), coalesce(r.return_digest, ''),
+			r.refusal, coalesce(r.event_id, 0), coalesce(a.previous_attempt::text, ''),
+			r.team_run = $3::uuid and r.team_project = $4
+		from workflow_task_take_requests r
+		left join workflow_task_attempts a on (a.issue_key, a.id) = (r.issue_key, r.attempt)
+		where r.issue_key = $1 and r.request_id = $2`,
+		workflow.Issue, input.RequestID, input.TeamRun, writer.CallerProject).
+		Scan(&kept.Task, &kept.Attempt, &storedDigest, &refusal, &kept.eventID, &previous, &matchesTeam)
+	switch {
+	case err == nil:
+		if !matchesTeam || storedDigest != digest || refusal == nil && previous != input.Retry.Attempt {
 			return nil, false, core.Errorf(apicode.RunReportConflict, "the request identifier already names another take")
 		}
-		return *saved, false, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+		if refusal != nil {
+			return *refusal, false, nil
+		}
+		return kept, false, nil
+	case !errors.Is(err, pgx.ErrNoRows):
 		return nil, false, err
 	}
-	answer := taskReturnDecision{Digest: digest, requestID: input.RequestID}
+	var grant report.TaskGrant
 	if input.HeldAttempt != "" || input.Capability != nil || input.Retry.Attempt == "" || input.Retry.Receipt == "" {
 		err = core.Errorf(apicode.RunReportInput, "retry requires a failed attempt and receipt and cannot observe or take another team's grant")
 	} else {
-		answer.Grant, err = workflow.RetryTask(ctx, tx, task, writer.CallerProject, input, func(attempt *workflowstore.TaskAttempt, definition workflowstore.PlanTask) error {
+		grant, err = workflow.RetryTask(ctx, tx, task, writer.CallerProject, input, func(attempt *workflowstore.TaskAttempt, definition workflowstore.PlanTask) error {
 			if slices.Contains(model.IssueStatusesParked, workflow.Status) {
 				return core.Errorf(apicode.RunReportConflict, "the source issue is stopped")
 			}
@@ -479,18 +493,19 @@ func retryHeldTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, work
 			return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, definition)
 		})
 	}
-	if err != nil {
-		var refusal *apicode.Refused
-		if err = taskWriteError(err); !errors.As(err, &refusal) {
-			return nil, false, err
-		}
-		answer.Code, answer.Reason, answer.Input = refusal.Code.Name(), refusal.Message, refusal.Input
-		answer.Status, answer.RetryAfter, answer.Scope = refusal.StatusOverride, refusal.RetryAfter, refusal.Scope
+	if err == nil {
+		return taskReturnGrant{TaskGrant: grant, requestID: input.RequestID, digest: digest}, true, nil
 	}
-	_, err = tx.Exec(ctx, `insert into workflow_task_return_answers
-		(issue_key, request_id, task_key, team_project, decision) values ($1, $2, $3, $4, $5)`,
-		workflow.Issue, input.RequestID, task, writer.CallerProject, answer)
-	return answer, answer.Code == "", err
+	var refusalError *apicode.Refused
+	if err = taskWriteError(err); !errors.As(err, &refusalError) {
+		return nil, false, err
+	}
+	answer := taskReturnRefusal{Code: refusalError.Code.Name(), Reason: refusalError.Message, Input: refusalError.Input,
+		Status: refusalError.StatusOverride, RetryAfter: refusalError.RetryAfter, Scope: refusalError.Scope}
+	_, err = tx.Exec(ctx, `insert into workflow_task_take_requests
+		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, return_digest, refusal)
+		values ($1, $2, $3, $4, $5, 0, $6, $7)`, workflow.Issue, input.RequestID, task, input.TeamRun, writer.CallerProject, digest, answer)
+	return answer, false, err
 }
 
 func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, slot *workflowstore.TaskSlot, input workflowstore.TaskTake, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskGrant, error) {

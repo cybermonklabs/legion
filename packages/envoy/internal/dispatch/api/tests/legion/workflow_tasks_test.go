@@ -90,9 +90,13 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 	checker := func(id string) map[string]any {
 		return map[string]any{"id": id, "role": "reviewer", "needs": []string{"work"}, "attests": []string{"work"}}
 	}
-	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"}, checker("failed"), checker("owed"), checker("held"))
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"}, checker("failed"), checker("owed"), checker("held"),
+		map[string]any{"id": "independent-work", "role": "implementer", "merges": false})
 	team := uuid.NewString()
-	work := rig.Take(t, "work", team)
+	takeID := uuid.NewString()
+	work := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take the work with a known request ID",
+		rig.Call(t, http.MethodPost, "/tasks/work/take", rig.Daemon,
+			apitest.TakeTaskBody(team, takeID, rig.Revision(t, "work"))), http.StatusOK)).Attempt
 	worker := rig.Worker(t, "session-0123456789abcdef")
 	workBinding := rig.Confirm(t, work, team, worker)
 	original := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "record finished work",
@@ -113,6 +117,16 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 	apitest.RequireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
 	if _, reason := testserver.RefusalOf(t, refused); !strings.Contains(reason, "confirmed checks have not settled") {
 		t.Fatalf("the premature retry was refused for the wrong reason: %s", refused.Body)
+	}
+	wrongReceipt := premature
+	wrongReceipt.RequestID = uuid.NewString()
+	retry := *premature.Retry
+	retry.Receipt = uuid.NewString()
+	wrongReceipt.Retry = &retry
+	refusedWrongReceipt := rig.Call(t, http.MethodPost, path, rig.Daemon, wrongReceipt)
+	apitest.RequireRefused(t, refusedWrongReceipt, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if refusedWrongReceipt.Body.String() == refused.Body.String() {
+		t.Fatalf("two different refusals on the same failed attempt gave the same reason: %s", refusedWrongReceipt.Body)
 	}
 	apitest.WantStatus(t, "an unconfirmed check cannot begin on held work", rig.Call(t, http.MethodPut, "/runs/"+held+"/launches/1", rig.Daemon, map[string]any{
 		"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(),
@@ -157,6 +171,9 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 	findings := []string{first.ID, last.ID}
 	slices.Sort(findings)
 	_, request := readTaskRetry(t, rig, "work", "", original, findings)
+	asReturn := request
+	asReturn.RequestID = takeID
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, path, rig.Daemon, asReturn), http.StatusConflict, "RUN_REPORT_CONFLICT")
 	reused := request
 	reused.RequestID = premature.RequestID
 	changed := rig.Call(t, http.MethodPost, path, rig.Daemon, reused)
@@ -164,8 +181,21 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 	if _, reason := testserver.RefusalOf(t, changed); !strings.Contains(reason, "already names another take") {
 		t.Fatalf("changed evidence was credited to a refused request: %s", changed.Body)
 	}
-	granted := apitest.WantStatus(t, "return the work with a fresh decision after both reports",
-		rig.Call(t, http.MethodPost, path, rig.Daemon, request), http.StatusOK)
+	returnEvents := func(response *httptest.ResponseRecorder) []int64 {
+		var reply struct {
+			Recipients model.WriteRecipients `json:"write_recipients"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &reply); err != nil {
+			t.Fatalf("decode the return reply: %v", err)
+		}
+		return reply.Recipients.EventIDs
+	}
+	granted := rig.Call(t, http.MethodPost, path, rig.Daemon, request)
+	apitest.WantStatus(t, "return the work with a fresh decision after both reports", granted, http.StatusOK)
+	originalEvents := returnEvents(granted)
+	if len(originalEvents) != 1 || originalEvents[0] <= 0 {
+		t.Fatalf("return observed events %v, want exactly one committed workflow change", originalEvents)
+	}
 	grant := apitest.DecodeBody[report.TaskGrant](t, granted)
 	if grant.Attempt == "" || grant.Attempt == work || grant.TeamRun != team {
 		t.Fatalf("the fresh decision did not return the original team's work: %+v", grant)
@@ -177,14 +207,138 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 		t.Fatalf("replay after return changed a saved answer: success %d %s, refusal %d %s",
 			successReplay.Code, successReplay.Body, refusalReplay.Code, refusalReplay.Body)
 	}
-	if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_return_answers
-		where issue_key = $1 and request_id in ($2, $3)`,
-		rig.Issue.Key, premature.RequestID, request.RequestID); count != 2 {
-		t.Fatalf("want one saved answer for each of the refused and granted retries, got %d", count)
+	if replay := rig.Call(t, http.MethodPost, path, rig.Daemon, wrongReceipt); replay.Code != refusedWrongReceipt.Code ||
+		replay.Body.String() != refusedWrongReceipt.Body.String() {
+		t.Fatalf("second refusal did not survive the return: %d %s, want %d %s",
+			replay.Code, replay.Body, refusedWrongReceipt.Code, refusedWrongReceipt.Body)
+	}
+	otherPath := "/tasks/independent-work/take"
+	otherRevision := rig.Revision(t, "independent-work")
+	beforeConflicts := apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key)
+	for _, id := range []string{request.RequestID, premature.RequestID, wrongReceipt.RequestID} {
+		apitest.RequireRefused(t, rig.Call(t, http.MethodPost, otherPath, rig.Daemon,
+			apitest.TakeTaskBody(team, id, otherRevision)), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	}
+	changedTeam := request
+	changedTeam.TeamRun = uuid.NewString()
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, path, rig.Daemon, changedTeam), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	changedAttempt := request
+	retry = *request.Retry
+	retry.Attempt = failed
+	changedAttempt.Retry = &retry
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, path, rig.Daemon, changedAttempt), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, otherPath, rig.Daemon, request), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, path, rig.Daemon,
+		apitest.TakeTaskBody(team, request.RequestID, request.ReadinessRevision)), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if after := apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key); after != beforeConflicts {
+		t.Fatalf("reusing a request identifier wrote another event: issue sequence %d became %d", beforeConflicts, after)
+	}
+	actual := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "the independent work was available under a fresh Take ID",
+		rig.Call(t, http.MethodPost, otherPath, rig.Daemon, apitest.TakeTaskBody(team, uuid.NewString(), otherRevision)), http.StatusOK))
+	if actual.Attempt == "" || actual.Attempt == grant.Attempt {
+		t.Fatalf("independent Take did not create a distinct grant: %+v", actual)
+	}
+	afterTake := apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key)
+	afterHistory := rig.Call(t, http.MethodPost, path, rig.Daemon, request)
+	replayEvents := returnEvents(afterHistory)
+	if afterHistory.Code != granted.Code || afterHistory.Body.String() != granted.Body.String() ||
+		!slices.Equal(replayEvents, originalEvents) || apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key) != afterTake {
+		t.Fatalf("return replay after a later Take returned %d %s with events %v, want original %d %s with events %v and no additional event",
+			afterHistory.Code, afterHistory.Body, replayEvents, granted.Code, granted.Body, originalEvents)
+	}
+	if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_take_requests r
+		join workflow_task_attempts a on (a.issue_key, a.id) = (r.issue_key, r.attempt)
+		where r.issue_key = $1 and r.attempt = $2 and a.previous_attempt = $3 and r.request_id = $4
+		  and r.readiness_revision = 0 and r.return_digest is not null and r.refusal is null and r.event_id = $5`,
+		rig.Issue.Key, grant.Attempt, work, request.RequestID, originalEvents[0]); count != 1 {
+		t.Fatalf("the return request %s did not record replacement %s and event %d in its answer", request.RequestID, grant.Attempt, originalEvents[0])
+	}
+	if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_take_requests
+		where issue_key = $1 and request_id in ($2, $3) and attempt is null
+		  and readiness_revision = 0 and return_digest is not null and refusal is not null and event_id is null`,
+		rig.Issue.Key, premature.RequestID, wrongReceipt.RequestID); count != 2 {
+		t.Fatalf("found %d of the two refused return requests without a replacement", count)
 	}
 	if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_attempts where issue_key = $1 and task_id = 'work'`,
 		rig.Issue.Key); count != 2 {
 		t.Fatalf("want exactly one replacement for the original work, got %d attempts total", count)
+	}
+}
+
+func TestTaskReturnWithNoFailedAttemptStillReplaysItsRefusal(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	team := uuid.NewString()
+	key := uuid.NewString()
+	attempt := uuid.NewString()
+	revision := rig.Revision(t, "work")
+	path := "/tasks/work/take"
+	request := report.TaskTake{TeamRun: team, RequestID: key, ReadinessRevision: revision, Retry: &report.TaskRetry{
+		Attempt: attempt, Receipt: uuid.NewString(), Inputs: []report.AttemptInput{}, Findings: []string{},
+	}}
+	before := apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key)
+	first := rig.Call(t, http.MethodPost, path, rig.Daemon, request)
+	apitest.RequireRefused(t, first, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if rows := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_attempts where issue_key = $1 and task_id = 'work'`,
+		rig.Issue.Key); rows != 0 || apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key) != before {
+		t.Fatalf("refusing a request for nonexistent failed attempt %s updated the issue or created %d attempts", attempt, rows)
+	}
+	if rows := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_take_requests
+		where issue_key = $1 and request_id = $2 and attempt is null and refusal is not null and event_id is null`,
+		rig.Issue.Key, key); rows != 1 {
+		t.Fatalf("the refused request %s did not reserve its ID independently of a task attempt", key)
+	}
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, path, rig.Daemon, apitest.TakeTaskBody(team, key, revision)),
+		http.StatusConflict, "RUN_REPORT_CONFLICT")
+	work := rig.Take(t, "work", team)
+	if work == "" || work == attempt {
+		t.Fatalf("the fresh Take did not grant the unclaimed task: %s", work)
+	}
+	changedAt := apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key)
+	replayed := rig.Call(t, http.MethodPost, path, rig.Daemon, request)
+	if replayed.Code != first.Code || replayed.Body.String() != first.Body.String() ||
+		apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key) != changedAt {
+		t.Fatalf("the refusal %d %s replayed as %d %s or wrote another event", first.Code, first.Body, replayed.Code, replayed.Body)
+	}
+}
+
+func TestTaskReturnRefusalSurvivesImportOfItsMissingAttempt(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	importID, planID, attemptID, teamID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	path := "/tasks/check/take"
+	args := report.TaskTake{TeamRun: teamID, RequestID: uuid.NewString(), ReadinessRevision: 1, Retry: &report.TaskRetry{
+		Attempt: attemptID, Receipt: uuid.NewString(), Inputs: []report.AttemptInput{}, Findings: []string{},
+	}}
+	before := apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key)
+	missing := rig.Call(t, http.MethodPost, path, rig.Daemon, args)
+	apitest.RequireRefused(t, missing, http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+	if after := apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key); after != before {
+		t.Fatalf("the first refusal changed the issue sequence from %d to %d", before, after)
+	}
+	body := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{
+			"id": planID, "source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "check", "role": "tester", "merges": false}},
+		},
+		"attempts": []map[string]any{{"id": attemptID, "task": "check", "team_run": teamID, "current": true}},
+	}
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
+	standing := rig.Snapshot(t)
+	if len(standing.Attempts) != 1 || standing.Attempts[0].ID != attemptID {
+		t.Fatalf("the real import did not create the previously missing attempt %s: %+v", attemptID, standing.Attempts)
+	}
+	retained := rig.Call(t, http.MethodPost, path, rig.Daemon, args)
+	if retained.Code != missing.Code || retained.Body.String() != missing.Body.String() {
+		t.Fatalf("the previously missing attempt's refusal changed after import: %d %s, want %d %s",
+			retained.Code, retained.Body, missing.Code, missing.Body)
+	}
+	args.RequestID = uuid.NewString()
+	fresh := rig.Call(t, http.MethodPost, path, rig.Daemon, args)
+	apitest.RequireRefused(t, fresh, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if after := rig.Snapshot(t); after.Revision != standing.Revision || len(after.Attempts) != 1 ||
+		after.Attempts[0].ID != attemptID {
+		t.Fatalf("refusal replay or fresh refusal after import changed the current attempt: %+v", after)
 	}
 }
 

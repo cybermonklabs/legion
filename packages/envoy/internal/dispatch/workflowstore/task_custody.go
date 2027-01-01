@@ -79,11 +79,8 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	}
 	var keptTask, keptTeam, keptProject, attempt string
 	var revision int64
-	err := tx.QueryRow(ctx, `select task_key, team_run::text, team_project, readiness_revision, attempt::text
-		from workflow_task_take_requests where issue_key = $1 and request_id = $2
-		union all
-		select task_key, '', team_project, 0::bigint, '' from workflow_task_return_answers
-		where issue_key = $1 and request_id = $2`, w.Issue, take.RequestID).
+	err := tx.QueryRow(ctx, `select task_key, team_run::text, team_project, readiness_revision, coalesce(attempt::text, '')
+		from workflow_task_take_requests where issue_key = $1 and request_id = $2`, w.Issue, take.RequestID).
 		Scan(&keptTask, &keptTeam, &keptProject, &revision, &attempt)
 	switch {
 	case err == nil:
