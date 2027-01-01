@@ -1848,8 +1848,8 @@ The four share one module, which pins their dependency versions, and one image; 
   So does an answer that shows where an agent works, since its session's title can hold another project's words, and a refused change, which can quote a document that the request names by its id alone (`goingSources`, `internal/dispatch/api/going/going_run_sources.go`).
   The worker in the server decodes no agent's title, so its answers note the keys alone (`changeWork.answer`).
   Public projects are noted as well, since one can turn private later.
-  A server before shape `store.GoingRunShapeWithSources` notes none, so a run of an earlier shape can lack projects of what it was given then, and what it names and has noted since holds it.
-  Its reply can hold a private project's words all the same, so the token also loses its runs while its own list names a project that its person does not see, and a limited member gets no such run and none that continues one.
+  A server before shape `store.GoingRunShapeWithSources` notes none, so a run of an earlier shape can lack projects of what it was given then.
+  Its reply can hold a private project's words, so nobody held to this rule gets such a run or one that continues it, and the token also loses its runs while its own list names a project that its person does not see.
   `visibleRun` (`internal/dispatch/goingrun/run.go`) is the one condition for that, and each function of `goingrun` that reads, locks, stops or follows a run for a caller takes the caller, not a login.
   A repeated approval or undo asks it before its kept answer goes out, a refusal as well, since a refusal can quote a document (`authorizeGoingPlanKey`).
   A start about a project or an issue that its asker does not see is refused then, as one about a name that nobody made is (`requireSeen`), and so is a question of the older bar about such a project.
