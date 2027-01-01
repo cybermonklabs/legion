@@ -36,6 +36,7 @@ This package has no `AGENTS.md`.
   A record that its schema refuses never goes to the store: the call that wanted it fails, and a message that needs it is refused for good, so neither holds back other mail.
   That holds for a result of the harness too.
   A `hand-over` record without an end marks its message as a possible repeat at the next start, also one that a program saved for a subagent's message.
+  A card of the host has one from before the harness queues it, and it ends with the message, or with a second record once the harness has given the card back unseen (`takenBack`).
   A harness that saves one for each card says which of these messages it knows not to have shown, and those come again without the mark (`knowsHandOver`).
   Dispatch gives no take for a side question, so the host asks for none and saves a `hand-over` before the question runs: one with that record and no answer is a card at the next start, and does not run again.
   The relay of the same program can still carry out a side question or a command when the path moves.
@@ -145,9 +146,10 @@ This package has no `AGENTS.md`.
   The mail host stays open until the library has stopped, since the library's last receipts need the host's answers.
   Where another session takes this one's place, that session's record names this one before this one ends: a stop in between then loses no mail.
   An end that Envoy did not take is not sent again, since the new session names the old one at each start until Envoy has answered for it.
-  The old session ends once each role that moves has a word at the new one and the old host has answered each call that it had open, or five seconds after the claims: its answers do not count any more after its end.
+  The old session ends once the new one is open, each role that moves has a word there, and the old host has answered each call that it had open: its answers do not count any more after its end.
+  It waits five seconds for the opening, and five more for the rest.
   A further session that replaces the new one opens only once that move is over, or after ten seconds, since until then the role is still on its way and the ids of that move are missing.
-  Where the new one had claimed no role yet, it never will: the further session claims from the session that still holds the role and ends that one (`passOn`), over any number of sessions that never opened.
+  Where the new one had not opened yet, it never will: the further session takes the place of the session before it, claims the roles from that one and ends it (`passOn`), over any number of sessions that never opened.
   A role is taken by force only at the epoch that its lease has just named, so a holder that came in between keeps it.
   `opened` runs at each opening of the library, and the plugin says there again which roles it wants: a library that opens after a time on the relay knows none.
   `roleAnswered` says of a role whether this session holds it, for what the plugin keeps only while it does; while the host claims a lost role again, it says nothing.
@@ -161,6 +163,7 @@ This package has no `AGENTS.md`.
 
 - The native registry (`src/host/native-registry.ts`): it stands in the place of the listener's client for the topics and roles of a session on the native path.
   Its topics are those that the session's records hold as followed; the session's own address and a role are none of them, and neither is a subagent's address, which the plugin names.
+  Where a role is lost and the host does not claim it again, the registry answers the next soft claim, the heartbeat's, as refused and sends none: the plugin then drops the role, and only its agent claims it again.
 
 - Dispatch access: the HTTP client, the `dispatch` command and its settings, bundled by `@legion/dispatch-client`.
   The source modules are here; this package holds the credentials, error types and the config file reader they use.
@@ -409,6 +412,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A change that is saved again while it waits replaces the earlier copy whole and keeps its place, also in `libraryChanges`, since the last change of a topic counts.
   So the save that tells the agent of a topic that was added again can take `wasFollowed` off every follow of it that waits.
   On the relay, a follow or an end saves only what changed since its process last read or saved the follows (`followChange`).
+  A topic that leaves `unfollowed` there and is not followed again was released at the listener, so its open changes end with that record and do not go out again on the native path.
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
   In Oh My Pi an unfollow of the agent or of a person ends that time sooner, once the listener has confirmed it.
 
@@ -1399,6 +1403,7 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - `isDaemonInstruction` comes from the verified origin alone, never from the words, the sender or the source.
 
 - `show`: `effect` resolves once the message is durable in the conversation.
+  A harness that saves no `hand-over` of its own awaits `begin` right before it queues the card, and queues nothing where `begin` rejects.
   It rejects with `NeverShownError` where it never can be, and the host then refuses the message for good.
 
 - `handOn` is for a plugin whose subagents have their mail through the session.
@@ -1449,6 +1454,7 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - A role moves to the new session while the old one is still open, since Envoy gives a role that is free to any session that waits for it.
   From the `leave` of the old session on, only the new one shows the role's messages.
   Once the claim has won, Envoy may refuse the old session's last answers, so the new one looks for each message of a role in the records of the sessions that it replaces.
+  One that was refused there for good is refused again, since a receipt would count it as handled.
   It looks there for every other message too, also one of its own mailbox: an answer that came after the old session's end counts for nothing, so Envoy can put that message into the new session's list.
   A message that Envoy stored more than five minutes after this session first connected is not looked for, since the earlier sessions had stopped by then.
   That limit is this session's own, since an earlier one can have been opened again after its successor.
