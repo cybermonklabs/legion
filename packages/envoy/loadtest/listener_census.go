@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -187,6 +188,10 @@ func runListenerCensus(args []string) (err error) {
 		}
 		at := time.Now()
 		sample, err := readListenerCensus(ctx, client)
+		var refusal *listenerclient.Refusal
+		if errors.As(err, &refusal) {
+			return fmt.Errorf("read %d: %s returned %d", i+1, refusal.Route, refusal.Status)
+		}
 		if err != nil {
 			return fmt.Errorf("read %d: %w", i+1, err)
 		}

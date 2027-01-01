@@ -2350,9 +2350,15 @@ const (
 	maxBytesExceeded    = "maximum bytes exceeded"
 )
 
-func streamFull(err error) error {
+// IsStreamFull reports whether JetStream refused a write because the stream reached its byte limit.
+func IsStreamFull(err error) bool {
 	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded {
+	return errors.Is(err, ErrStreamFull) ||
+		errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded
+}
+
+func streamFull(err error) error {
+	if IsStreamFull(err) && !errors.Is(err, ErrStreamFull) {
 		return fmt.Errorf("%w: %w", ErrStreamFull, err)
 	}
 	return err

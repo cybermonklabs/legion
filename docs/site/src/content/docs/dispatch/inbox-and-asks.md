@@ -666,8 +666,9 @@ The card lists each document in the request and its version. It shows **Approved
 knows the document's state. With two or more documents, a tab for each picks the one shown, and the
 card opens on the first that awaits approval. **Version N** picks another version of the document
 shown; if Dispatch cannot read a document or a version you open, the card says which it could not
-open, with **Retry**, and keeps the document it showed. A later refresh that fails changes nothing on
-the card. One press of **Approve** answers the whole request
+open, with **Retry**, and keeps the document it showed.
+A later read that fails for a passing reason changes nothing; one that Dispatch refuses says so, with **Retry**, above the document it showed.
+One press of **Approve** answers the whole request
 at the revision shown. It approves each document at its listed version. **Request changes**, beside
 **Approve** in the card's foot, answers the whole request too: it turns the box into **Reason
 (required)**, with **Cancel** and **Send request for changes**. Otherwise the box reads **Note
@@ -677,6 +678,8 @@ request is already approved, the foot offers neither **Approve** nor **Request c
 
 If a document gets a new version after the column shows the request, Dispatch refuses the answer.
 The column says nothing was approved. It offers the request again with the new versions.
+Until the column draws the version the request now names, **Approve** and **Send request for changes** wait, and the foot says which version you are reading and which one the request names.
+If the Inbox cannot read its list again, they take a press again.
 
 For other refusals from Dispatch, you see Dispatch's reason in the card's foot, under
 **Approve**. Where Dispatch refuses **Approve** because of the form of The Spec, **Request
@@ -698,8 +701,8 @@ The card also names each document and the version it asks about as a link (every
 document's own margin, where you're already on it): opening the ask from the Inbox, the drawer, or
 its `dispatch://.../ask/<id>` reference takes you to that document with the approve controls in
 view, instead of the issue's Conversation turn. If the document has moved past the version the
-request named, the link still opens the current document, and the card keeps saying which version
-the request was for.
+request named, the link opens the version the request named (`?v=N`), where the approval buttons
+are unavailable, and the card keeps saying which version the request was for.
 
 When you approved the document before, the card says so under the question:
 `Approved at version N on <date> by <who>.` with a **Show diff** control. Pressing it shows what
