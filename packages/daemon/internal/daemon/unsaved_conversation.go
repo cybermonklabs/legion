@@ -22,7 +22,6 @@ import (
 )
 
 const (
-	// unsavedNoticeSource is also the kind of the alert about an agent of no issue.
 	unsavedNoticeSource = "conversation-unsaved"
 	unsavedNoticesApart = time.Hour
 )
@@ -118,8 +117,6 @@ func (u *unsavedConversations) tell(token claim.Token, unsaved shimwire.Launcher
 	})
 }
 
-// raise alerts people for an agent that works on no issue, because no architect answers for it. It raises
-// at most one alert an hour for an agent, like keep.
 func (u *unsavedConversations) raise(ctx context.Context, token claim.Token, unsaved shimwire.LauncherUnsaved) (held bool, err error) {
 	u.mu.Lock()
 	last, raised := u.alerted[token]

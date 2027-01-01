@@ -51,8 +51,6 @@ export function paneDaemonClient(daemonUrl: string): LegionDaemonClient {
   return createLegionDaemonClient(daemonUrl, { pluginContract: PLUGIN_CONTRACT })
 }
 
-// A controller works for no issue: the daemon answers its registration without a tree, an issue and the agents of
-// a prompt.
 function controllerDaemon(daemon: LegionDaemonClient): LegionDaemonClient {
   return {
     ...daemon,

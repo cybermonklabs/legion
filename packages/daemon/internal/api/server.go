@@ -42,23 +42,22 @@ const readHeaderTimeout = 10 * time.Second
 const stateReadBound = 60 * time.Second
 
 type Options struct {
-	WorkerStream      http.Handler
-	State             StateSource
-	StateTransactions store.TxPool
-	StateReadBound    time.Duration
-	ConsumerLag       func(ctx context.Context) []intake.ConsumerLag
-	Intake            GiveUps
-	Supervisor        Supervisor
-	AwaitStream       func(ctx context.Context, token claim.Token)
-	PodUpdateRounds   func() PodUpdateRounds
-	RequestPodUpdate  func(ctx context.Context, issue string) (PodUpdateResponse, error)
-	BootTokens        *BootTokens
-	Project           string
-	DispatchProject   string
-	OperatorToken     string
-	StateToken        string
-	Controller        ControllerStore
-	// ControllerLock is held by each writer of the controller's record: the routes and the daemon itself.
+	WorkerStream         http.Handler
+	State                StateSource
+	StateTransactions    store.TxPool
+	StateReadBound       time.Duration
+	ConsumerLag          func(ctx context.Context) []intake.ConsumerLag
+	Intake               GiveUps
+	Supervisor           Supervisor
+	AwaitStream          func(ctx context.Context, token claim.Token)
+	PodUpdateRounds      func() PodUpdateRounds
+	RequestPodUpdate     func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	BootTokens           *BootTokens
+	Project              string
+	DispatchProject      string
+	OperatorToken        string
+	StateToken           string
+	Controller           ControllerStore
 	ControllerLock       *sync.Mutex
 	Steps                []record.DesignStep
 	Deployment           plan.Deployment

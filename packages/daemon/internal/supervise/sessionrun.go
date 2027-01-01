@@ -39,8 +39,7 @@ type SessionRun struct {
 	Ends         int        `json:"ends,omitempty"`
 	Endings      []string   `json:"endings,omitempty"`
 	TurnFinished bool       `json:"turnFinished,omitempty"`
-	// Began is when the controller's session first registered, where its ID does not say when it started.
-	Began time.Time `json:"began,omitzero"`
+	Began        time.Time  `json:"began,omitzero"`
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
@@ -51,8 +50,6 @@ func (s *SessionRun) resetCodexHome(generation uint64) {
 	s.CodexHomeGeneration = 0
 }
 
-// sessionBegins keeps the start of a session that registers for the first time. The rule for the age of the
-// controller's session reads it.
 func (m *Machine) sessionBegins(session string) {
 	if m.claim.Role != claim.RoleController {
 		return

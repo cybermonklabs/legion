@@ -20,8 +20,6 @@ const (
 	controllerStartMost  = time.Minute
 )
 
-// controllerByCommand is what the daemon does for a controller whose program the launcher runs: it writes the
-// session into the controller's record and sends the first message. A plugin does both for another controller.
 type controllerByCommand struct {
 	records api.ControllerStore
 	lock    *sync.Mutex
@@ -30,8 +28,7 @@ type controllerByCommand struct {
 	sender  string
 	opened  <-chan struct{}
 
-	confirmed uint64
-	// told is the last generation that needs no first message any more, and telling the one that gets it now.
+	confirmed     uint64
 	told, telling uint64
 	gap, again    time.Duration
 }
@@ -56,7 +53,6 @@ func (k *controllerKeeper) openByCommand(ctx context.Context, m *supervise.Machi
 	return k.startByCommand(ctx, m, c)
 }
 
-// record names the session of the claim in the controller's record, if the record names none or another one.
 func (by *controllerByCommand) record(ctx context.Context, project string, c supervise.Claim) error {
 	by.lock.Lock()
 	defer by.lock.Unlock()
@@ -73,8 +69,6 @@ func (by *controllerByCommand) record(ctx context.Context, project string, c sup
 	return nil
 }
 
-// startByCommand sends the first message of each start once. After a restart of the daemon the state of the claim
-// says whether the agent began to work, and the key of the message keeps a second one from the agent.
 func (k *controllerKeeper) startByCommand(ctx context.Context, m *supervise.Machine, c supervise.Claim) error {
 	by := k.byCommand
 	if by.told == c.Generation {
@@ -119,7 +113,6 @@ func (k *controllerKeeper) opensByCommand(s *supervision, w *workflowRuntime, re
 		send: w.outbox.reportSender, sender: dispatch.DaemonSession(w.dispatchProject), opened: s.plan.agentRuns.controllerOpened}
 }
 
-// opensController tells the keeper of the controller that its agent has a session or is ready.
 func (t *taskwayRuns) opensController(c supervise.Claim) {
 	if c.Role != claim.RoleController {
 		return

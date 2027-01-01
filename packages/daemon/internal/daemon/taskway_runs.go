@@ -50,29 +50,28 @@ type taskwayRuns struct {
 	telling sync.Mutex
 	late    sync.Map // The keys of the late reports whose notice is saved or on its way.
 
-	mu          sync.RWMutex
-	agents      *taskway.Agents
-	runs        *taskway.Registry
-	post        func(claim.Token, supervise.Event) bool
-	log         *slog.Logger
-	recorder    taskwayRunRecorder
-	now         func() time.Time
-	launches    taskwayLaunchReader
-	claimOf     func(claim.Token) (supervise.Claim, bool)
-	hold        func(ctx context.Context, issue string) (taskWorkHold, error)
-	authority   taskwayLaunchAuthority
-	shorten     func(claim.Token)
-	reread      func(issue string)
-	readIssues  func(claim.Token)
-	waiting     map[claim.Token]agentStateOfPod
-	started     map[claim.Token]startedTask
-	endsAtExit  map[claim.Token]string
-	unsaved     map[claim.Token]unsavedOfRun
-	tellUnsaved func(claim.Token, shimwire.LauncherUnsaved)
-	refusals    *taskCustodyRefusals
-	decideClaim func(ctx context.Context, token claim.Token, ev supervise.Event) error
-	opening     agentOpening
-	// controllerOpened holds one note that the controller's agent has a session or is ready.
+	mu               sync.RWMutex
+	agents           *taskway.Agents
+	runs             *taskway.Registry
+	post             func(claim.Token, supervise.Event) bool
+	log              *slog.Logger
+	recorder         taskwayRunRecorder
+	now              func() time.Time
+	launches         taskwayLaunchReader
+	claimOf          func(claim.Token) (supervise.Claim, bool)
+	hold             func(ctx context.Context, issue string) (taskWorkHold, error)
+	authority        taskwayLaunchAuthority
+	shorten          func(claim.Token)
+	reread           func(issue string)
+	readIssues       func(claim.Token)
+	waiting          map[claim.Token]agentStateOfPod
+	started          map[claim.Token]startedTask
+	endsAtExit       map[claim.Token]string
+	unsaved          map[claim.Token]unsavedOfRun
+	tellUnsaved      func(claim.Token, shimwire.LauncherUnsaved)
+	refusals         *taskCustodyRefusals
+	decideClaim      func(ctx context.Context, token claim.Token, ev supervise.Event) error
+	opening          agentOpening
 	controllerOpened chan struct{}
 }
 

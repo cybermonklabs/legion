@@ -92,7 +92,6 @@ func TestTheAgeOfASessionWhoseIDTellsNoTimeCountsFromItsFirstRegistration(t *tes
 			h.upOn(id)
 			began := h.clock.Now()
 
-			// The session registers again in its second process, and after a restart of the daemon in its third.
 			for range 2 {
 				h.clock.setNow(h.clock.Now().Add(time.Hour))
 				h.dies()

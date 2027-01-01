@@ -130,7 +130,6 @@ func TestTheTextOfAPlansRoleByCommandNamesNoLegionOperation(t *testing.T) {
 	}
 }
 
-// controllerToolWords are the operations of a controller's tool beside those of the other roles.
 var controllerToolWords = append(slices.Clone(legionToolWords), "read_state", "fresh_session", "interactive `ask` tool")
 
 func TestTheTextOfAControllerByCommandNamesCommandsAndNoOperation(t *testing.T) {

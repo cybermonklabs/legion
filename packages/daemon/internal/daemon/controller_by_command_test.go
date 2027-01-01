@@ -41,7 +41,6 @@ func byCommand(sup *supervisor) {
 	sup.deps.TaskByCommand = func(supervise.Claim) bool { return true }
 }
 
-// restart gives the claim a keeper that knows nothing of what the one before it did.
 func (r *commandedController) restart() {
 	r.keeper = newControllerKeeper(context.Background(), r.sup, "legion", time.Minute, quietLogger())
 	r.keeper.byCommand = &controllerByCommand{records: r.records, lock: new(sync.Mutex), sender: dispatch.DaemonSession("LEGION"),
@@ -70,7 +69,6 @@ func TestTheDaemonRecordsAControllerByCommandAndSendsItsStartMessageOnce(t *test
 	t.Parallel()
 	r := newCommandedController(t, supervise.StateReady)
 	r.keep()
-	// A plugin that says ready too brings no second start.
 	r.keeper.ready(controllerOf(t, r.sup))
 	r.keep()
 
