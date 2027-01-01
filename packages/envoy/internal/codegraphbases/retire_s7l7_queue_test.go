@@ -2,6 +2,8 @@ package codegraphbases
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,4 +102,82 @@ func TestRetirementReportsAReplacedHeldIndexOverdue(t *testing.T) {
 			assertLegacyIndex(t, index, true)
 		})
 	}
+}
+
+// TestRetirementOwnerRunsNoStatusWhileEverySlotIsBusy checks the cost of a slot
+// refusal (tester round 3, note a). Every checkout-worker slot is held, so the
+// owner's first attempt is refused a verifier slot. While the slots stay busy the
+// owner runs no further `status` for the entry. Once one slot is free, the
+// retirement goes ahead after at most one poll.
+func TestRetirementOwnerRunsNoStatusWhileEverySlotIsBusy(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CODEGRAPH_DIR", "")
+	c, checkout, index, _ := retireFixture(t)
+	calls := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("S7L7_CALLS", calls)
+	c.CodeGraph = retirementStatusCLI(t, `
+if [ "$*" = 'status --json' ]; then
+  printf 'status\n' >> "$S7L7_CALLS"
+  printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+  exit 0
+fi
+[ "$*" = 'retirement-verifier --native-root-fd 3' ] || exit 12
+printf 'check\n' >> "$S7L7_CALLS"
+printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+`)
+	count := func(kind string) int {
+		body, err := os.ReadFile(calls)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return strings.Count(string(body), kind+"\n")
+	}
+	fake := clocktest.New(time.Date(2000, time.January, 2, 1, 0, 0, 0, time.UTC))
+	c.retirementClock = fake
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	queue := filepath.Join(c.Root, pendingDeletions)
+	var slots []*os.File
+	for i := range retirementCheckoutWorkers {
+		slot := filepath.Join(queue, fmt.Sprintf("collection-worker-%d.lock", i))
+		lifecycleWrite(t, slot, "")
+		slots = append(slots, lifecycleFlock(t, slot, unix.LOCK_EX))
+	}
+	defer func() {
+		for _, slot := range slots {
+			slot.Close()
+		}
+	}()
+	enqueued := count("status")
+	var log retirementSyncLog
+	stop := startRetirementOwner(t, c, &log)
+	awaitRetirementState(t, "the owner's first attempt", func() (string, bool) {
+		return log.String(), count("status") > enqueued
+	})
+	awaitRetirementAttemptEnd(t, pending)
+	first := count("status")
+	window := 20
+	for range window {
+		stepRetirementOwner(t, fake, retirementPoll, pending)
+	}
+	if extra := count("status") - first; extra != 0 || count("check") != 0 {
+		t.Errorf("while every slot stayed busy for %d polls (%s of the fake clock) the owner ran status %d more times and %d checks, want 0 and 0: %s",
+			window, time.Duration(window)*retirementPoll, extra, count("check"), log.String())
+	}
+	db := filepath.Join(index, legacyDatabase)
+	lifecycleExists(t, db, true)
+	if err := slots[len(slots)-1].Close(); err != nil {
+		t.Fatal(err)
+	}
+	slots = slots[:len(slots)-1]
+	freed := fake.Now()
+	stepRetirementOwner(t, fake, retirementPoll, pending)
+	awaitRetirementState(t, "the retirement one poll after a slot is free, with no further step of the fake clock", func() (string, bool) {
+		_, err := os.Lstat(db)
+		return fmt.Sprintf("database: %v, fake clock %s after the release, log: %s", err, fake.Now().Sub(freed), log.String()), errors.Is(err, os.ErrNotExist)
+	})
+	stop()
+	assertLegacyIndex(t, index, false)
 }
