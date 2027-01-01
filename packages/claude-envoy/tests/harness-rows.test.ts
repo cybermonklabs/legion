@@ -854,7 +854,7 @@ describe("a follow made while a session is still opening", () => {
 })
 
 describe("a topic that is asked for again after a person asked to remove it", () => {
-  test("the removal ends it where it arrives only after a restart, and the agent is shown the removal", async () => {
+  test("the topic stays where the removal arrives only after a restart, and the agent is shown the removal", async () => {
     const sessionID = "ses_rows_asked_again"
     const label = "rows-asked-again-removal"
     const topic = "notifications.dispatch.issue.INFRA-99"
@@ -884,7 +884,7 @@ describe("a topic that is asked for again after a person asked to remove it", ()
         followed: restarted.topics().includes(topic),
         row: listener.row(sessionID)?.topics.includes(topic),
         shown: notifier.notifications.filter(({ eventId }) => eventId === label).length,
-      }).toEqual({ restored: true, followed: false, row: false, shown: 1 })
+      }).toEqual({ restored: true, followed: true, row: true, shown: 1 })
     } finally {
       await stopped(scheduler, second, restarted)
     }
@@ -1004,36 +1004,45 @@ describe("a follow in a second process of the session, after the first process l
     }
   })
 
-  test("a repeated follow of a topic that the records hold writes no follow", async () => {
+  test("a repeated follow of a topic that the records hold is saved with the time of that ask, and its messages count from the first one", async () => {
     const sessionID = "ses_rows_held_follow"
-    const { scheduler, start, records } = scheduledClaude(createListenerModel(), {
+    const { scheduler, start, records, saved } = scheduledClaude(createListenerModel(), {
       seed: 162,
       product,
     })
     const claude = start("p1", { offset: 1_000 })
     const session = await started(scheduler, claude, scratchState(), sessionID)
     try {
+      const first = claude.process.now()
       await acted(scheduler, claude, "follow", () => session.follow([topic]))
       const before = followChanges(records(sessionID))
+      await scheduler.advance(60_000)
+      const again = claude.process.now()
       await acted(scheduler, claude, "follow-again", () => session.follow([topic]))
-      expect(followChanges(records(sessionID))).toBe(before)
+      const { position, lastAskAt } = saved(sessionID)
+      expect({
+        written: followChanges(records(sessionID)) - before,
+        since: position?.follows[topic],
+        lastAsk: lastAskAt.get(topic),
+      }).toEqual({ written: 1, since: first, lastAsk: again })
     } finally {
       await stopped(scheduler, claude, session)
     }
   })
 
   test.each([
-    ["a role's topic", "notifications.role.rows-repeated"],
+    ["a role's topic writes no follow", "notifications.role.rows-repeated", 0],
     [
-      "the topic of a role with an issue's name",
+      "the topic of a role with an issue's name writes no follow",
       "notifications.role.legion-infra-infra-81-reviewer",
+      0,
     ],
-    ["a topic without its prefix", "team.rows-repeated"],
-    ["an issue in the old spelling", "notifications.dispatch.issue.INFRA-81"],
-    ["a pull request without its prefix", "github.cybermonklabs.legion.pr.12"],
+    ["a topic without its prefix writes one line", "team.rows-repeated", 1],
+    ["an issue in the old spelling writes one line", "notifications.dispatch.issue.INFRA-81", 1],
+    ["a pull request without its prefix writes one line", "github.cybermonklabs.legion.pr.12", 1],
   ])(
-    "a repeated follow of %s writes no follow, and older mail that comes after it is shown",
-    async (_what, repeated) => {
+    "a repeated follow of %s, and older mail that comes after it is shown",
+    async (_what, repeated, lines) => {
       const sessionID = "ses_rows_repeated_follow"
       const label = "rows-repeated-follow-mail"
       const { scheduler, start, records } = scheduledClaude(createListenerModel(), {
@@ -1061,7 +1070,7 @@ describe("a follow in a second process of the session, after the first process l
         expect({
           written,
           shown: notifier.notifications.filter(({ content }) => content.includes(label)).length,
-        }).toEqual({ written: 0, shown: 1 })
+        }).toEqual({ written: lines, shown: 1 })
       } finally {
         await stopped(scheduler, claude, session)
       }

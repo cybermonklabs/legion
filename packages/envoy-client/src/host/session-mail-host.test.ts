@@ -36,7 +36,6 @@ import {
 import { BINDING, EFFECT, found, HOUR, RECEIPT, ROW, T0 } from "./records-test-fixtures";
 import { followChange, savedFollows } from "./saved-follows";
 import type { SessionItem, SessionNews } from "./session-mail";
-import { notAtEnvoy } from "./session-mail-news";
 import type {
   HandledBefore,
   SessionMailHarness,
@@ -65,6 +64,7 @@ import {
   STOP_WORDS,
   World,
 } from "./session-mail-host-test-fixtures";
+import { notAtEnvoy } from "./session-mail-news";
 import {
   COMMAND_NOT_RUN,
   ciEventWords,
