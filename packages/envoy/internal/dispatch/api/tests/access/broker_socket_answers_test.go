@@ -13,8 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -82,7 +83,7 @@ func TestABrokerInitialUpgradeRefusesAnAnswerThatExpiredOnItsWay(t *testing.T) {
 					const token = "a-token-expiring-before-its-initial-upgrade-answer-arrives"
 					answer := apitest.LiveNamedTokenAt(caller.Jkt, opened)
 					if document {
-						answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+						answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 					}
 					expires := opened.Add(2 * time.Second)
 					answer.ExpiresAt, answer.ValidFor = expires.Unix(), new(int64(1))
@@ -138,7 +139,7 @@ func TestABrokerFreshUpgradeRefusesAnAnswerThatExpiredOnItsWay(t *testing.T) {
 					asked := held.rig.Broker.Count()
 					answer := apitest.LiveNamedTokenAt(held.caller.Jkt, held.resolved)
 					if document {
-						answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+						answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 					}
 					expires := held.resolved.Truncate(time.Second).Add(3 * time.Second)
 					answer.ExpiresAt, answer.ValidFor = expires.Unix(), new(int64(1))
@@ -201,7 +202,7 @@ func TestABrokerEstablishedSocketReopensOnAnAnswerThatExpiredOnItsWay(t *testing
 					const token = "a-token-expiring-while-its-established-socket-waits-for-an-answer"
 					answer := apitest.LiveNamedTokenAt(caller.Jkt, opened)
 					if document {
-						answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+						answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 					}
 					expires := opened.Add(apitest.BrokerAnswerHolds() + check/2)
 					answer.ExpiresAt = expires.Unix()
@@ -322,7 +323,7 @@ func TestABrokerEstablishedSocketReconnectsOnAPrompt503(t *testing.T) {
 			const token = "a-token-whose-established-socket-gets-a-prompt-broker-outage"
 			answer := apitest.LiveNamedTokenAt(caller.Jkt, opened)
 			if document {
-				answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+				answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 			}
 			rig.Broker.Says(token, answer)
 			var client *testserver.SocketClient
