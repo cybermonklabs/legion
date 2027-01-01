@@ -140,7 +140,7 @@ func notificationFrame(pattern string) func(*nats.Msg) (string, []byte, bool) {
 // ciCopyFrame reads a message of the CI copy stream as the copy that GitHub's lane carries: the copy's own envelope, which
 // the stream holds under its copy subject, under its subject of GitHub's lane. It skips anything else.
 func ciCopyFrame(msg *nats.Msg) (string, []byte, bool) {
-	topic, ok := ciCopyTopic(msg.Subject)
+	topic, ok := ciCopyLaneSubject(msg.Subject)
 	if !ok {
 		return "", nil, false
 	}
@@ -166,8 +166,8 @@ func ciCopyFilter(subject string) (string, bool) {
 	return cievidence.CopiesSubjectPrefix + parts[0] + "." + parts[1] + "." + parts[3], true
 }
 
-// ciCopyTopic is the subject of GitHub's lane of a copy that the CI copy stream holds on subject.
-func ciCopyTopic(subject string) (string, bool) {
+// ciCopyLaneSubject is the subject of GitHub's lane of a copy that the CI copy stream holds on subject.
+func ciCopyLaneSubject(subject string) (string, bool) {
 	rest, ok := strings.CutPrefix(subject, cievidence.CopiesSubjectPrefix)
 	parts := strings.SplitN(rest, ".", 3)
 	if !ok || len(parts) != 3 {
