@@ -167,6 +167,10 @@ export class World implements Seen {
     for (const word of words) this.take(word());
   }
 
+  get isSaving(): boolean {
+    return this.state.saving !== undefined;
+  }
+
   settle(): void {
     for (let steps = 0; this.at !== undefined && this.at <= this.now; steps += 1) {
       if (steps > MOST_STEPS_AT_ONCE) {
