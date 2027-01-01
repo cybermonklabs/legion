@@ -467,22 +467,21 @@ func TestTheSessionsEndpointsAnswerAsTheRoutes(t *testing.T) {
 		if err := json.Unmarshal(recorder.Body.Bytes(), &listed); err != nil || len(listed) != 3 {
 			t.Fatalf("control: GET /v1/sessions answers %d %s, want three sessions: %v", recorder.Code, recorder.Body.String(), err)
 		}
-		held, unregistered := []listenerwire.SessionRoles{}, []listenerwire.UnregisteredSession{}
+		registered, unregistered := []listenerwire.SessionRoles{}, []listenerwire.UnregisteredSession{}
 		for _, row := range listed {
-			if len(row.Roles) > 0 {
-				held = append(held, listenerwire.SessionRoles{SessionID: row.SessionID, Roles: row.Roles})
-			}
 			if row.FromRecord {
-				unregistered = append(unregistered, listenerwire.UnregisteredSession{SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen})
+				unregistered = append(unregistered, listenerwire.UnregisteredSession{SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen, Roles: row.Roles})
+				continue
 			}
+			registered = append(registered, listenerwire.SessionRoles{SessionID: row.SessionID, Roles: row.Roles})
 		}
-		if len(held) != 2 || len(unregistered) != 1 || unregistered[0].SessionID != running {
-			t.Fatalf("control: the route lists the roles %v and %v from their record, want roles of %s and %s and the record of %s", held, unregistered, two, running, running)
+		if len(registered) != 2 || len(unregistered) != 1 || unregistered[0].SessionID != running || len(unregistered[0].Roles) != 1 {
+			t.Fatalf("control: the route lists %v and %v from their record, want %s and %s, and %s from its record with its role", registered, unregistered, none, two, running)
 		}
 		require := func() {
 			t.Helper()
 			requireSameJSON(t, "the roles of all sessions", rig.ask(t, roles, nil), map[string]any{
-				"outcome": listenerwire.DispatchOutcomeRoles, "sessions": held, "unregistered": unregistered,
+				"outcome": listenerwire.DispatchOutcomeRoles, "registered": registered, "unregistered": unregistered,
 			})
 		}
 		require()
@@ -491,6 +490,60 @@ func TestTheSessionsEndpointsAnswerAsTheRoutes(t *testing.T) {
 			listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
 		refilled()
 		require()
+	})
+
+	t.Run("while the copy of the records refills", func(t *testing.T) {
+		t.Parallel()
+		const registered, running = "ses_endpoint_registered_unread", "ses_endpoint_running_unread"
+		rig := newEndpointsRig(t)
+		rig.register(t, registered, deliveryModes(nil))
+		rig.standIn(t, registered)
+		rig.register(t, running, deliveryModes(nil))
+		recordKnown(t, rig.known, session.KnownSession{SessionID: running, Title: "at work", Capabilities: []string{"btw"}})
+		rig.stop(t, running)
+		rig.standIn(t, running)
+		rig.serve(t)
+		held := make(chan struct{})
+		release := sync.OnceFunc(func() { close(held) })
+		t.Cleanup(release)
+		replaceWatcher(t, rig.known, "watcher", "known session store", func(kv jetstream.KeyValue) jetstream.KeyValue {
+			return heldScanKV{KeyValue: kv, release: held}
+		})
+		get := func(path string) func() int {
+			return func() int {
+				recorder := httptest.NewRecorder()
+				rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+				return recorder.Code
+			}
+		}
+		send := func(target string) func() int {
+			return func() int { return rig.send(t, target, nil).status }
+		}
+		routes := map[string]struct {
+			ask             func() int
+			refilling, then int
+		}{
+			"the list":                         {get("/v1/sessions?include=unresponsive"), http.StatusServiceUnavailable, http.StatusOK},
+			"the read of a session at work":    {get("/v1/registry/" + running + "?include=unresponsive"), http.StatusServiceUnavailable, http.StatusOK},
+			"the read of its registration":     {get("/v1/registry/" + running + "?view=registration"), http.StatusNotFound, http.StatusNotFound},
+			"the read of it as a live session": {get("/v1/registry/" + running), http.StatusNotFound, http.StatusNotFound},
+			"a send to it":                     {send(running), http.StatusServiceUnavailable, http.StatusOK},
+			"a send to a registered session":   {send(registered), http.StatusOK, http.StatusOK},
+		}
+		for what, route := range routes {
+			if got := route.ask(); got != route.refilling {
+				t.Errorf("%s answers %d while nobody knows which sessions have a record, want %d", what, got, route.refilling)
+			}
+		}
+		requireRefusal(t, "the roles while the copy of the records refills", rig.ask(t, roles, nil),
+			listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
+		release()
+		testwait.Eventually(t, "the copy of the records to answer again", rig.known.Opened)
+		for what, route := range routes {
+			if got := route.ask(); got != route.then {
+				t.Errorf("%s answers %d once the copy is refilled, want %d", what, got, route.then)
+			}
+		}
 	})
 }
 

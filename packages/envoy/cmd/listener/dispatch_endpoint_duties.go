@@ -302,8 +302,9 @@ func successorsForDispatch(ctx context.Context, d *listenerDeps, logger *logging
 	return outcome, listenerwire.SessionsSuccessorsAnswer{RequestID: request.RequestID, Outcome: outcome, Successors: &successors}, err
 }
 
-// sessionRoles answers beside the roles each session that runs and has no entry, as the session list does: its
-// presence record is gone, so nothing else tells Dispatch of it.
+// sessionRoles answers the sessions that the session list shows, each with its roles, also where it holds none:
+// the presence record of a registered one may not have been written, and that of one with no entry is gone. A
+// role whose holder neither is registered nor runs is left out.
 func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.SessionsRolesRequest) (string, any, error) {
 	query := listenerwire.SessionsQuery{IncludeUnresponsive: true}
 	entries, err := listedSessions(d.registry, d.sessions, d.sessions.List, append(slices.Clip(sessionsListing), session.IncludeUnresponsive())...)
@@ -322,15 +323,14 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 	}
 	answer := listenerwire.SessionsRolesAnswer{
 		RequestID: request.RequestID, Outcome: listenerwire.DispatchOutcomeRoles,
-		Sessions: make([]listenerwire.SessionRoles, 0, len(held)), Unregistered: make([]listenerwire.UnregisteredSession, 0, len(running)),
+		Registered: make([]listenerwire.SessionRoles, 0, len(entries)), Unregistered: make([]listenerwire.UnregisteredSession, 0, len(running)),
 	}
-	for sessionID, roles := range held {
-		answer.Sessions = append(answer.Sessions, listenerwire.SessionRoles{SessionID: sessionID, Roles: roles})
+	for _, entry := range entries {
+		answer.Registered = append(answer.Registered, listenerwire.SessionRoles{SessionID: entry.SessionID, Roles: append([]string{}, held[entry.SessionID]...)})
 	}
-	slices.SortFunc(answer.Sessions, func(a, b listenerwire.SessionRoles) int { return strings.Compare(a.SessionID, b.SessionID) })
 	for _, row := range running {
 		answer.Unregistered = append(answer.Unregistered, listenerwire.UnregisteredSession{
-			SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen,
+			SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen, Roles: row.Roles,
 		})
 	}
 	return answer.Outcome, answer, nil

@@ -19,6 +19,10 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
+// unrecordedReadsAtOnce keeps a list with many sessions to ask about from filling a listener's room for
+// requests.
+const unrecordedReadsAtOnce = 8
+
 // SessionsClient is what a Direct needs of envoybus.DispatchSessions, whose comments say what each
 // error means.
 type SessionsClient interface {
@@ -35,7 +39,8 @@ type SessionsClient interface {
 // presence records and the endpoints for Dispatch. What it does not name is its Client's.
 //
 // Its failures are the Client's for every caller. One with no answer is ErrUnreachable and
-// ErrUnavailable both, so that a delivery tries again, and an endpoint that refuses a request is
+// ErrUnavailable both, so that a delivery tries again, also where a missing right or an answer past the
+// largest NATS message keeps it away, which an ERROR line says. An endpoint that refuses a request is
 // ErrUnavailable alone. Neither is ever an empty list or ErrNotFound.
 type Direct struct {
 	*Client
@@ -50,11 +55,16 @@ var _ Directory = (*Direct)(nil)
 
 func (d *Direct) failure(asked string, err error) error {
 	var unavailable *envoybus.ErrUnavailable
-	if errors.As(err, &unavailable) {
-		return unreachable(keepCanceled(fmt.Errorf("%w: %s: %v", ErrUnavailable, asked, err), err))
+	var refused *presence.Refused
+	outage := errors.As(err, &unavailable)
+	if !outage || errors.As(err, &refused) || unavailable.Reason == listenerwire.DispatchUnavailableTooLarge {
+		d.logger.Error("dispatch: Envoy gave a request of Dispatch's no answer that Dispatch can use, and its repeat would get none either", "asked", asked, "error", err)
 	}
-	d.logger.Error("dispatch: Envoy gave a request of Dispatch's no answer that Dispatch can use, and its repeat would get none either", "asked", asked, "error", err)
-	return fmt.Errorf("%w: %s: %v", ErrUnavailable, asked, err)
+	failure := fmt.Errorf("%w: %s: %v", ErrUnavailable, asked, err)
+	if outage {
+		return unreachable(keepCanceled(failure, err))
+	}
+	return failure
 }
 
 // listFailure is failure for a read whose caller waits for a refill. Every other caller takes
@@ -96,20 +106,56 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 		}
 	}
 	for _, row := range held.Unregistered {
-		if _, present := sessions[row.SessionID]; !present {
-			sessions[row.SessionID] = Session{
+		found, present := sessions[row.SessionID]
+		if !present {
+			found = Session{
 				SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen,
-				State: StateUnresponsive, Roles: []string{}, FromRecord: true,
+				State: StateUnresponsive, FromRecord: true,
 			}
 		}
+		found.Roles = row.Roles
+		sessions[row.SessionID] = found
 	}
-	for _, row := range held.Sessions {
+	if err := d.addUnrecorded(ctx, sessions, held.Registered); err != nil {
+		return nil, err
+	}
+	for _, row := range held.Registered {
 		if found, present := sessions[row.SessionID]; present {
 			found.Roles = row.Roles
 			sessions[row.SessionID] = found
 		}
 	}
 	return slices.SortedFunc(maps.Values(sessions), func(a, b Session) int { return cmp.Compare(a.SessionID, b.SessionID) }), nil
+}
+
+// addUnrecorded asks about each registered session that sessions lacks: its presence record could not be
+// written, or it registered since the records were read.
+func (d *Direct) addUnrecorded(ctx context.Context, sessions map[string]Session, registered []listenerwire.SessionRoles) error {
+	ctx, cancel := d.clock.WithTimeout(ctx, CallWindow)
+	defer cancel()
+	found := make([]Session, len(registered))
+	reads, readCtx := errgroup.WithContext(ctx)
+	reads.SetLimit(unrecordedReadsAtOnce)
+	for index, row := range registered {
+		if _, present := sessions[row.SessionID]; present {
+			continue
+		}
+		reads.Go(func() (err error) {
+			if found[index], err = d.Session(readCtx, row.SessionID); errors.Is(err, ErrNotFound) {
+				return nil
+			}
+			return err
+		})
+	}
+	if err := reads.Wait(); err != nil {
+		return err
+	}
+	for _, session := range found {
+		if session.SessionID != "" {
+			sessions[session.SessionID] = session
+		}
+	}
+	return nil
 }
 
 // SessionsByID leaves out a session that runs with no presence record, which Session and Sessions
