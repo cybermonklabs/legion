@@ -1,20 +1,21 @@
 package pgmigrate
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
-	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Identity struct {
@@ -250,116 +251,29 @@ func Reconcile(migrations []Migration, recorded []Recorded) ([]Fix, error) {
 }
 
 func judge(migrations []Migration, recorded []Recorded) *VersionCheck {
-	byVersion := migrationsByVersion(migrations)
-	check := &VersionCheck{Recorded: len(recorded)}
-	for _, row := range recorded {
-		check.judgeRow(byVersion, row)
-	}
-	return check
-}
-
-func migrationsByVersion(migrations []Migration) map[int]*Migration {
 	byVersion := make(map[int]*Migration, len(migrations))
 	for i := range migrations {
 		byVersion[migrations[i].Version] = &migrations[i]
 	}
-	return byVersion
-}
-
-func (check *VersionCheck) judgeRow(byVersion map[int]*Migration, row Recorded) {
-	migration, ok := byVersion[row.Version]
-	switch {
-	case !ok:
-		check.NoFile = append(check.NoFile, row.Version)
-	case row.Unnamed:
-		check.Backfills = append(check.Backfills, Fix{Version: row.Version, To: migration.RecordedIdentity()})
-	case row.Identity != migration.Identity() && !slices.Contains(migration.Replaces, row.Identity):
-		check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration})
-	case row.Applied != "" && !migration.acceptsText(row.Applied):
-		check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration, Text: true})
-	case row.Identity == migration.RecordedIdentity():
-		check.Matching++
-	default:
-		check.Replaced = append(check.Replaced, row)
-	}
-}
-
-func recheckAll(ctx context.Context, q versionTable, table string, migrations []Migration) ([]Fix, error) {
-	rows, err := q.Query(ctx, "select version, "+strings.Join(IdentityColumnNames, ", ")+" from "+pgx.Identifier{table}.Sanitize()+" order by version", pgx.QueryExecModeExec)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", table, err)
-	}
-	defer rows.Close()
-	judgeRaw := len(rows.FieldDescriptions()) == 1+len(IdentityColumnNames)
-	for i, field := range rows.FieldDescriptions() {
-		types := rawIdentityTypes
-		if i == 0 {
-			types = rawVersionTypes
-		}
-		judgeRaw = judgeRaw && field.Format == pgx.TextFormatCode && slices.Contains(types, field.DataTypeOID)
-	}
-	byVersion := migrationsByVersion(migrations)
-	check := &VersionCheck{}
-	for rows.Next() {
-		check.Recorded++
-		if raw := rows.RawValues(); judgeRaw && len(raw) == 1+len(IdentityColumnNames) && raw[1] != nil {
-			if version, ok := rawVersion(raw[0]); ok {
-				if migration, ok := byVersion[version]; ok && matchesRecorded(migration, raw[1], raw[2], raw[3]) {
-					check.Matching++
-					continue
-				}
-			}
-		}
-		var version int
-		var name, checksum, applied *string
-		if err := rows.Scan(&version, &name, &checksum, &applied); err != nil {
-			return nil, fmt.Errorf("read %s: %w", table, err)
-		}
-		check.judgeRow(byVersion, recordedRow(version, name, checksum, applied))
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read %s: %w", table, err)
-	}
-	rows.Close()
-	if len(check.Refusals) > 0 {
-		return nil, errors.Join(check.Refusals...)
-	}
-	return check.Backfills, writeFixes(ctx, q, table, check.Backfills)
-}
-
-var (
-	rawVersionTypes  = []uint32{pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID}
-	rawIdentityTypes = []uint32{pgtype.TextOID, pgtype.VarcharOID}
-)
-
-func rawVersion(raw []byte) (int, bool) {
-	if len(raw) == 0 {
-		return 0, false
-	}
-	version := 0
-	for _, c := range raw {
-		if c < '0' || c > '9' || version > (math.MaxInt-int(c-'0'))/10 {
-			return 0, false
-		}
-		version = version*10 + int(c-'0')
-	}
-	return version, true
-}
-
-func matchesRecorded(migration *Migration, name, checksum, applied []byte) bool {
-	recorded := migration.RecordedIdentity()
-	if string(name) != recorded.Name || string(checksum) != recorded.Checksum {
-		return false
-	}
-	if len(applied) == 0 || string(applied) == migration.Checksum {
-		return true
-	}
-	for _, replaced := range migration.Replaces {
-		if string(applied) == replaced.Checksum {
-			return true
+	check := &VersionCheck{Recorded: len(recorded)}
+	for _, row := range recorded {
+		migration, ok := byVersion[row.Version]
+		switch {
+		case !ok:
+			check.NoFile = append(check.NoFile, row.Version)
+		case row.Unnamed:
+			check.Backfills = append(check.Backfills, Fix{Version: row.Version, To: migration.RecordedIdentity()})
+		case row.Identity != migration.Identity() && !slices.Contains(migration.Replaces, row.Identity):
+			check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration})
+		case row.Applied != "" && !migration.acceptsText(row.Applied):
+			check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration, Text: true})
+		case row.Identity == migration.RecordedIdentity():
+			check.Matching++
+		default:
+			check.Replaced = append(check.Replaced, row)
 		}
 	}
-	return false
+	return check
 }
 
 type Refusal struct {
@@ -435,22 +349,35 @@ func ReadRecorded(ctx context.Context, q Querier, table string) ([]Recorded, err
 }
 
 func readRecorded(ctx context.Context, q Querier, table string, selected []string) ([]Recorded, error) {
+	rows, err := readRows(ctx, q, table, selected)
+	if err != nil {
+		return nil, err
+	}
+	return recordedRows(rows), nil
+}
+
+func readRows(ctx context.Context, q Querier, table string, selected []string) ([]judgedRow, error) {
 	rows, err := q.Query(ctx, "select version, "+strings.Join(selected, ", ")+" from "+pgx.Identifier{table}.Sanitize()+" order by version", pgx.QueryExecModeExec)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", table, err)
 	}
-	recorded, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Recorded, error) {
-		var version int
-		var name, checksum, applied *string
-		if err := row.Scan(&version, &name, &checksum, &applied); err != nil {
-			return Recorded{}, err
-		}
-		return recordedRow(version, name, checksum, applied), nil
+	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (judgedRow, error) {
+		var read judgedRow
+		err := row.Scan(&read.version, &read.name, &read.checksum, &read.applied)
+		return read, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", table, err)
 	}
-	return recorded, nil
+	return read, nil
+}
+
+func recordedRows(rows []judgedRow) []Recorded {
+	recorded := make([]Recorded, len(rows))
+	for i, row := range rows {
+		recorded[i] = recordedRow(row.version, row.name, row.checksum, row.applied)
+	}
+	return recorded
 }
 
 func ReconcileRecorded(ctx context.Context, q versionTable, table string, migrations []Migration) ([]Recorded, []Fix, error) {
@@ -474,10 +401,149 @@ func reconcileRows(ctx context.Context, q versionTable, table string, migrations
 }
 
 func RecheckRecorded(ctx context.Context, q versionTable, table string, migrations []Migration, migration Migration) (applied bool, fixes []Fix, err error) {
+	return RecheckRecordedSince(ctx, q, table, migrations, migration, nil)
+}
+
+// Judged is what a run that frees its key between migrations last judged of its version table
+// (RecheckRecordedSince): every row as the table held it once the fixes of that judgment were
+// written, and each row the run recorded since (Recorded), all of them rows the set judges clean.
+// Its zero value has judged nothing. It belongs to one run and the one set that run judges every
+// row against; a recheck against another set judges every row again.
+type Judged struct {
+	against []Migration
+	rows    []judgedRow
+	known   bool
+	sum     hash.Hash
+}
+
+type judgedRow struct {
+	version                 int
+	name, checksum, applied *string
+}
+
+// Recorded adds the row Record wrote for migration, once the transaction or statement that wrote
+// it has committed. A row the set does not judge clean, or a version it already holds, makes it
+// forget, so the next recheck reads and judges every row.
+func (j *Judged) Recorded(migration Migration) {
+	if j == nil || !j.known {
+		return
+	}
+	identity, applied := migration.RecordedIdentity(), migration.AppliedChecksum()
+	row := judgedRow{version: migration.Version, name: &identity.Name, checksum: &identity.Checksum, applied: &applied}
+	at, found := slices.BinarySearchFunc(j.rows, row.version, judgedRowOrder)
+	fixes, err := Reconcile(j.against, recordedRows([]judgedRow{row}))
+	if found || err != nil || len(fixes) > 0 {
+		j.forget()
+		return
+	}
+	j.rows = slices.Insert(j.rows, at, row)
+	if at == len(j.rows)-1 {
+		writeJudgedRow(j.sum, row)
+	} else {
+		j.sum = judgedSum(j.rows)
+	}
+}
+
+func judgedRowOrder(held judgedRow, version int) int { return cmp.Compare(held.version, version) }
+
+func (j *Judged) holds(migrations []Migration) bool {
+	return j != nil && j.known && len(j.against) == len(migrations) && (len(migrations) == 0 || &j.against[0] == &migrations[0])
+}
+
+func (j *Judged) forget() {
+	if j != nil {
+		*j = Judged{}
+	}
+}
+
+func (j *Judged) judge(migrations []Migration, rows []judgedRow, fixes []Fix, err error) {
+	if j == nil {
+		return
+	}
+	j.forget()
+	if err != nil {
+		return
+	}
+	for _, fix := range fixes {
+		at, found := slices.BinarySearchFunc(rows, fix.Version, judgedRowOrder)
+		if !found {
+			return
+		}
+		name, checksum := fix.To.Name, fix.To.Checksum
+		rows[at].name, rows[at].checksum = &name, &checksum
+	}
+	if fixes, err := Reconcile(migrations, recordedRows(rows)); err != nil || len(fixes) > 0 {
+		return
+	}
+	*j = Judged{against: migrations, rows: rows, known: true, sum: judgedSum(rows)}
+}
+
+func (j *Judged) digest() string {
+	return hex.EncodeToString(j.sum.Sum(nil))
+}
+
+func judgedSum(rows []judgedRow) hash.Hash {
+	sum := sha256.New()
+	for _, row := range rows {
+		writeJudgedRow(sum, row)
+	}
+	return sum
+}
+
+func writeJudgedRow(sum hash.Hash, row judgedRow) {
+	text := strconv.AppendInt(nil, int64(row.version), 10)
+	for _, value := range []*string{row.name, row.checksum, row.applied} {
+		text = append(text, ',')
+		if value == nil {
+			text = append(text, '-')
+			continue
+		}
+		text = strconv.AppendInt(text, int64(len(*value)), 10)
+		text = append(text, ':')
+		text = append(text, *value...)
+	}
+	sum.Write(append(text, ';'))
+}
+
+func judgedDigest(table string) string {
+	field := func(column string) string {
+		return "coalesce(pg_catalog.octet_length(" + column + ")::text || ':' || " + column + ", '-')"
+	}
+	row := "version::text || ',' || " + field("name") + " || ',' || " + field("checksum") + " || ',' || " + field("applied_checksum") + " || ';'"
+	return "select pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(coalesce(pg_catalog.string_agg(" + row + ", '' order by version), ''), 'UTF8')), 'hex') = $1::text from " + pgx.Identifier{table}.Sanitize()
+}
+
+// RecheckRecordedSince is RecheckRecorded for a run that keeps what it last judged in judged.
+// Where the table does not record migration's version, every row must be judged again, as
+// RecheckRecorded judges them. Where the table holds exactly the rows judged holds, that judgment
+// stands, since the same rows judged against the same set give the same answer: one statement
+// compares the table with judged on the server, and nothing else is read. Both sides take the
+// sha256 of every row in version order, each row written as its version, then each identity
+// column as its length in bytes, a colon and its text, or a dash for null, with a comma before
+// each column and a semicolon after the row. Any other table, or a judged that knows nothing, is
+// read and judged in full, and judged then holds what that judgment read and fixed. A nil judged
+// is RecheckRecorded.
+func RecheckRecordedSince(ctx context.Context, q versionTable, table string, migrations []Migration, migration Migration, judged *Judged) (applied bool, fixes []Fix, err error) {
 	var name, checksum, text *string
 	err = q.QueryRow(ctx, "select name, checksum, applied_checksum from "+pgx.Identifier{table}.Sanitize()+" where version = $1::bigint", pgx.QueryExecModeExec, migration.Version).Scan(&name, &checksum, &text)
 	if errors.Is(err, pgx.ErrNoRows) {
-		fixes, err = recheckAll(ctx, q, table, migrations)
+		if judged.holds(migrations) {
+			var same bool
+			if err := q.QueryRow(ctx, judgedDigest(table), pgx.QueryExecModeExec, judged.digest()).Scan(&same); err != nil {
+				judged.forget()
+				return false, nil, fmt.Errorf("compare %s with the rows this run last judged: %w", table, err)
+			}
+			if same {
+				return false, nil, nil
+			}
+		}
+		rows, err := readRows(ctx, q, table, IdentityColumnNames)
+		if err != nil {
+			judged.forget()
+			return false, nil, err
+		}
+		fixes, err = reconcileRows(ctx, q, table, migrations, recordedRows(rows))
+		judged.judge(migrations, rows, fixes, err)
 		return false, fixes, err
 	}
 	if err != nil {
