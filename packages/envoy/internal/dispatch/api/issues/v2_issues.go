@@ -500,6 +500,7 @@ type issueStepTasksV2Query struct {
 }
 
 func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, issueListingAtCutReadBound)
 	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -521,6 +522,7 @@ func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, issueListingAtCutReadBound)
 	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return

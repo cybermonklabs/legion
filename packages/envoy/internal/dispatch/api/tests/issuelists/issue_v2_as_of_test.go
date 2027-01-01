@@ -36,8 +36,6 @@ func (p issuePageAtCut) keys() []string {
 	return keys
 }
 
-// requireSharedMembers holds each member that both answers give to the old answer's value, and each
-// member that the old answer alone gives to be one the caller names.
 func requireSharedMembers(t *testing.T, what string, old, current map[string]any, oldAlone ...string) {
 	t.Helper()
 	shared := 0
@@ -57,8 +55,6 @@ func requireSharedMembers(t *testing.T, what string, old, current map[string]any
 	}
 }
 
-// requireV2AnswersTheOldReadAtTheCut compares each /api/v2 read of a project's issues with the old
-// route's answer at the same cut.
 func requireV2AnswersTheOldReadAtTheCut(t *testing.T, handler http.Handler, project string, cut asof.Cut, keys ...string) {
 	t.Helper()
 	oldRows, _ := issuestest.ReadAsAlice[[]map[string]any](t, handler, testserver.WithAsOf(t, "/api/v1/issues?project="+project, cut))
@@ -104,7 +100,7 @@ func TestTheV2IssueReadsAtACutAnswerWhatTheOldReadsAnswerThere(t *testing.T) {
 	handler, database, settle := issuestest.NewIssueAtCutServer(t)
 	const project, later = "ATVA", "advanced-after-the-cut"
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Both versions at a cut"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": later, "title": "Advanced after the cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": later, "title": "Advanced after the cut"}, "alice")
 	parent := apitest.CreateAtCutIssue(t, handler, project, "A parent", map[string]any{
 		"priority": 1, "labels": []string{"kept"}, "spec": "# Spec\n\n- [x] Written\n- [ ] Read\n",
 	})
@@ -150,8 +146,6 @@ func TestTheV2IssueReadsAtACutAnswerWhatTheOldReadsAnswerThere(t *testing.T) {
 	}
 }
 
-// membersLeftOut lists the members that present gives and past does not, each by its pointer with * for
-// an element of an array, and reports a member that past alone gives.
 func membersLeftOut(t *testing.T, present, past any, pointer string, leftOut map[string]bool) {
 	t.Helper()
 	switch now := present.(type) {
@@ -281,8 +275,6 @@ func refusalCodeOf(body []byte) string {
 	return refusal.Code
 }
 
-// listFormsRefusedAtACut are the forms of an /api/v2 issue list that the present answers and a past time
-// refuses, each with the name that the refusal begins with.
 func listFormsRefusedAtACut(ancestor string) map[string]string {
 	return map[string]string{
 		"route_status=no_holder": "route_status", "claim=unclaimed": "claim=unclaimed",
@@ -292,7 +284,6 @@ func listFormsRefusedAtACut(ancestor string) map[string]string {
 	}
 }
 
-// listFormsRefusedAtACutAlone are the forms that the present does not answer either as they are sent here.
 var listFormsRefusedAtACutAlone = map[string]string{"page_token=anything": "page_token", "claim=takeable": "claim=takeable"}
 
 func TestTheV2IssueReadsRefuseAtACutWhatNoRecordGivesAndNameIt(t *testing.T) {
@@ -329,8 +320,6 @@ func TestTheV2IssueReadsRefuseAtACutWhatNoRecordGivesAndNameIt(t *testing.T) {
 	}
 }
 
-// declaredQueryNames lists the query keys that a route's query type declares, those of its embedded types
-// among them.
 func declaredQueryNames(query reflect.Type) []string {
 	var names []string
 	for index := range query.NumField() {
@@ -351,7 +340,7 @@ func TestEachFilterOfAV2ListIsAppliedOrRefusedAtACut(t *testing.T) {
 	handler, database, settle := issuestest.NewIssueAtCutServer(t)
 	const project, advanced = "ATVF", "advanced-at-the-cut"
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Filters at a cut"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": advanced, "title": "Advanced at the cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": advanced, "title": "Advanced at the cut"}, "alice")
 	patch := func(key string, body map[string]any) {
 		t.Helper()
 		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice")
