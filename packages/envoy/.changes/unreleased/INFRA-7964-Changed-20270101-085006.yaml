@@ -1,9 +1,16 @@
 kind: Changed
 body: |-
   Land mode takes every stack in every repository, also a chain of pull requests
-  made by hand: right before it merges such a chain, the merge bot makes it a
-  GitHub stack, and then merges the stack through one asynchronous squash merge
-  of its top layer. Dispatch no longer reads `DISPATCH_MERGE_BOT_STACKS`: the
+  made by hand: the merge bot makes such a chain a GitHub stack, and then merges
+  the stack through one asynchronous squash merge of its top layer. Where the
+  trunk's rules require a review, whose decision GitHub gives a layer only in a
+  stack, the bot makes the stack as soon as the layers wait only for that
+  decision, and stages the chain once the window reads the stack; otherwise it
+  makes the stack right before the merge. Stage, drain and print mode make no
+  stack. After a person unstacks a chain the bot made a stack of, the bot makes
+  none again until a head of the chain changes; the new table
+  `merge_bot_stack_conversions` records those chains, so a restart keeps that.
+  Dispatch no longer reads `DISPATCH_MERGE_BOT_STACKS`: the
   server warns where it is set and starts, and `config check` and `migrate`
   accept any value of it. No group leaves a layer out with the reason
   `stack_not_proven`, and no group records a left-out pull request's
