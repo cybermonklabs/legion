@@ -18,6 +18,7 @@ go_library(
         "losses.go",
         "mail.go",
         "move.go",
+        "move_end.go",
         "move_lost.go",
         "notice.go",
         "operator_answers.go",
@@ -32,6 +33,7 @@ go_library(
         "request.go",
         "set_place.go",
         "stands.go",
+        "stays.go",
         "takeover.go",
         "waking.go",
     ],
@@ -155,6 +157,7 @@ go_test(
         "mail_live_test.go",
         "mail_reads_live_test.go",
         "member_live_test.go",
+        "move_end_live_test.go",
         "move_live_test.go",
         "move_lost_live_test.go",
         "move_test.go",
@@ -183,6 +186,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":calls"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

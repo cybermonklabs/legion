@@ -95,7 +95,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 				break
 			}
 			s.Log().Warn("dispatch: a write met another in the database", "route", route[1], "attempt", number, "error", docs.LoggedFault(answered.Err))
-			s.Hooks.AfterWriteConflict(route[1], attempt, answered.Err)
+			s.Hooks.RunAfterWriteConflict(route[1], attempt, answered.Err)
 			lost := body.lost()
 			if lost != nil {
 				s.Log().Error("dispatch: a write cannot run again, because its body was not kept", "route", route[1], "attempt", number, "error", lost)

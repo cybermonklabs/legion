@@ -105,6 +105,8 @@ func countedMentionListener(t *testing.T, calls *apitest.ListenerCalls) (*httpte
 
 func startOutbox(t *testing.T, deps core.Deps, timers clock.Clock) (stop func()) {
 	t.Helper()
+	roles := &apitest.HeldRoles{}
+	roles.Hold("reviewer", "s1")
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -112,6 +114,7 @@ func startOutbox(t *testing.T, deps core.Deps, timers clock.Clock) (stop func())
 		outbox.New(outbox.Deps{
 			Store: deps.Store, Publisher: apitest.AcceptingPublisher{}, Broker: deps.Events,
 			Listen: deps.Store.Pool.Listener, Clock: timers, Intents: testserver.RelayOf(deps),
+			RoleClaims: roles, Sessions: roles,
 		}).Run(ctx)
 	}()
 	return func() {
