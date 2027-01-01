@@ -769,16 +769,16 @@ func goingAutoReviewAsked(words json.RawMessage, plan goingplan.Plan, candidates
 	return json.Marshal(state)
 }
 
-func goingAutoReviewWords(ctx context.Context, q store.Queryer, run goingrun.Run, login string) (json.RawMessage, error) {
+func goingAutoReviewWords(ctx context.Context, q store.Queryer, run goingrun.Run, asker model.Actor) (json.RawMessage, error) {
 	state := goingAutoReviewState{Request: run.Words}
-	turns, err := goingrun.EarlierTurns(ctx, q, run.ID, login, goingEarlierTurns)
+	turns, err := goingrun.EarlierTurns(ctx, q, run.ID, asker, goingEarlierTurns)
 	if err != nil {
 		return nil, err
 	}
 	for _, turn := range turns {
 		state.Earlier = append(state.Earlier, goingAutoReviewTurn{Words: turn.Words})
 	}
-	page, err := goingrun.ReadContext(ctx, q, run.ID, login)
+	page, err := goingrun.ReadContext(ctx, q, run.ID, model.CanonicalLogin(asker.ID))
 	if err != nil {
 		return nil, err
 	}
@@ -842,7 +842,7 @@ func goingAutoReviewed(plan *goingplan.Plan) bool {
 	return false
 }
 
-func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRequest, plan *goingplan.Plan) (*goingplan.Plan, error) {
+func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRequest, asker model.Actor, plan *goingplan.Plan) (*goingplan.Plan, error) {
 	if plan == nil || plan.Mode != goingrun.ModeAutoReview || plan.State != agentwire.StateWaiting || goingAutoReviewed(plan) {
 		return nil, nil
 	}
@@ -855,7 +855,7 @@ func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRe
 	if err != nil {
 		return nil, err
 	}
-	words, err := goingAutoReviewWords(ctx, pool, run, lease.Login)
+	words, err := goingAutoReviewWords(ctx, pool, run, asker)
 	if err != nil {
 		return nil, err
 	}

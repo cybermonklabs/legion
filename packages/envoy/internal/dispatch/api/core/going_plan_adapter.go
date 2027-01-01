@@ -51,9 +51,10 @@ func (a *AgentListener) planWords(run string, err error) (string, *apirefusal.Ag
 
 func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallRequest) ([]byte, error) {
 	var (
-		body []byte
-		plan *goingplan.Plan
-		held bool
+		body  []byte
+		plan  *goingplan.Plan
+		held  bool
+		asker model.Actor
 	)
 	err := goingrun.WithLeasedPlan(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
 		if err := store.AllowIdle(ctx, tx, GoingCallTime); err != nil {
@@ -63,6 +64,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		if refused != nil {
 			return 0, refused
 		}
+		asker = caller.Actor
 		login := model.CanonicalLogin(caller.Actor.ID)
 		run, err := goingrun.ReadLeased(ctx, tx, request.Run, login)
 		if err != nil {
@@ -138,7 +140,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 	if held {
 		return body, nil
 	}
-	reviewed, err := a.autoReview(ctx, request, plan)
+	reviewed, err := a.autoReview(ctx, request, asker, plan)
 	if err != nil {
 		return nil, err
 	}

@@ -501,6 +501,9 @@ func (try goingTry) refusal() (apicode.Code, string) {
 	return apicode.InternalError, goingRowUnwrittenWords
 }
 
+// GoingPassingCodes are the refusals of a written change that a later claim of the same change may pass by
+// itself: a value, a holder or a queue that moved under it for a moment. goingRetryCodes adds to them the refusals
+// that the same change may pass when its person asks for it again.
 var GoingPassingCodes = map[apicode.Code]bool{
 	apicode.ClaimContended:  true,
 	apicode.DocNewerContent: true,
@@ -512,47 +515,42 @@ var GoingPassingCodes = map[apicode.Code]bool{
 
 const heldByAnotherWords = "the issue's claim is held by someone else"
 
-// goingRetryCodes are the refusals of a written change that the same change may pass when asked
-// again: the ones of a value, version or holder that moved under it, or of a route too busy now.
-var goingRetryCodes = map[apicode.Code]bool{
-	apicode.BrokerTokenRateLimited:       true,
-	apicode.EditQueueFull:                true,
-	apicode.AskAnswerChanged:             true,
-	apicode.AskEdited:                    true,
-	apicode.DecisionChanged:              true,
-	apicode.PriorityChanged:              true,
-	apicode.StateStale:                   true,
-	apicode.PreconditionFailed:           true,
-	apicode.IssueChanged:                 true,
-	apicode.AdvancesRevision:             true,
-	apicode.CloseRevisionStale:           true,
-	apicode.PrivacyRevisionStale:         true,
-	apicode.DocumentVersionMoved:         true,
-	apicode.ReviewVersionMoved:           true,
-	apicode.DocumentDeletedSinceRead:     true,
-	apicode.EditLostToConcurrentChange:   true,
-	apicode.DocNewerContent:              true,
-	apicode.BlockIndexOwed:               true,
-	apicode.NodeChanged:                  true,
-	apicode.CheckContended:               true,
-	apicode.ClaimContended:               true,
-	apicode.ParentContended:              true,
-	apicode.RankContended:                true,
-	apicode.DeleteContended:              true,
-	apicode.GrantMoving:                  true,
-	apicode.MachineLoginApprovalInFlight: true,
-	apicode.MessageTargetChanged:         true,
-	apicode.RouteChanged:                 true,
-	apicode.IssueCloseBasisChanged:       true,
-	apicode.ResultSupersessionConflict:   true,
-	apicode.GoingPlanChanged:             true,
-	apicode.AgentNoAnswer:                true,
-	apicode.AgentHistoryNoAnswer:         true,
-}
+var goingRetryCodes = func() map[apicode.Code]bool {
+	codes := maps.Clone(GoingPassingCodes)
+	for _, code := range []apicode.Code{
+		apicode.BrokerTokenRateLimited,
+		apicode.AskAnswerChanged,
+		apicode.AskEdited,
+		apicode.DecisionChanged,
+		apicode.PriorityChanged,
+		apicode.StateStale,
+		apicode.PreconditionFailed,
+		apicode.IssueChanged,
+		apicode.AdvancesRevision,
+		apicode.CloseRevisionStale,
+		apicode.PrivacyRevisionStale,
+		apicode.DocumentVersionMoved,
+		apicode.ReviewVersionMoved,
+		apicode.DocumentDeletedSinceRead,
+		apicode.EditLostToConcurrentChange,
+		apicode.BlockIndexOwed,
+		apicode.NodeChanged,
+		apicode.CheckContended,
+		apicode.DeleteContended,
+		apicode.GrantMoving,
+		apicode.MachineLoginApprovalInFlight,
+		apicode.MessageTargetChanged,
+		apicode.IssueCloseBasisChanged,
+		apicode.ResultSupersessionConflict,
+		apicode.GoingPlanChanged,
+		apicode.AgentNoAnswer,
+		apicode.AgentHistoryNoAnswer,
+	} {
+		codes[code] = true
+	}
+	return codes
+}()
 
-// goingRowRetries reports whether a change refused with status and the code named in its kept
-// body may pass when the person asks for it again: any fault of the server, or a goingRetryCodes
-// refusal.
 func goingRowRetries(status int, name string) bool {
 	if status >= http.StatusInternalServerError {
 		return true

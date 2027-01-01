@@ -53,19 +53,30 @@ const (
 var visibleRun = keptRun + ` and (
 	with recursive reading as materialized (
 		select ` + access.ResolveArgumentSQL("$4") + ` as viewer
-	), conversation as (
+	), ` + conversationContexts + `
+	select ` + runSeenBy("reading.viewer", "$5", "$6") + `
+	from reading)`
+
+const conversationContexts = `conversation as (
 		select r.continues, r.context, true as stored
 		union all
 		select earlier.continues, earlier.context, earlier.id is not null
 		from conversation left join going_runs earlier on earlier.id = conversation.continues
 		where conversation.continues is not null
-	)
-	select not ` + access.ViewerFlag("reading.viewer", "private") + ` or (($5::boolean
-			or (r.asked_by = $6::text and not ` + access.MissesListedProjectClause("reading.viewer") + `)) and not exists (
+	)`
+
+func runSeenBy(viewer, atOwnSignIn, writer string) string {
+	return `not ` + access.ViewerFlag(viewer, "private") + ` or ((` + atOwnSignIn + `::boolean
+			or (r.asked_by = ` + writer + `::text and not ` + access.MissesListedProjectClause(viewer) + `)) and not exists (
 		select 1 from conversation where not conversation.stored
-			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", "reading.viewer") + `
-			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", "reading.viewer") + `))
-	from reading)`
+			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", viewer) + `
+			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", viewer) + `))`
+}
+
+func seenRun(viewer, atOwnSignIn, writer string) string {
+	return `(with recursive ` + conversationContexts + `
+	select ` + runSeenBy(viewer, atOwnSignIn, writer) + `)`
+}
 
 func readBy(id string, caller model.Actor, more ...any) ([]any, error) {
 	credential, err := access.CredentialArgument(caller)
@@ -74,6 +85,14 @@ func readBy(id string, caller model.Actor, more ...any) ([]any, error) {
 	}
 	return append([]any{id, model.CanonicalLogin(caller.ID), kept.Seconds(),
 		credential, access.AtOwnSignIn(caller), access.WriterMark(caller)}, more...), nil
+}
+
+func listedBy(caller model.Actor, more ...any) ([]any, error) {
+	args, err := readBy("", caller, more...)
+	if err != nil {
+		return nil, err
+	}
+	return args[1:], nil
 }
 
 var (

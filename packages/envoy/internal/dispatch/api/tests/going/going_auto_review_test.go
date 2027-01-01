@@ -569,7 +569,8 @@ func TestAutoReviewJudgesOnlyThePersonsOwnWords(t *testing.T) {
 		from going_run_events where run_id = $1::uuid`, first.ID, reply)
 	apitest.SeedExec(t, w.Db, "end the first run", `update going_runs set state = 'done', finished_at = now() where id = $1`, first.ID)
 	follow := start("name an item", apiMoveGoing.GoingRunInputForTest{Words: "FERRY-3", Continues: first.ID})
-	turns, err := goingrun.EarlierTurns(t.Context(), w.Db.Pool, follow.ID, apitest.CommandWitnessAlice, core.ChangeEarlierTurnsForTest)
+	turns, err := goingrun.EarlierTurns(t.Context(), w.Db.Pool, follow.ID,
+		model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: &model.Credential{}}, core.ChangeEarlierTurnsForTest)
 	if err != nil || len(turns) != 1 || turns[0].Reply != reply {
 		t.Fatalf("the conversation's earlier turns are %+v (%v), want the first run with the assistant's reply", turns, err)
 	}

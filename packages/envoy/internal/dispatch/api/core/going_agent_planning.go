@@ -154,7 +154,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	if lease.origin, err = goingrun.OriginOf(ctx, pool, run.ID); err != nil {
 		return nil, err
 	}
-	turns, err := a.earlierTurns(ctx, run.ID, run.Login, caller.Actor, &lease.sources)
+	turns, err := a.earlierTurns(ctx, run.ID, caller.Actor, &lease.sources)
 	if err != nil {
 		return nil, err
 	}

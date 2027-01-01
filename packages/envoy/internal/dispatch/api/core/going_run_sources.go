@@ -634,8 +634,8 @@ type goingTurn struct {
 
 var goingOutsideTools = []string{agentwire.KindGitHub, agentwire.KindWeb, agentwire.KindWebSearch}
 
-func (a *AgentListener) earlierTurns(ctx context.Context, run, login string, reader model.Actor, sources *goingSourceList) ([]goingTurn, error) {
-	found, err := goingrun.EarlierTurns(ctx, a.S.Deps.Store.Pool, run, login, goingEarlierTurns)
+func (a *AgentListener) earlierTurns(ctx context.Context, run string, reader model.Actor, sources *goingSourceList) ([]goingTurn, error) {
+	found, err := goingrun.EarlierTurns(ctx, a.S.Deps.Store.Pool, run, reader, goingEarlierTurns)
 	if err != nil || len(found) == 0 {
 		return nil, err
 	}
