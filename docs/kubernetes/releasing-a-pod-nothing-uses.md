@@ -34,7 +34,7 @@ A turn that ends in a `StopFailure` or an operator's stop carries no task list, 
 A background workflow or a remote subagent is not followed this way.
 On Oh My Pi it is any job, until the job manager no longer lists it among the results it owes (`delivery.pendingJobIds`).
 The pod of any other issue that has left the workflow, or whose tree lingers, is held as `tree_not_live` while its close is still to come or still running.
-When a tree starts lingering, it keeps a verifying member's production-check worker and any agent doing that member's retro.
+When a tree starts lingering, it keeps any agent doing a verifying member's retro.
 The member's last open check or retro queues teardown of its Sandbox when it ends and neither kind of work remains open.
 The pod does not wait for the tree's linger to end or for an idle timer.
 An issue whose Sandbox the runtime does not hold, which is nearly every such issue, is passed over with no line and no record.

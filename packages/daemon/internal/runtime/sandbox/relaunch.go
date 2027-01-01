@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -186,6 +187,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("measure its start frame on the kept volume", err)
 		}
 	}
+	r.limitExisting(&l, s)
 	if r.takeLostCreate(l.name) {
 		lostCreate = s.UID
 	}
@@ -287,6 +289,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	shape := l.shapeKey()
 	if live && shape.sandbox == SandboxMicroVM {
 		shape.virtual = liveVirtual
+		_, issue := l.kind.(issuePod)
+		shape.limited = issue && !liveVirtual && r.limitsKeptVolumes() && refusedKept(s)
 	}
 	drifted := len(r.shapeDrift(s, shape)) > 0
 	judgedRoles := l.roles
@@ -460,7 +464,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			if err != nil {
 				return fail("keep the judged issue pod", err)
 			}
-			if currentSandbox.ResourceVersion != s.ResourceVersion || !sameJudgedPod(pod, currentPod) {
+			if !sameJudgedSandbox(s, currentSandbox) || !sameJudgedPod(pod, currentPod) {
 				return fail("keep the judged issue pod and sandbox", runtime.ErrTaskPodHeld)
 			}
 			s, pod = currentSandbox, currentPod
@@ -515,6 +519,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
 				return fail("replace its sandbox ("+string(replacement)+")", err)
 			}
+			r.limitExisting(&l, s)
 			if r.takeLostCreate(l.name) {
 				lostCreate = s.UID
 			}
@@ -780,6 +785,25 @@ func sameJudgedPod(judged, current *corev1.Pod) bool {
 		return judged == current
 	}
 	return judged.UID == current.UID && judged.ResourceVersion == current.ResourceVersion
+}
+
+func sameJudgedSandbox(judged, current *sandbox) bool {
+	if judged.ResourceVersion == current.ResourceVersion {
+		return true
+	}
+	if judged.Annotations[keptRefusalToldAnnotation] != "" || current.Annotations[keptRefusalToldAnnotation] == "" {
+		return false
+	}
+	return equality.Semantic.DeepEqual(withoutToldMark(judged), withoutToldMark(current))
+}
+
+func withoutToldMark(s *sandbox) sandbox {
+	unmarked := *s
+	unmarked.ResourceVersion = ""
+	unmarked.ManagedFields = nil
+	unmarked.Annotations = maps.Clone(s.Annotations)
+	delete(unmarked.Annotations, keptRefusalToldAnnotation)
+	return unmarked
 }
 
 func prepareTaskPodStart(ctx context.Context, spec runtime.SpawnSpec, loc runtime.Locator) error {
@@ -1225,7 +1249,20 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 	deadline := r.clock.Now().Add(r.bootTimeout)
 	var refused error
 	var refusedAt string
-	var unanswered bool
+	var unanswered, lost bool
+	var release func()
+	settle := func() {
+		if release != nil {
+			release()
+			release = nil
+		}
+	}
+	defer settle()
+	defer func() {
+		if lost {
+			r.reserveKept(l)
+		}
+	}()
 	overloaded := 0
 	tree := r.labels(l)[labelTree]
 	for {
@@ -1239,10 +1276,20 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			if err := l.checkIssueVolume(nil); err != nil {
 				return nil, err
 			}
+			if release == nil {
+				l.keptLimited, l.keptRefusal = false, nil
+				if release, err = r.keptCreateTurn(ctx, &l, nil); err != nil {
+					return nil, err
+				}
+			}
 			created, err := r.createSandbox(ctx, l)
 			if err == nil {
+				lost = false
+				settle()
+				r.tellKeptRefusal(ctx, l.spec.Issue, created)
 				return created, nil
 			}
+			lost = lost || createMayLand(err)
 			if err := r.followCreate(ctx, l, err, &overloaded, deadline); err != nil {
 				return nil, err
 			}
@@ -1255,6 +1302,8 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			}
 			return nil, err
 		}
+		lost = false
+		settle()
 		if unanswered {
 			r.foundCreated(l.name)
 			unanswered = false
@@ -1269,6 +1318,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 		if s.Labels[labelProject] != r.project {
 			return nil, fmt.Errorf("sandbox %s exists but is not project %s's (%s=%q)", l.name, r.project, labelProject, s.Labels[labelProject])
 		}
+		r.tellKeptRefusal(ctx, l.spec.Issue, s)
 		if err := l.checkIssueVolume(s); err != nil {
 			return nil, err
 		}
@@ -1549,6 +1599,17 @@ func sameAccessModes(a, b []corev1.PersistentVolumeAccessMode) bool {
 }
 
 func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *sandbox, reason sandboxReplacement) (*sandbox, error) {
+	release, err := r.keptCreateTurn(ctx, &l, s)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	lost := false
+	defer func() {
+		if lost {
+			r.reserveKept(l)
+		}
+	}()
 	r.log.Info("sandbox runtime: replacing the issue's Sandbox, with any volume claim it owns",
 		"issue", l.spec.Issue, "sandbox", l.name, "uid", s.UID, "claim", IssueClaimName(l.spec.Claim), "reason", string(reason))
 	if named := s.Annotations[displacedAnnotation]; named != "" {
@@ -1562,8 +1623,11 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 	for {
 		created, err := r.createSandbox(ctx, l)
 		if err == nil {
+			lost = false
+			r.tellKeptRefusal(ctx, l.spec.Issue, created)
 			return created, nil
 		}
+		lost = lost || createMayLand(err)
 		if err := r.followCreate(ctx, l, err, &overloaded, deadline); err != nil {
 			return nil, fmt.Errorf("create sandbox %s: %w", l.name, err)
 		}
@@ -1573,7 +1637,9 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 		}
 		switch gone := r.markGone(found, ok, ""); {
 		case gone == "":
+			lost = false
 			r.foundCreated(l.name)
+			r.tellKeptRefusal(ctx, l.spec.Issue, found)
 			return found, nil
 		case ok:
 			return nil, dueMark(l, "", fmt.Errorf("sandbox %s, read by its name after its create, is %s", l.name, gone))
@@ -1595,7 +1661,10 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 	manifest := r.sandboxManifest(l)
 	held, _ := r.strandedPod(l.name)
 	if held != "" {
-		manifest.Annotations = map[string]string{displacedAnnotation: held}
+		if manifest.Annotations == nil {
+			manifest.Annotations = map[string]string{}
+		}
+		manifest.Annotations[displacedAnnotation] = held
 	}
 	object, err := encodeSandbox(manifest)
 	if err != nil {

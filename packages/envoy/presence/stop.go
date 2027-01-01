@@ -66,7 +66,7 @@ func StopIf(ctx context.Context, js jetstream.JetStream, sid string, conditions 
 	if err != nil {
 		return StopOutcome{}, &Refused{Op: op, Err: err}
 	}
-	entries, readErr := readSession(ctx, js, sid, op)
+	entries, _, readErr := readSession(ctx, js, sid, op)
 	own := slices.IndexFunc(entries, func(e PresenceEntry) bool {
 		return e.ClientInstanceID == conditions.ClientInstanceID && e.InstanceMissing == conditions.InstanceMissing
 	})

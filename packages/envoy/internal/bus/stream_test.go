@@ -14,12 +14,14 @@ import (
 // takeover record stay captured whole, notifications.envoy.kept.> among them.
 func TestStreamCarriedSubjectsAreMainsList(t *testing.T) {
 	t.Parallel()
+	require.Equal(t, 11, bus.StreamConfigGeneration, "the generation of the list below: a change of the list takes the next one")
 	require.Equal(t, []string{
 		"notifications.agent.>",
 		"notifications.dispatch.>",
 		"notifications.github.>",
 		"notifications.slack.>",
 		"notifications.legion.>",
+		"private.*.notifications.legion.wake",
 		"notifications.ghostwispr.>",
 		"notifications.whatsapp.>",
 		"notifications.team.>",

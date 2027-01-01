@@ -503,15 +503,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
-		repairing, cancelRepairing := context.WithTimeout(probing, bootTimeoutOf(probing))
-		err := workflow.repairOpenChecks(repairing)
-		cancelRepairing()
-		if err == nil {
-			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
-				readinessAttempt(func(attempt context.Context) error {
-					return workflow.connect(attempt, cfg, plan.nats)
-				}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
-		}
+		err := bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
+			readinessAttempt(func(attempt context.Context) error {
+				return workflow.connect(attempt, cfg, plan.nats)
+			}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
 		if err == nil && plan.roleService != nil {
 			err = plan.askRoleService(probing, cfg.EnvoyURL, st.Pool(), log)
 		}

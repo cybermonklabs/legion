@@ -36,12 +36,87 @@ The claim's class is `microvm.storage_class`, its size is `issue_volume` and its
 The pod mounts the claim at `/legion`.
 
 The Agent Sandbox controller makes the claim and sets the Sandbox as its owner.
-The daemon makes, reads and deletes no claim, and the key gives it no new permission ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
+The daemon makes, reads and deletes no claim, and `keep_volume` gives it no new permission ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
 This command lists the kept claims and the Sandbox that owns each one:
 
 ```sh
 kubectl -n legion get pvc -l legion.dev/volume=kept -o custom-columns='NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].name'
 ```
+
+**The limit.**
+`runtime.kubernetes.sandbox.microvm.keep_volume_limit` caps how many of the project's issue Sandboxes own a kept claim.
+It is a non-negative integer, and with no key there is no limit.
+The loader refuses a negative value (`runtime.kubernetes.sandbox.microvm.keep_volume_limit must be a non-negative integer`) and the key while `keep_volume` is not true, where it would limit nothing.
+It also refuses the key beside `worker_backends.implementer: codex`, because that Codex needs a kept volume for every issue.
+`legion state --json` shows it as `keep_volume_limit` in the `microvm` block of `settings.runtime.kubernetes.sandbox`.
+
+```yaml
+runtime:
+  kubernetes:
+    sandbox:
+      microvm:
+        keep_volume: true
+        keep_volume_limit: 0                   # no new Sandbox gets a kept claim
+```
+
+The limit acts only where a launch creates an issue Sandbox with a kept claim template, a new one or one that replaces a Sandbox without a kept claim (`keptCreateTurn`, `keptlimit.go`).
+There the daemon counts the project's Sandboxes that own a kept claim, scoped ones included, in a list read from the API server.
+The list names the project's label, so another project's Sandboxes in the same namespace do not count.
+The count reads Sandboxes, not claims: a Sandbox owns its claim before Agent Sandbox makes it, and the claim goes when the Sandbox goes, so a count of claims would miss one the controller has not made yet.
+The daemon's own record is not used, because it can disagree with the cluster.
+A replacement of a Sandbox that owns a kept claim with another that owns one does not count: it adds no claim.
+
+The count and the create are one step: the daemon holds one turn per project from the count until the API server answers the create, or until the daemon reads the Sandbox back after an answer that did not come.
+So two launches at one below the limit cannot both pass, and a create whose answer is lost is retried under the same decision.
+A launch that waits for the turn logs `sandbox runtime: waiting for the project's turn to count its kept volumes and create the issue's Sandbox`.
+A replacement holds the same turn from the delete to the create, so no other launch counts the gap.
+When a launch gives up while its create can still land, the daemon counts that Sandbox's name as a kept claim for one minute, the API server's default request timeout, or until a list shows the name.
+A create can still land when no answer came, or when the answer was a timeout or another 5xx: the API server can answer 504 while it still writes the object.
+The minute ends for a count only if the count's list started after the minute, so a list read before the create landed and answered after the minute still counts it.
+A name counts once, also while its Sandbox is being deleted.
+
+A daemon that starts does not know the creates that an earlier daemon sent, and one of them can still land.
+So for one minute after the daemon starts, a launch that would get a kept claim below the limit waits for that minute to end, and then counts again.
+It logs `sandbox runtime: the daemon started less than a minute ago, and a kept Sandbox create that an earlier daemon sent can still land, so the launch waits for that minute to end before it counts the project's kept volumes again`.
+A launch at the limit is refused at once, and a launch that finds its Sandbox does not count, so neither waits.
+
+At the limit, the daemon creates the Sandbox as `keep_volume: false` would, with the pod-owned disk of [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod).
+The create itself records the refusal on the Sandbox, as the annotation `legion.dev/kept-volume-refused` with the count and the limit (`1/1`).
+The first launch that reads that Sandbox back, the same one or a later one after a lost answer or a restart, tells the refusal three ways:
+
+- One log line, `sandbox runtime: the project's kept volumes are at their limit, so the issue's new Sandbox gets a pod-owned disk`, with `reason`, `project`, `issue`, `sandbox`, `uid`, `kept` and `limit`.
+
+- The counter `legion_kept_volume_limit_refusals_total`, beside the gauges `legion_kept_volume_claims` and `legion_kept_volume_limit`, each labelled with the project, on the listener that `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR` names at `/metrics`.
+
+- A Warning Event on the Sandbox with the reason `KeptVolumeLimitReached`, whose message names the project, the issue, the count and the limit.
+  The daemon writes it in the background with its own deadline, so a slow write does not delay the launch or hold the project's turn.
+  The Event's name is the Sandbox's name and UID, so a later daemon that tells the same refusal again finds that Event and writes no second one.
+  The daemon needs `create` on `events` for it; without that grant it logs that the Event could not be written and goes on.
+
+Once the Event is written, or refused for good with a 4xx answer other than 408 or 429, the daemon writes the annotation `legion.dev/kept-volume-refusal-told` in the background, so no later launch tells the refusal again.
+So the told mark never comes before the Event.
+If the Event write fails in another way, or the mark cannot be written, a later daemon tells the refusal again.
+
+The issue's roles are told the truth: the Sandbox owns no kept claim, so `IssueKeepsVolume` and `IssueVolumeRecovery` read it as not kept, and `IssueDiskEndsWithPod` reads its disk as one that ends with its pod.
+So the update round's message and the message of a pod that went say its disk is not kept, and the rename pass of `repository_renames` does not wait for it.
+Where the daemon cannot read the issue's Sandbox, the update round's message keeps its conditional words about a new volume.
+The pod's shape record says `keep_volume: false` for a Sandbox with the refusal record, as for a virtual pod, so the project's `keep_volume: true` makes no drift, no drain and no replacement of it.
+
+A launch whose Codex workspace needs a kept volume, an issue admitted under `codex_issues`, cannot run on a pod-owned disk.
+At the limit it creates no Sandbox: its launch waits, without a charge to its claim, and starts once the count leaves room.
+The daemon logs `sandbox runtime: the project's kept volumes are at their limit, so the issue's launch waits for a kept volume its Codex workspace needs` and adds one to the counter once for each wait, not at each try.
+
+A Sandbox that owns a kept claim keeps it when the limit is lowered below the count: the limit refuses only new claims, and deletes or strands nothing.
+A Sandbox with the refusal record keeps its pod-owned disk for its life, even once the count falls below the limit; the daemon does not replace a pod to give it a disk.
+The issue's next new Sandbox, after one of the ends below deletes this one, is counted again and gets a kept claim if there is room.
+So a raised limit reaches new issues at once and the limited issues when their Sandboxes are next made.
+A Sandbox that owns no kept claim and has no refusal record, one made while `keep_volume` was `false` or while its issue was virtual, is not limited: its issue's next pod gets a new Sandbox, as a change of `keep_volume` gives one without the limit.
+That new Sandbox is counted first, so at the limit it is made with the refusal record and the refusal is told once.
+Removing the key returns to `keep_volume: true` for every issue: each Sandbox without a kept claim then drifts and is replaced at its issue's next launch that can replace it, as a change of `keep_volume` is.
+
+`legion state` prints `kept claims <N> of limit <L>; <R> kept volumes refused at the limit since the daemon started`, and `GET /legion/v1/state` serves `keptVolumes` (`claims`, `limit` and `refusals`), read from the daemon's Sandbox store, from contract entry 20261229230759 on.
+`refusals` counts each refusal this daemon process told: a new Sandbox on a pod-owned disk, or a wait of a `codex_issues` launch.
+A project with `keep_volume: false` serves `keptVolumes` too while one of its issue Sandboxes owns a kept claim, such as an issue under `codex_issues`.
 
 **The ends that keep the volume.**
 The claim stays while its Sandbox stays.
@@ -76,10 +151,11 @@ Kubernetes' garbage collector then deletes the claim before the Sandbox is gone.
 Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 
 - Each suspension of the issue that the workflow queues (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`).
-  That is a move to `backlog`, `icebox` or `triage`, a close as `done` where no production check opens, and the tree's linger.
-  A close queues none for an issue where it spares a claim: the checking role of a production check that the close opens or waits for, or the agent of a retro after the close.
-  A linger queues none for a member whose open production check or retro after a close keeps a claim.
-  For an issue that a check or a retro keeps in this way, the close of its last open check queues the suspension (`checkClosed`, `internal/workflow/check.go`), and the end of its retro queues it where no check is open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
+  That is a move to `backlog`, `icebox` or `triage`, a close as `done`, and the tree's linger.
+  A close as `done` queues none for an issue where it spares the agent of a retro after the close, and it closes the issue's open production checks as not run, so it spares no checking role.
+  A move out of the workflow queues none for a merged issue whose open production check spares its checking role.
+  A linger queues none for a member whose retro after a close keeps a claim.
+  The close of that issue's last open check then queues it (`checkClosed`, `internal/workflow/check.go`), and the end of the retro queues it where no check is open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
   A linger queues none for a child that had already closed either: that child's own close did, and the pod pass ends a pod that still stands ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
   The end of a look queues none.
   The suspension waits while a claim of the issue can still run, such as the agent of a retro that is still open.
@@ -237,6 +313,9 @@ So remove the key from `legion.yaml` before you pin such a release.
 That daemon reads a Sandbox that owns a claim template as one of the release before the pod-owned disk, so it replaces each kept Sandbox at the issue's next launch.
 The replacement deletes the volume, with all the work on it that no role pushed, so have each role push its work before the rollback.
 That daemon does not read the annotations `legion.dev/volume-reset` and `legion.dev/secrets-released`.
+A daemon of a release before `keep_volume_limit` refuses that key at load: `unknown key runtime.kubernetes.sandbox.microvm.keep_volume_limit`.
+Without the key, that daemon reads each Sandbox the limit made without a kept claim as one that `keep_volume: true` replaces, so each such issue's next launch that can replace its Sandbox does, and its new pod gets a kept claim and an empty volume.
+It does not read the annotations `legion.dev/kept-volume-refused` and `legion.dev/kept-volume-refusal-told`.
 A daemon of a release before `codex_issues` does not know that key either, and refuses it at load: `unknown key codex_issues`.
 So remove it from `legion.yaml` as well before you pin such a release.
 That daemon keeps a selected issue's volume only on a microVM issue pod with `keep_volume: true` and the same storage class and size.

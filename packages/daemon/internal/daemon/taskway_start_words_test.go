@@ -570,10 +570,6 @@ func TestWhatOnlyAStartRowSaysReachesAWorkerByCommand(t *testing.T) {
 			r.openRetroAfterClose(root, mustClaimToken(r.t, root.Key, claim.RoleImplementer))
 			return record.SuperviseRequest{WakeKind: pods.WakeRoleMessage, RetroWake: true, Task: retroWakeTask}
 		}, retroWakeTask},
-		{"a look of a production check", checkRoot, claim.RoleImplementer, func(r *retroOutboxRig, root record.Issue, _ claim.Token) record.SuperviseRequest {
-			putProductionCheck(r.t, r.pool, r.records, openCheck(root, "a1b2c3d4"))
-			return record.SuperviseRequest{CheckLook: 1, LookID: checkLookID, Task: "Production check of " + root.Key}
-		}, "Production check of LEGION-208"},
 		{"the time of a wait it declared", func() record.Issue {
 			root := checkRoot()
 			root.Phase, root.Status, root.LingerUntil = phase.Implementing, "in_progress", nil

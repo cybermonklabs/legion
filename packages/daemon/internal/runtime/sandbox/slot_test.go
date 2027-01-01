@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -420,7 +421,7 @@ func TestTwoAgentsOfOneRoleRunAtOneTimeInTwoSlots(t *testing.T) {
 		t.Fatalf("the Sandbox %s is gone", name)
 	}
 	for token, slot := range map[claim.Token]claim.Role{secondImplementer: "implementer-2", deploymentImplementer: claim.RoleImplementer} {
-		if got, want := startEnv(lastStart(t, g, token))["XDG_STATE_HOME"], roleStateHome(claim.Agent(slot)); got != want {
+		if got, want := startEnv(lastStart(t, g, token))["XDG_STATE_HOME"], launcher.RoleStateHome(string(slot)); got != want {
 			t.Errorf("the start of %s names the state home %q, want the slot %s's %q", token, got, slot, want)
 		}
 		if _, recorded := s.Annotations[addressesAnnotation(slot)]; !recorded {

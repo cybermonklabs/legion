@@ -853,6 +853,7 @@ export async function claudeProcess(
       for (const opening of openings) opening.refuses = "everything"
       claude.end(part)
       await service.stop(true)
+      await until("each store call to end", store.areOver)
       jest.useFakeTimers()
       try {
         let hasEnded = false

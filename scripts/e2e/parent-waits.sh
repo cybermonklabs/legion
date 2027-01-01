@@ -126,7 +126,7 @@ if [[ -z ${LEGION_E2E_PARENT_WAITS_SCRIPT:-} ]]; then
   ) 2>&1 | tee "$parent_waits_evidence/cases.log" || case_status=$?
   if [[ -n $reports ]]; then
     report_status=0
-    python3 "$root/scripts/e2e/lib/parent-waits-junit.py" "$reports" "$XML_OUTPUT_FILE" "$case_status" ||
+    python3 "$root/scripts/e2e/lib/driver-junit.py" "$reports" "$XML_OUTPUT_FILE" "$case_status" ||
       report_status=$?
     if ((case_status == 0)); then
       case_status=$report_status

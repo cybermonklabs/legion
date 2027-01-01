@@ -227,6 +227,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		return nil
 	})
 	if quota != nil {
+		quota.server.Handler = withKeptVolumeMetrics(quota.server.Handler, cfg.Project, keptVolumesOf(s.runtime))
 		address := quota.listener.Addr().String()
 		s.log.Info("github quota metrics listening", "address", address)
 		group.Go(func() error {

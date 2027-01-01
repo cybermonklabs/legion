@@ -296,6 +296,9 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 		return wait.Until(r.now().UTC().Add(pauseStopWait),
 			fmt.Sprintf("pause %d's stop of %s waits for the claim's turn to end", held.ID, token))
 	default:
+		if r.requestRoster != nil && machine.View().Claim.State == supervise.StateQueued {
+			r.requestRoster()
+		}
 		return fmt.Errorf("stop claim %s for pause %d: %w", token, held.ID, err)
 	}
 }
