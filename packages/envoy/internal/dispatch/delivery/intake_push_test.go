@@ -14,11 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -834,12 +836,7 @@ func TestABaseLockHeldOnOneRepositoryKeepsNoOtherFromItsQueueRead(t *testing.T) 
 func TestAForcePushThatCannotBeRecordedKeepsNoOtherBranchOwed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	for _, ref := range []string{"hotfix", "release", "stable"} {
-		if _, err := parkWindowEvent(ctx, pool, "acme/widgets", 0, windowRepairNotApplied,
-			&windowBaseMoveOwed{ref: ref, err: errWindowNotRecorded}, ref); err != nil {
-			t.Fatalf("park the %s force push: %v", ref, err)
-		}
-	}
+	parkOwedBranches(t, ctx, pool)
 	if _, err := pool.Exec(ctx, `alter table merge_window_base_force_pushes add constraint blocked check (base_ref <> 'release')`); err != nil {
 		t.Fatal(err)
 	}
@@ -847,6 +844,13 @@ func TestAForcePushThatCannotBeRecordedKeepsNoOtherBranchOwed(t *testing.T) {
 	if want := "release: "; err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("the attempt with release's record refused = %v; want a failure naming %q", err, want)
 	}
+	if got, want := owedBranches(t, ctx, pool), "hotfix: recorded true, owed false; release: recorded false, owed true; stable: recorded true, owed false"; got != want {
+		t.Fatalf("after the attempt: %q; want %q", got, want)
+	}
+}
+
+func owedBranches(t *testing.T, ctx context.Context, pool *store.Pool) string {
+	t.Helper()
 	var got string
 	if err := pool.QueryRow(ctx, `
 		select string_agg(format('%s: recorded %s, owed %s', b.ref,
@@ -855,7 +859,175 @@ func TestAForcePushThatCannotBeRecordedKeepsNoOtherBranchOwed(t *testing.T) {
 		from unnest(array['hotfix', 'release', 'stable']) as b(ref)`).Scan(&got); err != nil {
 		t.Fatal(err)
 	}
-	if want := "hotfix: recorded true, owed false; release: recorded false, owed true; stable: recorded true, owed false"; got != want {
-		t.Fatalf("after the attempt: %q; want %q", got, want)
+	return got
+}
+
+func parkOwedBranches(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	for _, ref := range []string{"hotfix", "release", "stable"} {
+		if _, err := parkWindowEvent(ctx, pool, "acme/widgets", 0, windowRepairNotApplied,
+			&windowBaseMoveOwed{ref: ref, err: errWindowNotRecorded}, ref); err != nil {
+			t.Fatalf("park the %s force push: %v", ref, err)
+		}
+	}
+}
+
+// An owed row that another session holds, as the intake's park does while it owes release a newer
+// force push, keeps back only its own branch, and only past the lock limit: a park that commits
+// within the limit is waited for, and a hold past it fails the attempt naming release while hotfix
+// and stable are recorded.
+//
+// Fails where an attempt locks every owed row before it records any: a hold past the limit keeps
+// hotfix and stable owed too. Fails where it skips a held row: a brief hold still leaves release
+// owed.
+func TestAnOwedRowAnotherSessionHoldsKeepsBackOnlyItsOwnBranch(t *testing.T) {
+	t.Parallel()
+	for _, hold := range []string{"within the limit", "past the limit"} {
+		t.Run(hold, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			parkOwedBranches(t, ctx, pool)
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			var pid int64
+			if err := holder.QueryRow(ctx, `select pg_backend_pid() from set_config('idle_in_transaction_session_timeout', '0', true)`).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := holder.Exec(ctx, `
+				insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ('acme/widgets', 'release', clock_timestamp())
+				on conflict (repo, base_ref) do update set owed_at = excluded.owed_at`); err != nil {
+				t.Fatalf("hold release's owed row: %v", err)
+			}
+			ran := make(chan error, 1)
+			go func() { ran <- markWindowOwedBaseMoves(ctx, pool, "acme/widgets") }()
+			if hold == "within the limit" {
+				waited := testwait.Until(t, "the attempt to wait for release's owed row or to return", func() (bool, bool) {
+					var waiting bool
+					if err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+						where datname = current_database() and wait_event_type = 'Lock' and $1::int = any(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+						t.Fatal(err)
+					}
+					return waiting, waiting || len(ran) > 0
+				})
+				if err := holder.Commit(ctx); err != nil {
+					t.Fatalf("free release's owed row: %v", err)
+				}
+				err = testwait.Receive(t, "the attempt to return", ran)
+				if got, want := owedBranches(t, ctx, pool), "hotfix: recorded true, owed false; release: recorded true, owed false; stable: recorded true, owed false"; !waited || err != nil || got != want {
+					t.Fatalf("after an attempt while release's owed row is held within the limit (waited %t, %v): %q; want %q", waited, err, got, want)
+				}
+				return
+			}
+			err = testwait.Receive(t, "the attempt to return", ran)
+			if got, want := owedBranches(t, ctx, pool), "hotfix: recorded true, owed false; release: recorded false, owed true; stable: recorded true, owed false"; got != want ||
+				err == nil || !strings.Contains(err.Error(), "release: ") || !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+				t.Fatalf("after an attempt while release's owed row is held past the limit (%v): %q; want %q and a failure naming release with a lock timeout (SQLSTATE %s)",
+					err, got, want, pgerrcode.LockNotAvailable)
+			}
+		})
+	}
+}
+
+// An attempt whose commit fails names the commit's failure and each branch that failed before it,
+// so the log says why each branch stays owed: release's and stable's records are refused, then the
+// commit is refused, and the error names all three.
+//
+// Fails where a failed commit's error is returned alone: the branches' failures are lost.
+func TestAnAttemptWhoseCommitFailsNamesEachBranchThatFailed(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	parkOwedBranches(t, ctx, pool)
+	if _, err := pool.Exec(ctx, `alter table merge_window_base_force_pushes add constraint blocked check (base_ref not in ('release', 'stable'))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		create function test_owed_commit_refused() returns trigger language plpgsql as $$
+		begin raise exception 'the commit of the owed force pushes is refused'; end $$;
+		create constraint trigger test_owed_commit_refused after insert or update on merge_window_base_force_pushes
+			deferrable initially deferred for each row execute function test_owed_commit_refused();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	err := markWindowOwedBaseMoves(ctx, pool, "acme/widgets")
+	for _, want := range []string{"release: ", "stable: ", "the commit of the owed force pushes is refused"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("the attempt whose commit is refused after release's and stable's records are refused = %v; want a failure naming %q", err, want)
+		}
+	}
+	if got, want := owedBranches(t, ctx, pool), "hotfix: recorded false, owed true; release: recorded false, owed true; stable: recorded false, owed true"; got != want {
+		t.Fatalf("after the refused commit: %q; want %q", got, want)
+	}
+}
+
+// A pass whose base comparison finds a lost base move of a repository whose base lock another
+// session holds goes on to the next repository: acme/other's record of the move gives up, its read
+// fails at the base moves and keeps the stored tip, acme/widgets' queue is read, and the next pass,
+// with the lock free, compares again and records the move.
+//
+// Fails where the record of a lost base move waits for the base lock with no limit of its own:
+// acme/widgets' queue is not read while acme/other's lock is held.
+func TestAPassGoesOnPastALostBaseMoveWhoseBaseLockIsHeld(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/other", "acme/widgets")
+	onInstallationTwo(t, r, fake)
+	ctx := t.Context()
+	if _, err := r.pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/other', 'main', 'before', '{}', now())`); err != nil {
+		t.Fatal(err)
+	}
+	moved := func() string {
+		var base string
+		var marked int
+		err := r.pool.QueryRow(ctx, `select
+			(select base_sha from merge_window_repositories where repo = 'acme/other'),
+			(select count(*) from merge_window_base_force_pushes where repo = 'acme/other' and base_ref = 'main')`).Scan(&base, &marked)
+		return fmt.Sprintf("acme/other's stored base = %s, force-push records = %d, error %v", base, marked, err)
+	}
+	holder, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if err := lockWindowBase(ctx, holder, "acme/other"); err != nil {
+		t.Fatalf("hold acme/other's base lock: %v", err)
+	}
+	read := make(chan string, 1)
+	fake.mu.Lock()
+	fake.base, fake.comparison = "after", "diverged"
+	fake.beforeQueueOf = func(_ context.Context, repo string) {
+		if repo != "acme/widgets" {
+			return
+		}
+		select {
+		case read <- moved():
+		default:
+		}
+	}
+	fake.mu.Unlock()
+	held, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ran := make(chan error, 1)
+	go func() { ran <- r.Pass(held) }()
+	atRead := testwait.Receive(t, "acme/widgets' queue read while another session holds acme/other's base lock", read)
+	err = testwait.Receive(t, "the pass to return", ran)
+	if want := "acme/other's stored base = before, force-push records = 0, error <nil>"; atRead != want {
+		t.Fatalf("at acme/widgets' queue read: %q; want %q: acme/other's lock is held, so its read keeps the stored tip and records nothing", atRead, want)
+	}
+	if want := "merge window acme/other: base moves: "; err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "SQLSTATE "+pgerrcode.LockNotAvailable) {
+		t.Fatalf("the pass while acme/other's base lock is held: %v; want a failure naming %q with a lock timeout (SQLSTATE %s)", err, want, pgerrcode.LockNotAvailable)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("free acme/other's base lock: %v", err)
+	}
+	err = r.Pass(ctx)
+	if got, want := moved(), "acme/other's stored base = after, force-push records = 1, error <nil>"; err != nil || got != want {
+		t.Fatalf("after a pass with acme/other's base lock free (%v): %q; want no failure and %q", err, got, want)
 	}
 }

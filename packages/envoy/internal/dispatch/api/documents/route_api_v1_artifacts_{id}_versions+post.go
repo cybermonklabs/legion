@@ -14,7 +14,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:   core.SightPathForAPI,
 	Description: "Name the current document version. A retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes no version; an issue's decisions document once it is retired is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
-		" The id must be a UUID.",
+		" The id must be a UUID. " + core.PlanDocumentWriteText("Naming a version of"),
 	Handler:     (*core.Server).CreateNamedVersion,
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPost, "/artifacts/{id}/versions"),

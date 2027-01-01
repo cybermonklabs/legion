@@ -97,6 +97,29 @@ From then on the topology Job still makes the redelivery bucket, but no program'
 So the hub must hold every store that a running program needs before you turn the setting on.
 The [hub guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-auth-service) says how to make such a store later ("The stores that the Job does not make").
 
+`DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role: `listener`, the default, through the Envoy listener and the notification stream, or `service`, through Envoy's role service.
+At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot in it: the outbox takes an id with a dot, the role service does not.
+Without the id, with a dot in it, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
+Give each process of the server the same value: the one with the `worker` role sends, and the one with the `api` role takes the replies and records whom they came from.
+Update the listeners first: each one that the role service hands messages to needs the release of this Dispatch or a later one. An earlier listener can hand a kept message to a role's holder twice.
+While nobody serves, messages to roles wait, and they go out once the role service answers. None goes to the listener instead.
+A comment or a direct message that is too large for the role service is not delivered, and a comment on its issue says so. At `listener` it arrives without its text. An event that is too large goes out without its payload at either value.
+An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
+While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
+The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
+Meanwhile Dispatch logs a warning, `dispatch outbox: role sends wait`.
+It logs an error, `dispatch outbox: role sends are not taken`, when somebody has to act. Its `reason` says why:
+
+- `right_refused`: NATS refuses the request or the subscription for its answer. The auth service has no entry for `machine_id`, or its release gives no such right.
+- `forbidden_caller`: the role service does not accept what Dispatch states about itself, so the two run releases that do not match.
+- `topic_not_in_project`: Dispatch's rights do not cover the role's project.
+- `outage`: a message has waited since `since`, at least five minutes, and the role service has taken no message in that time.
+
+Dispatch writes each of these lines once a minute at most.
+`count` is how many sends the line stands for: its own, and those since the line before it with the same reason. Sends that no later line follows are not counted anywhere.
+To go back, set `listener`: the waiting messages then go out that way.
+After that, the comment on an undelivered event that Dispatch first sent at `service` can say that the event did not arrive when it did: at `listener` Dispatch does not count a `service` try whose answer it lost.
+
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
 assertion Google Cloud's Identity-Aware Proxy signs instead
@@ -519,6 +542,7 @@ The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PU
 The stop releases the worker's lease before returning.
 While every project is public, each credential of the creator that holds the person scope can do so.
 Once a project is private, only the creator at their own sign-in and the personal token that asked the run can, and only while they see each project that the run, or a run that it continues, names.
+The token also loses its runs while its own list names a private project that the creator does not see, whatever each run names, because a reply can hold that project's words.
 Everybody else gets the answer for a missing run, because a run answers with all that the credential which started it may read, whichever project it was asked in.
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
@@ -618,7 +642,8 @@ does not check the release prerequisites again, and the file store does not deci
 
 ### The outbox's inbox and readiness
 
-NATS decides readiness only through the outbox's reply path: the outbox's own connection, its inbox and
+NATS decides readiness only through the outbox's reply path and, at `DISPATCH_ROLE_DELIVERY=service`,
+through the role service's answers (below). The reply path is the outbox's own connection, its inbox and
 the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
 `ENVOY_MACHINE_ID` admits. With that setting unset, the inbox is under `_INBOX.`, which the grant
 admits too, and the outbox sends no fast batch. `/readyz` reads the reply path's state directly, with
@@ -652,6 +677,12 @@ outbox's inbox: a server started during the outage has sent no subscription, so 
 returns and it sends one, and from then on that rule decides.
 For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task `aws:Dispatch` on a tailnet, the old process stops before the new one starts, so no check can keep the earlier release serving: the NATS server must grant the outbox's inbox before a release that uses it rolls out.
 
+At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` role also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
+The process waits up to five seconds for that answer at its start.
+Before the process first reaches NATS it has asked for no subscription, so `/readyz` does not name it, and the server serves.
+Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
+Whenever NATS refuses it, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with `role_service_replies` in `access` and NATS's words in `error`.
+
 ### Dependencies and build
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
@@ -660,7 +691,7 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 the outbox's reply path is ready, as `/readyz` reads it:
 
 ```json
-{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"role_delivery":"listener","role_service_replies":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
 ```
 
 - `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
@@ -694,6 +725,10 @@ the outbox's reply path is ready, as `/readyz` reads it:
 - `outbox_one_at_a_time` is `true` while the outbox sends one publish at a time, with no fast batch, by
   its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1` or `2`. It is `null`
   when NATS is turned off.
+- `role_delivery` is the value of `DISPATCH_ROLE_DELIVERY`, in every role.
+- `role_service_replies` is whether NATS admits the subscription that the role service's answers arrive on: `not_connected`, `pending`, `confirmed` or `refused`.
+  It is `null` in a process that asks the role service nothing: at `listener`, without the `worker` role, or with NATS turned off.
+  It never decides `ok` or the status.
 - `files` is whether the file store's bucket (`DISPATCH_FILE_STORE_BUCKET`) answered within two
   seconds, or `null` when no bucket is set. It never decides `ok` or the status: a bucket that
   stops answering is `200` with `files: false`, so an outage of the bucket fails uploads and
@@ -733,9 +768,8 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
-  nowhere, which no event reaches. It neither searches for nor lists missed merge and deploy-run deliveries. Each pass also runs the
-  [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
-  no event brought.
+  nowhere, which no event reaches.
+  The webhook redelivery sweep recovers missed merge and deploy-run deliveries.
 - `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads from GitHub, in passes every 5 minutes, checks of open heads whose CI record may be behind. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
@@ -916,10 +950,6 @@ The second kind is a part of its read that a loop gives up:
 - The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
   redelivery request, or a rate limit stops the sweep.
 - The legacy CI reconcile: a project's default repository without a live App installation (looked for about once an hour, so an attempt between two looks can read `succeeded`), an unreadable head, workflow-run or commit-status read, or a rate limit that ends the pass.
-- The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
-  runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
-  fails, a project's default repository is one the App is not installed on or whose App installation is suspended (also looked for about once an hour), or a rate limit ends the repair, also one already in force when it
-  starts. A request that the repair's own time limit cut short is not one of these.
 - The architecture import: the sync of a source fails at a step that reads GitHub, which is its
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
@@ -932,6 +962,8 @@ The second kind is a part of its read that a loop gives up:
   gives up one row of such a step: a pull request head it cannot read again, a head it attributes
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
   whose attribution inputs it cannot read.
+  The hourly App coverage check also reports default repositories with a missing or suspended installation.
+  Its warnings name missing repositories in `repositories_without_app` and defaults on suspended accounts in `defaults_unchecked`.
 
 A database error that ends a step can count too. The architecture import's refusal of a
 source's files for their size does not: a note too large, or more notes or bytes than a source may hold
@@ -948,10 +980,6 @@ These answers are not failures. The loop takes each one as data and goes on, so 
   reconcile marks it as read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
   (the import reads it as an empty model);
-- a repository that only an issue names, which the App is not installed on (the CI-results
-  repair passes over it);
-- a repository that holds no CI-results workflow file, which GitHub answers `404 Not Found` for
-  its listing of that workflow's runs (the CI-results repair lists nothing there);
 - a `304 Not Modified`;
 - a page that the delivery reconcile asks for again after a 502, a 504 or a timeout, and then
   reads;
@@ -979,9 +1007,11 @@ No deployment configuration in this repository scrapes it.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried,
-`unanswered` a forward NATS took whose stored copy the stream did not acknowledge - which is the
-whole of a forward's answer, for every holder alike - and `failed` any other failure. A denied
-publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event, and
+`unanswered` a forward NATS took whose stored copy the stream did not acknowledge (which is the
+whole of a forward's answer, for every holder alike), `role_service` a copy that the role service
+did not take, which waits and logs at INFO (`dispatch outbox: event waits for the role service`),
+and `failed` any other failure. A denied publish also logs at ERROR, naming the subject:
+`dispatch outbox: publish event` for an event, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
 `envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram, with no label, of the seconds from each acknowledged publish of the outbox's NATS client, to a topic or to a session's subject, to its answer, leaving out role forwards: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
@@ -1193,7 +1223,7 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops), `ci_results_repair` (the delivery reconcile's CI-results repair),
+  `ci_reconcile` and `ci_verify` (the legacy polling loops),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
@@ -1356,9 +1386,7 @@ unfinished or unpriced judged-caller attempts and unbounded timeout penalties le
 `UNKNOWN`, without a passing budget verdict. Boundary uncertainty is reported as lower/upper
 amounts: PASS requires every upper amount within budget; FAIL requires a lower amount above
 budget with complete evidence. Sampled installation usage is never a caller charge or budget,
-and reading-only historical inputs remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md`
-publishes the complete schemas, membership rules, JSON result fields and reusable
-PASS/FAIL/UNKNOWN fixtures.
+and reading-only historical inputs remain `UNKNOWN`.
 
 ## GitHub API use
 
@@ -1838,7 +1866,6 @@ Below-threshold heaps get no run line.
 Only `dispatchd-test`, the build with `-tags testhooks`, takes them; the production build refuses each by name.
 Neither belongs in a deployment.
 The scenario and seed proof driver independently requires a loopback PostgreSQL address.
-The actual-server proofs and their controls are documented in the [scenario proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-scenarios.md) and the [seed proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-seed.md).
 
 ## Embedding write counts
 

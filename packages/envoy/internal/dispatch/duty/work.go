@@ -46,15 +46,72 @@ func (w *Work) doneLocked() {
 	}
 }
 
-func (w *Work) Go(f func()) bool {
-	if !w.Begin(1) {
+func (w *Work) Go(first func(), rest ...func()) bool {
+	if !w.Begin(1 + len(rest)) {
 		return false
 	}
+	w.launch(first)
+	for _, work := range rest {
+		w.launch(work)
+	}
+	return true
+}
+
+// GoHeld starts work for a caller that runs on a place w already counts, and counts it on a place
+// of its own. Stop does not refuse it, since the work it belongs to was admitted before. It panics
+// where w counts nothing.
+func (w *Work) GoHeld(work func()) {
+	w.mu.Lock()
+	if w.running == 0 {
+		w.mu.Unlock()
+		panic("duty: Work.GoHeld with no work running")
+	}
+	w.running++
+	w.mu.Unlock()
+	w.launch(work)
+}
+
+func (w *Work) launch(work func()) {
 	go func() {
 		defer w.Done()
-		f()
+		work()
 	}()
-	return true
+}
+
+// Reserve holds one place on w's count for work the caller starts later with the reservation's
+// Go, or gives back with its Release. It answers false, holding nothing, once w is stopped. A Go
+// on a held place is never refused, so a caller that reserves before it commits never commits
+// work that a later Stop drops.
+func (w *Work) Reserve() (*Reservation, bool) {
+	if !w.Begin(1) {
+		return nil, false
+	}
+	return &Reservation{work: w}, true
+}
+
+// Reservation is one place on a Work's count that Reserve holds. One goroutine uses it.
+type Reservation struct {
+	work *Work
+	used bool
+}
+
+// Go starts work on the reserved place, which the work's return gives back.
+func (r *Reservation) Go(work func()) {
+	if r.used {
+		panic("duty: a Reservation started or released twice")
+	}
+	r.used = true
+	r.work.launch(work)
+}
+
+// Release gives the reserved place back unused. After Go it does nothing, so a caller can defer
+// it beside the Go of its success path.
+func (r *Reservation) Release() {
+	if r.used {
+		return
+	}
+	r.used = true
+	r.work.Done()
 }
 
 func (w *Work) Idle() bool {
@@ -104,6 +161,12 @@ func (w *Work) Stopped() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.stopped
+}
+
+func (w *Work) Running() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.running
 }
 
 func (w *Work) Close() {

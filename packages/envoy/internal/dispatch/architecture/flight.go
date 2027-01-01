@@ -135,6 +135,11 @@ func (e *endedFlights) record(key string, flight *syncFlight) {
 	}
 }
 
+func refusedAtCommit(err error) bool {
+	var refused *store.BeforeCommitError
+	return errors.As(err, &refused)
+}
+
 func (i *Importer) flight(ctx context.Context, project, repo string, claim *readClaim) (*syncFlight, error) {
 	flight := &syncFlight{startedAt: time.Now()}
 	if !i.running.Begin(1) {
@@ -185,10 +190,10 @@ func (i *Importer) flight(ctx context.Context, project, repo string, claim *read
 	}
 }
 
-// storedNothing says a read ended with nothing stored because it no longer held the source when
-// it began or when it stored, or because the source moved: its claim is given back with no failure.
+// storedNothing reports a lapsed or replaced claim, a moved source, or a commit refused by the
+// caller's fence. The read returns its own claim and keeps the owed mark.
 func storedNothing(err error) bool {
-	return takenFrom(err) || errors.Is(err, errSourceMoved)
+	return takenFrom(err) || errors.Is(err, errSourceMoved) || refusedAtCommit(err)
 }
 
 // takenFrom says a read stored nothing because a save in Settings fenced it, or another read took
@@ -226,8 +231,9 @@ func (i *Importer) readClaimedSource(base context.Context, project, repo string,
 
 // endRead ends a read's claim once the read ended with err. A read that stored its end gave the
 // claim back with it. A read that stored nothing because another read or a save in Settings took the
-// source, its claim was too old to begin, its source moved or is gone, or the process stopped gives
-// the claim back now, with no failure and no retry time. A read that a failure of the database ended
+// source, its claim was too old to begin, the caller's fence refused the commit, its source moved
+// or is gone, or the process stopped gives the claim back now, with no failure and no retry time.
+// A read that a failure of the database ended
 // (an error the source's row does not record: see resolve and refusesNotes) writes nothing more but
 // the parts it got (keepReadParts), its give-back included: the source keeps its mark and the claim
 // stays until its lease ends, and the first claim after that reads the source again, with no

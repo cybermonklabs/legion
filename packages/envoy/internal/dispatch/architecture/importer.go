@@ -248,19 +248,22 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 				return model.ArchitectureSource{}, time.Time{}, ctx.Err()
 			case <-read.done:
 				if flight := read.result; flight != nil && !flight.servedAt().Before(calledAt) {
-					events.ObserveCommittedID(ctx, flight.eventID)
-					return flight.source, flight.servedAt(), flight.err
+					return i.answerFlight(ctx, flight, true)
 				}
 			}
 			continue
 		}
+		started := false
 		answered := i.syncs.DoChan(key, func() (any, error) {
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
 			}
+			started = true
 			flight, err := i.flight(ctx, project, repo, nil)
 			flight.err = err
-			i.ended.record(key, flight)
+			if !refusedAtCommit(err) {
+				i.ended.record(key, flight)
+			}
 			return flight, err
 		})
 		i.runAfterFlightTaken()
@@ -269,13 +272,30 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 			return model.ArchitectureSource{}, time.Time{}, ctx.Err()
 		case result := <-answered:
 			flight := result.Val.(*syncFlight)
-			if served := flight.servedAt(); !served.Before(calledAt) {
-				events.ObserveCommittedID(ctx, flight.eventID)
-				return flight.source, served, result.Err
+			ownAnswer := started || !refusedAtCommit(result.Err)
+			if ownAnswer && !flight.servedAt().Before(calledAt) {
+				return i.answerFlight(ctx, flight, !started)
 			}
 			i.runAfterSyncRefusal()
 		}
 	}
+}
+
+// A caller that uses another read's answer still has to pass its own Legion fence.
+func (i *Importer) answerFlight(ctx context.Context, flight *syncFlight, shared bool) (model.ArchitectureSource, time.Time, error) {
+	if shared && store.FenceStepOf(ctx) != nil {
+		check := store.AsideFromRequest(ctx)
+		err := i.inTransaction(check, func(tx pgx.Tx) error {
+			// The fence step skips transactions that have no transaction ID.
+			_, err := tx.Exec(check, `select pg_current_xact_id()`)
+			return err
+		})
+		if err != nil {
+			return model.ArchitectureSource{}, time.Time{}, err
+		}
+	}
+	events.ObserveCommittedID(ctx, flight.eventID)
+	return flight.source, flight.servedAt(), flight.err
 }
 
 func (i *Importer) touch(ctx context.Context, source loadedSource, commit string, mapWrite *ciChecksMapWrite, claim *readClaim) (model.ArchitectureSource, error) {

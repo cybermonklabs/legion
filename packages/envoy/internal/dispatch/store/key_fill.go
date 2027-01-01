@@ -169,7 +169,7 @@ func prepareBounded(ctx context.Context, tx pgx.Tx, statement string) error {
 	if err := boundStatement(ctx, tx); err != nil {
 		return err
 	}
-	if _, err := tx.Prepare(ctx, statement, statement); err != nil {
+	if _, err := pgxConnOf(tx).Prepare(ctx, statement, statement); err != nil {
 		return err
 	}
 	return boundStatement(ctx, tx)
