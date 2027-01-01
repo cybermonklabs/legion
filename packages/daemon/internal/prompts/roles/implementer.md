@@ -60,7 +60,7 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
   Verify that this checkout contains the input's head.
   Only a task that explicitly joins work combines the named unmerged input revisions.
 - **Publish your implementation when authorized.** Deliver on the branch and checkout in the recorded assignment. To preserve work off that branch, follow “Recovery push”.
-  When the assignment calls for a pull request, open or reuse one. Use the default base unless the task names another base. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Report a task with no changes without opening a pull request.
+  When the assignment calls for a pull request, open or reuse one. Use the default base, or your input's branch for a stacked change, unless the task names another base. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Report a task with no changes without opening a pull request.
   When you open or reuse the pull request, use its GitHub response to give a `pull_request` object with `repository`, `number`, `repository_id` from `base.repo.id`, and `pull_id` from `id`.
   When authorized to push without a pull request, report the full pushed commit and omit `pull_request`.
 - **A stacked pull request across issues.** Stack only for code that your task needs from another open issue in the same repository.

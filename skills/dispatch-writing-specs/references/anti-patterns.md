@@ -20,7 +20,7 @@ Where the answer is nothing, delete it.
 - Add no recurring alert, scheduled job, watchdog or report that nobody asked for.
 - Record a scope cut and tell the person before you make it.
 - Do a one-time cutover with a migration script, and add no permanent code for a one-off action and no staged migration.
-- Plan the work so each part merges on its own, and name no blocker that is not one.
+- Plan the work so each independent part merges on its own, and name no blocker that is not one.
 - Produce a minimal reproduction before you report a defect in a standard tool or patch a fork.
 - Take a timeout, a cap or a deadline from a measurement, and give that measurement.
 - Ask for no check that restores a deleted command or asserts an absence: ask for the positive case that fails if the behavior comes back.
