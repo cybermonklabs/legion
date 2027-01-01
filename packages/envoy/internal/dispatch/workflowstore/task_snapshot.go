@@ -1958,6 +1958,9 @@ func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
 	if task.Repository != "" {
 		return task.Repository
 	}
+	if opening := w.TaskOpeningPull(task); opening != nil {
+		return opening.Repository
+	}
 	if w.Repository != nil {
 		return *w.Repository
 	}

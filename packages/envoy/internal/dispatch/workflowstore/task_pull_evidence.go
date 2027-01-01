@@ -98,8 +98,7 @@ func ReadOpeningGitHubReference(ctx context.Context, q store.Queryer, issue stri
 	if reference == nil {
 		reference = nativeGitHubOpening(opened.ExternalLinks)
 	}
-	if reference == nil || reference.Kind == "issue" || reference.RepositoryID != 0 || reference.PullID != 0 ||
-		repository == nil || !strings.EqualFold(*repository, reference.Repository) {
+	if reference == nil || reference.Kind == "issue" || reference.RepositoryID != 0 || reference.PullID != 0 {
 		return reference, nil
 	}
 	var verified model.OpeningGitHubReference
@@ -118,7 +117,9 @@ func ReadOpeningGitHubReference(ctx context.Context, q store.Queryer, issue stri
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	if reference.Kind == "pull_request" {
+	if reference.Kind == "pull_request" ||
+		(repository == nil || !strings.EqualFold(*repository, reference.Repository)) &&
+			(opened.ResolvedRepo == nil || !strings.EqualFold(*opened.ResolvedRepo, reference.Repository)) {
 		return reference, nil
 	}
 	head, err := ReadTaskPullHead(ctx, q, reference.Repository, reference.Number)
@@ -154,10 +155,35 @@ func nativeGitHubOpening(links []model.ExternalLink) *model.OpeningGitHubReferen
 	return &model.OpeningGitHubReference{Repository: refs.ExternalRepo(owner, name), Number: int(number), Kind: kind}
 }
 
+// TaskOpeningPull returns the issue's opening pull when the selected default plan checks that pull.
+func (w *TaskWorkflow) TaskOpeningPull(task PlanTask) *report.ResultPullRequest {
+	check := task.Testing() || task.Role == "reviewer" || task.Role == "acceptance" || task.Type == "review" || task.Type == "reviewing"
+	if w.OpeningGitHubReference == nil || task.Type == "production" || !check || !w.checkOnlyDefaultPlan() {
+		return nil
+	}
+	if reference := w.OpeningGitHubReference.PullRequest(); reference != nil {
+		if task.PullRequest > 0 && task.PullRequest != reference.Number ||
+			task.Repository != "" && !strings.EqualFold(task.Repository, reference.Repository) {
+			return nil
+		}
+		return reference
+	}
+	if task.PullRequest == 0 && task.Repository == "" {
+		if pull := w.OpeningTaskPull(); pull != nil {
+			return &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number}
+		}
+	}
+	return nil
+}
+
+func (w *TaskWorkflow) checkOnlyDefaultPlan() bool {
+	return w.Plan != nil && w.Plan.Source == "default" && !slices.ContainsFunc(w.Plan.Tasks, PlanTask.ProducesWork)
+}
+
 // OpeningTaskPull is the single assigned subject of a selected check-only opening-pull default.
 func (w *TaskWorkflow) OpeningTaskPull() *TaskPull {
 	opening := w.OpeningGitHubReference
-	if opening == nil || w.Plan == nil || w.Plan.Source != "default" || slices.ContainsFunc(w.Plan.Tasks, PlanTask.ProducesWork) {
+	if opening == nil || !w.checkOnlyDefaultPlan() {
 		return nil
 	}
 	for _, task := range w.Plan.Tasks {
@@ -180,10 +206,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	var numbers []int
 	var issueRepositories []string
 	var issueNumbers []int
-	opening := w.OpeningGitHubReference
-	if opening != nil && opening.Kind == "pull_request" && w.Plan.Source == "default" &&
-		w.Repository != nil && strings.EqualFold(*w.Repository, opening.Repository) &&
-		!slices.ContainsFunc(w.Plan.Tasks, PlanTask.ProducesWork) {
+	if opening := w.OpeningGitHubReference.PullRequest(); opening != nil && w.checkOnlyDefaultPlan() {
 		repositories = append(repositories, strings.ToLower(opening.Repository))
 		numbers = append(numbers, opening.Number)
 	}

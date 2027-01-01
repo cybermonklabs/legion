@@ -1281,11 +1281,13 @@ func TestTaskLaunchAfterIssueRepositoryCorrection(t *testing.T) {
 		after  = "acme/gadgets"
 	)
 	for _, tc := range []struct {
-		name, repository, correction, version string
-		ended, finished, restarts, unplaced   bool
+		name, repository, correction, version, workspace string
+		ended, finished, restarts, unplaced              bool
 	}{
 		{name: "ended", correction: after, version: "v1", ended: true, restarts: true},
 		{name: "running", correction: after, version: "v2", restarts: true},
+		{name: "inherited worktree", correction: after, version: "v2", restarts: true, workspace: "worktree"},
+		{name: "inherited pod", correction: after, version: "v2", restarts: true, workspace: "pod"},
 		{name: "before first confirmation", correction: after, version: "v2", restarts: true, unplaced: true},
 		{name: "explicit repository", repository: before, correction: after, version: "v2"},
 		{name: "finished", correction: after, version: "v2", finished: true},
@@ -1305,6 +1307,14 @@ func TestTaskLaunchAfterIssueRepositoryCorrection(t *testing.T) {
 			definition := map[string]any{"id": task, "role": "implementer"}
 			if tc.repository != "" {
 				definition["repository"] = tc.repository
+			}
+			if tc.workspace != "" {
+				definition["workspace"] = tc.workspace
+				for _, repository := range []string{before, after} {
+					rig.Github.Answer(http.MethodGet, "/repos/"+repository+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+						_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"type":"commit","sha":%q}}`, apitest.TaskWorkflowHead)
+					})
+				}
 			}
 			rig.SetPlan(t, definition)
 			team := uuid.NewString()
@@ -1932,6 +1942,26 @@ func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
 			}
 			body.Revision = next
 			apitest.WantStatus(t, "refuse to rewrite the active worker's checkout", rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusConflict)
+			if kind == "opening" {
+				const corrected = "acme/gadgets"
+				rig.ServeRepositoryRead(corrected)
+				apitest.WantStatus(t, "correct the issue repository", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+					map[string]string{"repo": corrected}), http.StatusOK)
+				state := readRepositoryCorrectionWorkflow(t, rig)
+				if len(state.Attempts) != 1 || len(state.Tasks) != 1 || state.Tasks[0].Attempt != attempt ||
+					state.Attempts[0].LatestLaunch().Retired {
+					t.Fatalf("correcting the issue replaced the review of its opening pull: %+v", state.Attempts)
+				}
+				apitest.WantStatus(t, "end the first worker", rig.Call(t, http.MethodDelete, path, rig.Daemon, nil), http.StatusOK)
+				writeAssignedHead(apitest.TaskWorkflowHead)
+				body.BindingID, body.Session, body.Revision = uuid.NewString(), "", apitest.TaskWorkflowHead
+				body.ReadinessRevision = rig.LaunchRevision(t, attempt)
+				later := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "resume review on the opening pull",
+					rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/2", rig.Daemon, body), http.StatusOK))
+				if later.Placement == nil || *later.Placement != *confirmation.Placement {
+					t.Fatalf("review after repository correction = %+v, want %+v", later.Placement, confirmation.Placement)
+				}
+			}
 		})
 	}
 }

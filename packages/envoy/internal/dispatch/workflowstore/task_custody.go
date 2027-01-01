@@ -176,8 +176,8 @@ func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected 
 		slot := &w.Tasks[i]
 		task := w.Plan.TaskByKey(slot.Key)
 		a := w.Attempt(slot.Attempt)
-		if task == nil || !usesIssueRepository(*task) || a == nil || !a.Current ||
-			!usesIssueRepository(PlanTask(a.Definition)) || a.TeamIssue != "" && a.TeamIssue != issue ||
+		if task == nil || !w.usesIssueRepository(*task) || a == nil || !a.Current ||
+			!w.usesIssueRepository(PlanTask(a.Definition)) || a.TeamIssue != "" && a.TeamIssue != issue ||
 			a.PassStands || a.Delivered || slot.CompletedWithoutCommit {
 			continue
 		}
@@ -186,7 +186,8 @@ func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected 
 		if launch != nil && launch.Placement != nil {
 			placement = launch.Placement
 		}
-		if placement != nil && strings.EqualFold(placement.Repository, corrected) {
+		if placement != nil && placement.Repository != "" && (strings.EqualFold(placement.Repository, corrected) ||
+			w.Repository == nil || !strings.EqualFold(placement.Repository, *w.Repository)) {
 			continue
 		}
 		if launch != nil && !launch.Retired {
@@ -194,11 +195,16 @@ func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected 
 				return err
 			}
 		}
-		next, err := w.newTaskAttempt(ctx, tx, slot, *task, a.TeamRun, a.TeamProject, a.Inputs, "")
+		unsettled := a.Report == nil || a.Decision == report.TaskWaiting
+		fix := ""
+		if unsettled {
+			fix = a.FixCheck
+		}
+		next, err := w.newTaskAttempt(ctx, tx, slot, *task, a.TeamRun, a.TeamProject, a.Inputs, fix)
 		if err != nil {
 			return err
 		}
-		if a.Report == nil || a.Decision == report.TaskWaiting {
+		if unsettled {
 			if err := w.replaceUnreportedRoundMember(ctx, tx, a, next); err != nil {
 				return err
 			}
@@ -208,8 +214,8 @@ func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected 
 	return TaskReadinessChanged(ctx, tx, w.Plan, changed)
 }
 
-func usesIssueRepository(task PlanTask) bool {
-	return task.Repository == "" && task.PullRequest == 0 && (task.Workspace == nil || *task.Workspace == "issue")
+func (w *TaskWorkflow) usesIssueRepository(task PlanTask) bool {
+	return task.Repository == "" && task.PullRequest == 0 && w.TaskOpeningPull(task) == nil
 }
 
 func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, task PlanTask, team, project string, inputs []AttemptInput, fix string) (string, error) {

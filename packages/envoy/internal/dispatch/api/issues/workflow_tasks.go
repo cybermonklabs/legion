@@ -222,26 +222,10 @@ func (s *Server) readTaskLaunchHead(ctx context.Context, repository string) (tas
 }
 
 func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) *report.ResultPullRequest {
-	plan, task := workflow.Plan, workflowstore.PlanTask(attempt.Definition)
-	check := task.Testing() || task.Role == "reviewer" || task.Role == "acceptance" || task.Type == "review" || task.Type == "reviewing"
-	if plan == nil || plan.Source != "default" || attempt.PlanID != plan.ID || task.Type == "production" || !check ||
-		slices.ContainsFunc(plan.Tasks, workflowstore.PlanTask.ProducesWork) {
+	if workflow.Plan == nil || attempt.PlanID != workflow.Plan.ID {
 		return nil
 	}
-	if reference := workflow.OpeningGitHubReference.PullRequest(); reference != nil {
-		if task.PullRequest > 0 && task.PullRequest != reference.Number ||
-			task.Repository != "" && !strings.EqualFold(task.Repository, reference.Repository) {
-			return nil
-		}
-		return reference
-	}
-	if task.PullRequest > 0 || task.Repository != "" {
-		return nil
-	}
-	if pull := workflow.OpeningTaskPull(); pull != nil {
-		return &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number}
-	}
-	return nil
+	return workflow.TaskOpeningPull(workflowstore.PlanTask(attempt.Definition))
 }
 
 func afterCheckoutMismatch(latest *workflowstore.AttemptLaunch, turn workflowstore.LaunchTurn) bool {
@@ -521,8 +505,11 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if err != nil {
 		return nil, err
 	}
-	if opening != nil && !strings.EqualFold(workflow.TaskSourceRepository(workflowstore.PlanTask(a.Definition)), opening.Repository) {
-		return nil, core.ErrReportStale
+	if opening != nil {
+		if requested != "" && !strings.EqualFold(requested, opening.Repository) {
+			return nil, core.ErrReportStale
+		}
+		requested = opening.Repository
 	}
 	assigned := opening
 	if assigned == nil && a.Definition.PullRequest > 0 {
