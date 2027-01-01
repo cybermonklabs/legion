@@ -20,7 +20,8 @@ native code. Each case comes in several ways, each in a directory of its own:
 - `planted`: a damaged file is under the name of an object before the first build writes it.
 - `full`: the disk is full at a write into the store or into the build directory, before the write or half way through it.
 - `kill`: the program and all that it started get SIGKILL in the middle of a write into the store, before or after a file of the store
-  or an output gets its name, while a compile runs, and while outputs are put back.
+  or an output gets its name, while a compile runs, while an output is copied from another file system (`/dev/shm`), and while outputs
+  are put back. The next build removes what it left of its work in the build directory.
 - `behind`: an output is changed after its compile put it in its place and before the store takes it.
 - `output`: an output of the build directory is gone, cut, another module's, or another version's, or it has other bytes with its old size
   and times, written in place or moved there. A module that imports it changes too, so that its compile would read the wrong file.
@@ -51,6 +52,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -135,6 +137,7 @@ STOPS = {
     "last-place": ("edit", "name", "*/lib/lean/Yard/B.log.json", None),
     "native-place": ("edit", "name", "*/ir/Tool/D.c.o.export", None),
     "library-place": ("edit", "name", "*/lib/lean/yard_Tool_D.so", None),
+    "copy-place": ("elsewhere", "name", "*/lib/lean/Yard/B.olean", None),
     "back": ("restore", "write", "*/lib/lean/Yard/*", "olean"),
     "back-place": ("restore", "name", "*/lib/lean/Yard/B.olean", None),
     "over": ("exchange", "write", "*/.lake/build/*", "olean"),
@@ -143,6 +146,11 @@ STOPS = {
 FULL = [f"{where}-{how}" for where in ("object", "keys", "record", "stamps", "messages", "back", "over") for how in ("full", "full-half")]
 KILLS = [f"{where}-kill-half" for where in ("object", "keys", "record", "stamps", "back", "over")]
 KILLS += ["compile-kill-after", *(f"{where}-kill-{when}" for where in STOPS if STOPS[where][1] == "name" for when in ("before", "after"))]
+
+# Where a build that is killed there always leaves a directory of a compile or a file of a native step
+LEAVE = ("compile-kill-after", "native-place-kill-before", "library-place-kill-before", "copy-place-kill-before")
+# Which call it is, where it is not the first: a rename from another file system fails, and the file is copied and renamed then
+COUNTS = {"object-name": 3, "copy-place": 2}
 
 
 def sources(version=1, more=0):
@@ -217,7 +225,7 @@ class Yard(Lane):
     def __init__(self, options, case, way, toolchain, nothing):
         super().__init__(options, case, way, "ours", options.program, toolchain)
         self.store, self.nothing, self.files, self.names = self.dir / "store", nothing, sources(), []
-        self.units, self.also = UNITS, ""
+        self.units, self.also, self.elsewhere = UNITS, "", None
 
     def command(self, tree, store, cache):
         command, env = super().command(tree, store, cache)
@@ -284,9 +292,9 @@ class Yard(Lane):
         return self.check(f"{when} each file of the store has the name of its bytes", not found, short(found))
 
     def left_over(self):
-        """What a build that was stopped left of its work, which no build reads."""
+        """What a build that was stopped left of its work in the build directory and in the store, which no build reads."""
         build = self.tree / ".lake/build"
-        found = [*(build / "leanplug").glob("*.*.*/"), *build.rglob("*.tmp.*"), *(self.store / "scratch").glob("*")]
+        found = {*(build / "leanplug").glob("*.*.*/"), *build.rglob("*.tmp.*"), *build.rglob("*.new"), *(self.store / "scratch").glob("*")}
         return sorted(str(file.relative_to(self.dir)) for file in found)
 
     def record_of(self, unit):
@@ -492,6 +500,14 @@ def scene_of(yard, scene):
         yard.set_sources(sources(2))
     elif scene == "restore":
         shutil.rmtree(yard.tree / ".lake")
+    elif scene == "elsewhere":
+        yard.set_sources(sources(2))
+        yard.elsewhere = pathlib.Path(tempfile.mkdtemp(prefix="damage-", dir="/dev/shm"))
+        stages = yard.tree / ".lake/build/leanplug"
+        yard.known("compiles work on another file system", yard.elsewhere.stat().st_dev != stages.stat().st_dev)
+        shutil.copytree(stages, yard.elsewhere, dirs_exist_ok=True)
+        shutil.rmtree(stages)
+        stages.symlink_to(yard.elsewhere)
     else:
         yard.set_sources(sources(2))
         code, _, _, text = yard.build()
@@ -509,7 +525,7 @@ def full_case(yard):
     is_named = code in (1, 2) and "No space left" in text
     yard.check("the build with a full disk ends well, or names what failed", code == 0 or is_named, (code, text[-900:]))
     yard.whole("after it")
-    yard.after(runs=[] if scene != "edit" else None)
+    yard.after(runs=None if scene in ("edit", "elsewhere") else [])
     yard.from_store()
 
 
@@ -517,16 +533,20 @@ def kill_case(yard):
     where, how = yard.way.split("-kill-")
     scene, call, path, begins = STOPS[where]
     scene_of(yard, scene)
-    reached, code, text = yard.halted(call, path, f"kill-{how}", begins, count=3 if where == "object-name" else 1)
+    reached, code, text = yard.halted(call, path, f"kill-{how}", begins, count=COUNTS.get(where, 1))
     if not reached:
         return
     yard.known("the build was killed", code == -signal.SIGKILL, (code, text[-600:]))
     yard.whole("after it")
     left = yard.left_over()
     yard.say(f"left over: {short(left)}")
-    yard.after(runs=[] if scene != "edit" else None)
+    if yard.way in LEAVE:
+        yard.known("the killed build left something in the build directory", any(name.startswith("tree/") for name in left), left)
+    yard.after(runs=None if scene in ("edit", "elsewhere") else [])
     still = yard.left_over()
     yard.say(f"left over after the next builds: {short(still)}")
+    in_build = [name for name in still if name.startswith("tree/")]
+    yard.check("nothing of the killed build is left in the build directory", not in_build, short(in_build))
     yard.from_store()
 
 
@@ -820,6 +840,8 @@ def main():
                 CASES[lane.case][0](lane)
         except Exception as error:  # noqa: BLE001 -- a lane that broke says so, and the others go on
             lane.known("the case ran to its end", False, repr(error))
+        if lane.elsewhere:
+            shutil.rmtree(lane.elsewhere)
         with printing:
             print(f"== {lane.case}:{lane.way} ({time.monotonic() - began:.0f} s)")
             print("\n".join(lane.lines), flush=True)

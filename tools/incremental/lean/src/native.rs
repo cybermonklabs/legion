@@ -28,7 +28,6 @@ use std::ffi::OsString;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -593,9 +592,6 @@ pub(crate) fn more_targets(project: &Project, nodes: &[Node], found: &[Option<St
     more
 }
 
-/// How many steps this process ran, for the names of their files.
-static RUNS: AtomicU64 = AtomicU64::new(0);
-
 fn tools(project: &Project) -> Result<&Tools> {
     project.native.as_ref().ok_or_else(|| Error::new("lakeside said nothing of the native tools"))
 }
@@ -712,9 +708,7 @@ pub fn run(project: &Project, step: &Step, paths: Paths, read_in_run: &Mutex<Sta
     // The first of the needs are the units that made the inputs, in their order.
     let inputs = step.needs.iter().zip(&step.inputs).map(|(need, file)| Input::of(&project.digests, need, part, file));
     let inputs = inputs.collect::<Result<Vec<_>>>()?;
-    let count = RUNS.fetch_add(1, Ordering::Relaxed);
-    let unique = format!("{}.{count}", std::process::id());
-    let beside = |what: &str| PathBuf::from(format!("{}.{unique}.tmp.{what}", step.output.display()));
+    let beside = |ending: &str| crate::ended::beside(project, &step.output, ending);
     let ext = if step.made == Made::Object { "export" } else { "so" };
     let (tmp, dep) = (beside(ext), beside("d"));
     if let Some(dir) = step.output.parent() {

@@ -323,7 +323,7 @@ impl<'a> Ready<'a> {
             let file = files.part(part);
             let new = staged(&file);
             let digest = left_in(&new).map_err(|error| on(&new, error))?;
-            match publish(&new, &file)? {
+            match publish(project, &new, &file)? {
                 Some(meta) => {
                     self.setup.shared.made(look_of(&meta), meta.nlink());
                     left.insert((*part).to_owned(), digest);
@@ -545,14 +545,14 @@ fn gone(file: &Path) -> Result<()> {
 
 /// Puts `staged` at `file` by a rename, or else by a copy that is then renamed over it (`Lake.publishFile`). It gives the look
 /// at the file right after the rename, where nobody wrote there in between ([`renamed`]).
-fn publish(staged: &Path, file: &Path) -> Result<Option<std::fs::Metadata>> {
+fn publish(project: &Project, staged: &Path, file: &Path) -> Result<Option<std::fs::Metadata>> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|error| on(dir, error))?;
     }
     if let Ok(after) = renamed(staged, file) {
         return Ok(after);
     }
-    let new = PathBuf::from(format!("{}.{}.new", file.display(), std::process::id()));
+    let new = crate::ended::beside(project, file, "new");
     std::fs::copy(staged, &new).map_err(|error| on(&new, error))?;
     let after = renamed(&new, file).map_err(|error| on(file, error))?;
     std::fs::remove_file(staged).map_err(|error| on(staged, error))?;

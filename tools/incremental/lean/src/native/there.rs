@@ -150,7 +150,7 @@ pub(crate) fn takes(project: &Project, step: &Step, digest: &str) -> Result<BTre
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(on(&step.output, error)),
         _ => {}
     }
-    let new = PathBuf::from(format!("{}.{}.new", there.display(), std::process::id()));
+    let new = crate::ended::beside(project, &there, "new");
     std::fs::write(&new, format!("{part}\t{digest}\n")).map_err(|error| on(&new, error))?;
     std::fs::rename(&new, &there).map_err(|error| on(&there, error))?;
     incremental::clock::settle(std::slice::from_ref(&there));

@@ -182,6 +182,7 @@ fn run(options: Options) -> Result<Done> {
         // The system gives no more threads.
         Err(_) => loads()?,
     };
+    leanplug::ended::clear_compiles(&project);
     let (loaded, root) = (std::mem::take(&mut project.loaded), project.root.clone());
     for other in &project.others {
         eprintln!("leanplug: `lake build` makes {other} too, and this program does not");

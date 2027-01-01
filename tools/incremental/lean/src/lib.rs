@@ -12,6 +12,7 @@ pub mod contrib;
 pub mod dec;
 pub mod decisions;
 mod digests;
+pub mod ended;
 pub mod graph;
 pub mod heads;
 pub mod hold;

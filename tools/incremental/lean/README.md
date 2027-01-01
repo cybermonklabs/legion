@@ -95,7 +95,11 @@ The plug-in puts the files in their places when the compile has ended.
 It reads each file before it goes to its place and tells the engine the digest of its bytes (`left`); the store keeps an output only where it reads those bytes, so a write by somebody else before the store takes the file makes the module compile again in the next build.
 It also looks at each file right after it came to its place, and a compile that imports the file holds it against that look.
 When its input ends, the plug-in ends at once.
-A `lean` that still runs then writes into its own directory only, and the next plug-in removes it.
+A `lean` that still runs then writes into its own directory only.
+
+The next build removes each such directory below the project whose plug-in has ended.
+A native step writes beside its output (`<output>.<process>.<count>.tmp.<ending>`), and so does a compile whose own directory is on another file system; what a killed build left of that goes when a later build writes such a file in the same directory.
+What a killed build was writing into the store or its `cache` stays there, below `scratch` or under a name with the number of its process: nothing reads it, and it goes with the store.
 
 The directories for `.olean` and `.c` files are places of the engine: `lib <package>` and `ir <package>`.
 So after another `buildDir`, `leanLibDir` or `irDir` the engine puts the kept files into the new directory, as Lake does.

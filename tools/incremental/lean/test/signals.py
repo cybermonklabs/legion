@@ -18,12 +18,12 @@ leaves, also once the old `lean` has ended. A case in which no `lean` ran when t
 with UNKNOWN.
 
 A `lean` whose program is gone runs to its end, as it does with Lake. It writes in a directory of its own, from which only its
-program moves files into the build, and that directory stays. What a kill loses is work and never rightness: the records of modules
-that ended wait up to 60 s for the engine's next write, so the next build may compile them again. How many modules it kept is
-therefore printed, and no number is demanded.
+program moves files into the build. The next build removes that directory, and the old `lean` then ends without a place to write to.
+What a kill loses is work and never rightness: the records of modules that ended wait up to 60 s for the engine's next write, so the
+next build may compile them again. How many modules it kept is therefore printed, and no number is demanded.
 
-With --control, `held` puts the file of the old `lean` into the build, as a leftover would whose file got there, and the test has
-to fail: that shows that the comparison sees such a file.
+With --control, `held` puts what the old `lean` would have written into the build, as a leftover would whose file got there, and the
+test has to fail: that shows that the comparison sees such a file.
 """
 
 import argparse
@@ -178,17 +178,16 @@ def held(case, nothing):
     case.build()
     if [state(pid) for pid in left] != ["T"] * len(left):
         unknown("the old `lean` did not stay stopped while the new build ran")
+    case.say(not stages[0].exists(), "the new build removed the directory of the old `lean`")
     case.same(nothing, "while the old `lean` is stopped")
     for pid in left:
         os.kill(pid, signal.SIGCONT)
     until("the end of the old `lean`", lambda: not case.compiles())
-    old = stages[0] / "Slow.olean"
-    if not old.exists() or old.read_bytes() == (case.lib / "Slow.olean").read_bytes():
-        unknown("the old `lean` wrote nothing, or the same as the new one, so a file of it in the build would not show")
+    case.say(not stages[0].exists(), "the old `lean` left nothing")
     if CONTROL:
         # What a leftover would leave whose file got into the build: the check has to see it.
-        shutil.copyfile(old, case.lib / "Slow.olean")
-    case.same(nothing, "after the old `lean` wrote another result")
+        shutil.copyfile(case.dir.with_name("nothing-1") / case.lib.relative_to(case.dir) / "Slow.olean", case.lib / "Slow.olean")
+    case.same(nothing, "after the old `lean` ended")
     kept = case.build()
     case.say(len(kept) == len(QUICK) + 2, f"a build where nothing changed keeps {len(kept)} of {len(QUICK) + 2} modules")
     case.same(nothing, "after that build")
