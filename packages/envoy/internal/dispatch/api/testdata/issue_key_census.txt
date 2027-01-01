@@ -912,7 +912,7 @@ issues.IssueDesignGatesInput actor.service none
 issues.IssueDesignGatesInput gates[].artifact_id none
 issues.IssueDesignGatesInput gates[].holds none
 issues.IssueDesignGatesInput gates[].step none
-issues.IssueDesignGatesInput open none
+issues.IssueDesignGatesInput open none decoded as true, false or null, else refused; holds no issue key
 inbox.issueMarkV2Input actor.act.agent none
 inbox.issueMarkV2Input actor.act.run none
 inbox.issueMarkV2Input actor.act.scopes[] none
@@ -2037,7 +2037,7 @@ legion.workflowWaitRequest task_wait.task_key none
 legion.workflowWaitRequest task_wait.team_run none
 legion.workflowWaitRequest task_wait.waiting_on none
 legion.workflowWaitRequest task_wait.wake_at none
-api.writeConflictInput attempts none
+api.writeConflictInput attempts none decoded as 1, 2, 3 or "every", else refused with 400 INVALID_BODY; holds no issue key
 api.writeConflictInput method none
 api.writeConflictInput path none
 api.writeConflictInput place none

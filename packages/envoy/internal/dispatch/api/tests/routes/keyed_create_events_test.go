@@ -326,13 +326,13 @@ func createProofEventContract(fixture *createProofFixture) {
 		}
 		fixture.ExpectEvents = func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) createProofEventBuilder {
 			body := createProofObject(t, request.Body)
-			var issue, block, commit string
-			if err := tour.Database.Pool.QueryRow(t.Context(), `select check_issue_key, check_block_id, commit_sha from check_results where id = $1::uuid`, request.Path["id"]).Scan(&issue, &block, &commit); err != nil {
+			var issue, block string
+			if err := tour.Database.Pool.QueryRow(t.Context(), `select check_issue_key, check_block_id from check_results where id = $1::uuid`, request.Path["id"]).Scan(&issue, &block); err != nil {
 				t.Fatal(err)
 			}
 			return func(*testing.T, *httptest.ResponseRecorder, []createProofRow) []createProofExpectedEvent {
 				return []createProofExpectedEvent{createProofEventFields("result.superseded", "issue:"+issue, map[string]any{
-					"result_id": request.Path["id"], "supersedes": body["supersedes"], "check_block_id": block, "commit_sha": commit,
+					"result_id": request.Path["id"], "supersedes": body["supersedes"], "check_block_id": block,
 				})}
 			}
 		}

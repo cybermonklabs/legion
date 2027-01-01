@@ -22,13 +22,13 @@ import (
 var hookedWriteMethods = []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete}
 
 type writeConflictInput struct {
-	Method      string              `json:"method" required:"true"`
-	Path        string              `json:"path" required:"true"`
-	SQLState    string              `json:"sqlstate" required:"true"`
-	Attempts    json.RawMessage     `json:"attempts" required:"true"`
-	Place       store.ConflictPlace `json:"place" required:"true"`
-	Transaction int                 `json:"transaction"`
-	Statement   string              `json:"statement"`
+	Method      string          `json:"method" required:"true"`
+	Path        string          `json:"path" required:"true"`
+	SQLState    string          `json:"sqlstate" required:"true"`
+	Attempts    json.RawMessage `json:"attempts" required:"true"`
+	Place       string          `json:"place" required:"true"`
+	Transaction int             `json:"transaction"`
+	Statement   string          `json:"statement"`
 }
 
 type writeConflictArmed struct {
@@ -69,7 +69,7 @@ func (s *server) armWriteConflict(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidBody, `attempts must be 1, 2, 3 or "every"`)
 		return
 	}
-	fault := store.ConflictFault{SQLState: input.SQLState, Place: input.Place, Transaction: input.Transaction, Statement: input.Statement}
+	fault := store.ConflictFault{SQLState: input.SQLState, Place: store.ConflictPlace(input.Place), Transaction: input.Transaction, Statement: input.Statement}
 	if err := fault.Validate(); err != nil {
 		core.WriteError(w, r, apicode.InvalidBody, err.Error())
 		return
