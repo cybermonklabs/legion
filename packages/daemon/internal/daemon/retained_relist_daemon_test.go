@@ -193,7 +193,7 @@ type relistDaemonRig struct {
 	root, moved string
 }
 
-func newRelistDaemonRig(t *testing.T, refused int) relistDaemonRig {
+func newRelistDaemonRig(t *testing.T) relistDaemonRig {
 	t.Helper()
 	cfg := workflowConfig(t, workflowNATS(t))
 	project := cfg.Project
@@ -215,10 +215,10 @@ func newRelistDaemonRig(t *testing.T, refused int) relistDaemonRig {
 	done := record.Issue{Key: moved, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Tree: moved,
 		Title: moved, Phase: phase.Done, Generation: 2, Status: record.DoneStatus, DispatchStatus: record.DoneStatus, HandedOver: true, Rank: "B",
 		TodoMoveSeq: 1, LastDispatchSeq: 2}
-	return startRelistDaemon(t, cfg, board, root, done, refused, fmt.Sprintf("new.key = '%s' and new.parent = '%s'", moved, root))
+	return startRelistDaemon(t, cfg, board, root, done, fmt.Sprintf("new.key = '%s' and new.parent = '%s'", moved, root))
 }
 
-func newRelistChildRig(t *testing.T, refused int) relistDaemonRig {
+func newRelistChildRig(t *testing.T) relistDaemonRig {
 	t.Helper()
 	cfg := workflowConfig(t, workflowNATS(t))
 	project := cfg.Project
@@ -242,10 +242,10 @@ func newRelistChildRig(t *testing.T, refused int) relistDaemonRig {
 	done := record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Tree: root,
 		Parent: &parent, Title: child, Phase: phase.Done, Generation: 2, Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "B",
 		TodoMoveSeq: 1, LastDispatchSeq: 2}
-	return startRelistDaemon(t, cfg, board, root, done, refused, fmt.Sprintf("new.key = '%s' and new.generation > 2", child))
+	return startRelistDaemon(t, cfg, board, root, done, fmt.Sprintf("new.key = '%s' and new.generation > 2", child))
 }
 
-func startRelistDaemon(t *testing.T, cfg config.Config, board *relistBoard, root string, moved record.Issue, refused int, refuses string) relistDaemonRig {
+func startRelistDaemon(t *testing.T, cfg config.Config, board *relistBoard, root string, moved record.Issue, refuses string) relistDaemonRig {
 	t.Helper()
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
@@ -277,13 +277,16 @@ func startRelistDaemon(t *testing.T, cfg config.Config, board *relistBoard, root
 	}
 	for _, statement := range []string{
 		`create sequence relist9179_move_tries`,
-		fmt.Sprintf(`create function relist9179_refuse_move() returns trigger language plpgsql security definer as $$
+		`create table relist9179_refusing (refusing boolean not null)`,
+		`insert into relist9179_refusing values (true)`,
+		`create function relist9179_refuse_move() returns trigger language plpgsql security definer as $$
 begin
-  if nextval('relist9179_move_tries') <= %d then
-    raise exception 'relist9179: the test database refuses the write of %% at generation %%, try %%', new.key, new.generation, currval('relist9179_move_tries');
+  perform nextval('relist9179_move_tries');
+  if exists (select 1 from relist9179_refusing) then
+    raise exception 'relist9179: the test database refuses the write of % at generation %, try %', new.key, new.generation, currval('relist9179_move_tries');
   end if;
   return new;
-end $$`, refused),
+end $$`,
 		fmt.Sprintf(`create trigger relist9179_refuse_move before insert or update on issues for each row when (%s) execute function relist9179_refuse_move()`, refuses),
 	} {
 		if _, err := st.Pool().Exec(ctx, statement); err != nil {
@@ -307,6 +310,14 @@ func (r relistDaemonRig) await(t *testing.T, what string, within time.Duration, 
 			t.Fatalf("%s: not within %s\nlog:\n%s", what, within, r.logs.String())
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// refuseNoMore makes the test database take the move from now on.
+func (r relistDaemonRig) refuseNoMore(t *testing.T) {
+	t.Helper()
+	if _, err := r.st.Pool().Exec(context.Background(), `delete from relist9179_refusing`); err != nil {
+		t.Fatalf("make the test database take the move: %v", err)
 	}
 }
 
@@ -351,17 +362,18 @@ func (r relistDaemonRig) state(t *testing.T) {
 }
 
 // TestADroppedRetainedListingIsListedAgainAndAppliesThroughTheDaemon: the test database refuses the move of a done root
-// under a live root six times, so admission drops its retained listing; then it refuses nothing. 3 s after the drop
+// under a live root until admission drops its retained listing; then it refuses nothing. 3 s after the drop
 // (the daemon's 5 min, shortened) the daemon reads the issue again, the listing is queued again and the next owed pass
 // applies the move. Before INFRA-9179's relist the dropped listing waited for the next listing of its issue.
 func TestADroppedRetainedListingIsListedAgainAndAppliesThroughTheDaemon(t *testing.T) {
 	t.Parallel()
-	r := newRelistDaemonRig(t, 6)
-	r.await(t, "the drop of the retained listing at the sixth failure", 3*time.Minute, func() bool { return r.lines(t, relistListingDroppedMsg) == 1 })
+	r := newRelistDaemonRig(t)
+	r.await(t, "the drop of the retained listing at the sixth failure", 20*time.Second, func() bool { return r.lines(t, relistListingDroppedMsg) == 1 })
+	r.refuseNoMore(t)
 	if n := r.lines(t, retainedRelistMsg); n != 0 {
 		t.Fatalf("the relist came with the drop (%d lines); want it 3 s after", n)
 	}
-	r.await(t, "the move applied after the relist", time.Minute, func() bool {
+	r.await(t, "the move applied after the relist", 20*time.Second, func() bool {
 		got := readIssue(t, r.st.Pool(), r.moved)
 		return got != nil && got.Parent != nil && *got.Parent == r.root && got.Status == "todo" && got.LastDispatchSeq == 3
 	})
@@ -388,8 +400,8 @@ func TestADroppedRetainedListingIsListedAgainAndAppliesThroughTheDaemon(t *testi
 // failure follows. A relist of an issue that no longer needs the dropped listing applies the issue's current state.
 func TestADroppedListingWhoseIssueIsClosedAgainBeforeTheRelistTakesTheCloseAndNoMove(t *testing.T) {
 	t.Parallel()
-	r := newRelistDaemonRig(t, 1000)
-	r.await(t, "the drop of the retained listing at the sixth failure", 3*time.Minute, func() bool { return r.lines(t, relistListingDroppedMsg) == 1 })
+	r := newRelistDaemonRig(t)
+	r.await(t, "the drop of the retained listing at the sixth failure", 20*time.Second, func() bool { return r.lines(t, relistListingDroppedMsg) == 1 })
 	dropped := r.tries(t)
 	r.board.mu.Lock()
 	row := r.board.row(r.moved)
@@ -408,9 +420,9 @@ func TestADroppedListingWhoseIssueIsClosedAgainBeforeTheRelistTakesTheCloseAndNo
 	if n := r.lines(t, retainedRelistMsg); n != 0 {
 		t.Fatalf("the relist came before the board changed (%d lines); the 3 s wait did not hold", n)
 	}
-	r.await(t, "the relist line", time.Minute, func() bool { return r.lines(t, retainedRelistMsg) == 1 })
-	r.await(t, "the relist's read of the issue", time.Minute, func() bool { return r.board.shownReads(r.moved) > before })
-	r.await(t, "the close at seq 4 applied", time.Minute, func() bool {
+	r.await(t, "the relist line", 20*time.Second, func() bool { return r.lines(t, retainedRelistMsg) == 1 })
+	r.await(t, "the relist's read of the issue", 10*time.Second, func() bool { return r.board.shownReads(r.moved) > before })
+	r.await(t, "the close at seq 4 applied", 10*time.Second, func() bool {
 		got := readIssue(t, r.st.Pool(), r.moved)
 		return got != nil && got.LastDispatchSeq == 4
 	})
@@ -434,12 +446,12 @@ func TestADroppedListingWhoseIssueIsClosedAgainBeforeTheRelistTakesTheCloseAndNo
 
 // TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails: a done child in a live tree, with no legion label and
 // no task that names it, which Dispatch moved to backlog at 3 and to todo at 4. The test database refuses its
-// readmission six times, so admission drops its retained listing. The relist 3 s after the drop reads the issue, and
+// readmission until admission drops its retained listing. The relist 3 s after the drop reads the issue, and
 // Dispatch refuses that read of the child's event log once. The issue worker hands admission no such child, so only
 // admission's own read of the issue admits it again; no further listing of the project comes.
 func TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails(t *testing.T) {
 	t.Parallel()
-	r := newRelistChildRig(t, 6)
+	r := newRelistChildRig(t)
 	var refused, listed int
 	r.board.mu.Lock()
 	r.board.refuse = func(req *http.Request) bool {
@@ -460,8 +472,9 @@ func TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails(t *testing.T
 		got := readIssue(t, r.st.Pool(), r.moved)
 		return got != nil && got.Generation == 3 && got.Status == "todo"
 	}
-	r.await(t, "the drop of the retained listing at the sixth failure", 3*time.Minute, func() bool { return r.lines(t, relistListingDroppedMsg) == 1 })
-	r.await(t, "the relist's refused read of the child's event log", time.Minute, func() bool {
+	r.await(t, "the drop of the retained listing at the sixth failure", 20*time.Second, func() bool { return r.lines(t, relistListingDroppedMsg) == 1 })
+	r.refuseNoMore(t)
+	r.await(t, "the relist's refused read of the child's event log", 20*time.Second, func() bool {
 		r.board.mu.Lock()
 		defer r.board.mu.Unlock()
 		return refused == 1
@@ -469,7 +482,7 @@ func TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails(t *testing.T
 	if readmitted() {
 		t.Fatalf("%s was admitted again before the relist's read failed: the case's premise", r.moved)
 	}
-	r.await(t, "the child admitted again after the relist whose read failed", 2*time.Minute, readmitted)
+	r.await(t, "the child admitted again after the relist whose read failed", time.Minute, readmitted)
 	r.state(t)
 	got := readIssue(t, r.st.Pool(), r.moved)
 	if got.TodoMoveSeq != 4 || got.ReadmittedSeq != 4 || got.LastDispatchSeq != 4 {
