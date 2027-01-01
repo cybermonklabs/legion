@@ -252,6 +252,7 @@ func TestTheGroupsWithTwoStores(t *testing.T) {
 	t.Run("no store has a good record", func(t *testing.T) { noGoodRecordIsLeft(t, r) })
 	t.Run("no record was written", func(t *testing.T) { noRecordWasWritten(t, r) })
 	t.Run("the newest record is lost", func(t *testing.T) { newestRecordIsLost(t, r) })
+	t.Run("a spoiled value lies over the newest record", func(t *testing.T) { newestRecordIsCovered(t, r) })
 	t.Run("the stores hold two records", func(t *testing.T) { storesHoldTwoRecords(t, r) })
 	t.Run("the minute pass", func(t *testing.T) { passCopiesAsItIs(t, r) })
 	t.Run("nobody may serve", func(t *testing.T) { nobodyMayServe(t, r) })
@@ -259,11 +260,10 @@ func TestTheGroupsWithTwoStores(t *testing.T) {
 	t.Run("a store gives no answer", func(t *testing.T) { oneStoreIsSilent(t, r) })
 	t.Run("a spoiled value lies over a record", func(t *testing.T) { recordIsCovered(t, r) })
 	t.Run("a spoiled value lies over a record that nobody may follow", func(t *testing.T) { coveredRecordIsLeftAlone(t, r) })
+	t.Run("a lower number lies over a higher one", func(t *testing.T) { lowerNumberLiesOver(t, r) })
 	t.Run("a store has the wrong settings", func(t *testing.T) { oneStoreIsUnfit(t, r) })
 	t.Run("the records are not written yet", func(t *testing.T) { recordsAreUnwritten(t, r) })
 }
-
-const withoutNumber = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null}`
 
 func oneStoreLosesARecord(t *testing.T, r *rig) {
 	for damage, does := range map[string]func(s *groupScene, bucket, key string){
@@ -281,7 +281,7 @@ func oneStoreLosesARecord(t *testing.T, r *rig) {
 		"is no whole record": func(s *groupScene, bucket, key string) {
 			s.put(s.T, bucket, key, []byte(`{"v":1,"side":"listener"}`))
 		},
-		"has no number": func(s *groupScene, bucket, key string) { s.put(s.T, bucket, key, []byte(withoutNumber)) },
+		"has no number": func(s *groupScene, bucket, key string) { s.put(s.T, bucket, key, []byte(noNumber)) },
 	} {
 		for _, bucket := range bothBuckets {
 			for _, key := range bothGroups {
@@ -342,7 +342,11 @@ func noGoodRecordIsLeft(t *testing.T, r *rig) {
 					s.spoil(s.T, "KV_"+bucket, key, "an error")
 				}
 			},
-			"no record has a number": func(s *groupScene, bucket string) { s.put(s.T, bucket, key, []byte(withoutNumber)) },
+			"no record has a number": func(s *groupScene, bucket string) {
+				for range rolestore.KeptValues {
+					s.put(s.T, bucket, key, []byte(noNumber))
+				}
+			},
 		} {
 			t.Run(key+", "+name, func(t *testing.T) {
 				s := newGroupScene(t, r)
@@ -391,7 +395,7 @@ func noRecordWasWritten(t *testing.T, r *rig) {
 		t.Errorf("a service that runs reads %+v (%v), want that the first store is not written yet", got, err)
 	}
 	s.alarms("while somebody installs the first store", false)
-	s.put(t, copyBucket, bus.RoleGroupRest, []byte(`{"v":2,"side":"listener"}`))
+	s.put(t, copyBucket, bus.RoleGroupRest, []byte(laterRelease))
 	if got, err := s.stores.Groups.Read(testwait.Context(t)); !errors.Is(err, rolestore.ErrGroupsUnwritten) {
 		t.Errorf("with a record of a later release in the copy it reads %+v (%v), want that the first store is not written yet", got, err)
 	}
@@ -417,7 +421,7 @@ func newestRecordIsLost(t *testing.T, r *rig) {
 			s.deletes(bucket, key)
 			s.opens()
 			s.reads("over the next connection", roleservice.SideListener, roleservice.SideMissing, true)
-			s.logged(bucket, key, "stop=older", "remembered=2")
+			s.logged(bucket, key, "stop=older", "remembered=2", "it has no record")
 			s.logged(bothBuckets[1-i], key, "number=1", "remembered=2")
 			s.passesInVain("then")
 			s.waitsForAPerson("after the pass", key, true)
@@ -429,6 +433,39 @@ func newestRecordIsLost(t *testing.T, r *rig) {
 			s.passes("with a higher number", false)
 			s.holdBoth("with a higher number", key, text(t, key, onListener(3)))
 		})
+	}
+}
+
+const (
+	noNumber     = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null}`
+	unknownField = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":9,"note":"x"}`
+	laterRelease = `{"v":2,"side":"listener"}`
+)
+
+func newestRecordIsCovered(t *testing.T, r *rig) {
+	const key = bus.RoleGroupRest
+	for over, covers := range map[string]func(s *groupScene, bucket string){
+		"an answer of the server":        func(s *groupScene, bucket string) { s.spoil(s.T, "KV_"+bucket, key, "an error") },
+		"a record without a number":      func(s *groupScene, bucket string) { s.put(s.T, bucket, key, []byte(noNumber)) },
+		"a record with an unknown field": func(s *groupScene, bucket string) { s.put(s.T, bucket, key, []byte(unknownField)) },
+	} {
+		for where, buckets := range map[string][]string{firstBucket: {firstBucket}, copyBucket: {copyBucket}, "both stores": bothBuckets} {
+			t.Run(over+", in "+where, func(t *testing.T) {
+				s := newGroupScene(t, r)
+				s.writesBoth(onListener(7))
+				for _, bucket := range buckets {
+					s.writes(bucket, key, onService(8))
+					covers(s, bucket)
+				}
+				s.opens()
+				s.reads("in a process that starts then", roleservice.SideListener, roleservice.SideService, true)
+				for _, bucket := range buckets {
+					s.logged(bucket, key, "number=8", "a spoiled value lies over its record")
+				}
+				s.passes("after it", false)
+				s.holdBoth("after the pass", key, text(t, key, onService(8)))
+			})
+		}
 	}
 }
 
@@ -474,6 +511,31 @@ func passCopiesAsItIs(t *testing.T, r *rig) {
 			s.opens()
 			s.passes("after it", false)
 			s.holdBoth("after the pass", key, spaced.String())
+		}
+	})
+	t.Run("over a store whose records are spoiled while the pass reads them", func(t *testing.T) {
+		for _, bucket := range bothBuckets {
+			s := newGroupScene(t, r)
+			s.writesBoth(onListener(7))
+			s.writesBoth(onService(8))
+			s.spoil(t, "KV_"+bucket, key, "an error")
+			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.MSG.GET.KV_"+bucket)
+			if err := s.tries(relay.URL()); err != nil {
+				t.Fatal(err)
+			}
+			const untilNumber8 = 4
+			relay.PassThenDrop(untilNumber8, 1000)
+			passed := make(chan error, 1)
+			go func() { passed <- s.stores.Groups.MakeWhole(testwait.Context(t)) }()
+			testwait.Until(t, "the read to be cut off after number 8", func() (int, bool) { return relay.Sent(), relay.Sent() > untilNumber8 })
+			for range rolestore.KeptValues {
+				s.spoil(t, "KV_"+bucket, key, "an error")
+			}
+			relay.Arm(0)
+			if err := testwait.Receive(t, "the end of the pass", passed); err != nil {
+				t.Error(err)
+			}
+			s.holdBoth("after the pass", key, text(t, key, onService(8)))
 		}
 	})
 	t.Run("with a clock that is an hour ahead", func(t *testing.T) {
@@ -540,7 +602,7 @@ func nobodyMayServe(t *testing.T, r *rig) {
 		"two sides under one number":                 {first: text(t, key, onService(3)), second: text(t, key, onListener(3))},
 		"one side under one number with two stories": {first: text(t, key, onService(3)), second: text(t, key, restored)},
 		"a move began under one number":              {first: text(t, key, started), second: text(t, key, onService(3))},
-		"a later release wrote the first store":      {first: `{"v":2,"side":"service"}`, second: text(t, key, onService(3)), later: true},
+		"a later release wrote the first store":      {first: laterRelease, second: text(t, key, onService(3)), later: true},
 		"a later release wrote the copy":             {first: text(t, key, onService(3)), second: `{"v":2,"side":"listener","what":"else"}`, later: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -576,6 +638,12 @@ func oneStoreIsAway(t *testing.T, r *rig) {
 			}
 			rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[stream])
 			s.reads("once it is there again and empty", roleservice.SideService, roleservice.SideService, true)
+			if text := string(s.registry.Text(unreadableRecords)); !strings.Contains(text, unreadableRecords+" 0\n") {
+				t.Errorf("the signal says %q, want that an empty store adds nothing", text)
+			}
+			for _, key := range bothGroups {
+				s.logged(bucket, key, "it has no record")
+			}
 			s.passes("once it is there again", false)
 			for _, key := range bothGroups {
 				s.holdBoth("after the pass", key, text(t, key, onService(1)))
@@ -678,11 +746,11 @@ func oneStoreIsSilent(t *testing.T, r *rig) {
 func recordIsCovered(t *testing.T, r *rig) {
 	const key = bus.RoleGroupRest
 	failing := testnats.AnswerStoreFailure(t, r.conn)
-	later := `{"v":2,"side":"service"}`
 	for i, bucket := range bothBuckets {
 		other := bothBuckets[1-i]
 		for name, c := range map[string]struct {
 			own, others, want string
+			over              string
 			side              roleservice.Side
 			missing, silent   bool
 			lost              bool
@@ -692,7 +760,8 @@ func recordIsCovered(t *testing.T, r *rig) {
 			"and the other store has a later one":       {own: text(t, key, onListener(7)), others: text(t, key, onService(8)), want: text(t, key, onService(8)), side: roleservice.SideService},
 			"and the other store is missing":            {own: text(t, key, onService(8)), missing: true, side: roleservice.SideService},
 			"and the other store gives no answer":       {own: text(t, key, onService(8)), others: text(t, key, onService(8)), silent: true, side: roleservice.SideService},
-			"and a later release wrote that record":     {own: later, others: text(t, key, onService(8)), side: roleservice.SideMissing},
+			"and a later release wrote that record":     {own: laterRelease, others: text(t, key, onService(8)), side: roleservice.SideMissing},
+			"of a later release, which has no number":   {own: laterRelease, over: noNumber, others: text(t, key, onService(8)), side: roleservice.SideMissing},
 			"and both stores have two under one number": {own: text(t, key, onService(8)), others: text(t, key, onListener(8)), side: roleservice.SideMissing},
 		} {
 			t.Run(name+", in "+bucket, func(t *testing.T) {
@@ -700,7 +769,11 @@ func recordIsCovered(t *testing.T, r *rig) {
 				s.writesBoth(onService(6))
 				s.put(t, other, key, []byte(c.others))
 				s.put(t, bucket, key, []byte(c.own))
-				s.spoil(t, "KV_"+bucket, key, "an error")
+				if c.over != "" {
+					s.put(t, bucket, key, []byte(c.over))
+				} else {
+					s.spoil(t, "KV_"+bucket, key, "an error")
+				}
 				if c.missing {
 					rolestoretest.Delete(t, r.conn, "KV_"+other)
 					t.Cleanup(func() { rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()["KV_"+other]) })
@@ -741,6 +814,39 @@ func recordIsCovered(t *testing.T, r *rig) {
 				s.passesInVain("a minute later")
 			})
 		}
+	}
+}
+
+func lowerNumberLiesOver(t *testing.T, r *rig) {
+	const key = bus.RoleGroupRest
+	for i, bucket := range bothBuckets {
+		other := bothBuckets[1-i]
+		scene := func(t *testing.T, others roles.Group) *groupScene {
+			s := newGroupScene(t, r)
+			s.writesBoth(onListener(6))
+			s.writes(bucket, key, onService(8))
+			s.writes(bucket, key, onListener(7))
+			s.writes(other, key, others)
+			s.spoil(t, "KV_"+bucket, key, "an error")
+			s.opens()
+			return s
+		}
+		t.Run("in "+bucket+", and the other store has the higher one", func(t *testing.T) {
+			s := scene(t, onService(8))
+			s.reads("then", roleservice.SideListener, roleservice.SideService, true)
+			s.passes("after it", false)
+			s.holdBoth("after the pass", key, text(t, key, onService(8)))
+		})
+		t.Run("in "+bucket+", and the other store has the lower one too", func(t *testing.T) {
+			s := scene(t, onListener(7))
+			if got, err := s.stores.Groups.Read(testwait.Context(t)); err == nil {
+				t.Errorf("the groups are %+v, want an error", got)
+			}
+			s.passesInVain("then")
+			s.waitsForAPerson("after the pass", key, true)
+			s.writesAgain(key, roles.GroupService, 0)
+			s.reads("in the end", roleservice.SideListener, roleservice.SideService, false)
+		})
 	}
 }
 

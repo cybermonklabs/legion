@@ -2962,7 +2962,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A leader can also name an older lease than the newest, or none.
   So each process remembers the newest good lease of each role that it has read or written, over all its connections (`rolestore.Seen`), and an older one is unknown.
   A deletion leaves nothing behind, so a lease that is not there any more counts as deleted only if the last one that was seen shows that it may be (`rolelease.Lease.MayBeGone`).
-  It remembers the record with the highest number that it has read of each group too, from either store (`roles.GroupMemory`), and follows no lower one: a group with two sides would have two holders of a role.
+  It remembers the record with the highest number that it has read of each group too, from either store (`roles.GroupMemory`), also in a read that failed before its end, and follows no lower one: a group with two sides would have two holders of a role.
   For the same reason a process that has read both of two different records under one number, at once or one after the other, follows neither until it reads a higher number.
   A new process has nothing to compare, and follows what the leader names.
   One that starts while one of the two stores of the groups' records is silent cannot know of another record under the same number there.
@@ -2985,14 +2985,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A key is deleted by a purge at the leader then, which leaves no marker and tells no watch.
   The list of held leases comes from a watch, which cannot tell a copied record from the record, so a process reads each new value of it once at the leader.
   A watch says nothing of what its server cannot read either, so the leader's own list of the leases says which ones are missing, and one that the leader does not return leaves the whole list unknown.
-  A record's text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
+  The text of a lease or a link counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
+  A group's record counts if this release can read it or a later one wrote it (`roles.DecodeGroup`), so that none without a number hides the good one under it.
   What lies in a stream of role mail under no copy's subject, or under one of a role whose mail lies in another stream, would never end, so a pass deletes it, but for the barrier of an operator's hold.
   One that has the header of a copy stays, and the log and a gauge count it: a release that places copies otherwise can have stored it.
 
 - The record that says which side serves a group lies in two buckets, since without it no role of the group is served.
   Each record has a number, which alone says which of two is the newer one, and every reader goes by one function, `roles.JoinGroup`: with two answers to that question the listener and the service could both serve a role.
   A program that writes no record, such as a listener, reads them with `rolestore.GroupReader`.
-  The loss of one bucket stops nothing, and the next minute pass copies the record there again.
+  Where both hold the records, the loss of one stops nothing, and the next minute pass copies the record there again.
   The pass only copies, byte for byte, and never makes a record of what one process remembers: every process would follow that one, and a stale one could take the group back to a side that it has left.
   So it copies from one bucket into the other only what both gave in that read, since a silent bucket can hold a later record, and puts a bucket's own last good record back over a spoiled value without the other one.
   Where nobody can know which record counts, nobody serves the group and each call hears that it can try again, and only a person writes the record again.

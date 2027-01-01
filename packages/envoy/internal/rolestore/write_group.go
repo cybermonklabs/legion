@@ -117,7 +117,7 @@ func (w groupWriter) create(ctx context.Context, key string, record roles.Group)
 		return GroupWrite{}, err
 	}
 	for i, stored := range state.read {
-		if stored.Said != roles.GroupAbsent && stored.Said != roles.GroupUnread {
+		if stored.Said != roles.GroupAbsent && !stored.silent {
 			return GroupWrite{}, fmt.Errorf("%w: %s in bucket %s", ErrGroupExists, key, groupBuckets[i])
 		}
 	}
@@ -185,7 +185,7 @@ func (s groupState) anew(change GroupChange) (roles.Group, error) {
 }
 
 func (s groupState) secondIsSilent() error {
-	if second := s.read[1]; second.Said == roles.GroupUnread && !bus.BucketMissing(second.why) {
+	if second := s.read[1]; second.silent && !bus.BucketMissing(second.why) {
 		return fmt.Errorf("nobody can say whether bucket %s has a record of %s: %w", groupBuckets[1], s.key, second.why)
 	}
 	return nil
@@ -221,7 +221,7 @@ func (w groupWriter) look(ctx context.Context, key string) (groupState, error) {
 		}
 	}
 	for i, stored := range state.read {
-		away := stored.Said == roles.GroupUnread && (i == 0 || errors.Is(stored.why, errUnfit) || errors.Is(stored.why, bus.ErrUnreadableSubject))
+		away := stored.silent && (i == 0 || errors.Is(stored.why, errUnfit) || errors.Is(stored.why, bus.ErrUnreadableSubject))
 		if away || stored.Said == roles.GroupNewer {
 			return groupState{}, fmt.Errorf("read %s in bucket %s: %w", key, groupBuckets[i], stored.why)
 		}
@@ -256,7 +256,7 @@ func (w groupWriter) write(ctx context.Context, state groupState, record roles.G
 	switch {
 	case bus.BucketMissing(second.why):
 		written.Copy = CopyMissing
-	case second.Said == roles.GroupUnread:
+	case second.silent:
 		written.Copy, written.CopyError = CopyBehind, second.why
 	default:
 		if written.CopyError = state.put(ctx, 1, text); written.CopyError != nil {

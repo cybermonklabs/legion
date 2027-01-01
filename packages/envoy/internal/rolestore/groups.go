@@ -41,6 +41,7 @@ type groupStore struct {
 type storedGroup struct {
 	roles.GroupAnswer
 	why     error
+	silent  bool
 	covered bool
 	text    []byte
 	number  uint64
@@ -59,6 +60,7 @@ var sides = map[roles.GroupSide]roleservice.Side{
 var (
 	errNewestFailed = errors.New("the store that gave the newest record failed then")
 	errUnfit        = errors.New("the settings of the bucket are wrong")
+	errHigherNumber = errors.New("the same read gave a record with a higher number before this one")
 )
 
 func looksAt(conn *nats.Conn, seen *Seen, unfit func(bucket string, config jetstream.StreamConfig) error, signals *roleservice.Signals, logger *slog.Logger) groups {
@@ -176,7 +178,9 @@ func (g groups) both(ctx context.Context, keys []string) (read [len(groupBuckets
 			stored := read[i].records[key]
 			if stored.GroupAnswer = said; said.Said == roles.GroupOlder {
 				stored.why = roles.ErrOlderGroup
-				g.signals.UnreadableRecord()
+				if said.Group.Number > 0 {
+					g.signals.UnreadableRecord()
+				}
 			}
 			read[i].records[key] = stored
 		}
@@ -205,6 +209,7 @@ func (s *groupStore) read(ctx context.Context, keys []string) groupsRead {
 	}
 	for _, key := range keys {
 		stored := read.records[key]
+		stored.silent = stored.silent || err != nil
 		if stored.found() {
 			s.seen.found.Store(true)
 		}
@@ -228,36 +233,50 @@ func (s *groupStore) clock(ctx context.Context, bucket *Bucket) (time.Time, erro
 }
 
 func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string) (storedGroup, error) {
-	var stored storedGroup
+	var newest uint64
+	var read roles.Group
+	var newer bool
 	last, err := atLeader(ctx, func(ctx context.Context) (last bus.LeaderEntry, err error) {
-		last, stored.newest, err = bucket.kv.LastGood(ctx, key, func(value []byte) bool { return bucket.ours(key, value) })
+		last, newest, err = bucket.kv.LastGood(ctx, key, func(value []byte) bool {
+			group, err := roles.DecodeGroup(key, value)
+			if group.Number > read.Number {
+				read = group
+			}
+			later := errors.Is(err, roles.ErrNewerGroup)
+			newer = newer || later
+			return err == nil || later
+		})
 		return last, err
 	})
+	stored := storedGroup{GroupAnswer: roles.GroupAnswer{Group: read}, newest: newest, silent: err != nil && !errors.Is(err, bus.ErrNoGoodValue)}
+	group, undecoded := roles.DecodeGroup(key, last.Value)
 	switch {
-	case errors.Is(err, bus.ErrUnreadableSubject):
-		stored.Said, stored.why = roles.GroupUnread, err
-	case errors.Is(err, bus.ErrNoGoodValue):
-		stored.Said, stored.why = roles.GroupSpoiled, err
+	case err != nil && newer || err == nil && errors.Is(undecoded, roles.ErrNewerGroup):
+		stored.Said, stored.why = roles.GroupNewer, roles.ErrNewerGroup
+	case errors.Is(err, bus.ErrNoGoodValue) || err == nil && read.Number == 0 && newest > 0:
+		stored.Said, stored.why = roles.GroupSpoiled, cmp.Or(err, bus.ErrNoGoodValue)
 	case err != nil:
-		return stored, fmt.Errorf("read %s of bucket %s: %w", key, s.name, err)
+		stored.Said, stored.why = roles.GroupUnread, err
+	case group.Number < read.Number:
+		stored.Said, stored.why = roles.GroupUnread, errHigherNumber
 	case last.Kind == bus.LeaderPut:
-		stored.Said, stored.covered, stored.text = roles.GroupGood, stored.newest != last.Revision, last.Value
-		if stored.Group, stored.why = roles.DecodeGroup(key, last.Value); errors.Is(stored.why, roles.ErrNewerGroup) {
-			stored.Said = roles.GroupNewer
-		} else if stored.why != nil {
-			stored.Said = roles.GroupSpoiled
-		}
-	case stored.newest > 0:
-		stored.Said, stored.why = roles.GroupSpoiled, bus.ErrNoGoodValue
+		stored.Said, stored.Group, stored.number = roles.GroupGood, group, group.Number
 	}
-	stored.number = stored.Group.Number
+	if last.Kind == bus.LeaderPut && !stored.silent {
+		stored.text, stored.covered = last.Value, newest != last.Revision
+	}
+	if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, bus.ErrNoGoodValue) {
+		return stored, fmt.Errorf("read %s of bucket %s: %w", key, s.name, err)
+	}
 	if stored.why != nil {
 		bucket.signals.UnreadableRecord()
 	}
 	return stored, nil
 }
 
-func (s storedGroup) found() bool { return s.Said != roles.GroupAbsent && s.Said != roles.GroupUnread }
+func (s storedGroup) found() bool {
+	return s.Group.Number > 0 || s.Said != roles.GroupAbsent && s.Said != roles.GroupUnread
+}
 
 func (g groups) compare(ctx context.Context, read [len(groupBuckets)]groupsRead, joined map[string]roles.JoinedGroup) {
 	differ := false
@@ -280,10 +299,10 @@ func (g groups) compare(ctx context.Context, read [len(groupBuckets)]groupsRead,
 
 func (s storedGroup) differs(counts roles.JoinedGroup) string {
 	switch {
+	case s.Said == roles.GroupAbsent || s.Said == roles.GroupOlder && s.Group.Number == 0:
+		return "it has no record"
 	case s.why != nil:
 		return s.why.Error()
-	case s.Said == roles.GroupAbsent:
-		return "it has no record"
 	case counts.Stop == roles.StopContradicted && s.Group.Number == counts.Remembered:
 		return "another record was read under its number"
 	case counts.Stop != "":
@@ -304,8 +323,8 @@ func (s storedGroup) differs(counts roles.JoinedGroup) string {
 // later record. A store's own good value goes back without the other one, before more spoiled ones push it out, but
 // not below a number that this process has read: whoever has read that one does not follow the record.
 //
-// It judges by the number that each store gave. Said and Group can be those of a newer record instead, which another
-// call has read since this one began (roles.GroupMemory.Ask).
+// It judges by the number of the record that a store holds. Said and Group can be those of a newer one instead, which
+// another call has read since this one began (roles.GroupMemory.Ask), or an earlier try of this one.
 //
 // The rest waits for a person, and the log says so.
 func (g groups) MakeWhole(ctx context.Context) error {
@@ -328,20 +347,20 @@ func (g groups) MakeWhole(ctx context.Context) error {
 }
 
 func waitsForAPerson(stored [len(groupBuckets)]storedGroup, counts roles.JoinedGroup) bool {
-	if stored[0].Said == roles.GroupUnread || stored[1].Said == roles.GroupUnread {
+	if stored[0].silent || stored[1].silent {
 		return false
 	}
 	switch counts.Stop {
 	case roles.StopMissing, roles.StopOlder, roles.StopContradicted:
 		return true
 	case roles.StopUnread:
-		return stored[0].Said == roles.GroupSpoiled || stored[1].Said == roles.GroupSpoiled
+		return stored[0].why != nil || stored[1].why != nil
 	}
 	return false
 }
 
 func textToCopy(stored [len(groupBuckets)]storedGroup, counts roles.JoinedGroup) *storedGroup {
-	if counts.Stop != "" || stored[0].Said == roles.GroupUnread || stored[1].Said == roles.GroupUnread {
+	if counts.Stop != "" || stored[0].silent || stored[1].silent {
 		return nil
 	}
 	for i := range stored {

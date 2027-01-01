@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	errNoGroupRecord  = errors.New("a group of roles has no record")
+	errNoGroupRecord  = errors.New("a group of roles has no record that counts")
 	errManyUnreadable = errors.New("more leases cannot be decoded than a page names")
 )
 
