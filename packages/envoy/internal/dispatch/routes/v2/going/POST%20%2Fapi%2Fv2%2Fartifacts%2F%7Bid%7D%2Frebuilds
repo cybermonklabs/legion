@@ -1,1 +1,1 @@
-POST /api/v2/documents/{id}/edits
+POST /api/v2/artifacts/{id}/edits

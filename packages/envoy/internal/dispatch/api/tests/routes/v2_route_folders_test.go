@@ -38,11 +38,13 @@ var (
 
 var noEndedFile = map[string]string{
 	"DELETE /api/v2/agent-tokens/{id}":                      "its owner ends it without a 410, as agreed",
+	"GET /api/v2/merge-bot/target-reports":                  "agreed, and its file in routes/v2/going follows once it is served",
 	"POST /api/v2/issues/{key}/role-failures":               "agreed, not served yet",
-	"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state": "agreed, not served yet",
+	"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state": "agreed, and its file in routes/v2/going follows once it is served",
 }
 
 const (
+	ownFolder      = "packages/envoy/internal/dispatch/api/tests/routes"
 	v2GoingAllowed = "../../../routes/v2/going-allowed.txt"
 	commandDir     = "../../../../../cmd/dispatch"
 )
@@ -120,7 +122,7 @@ func TestTheV2ListsRefuseEachFault(t *testing.T) {
 		{fault: "going and not allowed there", want: added + " is in routes/v2/going and not in routes/v2/going-allowed.txt: a new route needs the yes of the code owner", served: []string{added}, going: map[string]string{added: final}},
 		{fault: "in both lists", want: final + " is in routes/v2/final and in routes/v2/going", served: []string{final}, going: map[string]string{final: "none"}},
 		{fault: "a successor that is not final", want: leaves + ` names "GET /api/v2/colours"`, served: []string{leaves}, going: map[string]string{leaves: final + " and GET /api/v2/colours"}},
-		{fault: "served and ended", want: leaves + " is served and has a file in routes/v2/ended", served: []string{leaves}, going: map[string]string{leaves: "none"}, ended: []string{leaves}},
+		{fault: "served and ended", want: leaves + " is served and has a file in " + v2Ended.folder(), served: []string{leaves}, going: map[string]string{leaves: "none"}, ended: []string{leaves}},
 		{fault: "no line", want: leaves + ` names ""`, served: []string{leaves}, going: map[string]string{leaves: ""}},
 		{fault: "no route for programs", want: leaves + ` names "for programs: later"`, served: []string{leaves}, going: map[string]string{leaves: "for programs: later"}},
 		{fault: "a route for programs outside /api/internal", want: leaves + ` names "for programs: GET /paints"`, served: []string{leaves}, going: map[string]string{leaves: "for programs: GET /paints"}},
@@ -139,6 +141,7 @@ func TestARouteThatWentKeepsItsFile(t *testing.T) {
 	for _, folders := range [][2]routeList{{v2Going, v2Ended}, {v1Left, v1Ended}} {
 		name, from, to := "GET "+folders[0].root+"/widgets/{id}/paint", folders[0].folder(), folders[1].folder()
 		file := url.PathEscape(name)
+		moves := name + " went: its file moves from " + from + " to " + to + ", as it is: mkdir -p " + to + " && mv " + from + "/" + file + " " + to + "/. If you have deleted the file, bring it back from main first"
 		for _, row := range []struct {
 			fault, want              string
 			served, left, ended, not bool
@@ -146,12 +149,13 @@ func TestARouteThatWentKeepsItsFile(t *testing.T) {
 			{fault: "none, as it is served", served: true, left: true},
 			{fault: "none, as it has ended", ended: true},
 			{fault: "none, as it needs no file", not: true},
+			{fault: "none, as it is served and needs no file", served: true, not: true},
 			{fault: "served and its file is gone", want: name + " is served and has no file in " + from + ": give it back the file " + from + "/" + file, served: true},
-			{fault: "gone and its file stayed", want: name + " went: move its file from " + from + " to " + to + ": git mv " + from + "/" + file + " " + to + "/", left: true},
-			{fault: "gone and its file too", want: name + " went: move its file from " + from + " to " + to, served: false},
+			{fault: "gone and its file stayed", want: moves, left: true},
+			{fault: "gone and its file too", want: moves},
 			{fault: "back again with its file", want: name + " is served and has a file in " + to, served: true, left: true, ended: true},
-			{fault: "gone with both files", want: name + " went: move its file from " + from + " to " + to, left: true, ended: true},
-			{fault: "gone, needs no file, and its file stayed", want: name + " went: move its file from " + from + " to " + to, left: true, not: true},
+			{fault: "gone with both files", want: moves, left: true, ended: true},
+			{fault: "gone, needs no file, and its file stayed", want: moves, left: true, not: true},
 		} {
 			only := func(has bool) []string {
 				if has {
@@ -301,9 +305,9 @@ func movedFaults(from, to routeList, served, left, ended, allowed []string, with
 		_, needsNone := without[name]
 		switch file := url.PathEscape(name); {
 		case !serves && (stays || !needsNone && !slices.Contains(ended, name)):
-			faults = append(faults, fmt.Sprintf("%s went: move its file from %[2]s to %[3]s: git mv %[2]s/%[4]s %[3]s/", name, from.folder(), to.folder(), file))
-		case serves && !stays:
-			faults = append(faults, fmt.Sprintf("%s is served and has no file in %[2]s: give it back the file %[2]s/%[3]s. It is a name of routes/v2/going-allowed.txt, so nobody has to say yes to that", name, from.folder(), file))
+			faults = append(faults, fmt.Sprintf("%s went: its file moves from %[2]s to %[3]s, as it is: mkdir -p %[3]s && mv %[2]s/%[4]s %[3]s/. If you have deleted the file, bring it back from main first", name, from.folder(), to.folder(), file))
+		case serves && !stays && !needsNone:
+			faults = append(faults, fmt.Sprintf("%s is served and has no file in %[2]s: give it back the file %[2]s/%[3]s, as main has it. It is a name of routes/v2/going-allowed.txt, so nobody has to say yes to that", name, from.folder(), file))
 		}
 	}
 	return faults
@@ -396,7 +400,7 @@ func (list routeList) without(listed, present []string, state string) []string {
 	return faults
 }
 
-func (list routeList) folder() string { return strings.TrimLeft(list.dir, "./") }
+func (list routeList) folder() string { return path.Join(ownFolder, list.dir) }
 
 func servedRoutes(t *testing.T, root string) []string {
 	t.Helper()

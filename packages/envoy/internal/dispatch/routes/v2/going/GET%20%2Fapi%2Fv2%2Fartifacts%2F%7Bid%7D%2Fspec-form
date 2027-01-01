@@ -1,1 +1,1 @@
-GET /api/v2/documents/{id}
+GET /api/v2/artifacts/{id}

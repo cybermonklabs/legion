@@ -14,7 +14,6 @@ DELETE /api/v1/projects/{key}/legion/daemon
 DELETE /api/v1/projects/{key}/proven-sessions
 DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}
 DELETE /api/v2/agent-tokens/{id}
-DELETE /api/v2/artifacts/{id}
 DELETE /api/v2/artifacts/{id}/subscribers/{session_id}
 DELETE /api/v2/asks/{id}/followers/{session_id}
 DELETE /api/v2/comments/{id}/followers/{session_id}
@@ -179,7 +178,6 @@ GET /api/v2/agents/{session_id}/artifacts
 GET /api/v2/agents/{session_id}/messages
 GET /api/v2/agents/{session_id}/stream/history
 GET /api/v2/agents/{session_id}/unsubscribe-requests
-GET /api/v2/artifacts/{id}
 GET /api/v2/artifacts/{id}/asks
 GET /api/v2/artifacts/{id}/blocks/{block_id}
 GET /api/v2/artifacts/{id}/changes
@@ -189,7 +187,6 @@ GET /api/v2/artifacts/{id}/references
 GET /api/v2/artifacts/{id}/reviews
 GET /api/v2/artifacts/{id}/spec-form
 GET /api/v2/artifacts/{id}/subscribers
-GET /api/v2/artifacts/{id}/versions
 GET /api/v2/artifacts/{id}/versions/{number}
 GET /api/v2/asks/{id}/rewrites/stream
 GET /api/v2/block-links
@@ -268,6 +265,7 @@ GET /api/v2/merge-bot/groups
 GET /api/v2/merge-bot/journal
 GET /api/v2/merge-bot/shadow
 GET /api/v2/merge-bot/staging
+GET /api/v2/merge-bot/target-reports
 GET /api/v2/merge-bot/tree-checks
 GET /api/v2/merge-window/decisions
 GET /api/v2/merge-window/labels
@@ -324,7 +322,6 @@ PATCH /api/v1/issues/{key}
 PATCH /api/v1/me/agent-tokens/{id}
 PATCH /api/v1/messages/{id}
 PATCH /api/v1/priorities/{id}
-PATCH /api/v2/artifacts/{id}
 PATCH /api/v2/me/agent-tokens/{id}
 PATCH /api/v2/me/marks/{kind}/{id}
 PATCH /api/v2/messages/{id}
@@ -415,7 +412,6 @@ POST /api/v2/agents/{session_id}/messages
 POST /api/v2/artifacts/{id}/approval-requests
 POST /api/v2/artifacts/{id}/asks
 POST /api/v2/artifacts/{id}/comments
-POST /api/v2/artifacts/{id}/edits
 POST /api/v2/artifacts/{id}/plan-reviews
 POST /api/v2/artifacts/{id}/rebuilds
 POST /api/v2/artifacts/{id}/restores
