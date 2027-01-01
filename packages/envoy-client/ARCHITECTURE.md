@@ -413,7 +413,7 @@ The first file has the 23 early starts and the 13 after the 12 minutes of looks,
 Their judge goes by the calls, the answers, the host's words, the clock and that service.
 Of the state of the library it sees one thing: whether the mail of the role goes on (`mail.held` and `isStaying`), which has to be so where the host last heard `held`.
 Clients that break one rule each (`broken-clients.ts` beside it) show that the judge finds what it is for.
-Where a wish may end in two ways and the library has one of them, a client of the other way shows that the judge takes both.
+Where the rules leave a choice, as with 5 or 10 seconds for a claim without an answer, a client that chooses otherwise than the library shows that the judge takes both.
 They end the program with the same `endTimes` and `hasEnded` as `NativeMail`.
 `LEGION_TEST_ROLE_DEPTH=3` plays the orders of three events, which take minutes.
 After each event the judge asks what the host has been promised (`checks.ts` beside it): a claim for each role that it wants, a `read` after each loss, the name of a new holder, and one word where a role stands still.
@@ -599,6 +599,8 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   The service can have stored a claim that it answered with `unavailable`, but after that answer nothing of it can come, so there a call that went out later is enough.
   When the answer comes does not count, since a slow one can be older than a claim that came to the service after its call.
   While the wish is held open this way no claim goes, and one `read` goes at the end of those 5 seconds.
+  Where that `read` says that nobody has the role, a refusal that was held back does not end the wish, also where it came while the `read` was out: one soft claim goes, and its answer decides.
+  Only where it came while the `read` was out and the host has heard `lost` since its last word is the wish over, and no claim goes.
   The host hears no name of a new holder either, since any `lost` would end its wish, but for the `lost` of a hold that it has: that one names the holder and ends no wish.
   For the same reason a `lost` of an earlier word gets no new name while the host asks for the role.
   Where that `read` names this process with an epoch that is over, the library gives that epoch back and claims softly: the service knows no later holder any more.
