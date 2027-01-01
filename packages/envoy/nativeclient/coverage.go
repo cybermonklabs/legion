@@ -75,6 +75,9 @@ func (c *coverage) isStored(answer, call uint64, list native.SessionListBase, he
 			c.freshAt, c.isFirst = listNumber{list.LogID, list.ListSeq}, false
 		}
 	}
+	if list.LogID == c.freshAt.logID {
+		c.freshAt.seq = min(c.freshAt.seq, list.ListSeq)
+	}
 	c.adopts(list, a)
 }
 
