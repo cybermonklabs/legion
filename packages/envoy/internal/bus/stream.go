@@ -86,14 +86,16 @@ const (
 	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = topology.WebhookRedeliveryBucket
 	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
-	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
+	// marks of its stopping pods (ListenerHandBackPrefix), the standby marks of its pods that
+	// delivered without a lease (ListenerStandbyPrefix) and its delivery ledger
 	// (ListenerLedgerPrefix). The listener opens it for the lease (cmd/listener) and keeps its keys
 	// 20 minutes past their last write (topology.ListenerStateMaxAge); no listener of this
 	// build writes the marks or the ledger yet. Like LastSeenBucket it is in no ListenerBuckets
 	// list: its grant is narrower than KVWrite (natsgrant.ListenerState). The topology table owns
 	// its name and declares the same retention policy. Each pod of a machine also keeps there the
 	// failed renewals of role claims it recorded (ListenerRenewalFailurePrefix), which every pod of
-	// the machine reads.
+	// the machine reads. Its keys also name the standby marks of pods that deliver without the lease
+	// (ListenerStandbyPrefix), which no listener of this build writes yet.
 	ListenerStateBucket = topology.ListenerStateBucket
 	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
 	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
@@ -229,6 +231,12 @@ func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool)
 // A key scoped to the writing machine would leave such a read with no record to find.
 const LastSeenPrefix = "seen."
 
+// LastSeenKey is sessionID's last-seen record's key in LastSeenBucket: LastSeenPrefix and the
+// session's token (SessionKeyToken).
+func LastSeenKey(sessionID string) string {
+	return LastSeenPrefix + SessionKeyToken(sessionID)
+}
+
 // ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
 // key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
 // other machine's lease key. The machine's token in it is its durable's name in the bucket's
@@ -263,6 +271,19 @@ func RefusalPrefix(durable string) string {
 // listenerStateToken spells it.
 func ListenerHandBackPrefix(durable string) string {
 	return "handback." + listenerStateToken(durable) + "."
+}
+
+// ListenerStandbyPrefix begins each standby mark in ListenerStateBucket of the listeners that bind
+// durable (ListenerDurable): the key `standby.<durable>.<holder boot>` is for a mark that a pod
+// which delivered without a lease writes when it stands by for the pod that holds the lease, named
+// for the boot that the lease record names. No listener of this build writes or reads one yet. In
+// the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, the holder's relays will wait for
+// that mark before they restart a session's consumer. By a key write, the listener's grant
+// (natsgrant.ListenerState) allows a write of its own machine's marks and of no other machine's,
+// and the MaxAge that listener gives the bucket removes a mark nobody reads. durable is spelled in
+// the key as listenerStateToken spells it.
+func ListenerStandbyPrefix(durable string) string {
+	return "standby." + listenerStateToken(durable) + "."
 }
 
 // ListenerRenewalFailurePrefix begins each record in ListenerStateBucket of a failed renewal of a
@@ -310,17 +331,16 @@ func listenerStateToken(durable string) string {
 var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // SessionKeyToken is the session's token in a delivery ledger key of ListenerStateBucket
-// (ListenerLedgerPrefix, internal/dedupe) and in its last-seen key of LastSeenBucket (LastSeenKey,
-// internal/session): the id itself when plainSessionID holds, so an operator reading the bucket
-// sees whose record it is, else "=" and the first 32 hex of the id's sha256, since an id can hold a
-// character a KV key refuses (a dot splits a token, `:` leaves nats.go's key alphabet) or run past
-// the key bound. A plain id holds no "=", so the two forms never meet.
+// (ListenerLedgerPrefix, internal/dedupe) and in a last-seen key of LastSeenBucket (LastSeenKey):
+// the id itself when plainSessionID holds, so an operator reading the bucket sees whose record it
+// is, else "=" and id.Keyed of the id, since an id can hold a character a KV key refuses (a dot
+// splits a token, `:` leaves nats.go's key alphabet) or run past the key bound. A plain id holds
+// no "=", so the two forms never meet.
 func SessionKeyToken(sessionID string) string {
 	if plainSessionID.MatchString(sessionID) {
 		return sessionID
 	}
-	sum := sha256.Sum256([]byte(sessionID))
-	return "=" + hex.EncodeToString(sum[:16])
+	return "=" + id.Keyed(sessionID)
 }
 
 // NotificationTopicPrefix begins every notification topic: the subjects the stream carries, the
@@ -330,6 +350,10 @@ const NotificationTopicPrefix = "notifications."
 // ExceptionTopicPrefix begins a delivery's exception lane: a failed or refused delivery is reported
 // on ExceptionTopicPrefix followed by its original topic.
 const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
+
+// DeliveryExceptionDedupePrefix begins the dedupe key of a delivery exception the listener
+// publishes on an ExceptionTopicPrefix topic: the key is this prefix and the exception's id.
+const DeliveryExceptionDedupePrefix = "envoy.exception."
 
 // DispatchTopicPrefix begins Dispatch's lane: every topic Dispatch publishes an issue's, a
 // document's or a project's events on, the Legion records of a run of an issue, and its own
@@ -604,7 +628,7 @@ const (
 // than its frame's; the token is random so that no session can guess the subject of a request
 // made of another, since it is derived from nothing a session can see, and a session's grant
 // reads no other session's relay or control subject. A session's own grant, the one the NATS auth
-// service gives it (natsgrant.Session), publishes SessionReplies in place of every _INBOX.
+// service gives it (natsgrant.Session or natsgrant.NativeSession), publishes SessionReplies in place of every _INBOX.
 // subject, so a session on that grant can neither answer a request made of another session nor
 // guess the subject of one. The relay moves a frame only on a reply whose subject names the
 // session the frame was sent to (sessionRelays.onReply), and logs the first reply that names

@@ -1049,7 +1049,8 @@ copy for the role's first holder. Dispatch chooses no stopped session itself, an
 session the listener returns by its own record of session titles. When the listener's expiry
 notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
 session answered as `failed`, with no envelope, so a person can retry it. When the notice says
-`forward_unconfirmed`, the attempt's error says the holder may already have the message, and the
+`forward_unconfirmed`, or an earlier try of the attempt got no answer, the attempt's error says that
+a session may already have the message, and the
 targeted message's card warns beside its Retry that sending it in a different mode delivers it
 again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
@@ -1064,6 +1065,7 @@ instead. If the third keep also ends with no session taking it, Dispatch stops a
 comment that says so, at once. The comment names the event and the role, says when Dispatch first
 kept the event, when it stopped and why, and what to do. Where Envoy did not confirm whether the
 last copy arrived, the comment says that Dispatch does not know whether the event reached the role.
+With `DISPATCH_ROLE_DELIVERY=service` it says so too where an earlier try of the event failed.
 It is on the event's issue, or on the issue of the document the event is about, or on the project
 document. An event whose project document is deleted gets no comment, only a line in the server's
 log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the
@@ -1319,13 +1321,17 @@ a semicolon that is not escaped joins to another pair (`title=a;limit=5` is `400
 is `400` naming the key, and so is an empty `machine` (`machine=`). A query of more than 10,000
 parameters, Go's default bound for a query (`net/url`), is `400`. `machine`, `subagents`,
 `untitled` and `exclude_ids` apply after the caller's own view and the hold on private projects, so
-what they keep or leave out tells nothing of a session the caller may not see; `ids`, `dir` and
-`title` apply before that hold.
+what they keep or leave out tells nothing of a session the caller may not see. `ids` applies before
+that hold, and `dir` and `title` once it has judged the session's own projects, before its roles and
+topics.
 `listenerwire.SessionsQuery` holds these keys for a Go client.
 
 Without `limit`, the answer is one array of every session the selectors keep, in the order of the
-session's id, cut from one read of the listener's session copy: each session comes once, however
-sessions register, leave or change meanwhile. `limit=<n>`, from 1 to 1000
+session's id, from one read of the listener's session copy: each session comes once, however
+sessions register, leave or change meanwhile. `include=unresponsive` adds the sessions that run with
+no entry in the copy. The listener reads those from their records after it has read the copy, so a
+session that registers again during the request can be missing. They name no directory and no
+machine, so a `dir` or a `machine` leaves them out. `limit=<n>`, from 1 to 1000
 (`listenerwire.MaxSessionPageLimit`), answers the first n of those sessions, cut after every
 selector, the caller's own view and the hold on private projects have applied, in the same array,
 and the header `Envoy-Total`: how many sessions those kept. An answer holds every session the

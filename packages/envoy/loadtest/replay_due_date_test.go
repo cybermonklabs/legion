@@ -17,7 +17,7 @@ func TestTheReplayResendsAMovedDueDate(t *testing.T) {
 		t.Fatalf("planned %d actions, want one per issue update", len(plan.Actions))
 	}
 	action := plan.Actions[1]
-	wantRoutes(t, action, []string{"GET /api/v1/issues/{key} [fields]"}, []string{"PATCH /api/v1/issues/{key} [fields]"})
+	wantRoutes(t, action, []string{"GET /api/v2/issues/{key} [fields]"}, []string{"PATCH /api/v2/issues/{key} [fields]"})
 	body, err := json.Marshal(lastBody(action))
 	if err != nil {
 		t.Fatal(err)
