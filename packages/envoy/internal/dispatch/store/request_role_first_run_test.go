@@ -69,7 +69,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		database := storeWithPool(t, copyOfTemplate(t, admin, template), calls.watch)
 		var others []int
 		for _, migration := range shippedMigrations(t) {
-			if migration.Version > lastOfOpenRole && !strings.Contains(migration.SQL, OpenRole) && !strings.Contains(migration.SQL, "public.dispatch_session_recorded(") && !strings.Contains(migration.SQL, "\ndrop table ") {
+			if migration.Version > lastOfOpenRole && !strings.Contains(migration.SQL, OpenRole) && !strings.Contains(migration.SQL, "public.dispatch_session_recorded(") && !strings.Contains(migration.SQL, "public.dispatch_search_coverage(") && !strings.Contains(migration.SQL, "\ndrop table ") {
 				others = append(others, migration.Version)
 			}
 		}
