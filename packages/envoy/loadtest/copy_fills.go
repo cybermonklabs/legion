@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,6 +23,9 @@ const (
 	copyStepSearchFill       = "search-fill"
 	copyStepSearchServing    = "search-fill-serving"
 	copyStepSearchFillFailed = "search-fill-failed"
+	copyStepSearchFillPause  = copyStepSearchFill + " pause word triggers"
+	copyStepSearchFillCounts = copyStepSearchFill + " word counts"
+	copyStepSearchFillStored = copyStepSearchFill + " stored words"
 )
 
 var copyStateSteps = []string{copyStepSearchServing, copyStepSearchFillFailed, copyStepFileLeftOut}
@@ -39,6 +43,34 @@ create table if not exists loadtest_fills.search_items_rates (
  rows bigint not null,
  seconds double precision not null
 )`
+
+var copySearchFillPauses = []string{"search_items.search_items_word_counts_insert", "search_items.search_items_bm25_terms_insert"}
+
+var copySearchFillWordSteps = []struct {
+	name       string
+	statements []string
+}{
+	{copyStepSearchFillCounts, []string{
+		`set local work_mem = '1GB'`,
+		`create unlogged table loadtest_fills.search_words as select s.project_key, w.word, count(*)::integer as items
+			from public.search_items s cross join lateral unnest(tsvector_to_array(s.search)) as w (word) where s.project_key is not null group by 1, 2`,
+		`insert into public.search_word_counts (project_key, word, items) select project_key, word, items from loadtest_fills.search_words order by 1, 2`,
+		`insert into public.search_word_projects (project_key, items) select s.project_key, count(*)::integer
+			from public.search_items s where s.project_key is not null and length(s.search) > 0 group by 1 order by 1`,
+		`drop table loadtest_fills.search_words`,
+	}},
+	{copyStepSearchFillStored, []string{
+		`create unlogged table loadtest_fills.search_terms as select s.kind, s.id, c.lexemes, c.counts, c.length
+			from public.search_items s cross join lateral public.search_items_bm25_terms_of(s.text) c where octet_length(s.text) > public.search_items_bm25_min_bytes()`,
+		`insert into public.search_items_bm25_terms (kind, id, lexemes, counts, length, stamp) select t.kind, t.id, t.lexemes, t.counts, t.length, f.stamp
+			from loadtest_fills.search_terms t cross join (select public.search_items_bm25_fingerprint(public.search_items_bm25_config()) as stamp) f order by 1, 2`,
+		`drop table loadtest_fills.search_terms`,
+		`do $$ begin
+			if to_regclass('public.search_items_unwritten') is not null then truncate public.search_items_unwritten; end if;
+		end $$`,
+		`alter table public.search_items enable trigger search_items_word_counts_insert, enable trigger search_items_bm25_terms_insert`,
+	}},
+}
 
 type copySearchFillRecord struct {
 	CopyID              string             `json:"copy_id"`
@@ -70,6 +102,8 @@ func runCopyFills(args []string) error {
 	fs.StringVar(&plan, "after-copy-fill", "", "planned fill: search_items (required)")
 	fs.BoolVar(&markServing, "mark-serving", false, "record the database's completed image copy before its first server starts")
 	fs.BoolVar(&beforeMultiply, "before-multiply", false, "count search_items and the database's live items by kind, before the multiply")
+	fs.IntVar(&cfg.tupleIndexMemory, "index-memory-gib", copyDefaultTupleIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds the indexes of search_items after the fill, which a build's workers share; 1 to 2047")
+	fs.IntVar(&cfg.tupleIndexWorkers, "index-workers", copyDefaultTupleIndexWorkers, "max_parallel_maintenance_workers of that session, 0 to 1024; the server starts no more than its max_worker_processes and max_parallel_workers leave")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -84,6 +118,9 @@ func runCopyFills(args []string) error {
 	}
 	if cfg.dsnFile == "" || (!markServing && !beforeMultiply && (strings.TrimSpace(copyID) == "" || strings.TrimSpace(out) == "")) {
 		return errors.New("-dsn-file is required; a fill also requires -copy-id and -out")
+	}
+	if cfg.tupleIndexMemory < 1 || cfg.tupleIndexMemory > 2047 || cfg.tupleIndexWorkers < 0 || cfg.tupleIndexWorkers > 1024 {
+		return fmt.Errorf("-index-memory-gib must be 1 to 2047 and -index-workers 0 to 1024, got %d and %d", cfg.tupleIndexMemory, cfg.tupleIndexWorkers)
 	}
 	raw, err := os.ReadFile(cfg.dsnFile)
 	if err != nil {
@@ -110,10 +147,14 @@ func runCopyFills(args []string) error {
 	if markServing {
 		return markCopySearchServing(ctx, db.Pool)
 	}
-	if err := checkImageMigratedCopySchema(ctx, db.Pool, []string{plan}); err != nil {
+	paused, err := (copyProgress{pool: db.Pool, copyID: copyID}).pausedSearchFillTriggers(ctx)
+	if err != nil {
 		return err
 	}
-	return runCopySearchFill(ctx, db, copyOptions{CopyID: copyID}, out)
+	if err := checkCopySchemaWithPauses(ctx, db.Pool, []string{plan}, paused); err != nil {
+		return err
+	}
+	return runCopySearchFill(ctx, db, copyOptions{CopyID: copyID, TupleIndexMemoryGiB: cfg.tupleIndexMemory, TupleIndexWorkers: cfg.tupleIndexWorkers}, out)
 }
 
 func openCopyFills(ctx context.Context, target copyTarget) (*store.Store, error) {
@@ -132,7 +173,17 @@ func openCopyFills(ctx context.Context, target copyTarget) (*store.Store, error)
 	return db, nil
 }
 
-func (p copyProgress) pausedSearchFillTriggers(context.Context) ([]string, error) { return nil, nil }
+func (p copyProgress) pausedSearchFillTriggers(ctx context.Context) ([]string, error) {
+	paused, err := p.done(ctx, copyStepSearchFillPause, "", 0)
+	if err != nil || !paused {
+		return nil, err
+	}
+	resumed, err := p.done(ctx, copyStepSearchFillStored, "", 0)
+	if err != nil || resumed {
+		return nil, err
+	}
+	return copySearchFillPauses, nil
+}
 
 func runCopySearchFill(ctx context.Context, db *store.Store, opts copyOptions, out string) error {
 	copyID := opts.CopyID
@@ -195,6 +246,10 @@ func runCopySearchFill(ctx context.Context, db *store.Store, opts copyOptions, o
 	if err != nil {
 		return err
 	}
+	logger := newLogger("copy-fills")
+	mp := &copyMultiplier{db: db, progress: progress, rec: rec}
+	indexes := copySearchIndexSet(opts)
+	indexes.kept = "loadtest_fills.search_items_indexes"
 	if !finished {
 		if _, err := db.Pool.Exec(ctx, copySearchFillDDL, pgx.QueryExecModeSimpleProtocol); err != nil {
 			return fmt.Errorf("create harness fill cursor: %w", err)
@@ -214,7 +269,7 @@ func runCopySearchFill(ctx context.Context, db *store.Store, opts copyOptions, o
 				return err
 			}
 		}
-		if err := fillCopySearchItems(ctx, db, progress, files); err != nil {
+		if err := mp.fillSearchItems(ctx, logger, files, indexes); err != nil {
 			return fmt.Errorf("fill search_items: %w", err)
 		}
 	}
@@ -240,6 +295,9 @@ func runCopySearchFill(ctx context.Context, db *store.Store, opts copyOptions, o
 			return err
 		}
 	} else {
+		if err := mp.buildIndexesLeft(ctx, logger, time.Time{}, indexes); err != nil {
+			return err
+		}
 		if err := db.Pool.QueryRow(ctx, `select started_at from loadtest_fills.search_items_fill`).Scan(&record.StartedAt); err != nil {
 			return err
 		}
@@ -280,11 +338,16 @@ func runCopySearchFill(ctx context.Context, db *store.Store, opts copyOptions, o
 		if err := setKeyTriggers(ctx, tx, true); err != nil {
 			return err
 		}
+		if !finished {
+			if err := mp.checkIndexesBuilt(ctx, tx, indexes); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, `insert into public.loadtest_copy_progress (copy_id,step,table_name,replica,record)
 		 values ($1,$2,'',0,$3::jsonb) on conflict (copy_id,step,table_name,replica) do update set record=excluded.record,done_at=now()`, copyID, copyStepSearchFill, raw); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `drop table if exists loadtest_fills.search_items_rates; drop table if exists loadtest_fills.search_items_fill; drop schema if exists loadtest_fills`, pgx.QueryExecModeSimpleProtocol); err != nil {
+		if _, err := tx.Exec(ctx, `drop table if exists loadtest_fills.search_items_indexes; drop table if exists loadtest_fills.search_items_rates; drop table if exists loadtest_fills.search_items_fill; drop schema if exists loadtest_fills`, pgx.QueryExecModeSimpleProtocol); err != nil {
 			return err
 		}
 		return nil
@@ -364,13 +427,48 @@ type copySearchFillStep struct {
 	leftOut           map[string]string
 }
 
-func fillCopySearchItems(ctx context.Context, db *store.Store, progress copyProgress, files bool) error {
+func (mp *copyMultiplier) fillSearchItems(ctx context.Context, logger *log.Logger, files bool, indexes copyIndexSet) error {
+	if err := mp.dropIndexes(ctx, indexes); err != nil {
+		return err
+	}
+	if _, err := mp.runStep(ctx, copyStepSearchFillPause, "", 0, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `alter table public.search_items disable trigger search_items_word_counts_insert, disable trigger search_items_bm25_terms_insert`)
+		return err
+	}); err != nil {
+		return fmt.Errorf("turn off the triggers that write the words of search_items: %w", err)
+	}
+	if err := fillCopySearchItems(ctx, mp.db, mp.progress, logger, files); err != nil {
+		return err
+	}
+	for _, step := range copySearchFillWordSteps {
+		began := time.Now()
+		wrote, err := mp.runStep(ctx, step.name, "", 0, func(tx pgx.Tx) error {
+			if err := allowScanWorkers(ctx, tx); err != nil {
+				return err
+			}
+			for _, statement := range step.statements {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("%s: %w", firstLine(statement), err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("%s: %w", step.name, err)
+		}
+		if wrote {
+			logger.Printf("%s: wrote them in %s", step.name, time.Since(began).Round(time.Millisecond))
+		}
+	}
+	return nil
+}
+
+func fillCopySearchItems(ctx context.Context, db *store.Store, progress copyProgress, logger *log.Logger, files bool) error {
 	form, err := versions.ReadForm(ctx, db.Pool)
 	if err != nil {
 		return err
 	}
 	sources := copySearchSources(form, files)
-	logger := newLogger("copy-fills")
 	for size := 1; ; {
 		var step copySearchFillStep
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) (err error) {
