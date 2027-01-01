@@ -164,7 +164,7 @@ func prepareBuildReplay(o options, fs *flag.FlagSet, selectors map[string]*strin
 			continue
 		}
 		recorded, supplied := selectors[name], fs.Lookup(name).Value.String()
-		if name == "from" {
+		if name == "from" || name == "since" || name == "until" {
 			from, err := time.Parse(time.RFC3339, supplied)
 			if err == nil && from.UTC().Format(time.RFC3339Nano) == *recorded {
 				continue
@@ -445,12 +445,16 @@ type buildRunRecord struct {
 }
 
 func readBuildStagings(source string, raw []byte) ([]buildStaging, gaps) {
+	return readStagingRows(source, raw, func(s buildStaging) string { return s.ID })
+}
+
+func readStagingRows[S any](source string, raw []byte, id func(S) string) ([]S, gaps) {
 	// Read only the fields these commands consume. The staging response can carry unrelated rank
 	// and legacy worker observations.
 	view, g := decodeStrict[struct {
-		Stagings []buildStaging `json:"stagings"`
+		Stagings []S `json:"stagings"`
 	}](source, raw, false)
-	_, duplicates := uniqueBy("stagings", view.Stagings, func(s buildStaging) string { return s.ID })
+	_, duplicates := uniqueBy("stagings", view.Stagings, id)
 	g = append(g, duplicates.from(source)...)
 	return view.Stagings, g
 }

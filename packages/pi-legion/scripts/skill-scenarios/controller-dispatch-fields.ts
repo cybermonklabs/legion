@@ -451,7 +451,10 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/markdown/round-trip"],
       ["POST", "/api/v2/markdown-round-trips"],
     ]),
-    fields: exclusions(["markdown", "read-only markdown preview"]),
+    fields: exclusions(
+      ["markdown", "read-only markdown preview"],
+      ["file", "read-only markdown file preview"]
+    ),
   },
   {
     match: routes([

@@ -490,12 +490,12 @@ filegroup(
 filegroup(
     name = "callout_clients",
     srcs = glob(
-        ["src/**"],
+        [
+            "extensions/**",
+            "src/**",
+        ],
         exclude = ["**/*.test.ts"],
     ) + [
-        "extensions/envoy.ts",
-        "extensions/envoy-message-renderer.ts",
-        "extensions/envoy-whoami-command.ts",
         "package.json",
         "scripts/role-takeover/claude-client.ts",
         "scripts/role-takeover/clients.sh",

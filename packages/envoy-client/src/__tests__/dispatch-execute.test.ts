@@ -18103,7 +18103,7 @@ describe("executeDispatchTool", () => {
 
     expect(failure).not.toBeInstanceOf(DispatchWriteLandedError);
     expect(failure instanceof Error ? failure.message : String(failure)).toBe(
-      "POST http://dispatch.test/api/v1/projects/ACME/related answered 200 without the answer it asks for (ANSWER_LOST); it stores nothing, so nothing was made, and asking again is safe."
+      "POST http://dispatch.test/api/v2/projects/ACME/related-searches?include=other_projects answered 200 without the answer it asks for (ANSWER_LOST); it stores nothing, so nothing was made, and asking again is safe."
     );
   });
 

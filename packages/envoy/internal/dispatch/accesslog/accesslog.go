@@ -393,6 +393,8 @@ const (
 	fieldEditHistoryBytes  = "edit_history_bytes"
 	fieldEditOperations    = "edit_operations"
 	fieldEditDocumentBytes = "edit_document_bytes"
+	fieldEditAgain         = "edit_again_under_lock"
+	fieldEditLoadedTwice   = "edit_loaded_twice"
 
 	fieldRequestID = "request_id"
 
